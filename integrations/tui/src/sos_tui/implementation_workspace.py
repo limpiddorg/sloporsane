@@ -29,6 +29,7 @@ from .implementation_revision_plan import ImplementationRevisionPlan, RevisionPl
 from .response_markdown import ResponseMarkdown
 from .implementation_step_view import ImplementationStepView, substep_progress, UNNECESSARY_DESCRIPTION, performance_summary
 from .config import MISC_MD, TITLE_MD, BOLD_MD, ALGAE_MD, MUTED_COLOR
+from .ui_host import backend_action_allowed
 
 
 class ImplementationModeScreen(QuestionScreen):
@@ -263,7 +264,7 @@ class ImplementationWorkspace(Vertical):
             if self.app.runtime_info.get("auto_plan_pending"):
                 self.show_loading(False)
             elif self.loading and "implementation.state" not in self.pending.values():
-                self.command("implementation.state")
+                self.request_state()
             return
         self.session_id = session_id
         self.diff_positions.clear()
@@ -298,12 +299,17 @@ class ImplementationWorkspace(Vertical):
         self.query_one(ImplementationChangesTree).reset_baseline(None)
         await self.query_one("#implementation-review-history", ImplementationReviewChat).reset_history()
         if not self.app.runtime_info.get("auto_plan_pending"):
-            self.command("implementation.state")
+            self.request_state()
         else:
             self.show_loading(False)
 
+    def request_state(self):
+        self.command("implementation.state")
+
     @work(group="implementation-command")
     async def command(self, kind, *, directory_key=None, **fields):
+        if not backend_action_allowed(self.app):
+            return
         if kind in ("implementation.validate", "implementation.unvalidate") and self.state:
             fields.setdefault("revision", self.state.get("revision", 0))
         self.app.request_number += 1
@@ -332,10 +338,12 @@ class ImplementationWorkspace(Vertical):
             self.app.notify(str(error), title="Implement", severity="error", markup=False)
 
     def choose_mode(self):
+        if not backend_action_allowed(self.app):
+            return
         self.app.push_screen(ImplementationModeScreen(), self.mode_chosen)
 
     def mode_chosen(self, choice):
-        if choice is not None:
+        if choice is not None and backend_action_allowed(self.app):
             self.session_id = self.app.session_id
             self.command("implementation.start", pace=("step_by_step", "everything")[choice])
 
@@ -529,6 +537,8 @@ class ImplementationWorkspace(Vertical):
             disabled=self.review_running or any(kind in ("implementation.rework", "implementation.revision.open", "implementation.rework.reject") for kind in self.pending.values()))
 
     def confirm_rework(self):
+        if not backend_action_allowed(self.app):
+            return
         if self.archive or not self.state or self.review_running or self.rework_preparing or not self.state.get("proposed_rework"):
             return
         kind = "implementation.revision.open" if self.state.get("proposed_plan_markdown") else "implementation.rework"
@@ -624,6 +634,8 @@ class ImplementationWorkspace(Vertical):
 
     def on_implementation_revision_plan_accept(self, event):
         event.stop()
+        if not backend_action_allowed(self.app):
+            return
         if self.state and self.state.get("revision_planning") and not self.revision_running and not self.archive and not self.rework_preparing:
             self.prepare_revision_view()
             self.command("implementation.rework", revision=self.state["revision"])
@@ -640,6 +652,8 @@ class ImplementationWorkspace(Vertical):
 
     def on_implementation_revision_plan_discuss(self, event):
         event.stop()
+        if not backend_action_allowed(self.app):
+            return
         if self.revision_running or self.archive or not event.text.strip():
             return
         page = self.query_one(ImplementationRevisionPlan)
@@ -1162,6 +1176,8 @@ class ImplementationWorkspace(Vertical):
                 self.command(kind, step=s, substep=u)
 
     def validate_step(self, step):
+        if not backend_action_allowed(self.app):
+            return
         if self.validating_step is not None or not self.can_validate_step(step):
             return
         built = self.state["steps"][step]
@@ -1322,6 +1338,8 @@ class ImplementationWorkspace(Vertical):
                 self.validate_step(self.selection[0])
         elif event.button.has_class("implementation-continue") and not self.archive:
             event.stop()
+            if not backend_action_allowed(self.app):
+                return
             event.button.disabled = True
             self.command("implementation.resume")
         elif event.button.has_class("implementation-cancel") and not self.archive:
@@ -1329,6 +1347,8 @@ class ImplementationWorkspace(Vertical):
             self.confirm_construction_cancel()
 
     def confirm_construction_cancel(self):
+        if not backend_action_allowed(self.app):
+            return
         session, step = self.app.session_id, self.state["work_step"]
         def decided(choice):
             if choice == 1:
@@ -1359,6 +1379,8 @@ class ImplementationWorkspace(Vertical):
 
     async def on_message_input_submitted(self, event):
         event.stop()
+        if not backend_action_allowed(self.app):
+            return
         entry = self.query_one(ReviewInput)
         text = event.text.strip()
         command = text.split(maxsplit=1)[0] if text and event.interpret_commands else ""

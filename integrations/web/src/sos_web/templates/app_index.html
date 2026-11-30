@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'">
+  <title>{{ application.name }}</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="{{ config.static.url }}css/xterm.css">
+  <style>
+    /* The bundled renderer names Roboto Mono; use only locally installed fonts. */
+    @font-face { font-family: 'Roboto Mono'; src: local('Menlo'), local('Consolas'), local('DejaVu Sans Mono'); }
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden;
+      background: {{ background }}; color: {{ foreground }}; font-family: monospace; }
+    .dialog { position: fixed; inset: 0; z-index: 10; display: flex;
+      align-items: center; justify-content: center; background: {{ background }}; }
+    .card { padding: 2rem; max-width: 34rem; background: {{ surface }}; line-height: 1.6; }
+    button { padding: .5rem 1rem; border: none; color: {{ foreground }};
+      background: {{ accent }}; font: inherit; cursor: pointer; }
+    .closed-dialog, #start { display: none; }
+    body.-first-byte .intro-dialog { display: none; }
+    body.-closed .intro-dialog { display: none; }
+    body.-closed .closed-dialog { display: flex; }
+    .textual-terminal { width: 100vw; height: 100vh; }
+  </style>
+  <script>
+    // The library supports optional remote ping/delay query parameters. This host does not.
+    if (location.search) history.replaceState(null, '', location.pathname);
+    // The bundled renderer forwards focus/resize even after its socket closes.
+    for (const type of ['focus', 'blur']) {
+      document.addEventListener(type, event => {
+        if (document.body.classList.contains('-closed') && event.target.closest?.('.textual-terminal')) {
+          event.stopImmediatePropagation();
+        }
+      }, true);
+    }
+    window.addEventListener('resize', event => {
+      if (document.body.classList.contains('-closed')) event.stopImmediatePropagation();
+    });
+  </script>
+  <script defer src="{{ config.static.url }}js/textual.js"></script>
+</head>
+<body>
+  <div class="dialog intro-dialog" role="status">
+    <div class="card"><strong>SOS visual preview</strong><p>Loading sample sessions…</p>
+      <p>No daemon connection. Drafts and sample state reset on reload.</p>
+      <button id="start" onclick="location.reload()">Start preview</button>
+    </div>
+  </div>
+  <div class="dialog closed-dialog" role="status">
+    <div class="card"><strong>Preview ended</strong><p>No tasks were running. Restart with fresh sample sessions.</p>
+      <button onclick="location.reload()">Restart preview</button>
+    </div>
+  </div>
+  <div id="terminal" class="textual-terminal" aria-label="SOS visual preview"
+    data-session-websocket-url="{{ app_websocket_url }}" data-font-size="{{ font_size }}"></div>
+</body>
+</html>

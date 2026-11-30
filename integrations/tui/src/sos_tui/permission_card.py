@@ -7,6 +7,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.events import DescendantFocus
 from textual.widgets import Button, Static
+from .ui_host import backend_action_allowed
 
 
 class PermissionCard(Vertical):
@@ -113,6 +114,8 @@ class PermissionCard(Vertical):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
+        if not backend_action_allowed(self.app):
+            return
         if self.waiting:
             return
         self.selected_button = event.button.id

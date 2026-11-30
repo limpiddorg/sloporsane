@@ -1,0 +1,161 @@
+# SOS web preview
+
+A visual-only browser prototype that imports `sos_tui` directly from `../tui`.
+It serves the existing Python/Textual interface, not a second web frontend. The
+terminal distribution and its normal launch command are unchanged.
+
+## Launch
+
+Requires `uv` and Python 3.11+ on macOS or Linux. From the repository root:
+
+```sh
+export UV_CACHE_DIR="$PWD/build-ai/uv-cache"
+export UV_PROJECT_ENVIRONMENT="$PWD/build-ai/web-venv"
+export UV_PYTHON_INSTALL_DIR="$PWD/build-ai/python"
+uv sync --project integrations/web --locked
+build-ai/web-venv/bin/sos-web --port 8000
+```
+
+Open **http://127.0.0.1:8000**. Stop the server with Ctrl+C. `--port` accepts
+1–65535; 8000 is the default. `python -m sos_web --port 8000` is equivalent
+when run with that environment's Python. There are deliberately no host,
+daemon-socket, credential, or public URL options. The server binds only IPv4
+loopback; this is not a supported public or reverse-proxy deployment.
+
+The host page, renderer, and CSS are local. Fonts use installed monospace faces,
+not Google Fonts or a CDN. Loading and ended states offer a fresh restart.
+
+## Samples
+
+| Session | Status | What to inspect |
+| --- | --- | --- |
+| Plan the search experience | Idle | Activity, tool details, Objective Plan drawer |
+| Improve search results | Running | Discussion/Implement tabs, steps, Changes tree, historical diffs and explanations |
+| Check keyboard navigation | Running | A second independent running indicator and its own draft |
+| Review a refused action | Needs attention | Activity and the lazy refused-action/approval presentation |
+| Slop · Long conversation | Idle | 40 synthetic turns, Markdown, code, tables, 40 lazy Activities, a compaction drawer, and a multiline draft |
+| Sane · Discussion | Idle | Discussion before an Objective Plan exists |
+| Sane · Plan draft | Idle | Shared split implementation-planning view and an editable draft |
+| Sane · Validation | Running | Finalized substeps and technical-validation activity/progress |
+| Sane · Human review | Needs attention | Historical diff, review chat, draft, and a correction proposal |
+| Sane · Corrections | Needs attention | Corrected diff and two independently inspectable historical versions |
+| Sane · Interrupted | Needs attention | Paused construction and the preview-only Continue control |
+| Sane · Completed | Idle | Validated steps and the global conclusion |
+
+Select sessions by clicking, or focus the sidebar and use arrows then Enter.
+`New session` creates an empty **in-memory preview**, not a daemon session.
+Drafts, the Discussion/Implement tab, and basic step/diff selection survive
+switching within that browser connection. All source snippets and directory
+entries come from fixtures; historical views never fill themselves from the
+current checkout.
+
+The sidebar uses one ellipsized title line and one status line per session, with
+no blank spacer. Its white `Sessions` heading has a yellow background spanning
+the sidebar width, aligned with the workspace's top navigation.
+
+These samples are independent snapshots, not a simulated workflow engine. The
+long Slop conversation mounts its full fixture history; it exercises rendering
+load, not daemon pagination or streaming. Sane samples open directly on their
+relevant view so scrolling, typing, resizing, and session switching can be
+compared before responsiveness optimizations. Synthetic tool output never runs.
+
+## Interaction
+
+- Type and paste text into the composer, including multiline text and file-looking paths. Paths are text, not uploads or host-file attachments.
+- Open Activity, tool details, and Objective Plan drawers. Existing implementation links and tabs navigate locally.
+- In Implement, click steps and use the visible Previous/Next diff and Toggle explanation controls. The shared arrow-key navigation, scrolling, and applicable modal dismissal remain available.
+- Text selection uses the existing copy behavior through the browser clipboard. Clipboard access may need a browser permission; loopback is treated as a secure context by supported browsers.
+- Submission, settings commands, construction, approval, and cancellation are disabled or show **Preview only** feedback without sending requests or losing drafts. External editor, updater, and native clipboard/attachment helpers are unavailable.
+- Browser-reserved shortcuts such as Cmd/Ctrl+L, Cmd/Ctrl+T, Cmd/Ctrl+W, and Cmd+Q belong to the browser or OS. Use visible tabs and controls instead of relying on terminal-only shortcuts. Reload resets the preview.
+
+This remains a terminal-style rendering in a browser, not a native DOM form UI.
+Desktop-sized windows are the intended evaluation surface; mobile interaction
+and assistive-technology support have not been established by these checks.
+
+## State and cost
+
+`textual-serve` starts **one Python preview process per browser connection**, in
+addition to the hosting server. Sample sessions are lightweight data inside that
+process, with only one active shared workspace. Switching among samples does not
+start another process, cancel work, or change their fixed status labels. Existing
+spinners depict sample running work; no tasks are actually running.
+
+Closing a connection or stopping the server ends its preview process. Restarting,
+opening another tab, or reloading starts fresh fixtures and discards drafts. This
+does **not** demonstrate persistence, reconnect, or background task survival.
+
+Both packages use editable source from this checkout. Changes to shared TUI code
+are imported by newly launched preview processes; reload the page to start one.
+Already-running Python processes do not hot-reload source. Restart the server
+after changing the launcher, template, or dependencies.
+
+## Measured baseline
+
+Observed on macOS 26.3.1 arm64, Python 3.14.6, Textual 8.2.8,
+textual-serve 1.1.3, and Playwright 1.65.2 / headless Chromium 159.0.8154.6.
+The viewport was 1440×900 (180×50 terminal cells), with one connection showing
+the initial idle planning session. This was a fresh browser context, a ready
+local server, and warm OS caches; installation and browser launch are excluded.
+
+| Observation | Local result |
+| --- | --- |
+| Navigation to usable sample workspace | 1.105 s |
+| Initial HTML + CSS + JS bodies | 521,715 bytes (about 509.5 KiB) |
+| Browser-reported HTTP transfer total | 522,615 bytes |
+| Bundled renderer JS body | 514,152 bytes |
+| Server RSS / idle CPU | 52.4 MiB / 0.00% of one core |
+| One preview app RSS / idle CPU | 73.4 MiB / 0.35% of one core |
+
+CPU was sampled over three seconds. RSS is per-process resident memory, not
+unique memory or allocation size. Browser/Playwright memory and CPU are **not**
+included. Running-sample animations, window size, hardware, and browser choice
+can change costs. These are local observations, not a benchmark or a claim of
+universal superiority over a native web frontend.
+
+The smoke covers typing, real browser clipboard copy/multiline paste, retained
+drafts, Activity/tool and Objective Plan drawers, Implement/diff round trips,
+long Slop history, the Sane stage views, resizing to 1100×720, preview-only
+rejection, fresh restart, and cleanup on Quit, browser closure, and server
+SIGTERM. It rejects external requests and browser/console errors. Other browsers,
+headed OS shortcut behavior, mobile interaction, and accessibility remain
+unverified.
+
+The reproducible report and screenshots are under `build-ai/web-smoke/`; they
+are generated verification artifacts, not runtime state. `scenario_ms` records
+local end-to-end observations for opening the long conversation, entering the
+whole sample typing string, the first observed scroll frame, and opening each
+Sane stage. These include test-driver/polling overhead and are not per-keystroke
+latencies or statistically established benchmarks. The table above records the
+initial lightweight-preview baseline, not the heavier conversation's cost.
+
+Authentication, account/settings features, uploads, local or remote daemon
+communication, real session/task lifecycle, persistence, reconnection, and
+background execution are explicitly deferred.
+
+## Checks
+
+Focused launcher and Textual checks:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 build-ai/web-venv/bin/python -m unittest discover \
+  -s integrations/web/tests -v
+```
+
+Real-browser tools are an opt-in development group, not runtime dependencies.
+With the environment variables from **Launch** still set:
+
+```sh
+export PLAYWRIGHT_BROWSERS_PATH="$PWD/build-ai/playwright"
+export TMPDIR="$PWD/build-ai/tmp"
+mkdir -p "$TMPDIR"
+uv sync --project integrations/web --locked --group browser
+build-ai/web-venv/bin/python -m playwright install chromium
+PYTHONDONTWRITEBYTECODE=1 build-ai/web-venv/bin/python integrations/web/tests/browser_smoke.py
+```
+
+The bounded headless-Chromium smoke uses real keyboard/mouse input and the
+bundled browser renderer. It observes actual terminal WebSocket frames for text
+assertions, and captures screenshots, local requests, resource measurements, and
+process-cleanup results under `build-ai/web-smoke/`. It does not add a diagnostic
+endpoint or a testing protocol to the application. Textual tests alone do not
+replace browser verification.

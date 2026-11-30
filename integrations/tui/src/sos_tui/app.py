@@ -224,8 +224,8 @@ class SosApp(App[None]):
         super().__init__()
         self.workspace = str(Path.cwd().resolve())
         self.launch_workspace = self.workspace
-        self.terminal_identity = resolve_terminal_identity()
-        self.client = DaemonClient(socket_path)
+        self.terminal_identity = self.get_terminal_identity()
+        self.client = self.create_client(socket_path)
         self.session_id: str | None = None
         self.connected = False
         self.starting = True
@@ -301,6 +301,15 @@ class SosApp(App[None]):
         self.permissions_screen: PermissionsScreen | None = None
         self.permissions_requests: dict[str, PermissionsScreen] = {}
 
+    def get_terminal_identity(self):
+        return resolve_terminal_identity()
+
+    def create_client(self, socket_path):
+        return DaemonClient(socket_path)
+
+    def create_implementation_workspace(self):
+        return ImplementationWorkspace()
+
     def compose(self) -> ComposeResult:
         with Horizontal(id="top-bar"):
             yield Tabs(Tab("Discussion", id="discussion"), id="tabs")
@@ -324,7 +333,7 @@ class SosApp(App[None]):
             yield DiscussionPreview()
             yield ObjectiveWorkspace()
             yield ImplementationPlanWorkspace()
-        yield ImplementationWorkspace()
+        yield self.create_implementation_workspace()
         with Horizontal(id="session-bar"):
             yield WorkspacePath(self.workspace, id="workspace", markup=False)
             yield Static("-", id="session-title", markup=False)
@@ -332,9 +341,12 @@ class SosApp(App[None]):
     def on_mount(self) -> None:
         self._disable_tooltips = True
         self.query_one(MessageInput).focus()
+        self.update_version = None
+        self.start_services()
+
+    def start_services(self) -> None:
         self.set_interval(1, self.check_auto_recap)
         self.listen()
-        self.update_version = None
         if VERSION != "dev":
             self.check_updates()
 
