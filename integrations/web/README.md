@@ -50,7 +50,7 @@ entries come from fixtures; historical views never fill themselves from the
 current checkout.
 
 The sidebar uses one ellipsized title line and one status line per session, with
-no blank spacer. Its white `Sessions` heading has a yellow background spanning
+no blank spacer. Its dark `Sessions` heading has a yellow background spanning
 the sidebar width, aligned with the workspace's top navigation.
 
 These samples are independent snapshots, not a simulated workflow engine. The
@@ -66,11 +66,50 @@ compared before responsiveness optimizations. Synthetic tool output never runs.
 - In Implement, click steps and use the visible Previous/Next diff and Toggle explanation controls. The shared arrow-key navigation, scrolling, and applicable modal dismissal remain available.
 - Text selection uses the existing copy behavior through the browser clipboard. Clipboard access may need a browser permission; loopback is treated as a secure context by supported browsers.
 - Submission, settings commands, construction, approval, and cancellation are disabled or show **Preview only** feedback without sending requests or losing drafts. External editor, updater, and native clipboard/attachment helpers are unavailable.
-- Browser-reserved shortcuts such as Cmd/Ctrl+L, Cmd/Ctrl+T, Cmd/Ctrl+W, and Cmd+Q belong to the browser or OS. Use visible tabs and controls instead of relying on terminal-only shortcuts. Reload resets the preview.
+- Browser-reserved shortcuts such as Cmd/Ctrl+L, Cmd/Ctrl+T, Cmd/Ctrl+W, and Cmd+Q belong to the browser or OS. Use visible tabs and controls instead of relying on terminal-only shortcuts. Reload resets drafts and attachments, but restores the linked view.
 
 This remains a terminal-style rendering in a browser, not a native DOM form UI.
 Desktop-sized windows are the intended evaluation surface; mobile interaction
 and assistive-technology support have not been established by these checks.
+
+## Browser tools
+
+Drop files or images onto the page, or use **Attach files**. The small tray shows
+filename, size, raster-image thumbnails, and removal controls. Attachments belong
+to the displayed Discussion or review draft, not the whole session. Selecting
+another draft hides them; returning restores them. Inspection without an open
+draft does not accept attachments. File contents stay in browser memory: no
+upload, workspace write, persistence, or message submission occurs. Reload,
+disconnect, and closing the page discard them. Limits are 10 files per draft,
+10 MiB per file, and 25 MiB per page. Folders are rejected; SVG/HTML are listed
+as files, not embedded.
+
+The URL fragment follows session, Discussion/Implement, version, step, substep,
+diff, plan/conclusion, and review visibility. Copy it to reopen the same fixture
+view; browser Back/Forward navigate without restarting the preview. For example:
+
+```text
+http://127.0.0.1:8000/#session=sane-corrections&tab=implement&version=1&step=1&substep=1&diff=2
+```
+
+Positions are one-based. Invalid links report an error and retain the current
+view (or select the initial sample on a fresh connection). A link to a new
+preview session recreates only an empty draft. URLs contain no draft text,
+filenames, or file contents and do not attach a real daemon session.
+
+**Enable notifications** requests permission only on a click. Enabling is local
+to this page; browser permission alone does not opt in. **Test notification** is
+explicitly labeled as a test, never as task completion. Denied or unsupported
+notifications leave the preview usable. The document title shows the selected
+fixture's status, including when the page is in the background. There are no
+automatic completion events or service workers because no real tasks run here.
+
+These affordances use one local, dependency-free JavaScript file (about 8 KiB
+unminified), with no framework, bundler, polling, or second connection. Textual
+remains responsible for the workspace and validates navigation metadata over
+the existing WebSocket. The adapter targets the pinned `textual-serve` protocol;
+its renderer is unchanged. Browser connections must use the advertised
+`http://127.0.0.1:<port>` origin. There is no tab-management feature.
 
 ## State and cost
 
@@ -81,8 +120,9 @@ start another process, cancel work, or change their fixed status labels. Existin
 spinners depict sample running work; no tasks are actually running.
 
 Closing a connection or stopping the server ends its preview process. Restarting,
-opening another tab, or reloading starts fresh fixtures and discards drafts. This
-does **not** demonstrate persistence, reconnect, or background task survival.
+opening another tab, or reloading starts fresh fixtures and discards drafts and
+attachments; the URL restores only the view. This does **not** demonstrate
+persistence, reconnect, or background task survival.
 
 Both packages use editable source from this checkout. Changes to shared TUI code
 are imported by newly launched preview processes; reload the page to start one.
@@ -126,7 +166,9 @@ local end-to-end observations for opening the long conversation, entering the
 whole sample typing string, the first observed scroll frame, and opening each
 Sane stage. These include test-driver/polling overhead and are not per-keystroke
 latencies or statistically established benchmarks. The table above records the
-initial lightweight-preview baseline, not the heavier conversation's cost.
+initial lightweight-preview baseline, before browser tools and their tray, not
+the heavier conversation's cost. Current assets and terminal dimensions are
+recorded in the smoke report.
 
 Authentication, account/settings features, uploads, local or remote daemon
 communication, real session/task lifecycle, persistence, reconnection, and
@@ -159,3 +201,9 @@ assertions, and captures screenshots, local requests, resource measurements, and
 process-cleanup results under `build-ai/web-smoke/`. It does not add a diagnostic
 endpoint or a testing protocol to the application. Textual tests alone do not
 replace browser verification.
+
+The smoke also covers file drop/pick/remove, thumbnail rendering, attachment
+limits and draft isolation, URL/history/reload, title state, and notification
+permission handling. Notification API checks in headless Chromium do not verify
+OS-level delivery. Other browsers and native OS notification presentation still
+require manual verification.

@@ -29,7 +29,7 @@ class SessionSidebar(Vertical):
     SessionSidebar { width: 28; min-width: 16; max-width: 32%; height: 1fr;
         padding: 0; }
     #sessions-heading { height: 1; padding: 0 1; text-style: bold;
-        color: white; background: $title-md; }
+        color: $background; background: $title-md; }
     #sessions-body { height: 1fr; border-right: solid $muted; padding: 1 1 0 1; }
     #preview-new-session { height: 1; min-height: 1; width: 1fr; min-width: 0;
         border: none; background: $input-background; margin-bottom: 1; }

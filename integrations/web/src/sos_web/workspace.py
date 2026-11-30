@@ -30,6 +30,7 @@ class PreviewImplementationWorkspace(ImplementationWorkspace):
         self.query_one("#preview-diff-previous", Button).disabled = not self.zones or self.diff_index <= 1
         self.query_one("#preview-diff-next", Button).disabled = not self.zones or self.diff_index >= len(self.zones)
         self.query_one("#preview-diff-explanation", Button).disabled = not self.zones or self.chat_open
+        self.app.browser.queue()
 
     async def on_button_pressed(self, event):
         if event.button.id and event.button.id.startswith("preview-diff-"):

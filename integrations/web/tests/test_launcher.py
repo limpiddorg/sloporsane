@@ -72,7 +72,7 @@ print(json.dumps({'source': inspect.getfile(SosApp), 'shared': issubclass(Previe
         source = Path(__file__).resolve().parents[2] / "tui/src/sos_tui/app.py"
         self.assertEqual(Path(loaded["source"]).resolve(), source)
         self.assertTrue(loaded["shared"])
-        self.assertEqual(loaded["driver"], "WebDriver")
+        self.assertEqual(loaded["driver"], "PreviewWebDriver")
 
 
 class BrowserLayoutTest(unittest.IsolatedAsyncioTestCase):
@@ -113,7 +113,7 @@ class BrowserLayoutTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_sidebar_header_spans_width_and_titles_stay_on_one_line(self):
         from textual.color import Color
-        from sos_tui.config import TITLE_MD
+        from sos_tui.config import BACKGROUND_COLOR, TITLE_MD
         from sos_web.sessions import SessionSidebar
 
         async with PreviewApp().run_test(size=(180, 50)) as pilot:
@@ -128,7 +128,7 @@ class BrowserLayoutTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(heading.region.y, app.query_one("#top-bar").region.y)
                 self.assertEqual(heading.region.height, 1)
                 self.assertEqual(heading.styles.background, Color.parse(TITLE_MD))
-                self.assertEqual(heading.styles.color, Color.parse("white"))
+                self.assertEqual(heading.styles.color, Color.parse(BACKGROUND_COLOR))
                 listing = app.query_one("#preview-sessions")
                 lines = [listing.render_line(y).text.strip() for y in range(4)]
                 self.assertTrue(lines[0].startswith("▸ Plan"))

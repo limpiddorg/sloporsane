@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
+from textual.drivers.web_driver import WebDriver
 from textual.widgets import Button, OptionList, Static
 
 from sos_tui.app import SosApp
@@ -17,6 +18,7 @@ from sos_tui.message_input import MessageInput
 from sos_tui.mode_button import ModeButton
 
 from .client import PREVIEW_ONLY, PreviewClient
+from .browser import BrowserView, PreviewWebDriver
 from .fixtures import SessionFixture, sample_sessions
 from .navigation import PreviewConversations
 from .sessions import SessionSidebar, SessionView
@@ -42,6 +44,7 @@ class PreviewApp(SosApp):
         self.session_lock = asyncio.Lock()
         self.selecting_session = False
         self.new_session_number = 0
+        self.browser = BrowserView(self)
         super().__init__()
         self.implementation = PreviewConversations(self)
 
@@ -53,6 +56,19 @@ class PreviewApp(SosApp):
 
     def create_implementation_workspace(self):
         return PreviewImplementationWorkspace()
+
+    def get_driver_class(self):
+        driver = super().get_driver_class()
+        return PreviewWebDriver if driver is WebDriver else driver
+
+    async def on_browser_navigate(self, event):
+        await self.browser.navigate(event.fragment, event.number)
+
+    async def on_tabs_tab_activated(self, event):
+        # A deep link may finish before the mount's initial Discussion event arrives.
+        event.prevent_default()
+        if event.tab.id == event.tabs.active:
+            await super().on_tabs_tab_activated(event)
 
     async def load_fixture(self, fixture: SessionFixture) -> None:
         self.preview_session = fixture
@@ -88,6 +104,7 @@ class PreviewApp(SosApp):
         async with self.session_lock:
             if session_id not in self.sessions or self.preview_session is self.sessions[session_id]:
                 return
+            self.browser.pause()
             self.clear_preview_notices()
             self.remember_session_view()
             self.selecting_session = True
@@ -111,6 +128,7 @@ class PreviewApp(SosApp):
                 await self.implementation.sync()
             finally:
                 self.selecting_session = False
+            self.browser.queue()
 
     async def new_preview_session(self):
         self.new_session_number += 1
@@ -143,7 +161,7 @@ class PreviewApp(SosApp):
         self.query_one("#session-title", Static).update("No daemon connected")
         self.query_one("#message", MessageInput).placeholder = "Preview draft · sending is unavailable"
         self.query_one(SessionSidebar).sync(self.sessions, None)
-        if self.sessions:
+        if self.sessions and not isinstance(self._driver, PreviewWebDriver):
             self.call_later(self.select_session, next(iter(self.sessions)))
 
     def check_action(self, action, parameters):

@@ -1,0 +1,15 @@
+body { display: flex; flex-direction: column; }
+#terminal-frame { position: relative; flex: 1; min-height: 0; }
+#terminal { position: absolute; inset: 0; width: 100%; height: 100%; }
+#browser-tools { flex: none; padding: 4px 8px; border-top: 1px solid #748997; font-size: 12px; }
+#browser-tools .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#browser-tools button { padding: 3px 8px; }
+#browser-tools button:disabled { opacity: .5; cursor: default; }
+#draft-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 100px; }
+#browser-status { margin: 3px 0 0; color: #748997; }
+#browser-tools.dragging { outline: 2px solid #E9C46A; outline-offset: -2px; }
+#attachments { display: flex; gap: 8px; overflow: auto; max-height: 120px; margin-top: 4px; }
+#attachments[hidden] { display: none; }
+.attachment { display: flex; align-items: center; gap: 6px; padding: 4px; background: #303A48; }
+.attachment span { max-width: 200px; overflow-wrap: anywhere; }
+.attachment img { width: 56px; height: 56px; object-fit: contain; }

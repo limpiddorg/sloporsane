@@ -40,6 +40,7 @@ class PreviewConversations(ImplementationConversations):
             button.set_busy(app.busy and button is active_button)
         app.query_one(ObjectiveWorkspace).sync()
         self.sync_history_plans()
+        app.browser.queue()
 
     async def select_tab(self, tab):
         if tab not in ("discussion", "implement"):
