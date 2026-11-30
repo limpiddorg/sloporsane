@@ -9,15 +9,19 @@ authentication, persistence, automatic reconnection or task-status simulation.
 Each connection starts fresh; opening history never grants execution or approval.
 
 The terminal comparison remains at `/`. After a frontend build, `/native/` serves
-a separate minimal connection-status entry. It is not the native Discussion or
-Implement application yet. Both use the same loopback `sos-web --port` server;
+native Discussion, Objective Plans and implementation-plan discussion. Constructed
+Implement inspection remains an explicit placeholder, reserved for the next step.
+Both use the same loopback `sos-web --port` server;
 only the terminal `/ws` route creates a Textual process. `/native/ws` creates one
 in-memory controller, not a process per connection or per sample session.
 
 The native development assets come from the execution checkout's
 `build-ai/web-dist`, not from an installed wheel. Build before starting/restarting
 the server. If the build is absent, `/native/` explains that with HTTP 503; the
-headless endpoint is still available. Vite's standalone gallery has no backend.
+headless endpoint is still available. Vite's standalone gallery has no backend;
+its production conversation components use bounded controller projections generated
+at build time. The build needs the web Python environment at `build-ai/web-venv`
+(or `SOS_WEB_PYTHON`) for Markdown and fixture generation.
 Packaging and changing the supported root route remain deferred.
 
 ## Shared rules
@@ -95,8 +99,12 @@ construction substep. Browsing that row still cannot validate anything.
 status, the canonical fragment and local view, fixture conversation/plan records,
 implementation steps/menu/progress, selected historical diff, Changes references,
 review records/proposal, capabilities and explicitly disabled execution actions.
-No widget is queried to assemble it. Raw content remains data for the forthcoming
-safe content renderer; clients must not execute tools or trust embedded markup.
+No widget is queried to assemble it. `sos_web.content` uses the existing Python
+Markdown engine with raw HTML disabled. User messages and tool arguments/results
+remain literal; HTTP(S) links alone are enabled, without credentials, and remote
+images are never loaded. Only this projector's `html` fields enter `SafeContent`.
+Objective Plans are attached using completed-turn identifiers, not proximity to a
+message. `discussion_readonly` comes from the controller, not a JS lifecycle rule.
 
 Discussion Activities and construction/validation parts carry lightweight detail
 references with counts, kinds and tool names/main-command/pattern labels. They do
@@ -106,7 +114,8 @@ not include reasoning bodies, tool arguments or results until requested:
 {"v":1,"id":2,"type":"detail","detail":"overview/discussion/overview-activity"}
 ```
 
-The response has `type: "detail"`, `detail` and copied `records`. References are
+The response has `type: "detail"`, `detail` and projected `records` with safe
+reasoning/compaction HTML or literal tool arguments/output and refusal metadata. References are
 scoped to the selected fixture/version. Late references after switching are
 rejected, not silently filled from current history. Fixtures are already in
 memory; this is deferred projection, not daemon pagination or disk-backed loading.
@@ -135,6 +144,26 @@ per key and thereafter owns all edits and attachment bytes. Switching view does
 not send or save them. Old versions and non-review inspection have no review draft.
 The comparison TUI retains its existing draft fields separately for compatibility.
 
+`WorkspaceMemory` holds drafts, open disclosures, detail cache and reading positions
+only for the lifetime of a page/connection. `LocalFiles` owns File objects separately:
+10 files per draft, 10 MiB per file, 25 MiB across the page. Duplicate files are ignored;
+folders are rejected. Only PNG/JPEG/GIF/WebP get local object-URL thumbnails. SVG/HTML
+are filenames, never embedded. Removing files, disconnecting or leaving the page
+revokes object URLs. No draft/file data enters WebSocket messages, URLs or storage.
+
+Native inputs keep Enter for newlines, browser paste and native selection/copy.
+Session-list arrows move focus only within the list; Enter opens the focused row.
+Drawers retain composer focus on pointer activation. Reading panes restore their
+per-view positions and follow growth only if the reader was already at the bottom.
+
+View fragments use `pushState` for UI navigation and `replaceState` for canonicalizing
+Back/Forward or pasted links. Correlated responses discard superseded navigation and
+detail replies; invalid links restore the previous canonical fragment. Reload restores
+only view state, never user drafts/files. Fixed fixture status drives the document title.
+Disconnection discards local drafts/files and exposes Restart preview; no retry or
+automatic reconnection occurs. Test notifications require explicit opt-in and a second
+explicit test action. Nothing announces synthetic task completion automatically.
+
 ## Checks
 
 Headless assertions: `test_presentation_core.py` (TUI), `test_controller.py` and
@@ -143,4 +172,11 @@ fixture defaults and isolation, invalid navigation, immutable history, deferred
 details, request bounds, origin validation and cleanup. IO/execution guards reject
 accidental terminal startup, daemon dependencies, commands and checkout reads.
 Existing fixture, browser-bridge, diff, workspace/progress and Changes-tree tests
-remain the behavior baseline; the native entry is not a claim of UI parity.
+remain the behavior baseline. `test_content.py` checks Markdown/link safety, literal
+content, turn association and lazy records. `browser_smoke.py --native` extends the
+existing real-Chromium runner with DOM inputs, focus, long-history scroll, planning,
+real delayed-response correlation and `native_browser_features` in `browser_features.py`.
+Artifacts stay in `build-ai/native-discussion-smoke`. `gallery_smoke.py` exercises
+the same components without a backend. Notification permission branches use an
+explicit API double because macOS headless Chromium is inconsistent; OS delivery
+remains unverified. These checks do not claim native Implement parity or human validation.

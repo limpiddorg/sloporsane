@@ -33,6 +33,17 @@ export interface ActivitySummary {
   id: string; count: number; kinds: string[];
   tools: { id: string; name: string; label: string; refused: boolean }[];
 }
+export interface ObjectivePlanView {
+  id: string; title: string; html: string; stack: string; branch: string;
+}
+export interface ConversationRecord {
+  id: string; role: string; kind: 'message' | 'activity' | 'compaction'; html: string;
+  footer: string; objective: ObjectivePlanView | null; detail?: ActivitySummary;
+}
+export type ActivityDetail =
+  | { kind: 'reasoning' | 'compaction'; id: string; html: string }
+  | { kind: 'tool'; id: string; name: string; label: string; arguments: string; output: string;
+      status: 'Running' | 'Complete' | 'Error' | 'Refused'; refused: boolean; confidence: string };
 export interface PartView {
   complete: boolean; reviewed: boolean; finalized: boolean; unnecessary: boolean;
   started: boolean; explanation: string; performance: string; activity: ActivitySummary;
@@ -67,15 +78,15 @@ export interface PreviewState {
   synthetic: true;
   sessions: SessionSummary[];
   session: Omit<SessionSummary, 'has_implementation'>;
-  view: { fragment: string; tab: 'discussion' | 'implement'; panel: Panel;
+  view: { fragment: string; tab: 'discussion' | 'implement'; panel: Panel; discussion_readonly: boolean;
     selection: { step: number; substep: number | null } | null; expanded: number[]; diff: number;
     review_open: boolean; explanations_visible: boolean };
   draft: { key: string; label: string; seed: string } | null;
-  messages: HistoryRecord[];
+  messages: ConversationRecord[];
   objective_plans: HistoryRecord[];
   objective_plan_turns: { message_id: string; objective_id: string; updated: boolean }[];
   implementation_branches: { id: string; objective_id: string }[];
-  planning: HistoryRecord | null;
+  planning: { html: string } | null;
   implementation: ImplementationView | null;
   capabilities: { review: boolean; conclusion: boolean; previous_version: boolean; next_version: boolean;
     previous_diff: boolean; next_diff: boolean };
@@ -83,7 +94,7 @@ export interface PreviewState {
 }
 export type ServerEnvelope = { v: 1; revision: number } & (
   | { type: 'state'; id: number | null; state: PreviewState; feedback: string }
-  | { type: 'detail'; id: number; detail: string; records: HistoryRecord[] }
+  | { type: 'detail'; id: number; detail: string; records: ActivityDetail[] }
   | { type: 'directory'; id: number; directory: DirectoryView }
   | { type: 'error'; id: number | null; error: string }
 );

@@ -6,6 +6,16 @@
   import Notice from './lib/Notice.svelte';
   import Pane from './lib/Pane.svelte';
   import PaneGroup from './lib/PaneGroup.svelte';
+  import Conversation from './lib/Conversation.svelte';
+  import PlanningPane from './lib/PlanningPane.svelte';
+  import ReadingPane from './lib/ReadingPane.svelte';
+  import { WorkspaceMemory } from './lib/workspace-memory.svelte';
+  import examples from 'virtual:sos-gallery';
+
+  const memory = new WorkspaceMemory();
+  for (const item of examples) memory.seed(item.state);
+  let fixtureIndex = $state(0);
+  let example = $derived(examples[fixtureIndex]);
 
   let selected = $state(0);
   let pressed = $state(false);
@@ -91,6 +101,30 @@
     <Pane id="busy" title="Busy composer">
       <Composer id="busy-draft" label="Next draft" busy hint="Editing remains available. Sending another message is unavailable." />
     </Pane>
+  </section>
+  <section id="conversation-examples" class="stack" aria-labelledby="conversation-examples-heading">
+    <h2 id="conversation-examples-heading">Fixture conversation components</h2>
+    <div class="controls">
+      {#each examples as item, index}
+        <Button aria-pressed={fixtureIndex === index} onclick={() => fixtureIndex = index}>{item.state.session.title}</Button>
+      {/each}
+    </div>
+    <div class="fixture-example">
+      <div class="discussion-column">
+        <ReadingPane viewKey={example.state.session.id} positions={memory.reading}>
+          <Conversation records={example.state.messages} {memory} load={async id => example.details[id]}
+            onimplementation={() => feedback = 'Open /native/ to navigate the existing implementation.'}
+            onunavailable={() => feedback = 'Preview only: no action was executed.'} />
+        </ReadingPane>
+        {#if example.state.draft}
+          <div class="composer-host"><Composer id="fixture-draft" label="Fixture discussion draft"
+            bind:value={memory.drafts[example.state.draft.key]} mode={example.state.session.mode}
+            onsubmit={() => feedback = 'Preview only: draft unchanged.'} /></div>
+        {/if}
+      </div>
+      {#if example.state.planning}<PlanningPane html={example.state.planning.html} session={example.state.session.id} {memory}
+        onimplement={() => feedback = 'Preview only: construction is unavailable.'} />{/if}
+    </div>
   </section>
   <footer class="secondary">System fonts · local assets · no shadows or gradients · reduced-motion aware. Full fixture parity remains pending.</footer>
 </main>

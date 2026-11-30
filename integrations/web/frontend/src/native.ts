@@ -1,6 +1,8 @@
 import { mount } from 'svelte';
 import 'virtual:sos-tokens.css';
 import './styles.css';
-import NativeContract from './NativeContract.svelte';
+import './content.css';
+import './native.css';
+import NativeApp from './NativeApp.svelte';
 
-mount(NativeContract, { target: document.getElementById('app')! });
+mount(NativeApp, { target: document.getElementById('app')! });

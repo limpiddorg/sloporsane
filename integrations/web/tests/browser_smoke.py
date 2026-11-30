@@ -6,6 +6,7 @@ terminal frames for text assertions and mouse coordinates, not as a browser subs
 """
 
 import asyncio
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -318,5 +319,245 @@ async def smoke():
     print(json.dumps(report, indent=2))
 
 
+async def native_smoke():
+    from playwright.async_api import expect
+    from browser_features import native_browser_features
+
+    artifacts = ROOT / "build-ai/native-discussion-smoke"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    origin = f"http://127.0.0.1:{port}"
+    report, errors, requests, sent, sockets = {}, [], [], [], []
+    held, received_frames = [], []
+    delay_session = None
+    with (artifacts / "server.log").open("w") as log:
+        server = subprocess.Popen([sys.executable, "-m", "sos_web", "--port", str(port)], cwd=ROOT,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdout=log, stderr=subprocess.STDOUT)
+        page = None
+        try:
+            async with async_playwright() as pw:
+                browser = await pw.chromium.launch(headless=True)
+                report["browser"] = browser.version
+                context = await browser.new_context(viewport={"width": 1440, "height": 900}, permissions=["clipboard-read", "clipboard-write"])
+                for _ in range(100):
+                    try:
+                        if (await context.request.get(origin + "/native/", timeout=500)).ok:
+                            break
+                    except Exception:
+                        pass
+                    assert server.poll() is None, "Native server exited"
+                    await asyncio.sleep(.05)
+                else:
+                    raise AssertionError("Native server did not start")
+                page = await context.new_page()
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+                page.on("request", lambda request: requests.append(request.url))
+                page.on("websocket", lambda ws: ws.on("framereceived", lambda payload: received_frames.append(payload)))
+
+                # Delay a real server reply, not a fabricated controller or DOM simulation.
+                async def route_socket(route):
+                    upstream = route.connect_to_server()
+                    sockets.append(route)
+                    def received(payload):
+                        envelope = json.loads(payload)
+                        if envelope.get("id") is not None and envelope.get("type") == "state" and envelope["state"]["session"]["id"] == delay_session:
+                            held.append((route, payload))
+                        else:
+                            route.send(payload)
+                    upstream.on_message(received)
+                    def sending(payload):
+                        sent.append(json.loads(payload))
+                        upstream.send(payload)
+                    route.on_message(sending)
+                await page.route_web_socket("**/native/ws", route_socket)
+                started = time.monotonic()
+                await page.goto(origin + "/native/")
+                await expect(page.get_by_role("button", name="Objective plan · updated", exact=False)).to_be_visible()
+                report["usable_ms"] = round((time.monotonic() - started) * 1000)
+                assert not children(server), "Native route launched a child process"
+                assert not any(item["type"] == "detail" for item in sent)
+                rows = page.get_by_role("navigation", name="Session list", exact=True)
+                await expect(rows.get_by_role("button")).to_have_count(12)
+                await expect(page.locator(".planning-pane")).to_have_count(0)
+
+                draft = page.get_by_label("Discussion draft", exact=True)
+                await draft.fill("Browser draft")
+                await draft.press("End")
+                await draft.press("Enter")
+                await draft.press_sequentially("Second line")
+                await page.evaluate("navigator.clipboard.writeText(' + pasted')")
+                modifier = "Meta" if sys.platform == "darwin" else "Control"
+                await page.keyboard.press(modifier + "+v")
+                await expect(draft).to_have_value("Browser draft\nSecond line + pasted")
+                await page.get_by_role("button", name="Send", exact=True).click()
+                await expect(page.locator("#browser-status")).to_contain_text("Preview only")
+                await expect(draft).to_have_value("Browser draft\nSecond line + pasted")
+                await draft.focus()
+                await page.keyboard.press(modifier + "+a")
+                await page.keyboard.press(modifier + "+c")
+                assert "Second line + pasted" in await page.evaluate("navigator.clipboard.readText()")
+                activity = page.get_by_role("button", name="Activity", exact=True)
+                await activity.click()
+                await expect(draft).to_be_focused()
+                tool = page.get_by_role("button", name="grep · def search · Complete", exact=False)
+                await expect(tool).to_be_visible()
+                assert len([item for item in sent if item["type"] == "detail"]) == 1
+                await tool.click()
+                await expect(draft).to_be_focused()
+                await expect(page.locator(".tool-text").last).to_contain_text("src/search.py:12")
+                await page.get_by_role('region', name='Conversation history', exact=True).evaluate('el => el.scrollTop = el.scrollHeight')
+                await page.get_by_role("button", name="Objective plan · updated", exact=False).click()
+                await page.wait_for_function("Math.abs(document.querySelector('.reading-pane').scrollHeight - document.querySelector('.reading-pane').clientHeight - document.querySelector('.reading-pane').scrollTop) < 3")
+                await expect(draft).to_be_focused()
+                await expect(page.get_by_role("heading", name="Goal", exact=True)).to_be_visible()
+                await page.screenshot(path=artifacts / "discussion-drawers.png")
+                await rows.get_by_role("button", name="Check keyboard navigation").click()
+                await expect(page.locator("#draft-label")).to_contain_text("Check keyboard navigation")
+                await rows.get_by_role("button", name="Plan the search experience").click()
+                await expect(draft).to_have_value("Browser draft\nSecond line + pasted")
+                await expect(tool).to_have_attribute("aria-expanded", "true")
+                assert len([item for item in sent if item["type"] == "detail"]) == 1
+                await rows.get_by_role("button", name="Plan the search experience").focus()
+                await page.keyboard.press("ArrowDown")
+                await expect(rows.get_by_role("button", name="Improve search results")).to_be_focused()
+                await page.keyboard.press("Enter")
+                await expect(page.get_by_role("button", name="Implementation", exact=True)).to_be_visible()
+                await expect(draft).to_be_disabled()
+                await page.get_by_role("button", name="Implementation", exact=True).click()
+                await expect(page.locator(".inspection-placeholder")).to_be_visible()
+
+                await rows.get_by_role("button", name="Review a refused action").click()
+                await page.get_by_role("button", name="Activity", exact=True).click()
+                await page.get_by_role("button", name="bash · Confidence 70%", exact=False).click()
+                await expect(page.get_by_text("Sample refusal: no command was executed.", exact=True)).to_be_visible()
+                await page.get_by_role("button", name="Approve", exact=True).click()
+                await expect(page.locator("#browser-status")).to_contain_text("Preview only")
+                assert "Needs attention" in await page.title()
+
+                started = time.monotonic()
+                await rows.get_by_role("button", name="Slop · Long conversation").click()
+                await expect(page.locator(".conversation-message")).to_have_count(80)
+                report["long_history_ms"] = round((time.monotonic() - started) * 1000)
+                await expect(page.get_by_role("button", name="Activity", exact=True)).to_have_count(40)
+                await expect(page.locator(".rich-content table")).to_have_count(40)
+                await expect(page.locator(".rich-content pre code")).to_have_count(40)
+                pane = page.get_by_role("region", name="Conversation history", exact=True)
+                await pane.evaluate("el => el.scrollTop = 0")
+                await page.get_by_role('button', name='Activity', exact=True).first.click()
+                await expect(page.get_by_role('button', name='read · /preview/integrations/tui/src/sos_tui/app.py · Complete', exact=False).first).to_be_visible()
+                assert await pane.evaluate("el => el.scrollTop") < 3
+                await pane.evaluate("el => el.scrollTop = 1000")
+                await page.wait_for_function("document.querySelector('.reading-pane').scrollTop === 1000")
+                await rows.get_by_role("button", name="Check keyboard navigation").click()
+                await expect(page.locator("#draft-label")).to_contain_text("Check keyboard navigation")
+                await rows.get_by_role("button", name="Slop · Long conversation").click()
+                await page.wait_for_function("Math.abs(document.querySelector('.reading-pane').scrollTop - 1000) < 2")
+                await page.get_by_role("button", name="Compaction", exact=False).click()
+                await expect(page.get_by_role("heading", name="Conversation checkpoint")).to_be_visible()
+                before = await pane.evaluate("el => el.scrollTop")
+                await draft.focus()
+                await page.get_by_role("button", name="Compaction", exact=False).click()
+                await expect(draft).to_be_focused()
+                assert abs(await pane.evaluate("el => el.scrollTop") - before) < 3
+                paragraph = page.locator(".conversation-message .rich-content p").last
+                await paragraph.click(click_count=3)
+                await page.keyboard.press(modifier + "+c")
+                assert "Next, compare" in await page.evaluate("navigator.clipboard.readText()")
+
+                for title in ("Sane · Discussion", "Sane · Plan draft"):
+                    await rows.get_by_role("button", name=title).click()
+                    await expect(page.locator("#draft-label")).to_contain_text(title)
+                    if title == "Sane · Discussion":
+                        await expect(page.locator(".planning-pane")).to_have_count(0)
+                        await expect(page.get_by_role("button", name="Objective plan", exact=False)).to_have_count(0)
+                    else:
+                        await expect(page.locator(".planning-pane")).to_be_visible()
+                        assert await page.get_by_role('region', name='Implementation plan content').evaluate('el => el.scrollTop') == 0
+                        await expect(draft).to_be_editable()
+                        await draft.fill("Planning draft stays local")
+                        await page.locator(".planning-pane").get_by_role("button", name="Implement", exact=True).click()
+                        await expect(draft).to_be_focused()
+                        await expect(draft).to_have_value("Planning draft stays local")
+                        await expect(page.locator("#browser-status")).to_contain_text("Preview only")
+                        await page.get_by_role('region', name='Implementation plan content').evaluate('el => el.scrollTop = 0')
+                    for width, height in ((1440, 900), (1100, 720)):
+                        await page.set_viewport_size({"width": width, "height": height})
+                        layout = await page.evaluate("""() => ({
+                            overflow: document.documentElement.scrollWidth > innerWidth,
+                            clipped: [...document.querySelectorAll('.control, textarea')].filter(el => {
+                                const r = el.getBoundingClientRect(); return r.width && (r.right > innerWidth + 1 || r.x < -1 || el.scrollWidth > el.clientWidth + 1);
+                            }).map(el => el.textContent),
+                            historyHeight: document.querySelector('.reading-pane').clientHeight
+                        })""")
+                        assert not layout["overflow"] and not layout["clipped"] and layout["historyHeight"] > 100, layout
+                        if title == 'Sane · Plan draft':
+                            await page.wait_for_function("document.querySelector('.planning-pane .reading-pane').scrollTop === 0")
+                        await page.screenshot(path=artifacts / f"{title.split(' · ')[1].replace(' ', '-')}-{width}.png")
+                await page.set_viewport_size({"width": 1440, "height": 900})
+
+                delay_session = "checks"
+                await rows.get_by_role("button", name="Check keyboard navigation").click()
+                await until(lambda: bool(held), "real delayed state reply")
+                await rows.get_by_role("button", name="Review a refused action").click()
+                await expect(page.locator("#draft-label")).to_contain_text("Review a refused action")
+                for route, payload in held:
+                    route.send(payload)
+                await until(lambda: all(payload in received_frames for _, payload in held), 'delayed reply delivered to the browser')
+                delay_session = None
+                await expect(page.locator("#draft-label")).to_contain_text("Review a refused action")
+                await native_browser_features(page, origin, artifacts)
+                report["browser_features"] = "DOM inputs, limits, isolation, no-upload, history/reload and notification API branches"
+                await page.get_by_role("button", name="New session", exact=True).click()
+                await expect(page.locator("#draft-label")).to_contain_text("New session 1")
+                await draft.fill("Discard on disconnect")
+                async with page.expect_file_chooser() as chooser:
+                    await page.get_by_role("button", name="Attach files", exact=True).click()
+                await (await chooser.value).set_files({"name": "local.png", "mimeType": "image/png", "buffer": b"not a valid image"})
+                await expect(page.locator('.attachment')).to_have_count(1)
+                await page.evaluate("() => { window.revoked = 0; const revoke = URL.revokeObjectURL.bind(URL); URL.revokeObjectURL = url => { window.revoked++; revoke(url); }; }")
+                connections = len(sockets)
+                await page.get_by_role("button", name="Disconnect preview", exact=True).click()
+                await expect(page.get_by_role("button", name="Restart preview", exact=True)).to_be_visible()
+                await expect(page.locator(".attachment")).to_have_count(0)
+                assert await page.evaluate("revoked") == 1
+                assert len(sockets) == connections
+                await page.get_by_role("button", name="Restart preview", exact=True).click()
+                await expect(page.locator("#draft-label")).to_contain_text("New session 1")
+                await expect(draft).to_have_value("")
+                assert len(sockets) == connections + 1
+                unavailable = await context.new_page()
+                await unavailable.add_init_script("delete window.Notification")
+                await unavailable.goto(origin + "/native/")
+                await expect(unavailable.get_by_role("button", name="Notifications unavailable", exact=True)).to_be_disabled()
+                await unavailable.close()
+                assert not children(server)
+                assert 'terminal' in await (await context.request.get(origin)).text()
+                assert all(url.startswith(origin + "/") or url.startswith(f"blob:{origin}/") for url in requests), requests
+                assert not errors, errors
+                server.terminate()
+                await until(lambda: server.poll() is not None, "native server shutdown")
+                await expect(page.get_by_role("button", name="Restart preview", exact=True)).to_be_visible()
+                report.update(result="passed", errors=errors, requests=sorted(set(requests)), native_child_processes=0,
+                              notifications="Permission/API branches tested; OS delivery unverified")
+                await browser.close()
+        except BaseException:
+            print("Native browser errors:", errors)
+            with suppress(Exception):
+                if page:
+                    await page.screenshot(path=artifacts / "failure.png")
+                    (artifacts / "failure.html").write_text(await page.content())
+            raise
+        finally:
+            if server.poll() is None:
+                server.terminate()
+                server.wait(timeout=10)
+            (artifacts / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report, indent=2))
+
+
 if __name__ == "__main__":
-    asyncio.run(asyncio.wait_for(smoke(), timeout=180))
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(ROOT / "build-ai/playwright"))
+    asyncio.run(asyncio.wait_for(native_smoke() if "--native" in sys.argv else smoke(), timeout=180))

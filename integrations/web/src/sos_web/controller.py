@@ -10,6 +10,7 @@ from .client import PREVIEW_ONLY
 from .fixtures import SessionFixture, sample_sessions
 from .urls import parse_view, resolve_view
 from .view_state import SessionView
+from .content import project_messages, project_activity, render_markdown, text_content
 
 MAX_LOCAL_SESSIONS = 100
 UNAVAILABLE_ACTIONS = {"send", "approve", "validate", "cancel", "continue", "accept", "decline", "close", "settings", "implement"}
@@ -303,7 +304,7 @@ class PreviewController:
         self.snapshot()  # Authorize only references from the current fixture/version.
         if key not in self.details:
             raise ValueError("This fixture detail is unavailable.")
-        return deepcopy(self.details[key])
+        return project_activity(self.details[key])
 
     def directory(self, snapshot, path, show_all=False):
         changes = self._changes()
@@ -347,13 +348,15 @@ class PreviewController:
                     "has_implementation": bool(item.branch_id)} for item in self.sessions.values()],
             "session": {"id": fixture.id, "title": fixture.title, "mode": fixture.mode, "status": fixture.status},
             "view": {"fragment": "#" + urlencode(fields), "tab": view.tab,
+                "discussion_readonly": fixture.implementation is not None,
                 "selection": {"step": view.selection[0] + 1, "substep": view.selection[1] + 1 if view.selection[1] >= 0 else None} if view.selection else None,
                 "panel": "plan" if view.plan_visible else "conclusion" if view.conclusion_visible else "step",
                 "expanded": sorted(index + 1 for index in view.expanded), "diff": view.diff_index,
                 "review_open": view.chat_open, "explanations_visible": view.explanations_visible},
-            "draft": draft, "messages": self._messages(fixture.messages), "objective_plans": deepcopy(info["objective_plans"]),
+            "draft": draft, "messages": project_messages(self._messages(fixture.messages), info), "objective_plans": deepcopy(info["objective_plans"]),
             "objective_plan_turns": deepcopy(info["objective_plan_turns"]), "implementation_branches": deepcopy(info["implementation_branches"]),
-            "planning": deepcopy(fixture.implementation_plan), "implementation": self._implementation_view(),
+            "planning": dict(deepcopy(fixture.implementation_plan), html=render_markdown(text_content(fixture.implementation_plan))) if fixture.implementation_plan else None,
+            "implementation": self._implementation_view(),
             "capabilities": {"review": bool(review), "conclusion": rules.conclusion_available(state),
                 "previous_version": bool(state and view.version_index > 0), "next_version": bool(state and view.version_index < len(fixture.versions)),
                 "previous_diff": view.diff_index > 1, "next_diff": view.diff_index < len(self._zones())},

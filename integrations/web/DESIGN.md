@@ -91,18 +91,18 @@ The native column is a reuse map, not a claim that all workflows are implemented
 
 | Surface | Textual / existing preview source | Native component boundary | Existing regression coverage |
 | --- | --- | --- | --- |
-| Sessions, two-line status, new preview | `web/src/sos_web/sessions.py`, `app.py` | `SessionRow`, `Pane`, `Button`; shell later | web `test_launcher.py` sidebar checks; `test_sessions.py` switching and sidebar keys |
-| Discussion and mode composer | `app.py`, `message_input.py`, `mode_button.py`, `user_message.py` | `Composer`, `Button`, `Notice`; messages later | `test_mode_button.py`, `test_paste_blocks.py`, `test_copy_selection.py`; web `test_preview.py` draft preservation |
-| Markdown, code, tables | `response_markdown.py`, `code_colors.py` | safe content renderer later, inside `Pane` | `test_code_colors.py`, `test_quotes.py`; web `browser_smoke.py` long Slop history |
-| Activity, tools, refusals, compaction | `turn_activity.py`, `chat_collapsible.py`, `tool_view.py`, `manual_approval.py` | `Drawer`, `Notice`; lazy content adapters later | `test_history_details.py`, `test_drawer_indentation.py`, `test_manual_approval.py`; web `test_sessions.py` lazy refusal |
-| Per-turn Objective Plans | `objective_drawer.py`, `objective_workspace.py`, `objective_plan.py` | `Drawer`; Objective Plan content later | `test_objective_drawers.py`, `test_objective_drawers_e2e.py`; web `test_sessions.py` existing link |
-| Split implementation planning | `implementation.py`, `implementation_plan.py`, `discussion_preview.py` | `Pane`, `PaneGroup`, `Composer`; planning later | `test_objective_workspace.py`; web `test_sessions.py` Sane stages |
+| Sessions, two-line status, new preview | `web/src/sos_web/sessions.py`, `app.py` | `NativeApp`, `SessionSidebar`, `SessionRow` | web `test_launcher.py`, `test_sessions.py`; `browser_smoke.py --native` |
+| Discussion and mode composer | `app.py`, `message_input.py`, `mode_button.py`, `user_message.py` | `Conversation`, `Composer`, `WorkspaceMemory` | `test_mode_button.py`, `test_paste_blocks.py`, `test_copy_selection.py`; native smoke draft/clipboard checks |
+| Markdown, code, tables | `response_markdown.py`, `code_colors.py` | `sos_web.content`, `SafeContent` (plain readable code, no syntax recoloring) | web `test_content.py`, native smoke long Slop history |
+| Activity, tools, refusals, compaction | `turn_activity.py`, `chat_collapsible.py`, `tool_view.py`, `manual_approval.py` | `Activity`, `ToolDetails`, `Drawer` | `test_history_details.py`, `test_manual_approval.py`; native smoke lazy/refusal checks |
+| Per-turn Objective Plans | `objective_drawer.py`, `objective_workspace.py`, `objective_plan.py` | `ObjectivePlan`, Python completed-turn association | `test_objective_drawers.py`; web `test_content.py`, native smoke existing link |
+| Split implementation planning | `implementation.py`, `implementation_plan.py`, `discussion_preview.py` | `PlanningPane`, `Conversation`, `Composer` | `test_objective_workspace.py`; native smoke planning-only fixture |
 | Versions, steps, progress, conclusion | `implementation_workspace.py`, `implementation_step_list.py`, `implementation_step_view.py` | `Button`, `Pane`, `Notice`; menu/progress later | `test_implementation_workspace.py`; web `test_browser.py` archive/plan/conclusion round trips |
 | Historical code and explanations | `implementation_code.py`, `historical_document.py` | `Pane`, `Drawer`; historical diff later | `test_implementation_diff_order.py`, `test_historical_document.py`; web `test_sessions.py` diff selection |
 | Shallow Changes tree | `implementation_changes_tree.py` | historical tree later | `test_implementation_changes_tree.py`; web `test_sessions.py` snapshot directories |
 | Review, correction, human validation | `implementation_review_chat.py`, `implementation_revision_plan.py`, `confirmation_bar.py` | `Composer`, `Notice`, `Button`; review later | `test_implementation_workspace.py`, `test_confirmation_bar.py`; web `test_preview.py` unavailable actions |
 | Focus, scroll and responsive layout | `stable_scroll.py`, `turn_navigation.py`, `ui_host.py` | native DOM focus/scroll, `PaneGroup` | `test_stable_scroll.py`, `test_chat_scroll.py`; web `browser_smoke.py` 1440/1100 resizing |
-| Local attachments, URL/title, test notifications | `web/src/sos_web/browser.py`, `static/browser.js` | browser-local integrations later | web `test_browser.py`, `browser_features.py` |
+| Local attachments, URL/title, test notifications | `web/src/sos_web/browser.py`, `static/browser.js` | `BrowserTools`, `LocalFiles`, `NativeApp`, `PreviewConnection` | web `test_browser.py`, native `browser_features.py` scenarios |
 
 The workbench imports the production primitives directly from `frontend/src/lib`.
 Add compound examples there only when their actual workflow components arrive;
@@ -113,18 +113,20 @@ do not duplicate the fixture controller or build a general widget framework.
 All twelve records in `sos_web.fixtures` are independent snapshots, not stages of
 a live simulation. Baseline coverage is in web `test_sessions.py`,
 `test_preview.py`, `test_browser.py`, `browser_smoke.py` and `browser_features.py`.
-Native workflow parity remains **pending** until those workflows are integrated.
-The foundation gallery alone does not complete any row.
+Native Discussion/planning coverage is exercised by `browser_smoke.py --native`.
+Implement inspection and overall twelve-session parity remain **pending**. The
+foundation gallery alone does not complete any row, and technical checks do not
+grant human validation.
 
 | Fixture ID | Required observable parity | Native status |
 | --- | --- | --- |
-| `overview` | Full-width discussion, lazy Activity/tool detail, updated Objective Plan drawer and existing Implementation link | Pending |
+| `overview` | Full-width discussion, lazy Activity/tool detail, updated Objective Plan drawer; existing Implementation link on a fixture with a branch | Discussion covered (link checked on `building`) |
 | `building` | Running label, steps/substeps, Changes, historical hunks and explanations, unavailable cancel without mutation | Pending |
-| `checks` | Independent running label and retained draft; switching cannot affect `building` | Pending |
-| `attention` | Lazy Refused tools section, immutable history, unavailable approval | Pending |
-| `slop-long` | 40 full synthetic turns/Activities, Markdown/code/table, compaction, multiline draft and stable reading position | Pending |
-| `sane-discussion` | No plan drawer before a plan exists; full-width discussion | Pending |
-| `sane-planning` | Planning-only split pane, editable draft, no constructed steps; unavailable Implement | Pending |
+| `checks` | Independent running label and retained draft; switching cannot affect `building` | Discussion covered |
+| `attention` | Lazy Refused tools section, immutable history, unavailable approval | Discussion covered |
+| `slop-long` | 40 full synthetic turns/Activities, Markdown/code/table, compaction, multiline draft and stable reading position | Discussion covered |
+| `sane-discussion` | No plan drawer before a plan exists; full-width discussion | Discussion covered |
+| `sane-planning` | Planning-only split pane, editable draft, no constructed steps; unavailable Implement | Planning covered |
 | `sane-validation` | Finalized substeps, separate technical-validation Activity/progress, not human approval | Pending |
 | `sane-review` | Historical diff, eligible review draft, correction proposal; no real approval | Pending |
 | `sane-corrections` | Whole versions 1/2 with different negative-limit content, stable hunk selection and read-only old version | Pending |
@@ -134,5 +136,8 @@ The foundation gallery alone does not complete any row.
 Cross-cutting parity: local-only drafts/attachments, bounded fragments and browser
 Back/Forward/reload, explicit test notifications, no automatic completion events,
 no daemon/auth/storage/reconnection. File bytes must never enter the protocol.
-Foundation validation covers only token compatibility, contrast, reusable states,
-keyboard focus, reduced motion and the two established desktop viewports.
+Foundation validation covers token compatibility, contrast, reusable states,
+keyboard focus and reduced motion. Native Discussion/planning checks add the two
+desktop layouts, draft/attachment isolation, clipboard input, lazy details, view
+history, explicit restart and notification API branches. Review attachment context
+and Implement keyboard/inspection parity remain for the later workflow step.

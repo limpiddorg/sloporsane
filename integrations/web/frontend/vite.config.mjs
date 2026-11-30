@@ -17,6 +17,7 @@ const svelteAliases = Object.entries(require('svelte/package.json').exports).fla
 const tokenSource = join(root, 'integrations/tui/src/sos_tui/visual_tokens.py');
 const tokenAdapter = join(root, 'integrations/web/src/sos_web/design_tokens.py');
 const tokenId = '\0virtual:sos-tokens.css';
+const fixtureId = '\0virtual:sos-gallery';
 
 export default {
   root: frontend,
@@ -25,6 +26,21 @@ export default {
   cacheDir: join(root, 'build-ai/web-frontend/vite-cache'),
   resolve: { alias: svelteAliases },
   plugins: [
+    {
+      name: 'sos-gallery-fixtures',
+      resolveId(id) { if (id === 'virtual:sos-gallery') return fixtureId; },
+      load(id) {
+        if (id !== fixtureId) return;
+        for (const file of ['fixtures.py', 'controller.py', 'content.py', 'gallery_data.py']) {
+          this.addWatchFile(join(root, 'integrations/web/src/sos_web', file));
+        }
+        const data = execFileSync(process.env.SOS_WEB_PYTHON || join(root, 'build-ai/web-venv/bin/python'), ['-m', 'sos_web.gallery_data'], {
+          encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1',
+            PYTHONPATH: [join(root, 'integrations/tui/src'), join(root, 'integrations/web/src')].join(delimiter) },
+        });
+        return `export default ${data};`;
+      },
+    },
     {
       name: 'sos-visual-tokens',
       resolveId(id) { if (id === 'virtual:sos-tokens.css') return tokenId; },

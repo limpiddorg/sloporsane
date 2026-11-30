@@ -76,7 +76,7 @@ async def smoke():
                 await draft.fill("Native draft")
                 await draft.press("Enter")
                 await draft.press_sequentially("Second line")
-                activity = page.get_by_role("button", name="Activity", exact=True)
+                activity = page.locator('#activity-toggle')
                 await expect(page.locator("#activity-content pre")).to_have_count(0)
                 await activity.click()
                 await expect(draft).to_be_focused()
@@ -130,6 +130,15 @@ async def smoke():
                     assert not layout["overflow"] and not layout["clipped"] and not layout["effects"], layout
                     report["viewports"].append({"width": width, "height": height, **layout})
                     await page.screenshot(path=ARTIFACTS / f"gallery-{width}.png", full_page=True)
+                examples = page.locator('#conversation-examples')
+                await examples.get_by_role('button', name='Activity', exact=True).click()
+                await expect(examples.get_by_role('button', name='grep · def search · Complete', exact=False)).to_be_visible()
+                await examples.get_by_role('button', name='Review a refused action', exact=True).click()
+                await examples.get_by_role('button', name='Activity', exact=True).click()
+                await expect(examples.get_by_role('heading', name='Refused tools', exact=True)).to_be_visible()
+                await examples.get_by_role('button', name='Sane · Plan draft', exact=True).click()
+                await expect(examples.locator('.planning-pane')).to_be_visible()
+                await expect(examples.get_by_label('Fixture discussion draft', exact=True)).to_be_editable()
                 assert not errors, errors
                 assert not websockets, websockets
                 assert requests and all(url.startswith(origin + "/") for url in requests), requests
@@ -138,6 +147,8 @@ async def smoke():
                 report["result"] = "passed"
                 await browser.close()
         finally:
+            if errors:
+                print("Gallery browser errors:", errors)
             server.terminate()
             server.wait(timeout=5)
     (ARTIFACTS / "report.json").write_text(json.dumps(report, indent=2) + "\n")
