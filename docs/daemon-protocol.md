@@ -1,9 +1,21 @@
 # Daemon protocol — first session implementation
 
-Transport: Unix stream socket, one JSON object per line (JSONL). The daemon sends
+Local transport: Unix stream socket, one JSON object per line (JSONL).
+The opt-in [remote listener](remote-daemon.md) uses WebSocket with one JSON
+object per text message, authenticated at the HTTP upgrade. The daemon sends
 `{"type":"daemon.ready","protocolVersion":7}` on connection. This does not create
 a session. Incoming frames are limited to 16 MiB. Malformed requests close the
 connection; valid requests that fail return `request.failed` with an error string.
+On WebSocket connections, `daemon.ready.info.workspace` is the daemon's launch
+workspace. Remote `session.new` returns to this workspace, and a first message
+creates a session there. Client-supplied workspace fields do not override it.
+`session.attach` still opens the recorded workspace of the selected session.
+When `session.attach` takes over a detached live context, `session.attached`
+includes `live`: `executing`, `permission` and `question` (the original request
+events or null), and `implementation` if a run is loaded. This state and the
+history page precede subsequent live events on the wire. Never replay an
+unacknowledged mutation after reconnecting. Cold attach uses durable recovery
+and does not restore an old in-memory permission or question.
 MCP field validation failures instead return a generic `request.failed` without
 echoing credential-bearing parse diagnostics or closing the connection.
 

@@ -1,5 +1,19 @@
 #include "integration.hpp"
 #include "../transport/await_future.hpp"
+#include <asio/co_spawn.hpp>
+#include <iostream>
+
+void Integration::restoreWorkspaceMcps(const std::filesystem::path& workspace) {
+    auto restoration = mcps->restoreInBackground(workspace);
+    mcpRestoring = true;
+    asio::co_spawn(io, reportMcpRestoration(std::move(restoration), workspace),
+        [self = shared_from_this()](std::exception_ptr error) {
+            if (error && !self->closing) {
+                try { std::rethrow_exception(error); }
+                catch (const std::exception& exception) { std::cerr << "[sosd] MCP restore notification failed: " << exception.what() << '\n'; }
+            }
+        });
+}
 
 asio::awaitable<void> Integration::reportMcpRestoration(std::shared_future<void> restoration, std::filesystem::path workspace) {
     co_await awaitFuture(restoration);
@@ -39,6 +53,8 @@ asio::awaitable<nlohmann::json> Integration::handleMcp(const IntegrationRequest&
 }
 
 asio::awaitable<nlohmann::json> Integration::startMcpOAuth(const IntegrationRequest& request) {
+    if (peer && peer->isRemote())
+        throw std::logic_error("MCP browser authorization requires a local SOS integration on the daemon host.");
     if (mcpOAuth) throw std::runtime_error("MCP OAuth is already in progress");
     mcpCancellation = std::make_shared<std::atomic<bool>>(false);
     auto job = std::async(std::launch::async, [connections = mcps, workspace = session ? session->getInfo().configurationDirectory() : permissions->root(),

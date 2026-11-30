@@ -1,0 +1,83 @@
+#ifndef SOS_INTEGRATION_PEER_HPP
+#define SOS_INTEGRATION_PEER_HPP
+
+#include "../config.hpp"
+#include "../transport/message_channel.hpp"
+#include <asio/steady_timer.hpp>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+
+struct IntegrationHealthSettings {
+    std::chrono::milliseconds interval = daemon_config::INTEGRATION_PING_INTERVAL;
+    std::chrono::milliseconds timeout = daemon_config::INTEGRATION_PONG_TIMEOUT;
+};
+
+class Integration;
+
+// Transport lifetime is independent of the session worker and its mailbox.
+class IntegrationPeer : public std::enable_shared_from_this<IntegrationPeer> {
+public:
+    IntegrationPeer(asio::any_io_executor executor, std::unique_ptr<MessageChannel> channel, IntegrationHealthSettings health)
+        : channel(std::move(channel)), health(health), timer(executor) {
+        if (health.interval.count() <= 0 || health.timeout.count() <= 0)
+            throw std::invalid_argument("Integration health durations must be positive");
+    }
+
+    bool isRemote() const { return channel->isRemote(); }
+    bool pingDue() const { return due; }
+    std::weak_ptr<Integration> owner;
+    asio::awaitable<std::optional<nlohmann::json>> receive() { return channel->receive(); }
+    asio::awaitable<void> send(nlohmann::json message) { return channel->send(std::move(message)); }
+
+    void close() {
+        if (closed) return;
+        closed = true;
+        timer.cancel();
+        channel->close();
+    }
+
+    void start(std::function<void()> ping, std::function<void()> expired) {
+        onPing = std::move(ping);
+        onExpired = std::move(expired);
+        schedule();
+    }
+
+    void acknowledge(const std::string& id) {
+        if (expected.empty() || id != expected) return;
+        expected.clear();
+        schedule();
+    }
+
+    nlohmann::json makePing() {
+        due = false;
+        expected = std::to_string(++sequence);
+        timer.expires_after(health.timeout);
+        timer.async_wait([self = shared_from_this()](const asio::error_code& error) {
+            if (!error && !self->closed && !self->expected.empty()) self->onExpired();
+        });
+        return {{"type", "integration.ping"}, {"pingId", expected}};
+    }
+
+private:
+    void schedule() {
+        if (closed) return;
+        timer.expires_after(health.interval);
+        timer.async_wait([self = shared_from_this()](const asio::error_code& error) {
+            if (!error && !self->closed) {
+                self->due = true;
+                self->onPing();
+            }
+        });
+    }
+
+    std::unique_ptr<MessageChannel> channel;
+    IntegrationHealthSettings health;
+    asio::steady_timer timer;
+    std::function<void()> onPing, onExpired;
+    std::uint64_t sequence = 0;
+    std::string expected;
+    bool due = false, closed = false;
+};
+
+#endif // SOS_INTEGRATION_PEER_HPP

@@ -1,0 +1,25 @@
+services:
+  sosd:
+    build:
+      context: ..
+      dockerfile: dev/Dockerfile
+    init: true
+    command: ["--remote-port", "8765", "--workspace", "${SOS_DEV_WORKSPACE:-/workspaces}"]
+    ports:
+      # nginx shares this service's network namespace; only TLS is published.
+      - "${SOS_DEV_BIND:-127.0.0.1}:${SOS_DEV_PORT:-8443}:8443"
+    volumes:
+      - sos-home:/home/sos
+      - "${SOS_DEV_WORKSPACES:-./workspaces}:/workspaces"
+
+  nginx:
+    image: nginx:1.28-alpine
+    network_mode: service:sosd
+    depends_on:
+      - sosd
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - "${SOS_DEV_TLS_DIR:-./.local/tls}:/etc/nginx/tls:ro"
+
+volumes:
+  sos-home:

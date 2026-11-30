@@ -26,6 +26,7 @@ class ConnectScreen(DialogScreen):
     #connect-provider-picker { margin: 1 0; }
     #connect-method-picker { margin-bottom: 1; }
     #connect-providers, #connect-methods { height: auto; max-height: 9; }
+    #connect-remote-auth-note { display: none; }
     #connect-details { max-height: 8; overflow-y: auto;
         scrollbar-size: 1 1; scrollbar-color: $muted; scrollbar-background: $background; }
     #connect-help { margin-top: 1; }
@@ -47,8 +48,9 @@ class ConnectScreen(DialogScreen):
             super().__init__()
             self.screen = screen
 
-    def __init__(self) -> None:
+    def __init__(self, *, remote: bool = False) -> None:
         super().__init__()
+        self.remote = remote
         self.providers: dict[str, dict[str, Any]] = {}
         self.provider = ""
         self.method = ""
@@ -70,6 +72,9 @@ class ConnectScreen(DialogScreen):
                 yield Static("Connection method", id="connect-method-label", classes="popup-columns")
                 yield Rule(line_style="solid", classes="popup-separator")
                 yield OptionList(id="connect-methods", classes="popup-list")
+                if self.remote:
+                    yield Static("Browser authorization is unavailable in Remote mode. Choose Device code instead.",
+                                 id="connect-remote-auth-note", classes="popup-status")
             yield Static("Name", id="connect-name-label", classes="popup-section")
             yield Input(id="connect-name", placeholder="My provider")
             yield Static("Base URL", id="connect-url-label", classes="popup-section")
@@ -111,6 +116,8 @@ class ConnectScreen(DialogScreen):
         if event.option_list.id == "connect-providers":
             self.choose_provider(str(event.option.id))
         else:
+            if self.method_unavailable(event.option_id):
+                return
             if self.authenticated and self.method == str(event.option.id):
                 self.submit()
                 return
@@ -124,11 +131,17 @@ class ConnectScreen(DialogScreen):
             methods.extend([("browser", "ChatGPT / Codex — Browser"), ("device", "ChatGPT / Codex — Device code")])
         methods.append(("api", "API key"))
         active = self.providers[self.provider].get("auth_method")
-        return [self.connection_option(label, method, active == method) for method, label in methods]
+        return [self.connection_option(label, method, active == method,
+                                       unavailable=self.method_unavailable(method)) for method, label in methods]
+
+    def method_unavailable(self, method: str | None) -> bool:
+        return self.remote and method == "browser"
 
     @staticmethod
-    def connection_option(label: str, identifier: str, connected: bool) -> Option:
-        return Option(dialog_row(label, "Connected" if connected else ""), id=identifier)
+    def connection_option(label: str, identifier: str, connected: bool, *, unavailable: bool = False) -> Option:
+        # Unavailable methods can still be highlighted to reveal their explanation.
+        status = "Connected" if connected else ""
+        return Option(dialog_row(label, status, label_style="dim" if unavailable else ""), id=identifier)
 
     def refresh_provider_options(self) -> None:
         options = self.query_one("#connect-providers", OptionList)
@@ -165,7 +178,10 @@ class ConnectScreen(DialogScreen):
         methods = self.query_one("#connect-methods", OptionList)
         methods.clear_options().add_options(options)
         active = self.providers[provider].get("auth_method")
-        methods.highlighted = next((i for i, option in enumerate(options) if option.id == active), 0)
+        methods.highlighted = next((i for i, option in enumerate(options)
+                                    if option.id == active and not self.method_unavailable(option.id)),
+                                   next(i for i, option in enumerate(options) if not self.method_unavailable(option.id)))
+        self.update_remote_auth_note(methods.highlighted_option)
         methods.display = len(options) > 1
         self.query_one("#connect-method-picker").display = methods.display
         self.choose_method(str(options[methods.highlighted].id), move_focus=not methods.display)
@@ -182,6 +198,8 @@ class ConnectScreen(DialogScreen):
         details.display = bool(text)
 
     def choose_method(self, method: str, move_focus: bool = True) -> None:
+        if self.method_unavailable(method):
+            return
         self.method = method
         self.authenticated = False
         key = self.query_one("#connect-key", Input)
@@ -260,7 +278,7 @@ class ConnectScreen(DialogScreen):
         if self.provider == self.CUSTOM_OPTION:
             self.submit_custom()
             return
-        if self.pending or not self.method:
+        if self.pending or not self.method or self.method_unavailable(self.method):
             return
         if self.authenticated:
             self.select_provider()
@@ -376,10 +394,16 @@ class ConnectScreen(DialogScreen):
         return str(options.get_option_at_index(options.highlighted).id)
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if event.option_list.id == "connect-methods":
+            self.update_remote_auth_note(event.option_list.highlighted_option)
         if event.option_list.id == "connect-providers" and (
                 not self.provider or self.providers.get(self.provider, {}).get("custom")):
             self.provider = ""
             self.show_custom_actions()
+
+    def update_remote_auth_note(self, option: Option | None) -> None:
+        if self.remote:
+            self.query_one("#connect-remote-auth-note").display = option is not None and self.method_unavailable(option.id)
 
     def show_custom_actions(self) -> None:
         provider = self.highlighted_provider()

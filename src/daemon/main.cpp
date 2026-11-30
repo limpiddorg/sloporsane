@@ -1,6 +1,8 @@
 #include "main.hpp"
 #include "config.hpp"
 #include "transport/server_socket.hpp"
+#include "transport/websocket_server.hpp"
+#include "transport/daemon_tokens.hpp"
 #include "integration/integration.hpp"
 #include "mcp/connections.hpp"
 #include <agent-runtime/providers/openrouter_provider.hpp>
@@ -20,6 +22,7 @@
 #include <asio/signal_set.hpp>
 #include <asio/steady_timer.hpp>
 #include <csignal>
+#include <charconv>
 #include <exception>
 #include <functional>
 #include <iostream>
@@ -30,31 +33,39 @@
 namespace {
 using Connections = std::map<std::size_t, std::shared_ptr<Integration>>;
 
+std::unique_ptr<MessageChannel> asChannel(ConnectionSocket socket) {
+    return std::make_unique<ConnectionSocket>(std::move(socket));
+}
+
+std::unique_ptr<MessageChannel> asChannel(std::unique_ptr<MessageChannel> channel) { return channel; }
+
 void closeConnections(Connections& connections) {
     for (const auto& [id, connection] : connections) connection->close();
     connections.clear();
 }
 
-asio::awaitable<void> acceptConnections(asio::io_context& io, ServerSocket& server,
+template<typename Server>
+asio::awaitable<void> acceptConnections(asio::io_context& io, Server& server,
     SessionRegistry& registry, Connections& connections, asio::steady_timer& initialIdle,
     const bool& stopping, std::function<void()> stop, std::shared_ptr<ProviderConnections> providers,
-    std::shared_ptr<mcp::Connections> mcps) {
-    std::size_t nextId = 0;
+    std::shared_ptr<mcp::Connections> mcps, std::size_t& nextId, bool persistent,
+    const std::filesystem::path& remoteWorkspace) {
     while (!stopping) {
-        auto socket = co_await server.accept();
+        auto socket = asChannel(co_await server.accept());
+        if (!socket) co_return;
         if (stopping) {
-            socket.close();
+            socket->close();
             co_return;
         }
         initialIdle.cancel();
         auto connection = std::make_shared<Integration>(io, std::move(socket), registry, SessionTitleGenerator{},
             Integration::ReasoningEffortsLoader{}, IntegrationHealthSettings{}, providers,
-            CompactionService::ProviderFactory{}, Integration::BtwProviderFactory{}, mcps);
+             CompactionService::ProviderFactory{}, Integration::BtwProviderFactory{}, mcps, remoteWorkspace);
         const auto id = ++nextId;
         connections.emplace(id, connection);
         std::cout << "[sosd] New connection #" << id << std::endl;
         // Keep the socket alive until its pending read and completion callback finish.
-        asio::co_spawn(io, connection->run(), [connection, id, &connections, stop](std::exception_ptr error) {
+        asio::co_spawn(io, connection->run(), [connection, id, &connections, stop, persistent](std::exception_ptr error) {
             if (error) {
                 try {
                     std::rethrow_exception(error);
@@ -65,7 +76,7 @@ asio::awaitable<void> acceptConnections(asio::io_context& io, ServerSocket& serv
             connection->close();
             connections.erase(id);
             std::cout << "[sosd] Connection #" << id << " closed" << std::endl;
-            if (connections.empty()) {
+            if (!persistent && connections.empty()) {
                 std::cout << "[sosd] No integrations remain; shutting down" << std::endl;
                 stop();
             }
@@ -99,35 +110,63 @@ std::unique_ptr<Agent> createAgent(const SessionInfo& info, const ProviderConnec
 }
 
 int main(int argc, char* argv[]) {
-    if (argc > 3) {
-        std::cerr << "Usage: sosd [socket-path] [sessions-directory]\n";
-        return 1;
-    }
     try {
-        const std::filesystem::path socketPath = argc >= 2 ? argv[1] : daemon_config::DEFAULT_SOCKET_PATH;
+        std::uint16_t remotePort = 0;
+        std::filesystem::path remoteWorkspace;
+        int first = 1;
+        const auto usage = [] { return std::invalid_argument("Usage: sosd [--remote-port PORT [--workspace PATH]] [socket-path] [sessions-directory]"); };
+        while (first < argc && std::string_view(argv[first]).starts_with("--")) {
+            const std::string_view option = argv[first++];
+            if (first == argc) throw usage();
+            const std::string_view arg = argv[first++];
+            if (option == "--remote-port" && remotePort == 0) {
+                const auto result = std::from_chars(arg.data(), arg.data() + arg.size(), remotePort);
+                if (result.ec != std::errc{} || result.ptr != arg.data() + arg.size() || remotePort == 0) throw usage();
+            } else if (option == "--workspace" && remoteWorkspace.empty() && !arg.empty()) {
+                remoteWorkspace = arg;
+            } else throw usage();
+        }
+        if (argc - first > 2 || (!remotePort && !remoteWorkspace.empty())) throw usage();
+        const bool persistent = remotePort != 0;
+        if (persistent) {
+            if (remoteWorkspace.empty()) remoteWorkspace = std::filesystem::current_path();
+            if (!std::filesystem::is_directory(remoteWorkspace))
+                throw std::invalid_argument("Daemon workspace must be an existing directory: " + remoteWorkspace.string());
+            remoteWorkspace = std::filesystem::canonical(remoteWorkspace);
+        }
+        const std::filesystem::path socketPath = argc > first ? argv[first] : daemon_config::DEFAULT_SOCKET_PATH;
         asio::io_context io;
         ServerSocket server(io, socketPath);
         auto providers = std::make_shared<ProviderConnections>();
         auto mcps = std::make_shared<mcp::Connections>();
-        SessionRegistry registry(argc == 3 ? std::filesystem::path(argv[2]) : PathResolution::sessionsDirectory(),
+        SessionRegistry registry(argc > first + 1 ? std::filesystem::path(argv[first + 1]) : PathResolution::sessionsDirectory(),
             [providers, mcps](const SessionInfo& info) { return createAgent(info, *providers, *mcps); });
         Connections connections;
         server.listen();
         std::cout << "[sosd] Listening on " << socketPath.string() << std::endl;
+        std::optional<WebSocketServer> remote;
+        if (persistent) {
+            remote.emplace(remotePort, [tokens = DaemonTokens(PathResolution::daemonTokenFile())](std::string_view token) {
+                return tokens.accepts(token);
+            });
+            std::cout << "[sosd] WebSocket listener on 127.0.0.1:" << remotePort << "/sos" << std::endl;
+        }
 
         asio::signal_set signals(io, SIGINT, SIGTERM);
         asio::steady_timer initialIdle(io, daemon_config::INITIAL_CONNECTION_TIMEOUT);
         bool stopping = false;
+        std::size_t nextId = 0;
         const auto stop = [&] {
             if (stopping) return;
             stopping = true;
             mcps->cancelAll();
             initialIdle.cancel();
             server.close();
+            if (remote) remote->close();
             closeConnections(connections);
             signals.cancel();
         };
-        initialIdle.async_wait([&](const asio::error_code& error) {
+        if (!persistent) initialIdle.async_wait([&](const asio::error_code& error) {
             if (!error && connections.empty()) {
                 std::cout << "[sosd] No integration connected; shutting down" << std::endl;
                 stop();
@@ -139,7 +178,7 @@ int main(int argc, char* argv[]) {
             stop();
         });
         int exitCode = 0;
-        asio::co_spawn(io, acceptConnections(io, server, registry, connections, initialIdle, stopping, stop, providers, mcps), [&](std::exception_ptr error) {
+        const auto listenerFinished = [&](std::exception_ptr error) {
             if (!error || stopping) return;
             try {
                 std::rethrow_exception(error);
@@ -153,7 +192,11 @@ int main(int argc, char* argv[]) {
                 exitCode = 1;
             }
             stop();
-        });
+        };
+        asio::co_spawn(io, acceptConnections(io, server, registry, connections, initialIdle, stopping, stop, providers, mcps,
+             nextId, persistent, remoteWorkspace), listenerFinished);
+        if (remote) asio::co_spawn(io, acceptConnections(io, *remote, registry, connections, initialIdle, stopping, stop,
+             providers, mcps, nextId, persistent, remoteWorkspace), listenerFinished);
         io.run();
         return exitCode;
     } catch (const std::exception& error) {

@@ -36,10 +36,23 @@ def compact_path(path: str, width: int) -> str:
 
 
 class WorkspacePath(Static):
+    remote = False
+
+    def set_workspace(self, path: str, *, remote: bool) -> None:
+        self.remote = remote
+        self.update(path)
+
     def render(self) -> Text:
         style = self.content.style if isinstance(self.content, Text) else ""
-        return Text(compact_path(str(self.content), self.content_size.width), style=style,
-                    no_wrap=True, overflow="crop")
+        path = str(self.content)
+        width = self.content_size.width
+        prefix = "Remote - " if self.remote and path else ""
+        label = prefix + compact_path(path, width - cell_len(prefix))
+        if self.remote and not path:
+            label = "Remote daemon"
+        text = Text(label, style=style, no_wrap=True, overflow="crop")
+        text.truncate(width)
+        return text
 
     def on_resize(self) -> None:
         self.refresh()

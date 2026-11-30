@@ -24,7 +24,7 @@ void to_json(nlohmann::json& json, const PermissionEvent& event);
 class PermissionManager {
 public:
     explicit PermissionManager(std::function<void(PermissionEvent)> notify);
-    void configure(const std::filesystem::path& workspace, ExecutionMode mode);
+    void configure(const std::filesystem::path& workspace, ExecutionMode mode, bool replace = false);
     bool isConfigured() const;
     std::filesystem::path root() const;
     void setExecutionRoot(const std::filesystem::path& root);

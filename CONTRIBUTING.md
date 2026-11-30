@@ -50,8 +50,10 @@ TUI changes concern the Python/Textual integration in `integrations/tui/`.
   included by the component's `CMakeLists.txt`.
 - `agent-runtime` is a static library, available as the `sos::agent-runtime`
   target. It exposes the include path for `#include <agent-runtime/agent.hpp>`.
-- `sosd` is the daemon executable. Its transport uses standalone Asio 1.36.0,
-  downloaded by CMake, without Boost.
+- `sosd` is the daemon executable. Its event loop and Unix transport use
+  standalone Asio 1.36.0. The optional remote listener isolates Boost.Beast
+  on a separate network executor. CMake uses installed Boost headers (1.86
+  or later) or downloads the pinned release.
 
 ## Building and running
 

@@ -42,6 +42,19 @@ class QuitConfirmationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.app.quit_deadline)
         self.assertIsNone(self.app.quit_timer)
 
+    async def test_remote_quit_waits_for_disconnect_before_exiting(self):
+        self.app.daemon_targets.remote = True
+
+        async def close():
+            self.exit_app.assert_not_called()
+
+        with patch.object(self.app.client, "close", new=AsyncMock(side_effect=close)) as disconnect:
+            await self.pilot.press("ctrl+c")
+            disconnect.assert_not_awaited()
+            await self.pilot.press("ctrl+c")
+            disconnect.assert_awaited_once()
+            self.exit_app.assert_called_once()
+
     async def test_expiry_uses_escape_duration_and_restores_current_mode_color(self):
         self.assertEqual(self.app.CANCEL_CONFIRM_SECONDS, 3.0)
         with patch.object(self.app, "set_timer", wraps=self.app.set_timer) as schedule:

@@ -412,15 +412,21 @@ TEST_F(PermissionTest, IntegrationPersistsManualApprovalAndAppliesItOnlyOnNextMe
         co_await client.receive();
         co_await client.send({{"type", "session.attach"}, {"sessionId", id}});
         while ((co_await client.receive())->at("type") != "session.attached") {}
+        const auto receiveReply = [&]() -> asio::awaitable<json> {
+            while (auto event = co_await client.receive()) {
+                if (event->at("type") != "mcp.restored") co_return std::move(*event);
+            }
+            throw std::runtime_error("Disconnected while waiting for a manual approval reply");
+        };
         co_await client.send({{"type", "permission.manual"}, {"sessionId", "wrong"},
             {"refusedMessageId", "old-result"}, {"approved", true}});
-        EXPECT_EQ((co_await client.receive())->at("type"), "request.failed");
+        EXPECT_EQ((co_await receiveReply()).at("type"), "request.failed");
         for (const bool approved : {true, false}) {
             co_await client.send({{"type", "permission.manual"}, {"sessionId", id},
                 {"refusedMessageId", "old-result"}, {"approved", approved}});
-            const auto reply = co_await client.receive();
-            EXPECT_EQ(reply->at("type"), "permission.manual_updated");
-            EXPECT_EQ(reply->at("states").at("old-result"), approved);
+            const auto reply = co_await receiveReply();
+            EXPECT_EQ(reply.at("type"), "permission.manual_updated");
+            EXPECT_EQ(reply.at("states").at("old-result"), approved);
             if (approved) EXPECT_FALSE(fs::exists(info.workspace / "first.txt"));
             co_await client.send({{"type", "message.send"}, {"text", "Continue"}});
             int prompts = 0, manual = 0, reports = 0;
