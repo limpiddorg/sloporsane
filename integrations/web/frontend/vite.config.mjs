@@ -52,5 +52,6 @@ export default {
   server: { host: '127.0.0.1', port: 5173, strictPort: true,
     fs: { allow: [frontend, dependencies] } },
   preview: { host: '127.0.0.1', port: 5173, strictPort: true },
-  build: { outDir: join(root, 'build-ai/web-dist'), emptyOutDir: true },
+  build: { outDir: join(root, 'build-ai/web-dist'), emptyOutDir: true,
+    rollupOptions: { input: { gallery: join(frontend, 'index.html'), native: join(frontend, 'native.html') } } },
 };

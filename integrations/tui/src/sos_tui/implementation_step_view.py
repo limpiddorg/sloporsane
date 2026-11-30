@@ -14,17 +14,7 @@ from .response_markdown import ResponseMarkdown
 from .scan_animation import validation_sweep
 from .tool_view import ReadView, ToolView
 from .turn_activity import TurnActivity, format_duration
-
-
-def performance_summary(part):
-    if not part.get("complete") or part.get("duration_ms") is None:
-        return ""
-    summary = format_duration(part["duration_ms"])
-    model = part.get("model_statistics", {})
-    if model.get("output_tokens") is not None and model.get("duration_ms", 0) > 0:
-        rate = f'{model["output_tokens"] * 1000 / model["duration_ms"]:.1f}'.removesuffix(".0")
-        summary += f" | {rate} tok/s"
-    return summary
+from .presentation_state import performance_summary, substep_progress, step_progress, construction_state, UNNECESSARY_DESCRIPTION
 
 
 class StepActivityMessage(ChatCollapsible):
@@ -201,14 +191,6 @@ class SubstepTimeline(Vertical):
             self.compaction.title = "Compaction"
 
 
-def substep_progress(parts):
-    done = sum(bool(part.get("finalized") or part.get("unnecessary") or part["complete"]) for part in parts)
-    return done, len(parts)
-
-
-UNNECESSARY_DESCRIPTION = "No longer necessary given the changes in previous steps."
-
-
 class StepProgress(Static):
     """Calculate the text at paint time, after the layout has its final width."""
     done = total = 0
@@ -244,17 +226,6 @@ class StepProgress(Static):
         label = "Validating"[:len(bar)].center(len(bar))
         return validation_sweep(label, phase, accent).append("\n").append(
             validation_sweep(bar, phase, accent))
-
-
-def construction_state(plan, built):
-    """Preparing starts a fresh presentation before the accepted pass arrives."""
-    pending = built.get("pending_correction", "")
-    request = pending or built.get("correction_request", "")
-    if pending:
-        empty = {"complete": False, "explanation": "", "activity": []}
-        built = dict(built, whole=empty, substeps=[dict(empty) for _ in plan["substeps"]],
-                      validation=dict(empty), preparing=True)
-    return built, request
 
 
 class ImplementationStepView(StableScroll):
@@ -408,14 +379,11 @@ class ImplementationStepView(StableScroll):
         self.preparing = running and built.get("preparing", False)
         self.preparation.display = self.preparing
         parts = built["substeps"]
-        done, total = substep_progress(parts)
+        done, total, active_validation = step_progress(built, running)
         validation = built.get("validation", {})
         validating = validation.get("started", False)
-        if validating or built["whole"]["complete"]:
-            done = total
         self.progress_value = (done, total)
-        self.progress.set_validating(validating and running and not validation.get("complete", False)
-                                     and not built["whole"]["complete"])
+        self.progress.set_validating(active_validation)
         self.progress_count.styles.margin = (int(self.progress.validating), 1, 0, 0)
         self.render_progress()
         self.call_after_refresh(self.render_progress)

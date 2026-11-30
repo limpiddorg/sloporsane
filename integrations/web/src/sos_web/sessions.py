@@ -1,6 +1,5 @@
 """Lightweight per-session view state and the browser-only session sidebar."""
 
-from dataclasses import dataclass, field
 from rich.table import Table
 from rich.text import Text
 from textual.containers import Vertical
@@ -8,20 +7,7 @@ from textual.widgets import Button, OptionList, Static
 from textual.widgets.option_list import Option
 
 from sos_tui.config import ALGAE_MD, MISC_MD, TITLE_MD
-
-
-@dataclass
-class SessionView:
-    draft: str = ""
-    review_draft: str = ""
-    tab: str = "discussion"
-    selection: tuple[int, int] | None = None
-    diff_index: int = 0
-    expanded: set[int] = field(default_factory=set)
-    plan_visible: bool = False
-    conclusion_visible: bool = False
-    explanations_visible: bool = True
-    chat_open: bool = False
+from .view_state import SessionView
 
 
 class SessionSidebar(Vertical):

@@ -1,15 +1,13 @@
 """Small browser/view bridge. It carries navigation metadata, never file contents."""
 
-import re
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import urlencode
 
 from textual.drivers.web_driver import WebDriver
 from textual.message import Message
-from sos_tui.implementation_code import change_zones
 from sos_tui.implementation_workspace import ImplementationWorkspace
 
-from .fixtures import SessionFixture
 from .sessions import SessionView
+from .urls import parse_view, resolve_view
 
 
 class BrowserNavigate(Message):
@@ -24,25 +22,6 @@ class PreviewWebDriver(WebDriver):
             self._app.post_message(BrowserNavigate(payload["fragment"], payload["number"]))
         else:
             super().on_meta(packet_type, payload)
-
-
-def parse_view(fragment):
-    if not isinstance(fragment, str) or len(fragment) > 2048:
-        raise ValueError("Invalid preview URL.")
-    pairs = parse_qsl(fragment.removeprefix("#"), keep_blank_values=True, max_num_fields=12)
-    fields = dict(pairs)
-    if len(fields) != len(pairs) or fields.keys() - {"session", "tab", "version", "step", "substep", "diff", "panel", "review"}:
-        raise ValueError("Unknown or repeated preview URL fields.")
-    if fields.get("tab", "discussion") not in ("discussion", "implement"):
-        raise ValueError("Unknown preview tab.")
-    if fields.get("panel", "step") not in ("step", "plan", "conclusion") or fields.get("review", "0") not in ("0", "1"):
-        raise ValueError("Unknown preview panel.")
-    for key in ("version", "step", "substep", "diff"):
-        if key in fields:
-            if not re.fullmatch(r"[1-9][0-9]{0,3}", fields[key]):
-                raise ValueError("Invalid preview position.")
-            fields[key] = int(fields[key])
-    return fields
 
 
 class BrowserView:
@@ -116,50 +95,21 @@ class BrowserView:
 
     async def restore(self, fields):
         app = self.app
-        session = fields.get("session", next(iter(app.sessions), ""))
-        fixture = app.sessions.get(session)
-        fresh = re.fullmatch(r"preview-new-([1-9][0-9]{0,3})", session)
-        if fixture is None and fresh:
-            fixture = SessionFixture(session, f"New session {fresh[1]}")
-        if fixture is None:
-            raise ValueError("This preview session is unavailable.")
-        tab = fields.get("tab", "discussion")
-        state = None
-        version = fields.get("version", len(fixture.versions) + 1) - 1
-        step, substep = fields.get("step", 1) - 1, fields.get("substep", 0) - 1
-        panel = fields.get("panel", "step")
-        if tab == "implement":
-            if not fixture.branch_id:
-                raise ValueError("This session has no implementation.")
-            if fixture.implementation:
-                versions = [*fixture.versions, fixture.implementation]
-                if not 0 <= version < len(versions):
-                    raise ValueError("This implementation version is unavailable.")
-                state = versions[version]
-                if not 0 <= step < len(state["steps"]):
-                    raise ValueError("This implementation step is unavailable.")
-                built = state["steps"][step]
-                if substep > len(built["substeps"]) or (substep >= 0 and not built["whole"]["complete"]):
-                    raise ValueError("This substep is not ready for inspection.")
-                if "diff" in fields:
-                    diffs = built["substeps"][substep]["diffs"] if 0 <= substep < len(built["substeps"]) else []
-                    if fields["diff"] > len(change_zones(diffs)):
-                        raise ValueError("This historical diff is unavailable.")
-                if panel == "conclusion" and not all(item["whole"]["complete"] for item in state["steps"]):
-                    raise ValueError("The conclusion is not ready.")
+        resolved = resolve_view(fields, app.sessions)
+        fixture, session = resolved.fixture, resolved.fixture.id
         if session not in app.sessions:
             app.sessions[session] = fixture
             app.session_views[session] = SessionView()
-            app.new_session_number = max(app.new_session_number, int(fresh[1]))
+            app.new_session_number = max(app.new_session_number, resolved.new_number)
         await app.select_session(session)
-        if state is not None:
+        if resolved.state is not None:
             workspace = app.query_one(ImplementationWorkspace)
-            if workspace.version_index != version:
-                workspace.select_version(version)
-            workspace.selection = (step, substep)
-            workspace.expanded = {step} if substep >= 0 else set()
-            workspace.plan_visible = panel == "plan"
-            workspace.conclusion_visible = panel == "conclusion"
-            workspace.chat_open = fields.get("review") == "1" and workspace.review_available()
-            workspace.show_selection(diff_index=fields.get("diff", 1))
-        await app.implementation.select_tab(tab)
+            if workspace.version_index != resolved.version:
+                workspace.select_version(resolved.version)
+            workspace.selection = (resolved.step, resolved.substep)
+            workspace.expanded = {resolved.step} if resolved.substep >= 0 else set()
+            workspace.plan_visible = resolved.panel == "plan"
+            workspace.conclusion_visible = resolved.panel == "conclusion"
+            workspace.chat_open = resolved.review
+            workspace.show_selection(diff_index=resolved.diff)
+        await app.implementation.select_tab(resolved.tab)

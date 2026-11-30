@@ -59,6 +59,8 @@ class PreviewServer(Server):
             background=BACKGROUND_COLOR, foreground=TEXT_COLOR,
             surface=INPUT_BACKGROUND_COLOR, accent=DEPTH_MD)
         app.router.add_static("/browser/", Path(__file__).parent / "static", show_index=False)
+        from .native import install_native_routes
+        install_native_routes(app, self.public_url, Path(__file__).resolve().parents[4] / "build-ai/web-dist")
         return app
 
     async def handle_websocket(self, request):

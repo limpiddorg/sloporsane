@@ -61,6 +61,29 @@ terminal constants/CSS values and check supported WCAG text/focus/control-border
 pairings. These checks do not establish full assistive-technology support or
 native workflow parity; other browsers and OS behavior require separate checks.
 
+## Headless native entry
+
+After `node integrations/web/frontend/tasks.mjs build`, start `sos-web` as below
+and open **http://127.0.0.1:8000/native/**. This separate development entry shows
+the native connection state, not full Discussion/Implement workflows. The root
+page remains the terminal comparison. Rebuild assets before restarting the server;
+native assets are not packaged into the wheel yet.
+
+The `/native/ws` endpoint uses one isolated in-memory fixture controller per
+connection, without starting a Textual child. See [NATIVE.md](NATIVE.md) for the
+versioned semantic state/actions, exact Origin policy, request bounds, lazy
+historical data and browser-local draft identities. User text/files never enter
+this protocol. Reload starts fresh; there is no automatic reconnection.
+
+Focused controller/transport checks:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 build-ai/web-venv/bin/python -m unittest discover \
+  -s integrations/web/tests -p test_controller.py -v
+PYTHONDONTWRITEBYTECODE=1 build-ai/web-venv/bin/python -m unittest discover \
+  -s integrations/web/tests -p test_native.py -v
+```
+
 ## Launch
 
 Requires `uv` and Python 3.11+ on macOS or Linux. From the repository root:

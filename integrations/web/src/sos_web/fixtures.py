@@ -4,7 +4,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from difflib import unified_diff
 
-from .sessions import SessionView
+from .view_state import SessionView
 
 
 def message(id, role, text):
