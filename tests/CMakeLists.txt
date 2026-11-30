@@ -30,3 +30,8 @@ gtest_discover_tests(daemon-session-tests)
 
 add_executable(session-fixture session_fixture.cpp)
 target_link_libraries(session-fixture PRIVATE daemon-sessions)
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME daemon-service-transport COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/daemon_service_test.py"
+    $<TARGET_FILE:sosd> $<TARGET_FILE:session-fixture>)
+set_tests_properties(daemon-service-transport PROPERTIES TIMEOUT 55)

@@ -1,16 +1,45 @@
 """OAuth browser actions remain usable while authorization is being polled."""
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from textual.widgets import Button, Link, OptionList, Static
 
 from sos_tui.app import SosApp
 from sos_tui.config import BOLD_MD, TITLE_MD
 from sos_tui.connect_screen import ConnectScreen
+from sos_tui.message_input import MessageInput
 
 
 class ConnectOAuthTest(unittest.IsolatedAsyncioTestCase):
+    async def test_remote_connect_disables_browser_and_defaults_to_device_code(self):
+        app = SosApp()
+        app.daemon_targets.remote = True
+        with patch.object(app, "listen"), patch.object(app.client, "send", new=AsyncMock()) as send:
+            async with app.run_test() as pilot:
+                await app.open_settings_command("/connect", app.query_one(MessageInput))
+                screen = app.connect_screen
+                screen.receive({"type": "provider.listed", "providers": [
+                    {"id": "openai", "connected": True, "auth_method": "browser"}]})
+                await pilot.press("enter")
+                methods = screen.query_one("#connect-methods", OptionList)
+                self.assertEqual(methods.highlighted, 1)
+                note = screen.query_one("#connect-remote-auth-note", Static)
+                self.assertFalse(note.display)
+                await pilot.press("up")
+                self.assertEqual(methods.highlighted_option.id, "browser")
+                self.assertTrue(note.display)
+                self.assertEqual(note.styles.padding.left, 0)
+                self.assertIn("Choose Device code instead", str(note.render()))
+                await pilot.press("enter")
+                self.assertNotIn("auth.start", [call.args[0]["type"] for call in send.await_args_list])
+                await pilot.press("down")
+                self.assertFalse(note.display)
+                await pilot.press("enter")
+                await pilot.pause()
+                requests = [call.args[0] for call in send.await_args_list if call.args[0]["type"] == "auth.start"]
+                self.assertEqual([request["method"] for request in requests], ["device"])
+
     async def test_browser_button_and_url_work_during_browser_and_device_polling(self):
         for method in ("browser", "device"):
             with self.subTest(method=method):

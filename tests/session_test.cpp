@@ -150,6 +150,25 @@ private:
     std::shared_ptr<ProviderState> state;
 };
 
+class RemoteSessionChannel final : public MessageChannel {
+public:
+    explicit RemoteSessionChannel(ConnectionSocket socket, bool detachAfterReply = false)
+        : socket(std::move(socket)), detachAfterReply(detachAfterReply) {}
+    bool isRemote() const override { return true; }
+    void close() override { socket.close(); }
+    asio::awaitable<std::optional<json>> receive() override {
+        if (replyRead) co_return json{{"type", "integration.close"}};
+        auto message = co_await socket.receive();
+        // Complete the close read immediately after enqueueing the permission reply.
+        if (detachAfterReply && message && message->value("type", "") == "permission.reply") replyRead = true;
+        co_return message;
+    }
+    asio::awaitable<void> send(json message) override { return socket.send(std::move(message)); }
+private:
+    ConnectionSocket socket;
+    bool detachAfterReply, replyRead = false;
+};
+
 class SessionTest : public testing::Test {
 protected:
     fs::path directory;
@@ -235,7 +254,8 @@ protected:
         SessionTitleGenerator title = {}, CompactionService::ProviderFactory compact = {},
         std::chrono::seconds timeout = std::chrono::seconds(2),
         std::chrono::milliseconds pongTimeout = std::chrono::milliseconds(100),
-        std::shared_ptr<ProviderConnections> preferences = {}, Integration::BtwProviderFactory btw = {}, SessionAgentFactory customFactory = {}) {
+        std::shared_ptr<ProviderConnections> preferences = {}, Integration::BtwProviderFactory btw = {}, SessionAgentFactory customFactory = {},
+        bool remote = false, bool detachAfterReply = false) {
         asio::io_context io;
         SessionRegistry registry(directory / "sessions", customFactory ? std::move(customFactory) : factory());
         ServerSocket server(io, directory / "health.sock");
@@ -246,9 +266,13 @@ protected:
         if (!title) title = [](const std::string&, const std::string&, core::CancellationCheck) { return "Health test"; };
         std::shared_ptr<Integration> integration;
         auto run = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
-            integration = std::make_shared<Integration>(io, co_await server.accept(), registry, title,
+            auto socket = co_await server.accept();
+            std::unique_ptr<MessageChannel> channel;
+            if (remote) channel = std::make_unique<RemoteSessionChannel>(std::move(socket), detachAfterReply);
+            else channel = std::make_unique<ConnectionSocket>(std::move(socket));
+            integration = std::make_shared<Integration>(io, std::move(channel), registry, title,
                 Integration::ReasoningEffortsLoader{}, IntegrationHealthSettings{
-                    std::chrono::milliseconds(10), pongTimeout}, preferences, compact, btw);
+                     std::chrono::milliseconds(10), pongTimeout}, preferences, compact, btw, nullptr, directory);
             co_await integration->run();
         }, asio::use_future);
         auto interaction = asio::co_spawn(io, interact(client), asio::use_future);
@@ -265,6 +289,242 @@ protected:
 };
 
 asio::awaitable<json> receiveEvent(ConnectionSocket& client);
+
+TEST_F(SessionTest, RemoteDisconnectDoesNotCancelAcceptedGeneration) {
+    for (const bool clean : {true, false}) {
+        SCOPED_TRACE(clean ? "integration.close" : "EOF");
+        provider = std::make_shared<ProviderState>();
+        std::promise<void> release;
+        auto released = release.get_future().share();
+        provider->respond = [released](const json&, std::size_t) {
+            if (released.wait_for(std::chrono::seconds(2)) != std::future_status::ready)
+                throw std::runtime_error("Test did not release the provider");
+            return reply("after-detach", "Completed without a client");
+        };
+        std::string id;
+        healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+            co_await receiveEvent(client);
+            co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
+            co_await receiveEvent(client);
+            co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Finish after disconnect"}});
+            for (;;) {
+                auto event = co_await receiveEvent(client);
+                if (event.at("type") == "request.failed") { ADD_FAILURE() << event.dump(); break; }
+                if (event.at("type") == "session.created") { id = event.at("session").at("id"); break; }
+            }
+            if (clean) {
+                co_await client.send({{"type", "integration.close"}});
+                while (co_await client.receive()) {} // Drain events sent before the close was read.
+            } else {
+                client.close();
+                auto executor = co_await asio::this_coro::executor;
+                asio::steady_timer settle(executor, std::chrono::milliseconds(30));
+                co_await settle.async_wait(asio::use_awaitable);
+            }
+            release.set_value();
+        }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), {}, {}, {}, true);
+        ASSERT_FALSE(id.empty());
+        SessionRegistry registry(directory / "sessions", factory());
+        auto saved = registry.load(id);
+        EXPECT_NE(json(saved->activeConversation().getMessages()).dump().find("Completed without a client"), std::string::npos);
+    }
+}
+
+TEST_F(SessionTest, AttachmentLeaseCoversDiscussionAndImplementation) {
+    SessionRegistry registry(directory / "sessions", factory());
+    auto discussion = registry.create(info());
+    Message plan{"objective", MessageRole::ASSISTANT, {TextContent{"Objective"}}};
+    plan.objectivePlan = true;
+    Message request{"request", MessageRole::USER, {TextContent{"Sane Implementation request"}}};
+    request.userMetadata = UserMessageMetadata{"sane", true};
+    discussion->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, {request, plan}, {}, {}});
+    auto branch = registry.createImplementation(*discussion);
+    auto other = registry.create(info());
+    auto lease = registry.claimAttachment(discussion->getInfo().id);
+    EXPECT_THROW(registry.claimAttachment(branch->getInfo().id), std::logic_error);
+    EXPECT_EQ(registry.claimAttachment(branch->getInfo().id, lease), lease);
+    auto otherLease = registry.claimAttachment(other->getInfo().id);
+    EXPECT_NE(otherLease, lease);
+    lease.reset();
+    auto replacement = registry.claimAttachment(branch->getInfo().id);
+    EXPECT_THROW(registry.claimAttachment(discussion->getInfo().id), std::logic_error);
+}
+
+TEST_F(SessionTest, RemoteWorkspaceIsValidatedAndAuthoritative) {
+    const auto workspace = fs::canonical(directory);
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_EQ((co_await receiveEvent(client)).at("info").at("workspace"), workspace.string());
+        co_await client.send({{"type", "session.list"}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.listed");
+        co_await client.send({{"type", "message.send"}, {"text", "Start here"}, {"workspace", "/unrelated-client-directory"}});
+        for (;;) {
+            auto event = co_await receiveEvent(client);
+            if (event.at("type") == "session.created")
+                EXPECT_EQ(event.at("session").at("workspace"), workspace.string());
+            if (event.at("type") == "execution.completed") break;
+            if (event.at("type") == "request.failed" || event.at("type") == "execution.failed") {
+                ADD_FAILURE() << event.dump(); break;
+            }
+        }
+        co_await client.send({{"type", "session.new"}, {"workspace", (workspace / "missing").string()}});
+        auto reset = co_await receiveEvent(client);
+        EXPECT_EQ(reset.at("type"), "session.reset") << reset.dump();
+        EXPECT_EQ(reset.at("workspace"), workspace.string());
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), {}, {}, {}, true);
+}
+
+TEST_F(SessionTest, RemoteBrowserCallbacksRequireLocalIntegration) {
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "session.new"}, {"workspace", directory.string()}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.reset");
+        co_await client.send({{"type", "auth.start"}, {"provider", "openai"}, {"method", "browser"}});
+        auto providerError = co_await receiveEvent(client);
+        EXPECT_EQ(providerError.at("type"), "request.failed");
+        EXPECT_NE(providerError.value("error", "").find("local SOS integration"), std::string::npos);
+        co_await client.send({{"type", "mcp.oauth_start"}, {"name", "example"}, {"identity", "example"}});
+        auto mcpError = co_await receiveEvent(client);
+        EXPECT_EQ(mcpError.at("type"), "request.failed");
+        EXPECT_NE(mcpError.value("error", "").find("local SOS integration"), std::string::npos);
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), {}, {}, {}, true);
+}
+
+TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
+    asio::io_context io;
+    const auto target = directory / "reattached.txt";
+    provider->respond = [target](const json&, std::size_t call) {
+        if (call > 1) return reply("finished", "Completed through the new attachment");
+        return json{{"id", "reattach-permission"}, {"status", "completed"}, {"output", json::array({{
+            {"type", "function_call"}, {"id", "edit-call"}, {"call_id", "edit-call"}, {"name", "write"},
+            {"arguments", json{{"filePath", target.string()}, {"content", "Approved once\n"}}.dump()}}})}};
+    };
+    SessionRegistry registry(directory / "sessions", [this](const SessionInfo& info) {
+        ToolRegistry tools;
+        tools.add(std::make_unique<WriteTool>());
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), info.model, std::move(tools),
+            ToolContext{info.workspace, info.workspace}, info.reasoning);
+    });
+    const auto id = registry.create(info())->getInfo().id;
+    const auto other = registry.create(info())->getInfo().id;
+    ServerSocket server(io, directory / "lease.sock");
+    server.listen();
+    const auto endpoint = asio::local::stream_protocol::endpoint((directory / "lease.sock").string());
+    auto connect = [&] {
+        asio::local::stream_protocol::socket socket(io);
+        socket.connect(endpoint);
+        return ConnectionSocket(std::move(socket));
+    };
+    auto local = connect(), remote = connect();
+    std::vector<std::shared_ptr<Integration>> contexts;
+    std::vector<std::future<void>> runs;
+    auto accepted = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
+        auto first = co_await server.accept();
+        auto second = co_await server.accept();
+        contexts.push_back(std::make_shared<Integration>(io, std::move(first), registry));
+        contexts.push_back(std::make_shared<Integration>(io, std::make_unique<RemoteSessionChannel>(std::move(second)), registry, SessionTitleGenerator{}));
+        for (const auto& context : contexts) runs.push_back(asio::co_spawn(io, context->run(), asio::use_future));
+    }, asio::use_future);
+    auto interaction = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
+        for (auto* peer : {&local, &remote}) {
+            co_await receiveEvent(*peer);
+            if (peer == &remote) continue;
+            co_await peer->send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
+            EXPECT_EQ((co_await receiveEvent(*peer)).at("type"), "integration.configured");
+        }
+        co_await local.send({{"type", "session.attach"}, {"sessionId", id}});
+        EXPECT_EQ((co_await receiveEvent(local)).at("type"), "session.attached");
+        co_await remote.send({{"type", "session.attach"}, {"sessionId", id}});
+        EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "request.failed");
+        co_await remote.send({{"type", "session.attach"}, {"sessionId", other}});
+        EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "session.attached");
+        co_await remote.send({{"type", "mode.set"}, {"mode", "slop"}});
+        co_await receiveEvent(remote);
+        co_await remote.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Write only after reattachment"}});
+        std::string permission;
+        for (;;) {
+            auto event = co_await receiveEvent(remote);
+            if (event.at("type") == "permission.requested") { permission = event.at("permissionId"); break; }
+            if (event.at("type") == "request.failed" || event.at("type") == "execution.failed" || event.at("type") == "execution.completed") {
+                ADD_FAILURE() << event.dump(); co_return;
+            }
+        }
+        co_await remote.send({{"type", "integration.close"}});
+        while (co_await remote.receive()) {}
+        EXPECT_FALSE(fs::exists(target));
+        co_await local.send({{"type", "session.attach"}, {"sessionId", other}});
+        auto restored = co_await receiveEvent(local);
+        EXPECT_EQ(restored.at("type"), "session.attached") << restored.dump();
+        if (!restored.contains("live")) co_return;
+        EXPECT_TRUE(restored.at("live").at("executing"));
+        EXPECT_EQ(restored.at("live").at("permission").at("permissionId"), permission);
+        EXPECT_NE(restored.at("messages").dump().find("Write only after reattachment"), std::string::npos);
+        co_await local.send({{"type", "permission.reply"}, {"requestId", "allow"}, {"permissionId", permission}, {"decision", "yes"}});
+        co_await local.send({{"type", "permission.reply"}, {"requestId", "duplicate"}, {"permissionId", permission}, {"decision", "yes"}});
+        bool done = false, refused = false;
+        unsigned resolved = 0;
+        while (!done || !refused) {
+            const auto event = co_await receiveEvent(local);
+            EXPECT_NE(event.at("type"), "permission.requested");
+            if (event.at("type") == "permission.resolved") ++resolved;
+            if (event.value("requestId", "") == "duplicate") {
+                EXPECT_EQ(event.at("type"), "request.failed");
+                refused = true;
+            }
+            if (event.at("type") == "execution.completed") done = true;
+        }
+        EXPECT_EQ(resolved, 1u);
+        EXPECT_EQ(fs_tools::readText(target), "Approved once\n");
+        co_await local.send({{"type", "integration.close"}});
+    }, asio::use_future);
+    io.run_for(std::chrono::seconds(3));
+    for (const auto& context : contexts) context->close();
+    local.close(); remote.close();
+    io.restart(); io.run_for(std::chrono::seconds(1));
+    ASSERT_EQ(interaction.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    accepted.get(); interaction.get();
+    for (auto& run : runs) {
+        ASSERT_EQ(run.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+        run.get();
+    }
+}
+
+TEST_F(SessionTest, DetachedRemoteApprovalIsNotGrantedAndShutdownDrainsIt) {
+    const auto target = directory / "not-approved.txt";
+    provider->respond = [target](const json&, std::size_t call) {
+        if (call > 1) return reply("finished", "Unexpected further generation");
+        return json{{"id", "permission-test"}, {"status", "completed"}, {"output", json::array({{
+            {"type", "function_call"}, {"id", "edit-call"}, {"call_id", "edit-call"}, {"name", "write"},
+            {"arguments", json{{"filePath", target.string()}, {"content", "Permission required\n"}}.dump()}}})}};
+    };
+    auto writer = [this](const SessionInfo& info) {
+        ToolRegistry tools;
+        tools.add(std::make_unique<WriteTool>());
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), info.model, std::move(tools),
+            ToolContext{info.workspace, info.workspace}, info.reasoning);
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "slop"}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Write the file"}});
+        std::string approval;
+        for (;;) {
+            auto event = co_await receiveEvent(client);
+            if (event.at("type") == "permission.requested") { approval = event.at("permissionId"); break; }
+            if (event.at("type") == "request.failed" || event.at("type") == "execution.completed" || event.at("type") == "execution.failed") {
+                ADD_FAILURE() << event.dump();
+                break;
+            }
+        }
+        co_await client.send({{"type", "permission.reply"}, {"permissionId", approval}, {"decision", "yes"}});
+        while (co_await client.receive()) {}
+        EXPECT_FALSE(fs::exists(target));
+    }, {}, {}, std::chrono::seconds(1), std::chrono::milliseconds(500), {}, {}, writer, true, true);
+    EXPECT_FALSE(fs::exists(target));
+    EXPECT_EQ(provider->inputs.size(), 1u);
+}
 
 TEST_F(SessionTest, ProviderIdentityUsesPersistedSessionIdOnCreationAndResume) {
     SessionRegistry registry(directory / "sessions", factory());

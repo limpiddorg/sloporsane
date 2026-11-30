@@ -1,0 +1,125 @@
+# Remote daemon service
+
+For a local or trusted-network development setup with Docker Compose, see
+[the development stack](../dev/README.md).
+
+Start `sosd --remote-port 8765 [--workspace PATH] [socket-path] [sessions-directory]` to keep the
+daemon running before the first connection and after the last disconnect. The
+WebSocket listener binds only to `127.0.0.1:8765`, at `/sos`. Serve it to remote
+clients through a TLS reverse proxy on the same host; do not expose plaintext
+WebSocket or tunnel it over an untrusted link. Without `--remote-port`, startup
+and idle shutdown are unchanged.
+
+New remote sessions start in the directory where `sosd` was launched, or the
+existing directory passed to `--workspace`. The client does not choose this
+path. Resuming a session uses its saved workspace.
+
+Both transports use the same session inventory and protocol. The Unix socket is
+still available to the daemon user, for example `sos --socket /run/sos/sosd.sock`
+on the server. Losing a WebSocket client does not cancel its accepted work or
+approve a pending action. Detached work is still cancelled on daemon shutdown.
+While a detached execution remains live, another integration can attach to it
+and retrieve its current state, including any approval still awaiting a reply.
+Only one integration can hold the attachment. Use `/daemon` (or F2) in the TUI
+to choose Local, enter a Remote URL and token, or retry the last successful
+target. A new TUI opens without a session, even when it reconnects to the saved
+daemon. Send a message to start a new conversation or use `/resume` for an
+existing session. Unix mode continues to cancel active work on disconnect.
+Remote mode never starts a local daemon.
+
+## Use from another host
+
+1. On the server, install and run `sosd` under its dedicated account, configure
+   the TLS proxy, and provision a token for each integration. Put the repositories
+   on the server and give the daemon account access to them.
+2. On the client, open `/daemon` (or F2), enter the `wss://` URL and token, and
+   choose **Remote**. The client verifies the certificate using its trust store.
+3. Run `/resume` to open an existing session, or send a message (after `/new`
+   if another session is open) to start in the daemon's configured workspace.
+4. Start a turn and close the client or disconnect its network. From another
+   integration connected to the same daemon, use `/resume` once the old
+   attachment is released. Check that the turn continued or is waiting for the
+   same approval. If the session is still occupied, wait for the old connection
+   to close or time out, then retry; there is no forced takeover.
+
+Switching daemons does not move sessions or files. Repositories, tools,
+worktrees, configuration, and provider/MCP credentials remain on the daemon
+host. To use OpenAI browser authorization or MCP browser OAuth, open a local
+integration on that host as the daemon account, using its Unix socket, and
+complete the browser callback there. OpenAI device authorization and API keys
+can be configured remotely. An already-authorized MCP connection can be used
+remotely without opening another browser flow.
+
+## Credentials
+
+Run the daemon as a dedicated OS account. An authenticated integration has the
+same authority as a local integration, including the ability to ask the agent to
+run commands as that account. Do not use the root account. Give each integration
+its own token, created as 32 cryptographically random bytes encoded as lowercase
+hex. The server stores only the SHA-256 digest of the **64-character token text**,
+one lowercase hex digest per line, in `$XDG_DATA_HOME/sos/daemon-token-digests`
+(`~/.local/share/sos/daemon-token-digests` by default). The file must be a regular
+file owned by the daemon user with mode `0600`; service startup rejects a missing
+or invalid store. An empty store denies all remote access.
+
+Provision a token as the daemon user, in a trusted shell with tracing disabled:
+
+```sh
+umask 077
+data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/sos"
+mkdir -p "$data_dir"
+token=$(openssl rand -hex 32)
+printf '%s' "$token" | openssl dgst -sha256 -r | cut -d ' ' -f 1 >> "$data_dir/daemon-token-digests"
+# Transfer the token variable to the integration through a secure channel.
+```
+
+Send `Authorization: Bearer <token>` on the HTTP upgrade to
+`wss://sos.example.com/sos`. Do not put tokens in URLs, logs or source files.
+For revocation, remove the integration's digest using an atomic file replacement
+that preserves the owner and mode. The daemon reopens the file on each upgrade;
+revocation blocks new connections immediately but does not disconnect existing
+WebSockets. Restart the service if existing connections must be closed as well.
+
+## Deployment example
+
+Example systemd unit, with the daemon and its bundled runtime installed at
+`/opt/sos` and a dedicated `sos` user with a writable home and repository access:
+
+```ini
+[Unit]
+Description=SOS daemon
+After=network.target
+
+[Service]
+User=sos
+RuntimeDirectory=sos
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/sos/sosd --remote-port 8765 --workspace /srv/sos/workspace /run/sos/sosd.sock
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Example nginx virtual host. Replace the hostname and certificate paths. Do not
+add the Authorization header to any proxy log format.
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name sos.example.com;
+    ssl_certificate /etc/nginx/tls/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/privkey.pem;
+
+    location = /sos {
+        access_log off;
+        proxy_pass http://127.0.0.1:8765;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Authorization $http_authorization;
+        proxy_read_timeout 75s;
+    }
+}
+```

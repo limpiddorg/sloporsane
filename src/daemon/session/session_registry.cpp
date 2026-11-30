@@ -1,5 +1,6 @@
 #include "session_registry.hpp"
 #include "agent_worktree.hpp"
+#include "../integration/integration.hpp"
 #include "../prompts.hpp"
 #include "../transport/await_future.hpp"
 
@@ -290,6 +291,34 @@ std::vector<SessionInfo> SessionRegistry::list() const {
     std::erase_if(result, [](const auto& info) { return !info.discussionId.empty(); });
     std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) { return a.updatedAt > b.updatedAt; });
     return result;
+}
+
+void SessionRegistry::retainExecution(std::shared_ptr<Integration> context) {
+    const auto* key = context.get();
+    executions.emplace(key, std::move(context));
+}
+
+void SessionRegistry::releaseExecution(const Integration* context) { executions.erase(context); }
+
+std::shared_ptr<Integration> SessionRegistry::detachedExecution(const std::string& family, const Integration* exclude) const {
+    for (const auto& [key, context] : executions)
+        if (key != exclude && context->isDetachedFamily(family)) return context;
+    return {};
+}
+
+std::shared_ptr<const SessionRegistry::Attachment> SessionRegistry::claimAttachment(const std::string& sessionId,
+    const std::shared_ptr<const Attachment>& current) {
+    const auto info = inspect(sessionId);
+    const auto& family = info.discussionId.empty() ? info.id : info.discussionId;
+    std::erase_if(attachments, [](const auto& value) { return value.second.expired(); });
+    auto& slot = attachments[family];
+    if (auto existing = slot.lock()) {
+        if (existing == current) return existing;
+        throw std::logic_error("Session is already attached to an integration");
+    }
+    auto lease = std::make_shared<const Attachment>(Attachment{family});
+    slot = lease;
+    return lease;
 }
 
 std::string SessionRegistry::lastUserMessage(const std::string& id, core::CancellationCheck cancelled) const {

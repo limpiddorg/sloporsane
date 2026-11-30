@@ -27,12 +27,25 @@ void to_json(nlohmann::json& json, const PermissionEvent& event) {
 
 PermissionManager::PermissionManager(std::function<void(PermissionEvent)> notify) : notify(std::move(notify)) {}
 
-void PermissionManager::configure(const std::filesystem::path& root, ExecutionMode mode) {
+void PermissionManager::configure(const std::filesystem::path& root, ExecutionMode mode, bool replace) {
     if (!root.is_absolute() || !std::filesystem::is_directory(root))
         throw std::invalid_argument("Authorized workspace must be an existing absolute directory");
     const auto canonical = std::filesystem::canonical(root);
     std::lock_guard lock(mutex);
-    if (!workspace.empty()) throw std::logic_error("Integration workspace is already configured");
+    if (!workspace.empty() && !replace) throw std::logic_error("Integration workspace is already configured");
+    if (replace) {
+        if (pending) throw std::logic_error("A permission decision is pending");
+        executionRoot.clear();
+        directories.clear();
+        callDirectories.clear();
+        shellCommands.clear();
+        mcpTools.clear();
+        manualActions.clear();
+        editsApproved = false;
+        verifier = {};
+        ++policyVersion;
+        changed.notify_all();
+    }
     workspace = canonical;
     currentMode = mode;
 }

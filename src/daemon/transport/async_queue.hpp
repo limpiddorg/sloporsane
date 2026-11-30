@@ -12,6 +12,8 @@ template <typename T>
 class AsyncQueue {
 public:
     explicit AsyncQueue(asio::any_io_executor executor) : ready(executor) {}
+    bool empty() const { return values.empty(); }
+    std::size_t size() const { return values.size(); }
 
     void push(T value) {
         values.push_back(std::move(value));

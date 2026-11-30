@@ -1,0 +1,60 @@
+.PHONY: help dev up down sos
+
+help:
+	@printf '%s\n' \
+		'Available commands:' \
+		'  make help      List project commands.' \
+		'  make dev up    Start sosd and nginx; show the URL and bearer token.' \
+		'  make dev down  Stop sosd and nginx without deleting their data.' \
+		'  make dev sos   Open the SOS TUI with the dev TLS certificate.'
+
+dev:
+ifeq ($(filter up down sos,$(MAKECMDGOALS)),)
+dev: help
+endif
+
+up:
+	@set -eu; cd dev; \
+	mkdir -p "$${SOS_DEV_WORKSPACES:-./workspaces}"; \
+	tls_dir="$${SOS_DEV_TLS_DIR:-./.local/tls}"; \
+	if [ ! -f "$$tls_dir/cert.pem" ] && [ ! -f "$$tls_dir/key.pem" ] && [ -z "$${SOS_DEV_TLS_DIR:-}" ]; then \
+		mkdir -p "$$tls_dir"; \
+		(umask 077; openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+			-subj /CN=localhost -addext 'subjectAltName=DNS:localhost' \
+			-keyout "$$tls_dir/key.pem" -out "$$tls_dir/cert.pem"); \
+	fi; \
+	if [ ! -f "$$tls_dir/cert.pem" ] || [ ! -f "$$tls_dir/key.pem" ]; then \
+		printf 'Expected cert.pem and key.pem in %s\n' "$$tls_dir" >&2; exit 1; \
+	fi; \
+	DOCKER_BUILDKIT=1 docker compose build sosd; \
+	docker compose run -T --rm --no-deps --entrypoint bash sosd -euo pipefail -c '\
+		store="$$HOME/.local/share/sos/daemon-token-digests"; \
+		cache="$$HOME/.local/share/sos-dev"; \
+		if [ ! -e "$$cache/bearer" ]; then \
+			umask 077; \
+			mkdir -p "$$cache"; \
+			token=$$(openssl rand -hex 32); \
+			digest=$$(printf "%s" "$$token" | openssl dgst -sha256 -r | cut -d " " -f 1); \
+			printf "%s\n" "$$digest" >> "$$store"; \
+			(set -C; printf "%s\n" "$$token" > "$$cache/bearer"); \
+		fi'; \
+	docker compose up -d --no-build; \
+	published=$$(docker compose port sosd 8443); \
+	token=$$(docker compose exec -T sosd bash -ec '\
+		read -r token < "$$HOME/.local/share/sos-dev/bearer"; \
+		printf "%s\n" "$$token"'); \
+	printf '\nDaemon URL: wss://%s:%s/sos\nBearer token: %s\n' \
+		"$${SOS_DEV_HOST:-localhost}" "$${published##*:}" "$$token"
+
+down:
+	cd dev && docker compose down
+
+sos:
+	@set -eu; \
+	tls_dir="$${SOS_DEV_TLS_DIR:-./.local/tls}"; \
+	case "$$tls_dir" in /*) ;; *) tls_dir="$$PWD/dev/$$tls_dir" ;; esac; \
+	cert="$$tls_dir/cert.pem"; \
+	if [ ! -f "$$cert" ] || [ ! -r "$$cert" ]; then \
+		printf 'Cannot read the dev TLS certificate at %s. Run make dev up first.\n' "$$cert" >&2; exit 1; \
+	fi; \
+	SSL_CERT_FILE="$$cert" exec sos

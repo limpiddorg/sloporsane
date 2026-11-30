@@ -136,6 +136,8 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         }
     } else if (request.type == "integration.pong") {
         json.at("pingId").get_to(request.pingId);
+    } else if (request.type == "session.new") {
+        request.workspace = json.value("workspace", "");
     } else if (request.type == "integration.configure" || request.type == "mode.set") {
         request.mode = parseExecutionMode(json.at("mode").get<std::string>());
         if (request.type == "integration.configure") {
