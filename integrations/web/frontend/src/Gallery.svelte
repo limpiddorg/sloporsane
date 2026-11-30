@@ -9,6 +9,7 @@
   import Conversation from './lib/Conversation.svelte';
   import PlanningPane from './lib/PlanningPane.svelte';
   import ReadingPane from './lib/ReadingPane.svelte';
+  import ImplementationGallery from './lib/ImplementationGallery.svelte';
   import { WorkspaceMemory } from './lib/workspace-memory.svelte';
   import examples from 'virtual:sos-gallery';
 
@@ -126,5 +127,6 @@
         onimplement={() => feedback = 'Preview only: construction is unavailable.'} />{/if}
     </div>
   </section>
-  <footer class="secondary">System fonts · local assets · no shadows or gradients · reduced-motion aware. Full fixture parity remains pending.</footer>
+  <ImplementationGallery />
+  <footer class="secondary">System fonts · local assets · no shadows or gradients · reduced-motion aware. Synthetic snapshots only.</footer>
 </main>

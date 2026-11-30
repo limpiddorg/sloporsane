@@ -1,6 +1,7 @@
 """Connection-local fixture navigation. No widgets, daemon, execution or file IO."""
 
 from copy import deepcopy
+from hashlib import sha256
 from urllib.parse import urlencode
 
 from sos_tui import presentation_state as rules
@@ -11,6 +12,7 @@ from .fixtures import SessionFixture, sample_sessions
 from .urls import parse_view, resolve_view
 from .view_state import SessionView
 from .content import project_messages, project_activity, render_markdown, text_content
+from .implementation_content import menu_rows
 
 MAX_LOCAL_SESSIONS = 100
 UNAVAILABLE_ACTIONS = {"send", "approve", "validate", "cancel", "continue", "accept", "decline", "close", "settings", "implement"}
@@ -53,6 +55,7 @@ class PreviewController:
         self.new_number = 0
         self.local_sessions = 0
         self.details = {}
+        self.syntax_sources = {}
         for item in fixtures:
             view = self.views[item.id]
             view.draft = view.review_draft = ""
@@ -235,7 +238,8 @@ class PreviewController:
         return {"complete": bool(part.get("complete")), "reviewed": bool(part.get("reviewed")),
                 "finalized": bool(part.get("finalized")), "unnecessary": bool(part.get("unnecessary")),
                 "started": bool(part.get("started")), "explanation": part.get("explanation", ""),
-                "performance": rules.performance_summary(part),
+                 "performance": rules.performance_summary(part),
+                 "explanation_html": render_markdown(rules.UNNECESSARY_DESCRIPTION if part.get("unnecessary") else part.get("explanation", "")),
                 "activity": self._activity(key, part.get("activity", []))}
 
     def _implementation_view(self):
@@ -246,8 +250,11 @@ class PreviewController:
         prefix = f"{self.selected}/version/{view.version_index + 1}"
         steps = []
         for index, (plan, built) in enumerate(zip(state["plan"]["steps"], state["steps"])):
+            built, correction = rules.construction_state(plan, built)
             done, total, validating = rules.step_progress(built, state["status"] == "running" and state["work_step"] == index)
             steps.append({"identity": built.get("identity", str(index)), "title": plan["title"], "objective": plan["objective"],
+                "correction_html": render_markdown(correction),
+                "overview_html": render_markdown(correction or built["whole"]["explanation"] or plan["objective"]),
                 "validation_plan": deepcopy(plan.get("validation", [])), "expandable": bool(built["whole"]["complete"]),
                 "whole": self._part(built["whole"], f"{prefix}/step/{index + 1}/whole"),
                 "substeps": [{"title": definition["title"], **self._part(part, f"{prefix}/step/{index + 1}/substep/{i + 1}")}
@@ -257,23 +264,39 @@ class PreviewController:
                 "active": state["status"] == "running" and state["work_step"] == index})
         zones = self._zones()
         selected_zone = zones[view.diff_index - 1] if view.diff_index and not view.plan_visible and not view.conclusion_visible else None
+        step, substep = view.selection
+        kind = 'plan' if view.plan_visible else 'conclusion' if view.conclusion_visible else 'diff' if selected_zone else 'human' if substep == len(state['steps'][step]['substeps']) else 'step'
         return {"version": view.version_index + 1, "version_count": len(self.fixture.versions) + 1,
+            "content_kind": kind,
             "archive": archive, "status": state["status"], "pace": state["pace"], "error": state.get("error", ""),
             "plan": state.get("accepted_plan_markdown", ""), "conclusion": state.get("conclusion", ""),
-            "steps": steps, "menu": [{"step": s + 1, "substep": u + 1 if u >= 0 else None, "disabled": disabled}
-                                     for s, u, disabled in rules.inspection_rows(state, view.expanded, archive)],
+            "plan_html": render_markdown(state.get("accepted_plan_markdown", "")),
+            "conclusion_html": render_markdown(state.get("conclusion", "")),
+            "steps": steps, "menu": menu_rows(state, view.expanded, archive),
             "zones": [self._zone(zone, rows=False) for zone in zones],
             "diff": self._zone(selected_zone, rows=True) if selected_zone else None,
-            "changes": self._changes(), "review": {"messages": deepcopy(self.fixture.review) if not archive else [],
-                "proposal": state.get("proposed_rework", "") if not archive else ""}}
+            "changes": self._changes(), "review": {
+                "messages": project_messages(self.fixture.review, {"objective_plans": [], "objective_plan_turns": [], "implementation_branches": []}) if not archive else [],
+                "proposal": state.get("proposed_rework", "") if not archive else "",
+                "proposal_html": render_markdown(state.get("proposed_rework", "")) if not archive else ""}}
 
-    @staticmethod
-    def _zone(zone, *, rows):
+    def _zone(self, zone, *, rows):
         result = {"path": zone.path, "hunk": zone.hunk, "label": zone.label, "center": zone.center,
                   "end": zone.end, "explanation": zone.explanation}
         if rows:
             result["rows"] = [{"number": number, "text": text, "kind": kind} for number, text, kind in zone.rows]
+            source = tuple((text, kind) for _, text, kind in zone.rows)
+            digest = sha256(repr((zone.path, source)).encode()).hexdigest()[:24]
+            key = f'{self.selected}/version/{self.view.version_index + 1}/syntax/{digest}'
+            self.syntax_sources[key] = (zone.path, source)
+            result['syntax'] = key
         return result
+
+    def syntax_source(self, key):
+        self.snapshot()
+        if key not in self.syntax_sources:
+            raise ValueError('This historical syntax source is unavailable.')
+        return self.syntax_sources[key]
 
     def _changes(self):
         state, view = self.implementation(), self.view
@@ -322,6 +345,7 @@ class PreviewController:
 
     def snapshot(self):
         self.details.clear()
+        self.syntax_sources.clear()
         fixture, view, state = self.fixture, self.view, self.implementation()
         archive = rules.archived_version(view.version_index, len(fixture.versions) + 1)
         review = rules.review_available(state, view.selection, archive=archive,
@@ -358,7 +382,8 @@ class PreviewController:
             "planning": dict(deepcopy(fixture.implementation_plan), html=render_markdown(text_content(fixture.implementation_plan))) if fixture.implementation_plan else None,
             "implementation": self._implementation_view(),
             "capabilities": {"review": bool(review), "conclusion": rules.conclusion_available(state),
-                "previous_version": bool(state and view.version_index > 0), "next_version": bool(state and view.version_index < len(fixture.versions)),
+                "previous_version": bool(state and rules.version_available(view.version_index - 1, len(fixture.versions) + 1, fixture.implementation)),
+                "next_version": bool(state and rules.version_available(view.version_index + 1, len(fixture.versions) + 1, fixture.implementation)),
                 "previous_diff": view.diff_index > 1, "next_diff": view.diff_index < len(self._zones())},
             "actions": {name: {"visible": visible, "enabled": False, "reason": PREVIEW_ONLY} for name, visible in {
                 "send": draft is not None, "validate": rules.can_validate_step(state, selected_step, archive),
@@ -368,5 +393,6 @@ class PreviewController:
 
     def close(self):
         self.details.clear()
+        self.syntax_sources.clear()
         self.views.clear()
         self.sessions.clear()

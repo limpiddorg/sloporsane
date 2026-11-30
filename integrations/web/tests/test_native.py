@@ -160,6 +160,22 @@ class NativeTransportTest(unittest.IsolatedAsyncioTestCase):
         await self.drained()
         self.assertFalse(controller.sessions)
 
+    async def test_deferred_syntax_is_correlated_and_snapshot_scoped(self):
+        socket, _ = await self.connect()
+        current = await self.reply(socket, action(1, 'select_session', session='sane-corrections'))
+        diff = current['state']['implementation']['diff']
+        key = diff['syntax']
+        syntax = await self.reply(socket, {'v': 1, 'id': 2, 'type': 'syntax', 'syntax': key})
+        self.assertEqual((syntax['type'], syntax['id'], syntax['revision']), ('syntax', 2, 1))
+        self.assertEqual([''.join(span['text'] for span in line) for line in syntax['lines']], [row['text'] for row in diff['rows']])
+        await self.reply(socket, action(3, 'select_version', version=1))
+        stale = await self.reply(socket, {'v': 1, 'id': 4, 'type': 'syntax', 'syntax': key})
+        self.assertEqual(stale['type'], 'error')
+        controller = next(iter(self.host.connections.values()))
+        await socket.close()
+        await self.drained()
+        self.assertFalse(controller.syntax_sources)
+
     async def test_native_page_without_build_has_explicit_feedback(self):
         response = await self.client.get("/native/")
         self.assertEqual(response.status, 503)

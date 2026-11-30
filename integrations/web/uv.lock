@@ -980,6 +980,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "markdown-it-py" },
+    { name = "pygments" },
     { name = "sos-tui" },
     { name = "textual" },
     { name = "textual-serve" },
@@ -995,6 +996,7 @@ browser = [
 [package.metadata]
 requires-dist = [
     { name = "markdown-it-py", specifier = ">=4,<5" },
+    { name = "pygments", specifier = ">=2.19,<3" },
     { name = "sos-tui", editable = "../tui" },
     { name = "textual", specifier = "==8.2.8" },
     { name = "textual-serve", specifier = "==1.1.3" },

@@ -23,6 +23,7 @@ export type Action =
 export type ClientEnvelope =
   | ({ v: 1; id: number; type: 'action' } & Action)
   | { v: 1; id: number; type: 'detail'; detail: string }
+  | { v: 1; id: number; type: 'syntax'; syntax: string }
   | { v: 1; id: number; type: 'directory'; snapshot: string; path: string; show_all: boolean };
 
 export interface SessionSummary {
@@ -46,10 +47,11 @@ export type ActivityDetail =
       status: 'Running' | 'Complete' | 'Error' | 'Refused'; refused: boolean; confidence: string };
 export interface PartView {
   complete: boolean; reviewed: boolean; finalized: boolean; unnecessary: boolean;
-  started: boolean; explanation: string; performance: string; activity: ActivitySummary;
+  started: boolean; explanation: string; explanation_html: string; performance: string; activity: ActivitySummary;
 }
 export interface StepView {
   identity: string; title: string; objective: string; validation_plan: string[];
+  overview_html: string; correction_html: string;
   expandable: boolean; whole: PartView; substeps: (PartView & { title: string })[];
   validation: PartView; progress: { done: number; total: number; validating: boolean }; active: boolean;
 }
@@ -57,6 +59,7 @@ export interface Zone {
   path: string; hunk: number; label: string; center: number; end: number | null; explanation: string;
 }
 export interface DiffView extends Zone {
+  syntax: string;
   rows: { number: number | null; text: string; kind: 'added' | 'removed' | 'context' }[];
 }
 export interface ChangesView {
@@ -69,11 +72,17 @@ export interface DirectoryView {
 }
 export interface ImplementationView {
   version: number; version_count: number; archive: boolean; status: string; pace: string; error: string;
-  plan: string; conclusion: string; steps: StepView[];
-  menu: { step: number; substep: number | null; disabled: boolean }[];
+  plan: string; conclusion: string; plan_html: string; conclusion_html: string; steps: StepView[];
+  content_kind: 'step' | 'human' | 'diff' | 'plan' | 'conclusion';
+  menu: MenuRow[];
   zones: Zone[]; diff: DiffView | null; changes: ChangesView;
-  review: { messages: HistoryRecord[]; proposal: string };
+  review: { messages: ConversationRecord[]; proposal: string; proposal_html: string };
 }
+export interface MenuRow {
+  step: number; substep: number | null; disabled: boolean; kind: 'step' | 'substep' | 'human';
+  title: string; status: 'unnecessary' | 'validated' | 'active' | 'ready' | 'pending'; summary: string; expandable: boolean;
+}
+export type SyntaxLines = { role: 'text' | 'comment' | 'keyword' | 'function' | 'decorator' | 'builtin' | 'string' | 'number'; text: string }[][];
 export interface PreviewState {
   synthetic: true;
   sessions: SessionSummary[];
@@ -96,5 +105,6 @@ export type ServerEnvelope = { v: 1; revision: number } & (
   | { type: 'state'; id: number | null; state: PreviewState; feedback: string }
   | { type: 'detail'; id: number; detail: string; records: ActivityDetail[] }
   | { type: 'directory'; id: number; directory: DirectoryView }
+  | { type: 'syntax'; id: number; syntax: string; lines: SyntaxLines }
   | { type: 'error'; id: number | null; error: string }
 );

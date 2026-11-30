@@ -284,6 +284,11 @@ def sane_stages(overview, building):
     corrections = stage("sane-corrections", "Sane · Corrections", "Needs attention", corrected_state,
                         SessionView(tab="implement", selection=(0, 0), expanded={0}, diff_index=2))
     corrections.versions = [dict(deepcopy(review_state), proposed_rework="", status="waiting")]
+    corrections.directories['src'].extend([
+        {'name': name, 'directory': False} for name in ('config.py', 'formatting.py', 'ranking.py', 'result.py', 'types.py')])
+    corrections.directories['src'].append({'name': 'support', 'directory': True})
+    corrections.directories['src/support'] = [{'name': 'helpers', 'directory': True}]
+    corrections.directories['src/support/helpers'] = [{'name': 'labels.py', 'directory': False}]
 
     interrupted_state = implementation_sample()
     interrupted_state.update(status="interrupted", error="Sample interruption: construction is paused; the captured changes remain inspectable.")

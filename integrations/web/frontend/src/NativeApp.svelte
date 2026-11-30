@@ -5,6 +5,7 @@
   import Composer from './lib/Composer.svelte';
   import Conversation from './lib/Conversation.svelte';
   import PlanningPane from './lib/PlanningPane.svelte';
+  import ImplementationWorkspace from './lib/ImplementationWorkspace.svelte';
   import Notice from './lib/Notice.svelte';
   import ReadingPane from './lib/ReadingPane.svelte';
   import SessionSidebar from './lib/SessionSidebar.svelte';
@@ -24,7 +25,7 @@
   let requestedHash: string | null = null;
   let navigation = 0;
   let inspecting = $derived(!!preview && preview.view.tab === 'implement' && !!preview.implementation);
-  let draftKey = $derived(!inspecting && preview?.draft ? preview.draft.key : null);
+  let draftKey = $derived(preview?.draft?.key ?? null);
 
   function canonical(fragment: string) {
     if (location.hash !== fragment) history[historyMode](null, '', location.pathname + location.search + fragment);
@@ -101,12 +102,11 @@
     {/if}
     {#if preview}
       <div class="workspace-body" aria-busy={busy}>
-        {#if inspecting}
-          <div class="inspection-placeholder">
-            <Notice title="Implementation inspection is not assembled yet">Use the terminal comparison for steps, historical diffs and review. Navigation state is retained.</Notice>
-            <p>Version {preview.implementation?.version} · Step {preview.view.selection?.step} · {preview.view.panel}</p>
-            <a href="/" target="_blank" rel="noopener noreferrer">Open terminal comparison</a>
-          </div>
+        {#if inspecting && preview.implementation}
+          <ImplementationWorkspace {preview} implementation={preview.implementation} {memory} disabled={phase !== 'ready'} onaction={send}
+            onfeedback={message => feedback = message}
+            loadDetail={id => connection.detail(id)} loadDirectory={(snapshot, path, all) => connection.directory(snapshot, path, all)}
+            loadSyntax={key => connection.syntax(key)} />
         {:else}
           <div class="discussion-column">
             <ReadingPane viewKey={`${preview.session.id}/${preview.view.tab}`} positions={memory.reading}>
@@ -129,7 +129,7 @@
           {/if}
         {/if}
       </div>
-      <BrowserTools {files} draftKey={phase === 'ready' && !busy && !preview.view.discussion_readonly ? draftKey : null}
+      <BrowserTools {files} draftKey={phase === 'ready' && !busy && (inspecting || !preview.view.discussion_readonly) ? draftKey : null}
         draftLabel={draftKey ? `${preview.draft?.label} · ${preview.session.title}` : 'No editable draft in this view'}
         connected={phase === 'ready'} title={preview.session.title} note={message => feedback = message} />
       <footer class="workspace-footer">

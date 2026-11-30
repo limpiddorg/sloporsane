@@ -46,13 +46,22 @@ class ErrorEnvelope(TypedDict):
     error: str
 
 
-ServerEnvelope = StateEnvelope | DetailEnvelope | DirectoryEnvelope | ErrorEnvelope
+class SyntaxEnvelope(TypedDict):
+    v: Literal[1]
+    type: Literal['syntax']
+    id: int
+    revision: int
+    syntax: str
+    lines: list[list[dict]]
+
+
+ServerEnvelope = StateEnvelope | DetailEnvelope | DirectoryEnvelope | SyntaxEnvelope | ErrorEnvelope
 
 
 @dataclass(frozen=True)
 class Request:
     id: int
-    type: Literal["action", "detail", "directory"]
+    type: Literal["action", "detail", "directory", "syntax"]
     data: dict
     action: str = ""
 
@@ -90,10 +99,10 @@ def parse_request(value):
             raise ValueError("Invalid action envelope fields.")
         validate_action(value["action"], value["data"])
         return Request(value["id"], kind, value["data"], value["action"])
-    if kind == "detail":
-        if value.keys() != {"v", "id", "type", "detail"} or not isinstance(value["detail"], str) or not 1 <= len(value["detail"]) <= 256:
+    if kind in ("detail", "syntax"):
+        if value.keys() != {"v", "id", "type", kind} or not isinstance(value[kind], str) or not 1 <= len(value[kind]) <= 256:
             raise ValueError("Invalid detail request.")
-        return Request(value["id"], kind, {"detail": value["detail"]})
+        return Request(value["id"], kind, {kind: value[kind]})
     if kind == "directory":
         if value.keys() != {"v", "id", "type", "snapshot", "path", "show_all"}:
             raise ValueError("Invalid directory request fields.")

@@ -322,6 +322,7 @@ async def smoke():
 async def native_smoke():
     from playwright.async_api import expect
     from browser_features import native_browser_features
+    from browser_implementation import native_implementation_features
 
     artifacts = ROOT / "build-ai/native-discussion-smoke"
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -332,6 +333,7 @@ async def native_smoke():
     report, errors, requests, sent, sockets = {}, [], [], [], []
     held, received_frames = [], []
     delay_session = None
+    syntax_gate = {'hold': False, 'messages': [], 'arrived': asyncio.Event()}
     with (artifacts / "server.log").open("w") as log:
         server = subprocess.Popen([sys.executable, "-m", "sos_web", "--port", str(port)], cwd=ROOT,
             env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdout=log, stderr=subprocess.STDOUT)
@@ -363,7 +365,10 @@ async def native_smoke():
                     sockets.append(route)
                     def received(payload):
                         envelope = json.loads(payload)
-                        if envelope.get("id") is not None and envelope.get("type") == "state" and envelope["state"]["session"]["id"] == delay_session:
+                        if envelope.get('type') == 'syntax' and syntax_gate['hold']:
+                            syntax_gate['messages'].append((route, payload))
+                            syntax_gate['arrived'].set()
+                        elif envelope.get("id") is not None and envelope.get("type") == "state" and envelope["state"]["session"]["id"] == delay_session:
                             held.append((route, payload))
                         else:
                             route.send(payload)
@@ -427,9 +432,10 @@ async def native_smoke():
                 await expect(page.get_by_role("button", name="Implementation", exact=True)).to_be_visible()
                 await expect(draft).to_be_disabled()
                 await page.get_by_role("button", name="Implementation", exact=True).click()
-                await expect(page.locator(".inspection-placeholder")).to_be_visible()
+                await expect(page.locator(".implementation-workspace")).to_be_visible()
 
                 await rows.get_by_role("button", name="Review a refused action").click()
+                await expect(page.locator('#draft-label')).to_contain_text('Review a refused action')
                 await page.get_by_role("button", name="Activity", exact=True).click()
                 await page.get_by_role("button", name="bash · Confidence 70%", exact=False).click()
                 await expect(page.get_by_text("Sample refusal: no command was executed.", exact=True)).to_be_visible()
@@ -510,6 +516,7 @@ async def native_smoke():
                 await expect(page.locator("#draft-label")).to_contain_text("Review a refused action")
                 await native_browser_features(page, origin, artifacts)
                 report["browser_features"] = "DOM inputs, limits, isolation, no-upload, history/reload and notification API branches"
+                await native_implementation_features(page, artifacts, sent, report, syntax_gate)
                 await page.get_by_role("button", name="New session", exact=True).click()
                 await expect(page.locator("#draft-label")).to_contain_text("New session 1")
                 await draft.fill("Discard on disconnect")

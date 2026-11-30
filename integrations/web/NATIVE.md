@@ -9,8 +9,8 @@ authentication, persistence, automatic reconnection or task-status simulation.
 Each connection starts fresh; opening history never grants execution or approval.
 
 The terminal comparison remains at `/`. After a frontend build, `/native/` serves
-native Discussion, Objective Plans and implementation-plan discussion. Constructed
-Implement inspection remains an explicit placeholder, reserved for the next step.
+native Discussion, Objective Plans, implementation-plan discussion and constructed
+Implement inspection, including immutable versions, historical code and review.
 Both use the same loopback `sos-web --port` server;
 only the terminal `/ws` route creates a Textual process. `/native/ws` creates one
 in-memory controller, not a process per connection or per sample session.
@@ -135,6 +135,43 @@ that bound only for the requested directory. Missing or stale snapshots, absolut
 paths, traversal and unknown directories are rejected. Existing fixture directory
 maps represent saved snapshots, never a fallback to the current checkout.
 
+Selected historical diffs include a `syntax` reference. A request
+`{v:1, id, type:"syntax", syntax:reference}` returns correlated `lines` of literal
+text spans and semantic token roles. It accepts no path or source text. The
+controller authorizes only a currently exposed immutable source; stale references
+are rejected. Pygments' built-in Python lexer handles the fixtures, with plain-text
+fallback for other filenames and no third-party plugin discovery. It lexes each complete historical side in a worker thread,
+with a bounded cache shared across hunks. Plain code renders before this response;
+colors do not change fonts, row heights or saved scroll offsets.
+
+## Native Implement
+
+`ImplementationMenu` renders Python-projected eligibility/status rows in one
+scrolling plan/step/conclusion menu. `ChangesTree` reads root/final directories,
+materializes required ancestors and loads other children only on explicit opening.
+Show all/Compact controls shallow neighbors and directory-chain presentation,
+resetting on a step/snapshot change. All files remain fixture paths, never links
+to open or read the checkout. The corrections fixture includes bounded synthetic
+neighbors to exercise both compact and full presentations.
+
+`StepOverview` distinguishes constructed substeps, technical validation and human
+validation. `HistoricalCode` preserves per-version/substep/hunk positions and
+selectable literal rows with independent +/− signs. `ReviewPane` uses the existing
+conversation/composer components; active review drafts alone receive attachments.
+Correction proposals, Continue, Validate and Close report unavailability without
+changing status. Cancel uses a native Escape-dismissible confirmation, still with
+no execution. No fixture timer is advanced and no completion is simulated.
+
+Keyboard handling is scoped to Implement, never the session sidebar or browser:
+↑/↓ navigate the menu; ←/→ navigate diffs or the focused version selector; Enter
+expands a built step or invokes its visible preview action. E toggles explanations
+only outside review. PgUp/PgDn scroll the displayed content or open review.
+Alt+R toggles review, `/` opens/focuses it and appends `/`, Escape closes review or
+the cancellation dialog. Nonempty drafts retain editing keys, including word
+navigation. Empty review arrows navigate hunks, or Accept/Decline when a proposal
+is present. Native Tab remains focus traversal; all workspace shortcuts have
+visible controls, and Cmd/Ctrl/browser-reserved shortcuts remain untouched.
+
 ## Browser-local drafts
 
 `draft` is either null or `{key, label, seed}`. `seed` is deterministic sample text,
@@ -179,4 +216,8 @@ real delayed-response correlation and `native_browser_features` in `browser_feat
 Artifacts stay in `build-ai/native-discussion-smoke`. `gallery_smoke.py` exercises
 the same components without a backend. Notification permission branches use an
 explicit API double because macOS headless Chromium is inconsistent; OS delivery
-remains unverified. These checks do not claim native Implement parity or human validation.
+remains unverified. `test_implementation_content.py`, the syntax transport test,
+`native_tree.mjs` and `browser_implementation.py` cover the Implement projections,
+directory structure, code, review and contextual interaction. Browser measurements
+are representative smoke timings, not statistical benchmarks. Root packaging and
+human validation remain separate from this technical fixture coverage.

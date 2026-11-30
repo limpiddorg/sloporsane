@@ -1,12 +1,14 @@
 """aiohttp native route: one in-memory controller per socket, no terminal child."""
 
 import json
+import asyncio
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from aiohttp import web, WSMsgType
 
 from .controller import PreviewController
+from .syntax import syntax_lines
 from .protocol import (VERSION, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, ServerEnvelope,
                        decode_request, parse_request, request_id, state_envelope)
 
@@ -62,7 +64,12 @@ class NativePreviewHost:
                         response = state_envelope(state, parsed.id, revision, feedback)
                     elif parsed.type == "detail":
                         response = {"v": VERSION, "type": "detail", "id": parsed.id, "revision": revision,
-                                    "detail": parsed.data["detail"], "records": controller.detail(parsed.data["detail"])}
+                                     "detail": parsed.data["detail"], "records": controller.detail(parsed.data["detail"])}
+                    elif parsed.type == 'syntax':
+                        source = controller.syntax_source(parsed.data['syntax'])
+                        lines = await asyncio.to_thread(syntax_lines, *source)
+                        response = {'v': VERSION, 'type': 'syntax', 'id': parsed.id, 'revision': revision,
+                                    'syntax': parsed.data['syntax'], 'lines': lines}
                     else:
                         response = {"v": VERSION, "type": "directory", "id": parsed.id, "revision": revision,
                                     "directory": controller.directory(**parsed.data)}

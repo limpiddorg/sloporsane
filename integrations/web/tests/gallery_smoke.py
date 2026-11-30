@@ -139,6 +139,15 @@ async def smoke():
                 await examples.get_by_role('button', name='Sane · Plan draft', exact=True).click()
                 await expect(examples.locator('.planning-pane')).to_be_visible()
                 await expect(examples.get_by_label('Fixture discussion draft', exact=True)).to_be_editable()
+                implementations = page.locator('#implementation-examples')
+                await implementations.get_by_role('button', name='Correction version 2', exact=True).click()
+                await expect(implementations.get_by_role('region', name='Historical code')).to_contain_text('max(0, limit)')
+                await expect(implementations.locator('.code-row.added .diff-sign').first).to_have_text('+')
+                await implementations.get_by_role('button', name='Review proposal', exact=True).click()
+                await expect(implementations.get_by_label('Review draft', exact=True)).to_be_editable()
+                await expect(implementations.get_by_role('heading', name='Accept step corrections?', exact=True)).to_be_visible()
+                await implementations.get_by_role('button', name='Technical validation', exact=True).click()
+                await expect(implementations.get_by_text('Validating · synthetic', exact=True)).to_be_visible()
                 assert not errors, errors
                 assert not websockets, websockets
                 assert requests and all(url.startswith(origin + "/") for url in requests), requests

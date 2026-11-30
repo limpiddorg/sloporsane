@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Visual browser preview of the shared SOS Textual interface"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["sos-tui", "textual==8.2.8", "textual-serve==1.1.3", "markdown-it-py>=4,<5"]
+dependencies = ["sos-tui", "textual==8.2.8", "textual-serve==1.1.3", "markdown-it-py>=4,<5", "pygments>=2.19,<3"]
 
 [project.scripts]
 sos-web = "sos_web.server:main"

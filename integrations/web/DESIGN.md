@@ -97,11 +97,11 @@ The native column is a reuse map, not a claim that all workflows are implemented
 | Activity, tools, refusals, compaction | `turn_activity.py`, `chat_collapsible.py`, `tool_view.py`, `manual_approval.py` | `Activity`, `ToolDetails`, `Drawer` | `test_history_details.py`, `test_manual_approval.py`; native smoke lazy/refusal checks |
 | Per-turn Objective Plans | `objective_drawer.py`, `objective_workspace.py`, `objective_plan.py` | `ObjectivePlan`, Python completed-turn association | `test_objective_drawers.py`; web `test_content.py`, native smoke existing link |
 | Split implementation planning | `implementation.py`, `implementation_plan.py`, `discussion_preview.py` | `PlanningPane`, `Conversation`, `Composer` | `test_objective_workspace.py`; native smoke planning-only fixture |
-| Versions, steps, progress, conclusion | `implementation_workspace.py`, `implementation_step_list.py`, `implementation_step_view.py` | `Button`, `Pane`, `Notice`; menu/progress later | `test_implementation_workspace.py`; web `test_browser.py` archive/plan/conclusion round trips |
-| Historical code and explanations | `implementation_code.py`, `historical_document.py` | `Pane`, `Drawer`; historical diff later | `test_implementation_diff_order.py`, `test_historical_document.py`; web `test_sessions.py` diff selection |
-| Shallow Changes tree | `implementation_changes_tree.py` | historical tree later | `test_implementation_changes_tree.py`; web `test_sessions.py` snapshot directories |
-| Review, correction, human validation | `implementation_review_chat.py`, `implementation_revision_plan.py`, `confirmation_bar.py` | `Composer`, `Notice`, `Button`; review later | `test_implementation_workspace.py`, `test_confirmation_bar.py`; web `test_preview.py` unavailable actions |
-| Focus, scroll and responsive layout | `stable_scroll.py`, `turn_navigation.py`, `ui_host.py` | native DOM focus/scroll, `PaneGroup` | `test_stable_scroll.py`, `test_chat_scroll.py`; web `browser_smoke.py` 1440/1100 resizing |
+| Versions, steps, progress, conclusion | `implementation_workspace.py`, `implementation_step_list.py`, `implementation_step_view.py` | `ImplementationMenu`, `StepOverview`, `ImplementationWorkspace` | `test_implementation_workspace.py`; web `test_implementation_content.py`, native smoke |
+| Historical code and explanations | `implementation_code.py`, `historical_document.py` | `HistoricalCode`, snapshot-only `syntax.py`, shared diff rows | `test_implementation_diff_order.py`, `test_historical_document.py`; native syntax/scroll/copy checks |
+| Shallow Changes tree | `implementation_changes_tree.py` | `ChangesTree`, structural `changes.ts`, shared Python bounds/targets | `test_implementation_changes_tree.py`; `native_tree.mjs`, native directory smoke |
+| Review, correction, human validation | `implementation_review_chat.py`, `implementation_revision_plan.py`, `confirmation_bar.py` | `ReviewPane`, `StepOverview`, `CancelPreviewDialog`; shared conversation/composer | `test_implementation_workspace.py`, `test_confirmation_bar.py`; native review/unavailable-action smoke |
+| Focus, scroll and responsive layout | `stable_scroll.py`, `turn_navigation.py`, `ui_host.py` | `ReadingPane`, `HistoricalCode`, `implementation-keys.ts`, native focus/selection | `test_stable_scroll.py`, `test_chat_scroll.py`; native smoke at 1440/1100 |
 | Local attachments, URL/title, test notifications | `web/src/sos_web/browser.py`, `static/browser.js` | `BrowserTools`, `LocalFiles`, `NativeApp`, `PreviewConnection` | web `test_browser.py`, native `browser_features.py` scenarios |
 
 The workbench imports the production primitives directly from `frontend/src/lib`.
@@ -113,25 +113,25 @@ do not duplicate the fixture controller or build a general widget framework.
 All twelve records in `sos_web.fixtures` are independent snapshots, not stages of
 a live simulation. Baseline coverage is in web `test_sessions.py`,
 `test_preview.py`, `test_browser.py`, `browser_smoke.py` and `browser_features.py`.
-Native Discussion/planning coverage is exercised by `browser_smoke.py --native`.
-Implement inspection and overall twelve-session parity remain **pending**. The
+Native twelve-fixture coverage is exercised by `browser_smoke.py --native`, including
+the `browser_implementation.py` scenarios. Root-route/packaging parity remains pending. The
 foundation gallery alone does not complete any row, and technical checks do not
 grant human validation.
 
 | Fixture ID | Required observable parity | Native status |
 | --- | --- | --- |
 | `overview` | Full-width discussion, lazy Activity/tool detail, updated Objective Plan drawer; existing Implementation link on a fixture with a branch | Discussion covered (link checked on `building`) |
-| `building` | Running label, steps/substeps, Changes, historical hunks and explanations, unavailable cancel without mutation | Pending |
+| `building` | Running label, steps/substeps, Changes, historical hunks and explanations, unavailable cancel without mutation | Implement coverage |
 | `checks` | Independent running label and retained draft; switching cannot affect `building` | Discussion covered |
 | `attention` | Lazy Refused tools section, immutable history, unavailable approval | Discussion covered |
 | `slop-long` | 40 full synthetic turns/Activities, Markdown/code/table, compaction, multiline draft and stable reading position | Discussion covered |
 | `sane-discussion` | No plan drawer before a plan exists; full-width discussion | Discussion covered |
 | `sane-planning` | Planning-only split pane, editable draft, no constructed steps; unavailable Implement | Planning covered |
-| `sane-validation` | Finalized substeps, separate technical-validation Activity/progress, not human approval | Pending |
-| `sane-review` | Historical diff, eligible review draft, correction proposal; no real approval | Pending |
-| `sane-corrections` | Whole versions 1/2 with different negative-limit content, stable hunk selection and read-only old version | Pending |
-| `sane-interrupted` | Work-step selection, interruption explanation and unavailable Continue | Pending |
-| `sane-completed` | Validated step labels, conclusion, historical inspection; no real Close execution | Pending |
+| `sane-validation` | Finalized substeps, separate technical-validation Activity/progress, not human approval | Implement coverage |
+| `sane-review` | Historical diff, eligible review draft, correction proposal; no real approval | Implement coverage |
+| `sane-corrections` | Whole versions 1/2 with different negative-limit content, stable hunk selection and read-only old version | Implement coverage |
+| `sane-interrupted` | Work-step selection, interruption explanation and unavailable Continue | Implement coverage |
+| `sane-completed` | Validated step labels, conclusion, historical inspection; no real Close execution | Implement coverage |
 
 Cross-cutting parity: local-only drafts/attachments, bounded fragments and browser
 Back/Forward/reload, explicit test notifications, no automatic completion events,
@@ -140,4 +140,11 @@ Foundation validation covers token compatibility, contrast, reusable states,
 keyboard focus and reduced motion. Native Discussion/planning checks add the two
 desktop layouts, draft/attachment isolation, clipboard input, lazy details, view
 history, explicit restart and notification API branches. Review attachment context
-and Implement keyboard/inspection parity remain for the later workflow step.
+and Implement keyboard/inspection are covered by the native workflow scenarios.
+
+The browser retains native Tab traversal. Implement uses Alt+R for the terminal's
+review-toggle intent, with a visible Toggle review control; Escape dismisses review
+or a native cancellation confirmation. Arrow keys are contextual to the workspace,
+version selector or empty review, never global. Nonempty drafts retain editing keys.
+Historical syntax arrives after plain rows and changes only color, not layout. All
+status/progress displays remain labeled synthetic, including completed fixtures.

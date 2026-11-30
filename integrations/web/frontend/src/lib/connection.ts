@@ -1,4 +1,4 @@
-import type { Action, ActivityDetail, ClientEnvelope, PreviewState, ServerEnvelope } from './protocol';
+import type { Action, ActivityDetail, ClientEnvelope, DirectoryView, PreviewState, ServerEnvelope, SyntaxLines } from './protocol';
 
 type Pending = {
   kind: 'navigation' | 'feedback' | 'detail'; epoch: number;
@@ -84,6 +84,18 @@ export class PreviewConnection {
   }
 
   close() { this.socket.close(); this.finish(); }
+
+  async syntax(syntax: string): Promise<SyntaxLines> {
+    const response = await this.request({ v: 1, id: ++this.nextId, type: 'syntax', syntax }, 'detail');
+    if (response.type !== 'syntax') throw new Error('Unexpected syntax response.');
+    return response.lines;
+  }
+
+  async directory(snapshot: string, path: string, show_all: boolean): Promise<DirectoryView> {
+    const response = await this.request({ v: 1, id: ++this.nextId, type: 'directory', snapshot, path, show_all }, 'detail');
+    if (response.type !== 'directory') throw new Error('Unexpected directory response.');
+    return response.directory;
+  }
 
   private finish() {
     if (this.ended) return;

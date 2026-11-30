@@ -233,14 +233,15 @@ async def native_browser_features(page, origin, artifacts):
     await page.evaluate("location.hash = 'session=does-not-exist'")
     await expect(page.locator("#browser-status")).to_contain_text("unavailable")
     await page.wait_for_url("**#session=overview&tab=discussion")
-    # Preserve a deep Implement link without pretending the later inspection UI exists.
+    # Reload restores the immutable historical view, never a review draft or files.
     deep = "#session=sane-corrections&tab=implement&version=1&step=1&substep=1&diff=2&panel=step"
     await page.evaluate("hash => location.hash = hash", deep)
-    await expect(page.locator(".inspection-placeholder")).to_contain_text("Version 1")
+    await expect(page.locator(".inspection-header")).to_contain_text("Version 1")
+    await expect(page.get_by_role('region', name='Historical code')).to_contain_text('return results[:limit]')
     assert "Needs attention" in await page.title()
     await expect(page.locator("#attach-files")).to_be_disabled()
     await page.reload()
-    await expect(page.locator(".inspection-placeholder")).to_contain_text("Version 1")
+    await expect(page.locator(".inspection-header")).to_contain_text("Version 1")
     assert "version=1" in page.url and "diff=2" in page.url
 
     # Test the API branches, not OS delivery, which remains unverified headlessly.

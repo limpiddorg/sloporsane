@@ -31,14 +31,14 @@ export default {
       resolveId(id) { if (id === 'virtual:sos-gallery') return fixtureId; },
       load(id) {
         if (id !== fixtureId) return;
-        for (const file of ['fixtures.py', 'controller.py', 'content.py', 'gallery_data.py']) {
+        for (const file of ['fixtures.py', 'controller.py', 'content.py', 'gallery_data.py', 'implementation_content.py', 'syntax.py']) {
           this.addWatchFile(join(root, 'integrations/web/src/sos_web', file));
         }
         const data = execFileSync(process.env.SOS_WEB_PYTHON || join(root, 'build-ai/web-venv/bin/python'), ['-m', 'sos_web.gallery_data'], {
           encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1',
             PYTHONPATH: [join(root, 'integrations/tui/src'), join(root, 'integrations/web/src')].join(delimiter) },
         });
-        return `export default ${data};`;
+        return `const fixtures = ${data}; export default fixtures.discussion; export const implementations = fixtures.implementation;`;
       },
     },
     {

@@ -1,4 +1,4 @@
-import type { ActivityDetail, PreviewState } from './protocol';
+import type { ActivityDetail, PreviewState, SyntaxLines } from './protocol';
 
 export interface ReadingPosition { top: number; following: boolean }
 
@@ -8,6 +8,8 @@ export class WorkspaceMemory {
   drawers = $state<Record<string, boolean>>({});
   details = $state<Record<string, ActivityDetail[]>>({});
   reading = new Map<string, ReadingPosition>();
+  syntax = $state<Record<string, SyntaxLines>>({});
+  codeScroll = new Map<string, { top: number; left: number }>();
 
   seed(state: PreviewState) {
     if (state.draft && !(state.draft.key in this.drafts)) this.drafts[state.draft.key] = state.draft.seed;
@@ -18,5 +20,7 @@ export class WorkspaceMemory {
     this.drawers = {};
     this.details = {};
     this.reading.clear();
+    this.syntax = {};
+    this.codeScroll.clear();
   }
 }
