@@ -1,26 +1,24 @@
-"""Color palette for the TUI."""
+"""Compatible public palette for the TUI; values live in visual_tokens."""
 
-BACKGROUND_COLOR = "#181B1B"
-TEXT_COLOR = "#E6EDF3"
-MUTED_COLOR = "#71808E"
-INPUT_BACKGROUND_COLOR = "#303A48"
-# Shared scrollbar interaction colors: muted and background darkened by 20%.
-SCROLLBAR_HOVER_COLOR = "#5A6672"
-SCROLLBAR_HOVER_BACKGROUND_COLOR = "#131616"
-# Precomputed: 50% #303A48 over #181B1B, using Textual's RGB rounding.
-CONTENT_BACKGROUND_COLOR = "#242A31"
-# Precomputed: 25% #303A48 over #181B1B, using Textual's RGB rounding.
-CODE_BACKGROUND_COLOR = "#101215"
-# Quote surface, lighter than INPUT_BACKGROUND_COLOR.
-QUOTE_BACKGROUND_COLOR = "#111419"
-INPUT_QUOTE_BACKGROUND_COLOR = "#252d38"
-SLOP_COLOR = "#F51D53"
-SANE_COLOR = "#05b07d"
+from .visual_tokens import PALETTE as _PALETTE
 
-TITLE_MD = "#E9C46A"
-BOLD_MD = "#F4A38A"
-MISC_MD = "#81D8D0"
-DEPTH_MD = "#277be3"
-ALGAE_MD = "#8AD4A1"
+BACKGROUND_COLOR = _PALETTE["background"]
+TEXT_COLOR = _PALETTE["text"]
+MUTED_COLOR = _PALETTE["muted"]
+INPUT_BACKGROUND_COLOR = _PALETTE["input"]
+SCROLLBAR_HOVER_COLOR = _PALETTE["scrollbar-hover"]
+SCROLLBAR_HOVER_BACKGROUND_COLOR = _PALETTE["scrollbar-hover-background"]
+CONTENT_BACKGROUND_COLOR = _PALETTE["content"]
+CODE_BACKGROUND_COLOR = _PALETTE["code"]
+QUOTE_BACKGROUND_COLOR = _PALETTE["quote"]
+INPUT_QUOTE_BACKGROUND_COLOR = _PALETTE["input-quote"]
+SLOP_COLOR = _PALETTE["mode-slop"]
+SANE_COLOR = _PALETTE["mode-sane"]
+
+TITLE_MD = _PALETTE["title"]
+BOLD_MD = _PALETTE["bold"]
+MISC_MD = _PALETTE["misc"]
+DEPTH_MD = _PALETTE["depth"]
+ALGAE_MD = _PALETTE["algae"]
 
 MODE_COLORS = {"sane": SANE_COLOR, "slop": SLOP_COLOR}

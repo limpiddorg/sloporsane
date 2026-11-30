@@ -1,8 +1,65 @@
 # SOS web preview
 
 A visual-only browser prototype that imports `sos_tui` directly from `../tui`.
-It serves the existing Python/Textual interface, not a second web frontend. The
-terminal distribution and its normal launch command are unchanged.
+The `sos-web` launcher still serves the existing Python/Textual comparison preview.
+A separate native component workbench establishes the forthcoming web UI's design
+system; it does not replace the launcher or implement session workflows yet.
+The terminal distribution, appearance and normal launch command are unchanged.
+
+## Native workbench
+
+See [DESIGN.md](DESIGN.md) for the visual/interaction contracts, component-to-TUI
+map and twelve-fixture parity checklist. Production primitives live in
+`frontend/src/lib/`; `Gallery.svelte` imports those same components. There is no
+backend connection, persistence, terminal subprocess, or live task in this gallery.
+
+Requires Node 22.12+ (or a newer supported Node LTS), npm and Python 3.11+.
+From the repository root:
+
+```sh
+node integrations/web/frontend/tasks.mjs install
+node integrations/web/frontend/tasks.mjs dev
+```
+
+Open **http://127.0.0.1:5173**. This Vite workbench is independent of `sos-web` on
+port 8000. Stop with Ctrl+C. All installed npm packages, npm/Vite caches and
+production assets stay under `build-ai/`, without a source-tree `node_modules`.
+`package-lock.json` pins the toolchain. For deliberate dependency changes, update
+`frontend/package.json`, generate the lock with
+`npm install --package-lock-only --ignore-scripts --prefix integrations/web/frontend --cache "$PWD/build-ai/npm-cache"`,
+then run the install command again.
+
+Vite generates CSS directly from packaged `sos_tui.visual_tokens` through
+`sos_web.design_tokens`, using `python3` or `SOS_WEB_PYTHON`. No generated CSS is
+checked in. Palette changes reload the development gallery. The token modules
+require only Python's standard library; the generator never mounts Textual.
+System UI/monospace fonts and local assets require no external runtime requests.
+
+```sh
+node integrations/web/frontend/tasks.mjs check
+node integrations/web/frontend/tasks.mjs build
+node integrations/web/frontend/tasks.mjs preview
+```
+
+The production output is `build-ai/web-dist/`; packaging it into `sos-web` is a
+later step. `preview` also binds loopback port 5173. Optional `--port N` works for
+both development and production preview commands.
+
+After installing the Python browser group and Chromium as described under
+**Checks**, the bounded native smoke is:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 build-ai/web-venv/bin/python -m unittest discover \
+  -s integrations/web/tests -p test_design_tokens.py -v
+PYTHONDONTWRITEBYTECODE=1 build-ai/web-venv/bin/python integrations/web/tests/gallery_smoke.py
+```
+
+It uses the installed Playwright Chromium against the production build, real
+DOM controls and keyboard input. Reports and full-page 1440×900 / 1100×720
+screenshots go to `build-ai/web-gallery-smoke/`. Token tests pin all original
+terminal constants/CSS values and check supported WCAG text/focus/control-border
+pairings. These checks do not establish full assistive-technology support or
+native workflow parity; other browsers and OS behavior require separate checks.
 
 ## Launch
 
