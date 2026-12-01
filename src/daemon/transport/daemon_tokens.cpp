@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
+#include <chrono>
 #include <fcntl.h>
 #include <string>
 #include <sys/stat.h>
@@ -17,6 +19,15 @@ constexpr std::size_t MAX_STORE_BYTES = 64 * 1024;
 
 bool isHexToken(std::string_view value) {
     return value.size() == DIGEST_LENGTH && value.find_first_not_of(HEX) == std::string_view::npos;
+}
+
+bool parseExpiry(std::string_view line, long long& expiry) {
+    expiry = 0;
+    if (line.size() == DIGEST_LENGTH) return true;
+    if (line.size() <= DIGEST_LENGTH + 1 || line[DIGEST_LENGTH] != ' ') return false;
+    const auto end = line.data() + line.size();
+    const auto result = std::from_chars(line.data() + DIGEST_LENGTH + 1, end, expiry);
+    return result.ec == std::errc{} && result.ptr == end && expiry > 0;
 }
 
 std::string readStore(const std::filesystem::path& file) {
@@ -42,7 +53,9 @@ std::string readStore(const std::filesystem::path& file) {
     auto lines = std::string_view(store);
     while (!lines.empty()) {
         const auto end = lines.find('\n');
-        if (!isHexToken(lines.substr(0, end))) throw invalid();
+        const auto line = lines.substr(0, end);
+        long long expiry;
+        if (!isHexToken(line.substr(0, DIGEST_LENGTH)) || !parseExpiry(line, expiry)) throw invalid();
         if (end == std::string_view::npos) break;
         lines.remove_prefix(end + 1);
     }
@@ -66,10 +79,15 @@ bool DaemonTokens::accepts(std::string_view token) const {
         const auto store = readStore(file);
         auto lines = std::string_view(store);
         bool matched = false;
+        const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()).time_since_epoch().count();
         while (!lines.empty()) {
-            matched |= CRYPTO_memcmp(encoded.data(), lines.data(), encoded.size()) == 0;
-            if (lines.size() <= DIGEST_LENGTH) break;
-            lines.remove_prefix(DIGEST_LENGTH + 1);
+            const auto end = lines.find('\n');
+            long long expiry;
+            if (!parseExpiry(lines.substr(0, end), expiry)) return false;
+            const bool same = CRYPTO_memcmp(encoded.data(), lines.data(), encoded.size()) == 0;
+            matched |= same && (expiry == 0 || now < expiry);
+            if (end == std::string_view::npos) break;
+            lines.remove_prefix(end + 1);
         }
         return matched;
     } catch (const std::runtime_error&) {

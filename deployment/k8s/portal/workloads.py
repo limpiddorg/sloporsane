@@ -2,25 +2,33 @@ import base64
 import hashlib
 import json
 import secrets
+import time
 
 from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
+from urllib3.exceptions import HTTPError
 
 
 REQUEST_TIMEOUT = 10
 MAX_TOKENS = 64
+RESET = 'sos.dev/reset-volume-uid'
+
+
+class WorkerError(ApiException):
+    pass
 
 
 class Workloads:
-    def __init__(self, settings, core, apps):
+    def __init__(self, settings, core, apps, metrics=None):
         self.settings = settings
         self.core = core
         self.apps = apps
+        self.metrics = metrics
 
     @classmethod
     def in_cluster(cls, settings):
         config.load_incluster_config()
-        return cls(settings, client.CoreV1Api(), client.AppsV1Api())
+        return cls(settings, client.CoreV1Api(), client.AppsV1Api(), client.CustomObjectsApi())
 
     def worker(self, issuer, subject):
         identity = '\0'.join((self.settings['RELEASE_NAME'], issuer, subject))
@@ -49,15 +57,31 @@ class Worker:
             if error.status != 404:
                 raise
         metadata = {'name': name, 'labels': self.labels}
-        claim = {'accessModes': ['ReadWriteOnce'], 'resources': {'requests': {'storage': self.settings['STORAGE_SIZE']}}}
-        if self.settings['STORAGE_CLASS']:
-            claim['storageClassName'] = self.settings['STORAGE_CLASS']
-        self._create(core.create_namespaced_persistent_volume_claim, {'metadata': metadata, 'spec': claim})
+        self._ensure_volume()
         self._create(core.create_namespaced_secret, {'metadata': metadata, 'type': 'Opaque',
                                                     'stringData': {'digests': '', 'tokens': '{}'}})
         self._create(core.create_namespaced_service, {'metadata': metadata, 'spec': {
             'selector': self.labels, 'ports': [{'port': 8080, 'targetPort': 'websocket'}]}})
         self._create(apps.create_namespaced_deployment, self.deployment(metadata))
+
+    def _ensure_volume(self):
+        claim = {'accessModes': ['ReadWriteOnce'], 'resources': {'requests': {'storage': self.settings['STORAGE_SIZE']}}}
+        if self.settings['STORAGE_CLASS']:
+            claim['storageClassName'] = self.settings['STORAGE_CLASS']
+        self._create(self.manager.core.create_namespaced_persistent_volume_claim,
+                     {'metadata': {'name': self.name, 'labels': self.labels}, 'spec': claim})
+
+    def _volume(self):
+        try:
+            volume = self.manager.core.read_namespaced_persistent_volume_claim(
+                self.name, self.namespace, _request_timeout=REQUEST_TIMEOUT)
+        except ApiException as error:
+            if error.status == 404:
+                return None
+            raise
+        if any((volume.metadata.labels or {}).get(key) != value for key, value in self.labels.items()):
+            raise WorkerError(status=409, reason='The volume is not owned by this daemon.')
+        return volume
 
     def _create(self, operation, body):
         try:
@@ -97,21 +121,120 @@ class Worker:
             }}}}
 
     def scale(self, running):
-        self.manager.apps.patch_namespaced_deployment_scale(
-            self.name, self.namespace, {'spec': {'replicas': int(running)}}, _request_timeout=REQUEST_TIMEOUT)
+        deployment = self._read_deployment()
+        self._check_reset(deployment)
+        if running:
+            self._ensure_volume()
+            volume = self._volume()
+            if volume is None or volume.metadata.deletion_timestamp:
+                raise WorkerError(status=409, reason='Volume deletion is still in progress. Try again shortly.')
+        self._patch(deployment, spec={'replicas': int(running)})
 
-    def status(self):
-        deployment = self.manager.apps.read_namespaced_deployment(self.name, self.namespace, _request_timeout=REQUEST_TIMEOUT)
+    def _read_deployment(self):
+        return self.manager.apps.read_namespaced_deployment(self.name, self.namespace, _request_timeout=REQUEST_TIMEOUT)
+
+    def _patch(self, deployment, *, annotations=None, spec=None):
+        metadata = {'resourceVersion': deployment.metadata.resource_version}
+        if annotations is not None:
+            metadata['annotations'] = annotations
+        body = {'metadata': metadata}
+        if spec is not None:
+            body['spec'] = spec
+        return self.manager.apps.patch_namespaced_deployment(self.name, self.namespace, body,
+                                                              _request_timeout=REQUEST_TIMEOUT)
+
+    @staticmethod
+    def _check_reset(deployment):
+        if (deployment.metadata.annotations or {}).get(RESET):
+            raise WorkerError(status=409, reason='Finish deleting the volume before changing the daemon.')
+
+    @staticmethod
+    def _status(deployment):
         status = deployment.status
+        observed = status and (status.observed_generation or 0) >= deployment.metadata.generation
         if deployment.spec.replicas == 0:
-            return 'Stopping' if status and status.replicas else 'Stopped'
-        if status:
-            if status.available_replicas:
+            return 'Stopped' if observed and not status.replicas else 'Stopping'
+        if observed:
+            if status.available_replicas and status.updated_replicas and not status.unavailable_replicas:
                 return 'Ready'
             if any((condition.type == 'ReplicaFailure' and condition.status == 'True') or
                    condition.reason == 'ProgressDeadlineExceeded' for condition in status.conditions or []):
                 return 'Error'
         return 'Starting'
+
+    def details(self):
+        deployment = self._read_deployment()
+        daemon = next(container for container in deployment.spec.template.spec.containers
+                      if container.name == 'daemon')
+        limits = (daemon.resources.limits or {}) if daemon.resources else {}
+        volume = self._volume()
+        capacity = (volume.status.capacity or {}) if volume and volume.status else {}
+        status = self._status(deployment)
+        return {'status': status, 'image': daemon.image,
+                'images': list(dict.fromkeys([daemon.image, *self._allowed_images()])),
+                'memory_limit': limits.get('memory'), 'disk_capacity': capacity.get('storage'),
+                'memory_used': self._memory_used() if status == 'Ready' else None,
+                'volume': 'Deleting' if volume and volume.metadata.deletion_timestamp else
+                          'Present' if volume else 'Missing',
+                'reset_pending': bool((deployment.metadata.annotations or {}).get(RESET))}
+
+    def _memory_used(self):
+        if self.manager.metrics is None:
+            return None
+        try:
+            result = self.manager.metrics.list_namespaced_custom_object(
+                'metrics.k8s.io', 'v1beta1', self.namespace, 'pods',
+                label_selector=','.join(f'{key}={value}' for key, value in self.labels.items()),
+                _request_timeout=2)
+        except (ApiException, HTTPError):
+            return None
+        pods = result.get('items', [])
+        if len(pods) != 1:
+            return None
+        return next((container.get('usage', {}).get('memory') for container in pods[0].get('containers', [])
+                     if container['name'] == 'daemon'), None)
+
+    def _allowed_images(self):
+        return [self.settings['DAEMON_IMAGE'], *json.loads(self.settings.get('DAEMON_IMAGE_OPTIONS', '[]'))]
+
+    def restart(self):
+        deployment = self._read_deployment()
+        self._check_reset(deployment)
+        if not deployment.spec.replicas:
+            raise WorkerError(status=409, reason='Start the daemon before restarting it.')
+        self._patch(deployment, spec={'template': {'metadata': {'annotations': {'sos.dev/restart': secrets.token_hex(8)}}}})
+
+    def change_image(self, image):
+        if image not in self._allowed_images():
+            raise WorkerError(status=400, reason='Choose an allowed daemon image.')
+        deployment = self._read_deployment()
+        self._check_reset(deployment)
+        self._patch(deployment, spec={'template': {'spec': {'containers': [{'name': 'daemon', 'image': image}]}}})
+
+    def delete_volume(self):
+        deployment = self._read_deployment()
+        if self._status(deployment) != 'Stopped':
+            raise WorkerError(status=409, reason='Stop the daemon before deleting its volume.')
+        if self.manager.core.list_namespaced_pod(self.namespace,
+                label_selector=','.join(f'{key}={value}' for key, value in self.labels.items()),
+                _request_timeout=REQUEST_TIMEOUT).items:
+            raise WorkerError(status=409, reason='Wait for the daemon pod to exit before deleting its volume.')
+        volume = self._volume()
+        uid = (deployment.metadata.annotations or {}).get(RESET)
+        if not uid:
+            if volume is None or volume.metadata.deletion_timestamp:
+                return
+            uid = volume.metadata.uid
+            # Fence concurrent Start with the same Deployment resource version.
+            deployment = self._patch(deployment, annotations={RESET: uid})
+        if volume and volume.metadata.uid == uid and not volume.metadata.deletion_timestamp:
+            try:
+                self.manager.core.delete_namespaced_persistent_volume_claim(
+                    self.name, self.namespace, body={'preconditions': {'uid': uid}}, _request_timeout=REQUEST_TIMEOUT)
+            except ApiException as error:
+                if error.status != 404:
+                    raise
+        self._patch(deployment, annotations={RESET: None})
 
     def _read_tokens(self):
         secret = self.manager.core.read_namespaced_secret(self.name, self.namespace, _request_timeout=REQUEST_TIMEOUT)
@@ -119,9 +242,10 @@ class Worker:
 
     def tokens(self):
         _, tokens = self._read_tokens()
-        return [(key, value['name']) for key, value in tokens.items()]
+        return [{'id': key, 'name': value['name'], 'prefix': value.get('prefix'),
+                 'expires_at': value.get('expires_at')} for key, value in tokens.items()]
 
-    def issue(self, name):
+    def issue(self, name, days=None):
         token = secrets.token_hex(32)
         key = secrets.token_hex(12)
         digest = hashlib.sha256(token.encode()).hexdigest()
@@ -129,7 +253,8 @@ class Worker:
         def add(tokens):
             if len(tokens) >= MAX_TOKENS:
                 raise ApiException(status=409, reason='Token limit reached')
-            tokens[key] = {'name': name, 'digest': digest}
+            tokens[key] = {'name': name, 'digest': digest, 'prefix': token[:6],
+                           'expires_at': int(time.time()) + days * 86400 if days else None}
 
         self._update_tokens(add)
         return token
@@ -141,7 +266,8 @@ class Worker:
         for _ in range(5):
             secret, tokens = self._read_tokens()
             update(tokens)
-            digest_file = ''.join(value['digest'] + '\n' for value in tokens.values())
+            digest_file = ''.join(value['digest'] + (f" {value['expires_at']}" if value.get('expires_at') else '')
+                                  + '\n' for value in tokens.values())
             secret.data = {key: base64.b64encode(value.encode()).decode() for key, value in
                            {'digests': digest_file, 'tokens': json.dumps(tokens)}.items()}
             try:

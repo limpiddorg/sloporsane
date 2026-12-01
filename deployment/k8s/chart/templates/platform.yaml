@@ -2,6 +2,9 @@
 {{- $domain := required "daemonDomain is required" .Values.daemonDomain -}}
 {{- $host := required "portalHost is required" .Values.portalHost -}}
 {{- $secret := required "identity.existingSecret is required" .Values.identity.existingSecret -}}
+{{- if not (or .Values.identity.issuer .Values.identity.localAccountsSecret) -}}
+{{- fail "Configure identity.issuer or identity.localAccountsSecret" -}}
+{{- end -}}
 {{- if gt (len .Release.Name) 50 -}}
 {{- fail "The release name must not exceed 50 characters" -}}
 {{- end -}}
@@ -21,17 +24,23 @@ metadata:
   name: {{ $name }}
 rules:
   - apiGroups: [""]
-    resources: [persistentvolumeclaims, services]
+    resources: [services]
     verbs: [create]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [create, get, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [list]
   - apiGroups: [""]
     resources: [secrets]
     verbs: [create, get, update]
   - apiGroups: [apps]
     resources: [deployments]
-    verbs: [create, get]
-  - apiGroups: [apps]
-    resources: [deployments/scale]
-    verbs: [patch]
+    verbs: [create, get, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -133,6 +142,9 @@ spec:
               httpHeaders: [{name: Host, value: {{ $host | quote }}}]
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            {{- if .Values.identity.localAccountsSecret }}
+            - {name: local-accounts, mountPath: /etc/sos-accounts, readOnly: true}
+            {{- end }}
             {{- if .Values.identity.caSecret }}
             - {name: identity-ca, mountPath: /etc/sos-oidc, readOnly: true}
             {{- end }}
@@ -143,18 +155,24 @@ spec:
             - {name: DAEMON_DOMAIN, value: {{ $domain | quote }}}
             - {name: PUBLIC_PORT, value: {{ .Values.publicPort | quote }}}
             - {name: DAEMON_IMAGE, value: {{ .Values.images.daemon | quote }}}
+            - {name: DAEMON_IMAGE_OPTIONS, value: {{ .Values.images.daemonOptions | toJson | quote }}}
             - {name: RELAY_IMAGE, value: {{ .Values.images.relay | quote }}}
             - {name: IMAGE_PULL_POLICY, value: {{ .Values.images.pullPolicy | quote }}}
             - {name: DAEMON_RESOURCES, value: {{ .Values.daemonResources | toJson | quote }}}
             - {name: PROXY_CONFIG, value: {{ $name }}-proxy}
             - {name: STORAGE_CLASS, value: {{ .Values.storage.className | quote }}}
             - {name: STORAGE_SIZE, value: {{ .Values.storage.size | quote }}}
+            {{- if .Values.identity.localAccountsSecret }}
+            - {name: LOCAL_ACCOUNTS_FILE, value: /etc/sos-accounts/accounts.json}
+            {{- end }}
+            {{- if .Values.identity.issuer }}
             - {name: OIDC_ISSUER, value: {{ required "identity.issuer is required" .Values.identity.issuer | quote }}}
             - {name: OIDC_CLIENT_ID, value: {{ required "identity.clientId is required" .Values.identity.clientId | quote }}}
             - {name: ALLOWED_EMAILS, value: {{ required "identity.allowedEmails must not be empty" .Values.identity.allowedEmails | join "," | quote }}}
             - name: OIDC_CLIENT_SECRET
               valueFrom:
                 secretKeyRef: {name: {{ $secret | quote }}, key: oidc-client-secret}
+            {{- end }}
             - name: SESSION_KEY
               valueFrom:
                 secretKeyRef: {name: {{ $secret | quote }}, key: session-key}
@@ -163,6 +181,9 @@ spec:
             {{- end }}
       volumes:
         - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+        {{- if .Values.identity.localAccountsSecret }}
+        - {name: local-accounts, secret: {secretName: {{ .Values.identity.localAccountsSecret | quote }}}}
+        {{- end }}
         {{- if .Values.identity.caSecret }}
         - {name: identity-ca, secret: {secretName: {{ .Values.identity.caSecret | quote }}}}
         {{- end }}

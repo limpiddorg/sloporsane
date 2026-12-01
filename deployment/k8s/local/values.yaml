@@ -2,11 +2,8 @@ portalHost: portal.sos.test
 daemonDomain: workers.sos.test
 publicPort: 18443
 identity:
-  issuer: https://id.sos.test:18443
-  clientId: sos-test
   existingSecret: sos-identity
-  caSecret: sos-test-ca
-  allowedEmails: [admin, alice@example.test, bob@example.test]
+  localAccountsSecret: sos-test-accounts
 ingress:
   className: traefik
   tlsSecret: sos-test-tls

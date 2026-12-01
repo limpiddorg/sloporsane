@@ -1,10 +1,17 @@
 # SOS remote deployment
 
-This chart installs an OIDC portal and a WebSocket gateway. The portal provisions
+This chart installs a portal and a WebSocket gateway. The portal provisions
 one daemon per authorized account. Each daemon has its own persistent volume,
 internal Service and integration token store. The TUI does not need Kubernetes
 credentials or a browser login: use `/daemon → Remote` with the URL and token
 issued by the portal.
+
+The portal image builds the SvelteKit dashboard and serves it from FastAPI on
+the same origin as sign-in. No separate frontend deployment is needed. The dashboard
+shows daemon readiness, lets users start or stop it, and provides copy controls
+for the endpoint and newly created integration tokens. The dashboard API is
+described at `/openapi.json`; its operations require the portal session cookie,
+and mutations require the CSRF value returned by `GET /api/daemon`.
 
 ## Install on an existing cluster
 
@@ -22,21 +29,29 @@ DNS records, a storage driver or a certificate issuer.
    docker build -t registry.example.net/sos/daemon:0.1.0 -f deployment/k8s/daemon/Dockerfile .
    ```
 
-2. Configure an OIDC confidential client with the redirect URI
+2. To enable SSO, configure an OIDC confidential client with the redirect URI
    `https://portal.example.net/oidc/callback`, authorization code flow and PKCE
    (`S256`). The ID token must include `sub`, `email` and `email_verified`. Keep
    the issuer stable; changing the issuer or subject makes the account a
    different identity. `identity.allowedEmails` lists the verified accounts
    permitted to sign in. Use an issuer where only administrators can create or
    reassign the allowed account identities.
+   For native sign-in instead of or alongside SSO, point
+   `identity.localAccountsSecret` at a Secret with an `accounts.json` key. The
+   file maps lowercase usernames (or e-mail addresses) to Argon2id password
+   hashes. Provision accounts outside the portal, use strong unique passwords,
+   and rate-limit `POST /api/auth/login` at the ingress before enabling password
+   sign-in on an exposed deployment. Restart the portal after changing the file.
+   Native and OIDC accounts remain separate even if their names match.
 3. Point `portal.example.net` and `*.workers.example.net` at the ingress
    controller. Supply a TLS Secret covering both names. Configure the controller
    to redirect HTTP to HTTPS, preserve WebSocket upgrades and keep connections
    open for at least 75 seconds. The client must trust the TLS certificate.
 4. Provision the identity Secret in the same namespace as the release, through
    your usual secret manager or from private files. `session-key` should be a
-   cryptographically random value of at least 32 characters. Neither secret
-   belongs in Helm values or Git.
+   cryptographically random value of at least 32 characters. The
+   `oidc-client-secret` is only needed with OIDC. Keep secrets out of Helm values
+   and Git.
 
    ```sh
    kubectl create namespace sos
@@ -66,8 +81,21 @@ DNS records, a storage driver or a certificate issuer.
   does not start it again. Stop ends current connections and executions, but
   keeps the workspace, saved sessions and daemon settings on the volume. Closing
   a TUI does not stop the daemon.
-- Integration tokens are shown only on creation. The portal stores token labels
-  and SHA-256 digests, not bearer tokens. Revocation is eventual because it waits
+- Overview can restart the daemon or change its image without deleting data.
+  Set `images.daemonOptions` to the additional trusted image references users may
+  select; `images.daemon` is always allowed. Changing the image or restarting
+  interrupts active runs. Use compatible image versions for existing volumes.
+- **Delete volume** is separate and requires a fully stopped daemon and explicit
+  confirmation. It deletes the PVC; the next start provisions an empty one.
+  Integration tokens and the selected image are unchanged. Physical storage
+  cleanup is governed by the storage class's reclaim policy.
+- Integration tokens are shown only on creation. The portal stores token labels,
+  masked prefixes, expiry timestamps and SHA-256 digests, not full bearer tokens.
+  Existing tokens keep their original unlimited lifetime. Expiration blocks new
+  connections without disconnecting an already connected client. Before issuing
+  a token with an expiry, restart the worker with an image that supports expiry;
+  older daemon binaries reject a token store containing any timed entries.
+  Revocation is eventual because it waits
   for the projected Secret to update. It blocks new connections, not an already
   connected client. Stop the daemon to disconnect all integrations immediately.
 - Removing an address from `identity.allowedEmails` blocks access to the portal
@@ -97,7 +125,7 @@ DNS records, a storage driver or a certificate issuer.
 ## Local end-to-end verification
 
 Prerequisites: Docker, `kind` v0.31 or later, Helm 3, `kubectl`, Python 3,
-OpenSSL, `htpasswd`, `curl` and `uv`. The Make targets also look in
+OpenSSL, `curl` and `uv`. The Make targets also look in
 `build-ai/k8s/bin/` for locally installed tools. Run from the repository root:
 
 ```sh
@@ -108,11 +136,16 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=integrations/tui/src \
   build-ai/tui-venv/bin/python deployment/k8s/local/smoke.py
 ```
 
-The setup installs the actual chart in a dedicated `kind` cluster, with Traefik,
-Dex and an isolated TLS certificate on loopback port 18443. Generated credentials,
+The setup installs the actual chart in a dedicated `kind` cluster with Traefik,
+native password sign-in and an isolated TLS certificate on loopback port 18443.
+It also installs Metrics Server if the cluster does not already provide the resource
+metrics API. This local installation skips kubelet certificate verification for kind;
+the portal chart does not install Metrics Server. On other clusters, the portal shows
+RAM usage when the resource metrics API is available and the limit alone otherwise.
+Generated credentials,
 certificates and kubeconfig stay in `build-ai/k8s/`; do not share them. The smoke
 runner resolves its test names in-process, without editing the host DNS or
-turning off certificate verification. It exercises OIDC, portal authorization,
+turning off certificate verification. It exercises native sign-in, portal authorization,
 TLS with the SOS daemon client, token and network isolation, session attachment,
 Stop/Start persistence and revocation. It uses a fixture provider; no external
 model credentials are needed.
@@ -122,13 +155,15 @@ model credentials are needed.
 Add this entry to your local hosts file (`/etc/hosts` on macOS and Linux):
 
 ```text
-127.0.0.1 portal.sos.test id.sos.test
+127.0.0.1 portal.sos.test
 ```
 
 Trust `build-ai/k8s/tls.crt` in a browser profile used for local testing, then
 open <https://portal.sos.test:18443> and sign in with `admin` / `admin`. This
 account exists only in the loopback test setup. It can manage its own daemon,
-not other users' daemons. Never expose the local identity deployment on the network.
+not other users' daemons. Never expose this test portal on the network.
+If upgrading a test cluster that used Dex, local accounts get new daemon identities;
+existing Dex-owned volumes are not migrated or deleted.
 
 To connect SOS manually, add the hostname shown in the daemon endpoint to the
 same hosts file, also pointing to `127.0.0.1`. Start the TUI with

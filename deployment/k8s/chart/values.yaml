@@ -6,7 +6,8 @@ dnsService: kube-dns.kube-system
 
 images:
   portal: sos-remote-portal:dev
-  daemon: sos-remote-daemon:dev
+  daemon: default-sos-remote-image:dev
+  daemonOptions: []
   relay: nginxinc/nginx-unprivileged:1.28-alpine
   pullPolicy: IfNotPresent
 
@@ -16,6 +17,7 @@ identity:
   existingSecret: ""
   caSecret: ""
   allowedEmails: []
+  localAccountsSecret: ""
 
 ingress:
   className: ""

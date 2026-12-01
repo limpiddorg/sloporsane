@@ -1,10 +1,8 @@
 import asyncio
-from html.parser import HTMLParser
 from http.cookiejar import CookieJar
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import socket
 import ssl
@@ -12,7 +10,7 @@ import subprocess
 import time
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urljoin
+from urllib.parse import urlencode
 from urllib.request import build_opener, HTTPSHandler, HTTPCookieProcessor, ProxyHandler, Request
 
 from sos_tui.client import DaemonClient
@@ -24,20 +22,6 @@ PORTAL = 'https://portal.sos.test:18443'
 KUBE = ['kubectl', '--kubeconfig', str(STATE / 'kubeconfig'), '-n', 'sos-deployment']
 
 
-class Forms(HTMLParser):
-    def __init__(self, html):
-        super().__init__()
-        self.forms = []
-        self.feed(html)
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        if tag == 'form':
-            self.forms.append((attrs.get('action') or '', {}))
-        if tag == 'input' and self.forms and attrs.get('name'):
-            self.forms[-1][1][attrs['name']] = attrs.get('value') or ''
-
-
 class Browser:
     def __init__(self):
         context = ssl.create_default_context(cafile=str(STATE / 'tls.crt'))
@@ -45,35 +29,30 @@ class Browser:
 
     def get(self, url, fields=None):
         data = urlencode(fields).encode() if fields is not None else None
-        with self.http.open(Request(url, data=data), timeout=15) as response:
+        headers = {'Origin': PORTAL} if data is not None else {}
+        with self.http.open(Request(url, data=data, headers=headers), timeout=15) as response:
             return response.geturl(), response.read().decode()
 
     def login(self, name):
-        url, page = self.get(PORTAL + '/login')
-        action, fields = next(form for form in Forms(page).forms if 'password' in form[1])
         credentials = json.loads((STATE / 'credentials.json').read_text())
         login = 'admin' if name == 'admin' else f'{name}@example.test'
         password = 'admin' if name == 'admin' else credentials[name]
-        return self.get(urljoin(url, action), {**fields, 'login': login, 'password': password})[1]
+        self.get(PORTAL + '/api/auth/login', {'username': login, 'password': password})
+        return self.dashboard()
 
-    def action(self, page, action, **fields):
-        csrf = value(r'name="csrf" value="([^"]+)"', page)
-        return self.get(f'{PORTAL}/actions/{action}', {'csrf': csrf, **fields})[1]
+    def dashboard(self):
+        return json.loads(self.get(PORTAL + '/api/daemon')[1])
 
-
-def value(pattern, page):
-    match = re.search(pattern, page)
-    if not match:
-        raise AssertionError(f'Expected page field {pattern}')
-    return match[1]
+    def action(self, dashboard, action, **fields):
+        return self.get(f'{PORTAL}/actions/{action}', {'csrf': dashboard['csrf'], **fields})[1]
 
 
 def status(browser, expected, deadline=120):
     until = time.monotonic() + deadline
     while time.monotonic() < until:
-        _, page = browser.get(PORTAL)
-        if value(r'Status: <strong>(\w+)</strong>', page) == expected:
-            return page
+        dashboard = browser.dashboard()
+        if dashboard['status'] == expected:
+            return dashboard
         time.sleep(2)
     raise AssertionError(f'Daemon did not reach {expected}')
 
@@ -84,10 +63,11 @@ def worker_name(endpoint):
 
 def issue(browser, page):
     label = 'Integration test ' + secrets.token_hex(4)
-    issued = browser.action(page, 'issue', name=label)
-    token_id = value(rf'{label}\s+<input[^\n]*\n\s*<input[^>]+name="token_id" value="([^"]+)"', issued)
-    token = value(r'id="issued-token">([a-f0-9]{64})<', issued)
-    assert token not in browser.get(PORTAL)[1]
+    token = json.loads(browser.action(page, 'issue', name=label))['token']
+    assert len(token) == 64 and all(char in '0123456789abcdef' for char in token)
+    dashboard = browser.dashboard()
+    token_id = next(item['id'] for item in dashboard['tokens'] if item['name'] == label)
+    assert token not in json.dumps(dashboard)
     return token_id, token
 
 
@@ -147,23 +127,24 @@ async def check_sessions(endpoint, token, name):
 
 
 def main():
-    assert 'Signed in as admin' in Browser().login('admin')
+    assert json.loads(Browser().get(PORTAL + '/api/auth')[1]) == {'password': True, 'sso': False}
+    assert Browser().login('admin')['account'] == 'admin'
     print('Local manual-test account can sign in', flush=True)
     alice, bob = Browser(), Browser()
     try:
         Browser().login('excluded')
     except HTTPError as error:
-        assert error.code == 403, error.code
+        assert error.code == 401, error.code
     else:
         raise AssertionError('An unlisted account signed in')
-    print('OIDC rejects an unlisted account', flush=True)
+    print('Native login rejects an unlisted account', flush=True)
     alice.login('alice')
     bob.login('bob')
     alice_page, bob_page = status(alice, 'Ready'), status(bob, 'Ready')
-    alice_endpoint = value(r'Endpoint: <code>(wss://[^<]+)', alice_page)
-    bob_endpoint = value(r'Endpoint: <code>(wss://[^<]+)', bob_page)
+    alice_endpoint = alice_page['endpoint']
+    bob_endpoint = bob_page['endpoint']
     assert alice_endpoint != bob_endpoint
-    print('Two OIDC accounts provisioned distinct daemons', flush=True)
+    print('Two local accounts provisioned distinct daemons', flush=True)
 
     try:
         alice.get(PORTAL + '/actions/stop', {'csrf': 'wrong'})
