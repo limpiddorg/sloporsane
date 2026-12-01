@@ -1,0 +1,5 @@
+apiVersion: v2
+name: sos-remote
+version: 0.1.0
+description: Provision isolated SOS daemon instances for authorized users
+type: application

@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: test-identity
+spec:
+  selector:
+    matchLabels: {app: test-identity}
+  template:
+    metadata:
+      labels: {app: test-identity}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: dex
+          image: ghcr.io/dexidp/dex:v2.44.0
+          args: [dex, serve, /etc/sos/config.yaml]
+          ports: [{name: http, containerPort: 5556}]
+          readinessProbe: {tcpSocket: {port: http}}
+          volumeMounts: [{name: config, mountPath: /etc/sos, readOnly: true}]
+      volumes:
+        - name: config
+          secret: {secretName: test-identity-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: test-identity
+spec:
+  selector: {app: test-identity}
+  ports: [{name: http, port: 5556, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: test-identity
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [id.sos.test]
+      secretName: sos-test-tls
+  rules:
+    - host: id.sos.test
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: test-identity, port: {name: http}}}

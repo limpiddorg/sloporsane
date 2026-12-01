@@ -2,6 +2,7 @@
 
 For a local or trusted-network development setup with Docker Compose, see
 [the development stack](../dev/README.md).
+For a managed multi-account deployment, see the [Kubernetes chart](../deployment/k8s/README.md).
 
 Start `sosd --remote-port 8765 [--workspace PATH] [socket-path] [sessions-directory]` to keep the
 daemon running before the first connection and after the last disconnect. The
