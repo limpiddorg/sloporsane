@@ -713,7 +713,10 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
                 {"stack", objective ? objective->objectiveStack.value_or("") : ""}}.dump();
     }
     message.images = std::move(images);
-    if (!loadedSkills.empty()) message.providerText = skillRequest(loadedSkills);
+    if (!loadedSkills.empty()) {
+        message.providerText = skillRequest(loadedSkills);
+        for (const auto& skill : loadedSkills) message.userMetadata->invokedSkills.push_back(skill.invocation.name);
+    }
     state.discussionAgent->append(message);
     appendSkillCalls(message.id, loadedSkills);
     executionReasoning = state.info.reasoning;
