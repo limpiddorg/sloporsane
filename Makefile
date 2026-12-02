@@ -1,18 +1,41 @@
-.PHONY: help dev up down sos
+.PHONY: help daemon chart up down sos
 
 help:
 	@printf '%s\n' \
 		'Available commands:' \
-		'  make help      List project commands.' \
-		'  make dev up    Start sosd and nginx; show the URL and bearer token.' \
-		'  make dev down  Stop sosd and nginx without deleting their data.' \
-		'  make dev sos   Open the SOS TUI with the dev TLS certificate.'
+		'  make help         List project commands.' \
+		'  make daemon up    Start the Docker Compose daemon and show its connection details.' \
+		'  make daemon down  Stop Docker Compose without deleting its data.' \
+		'  make daemon sos   Open the SOS TUI with the Docker Compose certificate.' \
+		'  make chart up     Install the chart in a local kind test cluster.' \
+		'  make chart down   Delete the local kind test cluster and its data.' \
+		'  make chart sos    Open the SOS TUI with the local chart certificate.'
 
-dev:
-ifeq ($(filter up down sos,$(MAKECMDGOALS)),)
-dev: help
+ifeq ($(words $(filter daemon chart,$(MAKECMDGOALS))),2)
+$(error Choose either daemon or chart)
 endif
 
+daemon chart:
+	@:
+ifeq ($(filter up down sos,$(MAKECMDGOALS)),)
+daemon chart: help
+endif
+
+ifneq ($(filter chart,$(MAKECMDGOALS)),)
+up:
+	PATH="$$PATH:$(CURDIR)/build-ai/k8s/bin" bash deployment/k8s/local/up.sh
+
+down:
+	PATH="$$PATH:$(CURDIR)/build-ai/k8s/bin" kind delete cluster --name sos-deployment-test --kubeconfig build-ai/k8s/kubeconfig
+
+sos:
+	@set -eu; \
+	cert="$$PWD/build-ai/k8s/tls.crt"; \
+	if [ ! -f "$$cert" ] || [ ! -r "$$cert" ]; then \
+		printf 'Cannot read the chart TLS certificate at %s. Run make chart up first.\n' "$$cert" >&2; exit 1; \
+	fi; \
+	SSL_CERT_FILE="$$cert" exec sos
+else ifneq ($(filter daemon,$(MAKECMDGOALS)),)
 up:
 	@set -eu; cd dev; \
 	mkdir -p "$${SOS_DEV_WORKSPACES:-./workspaces}"; \
@@ -55,6 +78,13 @@ sos:
 	case "$$tls_dir" in /*) ;; *) tls_dir="$$PWD/dev/$$tls_dir" ;; esac; \
 	cert="$$tls_dir/cert.pem"; \
 	if [ ! -f "$$cert" ] || [ ! -r "$$cert" ]; then \
-		printf 'Cannot read the dev TLS certificate at %s. Run make dev up first.\n' "$$cert" >&2; exit 1; \
+		printf 'Cannot read the dev TLS certificate at %s. Run make daemon up first.\n' "$$cert" >&2; exit 1; \
 	fi; \
 	SSL_CERT_FILE="$$cert" exec sos
+endif
+
+ifneq ($(filter up down sos,$(MAKECMDGOALS)),)
+ifeq ($(filter daemon chart,$(MAKECMDGOALS)),)
+$(error Use make daemon up/down/sos or make chart up/down/sos)
+endif
+endif

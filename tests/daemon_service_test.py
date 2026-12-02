@@ -95,7 +95,14 @@ def main():
         store = data_home / "sos" / "daemon-token-digests"
         store.parent.mkdir(parents=True)
         store.touch(mode=0o600)
-        store.write_text(hashlib.sha256(TOKEN.encode()).hexdigest() + "\n")
+        expiring_token = "c" * 64
+        expired_token = "d" * 64
+        now = int(time.time())
+        store.write_text(
+            hashlib.sha256(TOKEN.encode()).hexdigest() + "\n"
+            + f"{hashlib.sha256(expiring_token.encode()).hexdigest()} {now + 600}\n"
+            + f"{hashlib.sha256(expired_token.encode()).hexdigest()} {now - 1}\n"
+        )
         seed = root / "seed.json"
         session_id = "1" * 32
         seed.write_text(json.dumps({"id": session_id, "title": "Shared", "workspace": str(root.resolve()), "messages": []}))
@@ -141,7 +148,7 @@ def main():
         def connect():
             return socket.create_connection(("127.0.0.1", port), timeout=3)
 
-        for invalid in (None, "b" * 64):
+        for invalid in (None, "b" * 64, expired_token):
             with connect() as client, client.makefile("rb") as stream:
                 assert upgrade(port, client, stream, invalid) == 401
                 assert stream.read() == b"", "application data leaked after rejection"
@@ -154,6 +161,10 @@ def main():
                 if reply["type"] == "session.attached":
                     assert reply["requestId"] == "resume", reply
                     return
+
+        with connect() as client, client.makefile("rb") as stream:
+            assert upgrade(port, client, stream, expiring_token) == 101
+            check_ready(receive_message(stream))
 
         with connect() as client, client.makefile("rb") as stream:
             assert upgrade(port, client, stream, TOKEN) == 101

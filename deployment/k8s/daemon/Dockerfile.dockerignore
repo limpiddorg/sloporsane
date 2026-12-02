@@ -1,0 +1,8 @@
+**
+!CMakeLists.txt
+!src
+!src/**
+!deployment
+!deployment/k8s
+!deployment/k8s/daemon
+!deployment/k8s/daemon/launch.py

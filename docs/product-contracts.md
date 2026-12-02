@@ -318,6 +318,8 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 
 ## Human validation and conclusion
 
+- Marking individual substeps as reviewed does not wait for, cancel, or change
+  an in-flight review response. Final step validation still waits for the response.
 - Human validation shows only the substep recap, not the global description.
   Available only on the first unvalidated step; Escape closes confirmation.
 - Import before globally validating the step. Disable Validate during import and
