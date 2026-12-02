@@ -1,0 +1,45 @@
+name: Kubernetes smoke test
+description: Install SOS on kind and exercise the portal and daemon
+inputs:
+  release-version:
+    description: Published OCI chart version; leave empty to build local images
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v6
+    - name: Install kind and Helm
+      shell: bash
+      run: |
+        mkdir -p build-ai/k8s/bin
+        curl --fail --silent --show-error --location --retry 3 \
+          -o build-ai/k8s/bin/kind https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64
+        chmod +x build-ai/k8s/bin/kind
+        curl --fail --silent --show-error --location --retry 3 \
+          -o build-ai/k8s/helm.tar.gz https://get.helm.sh/helm-v3.17.3-linux-amd64.tar.gz
+        tar -xzf build-ai/k8s/helm.tar.gz -C build-ai/k8s/bin --strip-components=1 linux-amd64/helm
+        echo "$PWD/build-ai/k8s/bin" >> "$GITHUB_PATH"
+    - name: Install and test the chart
+      shell: bash
+      env:
+        SOS_TEST_RELEASE_VERSION: ${{ inputs.release-version }}
+        UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/build-ai/k8s/venv
+        PYTHONDONTWRITEBYTECODE: '1'
+        PYTHONPATH: integrations/tui/src
+        # Registry reads must succeed without inheriting Docker or Helm credentials.
+        DOCKER_CONFIG: ${{ github.workspace }}/build-ai/k8s/anonymous-docker
+        HELM_REGISTRY_CONFIG: ${{ github.workspace }}/build-ai/k8s/anonymous-helm/config.json
+      run: |
+        make chart up
+        uv sync --project integrations/tui --frozen --no-default-groups --python 3.12
+        build-ai/k8s/venv/bin/python deployment/k8s/local/smoke.py
+    - name: Show pod and rollout state on failure
+      if: failure()
+      shell: bash
+      run: |
+        if [ -f build-ai/k8s/kubeconfig ]; then
+          export KUBECONFIG="$PWD/build-ai/k8s/kubeconfig"
+          kubectl get pods --all-namespaces -o wide || true
+          kubectl -n sos-deployment get events --sort-by=.lastTimestamp || true
+        fi

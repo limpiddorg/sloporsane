@@ -23,12 +23,13 @@ and returns control. The product's Slop mode does not change this agreement.
   acting on a discovery that changes the expected behavior, approach or scope.
 - Inspect the relevant code before changing it. Keep orchestration short,
   name steps by their intent and share genuinely duplicated details.
-- Every commit must remain shippable: all tests must pass. Run targeted tests
-  while fixing issues, then all test suites before committing. After a failure,
-  fix and recheck with targeted tests, then rerun all suites on the final state
-  before committing. An unrun test or pending CI does not count as a success;
-  if verification is unavailable, report the blocker and do not commit.
-  Also confirm that CI is green after every push.
+- Full verification is required only before committing or pushing to `main`,
+  or merging a pull request. Run all test suites on the final state and, after
+  any failure, fix it and rerun them before proceeding. Require green CI for
+  the changes before merging, and confirm CI is green after updating `main`.
+  If required verification is unavailable or still pending, report the blocker.
+  On other branches, pending or unavailable verification does not block a
+  requested commit or push; report what was checked and what remains unverified.
 - Communicate in French, directly and briefly. Code, comments and application text
   remain in English. Explain actual changes and checks, distinguish uncertainties,
   then wait for the next instruction.

@@ -1,0 +1,261 @@
+{{- $name := include "sos.name" . -}}
+{{- $domain := required "daemonDomain is required" .Values.daemonDomain -}}
+{{- $host := required "portalHost is required" .Values.portalHost -}}
+{{- $secret := required "identity.existingSecret is required" .Values.identity.existingSecret -}}
+{{- if not (or .Values.identity.issuer .Values.identity.localAccountsSecret) -}}
+{{- fail "Configure identity.issuer or identity.localAccountsSecret" -}}
+{{- end -}}
+{{- if gt (len .Release.Name) 50 -}}
+{{- fail "The release name must not exceed 50 characters" -}}
+{{- end -}}
+{{- range $value := list $host $domain .Values.clusterDomain .Values.dnsService -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" $value) -}}
+{{- fail "Hostnames, clusterDomain and dnsService must be DNS names" -}}
+{{- end -}}
+{{- end -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+rules:
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [create, get, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  {{- if .Values.terminal.enabled }}
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [get, create]
+  {{- end }}
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, get, update]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [create, get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-proxy
+data:
+  relay.conf: |
+    pid /tmp/nginx.pid;
+    events {}
+    http {
+      access_log off;
+      error_log /dev/stderr warn;
+      client_body_temp_path /tmp/client;
+      proxy_temp_path /tmp/proxy;
+      fastcgi_temp_path /tmp/fastcgi;
+      uwsgi_temp_path /tmp/uwsgi;
+      scgi_temp_path /tmp/scgi;
+      server {
+        listen 8080;
+        location = /sos {
+          proxy_pass http://127.0.0.1:8765;
+          proxy_http_version 1.1;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection "upgrade";
+          proxy_read_timeout 75s;
+        }
+        location / { return 404; }
+      }
+    }
+  gateway.conf: |
+    pid /tmp/nginx.pid;
+    events {}
+    http {
+      access_log off;
+      error_log /dev/stderr warn;
+      client_body_temp_path /tmp/client;
+      proxy_temp_path /tmp/proxy;
+      fastcgi_temp_path /tmp/fastcgi;
+      uwsgi_temp_path /tmp/uwsgi;
+      scgi_temp_path /tmp/scgi;
+      resolver {{ .Values.dnsService }}.svc.{{ .Values.clusterDomain }} valid=5s ipv6=off;
+      resolver_timeout 3s;
+      map $host $worker_service {
+        default "";
+        "~^(?<worker>u-[a-f0-9]{24})\.{{ $domain | replace "." "\\." }}$" $worker.{{ .Release.Namespace }}.svc.{{ .Values.clusterDomain }};
+      }
+      server {
+        listen 8080;
+        location = /sos {
+          if ($worker_service = "") { return 404; }
+          proxy_pass http://$worker_service:8080/sos;
+          proxy_http_version 1.1;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection "upgrade";
+          proxy_read_timeout 75s;
+        }
+        location / { return 404; }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-portal
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: portal}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: portal}
+    spec:
+      serviceAccountName: {{ $name }}
+      enableServiceLinks: false
+      securityContext:
+        {{- include "sos.podSecurity" . | nindent 8 }}
+      containers:
+        - name: portal
+          image: {{ .Values.images.portal | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- include "sos.sandbox" . | nindent 12 }}
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              httpHeaders: [{name: Host, value: {{ $host | quote }}}]
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if .Values.identity.localAccountsSecret }}
+            - {name: local-accounts, mountPath: /etc/sos-accounts, readOnly: true}
+            {{- end }}
+            {{- if .Values.identity.caSecret }}
+            - {name: identity-ca, mountPath: /etc/sos-oidc, readOnly: true}
+            {{- end }}
+          env:
+            - {name: RELEASE_NAME, value: {{ .Release.Name | quote }}}
+            - {name: POD_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+            - {name: PORTAL_URL, value: {{ printf "https://%s%s" $host (ternary "" (printf ":%v" .Values.publicPort) (eq (int .Values.publicPort) 443)) | quote }}}
+            - {name: DAEMON_DOMAIN, value: {{ $domain | quote }}}
+            - {name: PUBLIC_PORT, value: {{ .Values.publicPort | quote }}}
+            - {name: DAEMON_IMAGE, value: {{ .Values.images.daemon | quote }}}
+            - {name: TERMINAL_ENABLED, value: {{ .Values.terminal.enabled | toString | quote }}}
+            - {name: DAEMON_IMAGE_OPTIONS, value: {{ .Values.images.daemonOptions | toJson | quote }}}
+            - {name: RELAY_IMAGE, value: {{ .Values.images.relay | quote }}}
+            - {name: IMAGE_PULL_POLICY, value: {{ .Values.images.pullPolicy | quote }}}
+            - {name: DAEMON_RESOURCES, value: {{ .Values.daemonResources | toJson | quote }}}
+            - {name: PROXY_CONFIG, value: {{ $name }}-proxy}
+            - {name: STORAGE_CLASS, value: {{ .Values.storage.className | quote }}}
+            - {name: STORAGE_SIZE, value: {{ .Values.storage.size | quote }}}
+            {{- if .Values.identity.localAccountsSecret }}
+            - {name: LOCAL_ACCOUNTS_FILE, value: /etc/sos-accounts/accounts.json}
+            {{- end }}
+            {{- if .Values.identity.issuer }}
+            - {name: OIDC_ISSUER, value: {{ required "identity.issuer is required" .Values.identity.issuer | quote }}}
+            - {name: OIDC_CLIENT_ID, value: {{ required "identity.clientId is required" .Values.identity.clientId | quote }}}
+            - {name: ALLOWED_EMAILS, value: {{ required "identity.allowedEmails must not be empty" .Values.identity.allowedEmails | join "," | quote }}}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: {{ $secret | quote }}, key: oidc-client-secret}
+            {{- end }}
+            - name: SESSION_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ $secret | quote }}, key: session-key}
+            {{- if .Values.identity.caSecret }}
+            - {name: REQUESTS_CA_BUNDLE, value: /etc/sos-oidc/ca.crt}
+            {{- end }}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+        {{- if .Values.identity.localAccountsSecret }}
+        - {name: local-accounts, secret: {secretName: {{ .Values.identity.localAccountsSecret | quote }}}}
+        {{- end }}
+        {{- if .Values.identity.caSecret }}
+        - {name: identity-ca, secret: {secretName: {{ .Values.identity.caSecret | quote }}}}
+        {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-gateway
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: gateway}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: gateway}
+      annotations:
+        sos.dev/proxy-settings: {{ list $domain .Values.dnsService .Values.clusterDomain | toJson | sha256sum | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "sos.podSecurity" . | nindent 8 }}
+      containers:
+        - name: gateway
+          image: {{ .Values.images.relay | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: [nginx, -g, "daemon off;"]
+          securityContext:
+            {{- include "sos.sandbox" . | nindent 12 }}
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe: {tcpSocket: {port: http}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/nginx/nginx.conf, subPath: gateway.conf, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: config, configMap: {name: {{ $name }}-proxy}}
+        - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+{{- range $component := list "portal" "gateway" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-{{ $component }}
+spec:
+  selector: {app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/component: {{ $component }}}
+  ports: [{name: http, port: 8080, targetPort: http}]
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+spec:
+  ingressClassName: {{ required "ingress.className is required" .Values.ingress.className | quote }}
+  tls:
+    - hosts: [{{ $host | quote }}, {{ printf "*.%s" $domain | quote }}]
+      secretName: {{ required "ingress.tlsSecret is required" .Values.ingress.tlsSecret | quote }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: {{ $name }}-portal, port: {name: http}}}
+    - host: {{ printf "*.%s" $domain | quote }}
+      http:
+        paths:
+          - path: /sos
+            pathType: Exact
+            backend: {service: {name: {{ $name }}-gateway, port: {name: http}}}
