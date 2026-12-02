@@ -60,6 +60,9 @@ code { font: .84em var(--mono); overflow-wrap: anywhere; }
 .portal-layout { flex: 1; display: grid; }
 .portal-layout.authenticated { width: 100%; grid-template-columns: 12rem minmax(0, 1fr); gap: clamp(1rem, 4vw, 3rem); }
 .authenticated main { padding-inline-end: clamp(.75rem, 4vw, 3rem); }
+.portal-root:has(.terminal-layout) { height: 100dvh; }
+.portal-layout.authenticated.terminal-layout { min-height: 0; gap: 0; grid-template-rows: minmax(0, 1fr); }
+.authenticated.terminal-layout main { min-height: 0; padding: 0; }
 main { min-width: 0; padding-block: clamp(2.25rem, 5vw, 4rem); }
 .sidebar { display: flex; flex-direction: column; gap: .75rem; background: var(--chrome-wash); border-right: 1px solid var(--chrome-line); padding: 1.25rem .75rem; }
 .portal-nav { display: grid; gap: .3rem; }
@@ -139,6 +142,11 @@ h3, label { font-size: .88rem; font-weight: 700; }
 .daemon-state[data-status='Stopped'] svg { width: 1.25rem; height: 1.25rem; padding: .12rem; border-radius: 50%; background: #ffdce2; }
 .daemon-state[data-status='Starting'], .daemon-state[data-status='Stopping'] { color: #714908; }
 .daemon-state[data-status='Error'] { color: #882749; }
+.sidebar-daemon { gap: .55rem; padding: .3rem .75rem .75rem; border-bottom: 1px solid var(--chrome-line); }
+.sidebar-daemon .daemon-icon { width: 2.25rem; height: 2.25rem; }
+.sidebar-daemon-title { font-size: .9rem; font-weight: 750; line-height: 1.2; }
+.sidebar-daemon .daemon-state { gap: .25rem; margin-top: .15rem; font-size: .78rem; }
+.sidebar-daemon .daemon-state svg { width: 1rem; height: 1rem; }
 .portal-dialog { width: min(34rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); margin: auto; color: inherit; overflow: auto; }
 .portal-dialog::backdrop { background: rgb(18 38 56 / .44); }
 .power-dialog { max-width: 25rem; }
@@ -212,6 +220,7 @@ h3, label { font-size: .88rem; font-weight: 700; }
 
 @media (max-width: 720px) {
   .portal-layout.authenticated { grid-template-columns: 1fr; grid-template-rows: auto 1fr; gap: 0; }
+  .portal-layout.authenticated.terminal-layout { grid-template-rows: auto minmax(0, 1fr); }
   .authenticated main { padding-inline: .75rem; }
   .sidebar { border-right: none; border-bottom: 1px solid var(--line); padding-block: .8rem; }
   .portal-nav { display: flex; flex-wrap: wrap; }

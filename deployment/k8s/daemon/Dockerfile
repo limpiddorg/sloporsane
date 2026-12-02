@@ -11,7 +11,7 @@ RUN cmake -S . -B build-ai -G Ninja -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPIL
 
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash ca-certificates git libcurl4t64 libssl3t64 libstdc++6 libxml2 python3 ripgrep \
+    bash ca-certificates git libcurl4t64 libssl3t64 libstdc++6 libxml2 python3-venv ripgrep \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --user-group --home-dir /data/home sos
 COPY --from=build /src/build-ai/bin/sosd /usr/local/bin/sosd

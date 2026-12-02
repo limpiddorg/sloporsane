@@ -133,6 +133,26 @@ class Worker:
     def _read_deployment(self):
         return self.manager.apps.read_namespaced_deployment(self.name, self.namespace, _request_timeout=REQUEST_TIMEOUT)
 
+    def terminal_pod(self):
+        try:
+            deployment = self._read_deployment()
+        except ApiException as error:
+            if error.status != 404:
+                raise
+            raise WorkerError(status=409, reason='Start your daemon from Overview first.') from None
+        self._check_reset(deployment)
+        if self._status(deployment) != 'Ready':
+            raise WorkerError(status=409, reason='Your daemon must be running to open a terminal.')
+        pods = self.manager.core.list_namespaced_pod(
+            self.namespace, label_selector=','.join(f'{key}={value}' for key, value in self.labels.items()),
+            _request_timeout=REQUEST_TIMEOUT).items
+        ready = [pod.metadata.name for pod in pods if not pod.metadata.deletion_timestamp
+                 and any(condition.type == 'Ready' and condition.status == 'True'
+                         for condition in pod.status.conditions or [])]
+        if len(ready) != 1:
+            raise WorkerError(status=409, reason='Your daemon pod is changing. Try again shortly.')
+        return ready[0]
+
     def _patch(self, deployment, *, annotations=None, spec=None):
         metadata = {'resourceVersion': deployment.metadata.resource_version}
         if annotations is not None:

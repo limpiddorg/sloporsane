@@ -85,6 +85,14 @@ DNS records, a storage driver or a certificate issuer.
   Set `images.daemonOptions` to the additional trusted image references users may
   select; `images.daemon` is always allowed. Changing the image or restarting
   interrupts active runs. Use compatible image versions for existing volumes.
+- Set `terminal.enabled: true` to add the **Terminal** tab. This grants the
+  portal namespaced `pods/exec` permission; use a dedicated namespace. The
+  portal opens a non-root shell in the signed-in account's running daemon,
+  starting in `/data/workspace`. The root filesystem stays read-only. Save
+  project dependencies in the workspace or user tools under `$HOME` to keep
+  them across pod replacements. Use a custom daemon image for system packages.
+  The terminal connection ends when you leave the tab, the pod stops, or the
+  portal session expires. It does not start the daemon.
 - **Delete volume** is separate and requires a fully stopped daemon and explicit
   confirmation. It deletes the PVC; the next start provisions an empty one.
   Integration tokens and the selected image are unchanged. Physical storage
@@ -146,9 +154,10 @@ Generated credentials,
 certificates and kubeconfig stay in `build-ai/k8s/`; do not share them. The smoke
 runner resolves its test names in-process, without editing the host DNS or
 turning off certificate verification. It exercises native sign-in, portal authorization,
-TLS with the SOS daemon client, token and network isolation, session attachment,
-Stop/Start persistence and revocation. It uses a fixture provider; no external
-model credentials are needed.
+the terminal's account and origin checks, TLS with the SOS daemon client, token
+and network isolation, session attachment, token expiration and revocation, and
+persistence across Stop/Start and an image change. It uses a fixture provider and two local daemon images with the same
+binary and distinct image IDs; no external model credentials are needed.
 
 ### Open the local portal in a browser
 

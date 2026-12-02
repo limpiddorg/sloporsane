@@ -14,8 +14,8 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from authlib.integrations.starlette_client import OAuth, OAuthError
 from authlib.jose.errors import JoseError
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.security import APIKeyCookie
 from fastapi.staticfiles import StaticFiles
 import httpx
@@ -23,7 +23,9 @@ from kubernetes.client.exceptions import ApiException
 from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import HTTPConnection
 
+from terminal import TerminalSessions
 from workloads import Worker, WorkerError, Workloads
 
 
@@ -58,6 +60,7 @@ class Dashboard(BaseModel):
     images: list[str]
     volume: Literal['Present', 'Deleting', 'Missing']
     reset_pending: bool
+    terminal_enabled: bool
 
 
 class IssuedToken(BaseModel):
@@ -116,6 +119,8 @@ def create_app(settings=None, workloads=None):
     app.mount('/_app', StaticFiles(directory=FRONTEND / '_app', check_dir=False), name='assets')
     app.mount('/brand', StaticFiles(directory=FRONTEND / 'brand', check_dir=False), name='brand')
     manager = workloads if workloads is not None else Workloads.in_cluster(settings)
+    terminal_enabled = settings.get('TERMINAL_ENABLED') == 'true'
+    terminals = TerminalSessions() if terminal_enabled else None
     identity = None
     if issuer:
         ca_bundle = settings.get('REQUESTS_CA_BUNDLE')
@@ -136,7 +141,7 @@ def create_app(settings=None, workloads=None):
         response = await call_next(request)
         # The prerendered page carries SvelteKit's script hashes in its CSP meta tag.
         policy = "frame-ancestors 'none'"
-        if request.url.path not in ('/', '/connection-keys', '/settings/profile') or response.status_code != 200:
+        if request.url.path not in ('/', '/connection-keys', '/settings/profile', '/terminal') or response.status_code != 200:
             policy += "; default-src 'none'; form-action 'self'; base-uri 'none'"
         response.headers.update({'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
                                  'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': policy})
@@ -219,7 +224,7 @@ def create_app(settings=None, workloads=None):
         sign_in(request, 'password', name, name)
         return Response(status_code=204)
 
-    def current_worker(request: Request, cookie: Annotated[str | None, Depends(SESSION_SCHEME)]) -> Worker:
+    def authenticated_worker(request: HTTPConnection, cookie: str | None) -> Worker:
         session = request.session
         method, account = session.get('method'), session.get('email')
         subject = session.get('subject')
@@ -230,6 +235,9 @@ def create_app(settings=None, workloads=None):
             session.clear()
             raise HTTPException(401, 'Sign in to continue.')
         return manager.worker(NATIVE_ISSUER if native else issuer, subject)
+
+    def current_worker(request: Request, cookie: Annotated[str | None, Depends(SESSION_SCHEME)]) -> Worker:
+        return authenticated_worker(request, cookie)
 
     @app.get('/', include_in_schema=False)
     def index():
@@ -243,13 +251,34 @@ def create_app(settings=None, workloads=None):
     def profile():
         return FileResponse(FRONTEND / 'settings' / 'profile.html', media_type='text/html')
 
+    @app.get('/terminal', include_in_schema=False)
+    def terminal_page():
+        if not terminal_enabled:
+            raise HTTPException(404, 'The terminal is not enabled.')
+        # xterm creates dynamic style elements. Keep this allowance on the
+        # terminal document only, without relaxing scripts or style attributes.
+        html = (FRONTEND / 'terminal.html').read_text(encoding='utf-8')
+        return HTMLResponse(html.replace("; style-src 'self';", "; style-src 'self'; style-src-elem 'self' 'unsafe-inline';", 1))
+
+    @app.websocket('/api/terminal')
+    async def terminal_socket(socket: WebSocket):
+        if terminals is None or socket.headers.get('origin') != portal_url or socket.query_params:
+            await socket.close(code=1008)
+            return
+        try:
+            worker = authenticated_worker(socket, socket.cookies.get(SESSION_COOKIE))
+        except HTTPException:
+            await socket.close(code=1008)
+            return
+        await terminals.open(socket, worker, socket.session['expires_at'])
+
     @app.get('/api/daemon', response_model=Dashboard,
              responses={401: {'model': ErrorResponse}, 503: {'model': ErrorResponse}})
     def dashboard(request: Request, worker: Annotated[Worker, Depends(current_worker)]):
         worker.ensure()
         return {'account': request.session['email'], 'csrf': request.session['csrf'],
                 'endpoint': worker.endpoint, 'worker_name': worker.name, **worker.details(),
-                'tokens': worker.tokens()}
+                'tokens': worker.tokens(), 'terminal_enabled': terminal_enabled}
 
     @app.post('/actions/{action}', status_code=204, response_class=Response,
               responses={201: {'model': IssuedToken, 'description': 'Token created. Copy it now.'},

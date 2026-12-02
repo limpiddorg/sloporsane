@@ -51,7 +51,10 @@ fi
 
 docker build -t sos-remote-portal:dev "$root/deployment/k8s/portal"
 # Keep the legacy tag available for existing worker Deployments until they change images.
-docker build -t default-sos-remote-image:dev -t sos-remote-daemon:dev -f "$root/deployment/k8s/daemon/Dockerfile" "$root"
+docker build -t sos-remote-daemon:dev -f "$root/deployment/k8s/daemon/Dockerfile" "$root"
+# Give the local image-switch fixture its own image ID without changing the daemon binary.
+docker build --label sos.dev.local-image=alternate -t default-sos-remote-image:dev \
+    -f "$root/deployment/k8s/daemon/Dockerfile" "$root"
 kind load docker-image sos-remote-portal:dev default-sos-remote-image:dev sos-remote-daemon:dev --name "$cluster"
 
 helm upgrade --install traefik traefik --repo https://traefik.github.io/charts --version 37.4.0 \
@@ -71,10 +74,17 @@ kubectl -n "$namespace" rollout status deployment/sos-sos-portal --timeout=120s
 
 wait_for_ingress() {
     local host=$1 path=$2
+    local consecutive=0
     for ((attempt = 0; attempt < 30; attempt++)); do
         if curl --fail --silent --noproxy '*' --cacert "$state/tls.crt" --max-time 3 \
             --resolve "$host:18443:127.0.0.1" "https://$host:18443$path" >/dev/null; then
-            return 0
+            # Traefik can still be applying endpoint updates after the rollout.
+            consecutive=$((consecutive + 1))
+            if [ "$consecutive" -ge 4 ]; then
+                return 0
+            fi
+        else
+            consecutive=0
         fi
         sleep 1
     done

@@ -1,11 +1,13 @@
 <script>
   import { onMount } from 'svelte';
+  import TerminalPanel from './TerminalPanel.svelte';
   import './portal.css';
 
   let { section } = $props();
   let isHome = $derived(section === 'home');
   let isProfile = $derived(section === 'profile');
-  let pageName = $derived(isHome ? 'Overview' : isProfile ? 'Profile' : 'Connection');
+  let isTerminal = $derived(section === 'terminal');
+  let pageName = $derived(isHome ? 'Overview' : isProfile ? 'Profile' : isTerminal ? 'Terminal' : 'Connection');
   let helpMenu = $state();
   let settingsMenu = $state();
   const fishShapes = [
@@ -73,6 +75,7 @@
   let selectedImage = $state('');
   let copyTimer;
   let status = $derived(dashboard?.status);
+  let terminalPage = $derived(isTerminal && dashboard?.terminal_enabled);
   let locked = $derived(dashboard?.reset_pending || dashboard?.volume === 'Deleting');
 
   function openTokenDialog() {
@@ -137,6 +140,7 @@
       return;
     }
     dashboard = await (await check(response)).json();
+    return dashboard.status;
   }
 
   async function loadPortal() {
@@ -228,12 +232,14 @@
     });
     run('refresh', loadPortal);
     const poll = setInterval(() => {
-      if (!busy && !error && (status === 'Starting' || status === 'Stopping' || dashboard?.volume === 'Deleting')) run('poll', updateDashboard);
+      if (!busy && (status === 'Starting' || status === 'Stopping' || dashboard?.volume === 'Deleting')) run('poll', updateDashboard);
     }, 3500);
-    const usagePoll = setInterval(() => {
-      if (isHome && !busy && !error && status === 'Ready') run('poll', updateDashboard);
+    const statusPoll = setInterval(() => {
+      if (dashboard && !busy && !['Starting', 'Stopping'].includes(status) && dashboard.volume !== 'Deleting') {
+        run('poll', updateDashboard);
+      }
     }, 15000);
-    return () => { clearInterval(poll); clearInterval(usagePoll); clearTimeout(copyTimer); };
+    return () => { clearInterval(poll); clearInterval(statusPoll); clearTimeout(copyTimer); };
   });
 </script>
 
@@ -245,6 +251,18 @@
 
 <svelte:window onkeydown={escapeMenu} />
 
+{#snippet daemonState()}
+  <div class="daemon-state" data-status={status} title={descriptions[status]} role="status">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      {#if status === 'Ready'}<path d="m3 8 3 3 7-7" />
+      {:else if status === 'Stopped'}<rect x="4" y="4" width="8" height="8" rx="1" />
+      {:else if status === 'Error'}<path d="M8 3v6m0 3h.01" />
+      {:else}<circle cx="8" cy="8" r="5" /><path d="M8 5v3l2 1" />{/if}
+    </svg>
+    {status === 'Ready' ? 'Running' : status}
+  </div>
+{/snippet}
+
 <div class="code-sea" aria-hidden="true">
   {#each fish as swimmer}
     <span style:--fish-top={swimmer.top} style:--fish-delay={swimmer.delay}
@@ -255,20 +273,28 @@
 {#if dashboard}
   <header class="bar">
     <div class="bar-inner">
-      <a class="brand" href="/" aria-label="SOS Portal home">
+      <a class="brand" href="/" data-sveltekit-reload={isTerminal || undefined} aria-label="SOS Portal home">
         <img src="/brand/sos-wordmark.png" width="75" height="32" alt="" />
       </a>
-      <div class="account"><a href="/settings/profile" aria-current={isProfile ? 'page' : undefined} title={dashboard.account}>{dashboard.account}</a><button class="quiet" disabled={!!busy} onclick={() => action('logout')}>Sign out</button></div>
+      <div class="account"><a href="/settings/profile" data-sveltekit-reload={isTerminal || undefined} aria-current={isProfile ? 'page' : undefined} title={dashboard.account}>{dashboard.account}</a><button class="quiet" disabled={!!busy} onclick={() => action('logout')}>Sign out</button></div>
     </div>
   </header>
 {/if}
 
-<div class="shell portal-layout" class:authenticated={!!dashboard}>
+<div class="shell portal-layout" class:authenticated={!!dashboard} class:terminal-layout={terminalPage}>
   {#if dashboard}
     <aside class="sidebar">
+      <div class="daemon-summary sidebar-daemon">
+        <img class="daemon-icon" src="/brand/favicon.png" alt="" width="36" height="36" />
+        <div>
+          <div class="sidebar-daemon-title">Daemon</div>
+          {@render daemonState()}
+        </div>
+      </div>
       <nav aria-label="Portal" class="portal-nav">
-        <a href="/" aria-current={isHome ? 'page' : undefined}>Overview</a>
-        <a href="/connection-keys" aria-current={section === 'keys' ? 'page' : undefined}>Connection</a>
+        <a href="/" data-sveltekit-reload={isTerminal || undefined} aria-current={isHome ? 'page' : undefined}>Overview</a>
+        <a href="/connection-keys" data-sveltekit-reload={isTerminal || undefined} aria-current={section === 'keys' ? 'page' : undefined}>Connection</a>
+        {#if dashboard.terminal_enabled}<a href="/terminal" data-sveltekit-reload aria-current={isTerminal ? 'page' : undefined}>Terminal</a>{/if}
       </nav>
       <nav class="sidebar-tools" aria-label="Help and settings">
         <details bind:this={helpMenu} onpointerenter={openMenu} onpointerleave={closeMenu}>
@@ -281,7 +307,7 @@
         <details bind:this={settingsMenu} onpointerenter={openMenu} onpointerleave={closeMenu}>
           <summary class:current={isProfile}>Settings</summary>
           <div class="sidebar-flyout">
-            <a href="/settings/profile" aria-current={isProfile ? 'page' : undefined}>Profile</a>
+            <a href="/settings/profile" data-sveltekit-reload={isTerminal || undefined} aria-current={isProfile ? 'page' : undefined}>Profile</a>
           </div>
         </details>
       </nav>
@@ -312,6 +338,8 @@
   {:else if !dashboard}
     {#if error}<p class="notice error" role="alert">{error}</p>{/if}
     <button class="button" disabled={!!busy} onclick={() => run('refresh', loadPortal)}>Try again</button>
+  {:else if terminalPage}
+    <TerminalPanel {status} refresh={updateDashboard} onclose={() => run('poll', updateDashboard)} />
   {:else if dashboard}
     {#if isProfile}
     <div class="page-heading">
@@ -327,15 +355,7 @@
             <img class="daemon-icon" src="/brand/favicon.png" alt="" width="56" height="56" />
             <div>
               <h1 id="daemon-heading">Daemon</h1>
-              <div class="daemon-state" data-status={status} title={descriptions[status]} role="status">
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  {#if status === 'Ready'}<path d="m3 8 3 3 7-7" />
-                  {:else if status === 'Stopped'}<rect x="4" y="4" width="8" height="8" rx="1" />
-                  {:else if status === 'Error'}<path d="M8 3v6m0 3h.01" />
-                  {:else}<circle cx="8" cy="8" r="5" /><path d="M8 5v3l2 1" />{/if}
-                </svg>
-                {status === 'Ready' ? 'Running' : status}
-              </div>
+              {@render daemonState()}
             </div>
           </div>
           <div class="daemon-details">
@@ -412,6 +432,8 @@
         <h2 id="profile-heading">Account</h2>
         <p>{dashboard.account}</p>
       </section>
+      {:else if isTerminal}
+      <p class="notice">The terminal is not enabled on this portal.</p>
       {:else}
       {#snippet copyIcon(done)}
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

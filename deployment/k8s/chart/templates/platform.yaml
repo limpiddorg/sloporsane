@@ -32,6 +32,11 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [list]
+  {{- if .Values.terminal.enabled }}
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [get, create]
+  {{- end }}
   - apiGroups: [metrics.k8s.io]
     resources: [pods]
     verbs: [list]
@@ -155,6 +160,7 @@ spec:
             - {name: DAEMON_DOMAIN, value: {{ $domain | quote }}}
             - {name: PUBLIC_PORT, value: {{ .Values.publicPort | quote }}}
             - {name: DAEMON_IMAGE, value: {{ .Values.images.daemon | quote }}}
+            - {name: TERMINAL_ENABLED, value: {{ .Values.terminal.enabled | toString | quote }}}
             - {name: DAEMON_IMAGE_OPTIONS, value: {{ .Values.images.daemonOptions | toJson | quote }}}
             - {name: RELAY_IMAGE, value: {{ .Values.images.relay | quote }}}
             - {name: IMAGE_PULL_POLICY, value: {{ .Values.images.pullPolicy | quote }}}

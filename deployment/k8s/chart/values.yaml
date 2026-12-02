@@ -11,6 +11,9 @@ images:
   relay: nginxinc/nginx-unprivileged:1.28-alpine
   pullPolicy: IfNotPresent
 
+terminal:
+  enabled: false
+
 identity:
   issuer: ""
   clientId: ""
