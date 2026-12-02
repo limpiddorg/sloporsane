@@ -4177,6 +4177,11 @@ TEST_F(SessionTest, StackedSkillsExpandInOrderAndPersistSeparateCallResults) {
     SessionRegistry restored(directory / "sessions", factory());
     const auto session = restored.load(id);
     const auto restoredInput = session->activeConversation().getProviderFormat();
+    auto history = session->history().page();
+    ASSERT_GT(history.count, 0);
+    const auto recordedUser = history.record(0);
+    ASSERT_EQ(recordedUser.at("role"), "user");
+    EXPECT_EQ(recordedUser.at("metadata").at("invoked_skills"), json::array({"brief", "review", "brief"}));
     std::size_t displayedSkills = 0;
     for (const auto& message : session->getMessages())
         for (const auto& content : message.content)

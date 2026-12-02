@@ -400,6 +400,9 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   shell quoting without execution. Missing indices literal, missing aliases empty;
   without a placeholder receiving text, append `ARGUMENTS: ...`.
 - Activity: `skill · name · status` live/resumed, without opening arguments to read the name.
+- Chat: color the leading `/skill` tokens actually invoked in Algae, not arguments
+  or plain-text references. Preserve the color on resume using the recorded names,
+  independently of the current catalog.
 
 ## MCP and providers
 
