@@ -6,6 +6,17 @@ local_files="$root/deployment/k8s/local"
 state="$root/build-ai/k8s"
 cluster=sos-deployment-test
 namespace=sos-deployment
+version=${SOS_TEST_RELEASE_VERSION:-}
+chart="$root/deployment/k8s/chart"
+values=(-f "$local_files/values.yaml")
+portal_image=sos-remote-portal:dev
+if [ -n "$version" ]; then
+    chart=oci://ghcr.io/limpiddorg/charts/sos-remote
+    portal_image="ghcr.io/limpiddorg/sos-remote-portal:$version"
+    values+=(--version "$version")
+else
+    values+=(-f "$local_files/images.yaml")
+fi
 
 for tool in kind helm kubectl docker python3 openssl curl; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -34,7 +45,14 @@ clusters=$(kind get clusters)
 if ! grep -Fxq "$cluster" <<< "$clusters"; then
     kind create cluster --name "$cluster" --config "$local_files/kind.yaml" --kubeconfig "$KUBECONFIG" --wait 120s
 elif [ -z "$current_context" ]; then
+    if [ -n "$version" ]; then
+        printf 'The published chart smoke test requires a fresh kind cluster.\n' >&2
+        exit 1
+    fi
     kind export kubeconfig --name "$cluster" --kubeconfig "$KUBECONFIG"
+elif [ -n "$version" ]; then
+    printf 'The published chart smoke test requires a fresh kind cluster.\n' >&2
+    exit 1
 fi
 if [ "$(kubectl config current-context 2>/dev/null)" != "$expected_context" ]; then
     printf 'Refusing to use a context other than %s\n' "$expected_context" >&2
@@ -49,13 +67,15 @@ if [ -z "$metrics_api" ]; then
         --namespace kube-system --set 'args[0]=--kubelet-insecure-tls' --wait --timeout 120s
 fi
 
-docker build -t sos-remote-portal:dev "$root/deployment/k8s/portal"
-# Keep the legacy tag available for existing worker Deployments until they change images.
-docker build -t sos-remote-daemon:dev -f "$root/deployment/k8s/daemon/Dockerfile" "$root"
-# Give the local image-switch fixture its own image ID without changing the daemon binary.
-docker build --label sos.dev.local-image=alternate -t default-sos-remote-image:dev \
-    -f "$root/deployment/k8s/daemon/Dockerfile" "$root"
-kind load docker-image sos-remote-portal:dev default-sos-remote-image:dev sos-remote-daemon:dev --name "$cluster"
+if [ -z "$version" ]; then
+    docker build -t "$portal_image" "$root/deployment/k8s/portal"
+    docker build -t sos-remote-daemon:dev -f "$root/deployment/k8s/daemon/Dockerfile" "$root"
+    # Give the local image-switch fixture its own image ID without changing the daemon binary.
+    docker build --label sos.dev.local-image=alternate -t default-sos-remote-image:dev \
+        -f "$root/deployment/k8s/daemon/Dockerfile" "$root"
+    kind load docker-image "$portal_image" default-sos-remote-image:dev sos-remote-daemon:dev --name "$cluster"
+    helm lint "$chart" "${values[@]}"
+fi
 
 helm upgrade --install traefik traefik --repo https://traefik.github.io/charts --version 37.4.0 \
     --namespace sos-ingress --create-namespace --set service.type=NodePort \
@@ -63,14 +83,17 @@ helm upgrade --install traefik traefik --repo https://traefik.github.io/charts -
     --set ports.websecure.http.tls.enabled=true --wait --timeout 120s
 
 export SOS_TEST_NAMESPACE="$namespace"
-python3 "$local_files/configure.py" "$state"
+python3 "$local_files/configure.py" "$state" "$portal_image"
 kubectl -n "$namespace" delete deployment/test-identity service/test-identity ingress/test-identity \
     secret/test-identity-config secret/sos-test-ca --ignore-not-found
-helm lint "$root/deployment/k8s/chart" -f "$local_files/values.yaml"
-helm upgrade --install sos "$root/deployment/k8s/chart" --namespace "$namespace" \
-    -f "$local_files/values.yaml" --wait --timeout 120s
-kubectl -n "$namespace" rollout restart deployment/sos-sos-portal
-kubectl -n "$namespace" rollout status deployment/sos-sos-portal --timeout=120s
+helm upgrade --install sos "$chart" --namespace "$namespace" "${values[@]}" --wait --timeout 180s
+if [ -z "$version" ]; then
+    kubectl -n "$namespace" rollout restart deployment/sos-sos-portal
+    kubectl -n "$namespace" rollout status deployment/sos-sos-portal --timeout=120s
+else
+    deployed_image=$(kubectl -n "$namespace" get deployment sos-sos-portal -o jsonpath='{.spec.template.spec.containers[0].image}')
+    test "$deployed_image" = "$portal_image"
+fi
 
 wait_for_ingress() {
     local host=$1 path=$2

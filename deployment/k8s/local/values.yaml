@@ -1,10 +1,6 @@
 portalHost: portal.sos.test
 daemonDomain: workers.sos.test
 publicPort: 18443
-images:
-  portal: sos-remote-portal:dev
-  daemon: sos-remote-daemon:dev
-  daemonOptions: [default-sos-remote-image:dev]
 terminal:
   enabled: true
 identity:

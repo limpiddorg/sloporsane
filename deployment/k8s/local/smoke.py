@@ -261,8 +261,15 @@ def main():
     else:
         raise AssertionError('The portal accepted an invalid CSRF token')
     alice_name, bob_name = worker_name(alice_endpoint), worker_name(bob_endpoint)
-    alice_page = change_image(alice, alice_page, alice_name, DAEMON_IMAGE)
-    bob_page = change_image(bob, bob_page, bob_name, DAEMON_IMAGE)
+    release_version = os.environ.get('SOS_TEST_RELEASE_VERSION')
+    if release_version:
+        image = f'ghcr.io/limpiddorg/sos-remote-daemon:{release_version}'
+        for page, name in ((alice_page, alice_name), (bob_page, bob_name)):
+            assert page['image'] == ready_pod(name)[1] == image
+        print('Published chart provisioned the expected GHCR daemon image', flush=True)
+    else:
+        alice_page = change_image(alice, alice_page, alice_name, DAEMON_IMAGE)
+        bob_page = change_image(bob, bob_page, bob_name, DAEMON_IMAGE)
     assert alice_page['terminal_enabled'] and bob_page['terminal_enabled']
     check_terminal(alice, alice_name, bob_name)
     check_terminal(bob, bob_name, alice_name)
@@ -315,16 +322,17 @@ def main():
     asyncio.run(resumed_after_restart())
     print('Stop/Start preserves files and sessions', flush=True)
 
-    claim = volume_uid()
-    pod_uid, _, image_id = ready_pod(alice_name)
-    page = change_image(alice, page, alice_name, ALTERNATE_IMAGE)
-    new_pod_uid, _, new_image_id = ready_pod(alice_name)
-    assert new_pod_uid != pod_uid and new_image_id != image_id
-    assert claim and volume_uid() == claim
-    kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'test', '-f', marker)
-    asyncio.run(resumed_after_restart())
-    print('Changing the daemon image replaces the pod and preserves the volume, files and session', flush=True)
-    page = change_image(alice, page, alice_name, DAEMON_IMAGE)
+    if not release_version:
+        claim = volume_uid()
+        pod_uid, _, image_id = ready_pod(alice_name)
+        page = change_image(alice, page, alice_name, ALTERNATE_IMAGE)
+        new_pod_uid, _, new_image_id = ready_pod(alice_name)
+        assert new_pod_uid != pod_uid and new_image_id != image_id
+        assert claim and volume_uid() == claim
+        kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'test', '-f', marker)
+        asyncio.run(resumed_after_restart())
+        print('Changing the daemon image replaces the pod and preserves the volume, files and session', flush=True)
+        page = change_image(alice, page, alice_name, DAEMON_IMAGE)
     kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'rm', marker)
 
     alice.action(page, 'revoke', token_id=alice_token_id)

@@ -42,7 +42,7 @@ def main():
     accounts = {f'{user}@example.test': values[user] for user in ('alice', 'bob')}
     accounts['admin'] = 'admin'
     hashes = command('docker', 'run', '--rm', '-i', '--network', 'none', '--entrypoint', 'python',
-                     'sos-remote-portal:dev', '-c',
+                     sys.argv[2], '-c',
                      'import json, sys; from app import PASSWORDS; '
                      'print(json.dumps({name: PASSWORDS.hash(password) for name, password in json.load(sys.stdin).items()}))',
                      input=json.dumps(accounts))

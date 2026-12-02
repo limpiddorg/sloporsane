@@ -21,13 +21,9 @@ that supports the pod's `fsGroup`. Keep the Kubernetes API and worker Services
 private. The chart does not install an identity provider, an ingress controller,
 DNS records, a storage driver or a certificate issuer.
 
-1. Build the portal and daemon images from the same checkout. Tag both with an
-   immutable version and publish them to a registry reachable from the cluster.
-
-   ```sh
-   docker build -t registry.example.net/sos/portal:0.1.0 deployment/k8s/portal
-   docker build -t registry.example.net/sos/daemon:0.1.0 -f deployment/k8s/daemon/Dockerfile .
-   ```
+1. Choose a published chart version. Release charts use the matching portal and
+   daemon images by default (`linux/amd64` and `linux/arm64`). Leave `images` out
+   of your values file unless you intentionally want to override the defaults.
 
 2. To enable SSO, configure an OIDC confidential client with the redirect URI
    `https://portal.example.net/oidc/callback`, authorization code flow and PKCE
@@ -67,13 +63,27 @@ DNS records, a storage driver or a certificate issuer.
    CIDRs against `daemonEgress.except`. Install with Helm:
 
    ```sh
-   helm upgrade --install sos deployment/k8s/chart --namespace sos \
-     -f values.yaml --wait
+   helm upgrade --install sos oci://ghcr.io/limpiddorg/charts/sos-remote \
+     --version 0.3.0 --namespace sos -f values.yaml --wait
    ```
 
-   `helm package deployment/k8s/chart` produces a chart archive usable with the
-   same values and separately built images. For a private OIDC CA, optionally
-   set `identity.caSecret` to a Secret containing `ca.crt`.
+   Replace `0.3.0` with the published version you want. To upgrade, keep the same
+   release name, namespace and values file, and change `--version`. For a private
+   OIDC CA, optionally set `identity.caSecret` to a Secret containing `ca.crt`.
+
+## Release publishing
+
+Pull requests to `main` and pushes to `main` build local images and run the kind
+smoke test without publishing. A `vX.Y.Z` Git tag publishes the images
+`sos-remote-portal` and `sos-remote-daemon` and the OCI chart `charts/sos-remote`
+under `ghcr.io/limpiddorg`, all with version `X.Y.Z`. The release workflow checks
+that the chart installs on a fresh kind cluster without registry credentials or
+preloaded SOS images before it creates the GitHub release draft.
+
+On the first publication, mark all three packages **Public** in their GitHub
+package settings. If the anonymous installation check has already failed because
+the packages were private, rerun the failed jobs after changing visibility. No
+separate Helm repository or `helm repo add` is needed.
 
 ## Lifecycle and isolation
 

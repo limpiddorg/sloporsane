@@ -1,8 +1,5 @@
 portalHost: portal.example.net
 daemonDomain: workers.example.net
-images:
-  portal: registry.example.net/sos/portal:0.1.0
-  daemon: registry.example.net/sos/daemon:0.1.0
 identity:
   issuer: https://identity.example.net/realms/sos
   clientId: sos-remote
