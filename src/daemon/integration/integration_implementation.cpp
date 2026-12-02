@@ -113,10 +113,13 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
                 (!request.revisionProvided || request.revision != run.revisionVersion()))
                 throw std::logic_error("The reviewed result changed; inspect its current version before validating");
             if (request.type == "implementation.validate") {
-                if (!run.stepReviewBranch(request.stepIndex).empty() && btwRuns.contains(request.sessionId + "/" + run.stepReviewBranch(request.stepIndex)))
-                    throw std::logic_error("Wait for the review response before validating this step");
                 const auto boundary = run.importBoundary(request.stepIndex, request.substepIndex);
-                if (boundary) co_await importImplementationStep(request.stepIndex, *boundary);
+                if (boundary) {
+                    const auto reviewBranch = run.stepReviewBranch(request.stepIndex);
+                    if (!reviewBranch.empty() && btwRuns.contains(request.sessionId + "/" + reviewBranch))
+                        throw std::logic_error("Wait for the review response before validating this step");
+                    co_await importImplementationStep(request.stepIndex, *boundary);
+                }
             }
             run.review(request.stepIndex, request.substepIndex, request.type == "implementation.validate");
             // Publish the confirmed import before queuing any next-step preparation.
