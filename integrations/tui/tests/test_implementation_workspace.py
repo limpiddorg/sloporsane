@@ -247,7 +247,12 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(card.query_one("#permission-yes").has_focus)
         entry = self.workspace.query_one(ReviewInput)
         entry.text = ""
-        entry.focus()
+        # Drain the initial reveal and its deferred focus callbacks before the
+        # user clicks back into the composer.
+        await self.pilot.pause()
+        await wait_until(self.pilot, lambda: entry.allow_focus() and self.app.screen.can_view_entire(entry),
+                         "visible and focusable review input")
+        await self.pilot.click(entry)
         await wait_until(self.pilot, lambda: entry.has_focus, "empty review input focus")
         before = self.workspace.diff_index
         await self.pilot.press("right")
