@@ -100,7 +100,8 @@ Source failures stop generation rather than silently advertising stale tools.
 This callback does not itself connect servers or discover MCP configuration.
 
 The configuration `env` field is public; secrets belong in the separate credential store.
-The client offers and accepts only MCP 2025-11-25.
+The client offers MCP 2025-11-25. Local stdio servers can negotiate 2025-06-18;
+Streamable HTTP still requires 2025-11-25.
 Version negotiation does not imply all optional extensions: sampling, elicitation,
 roots and experimental tasks are not advertised. Unknown server requests receive
 JSON-RPC method-not-found, never implicit permission to run an action.

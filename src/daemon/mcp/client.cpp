@@ -100,7 +100,7 @@ void Client::initialize(int startupTimeoutMs, core::CancellationCheck cancelled)
         const auto result = request("initialize", {{"protocolVersion", LATEST_PROTOCOL_VERSION}, {"capabilities", Json::object()},
             {"clientInfo", {{"name", "sos"}, {"version", "1"}}}}, deadline, cancelled);
         const auto version = result.at("protocolVersion").get<std::string>();
-        if (!supportedProtocolVersion(version))
+        if (!transport->acceptsProtocolVersion(version))
             throw std::runtime_error("Unsupported MCP protocol version");
         if (!result.at("capabilities").is_object() || !result.at("serverInfo").is_object())
             throw std::runtime_error("Invalid MCP initialization result");
