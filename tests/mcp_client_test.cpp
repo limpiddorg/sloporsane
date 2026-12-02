@@ -100,9 +100,10 @@ TEST(McpClientTest, MalformedRpcErrorIsAProtocolFailure) {
     EXPECT_TRUE(peer->closed);
 }
 
-std::unique_ptr<mcp::Client> localClient(int timeout = 1000, mcp::Credentials credentials = {}) {
+std::unique_ptr<mcp::Client> localClient(int timeout = 1000, mcp::Credentials credentials = {},
+                                         const char* version = "2025-11-25") {
     const auto fixture = std::filesystem::path(__FILE__).parent_path() / "fixtures/mcp_stdio.py";
-    mcp::Local local{{"python3", fixture.string()}, {}, {}};
+    mcp::Local local{{"python3", fixture.string(), version}, {}, {}};
     auto client = std::make_unique<mcp::Client>(std::make_unique<mcp::StdioTransport>(local,
         std::filesystem::temp_directory_path(), credentials), timeout);
     client->initialize(1000);
@@ -147,7 +148,7 @@ TEST(McpClientTest, NegotiatesModernVersionsWithoutAdvertisingUnsupportedCapabil
     }
 }
 
-TEST(McpClientTest, RejectsPreviousProtocolVersionsAndClosesTheConnection) {
+TEST(McpClientTest, DefaultTransportRejectsPreviousProtocolVersionsAndClosesTheConnection) {
     for (const auto* version : {"2025-06-18", "2025-03-26", "2024-11-05"}) {
         auto transport = std::make_unique<FakeTransport>();
         auto* peer = transport.get();
@@ -159,6 +160,18 @@ TEST(McpClientTest, RejectsPreviousProtocolVersionsAndClosesTheConnection) {
         EXPECT_TRUE(peer->closed);
         EXPECT_EQ(peer->sent.size(), 1);
     }
+}
+
+TEST(McpClientTest, RealStdioAcceptsJune2025ForToolDiscoveryAndCalls) {
+    auto client = localClient(1000, {}, "2025-06-18");
+    const auto tools = client->tools();
+    ASSERT_FALSE(tools.empty());
+    EXPECT_EQ(tools.front().name, "read");
+    EXPECT_EQ(client->call("read", Json::object())["isError"], false);
+}
+
+TEST(McpClientTest, RealStdioStillRejectsOlderProtocolVersions) {
+    EXPECT_THROW(localClient(1000, {}, "2025-03-26"), std::runtime_error);
 }
 
 TEST(McpClientTest, ExplicitResourcesTemplatesAndPromptsProducePreviewOnly) {

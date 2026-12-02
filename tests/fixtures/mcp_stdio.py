@@ -11,7 +11,8 @@ for line in sys.stdin:
         continue
     method = request["method"]
     if method == "initialize":
-        result = {"protocolVersion": "2025-11-25", "serverInfo": {"name": "fixture", "version": "1"},
+        result = {"protocolVersion": sys.argv[1] if len(sys.argv) > 1 else "2025-11-25",
+                  "serverInfo": {"name": "fixture", "version": "1"},
                   "capabilities": {"tools": {"listChanged": True}, "resources": {}, "prompts": {}}}
     elif method == "resources/list":
         result = {"resources": [{"name": "Guide", "uri": "fixture://guide", "description": "Fixture resource"}]}
