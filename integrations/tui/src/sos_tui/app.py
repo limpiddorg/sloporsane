@@ -1270,6 +1270,8 @@ class SosApp(App[None]):
                 turn = self.mount_user_turn(text, (message.get("metadata") or {}).get("mode"))
             turn.user.set_images(message.get("images", ()))
             metadata = message.get("metadata") or {}
+            if "invoked_skills" in metadata:
+                turn.user.set_invoked_skills(metadata["invoked_skills"])
             turn.user.set_class(bool(metadata.get("sane_request") or metadata.get("implementation_request")), "sane-request")
             if isinstance(turn.activity, HistoryActivity) and message.get("id"):
                 turn.activity.group_id = f"{message['id']}/activity/0"
@@ -2022,6 +2024,8 @@ class SosApp(App[None]):
                 request["skill"] = invocations[0]
             elif invocations:
                 request["skills"] = invocations
+            if invocations and self.pending_turn is not None:
+                self.pending_turn.user.set_invoked_skills(skill["name"] for skill in invocations)
             if images:
                 request["images"] = [image.payload() for image in images]
             await self.client.send(request)

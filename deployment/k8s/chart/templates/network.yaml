@@ -1,0 +1,54 @@
+{{- $name := include "sos.name" . -}}
+{{- $ingressNamespace := required "ingress.controllerNamespace is required" .Values.ingress.controllerNamespace -}}
+{{- $ingressSelector := required "ingress.controllerPodSelector is required" .Values.ingress.controllerPodSelector -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-daemon
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: daemon}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: gateway}
+      ports: [{port: 8080, protocol: TCP}]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.dnsNamespace | quote }}}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.dnsPodSelector | nindent 14 }}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.daemonEgress.cidr | quote }}
+            {{- with .Values.daemonEgress.except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-edge
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [portal, gateway]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ $ingressNamespace | quote }}}
+          podSelector:
+            matchLabels:
+              {{- toYaml $ingressSelector | nindent 14 }}
+      ports: [{port: 8080, protocol: TCP}]

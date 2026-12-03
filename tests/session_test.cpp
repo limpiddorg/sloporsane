@@ -2722,14 +2722,19 @@ TEST_F(SessionTest, ImplementationEverythingWritesPreservesExactDiffsAndReviewCa
         }
         return result;
     };
+    std::promise<void> releaseReview;
     auto reviewProvider = std::make_shared<ProviderState>();
     reviewProvider->contextLimit = 32768;
-    reviewProvider->respond = [this](const json& input, std::size_t call) {
+    reviewProvider->respond = [this, released = releaseReview.get_future().share()](const json& input, std::size_t call) {
         if (input.dump().find("Summarize this completed step review") != std::string::npos)
             return reply("review-summary", "PRECISE_REVIEW_SUMMARY: state.txt introduced the model; writes were refused; no correction was accepted.");
         if (input.dump().find("You summarize a coding conversation") != std::string::npos)
             return reply("compact-review", "REVIEW_COMPACTION_CHECKPOINT: model construction completed; review writes remain forbidden.");
-        if (call != 1) return reply("review-done", "This change introduces the model. Review is read-only.");
+        if (call != 1) {
+            if (input.dump().find("Explain this change while marking it reviewed") != std::string::npos)
+                EXPECT_EQ(released.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+            return reply("review-done", "This change introduces the model. Review is read-only.");
+        }
         auto result = submitImplementation({}, call);
         result["test_used"] = 16380;
         result["id"] = "review-response-1";
@@ -2805,8 +2810,38 @@ TEST_F(SessionTest, ImplementationEverythingWritesPreservesExactDiffsAndReviewCa
         EXPECT_EQ(future.at("type"), "request.failed");
         EXPECT_NE(future.at("error").get<std::string>().find("first unvalidated step"), std::string::npos);
         EXPECT_EQ(reviewProvider->inputs.size(), reviewCalls);
-        co_await client.send({{"type", "implementation.review"}, {"sessionId", branchId}, {"step", 0}, {"substep", 0},
-            {"path", "state.txt"}, {"hunk", 0}, {"text", "Explain this change"}});
+        co_await client.send({{"type", "implementation.review"}, {"requestId", "concurrent-review"},
+            {"sessionId", branchId}, {"step", 0}, {"substep", 0}, {"path", "state.txt"}, {"hunk", 0},
+            {"text", "Explain this change while marking it reviewed"}});
+        for (;;) {
+            const auto event = co_await receiveEvent(client);
+            if (event.value("requestId", "") != "concurrent-review") continue;
+            EXPECT_EQ(event.at("type"), "implementation.review.accepted");
+            break;
+        }
+        co_await client.send({{"type", "implementation.validate"}, {"requestId", "mark-substep"},
+            {"sessionId", branchId}, {"step", 0}, {"substep", 0}});
+        co_await client.send({{"type", "implementation.validate"}, {"requestId", "finalize-step"},
+            {"sessionId", branchId}, {"step", 0}, {"substep", 2}});
+        unsigned replies = 0;
+        while (replies < 2) {
+            const auto event = co_await receiveEvent(client);
+            const auto request = event.value("requestId", "");
+            if (request == "mark-substep") {
+                EXPECT_EQ(event.at("type"), "implementation.updated");
+                if (event.contains("implementation")) {
+                    const auto& step = event.at("implementation").at("steps").at(0);
+                    EXPECT_EQ(step.at("substeps").at(0).at("reviewed"), true);
+                    EXPECT_EQ(step.at("whole").at("reviewed"), false);
+                }
+                ++replies;
+            } else if (request == "finalize-step") {
+                EXPECT_EQ(event.at("type"), "request.failed");
+                EXPECT_NE(event.value("error", "").find("Wait for the review response"), std::string::npos);
+                ++replies;
+            }
+        }
+        releaseReview.set_value();
         bool finished = false;
         bool sawReviewToolCall = false, sawReviewToolResult = false;
         std::string reviewMessage;
@@ -4166,6 +4201,11 @@ TEST_F(SessionTest, StackedSkillsExpandInOrderAndPersistSeparateCallResults) {
     SessionRegistry restored(directory / "sessions", factory());
     const auto session = restored.load(id);
     const auto restoredInput = session->activeConversation().getProviderFormat();
+    auto history = session->history().page();
+    ASSERT_GT(history.count, 0);
+    const auto recordedUser = history.record(0);
+    ASSERT_EQ(recordedUser.at("role"), "user");
+    EXPECT_EQ(recordedUser.at("metadata").at("invoked_skills"), json::array({"brief", "review", "brief"}));
     std::size_t displayedSkills = 0;
     for (const auto& message : session->getMessages())
         for (const auto& content : message.content)

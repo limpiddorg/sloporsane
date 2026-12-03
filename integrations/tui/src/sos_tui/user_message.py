@@ -1,11 +1,13 @@
-"""A user message retaining the mode selected when it was sent."""
+"""A user message retaining the mode and skill invocations from submission."""
+
+import re
 
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Static
 
-from .config import MODE_COLORS, TITLE_MD, TEXT_COLOR
+from .config import ALGAE_MD, MODE_COLORS, TITLE_MD, TEXT_COLOR
 
 
 class UserMessage(Horizontal):
@@ -19,14 +21,19 @@ class UserMessage(Horizontal):
     UserMessage.sane-request .user-text { color: $sane; text-style: bold; }
     """
 
-    def __init__(self, text: str, mode: str, images=()) -> None:
+    def __init__(self, text: str, mode: str, images=(), *, invoked_skills=()) -> None:
         super().__init__()
         self.text = text
         self.mode = mode
         self.images = images
+        self.invoked_skills = tuple(invoked_skills)
 
     def display_text(self) -> Text:
         text = Text(self.text)
+        for name, token in zip(self.invoked_skills, re.finditer(r"\S+", self.text)):
+            if token[0] != f"/{name}":
+                break
+            text.stylize(ALGAE_MD, *token.span())
         cursor = 0
         for image in self.images:
             origin = image.get("origin")
@@ -41,6 +48,15 @@ class UserMessage(Horizontal):
 
     def set_images(self, images) -> None:
         self.images = images
+        self._refresh_text()
+
+    def set_invoked_skills(self, skills) -> None:
+        names = tuple(skills)
+        if self.invoked_skills != names:
+            self.invoked_skills = names
+            self._refresh_text()
+
+    def _refresh_text(self) -> None:
         if self.is_mounted:
             for widget, (_, text) in zip(self.query(".user-text"), self.text_blocks()):
                 widget.update(text)

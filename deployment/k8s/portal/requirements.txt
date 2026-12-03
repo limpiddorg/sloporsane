@@ -1,0 +1,9 @@
+Authlib==1.6.11
+argon2-cffi==25.1.0
+fastapi==0.165.0
+httpx==0.29.0
+itsdangerous==2.2.0
+kubernetes==34.1.0
+requests==2.32.5
+uvicorn==0.55.0
+websockets==15.0.1

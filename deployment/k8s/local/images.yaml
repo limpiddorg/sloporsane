@@ -1,0 +1,4 @@
+images:
+  portal: sos-remote-portal:dev
+  daemon: sos-remote-daemon:dev
+  daemonOptions: [default-sos-remote-image:dev]

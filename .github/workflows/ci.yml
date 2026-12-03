@@ -37,3 +37,11 @@ jobs:
           path: build-ai/release/*.tar.gz
           if-no-files-found: error
           retention-days: 7
+  kubernetes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/k8s-smoke

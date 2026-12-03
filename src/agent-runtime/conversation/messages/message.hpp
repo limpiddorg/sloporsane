@@ -33,6 +33,7 @@ struct UserMessageMetadata {
     std::string mode;
     bool saneRequest = false;
     bool implementationRequest = false;
+    std::vector<std::string> invokedSkills;
 };
 
 // A persisted checkpoint for rebuilding model context without deleting history.

@@ -4,7 +4,10 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from sos_tui.app import SosApp
+from sos_tui.config import ALGAE_MD
+from sos_tui.history_viewport import HistoryViewport
 from sos_tui.message_input import MessageInput
+from sos_tui.user_message import UserMessage
 
 
 SKILLS = [{"name": "check-api", "description": "Check routes.",
@@ -42,6 +45,7 @@ class SkillSubmissionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request['text'], text)
         self.assertNotIn('skill', request)
         self.assertEqual(self.entry.text, '')
+        self.assertEqual(self.app.query_one(UserMessage).display_text().spans, [])
 
     async def test_inline_required_skill_without_arguments_is_plain_text(self):
         text = 'Please use /check-api'
@@ -79,7 +83,7 @@ class SkillSubmissionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_stacked_skills_are_sent_together_with_shared_input(self):
         self.app.update_agent_info({"skills": SKILLS + [{"name": "caveman", "description": "Brief replies."}]})
-        text = '/caveman /check-api src/http'
+        text = '/caveman /check-api src/http /caveman'
         await self.draft(text)
         self.assertEqual(self.entry.suggestion, '')
         await self.pilot.press('enter')
@@ -88,8 +92,24 @@ class SkillSubmissionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request['text'], text)
         self.assertNotIn('skill', request)
         self.assertEqual(request['skills'], [
-            {'name': 'caveman', 'input': 'src/http'},
-            {'name': 'check-api', 'input': 'src/http'}])
+            {'name': 'caveman', 'input': 'src/http /caveman'},
+            {'name': 'check-api', 'input': 'src/http /caveman'}])
+        rendered = self.app.query_one(UserMessage).display_text()
+        self.assertEqual([(rendered.plain[span.start:span.end], span.style) for span in rendered.spans],
+                         [('/caveman', ALGAE_MD), ('/check-api', ALGAE_MD)])
+
+    async def test_history_colors_recorded_skill_without_current_catalog(self):
+        await self.app.query_one(HistoryViewport).replace({
+            'session': {'id': 'resumed', 'mode': 'sane'},
+            'page': {'first': 'user-1', 'last': 'user-1', 'total': 1},
+            'messages': [{
+                'id': 'user-1', 'role': 'user',
+                'metadata': {'mode': 'sane', 'invoked_skills': ['removed']},
+                'content': [{'type': 'text', 'text': '  /removed use /removed'}],
+            }],
+        })
+        rendered = self.app.query_one(UserMessage).display_text()
+        self.assertEqual([(span.start, span.end, span.style) for span in rendered.spans], [(2, 10, ALGAE_MD)])
 
     async def test_stacked_skills_allow_empty_shared_input(self):
         self.app.update_agent_info({"skills": SKILLS + [{"name": "caveman"}]})

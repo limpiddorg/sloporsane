@@ -36,6 +36,7 @@ public:
     virtual ~Transport() = default;
     virtual void send(const nlohmann::json& message, Deadline deadline, core::CancellationCheck cancelled) = 0;
     virtual nlohmann::json receive(Deadline deadline, core::CancellationCheck cancelled) = 0;
+    virtual bool acceptsProtocolVersion(std::string_view version) const { return supportedProtocolVersion(version); }
     virtual void setProtocolVersion(const std::string&) {}
     virtual void terminate(Deadline, core::CancellationCheck) { close(); }
     virtual void close() noexcept = 0;

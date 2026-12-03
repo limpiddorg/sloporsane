@@ -1,0 +1,16 @@
+portalHost: portal.example.net
+daemonDomain: workers.example.net
+identity:
+  issuer: https://identity.example.net/realms/sos
+  clientId: sos-remote
+  existingSecret: sos-identity
+  allowedEmails: [alice@example.net]
+ingress:
+  className: traefik
+  tlsSecret: sos-tls
+  controllerNamespace: ingress
+  controllerPodSelector:
+    app.kubernetes.io/name: traefik
+storage:
+  className: ""
+  size: 10Gi

@@ -11,12 +11,13 @@ from .dialog_screen import DialogScreen, dialog_row
 class DaemonScreen(DialogScreen):
     BINDINGS = [("escape", "close", "Back / Close")]
     DEFAULT_CSS = """
-    DaemonScreen .popup-dialog { overflow-y: auto; }
+    DaemonScreen .popup-dialog { overflow: hidden auto; }
     #daemon-picker { margin: 1 0; }
     #daemon-modes, #daemon-form { height: auto; }
     #daemon-form { display: none; margin: 1 0; }
     DaemonScreen Input, DaemonScreen Input:focus { height: 1; min-height: 1;
-        border: none; padding: 0 1; background: $input-background; }
+        border: none; padding: 0 1; background: $input-background;
+        overflow-x: hidden; scrollbar-size-horizontal: 0; }
     #daemon-token-label { margin-top: 1; }
     """
 

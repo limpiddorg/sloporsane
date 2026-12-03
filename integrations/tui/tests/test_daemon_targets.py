@@ -100,6 +100,24 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("up", "enter")
                 switch.assert_called_once_with(screen, "daemon-local", self.endpoint, "")
 
+    async def test_long_remote_url_follows_cursor_without_a_scrollbar(self):
+        app = SosApp()
+        endpoint = "wss://u-0123456789abcdef01234567.workers.sos.test:18443/sos"
+        with patch.object(app, "listen"):
+            async with app.run_test(size=(58, 24)) as pilot:
+                app.connected = True
+                await pilot.press("f2", "down", "enter")
+                url = app.daemon_screen.query_one("#daemon-url", Input)
+                url.value = endpoint
+                await pilot.press("home", "end", "x")
+                self.assertEqual(url.value, endpoint + "x")
+                self.assertGreater(url.scroll_x, 0)
+                self.assertEqual(url.size.height, 1)
+                self.assertFalse(url.show_horizontal_scrollbar)
+                await pilot.press("backspace", "home")
+                self.assertEqual(url.value, endpoint)
+                self.assertEqual(url.scroll_x, 0)
+
     async def test_successful_switch_clears_old_session_and_saves_remote(self):
         app = SosApp()
         original = app.client

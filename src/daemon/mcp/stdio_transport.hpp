@@ -12,6 +12,9 @@ public:
     ~StdioTransport() override;
     void send(const nlohmann::json& message, Deadline deadline, core::CancellationCheck cancelled) override;
     nlohmann::json receive(Deadline deadline, core::CancellationCheck cancelled) override;
+    bool acceptsProtocolVersion(std::string_view version) const override {
+        return supportedProtocolVersion(version) || version == "2025-06-18";
+    }
     void close() noexcept override;
 private:
     void launch(const Local& local, const std::filesystem::path& workspace, const Credentials& credentials);

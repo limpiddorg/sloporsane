@@ -193,8 +193,11 @@ class ChatScrollTest(unittest.IsolatedAsyncioTestCase):
         self.viewport.scroll_end(animate=False, immediate=True)
         await self.pilot.pause()
         self.assertEqual(drawer.region.bottom, self.viewport.content_region.bottom)
+        expanded_scroll_limit = self.viewport.max_scroll_y
         drawer.toggle.action_toggle()
-        await self.pilot.pause()
+        await wait_until(self.pilot, lambda: self.viewport.max_scroll_y < expanded_scroll_limit
+                         and self.viewport.is_vertical_scroll_end and user.region.y == self.viewport.content_region.y,
+                         "collapsed activity's scroll extent and clamped position")
         self.assertEqual(user.region.y, self.viewport.content_region.y)
         self.assertTrue(self.viewport.is_vertical_scroll_end)
 

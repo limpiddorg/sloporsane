@@ -1,0 +1,16 @@
+portalHost: portal.sos.test
+daemonDomain: workers.sos.test
+publicPort: 18443
+terminal:
+  enabled: true
+identity:
+  existingSecret: sos-identity
+  localAccountsSecret: sos-test-accounts
+ingress:
+  className: traefik
+  tlsSecret: sos-test-tls
+  controllerNamespace: sos-ingress
+  controllerPodSelector:
+    app.kubernetes.io/name: traefik
+storage:
+  size: 1Gi

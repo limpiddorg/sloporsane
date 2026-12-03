@@ -573,8 +573,9 @@ class HistoryViewport(StableScroll):
                 elif record.get("compaction") is not None:
                     rendered.append((record, HistoryCompaction(text)))
                 elif record["role"] == "user":
-                    widget = UserMessage(text, (record.get("metadata") or {}).get("mode", result["session"].get("mode", "sane")), record.get("images", ()))
                     metadata = record.get("metadata") or {}
+                    widget = UserMessage(text, metadata.get("mode", result["session"].get("mode", "sane")),
+                                         record.get("images", ()), invoked_skills=metadata.get("invoked_skills", ()))
                     widget.set_class(bool(metadata.get("sane_request") or metadata.get("implementation_request")), "sane-request")
                     rendered.append((record, widget))
                 elif record["role"] == "assistant" and text.strip():

@@ -1,0 +1,352 @@
+import asyncio
+import base64
+from http.cookiejar import CookieJar
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import ssl
+import subprocess
+import time
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import build_opener, HTTPSHandler, HTTPCookieProcessor, ProxyHandler, Request
+
+from sos_tui.client import DaemonClient
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.sync.client import connect as websocket_connect
+
+
+ROOT = Path(__file__).resolve().parents[3]
+STATE = ROOT / 'build-ai/k8s'
+PORTAL = 'https://portal.sos.test:18443'
+KUBE = ['kubectl', '--kubeconfig', str(STATE / 'kubeconfig'), '-n', 'sos-deployment']
+DAEMON_IMAGE = 'sos-remote-daemon:dev'
+ALTERNATE_IMAGE = 'default-sos-remote-image:dev'
+
+
+class Browser:
+    def __init__(self):
+        self.context = ssl.create_default_context(cafile=str(STATE / 'tls.crt'))
+        self.cookies = CookieJar()
+        self.http = build_opener(ProxyHandler({}), HTTPSHandler(context=self.context), HTTPCookieProcessor(self.cookies))
+
+    def get(self, url, fields=None):
+        data = urlencode(fields).encode() if fields is not None else None
+        headers = {'Origin': PORTAL} if data is not None else {}
+        with self.http.open(Request(url, data=data, headers=headers), timeout=15) as response:
+            return response.geturl(), response.read().decode()
+
+    def login(self, name):
+        credentials = json.loads((STATE / 'credentials.json').read_text())
+        login = 'admin' if name == 'admin' else f'{name}@example.test'
+        password = 'admin' if name == 'admin' else credentials[name]
+        self.get(PORTAL + '/api/auth/login', {'username': login, 'password': password})
+        return self.dashboard()
+
+    def dashboard(self):
+        return json.loads(self.get(PORTAL + '/api/daemon')[1])
+
+    def action(self, dashboard, action, **fields):
+        return self.get(f'{PORTAL}/actions/{action}', {'csrf': dashboard['csrf'], **fields})[1]
+
+    def terminal(self, *, origin=PORTAL, query=''):
+        headers = {'Cookie': '; '.join(f'{item.name}={item.value}' for item in self.cookies)}
+        return websocket_connect(PORTAL.replace('https:', 'wss:') + '/api/terminal' + query,
+                                 ssl=self.context, proxy=None, origin=origin, additional_headers=headers)
+
+
+def check_terminal(browser, name, other_name):
+    for client, options in ((Browser(), {}), (browser, {'origin': 'https://other.invalid'}),
+                            (browser, {'query': f'?pod={other_name}'})):
+        try:
+            with client.terminal(**options):
+                raise AssertionError('The terminal accepted an unauthorized handshake')
+        except InvalidStatus as error:
+            assert error.response.status_code == 403
+    with browser.terminal() as stream:
+        assert stream.recv(timeout=15) == 'ready'
+        stream.send('{"cols":80,"rows":24}')
+        stream.send(b'hostname; pwd; id -u; stty size; exit\r')
+        output = bytearray()
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            try:
+                output.extend(stream.recv(timeout=max(0, until - time.monotonic())))
+            except ConnectionClosed as error:
+                assert error.rcvd and error.rcvd.code == 1000
+                break
+        lines = bytes(output).splitlines()
+        assert any(line.startswith(name.encode() + b'-') for line in lines), output
+        assert {b'/data/workspace', b'10001', b'24 80'}.issubset(lines), output
+
+
+def check_stopped_terminal(browser):
+    with browser.terminal() as stream:
+        try:
+            stream.recv(timeout=15)
+        except ConnectionClosed as error:
+            assert error.rcvd and error.rcvd.code == 1013 and 'running' in error.rcvd.reason
+        else:
+            raise AssertionError('The terminal opened with the daemon stopped')
+
+
+def status(browser, expected, deadline=120):
+    until = time.monotonic() + deadline
+    while time.monotonic() < until:
+        dashboard = browser.dashboard()
+        if dashboard['status'] == expected:
+            return dashboard
+        time.sleep(2)
+    raise AssertionError(f'Daemon did not reach {expected}')
+
+
+def worker_name(endpoint):
+    return endpoint.split('://', 1)[1].split('.', 1)[0]
+
+
+def issue(browser, page, *, expires_in='never'):
+    label = 'Integration test ' + secrets.token_hex(4)
+    token = json.loads(browser.action(page, 'issue', name=label, expires_in=expires_in))['token']
+    assert len(token) == 64 and all(char in '0123456789abcdef' for char in token)
+    dashboard = browser.dashboard()
+    entry = next(item for item in dashboard['tokens'] if item['name'] == label)
+    if expires_in == 'never':
+        assert entry['expires_at'] is None
+    else:
+        remaining = entry['expires_at'] - time.time()
+        assert abs(remaining - int(expires_in) * 86400) < 60
+    assert token not in json.dumps(dashboard)
+    return entry['id'], token
+
+
+def kubectl(*args, **kwargs):
+    return subprocess.check_output([*KUBE, *args], text=True, timeout=130, **kwargs)
+
+
+def ready_pod(name):
+    pods = json.loads(kubectl('get', 'pods', '-l', f'sos.dev/worker={name}', '-o', 'json'))['items']
+    pod, = pods
+    assert not pod['metadata'].get('deletionTimestamp')
+    daemon = next(item for item in pod['status']['containerStatuses'] if item['name'] == 'daemon')
+    assert daemon['ready']
+    image = next(item['image'] for item in pod['spec']['containers'] if item['name'] == 'daemon')
+    return pod['metadata']['uid'], image, daemon['imageID']
+
+
+def change_image(browser, page, name, image):
+    expected_id = subprocess.check_output(['docker', 'image', 'inspect', '--format', '{{.Id}}', image],
+                                          text=True, timeout=15).strip()
+    if page['image'] != image:
+        browser.action(page, 'change-image', image=image)
+    elif ready_pod(name)[2] != expected_id:
+        browser.action(page, 'restart')
+    else:
+        return page
+    kubectl('rollout', 'status', f'deployment/{name}', '--timeout=120s')
+    page = status(browser, 'Ready')
+    _, actual_image, actual_id = ready_pod(name)
+    assert page['image'] == image
+    assert (actual_image, actual_id) == (image, expected_id)
+    return page
+
+
+def expire_token(name, token_id):
+    # The portal only issues multi-day lifetimes. Move this key's expiry into
+    # the past without removing its digest or changing the cluster clock.
+    secret = json.loads(kubectl('get', 'secret', name, '-o', 'json'))
+    tokens = json.loads(base64.b64decode(secret['data']['tokens']))
+    entry = tokens[token_id]
+    old_line = f"{entry['digest']} {entry['expires_at']}"
+    entry['expires_at'] = int(time.time()) - 60
+    expired_line = f"{entry['digest']} {entry['expires_at']}"
+    digests = base64.b64decode(secret['data']['digests']).decode()
+    assert old_line in digests.splitlines()
+    digests = digests.replace(old_line + '\n', expired_line + '\n', 1)
+    secret['data']['tokens'] = base64.b64encode(json.dumps(tokens).encode()).decode()
+    secret['data']['digests'] = base64.b64encode(digests.encode()).decode()
+    kubectl('replace', '-f', '-', input=json.dumps(secret))
+
+    until = time.monotonic() + 120
+    while time.monotonic() < until:
+        mounted = kubectl('exec', f'deployment/{name}', '-c', 'daemon', '--',
+                          'cat', '/var/run/sos-tokens/digests')
+        if expired_line in mounted.splitlines():
+            return
+        time.sleep(2)
+    raise AssertionError('The daemon did not receive the expired digest')
+
+
+async def connect(endpoint, token, *, expected=True, deadline=120):
+    until = time.monotonic() + deadline
+    while time.monotonic() < until:
+        client = DaemonClient('/unused.sock', endpoint=endpoint, token=token)
+        try:
+            await client.connect()
+            if expected:
+                return client
+            await client.close()
+        except ConnectionError as error:
+            if not expected and 'rejected the bearer token' in str(error):
+                return None
+        await asyncio.sleep(2)
+    raise AssertionError(f'Unexpected authentication result for {endpoint}')
+
+
+async def exchange(client, kind, expected, **fields):
+    await client.send({'type': kind, 'requestId': kind, **fields})
+    async with asyncio.timeout(20):
+        while True:
+            event = await client.receive()
+            if event['type'] == expected:
+                return event
+            if event['type'] in ('request.failed', 'execution.failed'):
+                raise AssertionError(event.get('error', event['type']))
+
+
+async def check_sessions(endpoint, token, name):
+    client = await connect(endpoint, token)
+    fixture = Path(__file__).with_name('provider.py').read_bytes()
+    with subprocess.Popen([*KUBE, 'exec', '-i', f'deployment/{name}', '-c', 'daemon', '--', 'python3', '-u', '-'],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as provider:
+        try:
+            provider.stdin.write(fixture)
+            provider.stdin.close()
+            line = await asyncio.wait_for(asyncio.to_thread(provider.stdout.readline), 15)
+            port = int(line)
+            event = await exchange(client, 'provider.create', 'provider.listed', name='Test provider ' + secrets.token_hex(4),
+                                   base_url=f'http://127.0.0.1:{port}/v1', key='fixture-key')
+            provider_id = event['created_provider']
+            await exchange(client, 'provider.select', 'provider.selected', provider=provider_id)
+            await exchange(client, 'model.list', 'model.listed')
+            await exchange(client, 'model.select', 'model.selected', provider=provider_id, model='test-model')
+            event = await exchange(client, 'message.send', 'execution.completed', text='Write a test response', mode='sane')
+            session_id = event['sessionId']
+            await client.close()
+            client = await connect(endpoint, token)
+            await exchange(client, 'session.attach', 'session.attached', sessionId=session_id)
+            return session_id
+        finally:
+            await client.close()
+            if provider.poll() is None:
+                provider.terminate()
+
+
+def main():
+    assert json.loads(Browser().get(PORTAL + '/api/auth')[1]) == {'password': True, 'sso': False}
+    assert Browser().login('admin')['account'] == 'admin'
+    print('Local manual-test account can sign in', flush=True)
+    alice, bob = Browser(), Browser()
+    try:
+        Browser().login('excluded')
+    except HTTPError as error:
+        assert error.code == 401, error.code
+    else:
+        raise AssertionError('An unlisted account signed in')
+    print('Native login rejects an unlisted account', flush=True)
+    alice.login('alice')
+    bob.login('bob')
+    alice_page, bob_page = status(alice, 'Ready'), status(bob, 'Ready')
+    alice_endpoint = alice_page['endpoint']
+    bob_endpoint = bob_page['endpoint']
+    assert alice_endpoint != bob_endpoint
+    print('Two local accounts provisioned distinct daemons', flush=True)
+
+    try:
+        alice.get(PORTAL + '/actions/stop', {'csrf': 'wrong'})
+    except HTTPError as error:
+        assert error.code == 403, error.code
+    else:
+        raise AssertionError('The portal accepted an invalid CSRF token')
+    alice_name, bob_name = worker_name(alice_endpoint), worker_name(bob_endpoint)
+    release_version = os.environ.get('SOS_TEST_RELEASE_VERSION')
+    if release_version:
+        image = f'ghcr.io/limpiddorg/sos-remote-daemon:{release_version}'
+        for page, name in ((alice_page, alice_name), (bob_page, bob_name)):
+            assert page['image'] == ready_pod(name)[1] == image
+        print('Published chart provisioned the expected GHCR daemon image', flush=True)
+    else:
+        alice_page = change_image(alice, alice_page, alice_name, DAEMON_IMAGE)
+        bob_page = change_image(bob, bob_page, bob_name, DAEMON_IMAGE)
+    assert alice_page['terminal_enabled'] and bob_page['terminal_enabled']
+    check_terminal(alice, alice_name, bob_name)
+    check_terminal(bob, bob_name, alice_name)
+    print('Terminal sessions use the signed-in account, a non-root shell and the requested size', flush=True)
+    alice_token_id, alice_token = issue(alice, alice_page)
+    bob_token_id, bob_token = issue(bob, bob_page)
+    timed_id, timed_token = issue(alice, alice_page, expires_in='7')
+
+    async def verify():
+        bob_client = await connect(bob_endpoint, bob_token)
+        await bob_client.close()
+        await connect(bob_endpoint, alice_token, expected=False, deadline=20)
+        timed_client = await connect(alice_endpoint, timed_token)
+        await timed_client.close()
+        return await check_sessions(alice_endpoint, alice_token, alice_name)
+    try:
+        session_id = asyncio.run(verify())
+        expire_token(alice_name, timed_id)
+        asyncio.run(connect(alice_endpoint, timed_token, expected=False, deadline=20))
+    finally:
+        alice.action(alice_page, 'revoke', token_id=timed_id)
+    print('TLS, token isolation and session resume passed', flush=True)
+    print('A previously accepted timed token is rejected after expiry', flush=True)
+
+    marker = f'/data/workspace/test-marker-{session_id}'
+    kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'touch', marker)
+    subprocess.run([*KUBE, 'exec', f'deployment/{bob_name}', '-c', 'daemon', '--', 'python3', '-c',
+                    'import socket, sys; sock = socket.socket(); sock.settimeout(3); '
+                    'assert sock.connect_ex((sys.argv[1], 8080)) != 0, "A daemon can reach another daemon directly"',
+                    f'{alice_name}.sos-deployment.svc.cluster.local'], check=True)
+    print('NetworkPolicy blocks direct cross-daemon connections', flush=True)
+
+    def volume_uid():
+        return kubectl('get', 'pvc', alice_name, '-o', 'jsonpath={.metadata.uid}')
+
+    alice.action(alice_page, 'stop')
+    stopped = status(alice, 'Stopped')
+    check_stopped_terminal(alice)
+    assert alice.dashboard()['status'] == 'Stopped'
+    alice.action(stopped, 'start')
+    page = status(alice, 'Ready')
+    kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'test', '-f', marker)
+    async def resumed_after_restart():
+        client = await connect(alice_endpoint, alice_token)
+        try:
+            attached = await exchange(client, 'session.attach', 'session.attached', sessionId=session_id)
+            assert attached['sessionId'] == session_id and attached['messageCount'] > 0
+        finally:
+            await client.close()
+    asyncio.run(resumed_after_restart())
+    print('Stop/Start preserves files and sessions', flush=True)
+
+    if not release_version:
+        claim = volume_uid()
+        pod_uid, _, image_id = ready_pod(alice_name)
+        page = change_image(alice, page, alice_name, ALTERNATE_IMAGE)
+        new_pod_uid, _, new_image_id = ready_pod(alice_name)
+        assert new_pod_uid != pod_uid and new_image_id != image_id
+        assert claim and volume_uid() == claim
+        kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'test', '-f', marker)
+        asyncio.run(resumed_after_restart())
+        print('Changing the daemon image replaces the pod and preserves the volume, files and session', flush=True)
+        page = change_image(alice, page, alice_name, DAEMON_IMAGE)
+    kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'rm', marker)
+
+    alice.action(page, 'revoke', token_id=alice_token_id)
+    bob.action(bob_page, 'revoke', token_id=bob_token_id)
+    asyncio.run(connect(alice_endpoint, alice_token, expected=False))
+    print('Revocation blocks new connections', flush=True)
+
+
+if __name__ == '__main__':
+    os.environ['SSL_CERT_FILE'] = str(STATE / 'tls.crt')
+    resolve = socket.getaddrinfo
+
+    def local_dns(host, *args, **kwargs):
+        return resolve('127.0.0.1' if isinstance(host, str) and host.endswith('.sos.test') else host, *args, **kwargs)
+
+    with patch('socket.getaddrinfo', local_dns):
+        main()

@@ -247,19 +247,23 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(card.query_one("#permission-yes").has_focus)
         entry = self.workspace.query_one(ReviewInput)
         entry.text = ""
-        entry.focus()
+        # Drain the initial reveal and its deferred focus callbacks before the
+        # user clicks back into the composer.
+        await self.pilot.pause()
+        await wait_until(self.pilot, lambda: entry.allow_focus() and self.app.screen.can_view_entire(entry),
+                         "visible and focusable review input")
+        await self.pilot.click(entry)
+        await wait_until(self.pilot, lambda: entry.has_focus, "empty review input focus")
         before = self.workspace.diff_index
         await self.pilot.press("right")
-        self.assertEqual(card.selected_button, "permission-no")
         await wait_until(self.pilot, lambda: card.query_one("#permission-no").has_focus,
                          "proposal's decline focus after revealing the choice")
-        self.assertTrue(card.query_one("#permission-no").has_focus)
+        self.assertEqual(card.selected_button, "permission-no")
         self.assertEqual(self.workspace.diff_index, before)
         await self.pilot.press("left")
-        self.assertEqual(card.selected_button, "permission-yes")
         await wait_until(self.pilot, lambda: card.query_one("#permission-yes").has_focus,
                          "proposal's acceptance focus after revealing the choice")
-        self.assertTrue(card.query_one("#permission-yes").has_focus)
+        self.assertEqual(card.selected_button, "permission-yes")
         self.assertEqual(self.workspace.diff_index, before)
 
     async def test_accept_updates_view_before_reply_and_failure_restores_review(self):

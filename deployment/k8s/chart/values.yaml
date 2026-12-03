@@ -1,0 +1,61 @@
+portalHost: ""
+daemonDomain: ""
+publicPort: 443
+clusterDomain: cluster.local
+dnsService: kube-dns.kube-system
+
+images:
+  portal: sos-remote-portal:dev
+  daemon: default-sos-remote-image:dev
+  daemonOptions: []
+  relay: nginxinc/nginx-unprivileged:1.28-alpine
+  pullPolicy: IfNotPresent
+
+terminal:
+  enabled: false
+
+identity:
+  issuer: ""
+  clientId: ""
+  existingSecret: ""
+  caSecret: ""
+  allowedEmails: []
+  localAccountsSecret: ""
+
+ingress:
+  className: ""
+  tlsSecret: ""
+  controllerNamespace: ""
+  controllerPodSelector: {}
+
+storage:
+  className: ""
+  size: 10Gi
+
+daemonResources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+    ephemeral-storage: 512Mi
+
+# Configure these selectors for the cluster DNS deployment.
+dnsPodSelector:
+  k8s-app: kube-dns
+dnsNamespace: kube-system
+
+# Public IPv4 access is needed for providers and repositories. Keep private,
+# cluster and link-local ranges blocked. Add cluster-specific ranges if needed.
+daemonEgress:
+  cidr: 0.0.0.0/0
+  except:
+    - 0.0.0.0/8
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 127.0.0.0/8
+    - 169.254.0.0/16
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 224.0.0.0/3
