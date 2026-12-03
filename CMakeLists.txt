@@ -22,6 +22,10 @@ if(APPLE)
             OUTPUT_STRIP_TRAILING_WHITESPACE
             COMMAND_ERROR_IS_FATAL ANY)
         list(PREPEND CMAKE_PREFIX_PATH "${SOS_HOMEBREW_PREFIX}")
+        # Boost 1.86 SSL headers require OpenSSL 3, not Homebrew's newer default.
+        if(EXISTS "${SOS_HOMEBREW_PREFIX}/opt/openssl@3")
+            list(PREPEND CMAKE_PREFIX_PATH "${SOS_HOMEBREW_PREFIX}/opt/openssl@3")
+        endif()
         # Override cached Conda paths whose yaml-cpp includes can shadow Homebrew JSON headers.
         set(nlohmann_json_DIR
             "${SOS_HOMEBREW_PREFIX}/opt/nlohmann-json/share/cmake/nlohmann_json"
