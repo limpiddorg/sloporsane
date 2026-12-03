@@ -8,6 +8,7 @@ FetchContent_Declare(asio
     URL https://github.com/chriskohlhoff/asio/archive/refs/tags/asio-1-36-0.tar.gz
 )
 FetchContent_MakeAvailable(asio)
+include("${PROJECT_SOURCE_DIR}/cmake/boost.cmake")
 find_package(Threads REQUIRED)
 include(cmake/sqlite.cmake)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
@@ -21,6 +22,7 @@ target_link_libraries(sos-asio INTERFACE Threads::Threads)
 add_library(daemon-transport STATIC ${DAEMON_TRANSPORT_SOURCES})
 target_include_directories(daemon-transport PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(daemon-transport PUBLIC sos-asio nlohmann_json::nlohmann_json)
+target_link_libraries(daemon-transport PRIVATE Boost::headers OpenSSL::Crypto)
 
 add_library(daemon-sessions STATIC ${DAEMON_SESSION_SOURCES})
 target_link_libraries(daemon-sessions PUBLIC daemon-transport sos::agent-runtime)

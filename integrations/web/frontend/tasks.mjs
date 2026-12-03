@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 
 const frontend = dirname(fileURLToPath(import.meta.url));
 const root = resolve(frontend, '../../..');
-const work = join(root, 'build-ai/web-frontend');
+const build = resolve(process.env.SOS_BUILD_DIR || join(root, 'build-ai'));
+const work = join(build, 'web-frontend');
 const command = process.argv[2];
 const commands = ['install', 'check', 'build', 'dev', 'preview'];
 if (!commands.includes(command)) {
@@ -14,7 +15,7 @@ if (!commands.includes(command)) {
   process.exit(2);
 }
 mkdirSync(work, { recursive: true });
-const env = { ...process.env, npm_config_cache: join(root, 'build-ai/npm-cache') };
+const env = { ...process.env, npm_config_cache: join(build, 'npm-cache') };
 let executable = process.execPath;
 let args;
 if (command === 'install') {

@@ -1,0 +1,95 @@
+<script lang="ts">
+  import Button from './Button.svelte';
+  import SafeContent from './SafeContent.svelte';
+  import LiveActivity from './LiveActivity.svelte';
+  import Disclosure from './ui/Disclosure.svelte';
+  import ActivityIndicators from './ui/ActivityIndicators.svelte';
+  import ToolDetails from './LiveToolDetails.svelte';
+  import RetryStatus from './RetryStatus.svelte';
+  import { statistics } from './statistics';
+  import { activityKinds } from './activity';
+  import { appear } from './ui/motion';
+  import { renderMarkdown, textContent } from './markdown';
+  import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
+  let { records, info = {}, connection, sessionId, readonly = false, animate = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {} }: {
+    records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; readonly?: boolean;
+    onobjective?: (id: string, branch: string, auto: boolean) => void;
+    animate?: boolean;
+    threads?: Record<string, SideThread>; expandedThreads?: string[]; onbtw?: (id: string) => void;
+  } = $props();
+  const internal = new Set(['report_implementation_progress', 'complete_implementation_step', 'submit_objective_plan', 'patch_objective_plan', 'submit_implementation_plan']);
+  let results = $derived(new Map(records.flatMap(record => record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part] as const))));
+</script>
+
+<div class="conversation">
+  {#each records as record (`${sessionId}/${record.id}`)}
+    {@const turn = (info.objective_plan_turns ?? []).find((item: Payload) => item.message_id === record.id)}
+    {@const plan = turn && (info.objective_plans ?? []).find((item: Payload) => item.id === turn.objective_id)}
+    {@const branch = plan && (info.implementation_branches ?? []).find((item: Payload) => item.objective_id === plan.id)}
+    <div class="conversation-record" class:turn-start={record.role === 'user'} data-message-id={record.id}>
+      {#if record.role === 'activity'}
+        {#if record.count !== 0 || record.activities?.length}<LiveActivity {record} {connection} {sessionId} {readonly} />{/if}
+      {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
+        {#if textContent(record) || record.images?.length}
+          <article class="conversation-message" class:user-message={record.role === 'user'} in:appear={{ enabled: animate }}>
+            <strong>{record.role === 'user' ? 'You' : record.recap ? 'Conversation Recap' : record.compaction ? 'Compaction' : 'Assistant'}</strong>
+            {#if textContent(record)}
+              {#if record.role === 'user'}<p class="plain-message">{textContent(record)}</p>
+              {:else}<SafeContent html={renderMarkdown(textContent(record))} />{/if}
+            {/if}
+            {#if record.images?.length}
+              <ul class="message-images" aria-label="Image attachments">
+                {#each record.images as image}<li><span>Image · {image.name || image.id || 'Attached image'}</span>
+                  {#if image.mime}<span class="secondary">{image.mime}</span>{/if}
+                </li>{/each}
+              </ul>
+            {/if}
+          </article>
+        {/if}
+        {@const activity = record.content.filter(part => part.type === 'reasoning' || (part.type === 'tool_call' && !internal.has(part.toolName)))}
+        {#if activity.length}<Disclosure class="live-activity" title={`Activity · ${activity.length}`}>
+          {#snippet indicators()}<ActivityIndicators kinds={activityKinds(activity.map(part => ({ ...part, kind: part.type, result: results.get(part.callId) })))} />{/snippet}
+          {#each activity as part}
+            {#if part.type === 'reasoning'}<Disclosure class="activity-reasoning" title="Reasoning"><SafeContent html={renderMarkdown(part.text ?? '')} /></Disclosure>
+            {:else}
+              {@const result = results.get(part.callId)}
+              <Disclosure class={result?.isError ? 'activity-error' : 'activity-tool'} title={`${part.toolName} · ${part.arguments?.mainCommand ?? part.arguments?.pattern ?? part.arguments?.filePath ?? ''} · ${result ? result.isError ? 'Error' : 'Complete' : 'Requested'}`}>
+                <ToolDetails tool={part.toolName} args={part.arguments} {result} />
+              </Disclosure>
+            {/if}
+          {/each}
+        </Disclosure>{/if}
+        {#if record.model_call}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
+        {#if plan}
+          <Disclosure class="live-objective" title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
+            {#if plan.objective_stack}<p class="secondary">{plan.objective_stack}</p>{/if}
+            <SafeContent html={renderMarkdown(textContent(plan))} />
+            {#if !readonly}
+              <div class="plan-actions">
+                <Button onclick={() => onobjective(plan.id, branch?.id ?? '', false)}>{branch ? 'Implementation' : 'Implementation plan'}</Button>
+                {#if !branch}<Button onclick={() => onobjective(plan.id, '', true)}>Implement (Auto plan)</Button>{/if}
+              </div>
+            {/if}
+          </Disclosure>
+        {/if}
+        {#if record.metadata?.model}<p class="message-footer secondary">{record.metadata.model} · {record.metadata.reasoning} · {statistics(record.metadata.duration_ms, null)}</p>{/if}
+      {/if}
+      {#each Object.values(threads).filter(item => item.branch.anchor === record.id) as thread (thread.branch.id)}
+        <div class:btw-nested={!thread.branch.standalone} data-btw-id={thread.branch.id}>
+          <Disclosure title={`${thread.branch.id} · ${thread.branch.status}`} open={expandedThreads.includes(thread.branch.id)}
+            onchange={open => expandedThreads = open ? [...expandedThreads, thread.branch.id] : expandedThreads.filter(id => id !== thread.branch.id)}>
+            {#each thread.records as message (message.id)}<article><strong>{message.role === 'user' ? 'You' : thread.branch.id}</strong>
+              {#if message.role === 'user'}<p class="plain-message">{textContent(message)}</p>{:else}<SafeContent html={renderMarkdown(textContent(message))} />{/if}
+            </article>{/each}
+            {#if thread.branch.error}<p role="alert">{thread.branch.error}</p>{/if}
+            <RetryStatus retry={thread.retry} />
+            <Button variant="ghost" onclick={() => onbtw(thread.branch.id)}>Continue {thread.branch.id}</Button>
+          </Disclosure>
+        </div>
+      {/each}
+    </div>
+  {:else}{#if !readonly}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
+</div>
+<style>
+  .btw-nested { margin-inline-start: var(--space-6); }
+</style>

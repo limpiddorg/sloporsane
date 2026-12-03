@@ -5,9 +5,9 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from sos_web.controller import PreviewController
-from sos_web.protocol import parse_request
-from sos_web.syntax import syntax_lines
+from preview.controller import PreviewController
+from preview.protocol import parse_request
+from preview.syntax import syntax_lines
 
 
 class ImplementationContentTest(unittest.TestCase):

@@ -1,10 +1,8 @@
 declare module 'virtual:sos-tokens.css';
-declare module 'virtual:sos-gallery' {
-  const examples: { state: import('./lib/protocol').PreviewState;
-    details: Record<string, import('./lib/protocol').ActivityDetail[]> }[];
-  export default examples;
-  export const implementations: { title: string; state: import('./lib/protocol').PreviewState;
-    details: Record<string, import('./lib/protocol').ActivityDetail[]>;
-    directories: Record<string, import('./lib/protocol').DirectoryView>;
-    syntax: Record<string, import('./lib/protocol').SyntaxLines> }[];
-}
+declare const __SOS_VERSION__: string;
+declare module 'virtual:sos-screens' { const examples: import('./lib/daemon').Payload[]; export default examples; }
+declare module '*.png' { const url: string; export default url; }
+declare module '*.webp' { const url: string; export default url; }
+declare module '*.webp?inline' { const url: string; export default url; }
+declare module '*?raw' { const text: string; export default text; }
+interface ImportMeta { readonly env: { readonly DEV: boolean }; }

@@ -1,0 +1,262 @@
+#include "bridge.hpp"
+
+namespace sos::web {
+namespace {
+std::int64_t nowMilliseconds() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+BridgeInfo decodeInfo(const Json& value) {
+    const auto model = value.find("execution_model");
+    return {model != value.end() && !model->is_null() && !model->get<std::string>().empty(),
+        value.value("auto_plan_running", false), value.value("implementation_view", false),
+        value.value("discussion_id", ""), value.dump()};
+}
+BridgeSession decodeSession(const Json& value) {
+    return {value.at("id").get<std::string>(), value.dump()};
+}
+BridgePrompt decodePrompt(const Json& value, const char* identity) {
+    return {value.at(identity).get<std::string>(), value.dump()};
+}
+std::optional<BridgeImplementation> decodeImplementation(const Json& value) {
+    if (value.is_null()) return std::nullopt;
+    return BridgeImplementation{value.value("status", "") == "running", value.dump()};
+}
+template<class T> Json forwarded(const std::optional<T>& value) {
+    return value ? Json::parse(value->serialized) : Json(nullptr);
+}
+}
+Browser::Browser(Tcp::socket socket) : websocket(std::move(socket)), deadline(websocket.get_executor()) {}
+net::awaitable<void> Browser::accept(const http::request<http::string_body>& request) {
+    websocket.read_message_max(MAX_FRAME_BYTES);
+    websocket.text(true);
+    websocket.set_option(ws::stream_base::timeout{IO_TIMEOUT, 45s, true});
+    co_await websocket.async_accept(request, net::use_awaitable);
+}
+void Browser::stop() {
+    if (stopped) return;
+    stopped = true;
+    deadline.cancel();
+    boost::system::error_code ignored;
+    beast::get_lowest_layer(websocket).socket().close(ignored);
+    // The writer retains its in-flight buffer until its completion callback.
+}
+net::awaitable<std::string> Browser::receive() {
+    beast::flat_buffer data(MAX_FRAME_BYTES);
+    co_await websocket.async_read(data, net::use_awaitable);
+    if (!websocket.got_text()) throw std::runtime_error("JSON text required");
+    co_return beast::buffers_to_string(data.data());
+}
+void Browser::send(std::string text) {
+    if (stopped) return;
+    if (queue.size() >= 8 || bytes + text.size() > MAX_QUEUE_BYTES) { stop(); return; }
+    bytes += text.size();
+    queue.push_back(std::move(text));
+    if (writing) return;
+    writing = true;
+    net::co_spawn(websocket.get_executor(), pump(), [self = shared_from_this()](std::exception_ptr error) {
+        if (error) self->stop();
+    });
+}
+net::awaitable<void> Browser::pump() {
+    while (!queue.empty() && !stopped) {
+        // Pop before awaiting: bounded queued frames are separate from the one in flight.
+        auto text = std::move(queue.front());
+        queue.pop_front();
+        bytes -= text.size();
+        deadline.expires_after(IO_TIMEOUT);
+        deadline.async_wait([weak = weak_from_this()](boost::system::error_code error) {
+            if (!error) if (auto self = weak.lock()) self->stop();
+        });
+        co_await websocket.async_write(net::buffer(text), net::use_awaitable);
+        deadline.cancel();
+    }
+    writing = false;
+}
+BrowserIntegration::BrowserIntegration(net::io_context& io, ssl::context& tls, const WebConfig& config)
+    : daemon(io, tls), config(config) {}
+net::awaitable<Json> BrowserIntegration::receive() {
+    for (;;) {
+        const auto size = co_await net::async_read_until(daemon, net::dynamic_buffer(buffer, MAX_FRAME_BYTES), '\n', net::use_awaitable);
+        auto result = parseMessage(std::string_view(buffer).substr(0, size));
+        buffer.erase(0, size);
+        if (!result.is_object() || !result.contains("type") || !result["type"].is_string())
+            throw std::runtime_error("Invalid daemon message");
+        if (result["type"] != "integration.ping") co_return result;
+        send({{"type", "integration.pong"}, {"pingId", result.at("pingId").get<std::string>()}});
+    }
+}
+net::awaitable<void> BrowserIntegration::start() {
+    Tcp::resolver resolver(daemon.get_executor());
+    const auto addresses = co_await resolver.async_resolve(config.relayHost, std::to_string(config.relayPort), net::use_awaitable);
+    beast::get_lowest_layer(daemon).expires_after(15s);
+    co_await beast::get_lowest_layer(daemon).async_connect(addresses, net::use_awaitable);
+    if (!SSL_set_tlsext_host_name(daemon.native_handle(), "sos-web-relay")) throw std::runtime_error("Cannot set TLS identity");
+    co_await daemon.async_handshake(ssl::stream_base::client, net::use_awaitable);
+    auto ready = co_await receive();
+    if (ready.value("type", "") != "daemon.ready" || ready.value("protocolVersion", 0) != 7)
+        throw std::runtime_error("Unsupported daemon handshake: expected protocol 7");
+    send({{"type", "integration.configure"}, {"requestId", "bridge:configure"}, {"workspace", config.workspace}, {"mode", "sane"}});
+    auto configured = co_await receive();
+    if (configured.value("type", "") != "integration.configured") throw std::runtime_error("Cannot configure workspace");
+    info = decodeInfo(configured.value("info", Json::object()));
+    beast::get_lowest_layer(daemon).expires_never();
+    net::co_spawn(daemon.get_executor(), listen(), [self = shared_from_this()](std::exception_ptr) { self->stop(); });
+}
+Json BrowserIntegration::live() const {
+    return {{"executing", running}, {"startedAt", startedAt}, {"permission", forwarded(permission)}, {"question", forwarded(question)},
+        {"implementation", forwarded(implementation)},
+        {"summary", summary ? Json{{"kind", summary->kind}, {"requestId", summary->requestId}, {"automatic", summary->automatic},
+            {"attempt", summary->attempt}, {"limit", summary->limit}} : Json(nullptr)},
+        {"retry", retry ? Json{{"attempt", retry->attempt}, {"limit", retry->limit}, {"until", retry->until}} : Json(nullptr)},
+        {"providerAuth", providerAuthorization ? Json{{"authId", providerAuthorization->id}, {"url", providerAuthorization->url},
+            {"instructions", providerAuthorization->instructions}} : Json(nullptr)},
+        {"mcpAuth", mcpAuthorization && !mcpAuthorization->url.empty() ? Json{{"name", mcpAuthorization->name}, {"identity", mcpAuthorization->identity},
+            {"url", mcpAuthorization->url}, {"instructions", mcpAuthorization->instructions}} : Json(nullptr)}};
+}
+Json BrowserIntegration::observe(Json event) {
+    const auto kind = event.at("type").get<std::string>();
+    if (kind == "auth.started") providerAuthorization = BridgeAuthorization{event.at("authId").get<std::string>(), event.at("url").get<std::string>(), event.value("instructions", "")};
+    if (kind == "auth.saved" || kind == "auth.cancelled" || (kind == "request.failed" && event.value("requestId", "") == providerAuthorizationRequest)) providerAuthorization.reset();
+    if (kind == "mcp.oauth_started" && mcpAuthorization) {
+        mcpAuthorization->url = event.at("url").get<std::string>();
+        mcpAuthorization->instructions = event.value("instructions", "");
+    }
+    if (kind == "mcp.cancelled" || ((kind == "mcp.listed" || kind == "request.failed") && event.value("requestId", "") == mcpAuthorizationRequest)) mcpAuthorization.reset();
+    if (event.contains("info")) info = decodeInfo(event.at("info"));
+    if (info.executing || info.autoPlanning) running = true;
+    const bool parent = info.implementationView && event.value("sessionId", "") == info.discussionId;
+    const auto purpose = event.value("purpose", "page");
+    if ((kind == "session.created" || kind == "session.attach_started") && (purpose == "page" || purpose == "navigation") && !parent) {
+        if (event.contains("session")) {
+            auto next = decodeSession(event.at("session"));
+            if (session && session->id != next.id) {
+                implementation.reset(); permission.reset(); question.reset(); summary.reset(); retry.reset();
+                running = false;
+            }
+            session = std::move(next);
+        }
+    } else if (kind == "worktree.switched" && !session) {
+        // A worktree switch before the first send creates an empty conversation.
+        // Retain its identity immediately, including if the page closes before history arrives.
+        session = decodeSession(Json{{"id", event.at("sessionId").get<std::string>()}});
+    } else if (kind == "session.reset" || kind == "provider.selected") {
+        session.reset(); implementation.reset(); permission.reset(); question.reset(); summary.reset(); retry.reset();
+        running = false;
+    }
+    if (kind == "execution.preparing" || kind == "message.accepted" || kind == "session.created") {
+        if (!running || !startedAt) startedAt = nowMilliseconds();
+        running = true; retry.reset();
+    }
+    if (kind == "execution.completed" || kind == "execution.failed" || kind == "execution.cancelled") {
+        running = false;
+        permission.reset(); question.reset(); retry.reset();
+    }
+    if (kind == "request.failed" && event.value("requestId", "") == executionRequest) running = false;
+    if (kind == "request.failed" && summary && event.value("requestId", "") == summary->requestId) summary.reset();
+    if (kind == "recap.started" || kind == "compaction.started" || kind == "compaction.progress")
+        summary = BridgeSummary{kind == "recap.started" ? "recap" : "compaction", event.value("requestId", ""),
+            event.value("automatic", false), event.value("attempt", 1), event.value("limit", 3)};
+    if (kind == "recap.completed" || kind == "recap.cancelled" || kind == "compaction.completed" ||
+        kind == "compaction.cancelled" || kind == "compaction.failed") summary.reset();
+    if (kind == "execution.retry") {
+        const auto& value = event.at("retry");
+        const auto now = nowMilliseconds();
+        retry = BridgeRetry{value.at("attempt").get<int>(), value.at("limit").get<int>(), now + value.at("seconds").get<int>() * 1000};
+    }
+    if (kind == "permission.requested") permission = decodePrompt(event, "permissionId");
+    else if ((kind == "permission.resolved" || kind == "permission.dismissed") && permission &&
+             permission->id == event.value("permissionId", "")) permission.reset();
+    if (kind == "question.requested") question = decodePrompt(event, "questionId");
+    else if ((kind == "question.answered" || kind == "question.dismissed") && question &&
+             question->id == event.value("questionId", "")) question.reset();
+    if (kind == "implementation.updated") {
+        implementation = decodeImplementation(event.value("implementation", Json(nullptr)));
+        if (implementation && implementation->running) running = true;
+    }
+    if (kind == "session.attached" && !parent && event.value("requestId", "") == "bridge:restore") event["live"] = live();
+    return event;
+}
+net::awaitable<void> BrowserIntegration::listen() {
+    while (!closed) {
+        auto event = observe(co_await receive());
+        if (browser) browser->send(event.dump());
+        // Give the browser writer a turn between buffered history frames.
+        co_await net::post(net::use_awaitable);
+    }
+}
+void BrowserIntegration::send(Json value) {
+    if (closed) throw std::runtime_error("Daemon connection lost; request outcome unknown");
+    auto text = value.dump() + '\n';
+    if (text.size() > MAX_FRAME_BYTES || outgoing.size() >= 32 || queuedBytes + text.size() > MAX_QUEUE_BYTES) {
+        stop();
+        throw std::runtime_error("Daemon write queue is full");
+    }
+    queuedBytes += text.size();
+    outgoing.push_back(std::move(text));
+    if (writing) return;
+    writing = true;
+    net::co_spawn(daemon.get_executor(), write(), [self = shared_from_this()](std::exception_ptr error) {
+        if (error) self->stop();
+    });
+}
+net::awaitable<void> BrowserIntegration::write() {
+    while (!outgoing.empty() && !closed) {
+        auto text = std::move(outgoing.front());
+        outgoing.pop_front();
+        queuedBytes -= text.size();
+        // A separate timer avoids changing the concurrent TLS read deadline.
+        net::steady_timer timer(daemon.get_executor(), IO_TIMEOUT);
+        timer.async_wait([weak = weak_from_this()](boost::system::error_code error) {
+            if (!error) if (auto self = weak.lock()) self->stop();
+        });
+        co_await net::async_write(daemon, net::buffer(text), net::use_awaitable);
+        timer.cancel();
+    }
+    writing = false;
+    if (releasing) stop();
+}
+void BrowserIntegration::attach(std::shared_ptr<Browser> sink) {
+    browser = std::move(sink);
+    browser->send(Json{{"type", "daemon.ready"}, {"protocolVersion", 7}, {"info", Json::parse(info.serialized)},
+        {"live", live()}, {"session", forwarded(session)}}.dump());
+    if (session) {
+        send({{"type", "session.history"}, {"requestId", "bridge:restore"}, {"sessionId", session->id}, {"direction", "latest"}});
+        if (info.implementationView)
+            send({{"type", "implementation.state"}, {"requestId", "bridge:state"}, {"sessionId", session->id}});
+    }
+}
+void BrowserIntegration::detach(const std::shared_ptr<Browser>& sink) {
+    if (browser == sink) { browser->stop(); browser.reset(); }
+    occupied = false;
+}
+void BrowserIntegration::request(Json value) {
+    if (!value.is_object() || !value.contains("type") || !value["type"].is_string() ||
+        !value.contains("requestId") || !value["requestId"].is_string()) throw std::invalid_argument("Invalid browser request");
+    const auto kind = value["type"].get<std::string>();
+    const auto id = value["requestId"].get<std::string>();
+    if (id.empty() || id.size() > 128 || id.starts_with("bridge:") || kind.starts_with("integration."))
+        throw std::invalid_argument("Invalid browser request");
+    if (kind == "message.send") {
+        if (!session) value["workspace"] = config.workspace;
+        executionRequest = id;
+        startedAt = nowMilliseconds();
+        running = true;
+    }
+    if (kind == "auth.start" || kind == "auth.poll") providerAuthorizationRequest = id;
+    if (kind == "mcp.oauth_start") mcpAuthorization = BridgeMcpAuthorization{value.at("name").get<std::string>(), value.at("identity").get<std::string>(), "", ""};
+    if (kind == "mcp.oauth_start" || kind == "mcp.oauth_poll") mcpAuthorizationRequest = id;
+    send(std::move(value));
+}
+void BrowserIntegration::release() {
+    if (closed || releasing) return;
+    releasing = true;
+    try { send({{"type", "integration.close"}}); }
+    catch (...) { stop(); }
+    if (browser) browser->stop();
+}
+void BrowserIntegration::stop() {
+    closed = true;
+    close(daemon);
+    if (browser) browser->stop();
+}
+}

@@ -59,13 +59,28 @@ cp "$TEST_RELEASE/${url##*/}" "$output"
             text = text.replace(f"@@{key}_BASE64@@", base64.b64encode(value.encode()).decode())
         self.script.write_text(text)
 
-    def archive(self, platform="linux-x86_64", *, launcher=True, content=b"#!/bin/sh\nprintf 'SOS test\\n'\n", unsafe=False):
+    def archive(self, platform="linux-x86_64", *, launcher=True, content=b"#!/bin/sh\nprintf 'SOS test\\n'\n", unsafe=False, web=None):
         asset = self.server / f"sos-{platform}.tar.gz"
         with tarfile.open(asset, "w:gz") as package:
             entry = tarfile.TarInfo("../escape" if unsafe else "sos/sos" if launcher else "sos/other")
             entry.size = len(content)
             entry.mode = 0o755
             package.addfile(entry, io.BytesIO(content))
+            if web is not None:
+                files = {'sos/_internal/sos_web/bin/sos-web-native': '''#!/bin/bash
+printf '%s\\n' "$1" >> "$TEST_WEB_LOG"
+case "$1" in
+  prepare-image) [[ ! -e "$HOME/.local/share/sos/app/.install.lock/activating" ]] || exit 9; exit "${TEST_PULL_STATUS:-0}" ;;
+  shutdown-web) [[ -f "$HOME/.local/share/sos/app/.install.lock/activating" ]] || exit 9; exit "${TEST_STOP_STATUS:-0}" ;;
+  *) exit 8 ;;
+esac
+''', 'sos/_internal/sos_web/WEB_IMAGE': web,
+                         'sos/_internal/sos_tui/VERSION': self.env.get('TEST_PACKAGED_VERSION', 'v0.1.0')}
+                for name, text in files.items():
+                    entry = tarfile.TarInfo(name)
+                    data = text.encode()
+                    entry.size, entry.mode = len(data), 0o755
+                    package.addfile(entry, io.BytesIO(data))
         digest = hashlib.sha256(asset.read_bytes()).hexdigest()
         (self.server / "SHA256SUMS").write_text(f"{digest}  {asset.name}\n")
         return digest
@@ -134,6 +149,37 @@ cp "$TEST_RELEASE/${url##*/}" "$output"
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Release changed", result.stderr)
         self.assertFalse(self.home.exists())
+
+    def test_web_prepares_pinned_image_before_shutdown_and_keeps_old_install_on_failure(self):
+        self.run_installer()
+        previous = self.link.resolve()
+        self.env['TEST_WEB_LOG'] = str(self.root / 'web.log')
+        reference = 'ghcr.io/limpiddorg/sos-web@sha256:' + 'a' * 64
+        self.archive(web=reference)
+        for pull, stop, expected in [('7', '0', ['prepare-image']), ('0', '8', ['prepare-image', 'shutdown-web']), ('0', '0', ['prepare-image', 'shutdown-web'])]:
+            with self.subTest(pull=pull, stop=stop):
+                Path(self.env['TEST_WEB_LOG']).unlink(missing_ok=True)
+                result = subprocess.run(['/bin/bash', str(self.script), '--yes', '--expected-version', 'v0.1.0', '--web',
+                                         '--status-directory', str(self.root)], env=dict(self.env, TEST_PULL_STATUS=pull, TEST_STOP_STATUS=stop),
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(Path(self.env['TEST_WEB_LOG']).read_text().splitlines(), expected)
+                self.assertEqual(result.returncode == 0, pull == stop == '0', result.stderr)
+                if result.returncode:
+                    self.assertEqual(self.link.resolve(), previous)
+                else:
+                    self.assertNotEqual(self.link.resolve(), previous)
+                    self.assertTrue(previous.exists())
+                self.assertFalse((self.home / '.local/share/sos/app/.install.lock').exists())
+
+    def test_web_rejects_unpinned_image_and_wrong_packaged_version_before_shutdown(self):
+        self.env['TEST_WEB_LOG'] = str(self.root / 'web.log')
+        for image, version in [('sos-web:latest', 'v0.1.0'), ('ghcr.io/limpiddorg/sos-web@sha256:' + 'a' * 64, 'v0.9.9')]:
+            self.env['TEST_PACKAGED_VERSION'] = version
+            self.archive(web=image)
+            result = subprocess.run(['/bin/bash', str(self.script), '--yes', '--web'], env=self.env, capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(Path(self.env['TEST_WEB_LOG']).exists())
+            self.assertFalse(self.link.exists())
 
     def test_no_is_default_and_does_not_write_or_stop_processes(self):
         result = self.run_installer(decision=b"\r")

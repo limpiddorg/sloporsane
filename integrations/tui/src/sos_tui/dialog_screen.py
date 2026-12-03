@@ -10,11 +10,12 @@ from rich.text import Text
 from .config import BOLD_MD
 
 
-def dialog_row(label: str, status: str = "", detail: str | None = None, *, detail_style: str = "", status_width: int = 9) -> Table:
+def dialog_row(label: str, status: str = "", detail: str | None = None, *, label_style: str = "",
+               detail_style: str = "", status_width: int = 9) -> Table:
     """Shared picker row: label, optional detail, and a right-aligned coral status."""
     row = Table.grid(expand=True, padding=(0, 1))
     row.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
-    cells = [Text(label)]
+    cells = [Text(label, style=label_style)]
     if detail is not None:
         row.add_column(width=22, justify="left", no_wrap=True, overflow="ellipsis")
         cells.append(Text(detail, style=detail_style))

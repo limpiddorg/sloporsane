@@ -4,9 +4,9 @@ from copy import deepcopy
 from html.parser import HTMLParser
 import unittest
 
-from sos_web.content import project_activity, project_messages, render_markdown
-from sos_web.controller import PreviewController
-from sos_web.fixtures import message, sample_sessions
+from preview.content import project_activity, project_messages, render_markdown
+from preview.controller import PreviewController
+from preview.fixtures import message, sample_sessions
 
 
 class Tags(HTMLParser):

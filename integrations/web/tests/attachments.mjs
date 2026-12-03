@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const root = resolve(import.meta.dirname, '../../..');
+const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'));
+require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/attachments.ts')],
+  outfile: resolve(root, 'build-ai/web-unit/attachments.mjs'), platform: 'node', format: 'esm', bundle: true });
+const { readAttachments, messageWithAttachments, restoredDraft } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/attachments.mjs')));
+
+test('text documents stay local until explicitly composed into a message', async () => {
+  const original = [];
+  const items = await readAttachments([new File(['A local document\n'], 'notes.md', { type: 'text/markdown' })], original);
+  assert.deepEqual(original, []);
+  assert.equal(items[0].kind, 'text');
+  assert.deepEqual(messageWithAttachments('Please read this.', items),
+    { text: 'Please read this.\n\nAttached document "notes.md":\nA local document\n' });
+});
+
+test('image bytes use the existing multimodal protocol, never prompt text', async () => {
+  const items = await readAttachments([new File([new Uint8Array([0, 1, 2])], 'image.png', { type: 'image/png' })], []);
+  assert.deepEqual(messageWithAttachments('', items), { text: '', images: [{ name: 'image.png', mime: 'image/png', data: 'AAEC', origin: 'file' }] });
+});
+
+test('unsupported, binary and oversized documents fail without altering the draft', async () => {
+  const current = await readAttachments([new File(['saved'], 'saved.txt')], []);
+  for (const file of [new File(['%PDF'], 'file.pdf', { type: 'application/pdf' }),
+    new File([new Uint8Array([0xff])], 'invalid.txt'), new File(['nul\0bytes'], 'binary.txt'),
+    new File(['x'.repeat(80001)], 'large.md')]) {
+    await assert.rejects(readAttachments([file], current));
+    assert.equal(current.length, 1);
+    assert.equal(current[0].text, 'saved');
+  }
+  await assert.rejects(readAttachments(Array.from({ length: 8 }, () => new File(['x'], 'extra.txt')), current));
+  await assert.rejects(readAttachments([new File(['x'.repeat(40000)], 'one.txt'), new File(['x'.repeat(40001)], 'two.txt')], []));
+});
+
+test('the final message cap counts UTF-8 bytes and document wrappers without truncation', async () => {
+  const items = await readAttachments([new File(['é'.repeat(40000)], 'document.txt')], []);
+  assert.throws(() => messageWithAttachments('x'.repeat(20000), items), /100 kB/);
+  assert.equal(items[0].text.length, 40000);
+});
+
+test('undo restores captured image bytes and origin without opening original paths', () => {
+  const image = { name: '/deleted/original.png', mime: 'image/png', data: 'AAEC', origin: 'clipboard' };
+  const result = restoredDraft({ role: 'user', content: [{ type: 'text', text: 'Original request' }], images: [image] });
+  assert.deepEqual(messageWithAttachments(result.text, result.attachments), { text: 'Original request', images: [image] });
+  assert.equal(result.attachments[0].size, 3);
+  for (const invalid of [{ ...image, data: 'invalid!' }, { ...image, data: '' }, { ...image, data: 'AAE' },
+    { ...image, mime: 'text/html' }, { ...image, data: btoa('x'.repeat(5 * 1024 * 1024 + 1)) }]) {
+    assert.throws(() => restoredDraft({ role: 'user', content: [], images: [invalid] }));
+  }
+  assert.throws(() => restoredDraft({ role: 'assistant', content: [] }));
+});

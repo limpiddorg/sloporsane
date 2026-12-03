@@ -23,6 +23,14 @@ def daemon_log_path() -> Path:
 
 
 async def connect_or_start(connect: Callable[[], Awaitable[None]], socket_path: str) -> None:
+    def check_update():
+        data = Path(os.environ.get("XDG_DATA_HOME", ""))
+        if not data.is_absolute():
+            data = Path.home() / ".local/share"
+        if (data / "sos/app/.install.lock/activating").exists():
+            raise ConnectionError("SOS is updating. Wait for installation to finish.")
+
+    check_update()
     try:
         await connect()
         return
@@ -64,6 +72,7 @@ async def connect_or_start(connect: Callable[[], Awaitable[None]], socket_path: 
                     socket.unlink()  # An existing socket that refused connection is stale.
 
                 log_path.parent.mkdir(parents=True, exist_ok=True)
+                check_update()
                 with log_path.open("ab") as log:
                     process = subprocess.Popen(
                         [str(BUNDLED_DAEMON.resolve()), str(socket)],

@@ -141,7 +141,7 @@ asio::awaitable<void> Integration::sendBtw(const BtwConversation& branch, const 
             try { co_await sendHistoryFrame(std::move(*chunk)); }
             catch (...) { close(); co_return; }
             co_await asio::post(io, asio::use_awaitable);
-            if (pingDue && !closing) co_await sendReply(makePing());
+            if (pingPending()) co_await sendReply(peer->makePing());
         }
     }
     co_await sendReply({{"type", "btw.finished"}, {"requestId", transfer}, {"sessionId", sessionId},

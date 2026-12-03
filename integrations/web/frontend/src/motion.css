@@ -1,0 +1,208 @@
+:root {
+  --motion-enabled: 1;
+  --motion-duration-multiplier: 1;
+  --motion-distance-multiplier: 1;
+  --motion-intensity-multiplier: 1;
+  --motion-loop-enabled: 1;
+  --workspace-waves-enabled: 1;
+  --implement-glow-enabled: 1;
+  --implement-glow-duration: 4000ms;
+  --motion-instant: 0ms;
+  --motion-fastest: 60ms;
+  --motion-fast: 100ms;
+  --motion-normal: 160ms;
+  --motion-medium: 220ms;
+  --motion-slow: 300ms;
+  --motion-slowest: 400ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-resize: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-emphasized: cubic-bezier(0.33, 1, 0.68, 1);
+  --ease-loop: ease-in-out;
+  --ease-linear: linear;
+  --motion-distance-xs: 2px;
+  --motion-distance-sm: 4px;
+  --motion-distance-md: 8px;
+  --motion-distance-lg: 12px;
+  --motion-scale-subtle: 0.99;
+  --motion-scale-enter: 0.98;
+  --motion-scale-press: 0.97;
+  --button-hover-duration: 100ms;
+  --button-press-duration: 60ms;
+  --button-release-duration: 160ms;
+  --button-press-scale: 0.98;
+  --button-hover-offset: 0px;
+  --button-interaction-ease: var(--ease-standard);
+  --focus-transition-duration: 100ms;
+  --focus-transition-ease: var(--ease-standard);
+  --tooltip-delay: 400ms;
+  --tooltip-enter-duration: 120ms;
+  --tooltip-exit-duration: 80ms;
+  --tooltip-enter-offset: 3px;
+  --tooltip-enter-opacity: 0;
+  --tooltip-enter-ease: var(--ease-enter);
+  --tooltip-exit-ease: var(--ease-exit);
+  --reveal-enabled: 1;
+  --reveal-enter-duration: 180ms;
+  --reveal-exit-duration: 110ms;
+  --reveal-delay: 0ms;
+  --reveal-offset-x: 0px;
+  --reveal-offset-y: 4px;
+  --reveal-start-opacity: 0;
+  --reveal-end-opacity: 1;
+  --reveal-start-scale: 0.99;
+  --reveal-end-scale: 1;
+  --reveal-start-clip: 100%;
+  --reveal-end-clip: 0%;
+  --reveal-direction: down;
+  --reveal-transform-origin: top;
+  --reveal-enter-ease: var(--ease-enter);
+  --reveal-exit-ease: var(--ease-exit);
+  --resize-enabled: 1;
+  --resize-duration: 240ms;
+  --resize-expand-duration: var(--resize-duration);
+  --resize-collapse-duration: 180ms;
+  --resize-delay: 0ms;
+  --resize-ease: var(--ease-resize);
+  --resize-content-fade-duration: 120ms;
+  --resize-content-fade-delay: 40ms;
+  --resize-content-start-opacity: 0;
+  --resize-content-offset: 3px;
+  --resize-min-delta: 2px;
+  --resize-stream-throttle: 80ms;
+  --resize-animate-width: 1;
+  --resize-animate-height: 1;
+  --agent-dot-size: 6px;
+  --agent-dot-color: var(--color-text-secondary);
+  --agent-dot-duration: 1800ms;
+  --agent-dot-min-opacity: 0.35;
+  --agent-dot-max-opacity: 0.95;
+  --agent-dot-min-scale: 0.9;
+  --agent-dot-max-scale: 1.08;
+  --agent-dot-ease: var(--ease-loop);
+  --agent-dot-delay: 0ms;
+  --agent-dot-enabled: 1;
+  --agent-sweep-enabled: 1;
+  --agent-sweep-duration: 1400ms;
+  --agent-sweep-pause: 1800ms;
+  --agent-sweep-delay: 0ms;
+  --agent-sweep-width: 24%;
+  --agent-sweep-angle: 90deg;
+  --agent-sweep-intensity: 0.20;
+  --agent-sweep-start-position: -50%;
+  --agent-sweep-end-position: 150%;
+  --agent-sweep-base-color: var(--color-text-secondary);
+  --agent-sweep-highlight-color: var(--color-text-primary);
+  --agent-sweep-ease: var(--ease-linear);
+  --message-enabled: 1;
+  --message-enter-duration: 180ms;
+  --message-enter-offset: 4px;
+  --message-enter-opacity: 0;
+  --message-enter-ease: var(--ease-enter);
+  --message-stagger-delay: 20ms;
+  --message-stagger-max-delay: 100ms;
+  --stream-cursor-enabled: 1;
+  --stream-cursor-width: 2px;
+  --stream-cursor-duration: 1000ms;
+  --stream-cursor-min-opacity: 0;
+  --stream-cursor-max-opacity: 0.8;
+  --stream-scroll-duration: 160ms;
+  --stream-scroll-ease: var(--ease-standard);
+  --modal-enabled: 1;
+  --modal-enter-duration: 220ms;
+  --modal-exit-duration: 150ms;
+  --modal-enter-scale: 0.98;
+  --modal-exit-scale: 0.99;
+  --modal-enter-offset: 4px;
+  --modal-start-opacity: 0;
+  --modal-enter-ease: var(--ease-enter);
+  --modal-exit-ease: var(--ease-exit);
+  --backdrop-enter-duration: 180ms;
+  --backdrop-exit-duration: 150ms;
+  --backdrop-opacity: 0.55;
+  --backdrop-blur: 0px;
+  --sidebar-enabled: 1;
+  --sidebar-expand-duration: 240ms;
+  --sidebar-collapse-duration: 200ms;
+  --sidebar-transition-ease: var(--ease-resize);
+  --sidebar-content-fade-duration: 120ms;
+  --sidebar-content-fade-delay: 40ms;
+  --sidebar-content-offset: 4px;
+  --sidebar-expanded-width: 260px;
+  --sidebar-collapsed-width: 48px;
+  --status-enabled: 1;
+  --status-transition-duration: 180ms;
+  --status-transition-delay: 0ms;
+  --status-enter-scale: 0.95;
+  --status-enter-opacity: 0;
+  --status-enter-offset: 2px;
+  --status-transition-ease: var(--ease-enter);
+  --status-highlight-enabled: 1;
+  --status-highlight-duration: 500ms;
+  --status-highlight-intensity: 0.08;
+  --toast-enabled: 1;
+  --toast-enter-duration: 200ms;
+  --toast-exit-duration: 140ms;
+  --toast-enter-offset: 8px;
+  --toast-start-opacity: 0;
+  --toast-start-scale: 0.99;
+  --toast-enter-ease: var(--ease-enter);
+  --toast-exit-ease: var(--ease-exit);
+  --toast-stack-gap: 8px;
+  --toast-stack-duration: 180ms;
+  --toast-default-lifetime: 5000ms;
+  --reduced-motion-duration: 0ms;
+  --reduced-motion-distance: 0px;
+  --reduced-motion-scale: 1;
+  --reduced-motion-loops: 0;
+  --spinner-duration: 900ms;
+  --menu-typeahead-delay: 500ms;
+  --effective-motion: calc(var(--motion-enabled) * var(--motion-duration-multiplier));
+}
+:root[data-reduced-motion='true'] { --motion-enabled: 0; --motion-loop-enabled: 0; }
+@media (prefers-reduced-motion: reduce) { :root { --motion-enabled: 0; --motion-loop-enabled: 0; } }
+:where(button, input, textarea, .ds-select) {
+  transition: background-color calc(var(--button-hover-duration) * var(--effective-motion)) var(--button-interaction-ease),
+    border-color calc(var(--focus-transition-duration) * var(--effective-motion)) var(--focus-transition-ease),
+    transform calc(var(--button-release-duration) * var(--effective-motion)) var(--button-interaction-ease);
+}
+:where(button):hover:not(:disabled) { translate: 0 calc(var(--button-hover-offset) * var(--motion-enabled) * var(--motion-distance-multiplier)); }
+:where(.control, .icon-control, .mode-pill):active:not(:disabled) {
+  transition-duration: calc(var(--button-press-duration) * var(--effective-motion));
+  transform: scale(calc(1 - (1 - var(--button-press-scale)) * var(--motion-enabled) * var(--motion-intensity-multiplier)));
+}
+.ds-agent { display: inline-flex; align-items: center; gap: var(--icon-label-gap); color: var(--color-text-secondary); }
+.ds-agent-dot { width: var(--agent-dot-size); height: var(--agent-dot-size); border-radius: var(--radius-full); background: var(--agent-dot-color); flex: none; }
+.ds-agent-label { position: relative; color: var(--agent-sweep-base-color); }
+.ds-agent-sweep { position: absolute; inset: 0; pointer-events: none; color: transparent;
+  background-image: linear-gradient(var(--agent-sweep-angle), transparent, var(--agent-sweep-highlight-color), transparent);
+  background-size: var(--agent-sweep-width) 100%; background-repeat: no-repeat; background-clip: text;
+  opacity: calc(var(--agent-sweep-intensity) * var(--motion-intensity-multiplier)); }
+.ds-stream-cursor { display: inline-block; width: var(--stream-cursor-width); height: 1em; background: currentColor; vertical-align: text-bottom; }
+.ds-resize { min-width: 0; }
+.ds-resize-content { display: flow-root; min-width: 0; }
+@property --implement-glow-angle { syntax: '<angle>'; inherits: true; initial-value: 0deg; }
+.has-implement-glow { position: relative; isolation: isolate; overflow: visible; }
+.implement-glow { position: absolute; inset: calc(-1 * var(--implement-glow-width)); border-radius: calc(var(--radius-sm) + var(--implement-glow-width)); pointer-events: none; z-index: -1; opacity: calc(var(--implement-glow-opacity) * var(--motion-intensity-multiplier)); }
+.implement-glow-halo { position: absolute; inset: 0; border-radius: inherit; filter: blur(var(--implement-glow-blur)); }
+.implement-glow::before, .implement-glow-halo::before { content: ''; position: absolute; inset: 0; padding: var(--implement-glow-width); border-radius: inherit;
+  background: conic-gradient(from var(--implement-glow-angle), transparent 0deg, var(--implement-glow-color) var(--implement-glow-fade), transparent calc(var(--implement-glow-fade) * 2), transparent 360deg);
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); mask-composite: exclude; }
+/* Dialog semantics close immediately. Discrete overlay transitions only retain paint. */
+dialog {
+  opacity: var(--modal-start-opacity);
+  transform: translateY(calc(var(--modal-enter-offset) * var(--motion-distance-multiplier))) scale(var(--modal-exit-scale));
+  transition: opacity calc(var(--modal-exit-duration) * var(--modal-enabled) * var(--effective-motion)) var(--modal-exit-ease),
+    transform calc(var(--modal-exit-duration) * var(--modal-enabled) * var(--effective-motion)) var(--modal-exit-ease),
+    display calc(var(--modal-exit-duration) * var(--modal-enabled) * var(--effective-motion)) allow-discrete,
+    overlay calc(var(--modal-exit-duration) * var(--modal-enabled) * var(--effective-motion)) allow-discrete;
+}
+dialog[open] { opacity: 1; transform: none; transition-duration: calc(var(--modal-enter-duration) * var(--modal-enabled) * var(--effective-motion)); transition-timing-function: var(--modal-enter-ease); }
+dialog:not([open]), dialog:not([open])::backdrop { pointer-events: none; }
+dialog::backdrop { opacity: 0; transition: opacity calc(var(--backdrop-exit-duration) * var(--modal-enabled) * var(--effective-motion)) var(--modal-exit-ease), display calc(var(--backdrop-exit-duration) * var(--modal-enabled) * var(--effective-motion)) allow-discrete, overlay calc(var(--backdrop-exit-duration) * var(--modal-enabled) * var(--effective-motion)) allow-discrete; }
+dialog[open]::backdrop { opacity: 1; transition-duration: calc(var(--backdrop-enter-duration) * var(--modal-enabled) * var(--effective-motion)); }
+@starting-style {
+  dialog[open] { opacity: var(--modal-start-opacity); transform: translateY(calc(var(--modal-enter-offset) * var(--motion-distance-multiplier))) scale(calc(1 - (1 - var(--modal-enter-scale)) * var(--motion-intensity-multiplier))); }
+  dialog[open]::backdrop { opacity: 0; }
+}

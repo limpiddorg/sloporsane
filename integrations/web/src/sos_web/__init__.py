@@ -1,1 +1,1 @@
-"""Web-only presentation hosts for the shared SOS TUI."""
+"""Native browser integration for the shared SOS daemon."""

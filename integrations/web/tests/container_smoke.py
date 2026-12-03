@@ -1,0 +1,122 @@
+"""Real Docker image smoke through the native host relay and a controlled Unix daemon."""
+
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import uuid
+
+from aiohttp import ClientConnectionError, ClientSession, ClientTimeout
+from native_transport import ROOT, free_port, native_binary
+
+
+async def smoke(image):
+    artifacts = ROOT / 'build-ai' / os.environ.get('SOS_WEB_TEST_ARTIFACTS', 'web-container-smoke')
+    assert artifacts.resolve().is_relative_to(ROOT / 'build-ai')
+    artifacts.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='container-', dir=ROOT / 'build-ai') as temporary:
+        work = Path(temporary)
+        requests = asyncio.Queue()
+        writers = []
+        tasks = set()
+
+        async def accept(reader, writer):
+            tasks.add(asyncio.current_task())
+            writers.append(writer)
+            try:
+                writer.write(b'{"type":"daemon.ready","protocolVersion":7,"info":{}}\n')
+                await writer.drain()
+                while line := await reader.readline():
+                    message = json.loads(line)
+                    await requests.put(message)
+                    kind = message['type']
+                    if kind == 'integration.close':
+                        break
+                    if kind == 'integration.configure':
+                        reply = {'type': 'integration.configured', 'info': {}}
+                    elif kind == 'session.list':
+                        reply = {'type': 'session.listed', 'sessions': []}
+                    else:
+                        continue
+                    reply['requestId'] = message.get('requestId')
+                    writer.write((json.dumps(reply) + '\n').encode())
+                    await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+                tasks.discard(asyncio.current_task())
+
+        sock = work / 's.sock'
+        daemon = await asyncio.start_unix_server(accept, path=sock)
+        port = free_port()
+        origin = f'http://127.0.0.1:{port}'
+        log_path = artifacts / 'launcher.log'
+        log = log_path.open('w')
+        process = await asyncio.create_subprocess_exec(str(native_binary()), 'launch', '--image', image,
+                    '--workspace', str(work), '--socket', str(sock), '--port', str(port),
+                    env=dict(os.environ, XDG_STATE_HOME=str(work / 'state')), stdout=log, stderr=log)
+        try:
+            async with ClientSession(timeout=ClientTimeout(total=20)) as client:
+                deadline = time.monotonic() + 60
+                while time.monotonic() < deadline:
+                    assert process.returncode is None, log_path.read_text()
+                    try:
+                        async with client.get(origin, timeout=ClientTimeout(total=2)) as response:
+                            if response.status == 200:
+                                assert 'Content-Security-Policy' in response.headers
+                                break
+                    except (OSError, ClientConnectionError, TimeoutError):
+                        pass
+                    await asyncio.sleep(.1)
+                else:
+                    raise AssertionError('Docker web startup timed out: ' + log_path.read_text())
+                assert not writers, 'Serving assets must not create a daemon integration'
+                async with client.post(origin + '/host/update', json={'type': 'update.status'}, headers={'Origin': origin}) as response:
+                    assert response.status == 200
+                    assert (await response.json())['enabled'] is False, 'Development launch must not offer updates'
+                async with client.post(origin + '/host/update', json={'type': 'update.start', 'offerId': 'foreign'}) as response:
+                    assert response.status == 403
+                assert not writers, 'Host update control must not create a daemon integration'
+                for path in ('/gallery/', '/preview/', '/native/ws'):
+                    async with client.get(origin + path) as response:
+                        assert response.status == 404
+                identity = str(uuid.uuid4())
+                for _ in range(2):
+                    async with client.ws_connect(origin + '/sos?client=' + identity, headers={'Origin': origin}) as socket:
+                        ready = await socket.receive_json(timeout=20)
+                        assert ready['type'] == 'daemon.ready' and ready['protocolVersion'] == 7
+                        await socket.send_json({'type': 'session.list', 'requestId': 'list'})
+                        assert (await socket.receive_json(timeout=5))['type'] == 'session.listed'
+                assert len(writers) == 1, 'Refresh must retain the Unix integration'
+                writers[0].write(b'{"type":"integration.ping","pingId":"detached"}\n')
+                await writers[0].drain()
+                async with asyncio.timeout(5):
+                    while True:
+                        request = await requests.get()
+                        if request['type'] == 'integration.pong':
+                            assert request['pingId'] == 'detached'
+                            break
+                async with client.ws_connect(origin + '/sos?client=' + identity, headers={'Origin': origin}) as socket:
+                    await socket.receive_json(timeout=5)
+                    await socket.send_json({'type': 'integration.close'})
+                    await socket.receive(timeout=5)
+                print('Docker image smoke passed: real container, static assets, mutual TLS, Unix protocol, reload and detached heartbeats.')
+        finally:
+            if process.returncode is None:
+                process.terminate()
+                await asyncio.wait_for(process.wait(), 20)
+            daemon.close()
+            await daemon.wait_closed()
+            for writer in writers:
+                writer.close()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            log.close()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--image', required=True)
+    asyncio.run(smoke(parser.parse_args().image))

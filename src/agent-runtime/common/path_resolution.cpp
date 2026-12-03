@@ -20,11 +20,13 @@ std::filesystem::path PathResolution::configDirectory() { return xdgDirectory("X
 std::filesystem::path PathResolution::cacheDirectory() { return xdgDirectory("XDG_CACHE_HOME", ".cache"); }
 std::filesystem::path PathResolution::binDirectory() { return home() / ".local/bin"; }
 std::filesystem::path PathResolution::authFile() { return dataDirectory() / "auth.json"; }
+std::filesystem::path PathResolution::daemonTokenFile() { return dataDirectory() / "daemon-token-digests"; }
 std::filesystem::path PathResolution::configFile() { return configDirectory() / "config.json"; }
 std::filesystem::path PathResolution::skillsDirectory() { return configDirectory() / "skills"; }
 std::filesystem::path PathResolution::sessionsDirectory() { return stateDirectory() / "sessions"; }
 std::filesystem::path PathResolution::daemonLog() { return stateDirectory() / "sosd.log"; }
 std::filesystem::path PathResolution::installedAppsDirectory() { return dataDirectory() / "app"; }
+std::filesystem::path PathResolution::updatesDirectory() { return stateDirectory() / "updates"; }
 std::filesystem::path PathResolution::managedToolsDirectory() { return dataDirectory() / "bin"; }
 std::filesystem::path PathResolution::snapshotsDirectory() { return dataDirectory() / "snapshots"; }
 std::filesystem::path PathResolution::worktreesDirectory() { return dataDirectory() / "worktrees"; }

@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "textual",
+    "websockets>=15,<16",
 ]
 
 [project.scripts]

@@ -69,3 +69,13 @@ class WorkspacePathTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(widget.render().plain.endswith("/parent/feature"))
                 self.assertIn("/parent/feature", widget.render_line(0).text)
                 self.assertEqual(str(widget.content), replacement)
+
+                widget.set_workspace(replacement, remote=True)
+                remote = widget.render().plain
+                self.assertTrue(remote.startswith("Remote - "))
+                self.assertTrue(remote.endswith("/parent/feature"))
+                self.assertLessEqual(cell_len(remote), widget.content_size.width)
+                self.assertEqual(widget.content, replacement)
+
+                widget.set_workspace(replacement, remote=False)
+                self.assertFalse(widget.render().plain.startswith("Remote - "))

@@ -157,6 +157,30 @@ class ResumeTerminalTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(any(call.args[0]["type"] == "implementation.state" and call.args[0]["sessionId"] == "branch"
                                      for call in app.client.send.call_args_list))
 
+    async def test_live_approval_resolution_waits_for_history_render(self):
+        app = SosApp()
+        with patch.object(app, "listen"):
+            async with app.run_test() as pilot:
+                app.connected = True
+                app.client.send = AsyncMock()
+                await app.send_resume_request("session.attach", "live")
+                request_id = app.client.send.call_args.args[0]["requestId"]
+                common = {"sessionId": "live", "requestId": request_id, "messageCount": 0}
+                approval = {"type": "permission.requested", "permissionId": "p", "callId": "c",
+                            "tool": "write", "permission": "write", "details": {}, "sessionId": "live"}
+                app.handle_event(dict(common, type="session.attach_started", session={
+                    "id": "live", "title": "Live", "workspace": app.workspace, "mode": "slop"}))
+                app.handle_event(dict(common, type="session.attached", live={"executing": True, "permission": approval}))
+                app.handle_event(dict(approval, type="permission.dismissed"))
+                self.assertIsNotNone(app.live_restore_events)
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                self.assertEqual(app.session_id, "live")
+                self.assertTrue(app.busy)
+                self.assertIsNone(app.permission_card)
+                self.assertIsNone(app.live_restore_events)
+                self.assertFalse(any(call.args[0]["type"] == "permission.reply" for call in app.client.send.call_args_list))
+
     async def test_disconnect_during_restore_does_not_crash_worker(self):
         app = SosApp()
         with patch.object(app, "listen"):

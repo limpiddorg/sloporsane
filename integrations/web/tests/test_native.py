@@ -9,8 +9,8 @@ from unittest.mock import patch
 from aiohttp import web, WSMsgType, WSServerHandshakeError
 from aiohttp.test_utils import TestClient, TestServer
 
-from sos_web.native import install_native_routes
-from sos_web.protocol import decode_request, parse_request, MAX_REQUEST_BYTES
+from preview.native import install_native_routes
+from preview.protocol import decode_request, parse_request, MAX_REQUEST_BYTES
 
 
 def action(number, name, **data):
@@ -44,7 +44,7 @@ class NativeTransportTest(unittest.IsolatedAsyncioTestCase):
         self.host.origin = str(self.client.make_url("/")).rstrip("/")
         self.guards = []
         for name in ("subprocess.Popen", "os.system", "asyncio.create_subprocess_exec", "asyncio.create_subprocess_shell",
-                     "sos_web.server.PreviewService.start", "sos_tui.app.SosApp.__init__", "sos_web.client.PreviewClient.send"):
+                     "sos_tui.app.SosApp.__init__", "sos_tui.client.DaemonClient.send"):
             self.guards.append(self.enterContext(patch(name, side_effect=AssertionError("No live host or execution"))))
         for name in ("read_text", "read_bytes", "iterdir"):
             self.guards.append(self.enterContext(patch.object(Path, name, side_effect=AssertionError("No checkout reads"))))
@@ -134,7 +134,7 @@ class NativeTransportTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(WSServerHandshakeError) as error:
             await self.client.ws_connect("/native/ws?command=run", headers={"Origin": self.host.origin})
         self.assertEqual(error.exception.status, 400)
-        with patch("sos_web.native.MAX_CONNECTIONS", 0), self.assertRaises(WSServerHandshakeError) as error:
+        with patch("preview.native.MAX_CONNECTIONS", 0), self.assertRaises(WSServerHandshakeError) as error:
             await self.client.ws_connect("/native/ws", headers={"Origin": self.host.origin})
         self.assertEqual(error.exception.status, 503)
         self.assertFalse(self.host.connections)
@@ -177,6 +177,6 @@ class NativeTransportTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(controller.syntax_sources)
 
     async def test_native_page_without_build_has_explicit_feedback(self):
-        response = await self.client.get("/native/")
+        response = await self.client.get("/")
         self.assertEqual(response.status, 503)
-        self.assertIn("Build the native development entry", await response.text())
+        self.assertIn("Native assets are unavailable", await response.text())

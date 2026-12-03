@@ -80,6 +80,7 @@ asio::awaitable<nlohmann::json> Integration::handleWorkspace(const WorkspaceRequ
             if (!session) {
                 IntegrationRequest initial; initial.workspace = source.string();
                 session = registry.create(makeSessionInfo(initial));
+                if (peer) attachment = registry.claimAttachment(session->getInfo().id);
                 subscribe();
             }
             co_await session->switchWorkspace(target, target);

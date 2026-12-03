@@ -21,11 +21,7 @@ is written in English.
 
 ## Default integration
 
-**By default, TUI changes only concern the Python/Textual version in
-`integrations/tui/`.** Only change the C++/FTXUI integration in
-`integrations/ftxui/`, its tests or its build when the author explicitly requests
-it for that version. A Textual fix or enhancement does not authorize porting it
-automatically to FTXUI, even to maintain parity between the two integrations.
+TUI changes concern the Python/Textual integration in `integrations/tui/`.
 
 ## C++
 
@@ -54,8 +50,10 @@ automatically to FTXUI, even to maintain parity between the two integrations.
   included by the component's `CMakeLists.txt`.
 - `agent-runtime` is a static library, available as the `sos::agent-runtime`
   target. It exposes the include path for `#include <agent-runtime/agent.hpp>`.
-- `sosd` is the daemon executable. Its transport uses standalone Asio 1.36.0,
-  downloaded by CMake, without Boost.
+- `sosd` is the daemon executable. Its event loop and Unix transport use
+  standalone Asio 1.36.0. The optional remote listener isolates Boost.Beast
+  on a separate network executor. CMake uses installed Boost headers (1.86
+  or later) or downloads the pinned release.
 
 ## Building and running
 
@@ -79,15 +77,24 @@ These downloads require network access during the first configuration.
 Bash parsing uses Tree-sitter 0.25.10 and the Bash grammar 0.25.0,
 downloaded and statically compiled through `src/agent-runtime/cmake/tree_sitter.cmake`.
 
-The full build also requires `uv`. All building and installation are orchestrated
+The full build also requires `uv`, Node 22.12+ (24 recommended) and npm.
+All building and installation are orchestrated
 by CMake; the integrations' Makefile has been removed.
 The root `CMakeLists.txt` adds `cmake/build-tui/` with `add_subdirectory()`.
-The `build-tui` target depends on `sosd`, syncs the Python dependencies from the
-`build` group using `uv.lock`, then uses PyInstaller to bundle the TUI, Python,
-`sosd` and the required native libraries other than system libraries.
+The `build-tui` target depends on `sosd` and `sos-web-native`, syncs the web
+project's `build` group using its `uv.lock`, builds production Svelte assets for
+checks, then uses PyInstaller to bundle the TUI, web dispatch, Python, `sosd`, the
+native host relay and required non-system libraries. Assets are shipped in one
+Docker image, not duplicated in the host archive.
+Dependencies, caches and generated files stay inside the selected build directory;
+no development daemon is copied into the source tree. Plain `sos` retains its
+Python daemon client. `sos web` execs the native Docker launcher; both share the
+Unix daemon and startup lock. No fixture UI or gallery is distributed.
 It produces `tui/dist/sos/` and `tui/dist/sos-<OS>-<architecture>.tar.gz`
 inside the build directory. The archive is standalone on a compatible platform;
-it does not require Python or uv on the recipient's machine.
+it does not require Python, uv, Node or npm on the recipient's machine. Only the
+web command requires a running local Docker engine. Release archives contain an
+immutable GHCR image reference; development builds require `sos web --image NAME`.
 To share it, send the archive. The recipient extracts it and runs `sos/sos`
 from a terminal, keeping the entire extracted directory intact.
 The archive must match the recipient's operating system and architecture.
@@ -107,22 +114,15 @@ For agent verification, both must remain under `build-ai/`.
 A packaging or installation failure fails the build. Native-only targets
 do not trigger packaging.
 
-To run the TUI locally from `integrations/tui/`: use `uv run tui`, after a
-`build-tui` build, which also places a development copy of `sosd` there.
+For source TUI development, start the built `bin/sosd` separately and use
+`uv run tui` from `integrations/tui/`. To test automatic startup, use the
+standalone `tui/dist/sos/sos` launcher, which includes the matching daemon.
 The installed `sos` command preserves the directory it was invoked from.
 
-The native `integrations/ftxui/` integration uses C++23 and FTXUI 6.1.9, without
-a Python interpreter. `SOS_BUILD_FTXUI` enables its build (default `ON`);
-`SOS_BUILD_TEXTUAL=OFF` completely disables Python packaging configuration
-and its dependency on `uv`. The `build-ftxui` target produces `bin/sos-ftxui`
-and `bin/sosd`. The explicit `install-ftxui` target installs hash-separated
-versions in `$XDG_DATA_HOME/sos/ftxui/`, then a `~/.local/bin/sos-ftxui` link.
-For agent verification, also configure
-`-DSOS_FTXUI_BIN_DIR="$PWD/build-ai/ftxui/bin"` and
-`-DSOS_FTXUI_INSTALL_DIR="$PWD/build-ai/ftxui/installed"`.
-The `FtxuiE2E.*` tests are themselves written in C++ and drive the real executable
-in a pseudo-terminal, using either a fake protocol daemon or an isolated real `sosd`.
-The daemon's native system libraries are still required at installation time.
+`SOS_BUILD_TEXTUAL=OFF` disables application packaging and its dependencies on
+`uv` and Node, allowing a native daemon-only build.
+`SOS_WEB_ONLY=ON` builds only the native web server/host relay, without configuring
+the agent runtime or daemon. The image's multi-stage Dockerfile uses this target.
 
 Always configure and build from the root `CMakeLists.txt`.
 **The agent uses only `build-ai/` for verification.

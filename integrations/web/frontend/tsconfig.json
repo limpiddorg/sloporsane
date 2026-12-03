@@ -13,6 +13,9 @@
     "skipLibCheck": true,
     "noEmit": true,
     "paths": {
+      "highlight.js/*": ["../../../build-ai/web-frontend/node_modules/highlight.js/*"],
+      "@lucide/svelte": ["../../../build-ai/web-frontend/node_modules/@lucide/svelte/dist/lucide-svelte.d.ts"],
+      "markdown-it": ["../../../build-ai/web-frontend/node_modules/@types/markdown-it"],
       "svelte": ["../../../build-ai/web-frontend/node_modules/svelte"],
       "svelte/*": ["../../../build-ai/web-frontend/node_modules/svelte/*"]
     },

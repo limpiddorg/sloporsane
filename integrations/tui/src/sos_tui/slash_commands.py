@@ -6,6 +6,7 @@ COMMAND_DESCRIPTIONS = {
     "/btw": "Ask a side question without interrupting the main conversation.",
     "/compact": "Summarize the conversation to free up model context. The visible chat history is kept.",
     "/connect": "Connect an AI provider or replace its credentials. Other connected providers stay available.",
+    "/daemon": "Switch between the local and remote daemon, or retry the saved connection.",
     "/model": "Choose the model, reasoning level and context limit. These preferences apply across sessions.",
     "/new": "Start a new conversation. Your current session remains available through /resume.",
     "/permissions": "Review and manage the permissions that control tool actions.",

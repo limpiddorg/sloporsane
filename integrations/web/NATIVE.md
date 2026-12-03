@@ -1,223 +1,177 @@
-# Headless preview contract
+# Native browser architecture
 
-## Boundaries
+The production Svelte browser uses the shared daemon's
+[protocol 7](../../docs/daemon-protocol.md). It is not a terminal renderer. One
+GHCR image, `ghcr.io/limpiddorg/sos-web`, contains compiled assets and a native
+HTTP/WebSocket server. No Python, Node, nginx, daemon, provider credentials or
+workspace checkout is required inside that image.
 
-`PreviewController` in `src/sos_web/controller.py` owns connection-local navigation
-of the twelve existing `SessionFixture` records. It imports no Textual/Rich widget,
-client, daemon or host service. There is no command executor, checkout reader,
-authentication, persistence, automatic reconnection or task-status simulation.
-Each connection starts fresh; opening history never grants execution or approval.
+## Transport and ownership
 
-The terminal comparison remains at `/`. After a frontend build, `/native/` serves
-native Discussion, Objective Plans, implementation-plan discussion and constructed
-Implement inspection, including immutable versions, historical code and review.
-Both use the same loopback `sos-web --port` server;
-only the terminal `/ws` route creates a Textual process. `/native/ws` creates one
-in-memory controller, not a process per connection or per sample session.
-
-The native development assets come from the execution checkout's
-`build-ai/web-dist`, not from an installed wheel. Build before starting/restarting
-the server. If the build is absent, `/native/` explains that with HTTP 503; the
-headless endpoint is still available. Vite's standalone gallery has no backend;
-its production conversation components use bounded controller projections generated
-at build time. The build needs the web Python environment at `build-ai/web-venv`
-(or `SOS_WEB_PYTHON`) for Markdown and fixture generation.
-Packaging and changing the supported root route remain deferred.
-
-## Shared rules
-
-- `sos_tui.presentation_diff`: immutable historical rows with `added`, `removed`
-  and `context` kinds, hunk bounds/explanations and chronological ordering.
-  `implementation_code` re-exports the public types/functions and adapts semantic
-  kinds to the original terminal row colors, sharing document rows between hunks.
-- `sos_tui.presentation_state`: progress, duration, correction presentation,
-  versions, menu rows, review/validation eligibility and remembered diff positions.
-  The Textual workspace/step view delegate to these functions; focus, widget
-  geometry, timers, live requests and construction orchestration remain there.
-- `sos_tui.presentation_changes`: shallow directory ancestry, required-neighbor
-  bounds, display paths and file/hunk targets. Textual tree geometry stays local.
-- `sos_web.urls`: the bounded fragment parser and atomic fixture lookup used by
-  both browser hosts. `sos_web.sessions.SessionView` remains a compatibility import
-  of renderer-free `view_state.SessionView`.
-
-Web components consume semantic roles and eligibility, not terminal text, ANSI,
-widget state, file paths to read, or duplicated lifecycle predicates.
-
-## Wire format
-
-WebSocket: `/native/ws`, with the exact local HTTP Origin and Host advertised by
-`sos-web`. Missing, null, foreign and wrong-port Origins are rejected. No query
-parameters, cross-origin proxy or public deployment is supported.
-
-Python envelopes and validation live in `protocol.py`; TypeScript counterparts
-are in `frontend/src/lib/protocol.ts`. JSON object keys must be unique. Request
-frames are at most 8 KiB UTF-8, responses at most 2 MiB. Binary frames close with
-1003; oversized frames/responses close with 1009. At most 32 native connections
-are held by a host. Disconnect and server shutdown clear controllers and views.
-
-Every envelope has `v: 1`. Requests carry an integer `id` in `0..2147483647`,
-strictly increasing for each accepted envelope on that connection. Responses echo
-that ID. Initial state has `id: null`, `revision: 0`. Navigation increments the
-connection's `revision`; reads and unavailable execution actions do not. Revision
-is a local view sequence, not an implementation version or completion event.
-Clients must correlate replies and discard stale view/detail responses. A new
-connection restarts IDs/revisions and fixtures, never resumes a prior socket.
-
-```json
-{"v":1,"id":1,"type":"action","action":"navigate","data":{"fragment":"#session=sane-corrections&tab=implement&version=1&step=1&substep=1&diff=2"}}
+```text
+Browser -> loopback published HTTP/WebSocket port -> Docker web container
+        -> mutually authenticated TLS -> native host relay -> Unix socket -> sosd
+TUI ----------------------------------------------------> Unix socket -> sosd
 ```
 
-Successful navigation replies with
-`{v, type: "state", id, revision, state, feedback}`. Unavailable execution actions
-return unchanged state and explicit `Preview only` feedback. Invalid/unknown
-requests return `{v, type: "error", id, revision, error}` without changing the view
-or echoing private input. Unidentifiable or malformed input uses `id: null`.
+Linux and macOS use the same path. The host relay is necessary across Docker's VM
+boundary on macOS; Linux deliberately uses it too rather than maintain another
+transport. Docker Desktop supplies `host.docker.internal`; the Linux launcher adds
+its `host-gateway` mapping. A local Docker engine is required. Remote Docker
+contexts are rejected. Rootless engines and custom Docker networking require
+separate verification; there is no fallback to unauthenticated networking.
 
-| Action | Exact data fields | Effect |
-| --- | --- | --- |
-| `navigate` | `fragment` | Validate all URL fields before applying anything; may recreate an empty local session |
-| `select_session` | `session` | Restore that fixture's saved local selection |
-| `new_session` | none | Add an empty in-memory session; maximum 100 local additions |
-| `select_tab` | `tab` | Discussion or available Implement |
-| `select_version` | `version` | Switch the whole immutable implementation version |
-| `select_item` | `step`, optional `substep` | Inspect a permitted menu row; omitted substep means overview |
-| `toggle_step` | `step` | Expand/collapse a built step without executing it |
-| `select_panel` | `panel` | `step`, `plan`, or an available `conclusion` |
-| `select_diff` | `diff` | Select a historical zone and remember its path/hunk identity |
-| `set_review` | boolean `open` | Open only the eligible first-unvalidated built step's review |
-| `set_explanations` | boolean `visible` | Set local explanation visibility |
-| `unavailable` | `action` | Explicitly reject send, approve, validate, cancel, continue, accept, decline, close, settings or implement |
+`src/sos_web/cli.py` retains the ordinary Textual dispatch for `sos`.
+`src/sos_web/server.py` parses `sos web` and execs the bundled `sos-web-native`
+launcher. Python does not remain as a web server or supervisor. Plain `sos` does
+not require Docker and its startup/connection behavior is unchanged.
 
-Extra fields, including draft text, files, credentials or command arguments, are
-rejected. Positions are one-based, except saved hunk IDs and row offsets, which
-are zero-based. A menu row after the last substep is Human validation, not another
-construction substep. Browsing that row still cannot validate anything.
+The native code is isolated under `src/web/`, using Boost.Asio/Beast, OpenSSL and
+the existing JSON library. It does not link the agent runtime or modify `sosd`.
+`launch.cpp` owns one uniquely named container and its temporary credentials.
+`server.cpp` serves `/` and `/assets/`, accepts `/sos?client=UUID`, and proxies
+the bounded `/host/update` control endpoint.
+`bridge.cpp` owns protocol negotiation, browser integrations and bounded queues.
+`relay.cpp` forwards bytes between authenticated TLS and Unix, without parsing
+protocol messages. Global host paths come from `PathResolution`.
 
-## Semantic state
+Bridge-owned runtime flags, session identities, prompt identities and execution
+status use explicit C++ projections, decoded at the protocol boundary. Uninterpreted
+daemon documents are retained as serialized forwarding data, not JSON-backed local
+state. This preserves opaque extensions without duplicating the daemon's full schema.
+Summary progress, retry deadlines, execution start time and pending authorization
+IDs/links also use typed projections. Authorization data is transient; no bearer
+tokens or API keys are retained in these restore projections.
 
-`state` includes synthetic session summaries, selected session identity/mode/fixed
-status, the canonical fragment and local view, fixture conversation/plan records,
-implementation steps/menu/progress, selected historical diff, Changes references,
-review records/proposal, capabilities and explicitly disabled execution actions.
-No widget is queried to assemble it. `sos_web.content` uses the existing Python
-Markdown engine with raw HTML disabled. User messages and tool arguments/results
-remain literal; HTTP(S) links alone are enabled, without credentials, and remote
-images are never loaded. Only this projector's `html` fields enter `SafeContent`.
-Objective Plans are attached using completed-turn identifiers, not proximity to a
-message. `discussion_readonly` comes from the controller, not a JS lifecycle rule.
+One TLS/Unix connection is retained per browser-tab UUID, independently of the
+browser socket. Refresh only detaches the browser sink. The bridge keeps reading
+events and answering daemon heartbeats, then sends current live state and requests
+`session.history` on reconnection, never `session.attach` on that existing
+integration. Accepted mutations are never replayed. A slow browser is disconnected
+without blocking heartbeat processing. No offline event log is accumulated.
 
-Discussion Activities and construction/validation parts carry lightweight detail
-references with counts, kinds and tool names/main-command/pattern labels. They do
-not include reasoning bodies, tool arguments or results until requested:
+Release is explicit. `integration.close` releases only the requesting tab's
+integration. Shutdown closes the web-owned connections, never another client's
+connection or the shared daemon process. The daemon still applies its own
+attachment lease and cancellation rules. Duplicate concurrent tab identities are
+rejected; at most 32 integrations are retained until release or shutdown. Loss of
+the container/relay loses those integrations; it must not be presented as a
+successful resume of an unacknowledged mutation.
 
-```json
-{"v":1,"id":2,"type":"detail","detail":"overview/discussion/overview-activity"}
-```
+## Host startup and security
 
-The response has `type: "detail"`, `detail` and projected `records` with safe
-reasoning/compaction HTML or literal tool arguments/output and refusal metadata. References are
-scoped to the selected fixture/version. Late references after switching are
-rejected, not silently filled from current history. Fixtures are already in
-memory; this is deferred projection, not daemon pagination or disk-backed loading.
+The relay opens the selected Unix socket only after TLS client authentication.
+If absent, it uses the same per-socket `flock` convention as the TUI to start the
+bundled daemon. A stale socket may be removed; a regular file or symlink is never
+replaced. An existing daemon is neither restarted nor switched into remote mode.
+Its workspace configuration, local OAuth behavior and XDG stores remain local.
+The host workspace is supplied by the launcher, never by browser input or a
+container path. Repositories and provider/MCP credentials are not mounted.
 
-Changes supplies a snapshot reference, changed files and targets, direct
-root/final-directory request paths, and ancestor paths without recursively listing
-neighbors. Clients request one directory explicitly:
+Each launch generates a private ephemeral CA and separate server/client keys.
+The signing key is never written. TLS 1.3, client certificates and server hostname
+verification are mandatory. Only the client credentials and launch configuration
+are mounted read-only. Secrets are not placed in command arguments, environment
+variables, browser storage, images or logs. Launch directories are mode 0700 and
+keys mode 0600 under `$XDG_STATE_HOME/sos/web/`. Normal shutdown removes them;
+an uncatchable crash can leave private files there. Certificates expire after
+seven days; restart `sos web` for new credentials rather than disable verification.
 
-```json
-{"v":1,"id":3,"type":"directory","snapshot":"sane-corrections/version/1/step/1/sample-tree","path":"src","show_all":false}
-```
+The relay listens on a dedicated ephemeral IPv4 port reachable from Docker
+(`0.0.0.0` on the host). This is not a plaintext or unauthenticated daemon port:
+connections lacking this launch's client certificate cannot reach the Unix socket.
+The browser port is published only on `127.0.0.1`. The container is read-only,
+uses the invoking user's UID/GID, drops capabilities and has no Docker socket.
+Stopping the launcher stops only its own container. Docker remains responsible
+for enforcing its configured network/firewall policy.
 
-The response has `type: "directory"` and a `directory` object containing snapshot,
-path, direct entries and hidden-neighbor count. Compact final directories keep
-five entries unless required changed files/branches exceed five. `show_all` removes
-that bound only for the requested directory. Missing or stale snapshots, absolute
-paths, traversal and unknown directories are rejected. Existing fixture directory
-maps represent saved snapshots, never a fallback to the current checkout.
+Host and Origin are checked before WebSocket upgrade or daemon connection.
+Lifecycle/configuration requests are server-owned, apart from explicit release.
+Frames are limited to 16 MiB. Browser queues allow eight queued frames and 32 MiB,
+plus one frame in flight, with a five-second write timeout. The daemon write queue
+is also bounded. Relay copies use fixed-size buffers and have bounded concurrent
+connections and TLS handshake deadlines. Static serving rejects traversal,
+symlinks and directory listing. CSP allows local scripts/connections only;
+Markdown HTML remains disabled and remote images are not fetched.
 
-Selected historical diffs include a `syntax` reference. A request
-`{v:1, id, type:"syntax", syntax:reference}` returns correlated `lines` of literal
-text spans and semantic token roles. It accepts no path or source text. The
-controller authorizes only a currently exposed immutable source; stale references
-are rejected. Pygments' built-in Python lexer handles the fixtures, with plain-text
-fallback for other filenames and no third-party plugin discovery. It lexes each complete historical side in a worker thread,
-with a bounded cache shared across hunks. Plain code renders before this response;
-colors do not change fonts, row heights or saved scroll offsets.
+## Browser state
 
-## Native Implement
+`frontend/src/lib/daemon.ts` validates correlated history fragments and complete
+transfers before replacing visible history. Incomplete transfers fail explicitly;
+mutations reject on disconnection and are never automatically retried.
+Undo/redo transfers must match the pending navigation request and attached session.
+Their first record restores the draft and is excluded from displayed history;
+captured images are validated before committing either view. Timeouts disconnect
+rather than expose a stale usable history after a possible file mutation.
+Step-review and revision-planning histories remain separate, with independent
+status/error state. Acknowledgement is not response completion.
 
-`ImplementationMenu` renders Python-projected eligibility/status rows in one
-scrolling plan/step/conclusion menu. `ChangesTree` reads root/final directories,
-materializes required ancestors and loads other children only on explicit opening.
-Show all/Compact controls shallow neighbors and directory-chain presentation,
-resetting on a step/snapshot change. All files remain fixture paths, never links
-to open or read the checkout. The corrections fixture includes bounded synthetic
-neighbors to exercise both compact and full presentations.
+`LiveApp` owns navigation, drafts, attachments and the local next-message queue.
+Permission, MCP, provider and model dialogs use existing daemon requests, never
+new host command endpoints. MCP OAuth resumes by polling its frozen identity:
+even listing MCPs is deliberately refused by the daemon while that flow is active.
+Provider selection clears the attached browser session just as it detaches in sosd.
+Conversation,
+Activity, Implement and diff components retain their existing responsibilities.
+Construction, read-only review and explicit human import remain distinct.
+Historical views use daemon snapshots with no checkout fallback.
 
-`StepOverview` distinguishes constructed substeps, technical validation and human
-validation. `HistoricalCode` preserves per-version/substep/hunk positions and
-selectable literal rows with independent +/− signs. `ReviewPane` uses the existing
-conversation/composer components; active review drafts alone receive attachments.
-Correction proposals, Continue, Validate and Close report unavailability without
-changing status. Cancel uses a native Escape-dismissible confirmation, still with
-no execution. No fixture timer is advanced and no completion is simulated.
+Tab identity and update-return metadata live in sessionStorage. Drafts and attachment bytes remain in
+page memory: reload warns before discarding unsent data. Ordinary socket disconnection does not.
+Sending clears only the acknowledged draft, not subsequent typing. Review drafts
+survive tab switches. Saved image metadata remains escaped filename/type labels.
+Queued messages dispatch only on successful terminal execution/summary events,
+once history restoration finishes; failures and disconnects restore the draft.
+Recap idle periods use a monotonic client timer, not saved timestamps.
 
-Keyboard handling is scoped to Implement, never the session sidebar or browser:
-↑/↓ navigate the menu; ←/→ navigate diffs or the focused version selector; Enter
-expands a built step or invokes its visible preview action. E toggles explanations
-only outside review. PgUp/PgDn scroll the displayed content or open review.
-Alt+R toggles review, `/` opens/focuses it and appends `/`, Escape closes review or
-the cancellation dialog. Nonempty drafts retain editing keys, including word
-navigation. Empty review arrows navigate hunks, or Accept/Decline when a proposal
-is present. Native Tab remains focus traversal; all workspace shortcuts have
-visible controls, and Cmd/Ctrl/browser-reserved shortcuts remain untouched.
+Historical syntax runs in a short-lived worker with whole-document lexical state,
+size/time bounds and a plain-text fallback. `highlight.js` escapes source before
+producing markup; source HTML is never trusted. It reads no current-checkout files
+and makes no network requests. Highlighting changes colors, not line geometry.
 
-## Browser-local drafts
+## Host updates
 
-`draft` is either null or `{key, label, seed}`. `seed` is deterministic sample text,
-not a user draft. Discussion and planning use `<session>/discussion`; eligible
-reviews use `<session>/review/<step-identity>`. The browser initializes a draft once
-per key and thereafter owns all edits and attachment bytes. Switching view does
-not send or save them. Old versions and non-review inspection have no review draft.
-The comparison TUI retains its existing draft fields separately for compatibility.
+`host_control.cpp` belongs to the native launcher, not to the daemon or its
+conversation protocol. It uses a separate ephemeral port with the same per-launch
+TLS 1.3 mutual authentication. The HTTP proxy requires the exact Host and Origin,
+a JSON POST and a 4 KiB body limit. Only `update.status` and
+`update.start { offerId }` cross the browser boundary. No URL, executable, arguments,
+workspace or installation destination is accepted from the browser.
 
-`WorkspaceMemory` holds drafts, open disclosures, detail cache and reading positions
-only for the lifetime of a page/connection. `LocalFiles` owns File objects separately:
-10 files per draft, 10 MiB per file, 25 MiB across the page. Duplicate files are ignored;
-folders are rejected. Only PNG/JPEG/GIF/WebP get local object-URL thumbnails. SVG/HTML
-are filenames, never embedded. Removing files, disconnecting or leaving the page
-revokes object URLs. No draft/file data enters WebSocket messages, URLs or storage.
+A packaged one-shot helper reuses Textual's stable release discovery. The native
+launcher stores an offer identity and private restart configuration outside its
+temporary credentials directory. The helper execs Bash before running the existing
+installer so installation survives shutdown of SOS processes. Repeated starts for
+the same offer return its state, without rerunning the installer. Lost replies
+lead to bounded status polling, never mutation replay.
 
-Native inputs keep Enter for newlines, browser paste and native selection/copy.
-Session-list arrows move focus only within the list; Enter opens the focused row.
-Drawers retain composer focus on pointer activation. Reading panes restore their
-per-view positions and follow growth only if the reader was already at the bottom.
+The installer prepares the verified host archive and pinned web image first. Its
+activation marker prevents new web launches and automatic daemon starts during
+switching. Registered launchers in the current XDG state profile are stopped over
+authenticated control, never by signalling a stored PID. Shutdown waits for their
+containers; an unconfirmed container shutdown blocks activation and leaves explicit
+manual-cleanup diagnostics. The installer then stops the user's exact `sos`/`sosd`
+process names and atomically switches the launcher. Only the initiating web launch
+is restarted. Separate custom XDG profiles are not enumerated as web launchers.
 
-View fragments use `pushState` for UI navigation and `replaceState` for canonicalizing
-Back/Forward or pasted links. Correlated responses discard superseded navigation and
-detail replies; invalid links restore the previous canonical fragment. Reload restores
-only view state, never user drafts/files. Fixed fixture status drives the document title.
-Disconnection discards local drafts/files and exposes Restart preview; no retry or
-automatic reconnection occurs. Test notifications require explicit opt-in and a second
-explicit test action. Nothing announces synthetic task completion automatically.
+The browser retains drafts until an explicit reload, with discard confirmation.
+After the fresh bridge is connected, update-return metadata can attach the saved
+session once. This is not bridge restoration: no accepted generation or tool is
+replayed, and ordinary refresh still uses `session.history` on an existing bridge.
+Failures are recorded under `$XDG_STATE_HOME/sos/updates/` with an update log; previous
+bundle files are retained. The source-only gallery does not call host control.
 
-## Checks
+## Distribution and checks
 
-Headless assertions: `test_presentation_core.py` (TUI), `test_controller.py` and
-`test_native.py` (web). They cover renderer-free imports, compatibility adapters,
-fixture defaults and isolation, invalid navigation, immutable history, deferred
-details, request bounds, origin validation and cleanup. IO/execution guards reject
-accidental terminal startup, daemon dependencies, commands and checkout reads.
-Existing fixture, browser-bridge, diff, workspace/progress and Changes-tree tests
-remain the behavior baseline. `test_content.py` checks Markdown/link safety, literal
-content, turn association and lazy records. `browser_smoke.py --native` extends the
-existing real-Chromium runner with DOM inputs, focus, long-history scroll, planning,
-real delayed-response correlation and `native_browser_features` in `browser_features.py`.
-Artifacts stay in `build-ai/native-discussion-smoke`. `gallery_smoke.py` exercises
-the same components without a backend. Notification permission branches use an
-explicit API double because macOS headless Chromium is inconsistent; OS delivery
-remains unverified. `test_implementation_content.py`, the syntax transport test,
-`native_tree.mjs` and `browser_implementation.py` cover the Implement projections,
-directory structure, code, review and contextual interaction. Browser measurements
-are representative smoke timings, not statistical benchmarks. Root packaging and
-human validation remain separate from this technical fixture coverage.
+CMake bundles the TUI, shared daemon, native host helper and `WEB_IMAGE` reference.
+The assets live only in the image. Release CI tests both image architectures, then
+publishes their manifest and binds the host archives to that exact GHCR digest
+before creating the draft release. Development builds require an explicit image
+override; they never guess a floating `latest` tag.
+
+Native protocol tests run actual C++ server/relay processes against a controlled
+Unix peer. Chromium tests use the real daemon and deterministic local provider.
+`browser_smoke.py --native-only` checks packaged native binaries without claiming
+Docker coverage. `container_smoke.py` and the default packaged browser smoke
+require a real Docker engine and fail if it is unavailable. Galleries/fixtures stay
+in source-only development/tests and are excluded from production assets.

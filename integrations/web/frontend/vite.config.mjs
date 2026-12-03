@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const frontend = dirname(fileURLToPath(import.meta.url));
 const root = resolve(frontend, '../../..');
-const dependencies = join(root, 'build-ai/web-frontend/node_modules');
+const build = resolve(process.env.SOS_BUILD_DIR || join(root, 'build-ai'));
+const dependencies = join(build, 'web-frontend/node_modules');
 const require = createRequire(join(dependencies, '../package.json'));
 const { svelte } = await import(/* @vite-ignore */ require.resolve('@sveltejs/vite-plugin-svelte'));
 // Respect Svelte's browser exports even though its installation is outside the source tree.
@@ -17,28 +19,39 @@ const svelteAliases = Object.entries(require('svelte/package.json').exports).fla
 const tokenSource = join(root, 'integrations/tui/src/sos_tui/visual_tokens.py');
 const tokenAdapter = join(root, 'integrations/web/src/sos_web/design_tokens.py');
 const tokenId = '\0virtual:sos-tokens.css';
-const fixtureId = '\0virtual:sos-gallery';
+const version = process.env.SOS_VERSION || 'dev';
 
 export default {
   root: frontend,
-  base: './',
+  define: { __SOS_VERSION__: JSON.stringify(/^v?\d+\.\d+\.\d+$/.test(version) ? `v${version.replace(/^v/, '')}` : 'dev') },
+  base: '/',
   publicDir: false,
-  cacheDir: join(root, 'build-ai/web-frontend/vite-cache'),
-  resolve: { alias: svelteAliases },
+  cacheDir: join(build, 'web-frontend/vite-cache'),
+  resolve: { alias: [...svelteAliases,
+    { find: 'highlight.js', replacement: join(dependencies, 'highlight.js') },
+    { find: '@lucide/svelte', replacement: join(dependencies, '@lucide/svelte/dist/lucide-svelte.js') },
+    { find: '@fontsource-variable/dm-sans', replacement: join(dependencies, '@fontsource-variable/dm-sans') },
+    { find: 'markdown-it', replacement: join(dependencies, 'markdown-it/dist/markdown-it.js') }] },
   plugins: [
     {
-      name: 'sos-gallery-fixtures',
-      resolveId(id) { if (id === 'virtual:sos-gallery') return fixtureId; },
+      name: 'sos-development-screens',
+      apply: 'serve',
+      resolveId(id) { if (id === 'virtual:sos-screens') return '\0virtual:sos-screens'; },
       load(id) {
-        if (id !== fixtureId) return;
-        for (const file of ['fixtures.py', 'controller.py', 'content.py', 'gallery_data.py', 'implementation_content.py', 'syntax.py']) {
-          this.addWatchFile(join(root, 'integrations/web/src/sos_web', file));
-        }
-        const data = execFileSync(process.env.SOS_WEB_PYTHON || join(root, 'build-ai/web-venv/bin/python'), ['-m', 'sos_web.gallery_data'], {
-          encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1',
-            PYTHONPATH: [join(root, 'integrations/tui/src'), join(root, 'integrations/web/src')].join(delimiter) },
+        if (id !== '\0virtual:sos-screens') return;
+        for (const name of ['fixtures.py', 'gallery.py']) this.addWatchFile(join(root, 'integrations/web/tests/preview', name));
+        const data = execFileSync(process.env.SOS_WEB_PYTHON || 'python3', ['-B', '-m', 'preview.gallery'], {
+          encoding: 'utf8', env: { ...process.env, PYTHONPATH: join(root, 'integrations/web/tests') },
         });
-        return `const fixtures = ${data}; export default fixtures.discussion; export const implementations = fixtures.implementation;`;
+        return `export default ${data};`;
+      },
+    },
+    {
+      name: 'sos-design-licenses',
+      generateBundle() {
+        const packages = ['@fontsource-variable/dm-sans', '@lucide/svelte', 'highlight.js'];
+        this.emitFile({ type: 'asset', fileName: 'assets/design-system-licenses.txt',
+          source: packages.map(name => `${name}\n\n${readFileSync(join(dependencies, name, 'LICENSE'), 'utf8')}`).join('\n\n') });
       },
     },
     {
@@ -68,6 +81,5 @@ export default {
   server: { host: '127.0.0.1', port: 5173, strictPort: true,
     fs: { allow: [frontend, dependencies] } },
   preview: { host: '127.0.0.1', port: 5173, strictPort: true },
-  build: { outDir: join(root, 'build-ai/web-dist'), emptyOutDir: true,
-    rollupOptions: { input: { gallery: join(frontend, 'index.html'), native: join(frontend, 'native.html') } } },
+  build: { outDir: join(build, 'web-dist'), emptyOutDir: true },
 };

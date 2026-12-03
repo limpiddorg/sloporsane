@@ -27,8 +27,7 @@
 .workspace-footer > span:first-child { color: var(--sos-text-secondary); }
 .workspace-footer > [role='status'] { flex: 1 1 12rem; color: var(--sos-status-info); }
 .workspace-footer .control { font-size: var(--sos-text-small); }
-.connection-notice, .inspection-placeholder { display: grid; align-content: start; gap: var(--sos-space-3); padding: var(--sos-space-4); }
-.inspection-placeholder { width: 100%; overflow: auto; }
+.connection-notice { display: grid; align-content: start; gap: var(--sos-space-3); padding: var(--sos-space-4); }
 #browser-tools { flex: none; padding: var(--sos-space-2) var(--sos-space-3); border-top: 1px solid var(--sos-border-subtle); }
 #browser-tools.dragging { outline: 2px solid var(--sos-focus); outline-offset: -2px; }
 .browser-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sos-space-2); }

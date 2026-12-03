@@ -1,35 +1,50 @@
 find_program(UV_EXECUTABLE NAMES uv REQUIRED)
+find_program(NODE_EXECUTABLE NAMES node REQUIRED)
 
 set(SOS_VERSION "dev" CACHE STRING "SOS release version, or dev to disable update checks")
 if(NOT SOS_VERSION MATCHES "^(dev|v?[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?)$")
     message(FATAL_ERROR "SOS_VERSION must be dev or a release version such as v0.0.1")
 endif()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/VERSION" CONTENT "@SOS_VERSION@\n" @ONLY)
+set(SOS_WEB_IMAGE "" CACHE STRING "Published GHCR web image digest; empty for unpublished development builds")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/WEB_IMAGE" CONTENT "@SOS_WEB_IMAGE@\n" @ONLY)
 
 set(TUI_SOURCE_DIR "${PROJECT_SOURCE_DIR}/integrations/tui")
+set(WEB_SOURCE_DIR "${PROJECT_SOURCE_DIR}/integrations/web")
+set(WEB_ENV "${PROJECT_BINARY_DIR}/web-build-venv")
 set(TUI_DIST_DIR "${PROJECT_BINARY_DIR}/tui/dist")
-set(TUI_BUNDLE_DIR "${TUI_SOURCE_DIR}/src/sos_tui/bin")
 set(TUI_ARCHIVE_NAME "sos-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}.tar.gz")
 set(TUI_ARCHIVE "${TUI_DIST_DIR}/${TUI_ARCHIVE_NAME}")
 
 file(GLOB_RECURSE TUI_SOURCES CONFIGURE_DEPENDS "${TUI_SOURCE_DIR}/src/sos_tui/*.py")
+file(GLOB_RECURSE WEB_SOURCES CONFIGURE_DEPENDS "${WEB_SOURCE_DIR}/src/sos_web/*.py" "${WEB_SOURCE_DIR}/frontend/src/*")
 add_custom_command(
     OUTPUT "${TUI_ARCHIVE}" "${TUI_DIST_DIR}/sos/sos"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${TUI_BUNDLE_DIR}"
-    COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:sosd>" "${TUI_BUNDLE_DIR}/sosd.new"
-    COMMAND "${CMAKE_COMMAND}" -E rename "${TUI_BUNDLE_DIR}/sosd.new" "${TUI_BUNDLE_DIR}/sosd"
-    COMMAND "${UV_EXECUTABLE}" sync --project "${TUI_SOURCE_DIR}" --group build --locked
+    COMMAND "${CMAKE_COMMAND}" -E env "UV_PROJECT_ENVIRONMENT=${WEB_ENV}"
+        "UV_CACHE_DIR=${PROJECT_BINARY_DIR}/uv-cache" "PYTHONDONTWRITEBYTECODE=1"
+        "${UV_EXECUTABLE}" sync --project "${WEB_SOURCE_DIR}" --group build --locked
+    COMMAND "${CMAKE_COMMAND}" -E env "SOS_BUILD_DIR=${PROJECT_BINARY_DIR}"
+        "${NODE_EXECUTABLE}" "${WEB_SOURCE_DIR}/frontend/tasks.mjs" install
+    COMMAND "${CMAKE_COMMAND}" -E env "SOS_BUILD_DIR=${PROJECT_BINARY_DIR}"
+        "SOS_WEB_PYTHON=${WEB_ENV}/bin/python" "PYTHONDONTWRITEBYTECODE=1" "SOS_VERSION=${SOS_VERSION}"
+        "${NODE_EXECUTABLE}" "${WEB_SOURCE_DIR}/frontend/tasks.mjs" build
     COMMAND "${CMAKE_COMMAND}" -E env
         "SOSD_BINARY=$<TARGET_FILE:sosd>" "SOS_TUI_SOURCE=${TUI_SOURCE_DIR}"
+        "SOS_WEB_SOURCE=${WEB_SOURCE_DIR}" "SOS_WEB_NATIVE_BINARY=$<TARGET_FILE:sos-web-native>"
+        "SOS_WEB_IMAGE_FILE=${CMAKE_CURRENT_BINARY_DIR}/WEB_IMAGE"
         "SOS_VERSION_FILE=${CMAKE_CURRENT_BINARY_DIR}/VERSION"
-        "${UV_EXECUTABLE}" run --project "${TUI_SOURCE_DIR}" --no-sync python -m PyInstaller
+        "PYTHONDONTWRITEBYTECODE=1" "PYINSTALLER_CONFIG_DIR=${PROJECT_BINARY_DIR}/pyinstaller-cache"
+        "${WEB_ENV}/bin/python" -m PyInstaller
         --noconfirm --log-level WARN --distpath "${TUI_DIST_DIR}" --workpath "${PROJECT_BINARY_DIR}/tui/pyinstaller"
         "${CMAKE_CURRENT_SOURCE_DIR}/sos.spec"
     COMMAND "${CMAKE_COMMAND}" -E chdir "${TUI_DIST_DIR}"
         "${CMAKE_COMMAND}" -E tar cfz "${TUI_ARCHIVE}" --format=gnutar sos
-    DEPENDS sosd "${CMAKE_CURRENT_BINARY_DIR}/VERSION" ${TUI_SOURCES} "${TUI_SOURCE_DIR}/pyproject.toml" "${TUI_SOURCE_DIR}/uv.lock"
+    DEPENDS sosd sos-web-native "${CMAKE_CURRENT_BINARY_DIR}/VERSION" "${CMAKE_CURRENT_BINARY_DIR}/WEB_IMAGE" ${TUI_SOURCES} ${WEB_SOURCES}
+        "${TUI_SOURCE_DIR}/pyproject.toml" "${WEB_SOURCE_DIR}/pyproject.toml" "${WEB_SOURCE_DIR}/uv.lock"
+        "${WEB_SOURCE_DIR}/frontend/tasks.mjs" "${WEB_SOURCE_DIR}/frontend/vite.config.mjs"
+        "${WEB_SOURCE_DIR}/frontend/index.html" "${WEB_SOURCE_DIR}/frontend/package.json" "${WEB_SOURCE_DIR}/frontend/package-lock.json"
         "${CMAKE_CURRENT_SOURCE_DIR}/sos.spec" "${CMAKE_CURRENT_SOURCE_DIR}/entrypoint.py" "${PROJECT_SOURCE_DIR}/LICENSE"
-    COMMENT "Building the standalone TUI with its bundled daemon"
+    COMMENT "Building standalone SOS with TUI, native Docker launcher and shared daemon"
     USES_TERMINAL
     VERBATIM
 )
@@ -55,7 +70,7 @@ add_custom_target(install-tui ALL
 
 if(BUILD_TESTING)
     add_test(NAME TuiBundleTest.StandaloneStartup
-        COMMAND "${UV_EXECUTABLE}" run --project "${TUI_SOURCE_DIR}" --no-sync python
+        COMMAND "${WEB_ENV}/bin/python"
             "${CMAKE_CURRENT_SOURCE_DIR}/smoke_test.py" "${TUI_ARCHIVE}")
     set_tests_properties(TuiBundleTest.StandaloneStartup PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
 endif()

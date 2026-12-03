@@ -6,6 +6,11 @@ set(DAEMON_SOURCES
 
 set(DAEMON_TRANSPORT_SOURCES
     transport/await_future.hpp
+    transport/message_channel.hpp
+    transport/daemon_tokens.hpp
+    transport/daemon_tokens.cpp
+    transport/websocket_server.hpp
+    transport/websocket_server.cpp
     transport/connection_socket.hpp
     transport/connection_socket.cpp
     transport/server_socket.hpp
@@ -117,6 +122,7 @@ set(DAEMON_SESSION_SOURCES
     session/session_registry.hpp
     session/session_registry.cpp
     integration/integration.hpp
+    integration/integration_peer.hpp
     integration/question_state.hpp
     integration/integration.cpp
     integration/integration_implementation.cpp

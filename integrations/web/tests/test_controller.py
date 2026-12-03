@@ -7,9 +7,9 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from sos_web.controller import PreviewController, UNAVAILABLE_ACTIONS
-from sos_web.fixtures import sample_sessions
-from sos_web.urls import parse_view
+from preview.controller import PreviewController, UNAVAILABLE_ACTIONS
+from preview.fixtures import sample_sessions
+from preview.urls import parse_view
 
 
 class HeadlessImportTest(unittest.TestCase):
@@ -21,7 +21,7 @@ class NoLiveHost:
         if name.split('.')[0] in ('textual', 'rich') or name in ('sos_tui.app', 'sos_tui.client', 'sos_tui.daemon_startup'):
             raise AssertionError(name)
 sys.meta_path.insert(0, NoLiveHost())
-from sos_web.controller import PreviewController
+from preview.controller import PreviewController
 controller = PreviewController()
 assert len(controller.snapshot()['sessions']) == 12
 controller.dispatch('navigate', {'fragment':'#session=sane-corrections&tab=implement&version=1&step=1&substep=1&diff=2'})
@@ -29,7 +29,7 @@ assert controller.snapshot()['implementation']['archive']
 controller.close()
 assert not controller.sessions
 '''
-        subprocess.run([sys.executable, "-c", source], check=True, capture_output=True, timeout=10)
+        subprocess.run([sys.executable, "-c", source], cwd=Path(__file__).parent, check=True, capture_output=True, timeout=10)
 
 
 class ControllerTest(unittest.TestCase):
@@ -128,7 +128,7 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(current["draft"]["seed"], "")
         self.assertEqual(self.act("new_session")["session"]["id"], "preview-new-8")
         self.assertEqual(len(other.snapshot()["sessions"]), 12)
-        with patch("sos_web.controller.MAX_LOCAL_SESSIONS", 2), self.assertRaises(ValueError):
+        with patch("preview.controller.MAX_LOCAL_SESSIONS", 2), self.assertRaises(ValueError):
             self.act("new_session")
         self.controller.close()
         self.assertFalse(self.controller.sessions)

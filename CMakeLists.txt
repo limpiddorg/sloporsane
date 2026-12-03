@@ -44,6 +44,12 @@ if(NOT nlohmann_json_FOUND)
     FetchContent_MakeAvailable(nlohmann_json)
 endif()
 
+option(SOS_WEB_ONLY "Build only the native web proxy and host relay" OFF)
+add_subdirectory(src/web)
+if(SOS_WEB_ONLY)
+    return()
+endif()
+
 add_subdirectory(src/agent-runtime)
 add_subdirectory(src/daemon)
 
@@ -53,10 +59,6 @@ if(BUILD_TESTING)
 endif()
 
 option(SOS_BUILD_TEXTUAL "Build and install the Python/Textual integration" ON)
-option(SOS_BUILD_FTXUI "Build the native C++/FTXUI integration" ON)
 if(SOS_BUILD_TEXTUAL)
     add_subdirectory(cmake/build-tui)
-endif()
-if(SOS_BUILD_FTXUI)
-    add_subdirectory(integrations/ftxui)
 endif()

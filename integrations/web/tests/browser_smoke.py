@@ -1,570 +1,199 @@
-"""Bounded real-Chromium smoke test; artifacts stay under build-ai/web-smoke.
+"""Exercise the shipped launcher/assets and bundled daemon, without Node or Python on PATH."""
 
-Run with the web environment and PLAYWRIGHT_BROWSERS_PATH documented in README.
-The browser runs the unmodified bundled renderer. pyte observes its real received
-terminal frames for text assertions and mouse coordinates, not as a browser substitute.
-"""
-
+import argparse
 import asyncio
-from contextlib import suppress
 import json
 import os
 from pathlib import Path
-import platform
+import shutil
 import socket
 import subprocess
-import sys
+import tarfile
+import tempfile
 import time
-from urllib.parse import urlsplit
 
-import psutil
-import pyte
-from playwright.async_api import async_playwright
-from browser_features import browser_features
+from aiohttp import ClientConnectionError, ClientSession, ClientTimeout
+from playwright.async_api import async_playwright, expect
+from sos_tui.client import DaemonClient
+from native_transport import NativeWebServer
 
 ROOT = Path(__file__).resolve().parents[3]
-ARTIFACTS = ROOT / "build-ai/web-smoke"
 
 
-async def until(predicate, description, timeout=10):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return
-        await asyncio.sleep(.05)
-    raise AssertionError(f"Timed out: {description}")
-
-
-class Display:
-    def __init__(self, page):
-        self.page = page
-        self.screen = pyte.Screen(80, 24)
-        self.stream = pyte.ByteStream(self.screen)
-        self.urls = []
-        self.cell_height = None
-        page.on("websocket", self.connected)
-
-    def connected(self, ws):
-        self.screen.reset()
-        self.cell_height = None
-        self.urls.append(ws.url)
-        query = dict(item.split("=") for item in urlsplit(ws.url).query.split("&"))
-        self.screen.resize(int(query["height"]), int(query["width"]))
-        ws.on("framereceived", self.received)
-        ws.on("framesent", self.sent)
-
-    def received(self, payload):
-        if isinstance(payload, bytes):
-            self.stream.feed(payload)
-
-    def sent(self, payload):
-        message = json.loads(payload)
-        if message[0] == "resize":
-            data = message[1]
-            self.screen.resize(data["height"], data["width"])
-
-    @property
-    def text(self):
-        return "\n".join(self.screen.display)
-
-    async def contains(self, text):
-        await until(lambda: text in self.text, f"screen contains {text!r}")
-        await self.page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-        if self.cell_height is None:
-            box = await self.page.locator(".xterm-screen").bounding_box()
-            self.cell_height = box["height"] / self.screen.lines
-
-    async def point(self, text, *, last=False):
-        await self.contains(text)
-        positions = [(line.index(text), row) for row, line in enumerate(self.screen.display) if text in line]
-        col, row = positions[-1 if last else 0]
-        box = await self.page.locator(".xterm-screen").bounding_box()
-        return (box["x"] + (col + .5) * box["width"] / self.screen.columns,
-                box["y"] + (row + .5) * self.cell_height)
-
-    async def click(self, text, *, last=False):
-        await self.page.mouse.click(*await self.point(text, last=last))
-
-    async def click_tab(self, text):
-        # Session content can arrive before its tab; don't click a message with the same word.
-        await until(lambda: text in self.screen.display[0], f"tab {text!r} is visible")
-        box = await self.page.locator(".xterm-screen").bounding_box()
-        await self.page.mouse.click(box["x"] + (self.screen.display[0].index(text) + .5) * box["width"] / self.screen.columns,
-                                    box["y"] + .5 * box["height"] / self.screen.lines)
-
-
-def children(server):
-    return [child for child in psutil.Process(server.pid).children(recursive=True)
-            if child.is_running() and child.status() != psutil.STATUS_ZOMBIE]
-
-
-def alive(pid):
-    return psutil.pid_exists(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-
-
-async def smoke():
-    ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    origin = f"http://127.0.0.1:{port}"
-    requests, errors, console_errors = [], [], []
-    report = {"platform": platform.platform(), "machine": platform.machine(),
-              "python": platform.python_version(), "viewport": [1440, 900],
-              "sample": "initial idle planning session; one browser connection", "idle_seconds": 3}
-    with (ARTIFACTS / "server.log").open("w") as log:
-        server = subprocess.Popen([sys.executable, "-m", "sos_web", "--port", str(port)],
-            cwd=ROOT, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdout=log, stderr=subprocess.STDOUT)
-        known_children = set()
-        page = None
-        try:
-            async with async_playwright() as pw:
-                browser = await pw.chromium.launch(headless=True)
-                report["browser"] = browser.version
-                context = await browser.new_context(viewport={"width": 1440, "height": 900},
-                                                    permissions=["clipboard-read", "clipboard-write"])
-                for _ in range(100):
-                    try:
-                        response = await context.request.get(origin, timeout=500)
-                        if response.ok:
-                            break
-                    except Exception:
-                        pass
-                    assert server.poll() is None, "Preview server exited at startup"
-                    await asyncio.sleep(.05)
-                else:
-                    raise AssertionError("Preview server did not start")
-                page = await context.new_page()
-                page.on("request", lambda request: requests.append(request.url))
-                page.on("pageerror", lambda error: errors.append(str(error)))
-                page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
-                display = Display(page)
-                started = time.monotonic()
-                await page.goto(origin)
-                await display.contains("Objective plan · updated")
-                report["usable_ms"] = round((time.monotonic() - started) * 1000)
-                await until(lambda: len(children(server)) == 1, "one preview child")
-                app = children(server)[0]
-                known_children.add(app.pid)
-                report["app_command"] = app.cmdline()
-                assert "sos_web.preview" in app.cmdline()
-                report["assets"] = await page.evaluate("""() => [performance.getEntriesByType('navigation')[0],
-                    ...performance.getEntriesByType('resource')].map(e => ({url:e.name, transfer:e.transferSize,
-                    encoded:e.encodedBodySize, decoded:e.decodedBodySize}))""")
-                processes = {"server": psutil.Process(server.pid), "app": app}
-                cpu = {name: sum(process.cpu_times()[:2]) for name, process in processes.items()}
-                begin = time.monotonic()
-                await asyncio.sleep(3)
-                elapsed = time.monotonic() - begin
-                report["idle"] = {name: {"rss_mib": round(process.memory_info().rss / 1024**2, 1),
-                    "cpu_percent_one_core": round((sum(process.cpu_times()[:2]) - cpu[name]) / elapsed * 100, 2)}
-                    for name, process in processes.items()}
-                await page.screenshot(path=ARTIFACTS / "discussion.png")
-
-                # Actual browser typing and clipboard paste, not app-side injection.
-                await display.click("Preview draft", last=True)
-                await page.keyboard.type("Browser draft")
-                await page.evaluate("navigator.clipboard.writeText('\\nSecond line')")
-                paste_key = "Meta+v" if sys.platform == "darwin" else "Control+v"
-                await page.keyboard.press(paste_key)
-                await display.contains("Second line")
-                await page.keyboard.press("Enter")
-                await display.contains("Preview only")
-                await display.contains("Browser draft")
-                await display.click("Check keyboard")
-                await display.contains("No test process")
-                await display.click("Plan the search")
-                await display.contains("Browser draft")
-                await display.contains("Second line")
-                assert display.text.count("Running") >= 2
-
-                # Text selection uses the app's OSC52 -> browser clipboard route.
-                x, y = await display.point("Browser draft", last=True)
-                box = await page.locator(".xterm-screen").bounding_box()
-                width = box["width"] / display.screen.columns
-                await page.mouse.move(x, y)
-                await page.mouse.down()
-                await page.mouse.move(x + len("Browser draft") * width, y, steps=14)
-                await page.mouse.up()
-                await until(lambda: "Copied" in display.text, "copy feedback")
-                assert "Browser draft" in await page.evaluate("navigator.clipboard.readText()")
-
-                await display.click("Activity")
-                await display.contains("grep")
-                await display.click("grep")
-                await display.contains("src/search.py:12")
-                await display.click("Objective plan · updated")
-                await display.contains("Normalize input")
-                await page.screenshot(path=ARTIFACTS / "drawers.png")
-                await display.click("Improve search")
-                await display.contains("Open Implement")
-                await display.click_tab("Implement")
-                await display.contains("Bound search results")
-                await display.click("1. Bound search results")
-                await display.contains("Normalize surrounding whitespace")
-                await display.click("Next diff")
-                await display.contains("Respect the requested limit")
-                await page.screenshot(path=ARTIFACTS / "implementation.png")
-                await display.click_tab("Discussion")
-                await display.contains("first step is ready")
-                await display.click_tab("Implement")
-                await display.contains("Respect the requested limit")
-                assert children(server)[0].pid == app.pid, "Session switching launched another process"
-
-                report["scenario_ms"] = {}
-                started = time.monotonic()
-                await display.click("Slop · Long")
-                await display.contains("Round 01")
-                report["scenario_ms"]["long_slop_open"] = round((time.monotonic() - started) * 1000)
-                await display.click("Let's make the long", last=True)
-                started = time.monotonic()
-                await page.keyboard.type("Browser typing check ")
-                await display.contains("Browser typing check")
-                report["scenario_ms"]["long_slop_typing"] = round((time.monotonic() - started) * 1000)
-                await page.mouse.move(1000, 350)
-                previous = display.text
-                started = time.monotonic()
-                await page.mouse.wheel(0, 1200)
-                await until(lambda: display.text != previous, "long conversation scrolls")
-                report["scenario_ms"]["long_slop_scroll_frame"] = round((time.monotonic() - started) * 1000)
-                await page.screenshot(path=ARTIFACTS / "long-slop.png")
-                await page.set_viewport_size({"width": 1100, "height": 720})
-                await until(lambda: display.screen.columns < 150 and "Slop · Long conversation" in display.screen.display[-1],
-                            "long conversation resize is rendered")
-                await display.contains("Browser typing check")
-                await page.set_viewport_size({"width": 1440, "height": 900})
-                await until(lambda: display.screen.columns == 180 and "Slop · Long conversation" in display.screen.display[-1],
-                            "wide conversation layout is rendered")
-                for title, expected, screenshot in (
-                    ("Sane · Plan draft", "Discuss it here", "planning"),
-                    ("Sane · Validation", "Validating the step", "validation"),
-                    ("Sane · Human review", "Accept step corrections?", "review"),
-                    ("Sane · Corrections", "return results[:max(0, limit)]", "corrections"),
-                    ("Sane · Interrupted", "Sample interruption", "interrupted"),
-                    ("Sane · Completed", "Search behavior", "completed"),
-                ):
-                    started = time.monotonic()
-                    await display.click(title)
-                    await until(lambda: title in display.screen.display[-1], f"selected session {title!r}")
-                    await display.contains(expected)
-                    report["scenario_ms"][screenshot] = round((time.monotonic() - started) * 1000)
-                    await page.screenshot(path=ARTIFACTS / f"{screenshot}.png")
-                assert len(children(server)) == 1 and children(server)[0].pid == app.pid
-
-                previous_pid = app.pid
-                await browser_features(page, display, origin, ARTIFACTS)
-                await until(lambda: not alive(previous_pid), "reload stops previous preview child")
-                await until(lambda: len(children(server)) == 1, "one reloaded preview child")
-                app = children(server)[0]
-                known_children.add(app.pid)
-                report["browser_features"] = "drop/pick/remove, local isolation, deep links, history, reload, notification API checks"
-
-                await page.set_viewport_size({"width": 1100, "height": 720})
-                await until(lambda: display.screen.columns < 150, "browser resize reaches app")
-                await display.contains("Search behavior")
-                await display.click("New session")
-                await display.contains("New session 1")
-                assert "Browser draft" not in display.text
-                await page.screenshot(path=ARTIFACTS / "resized.png")
-
-                await page.keyboard.press("Control+q")
-                await page.get_by_text("Preview ended", exact=True).wait_for()
-                await until(lambda: not alive(app.pid), "app exits after Quit")
-                await page.set_viewport_size({"width": 1200, "height": 760})
-                await page.get_by_role("button", name="Restart preview").click()
-                await display.contains("New session 1")
-                await display.contains("Preview draft")
-                await until(lambda: len(children(server)) == 1, "fresh restarted app")
-                restarted = children(server)[0].pid
-                known_children.add(restarted)
-                assert restarted != app.pid and "Browser draft" not in display.text
-                await page.close()
-                await until(lambda: not alive(restarted), "browser close stops preview child")
-                page = await context.new_page()
-                closing_display = Display(page)
-                await page.goto(origin)
-                await closing_display.contains("Objective plan · updated")
-                await until(lambda: len(children(server)) == 1, "final app started")
-                final_pid = children(server)[0].pid
-                known_children.add(final_pid)
-                server.terminate()
-                await until(lambda: server.poll() is not None, "server shutdown", timeout=10)
-                await until(lambda: not alive(final_pid), "server shutdown stops child")
-                await page.get_by_text("Preview ended", exact=True).wait_for()
-                report["websockets"] = display.urls + closing_display.urls
-                report["requests"] = sorted(set(requests))
-                assert all(urlsplit(url).hostname == "127.0.0.1" or url.startswith(f"blob:{origin}/")
-                           for url in requests + report["websockets"])
-                assert not errors, errors
-                assert not console_errors, console_errors
-                report.update(passed=True, browser_errors=errors, console_errors=console_errors,
-                              cleanup="quit, restart, browser close, and server SIGTERM verified")
-                await browser.close()
-        except BaseException:
-            if page:
-                (ARTIFACTS / "failed-screen.txt").write_text(display.text)
-            raise
-        finally:
-            if server.poll() is None:
-                server.terminate()
-                try:
-                    server.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    server.kill()
-                    server.wait(timeout=5)
-            for pid in known_children:
-                if alive(pid):
-                    psutil.Process(pid).kill()
-            (ARTIFACTS / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps(report, indent=2))
-
-
-async def native_smoke():
-    from playwright.async_api import expect
-    from browser_features import native_browser_features
-    from browser_implementation import native_implementation_features
-
-    artifacts = ROOT / "build-ai/native-discussion-smoke"
+async def smoke(executable, *, native_only=False, image=None):
+    executable = executable.resolve(strict=True)
+    artifacts = ROOT / 'build-ai' / os.environ.get('SOS_WEB_TEST_ARTIFACTS', 'web-packaged-smoke')
+    assert artifacts.resolve().is_relative_to(ROOT / 'build-ai')
     artifacts.mkdir(parents=True, exist_ok=True)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    origin = f"http://127.0.0.1:{port}"
-    report, errors, requests, sent, sockets = {}, [], [], [], []
-    held, received_frames = [], []
-    delay_session = None
-    syntax_gate = {'hold': False, 'messages': [], 'arrived': asyncio.Event()}
-    with (artifacts / "server.log").open("w") as log:
-        server = subprocess.Popen([sys.executable, "-m", "sos_web", "--port", str(port)], cwd=ROOT,
-            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdout=log, stderr=subprocess.STDOUT)
-        page = None
-        try:
-            async with async_playwright() as pw:
-                browser = await pw.chromium.launch(headless=True)
-                report["browser"] = browser.version
-                context = await browser.new_context(viewport={"width": 1440, "height": 900}, permissions=["clipboard-read", "clipboard-write"])
-                for _ in range(100):
-                    try:
-                        if (await context.request.get(origin + "/native/", timeout=500)).ok:
+    # The host package contains the native helper, not a second copy of browser assets.
+    package = executable.parent / '_internal/sos_web'
+    assert (package / 'bin/sos-web-native').is_file()
+    assert not (package / 'assets').exists()
+    with tempfile.TemporaryDirectory(prefix='web-', dir=ROOT / 'build-ai') as temporary:
+        work = Path(temporary)
+        (work / 'empty-path').mkdir()
+        sock = work / 's.sock'
+        env = dict(HOME=str(work), PATH=str(work / 'empty-path'), LANG='en_US.UTF-8',
+                   XDG_DATA_HOME=str(work / 'data'), XDG_STATE_HOME=str(work / 'state'),
+                   XDG_CONFIG_HOME=str(work / 'config'), XDG_CACHE_HOME=str(work / 'cache'))
+        # The one-shot update helper uses bundled Python, never a system interpreter.
+        update_state = work / 'update-state'
+        update_state.mkdir(mode=0o700)
+        update_config = update_state / 'config.json'
+        update_config.write_text(json.dumps({'version': 'dev', 'state': str(update_state)}))
+        check = subprocess.run([str(executable), '_web-update', 'check', str(update_config)], env=env,
+                               capture_output=True, text=True, timeout=15)
+        assert check.returncode == 0, check.stderr
+        assert json.loads((update_state / 'offer.json').read_text()) == {'available': '', 'offerId': ''}
+        if not native_only:
+            docker = shutil.which('docker')
+            assert docker, 'Docker is required for the packaged container smoke; this check does not silently skip.'
+            (work / 'empty-path/docker').symlink_to(docker)
+            env['DOCKER_HOST'] = os.environ.get('DOCKER_HOST') or subprocess.check_output(
+                [docker, 'context', 'inspect', '--format', '{{(index .Endpoints "docker").Host}}'], text=True).strip()
+            if image:
+                # The public installer runs this binary directly, outside PyInstaller.
+                prepared = subprocess.run([str(package / 'bin/sos-web-native'), 'prepare-image', '--image', image],
+                                          env=env, capture_output=True, text=True, timeout=30)
+                assert prepared.returncode == 0, prepared.stderr
+        with socket.socket() as reservation:
+            reservation.bind(('127.0.0.1', 0))
+            port = reservation.getsockname()[1]
+        url = f'http://127.0.0.1:{port}'
+        with (artifacts / 'server.log').open('w') as log:
+            native = None
+            process = None
+            if native_only:
+                native = NativeWebServer(work / 'native', sock, work, port=port,
+                                         binary=package / 'bin/sos-web-native',
+                                         daemon=executable.parent / '_internal/sos_tui/bin/sosd', env=env)
+                await native.start()
+            else:
+                command = [str(executable), 'web', '--port', str(port), '--socket', str(sock)]
+                if image:
+                    command.extend(['--image', image])
+                process = subprocess.Popen(command, cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT)
+            peer = DaemonClient(str(sock))
+            try:
+                async with ClientSession(timeout=ClientTimeout(total=20)) as http:
+                    deadline = time.monotonic() + 25
+                    while True:
+                        assert (native.server.returncode if native else process.poll()) is None, (artifacts / 'server.log').read_text()
+                        try:
+                            async with http.get(url, timeout=ClientTimeout(total=2)) as response:
+                                assert response.status == 200
+                                assert 'Content-Security-Policy' in response.headers
                             break
-                    except Exception:
-                        pass
-                    assert server.poll() is None, "Native server exited"
+                        except (OSError, ClientConnectionError, TimeoutError):
+                            if time.monotonic() > deadline:
+                                raise AssertionError('Packaged server did not start')
+                            await asyncio.sleep(.05)
+                    for route in ('/gallery/', '/preview/', '/native/ws', '/web-config', '/__design', '/__screens'):
+                        async with http.get(url + route) as response:
+                            assert response.status == 404, route
+                    async with http.get(url + '/assets/design-system-licenses.txt') as response:
+                        notices = await response.text()
+                        assert 'SIL OPEN FONT LICENSE' in notices and 'Lucide Icons and Contributors' in notices
+                    assert not sock.exists(), 'HTTP assets alone must not start a daemon'
+                    errors, external, sent = [], [], []
+                    async with async_playwright() as pw:
+                        browser = await pw.chromium.launch(headless=True)
+                        page = await browser.new_page(viewport={'width': 1440, 'height': 900})
+                        page.on('pageerror', lambda error: errors.append(str(error)))
+                        page.on('request', lambda request: external.append(request.url) if not request.url.startswith(url) else None)
+                        page.on('websocket', lambda ws: ws.on('framesent', lambda data: sent.append(json.loads(data))))
+                        await page.goto(url)
+                        await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled(timeout=20000)
+                        await expect(page.locator('.home-intro')).to_have_text('Build together, step by step.')
+                        await expect(page.locator('.home-mark')).to_have_count(0)
+                        for label in ('Discussion', 'Older messages', 'Newer messages', 'Latest', 'Refresh sessions'):
+                            await expect(page.get_by_role('button', name=label, exact=True)).to_have_count(0)
+                        assert sock.exists(), 'The packaged client must automatically start its bundled sosd'
+                        assert (work / 'state/sos/sosd.log').exists()
+                        await peer.connect_existing()
+                        await peer.send({'type': 'session.list', 'requestId': 'list'})
+                        assert (await peer.receive())['sessions'] == [], 'No synthetic sessions may be installed'
+                        await expect(page.get_by_text('Fixture preview', exact=True)).to_have_count(0)
+                        await page.get_by_label('Discussion draft', exact=True).fill('Keep an unsent local draft')
+                        mode_selector = page.get_by_role('switch', name='Slop mode', exact=True)
+                        await expect(mode_selector).not_to_be_checked()
+                        await expect(mode_selector).to_have_css('background-color', 'rgb(5, 176, 125)')
+                        assert not any(item['type'] == 'mode.set' for item in sent)
+                        await mode_selector.click()
+                        await expect(mode_selector).to_be_checked()
+                        await expect(mode_selector).to_have_text('Slop')
+                        await expect(mode_selector).to_have_css('background-color', 'rgb(245, 29, 83)')
+                        await expect(mode_selector).to_be_focused()
+                        await expect(page.locator('.home-intro')).to_have_text('Describe it. Let SOS build.')
+                        await expect(page.get_by_role('menu', name='Mode', exact=True)).to_have_count(0)
+                        await page.screenshot(path=str(artifacts / 'standalone-mode-toggle.png'), full_page=True)
+                        await mode_selector.press('Space')
+                        await expect(mode_selector).not_to_be_checked()
+                        await expect(mode_selector).to_have_text('Sane')
+                        await expect(mode_selector).to_be_focused()
+                        assert [item['mode'] for item in sent if item['type'] == 'mode.set'] == ['slop', 'sane']
+                        assert not any(item['type'] == 'message.send' for item in sent)
+                        await page.get_by_role('button', name='Settings', exact=True).click()
+                        await page.get_by_role('button', name='Connect provider', exact=True).click()
+                        await expect(page.get_by_label('API key', exact=True)).to_have_attribute('type', 'password')
+                        settings = page.get_by_role('dialog', name='Settings', exact=True)
+                        assert await settings.evaluate("node => node.matches(':modal')")
+                        await page.get_by_role('button', name='Close settings', exact=True).click()
+                        await page.get_by_role('button', name='Select model', exact=True).click()
+                        menu = page.get_by_role('menu', name='Models', exact=True)
+                        await expect(menu.get_by_text('No models available. Connect a provider in Settings.')).to_be_visible()
+                        await menu.get_by_role('menuitem', name='Settings', exact=True).click()
+                        await expect(settings).to_be_visible()
+                        await page.keyboard.press('Escape')
+                        await expect(page.get_by_role('button', name='Select model', exact=True)).to_be_focused()
+                        await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('Keep an unsent local draft')
+                        await page.screenshot(path=str(artifacts / 'standalone-discussion.png'), full_page=True)
+                        await page.reload()
+                        await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled(timeout=15000)
+                        await page.get_by_role('button', name='Settings', exact=True).click()
+                        await page.get_by_role('button', name='Release connection').click()
+                        await page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
+                        await expect(page.get_by_role('button', name='Reconnect')).to_be_visible()
+                        await peer.send({'type': 'session.list', 'requestId': 'shared'})
+                        assert (await peer.receive())['type'] == 'session.listed'
+                        assert not errors, errors
+                        assert not external, external
+                        await browser.close()
+                await peer.close()
+                deadline = time.monotonic() + 10
+                while sock.exists() and time.monotonic() < deadline:
                     await asyncio.sleep(.05)
-                else:
-                    raise AssertionError("Native server did not start")
-                page = await context.new_page()
-                page.on("pageerror", lambda error: errors.append(str(error)))
-                page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
-                page.on("request", lambda request: requests.append(request.url))
-                page.on("websocket", lambda ws: ws.on("framereceived", lambda payload: received_frames.append(payload)))
-
-                # Delay a real server reply, not a fabricated controller or DOM simulation.
-                async def route_socket(route):
-                    upstream = route.connect_to_server()
-                    sockets.append(route)
-                    def received(payload):
-                        envelope = json.loads(payload)
-                        if envelope.get('type') == 'syntax' and syntax_gate['hold']:
-                            syntax_gate['messages'].append((route, payload))
-                            syntax_gate['arrived'].set()
-                        elif envelope.get("id") is not None and envelope.get("type") == "state" and envelope["state"]["session"]["id"] == delay_session:
-                            held.append((route, payload))
-                        else:
-                            route.send(payload)
-                    upstream.on_message(received)
-                    def sending(payload):
-                        sent.append(json.loads(payload))
-                        upstream.send(payload)
-                    route.on_message(sending)
-                await page.route_web_socket("**/native/ws", route_socket)
-                started = time.monotonic()
-                await page.goto(origin + "/native/")
-                await expect(page.get_by_role("button", name="Objective plan · updated", exact=False)).to_be_visible()
-                report["usable_ms"] = round((time.monotonic() - started) * 1000)
-                assert not children(server), "Native route launched a child process"
-                assert not any(item["type"] == "detail" for item in sent)
-                rows = page.get_by_role("navigation", name="Session list", exact=True)
-                await expect(rows.get_by_role("button")).to_have_count(12)
-                await expect(page.locator(".planning-pane")).to_have_count(0)
-
-                draft = page.get_by_label("Discussion draft", exact=True)
-                await draft.fill("Browser draft")
-                await draft.press("End")
-                await draft.press("Enter")
-                await draft.press_sequentially("Second line")
-                await page.evaluate("navigator.clipboard.writeText(' + pasted')")
-                modifier = "Meta" if sys.platform == "darwin" else "Control"
-                await page.keyboard.press(modifier + "+v")
-                await expect(draft).to_have_value("Browser draft\nSecond line + pasted")
-                await page.get_by_role("button", name="Send", exact=True).click()
-                await expect(page.locator("#browser-status")).to_contain_text("Preview only")
-                await expect(draft).to_have_value("Browser draft\nSecond line + pasted")
-                await draft.focus()
-                await page.keyboard.press(modifier + "+a")
-                await page.keyboard.press(modifier + "+c")
-                assert "Second line + pasted" in await page.evaluate("navigator.clipboard.readText()")
-                activity = page.get_by_role("button", name="Activity", exact=True)
-                await activity.click()
-                await expect(draft).to_be_focused()
-                tool = page.get_by_role("button", name="grep · def search · Complete", exact=False)
-                await expect(tool).to_be_visible()
-                assert len([item for item in sent if item["type"] == "detail"]) == 1
-                await tool.click()
-                await expect(draft).to_be_focused()
-                await expect(page.locator(".tool-text").last).to_contain_text("src/search.py:12")
-                await page.get_by_role('region', name='Conversation history', exact=True).evaluate('el => el.scrollTop = el.scrollHeight')
-                await page.get_by_role("button", name="Objective plan · updated", exact=False).click()
-                await page.wait_for_function("Math.abs(document.querySelector('.reading-pane').scrollHeight - document.querySelector('.reading-pane').clientHeight - document.querySelector('.reading-pane').scrollTop) < 3")
-                await expect(draft).to_be_focused()
-                await expect(page.get_by_role("heading", name="Goal", exact=True)).to_be_visible()
-                await page.screenshot(path=artifacts / "discussion-drawers.png")
-                await rows.get_by_role("button", name="Check keyboard navigation").click()
-                await expect(page.locator("#draft-label")).to_contain_text("Check keyboard navigation")
-                await rows.get_by_role("button", name="Plan the search experience").click()
-                await expect(draft).to_have_value("Browser draft\nSecond line + pasted")
-                await expect(tool).to_have_attribute("aria-expanded", "true")
-                assert len([item for item in sent if item["type"] == "detail"]) == 1
-                await rows.get_by_role("button", name="Plan the search experience").focus()
-                await page.keyboard.press("ArrowDown")
-                await expect(rows.get_by_role("button", name="Improve search results")).to_be_focused()
-                await page.keyboard.press("Enter")
-                await expect(page.get_by_role("button", name="Implementation", exact=True)).to_be_visible()
-                await expect(draft).to_be_disabled()
-                await page.get_by_role("button", name="Implementation", exact=True).click()
-                await expect(page.locator(".implementation-workspace")).to_be_visible()
-
-                await rows.get_by_role("button", name="Review a refused action").click()
-                await expect(page.locator('#draft-label')).to_contain_text('Review a refused action')
-                await page.get_by_role("button", name="Activity", exact=True).click()
-                await page.get_by_role("button", name="bash · Confidence 70%", exact=False).click()
-                await expect(page.get_by_text("Sample refusal: no command was executed.", exact=True)).to_be_visible()
-                await page.get_by_role("button", name="Approve", exact=True).click()
-                await expect(page.locator("#browser-status")).to_contain_text("Preview only")
-                assert "Needs attention" in await page.title()
-
-                started = time.monotonic()
-                await rows.get_by_role("button", name="Slop · Long conversation").click()
-                await expect(page.locator(".conversation-message")).to_have_count(80)
-                report["long_history_ms"] = round((time.monotonic() - started) * 1000)
-                await expect(page.get_by_role("button", name="Activity", exact=True)).to_have_count(40)
-                await expect(page.locator(".rich-content table")).to_have_count(40)
-                await expect(page.locator(".rich-content pre code")).to_have_count(40)
-                pane = page.get_by_role("region", name="Conversation history", exact=True)
-                await pane.evaluate("el => el.scrollTop = 0")
-                await page.get_by_role('button', name='Activity', exact=True).first.click()
-                await expect(page.get_by_role('button', name='read · /preview/integrations/tui/src/sos_tui/app.py · Complete', exact=False).first).to_be_visible()
-                assert await pane.evaluate("el => el.scrollTop") < 3
-                await pane.evaluate("el => el.scrollTop = 1000")
-                await page.wait_for_function("document.querySelector('.reading-pane').scrollTop === 1000")
-                await rows.get_by_role("button", name="Check keyboard navigation").click()
-                await expect(page.locator("#draft-label")).to_contain_text("Check keyboard navigation")
-                await rows.get_by_role("button", name="Slop · Long conversation").click()
-                await page.wait_for_function("Math.abs(document.querySelector('.reading-pane').scrollTop - 1000) < 2")
-                await page.get_by_role("button", name="Compaction", exact=False).click()
-                await expect(page.get_by_role("heading", name="Conversation checkpoint")).to_be_visible()
-                before = await pane.evaluate("el => el.scrollTop")
-                await draft.focus()
-                await page.get_by_role("button", name="Compaction", exact=False).click()
-                await expect(draft).to_be_focused()
-                assert abs(await pane.evaluate("el => el.scrollTop") - before) < 3
-                paragraph = page.locator(".conversation-message .rich-content p").last
-                await paragraph.click(click_count=3)
-                await page.keyboard.press(modifier + "+c")
-                assert "Next, compare" in await page.evaluate("navigator.clipboard.readText()")
-
-                for title in ("Sane · Discussion", "Sane · Plan draft"):
-                    await rows.get_by_role("button", name=title).click()
-                    await expect(page.locator("#draft-label")).to_contain_text(title)
-                    if title == "Sane · Discussion":
-                        await expect(page.locator(".planning-pane")).to_have_count(0)
-                        await expect(page.get_by_role("button", name="Objective plan", exact=False)).to_have_count(0)
-                    else:
-                        await expect(page.locator(".planning-pane")).to_be_visible()
-                        assert await page.get_by_role('region', name='Implementation plan content').evaluate('el => el.scrollTop') == 0
-                        await expect(draft).to_be_editable()
-                        await draft.fill("Planning draft stays local")
-                        await page.locator(".planning-pane").get_by_role("button", name="Implement", exact=True).click()
-                        await expect(draft).to_be_focused()
-                        await expect(draft).to_have_value("Planning draft stays local")
-                        await expect(page.locator("#browser-status")).to_contain_text("Preview only")
-                        await page.get_by_role('region', name='Implementation plan content').evaluate('el => el.scrollTop = 0')
-                    for width, height in ((1440, 900), (1100, 720)):
-                        await page.set_viewport_size({"width": width, "height": height})
-                        layout = await page.evaluate("""() => ({
-                            overflow: document.documentElement.scrollWidth > innerWidth,
-                            clipped: [...document.querySelectorAll('.control, textarea')].filter(el => {
-                                const r = el.getBoundingClientRect(); return r.width && (r.right > innerWidth + 1 || r.x < -1 || el.scrollWidth > el.clientWidth + 1);
-                            }).map(el => el.textContent),
-                            historyHeight: document.querySelector('.reading-pane').clientHeight
-                        })""")
-                        assert not layout["overflow"] and not layout["clipped"] and layout["historyHeight"] > 100, layout
-                        if title == 'Sane · Plan draft':
-                            await page.wait_for_function("document.querySelector('.planning-pane .reading-pane').scrollTop === 0")
-                        await page.screenshot(path=artifacts / f"{title.split(' · ')[1].replace(' ', '-')}-{width}.png")
-                await page.set_viewport_size({"width": 1440, "height": 900})
-
-                delay_session = "checks"
-                await rows.get_by_role("button", name="Check keyboard navigation").click()
-                await until(lambda: bool(held), "real delayed state reply")
-                await rows.get_by_role("button", name="Review a refused action").click()
-                await expect(page.locator("#draft-label")).to_contain_text("Review a refused action")
-                for route, payload in held:
-                    route.send(payload)
-                await until(lambda: all(payload in received_frames for _, payload in held), 'delayed reply delivered to the browser')
-                delay_session = None
-                await expect(page.locator("#draft-label")).to_contain_text("Review a refused action")
-                await native_browser_features(page, origin, artifacts)
-                report["browser_features"] = "DOM inputs, limits, isolation, no-upload, history/reload and notification API branches"
-                await native_implementation_features(page, artifacts, sent, report, syntax_gate)
-                await page.get_by_role("button", name="New session", exact=True).click()
-                await expect(page.locator("#draft-label")).to_contain_text("New session 1")
-                await draft.fill("Discard on disconnect")
-                async with page.expect_file_chooser() as chooser:
-                    await page.get_by_role("button", name="Attach files", exact=True).click()
-                await (await chooser.value).set_files({"name": "local.png", "mimeType": "image/png", "buffer": b"not a valid image"})
-                await expect(page.locator('.attachment')).to_have_count(1)
-                await page.evaluate("() => { window.revoked = 0; const revoke = URL.revokeObjectURL.bind(URL); URL.revokeObjectURL = url => { window.revoked++; revoke(url); }; }")
-                connections = len(sockets)
-                await page.get_by_role("button", name="Disconnect preview", exact=True).click()
-                await expect(page.get_by_role("button", name="Restart preview", exact=True)).to_be_visible()
-                await expect(page.locator(".attachment")).to_have_count(0)
-                assert await page.evaluate("revoked") == 1
-                assert len(sockets) == connections
-                await page.get_by_role("button", name="Restart preview", exact=True).click()
-                await expect(page.locator("#draft-label")).to_contain_text("New session 1")
-                await expect(draft).to_have_value("")
-                assert len(sockets) == connections + 1
-                unavailable = await context.new_page()
-                await unavailable.add_init_script("delete window.Notification")
-                await unavailable.goto(origin + "/native/")
-                await expect(unavailable.get_by_role("button", name="Notifications unavailable", exact=True)).to_be_disabled()
-                await unavailable.close()
-                assert not children(server)
-                assert 'terminal' in await (await context.request.get(origin)).text()
-                assert all(url.startswith(origin + "/") or url.startswith(f"blob:{origin}/") for url in requests), requests
-                assert not errors, errors
-                server.terminate()
-                await until(lambda: server.poll() is not None, "native server shutdown")
-                await expect(page.get_by_role("button", name="Restart preview", exact=True)).to_be_visible()
-                report.update(result="passed", errors=errors, requests=sorted(set(requests)), native_child_processes=0,
-                              notifications="Permission/API branches tested; OS delivery unverified")
-                await browser.close()
-        except BaseException:
-            print("Native browser errors:", errors)
-            with suppress(Exception):
-                if page:
-                    await page.screenshot(path=artifacts / "failure.png")
-                    (artifacts / "failure.html").write_text(await page.content())
-            raise
-        finally:
-            if server.poll() is None:
-                server.terminate()
-                server.wait(timeout=10)
-            (artifacts / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps(report, indent=2))
+                assert not sock.exists(), 'The daemon should exit after its final integration closes'
+                print(('Packaged native transport smoke' if native_only else 'Packaged Docker web smoke') +
+                      ' passed: real assets, no demos, bundled daemon auto-start, shared lifetime, keyboard/focus, reload, settings and release; no Node/Python on PATH.')
+            finally:
+                await peer.close()
+                if native:
+                    await native.cleanup()
+                elif process:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
 
 
-if __name__ == "__main__":
-    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(ROOT / "build-ai/playwright"))
-    asyncio.run(asyncio.wait_for(native_smoke() if "--native" in sys.argv else smoke(), timeout=180))
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--executable', type=Path)
+    source.add_argument('--archive', type=Path)
+    parser.add_argument('--native-only', action='store_true', help='Check bundled native binaries without claiming Docker coverage')
+    parser.add_argument('--image', help='Locally built image for a real Docker smoke test')
+    args = parser.parse_args()
+    if args.executable:
+        asyncio.run(smoke(args.executable, native_only=args.native_only, image=args.image))
+    else:
+        archives = [args.archive] if args.archive else list((ROOT / 'build-ai/tui/dist').glob('sos-*.tar.gz'))
+        if len(archives) != 1:
+            parser.error('Specify --archive when multiple platform archives are present.')
+        with tempfile.TemporaryDirectory(prefix='web-bundle-', dir=ROOT / 'build-ai') as extracted:
+            with tarfile.open(archives[0]) as archive:
+                archive.extractall(extracted, filter='data')
+            asyncio.run(smoke(Path(extracted) / 'sos/sos', native_only=args.native_only, image=args.image))
