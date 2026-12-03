@@ -233,11 +233,25 @@ async def smoke(packaged=False, docker_image=None):
                     model_selector = page.get_by_role('button', name='Select model', exact=True)
                     menu = page.get_by_role('menu', name='Models', exact=True)
                     await page.get_by_label('Discussion draft', exact=True).fill('Keep my settings draft')
+                    # Measure after the short-viewport resize has settled, not mid-collapse.
+                    # The observer first schedules a throttled measurement; an empty
+                    # animation list alone does not mean that measurement has run.
+                    await page.locator('.chat-composer-host .ds-resize').evaluate("""async node => {
+                        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                        const token = getComputedStyle(node).getPropertyValue('--resize-stream-throttle').trim();
+                        const throttle = parseFloat(token) * (token.endsWith('ms') ? 1 : 1000);
+                        await new Promise(resolve => setTimeout(resolve, throttle));
+                    }""")
+                    await page.wait_for_function("""() => {
+                        const wrapper = document.querySelector('.chat-composer-host .ds-resize');
+                        return !wrapper.getAnimations().length && wrapper.offsetHeight === wrapper.firstElementChild.offsetHeight;
+                    }""")
                     before_modal = await page.locator('.chat-composer').bounding_box()
                     await sidebar_settings.click()
                     await expect(settings).to_be_visible()
                     assert await settings.evaluate("node => node.matches(':modal')")
-                    assert await page.locator('.chat-composer').bounding_box() == before_modal
+                    after_modal = await page.locator('.chat-composer').bounding_box()
+                    assert after_modal == before_modal, (before_modal, after_modal)
                     # Quiet settings values remain keyboard-operable inside the modal.
                     provider_selector = settings.get_by_role('button', name='Provider', exact=True)
                     await expect(provider_selector).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
@@ -311,8 +325,9 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(history).to_have_attribute('aria-busy', 'false')
                     for target in ('Saved message 10', 'Saved message 0'):
                         await history.focus()
+                        # Home scrolls asynchronously. PageUp during that motion can
+                        # cancel it before reaching the boundary that loads the page.
                         await history.press('Home')
-                        await history.press('PageUp')
                         await expect(page.get_by_text(target, exact=True)).to_be_attached()
                         await expect(history).to_have_attribute('aria-busy', 'false')
                     for target in ('Saved message 29', 'Saved message 39', 'Saved message 48'):
