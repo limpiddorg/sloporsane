@@ -27,6 +27,8 @@ export default {
   base: '/',
   publicDir: false,
   cacheDir: join(build, 'web-frontend/vite-cache'),
+  // The syntax worker loads later; discovering its dependency then reloads the UI.
+  optimizeDeps: { include: ['highlight.js/lib/common'] },
   resolve: { alias: [...svelteAliases,
     { find: 'highlight.js', replacement: join(dependencies, 'highlight.js') },
     { find: '@lucide/svelte', replacement: join(dependencies, '@lucide/svelte/dist/lucide-svelte.js') },

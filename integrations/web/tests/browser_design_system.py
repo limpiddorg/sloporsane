@@ -21,7 +21,8 @@ async def smoke():
         port = reservation.getsockname()[1]
     url = f'http://127.0.0.1:{port}'
     with (ARTIFACTS / 'vite.log').open('w') as log:
-        process = subprocess.Popen(['node', 'integrations/web/frontend/tasks.mjs', 'dev', '--port', str(port)],
+        # A warm optimizer cache can hide dependency discovery that reloads the UI.
+        process = subprocess.Popen(['node', 'integrations/web/frontend/tasks.mjs', 'dev', '--force', '--port', str(port)],
                                    cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             async with ClientSession() as http:
