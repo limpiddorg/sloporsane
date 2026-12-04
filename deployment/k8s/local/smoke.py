@@ -270,6 +270,9 @@ def main():
     else:
         alice_page = change_image(alice, alice_page, alice_name, DAEMON_IMAGE)
         bob_page = change_image(bob, bob_page, bob_name, DAEMON_IMAGE)
+    worker_path = kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'printenv', 'PATH').strip()
+    assert '/data/home/.local/bin' in worker_path.split(':'), worker_path
+    print('Daemon container PATH includes persistent user tools without terminal startup', flush=True)
     assert alice_page['terminal_enabled'] and bob_page['terminal_enabled']
     check_terminal(alice, alice_name, bob_name)
     check_terminal(bob, bob_name, alice_name)
