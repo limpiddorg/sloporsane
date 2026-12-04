@@ -6,6 +6,7 @@ import os
 import shlex
 import subprocess
 import tempfile
+from asyncio import sleep
 from dataclasses import dataclass
 from time import monotonic
 from pathlib import Path
@@ -23,7 +24,7 @@ from textual.widgets import Button, Collapsible, Static, Tab, Tabs
 from textual.widgets._collapsible import CollapsibleTitle
 from textual.widget import Widget
 
-from .client import DaemonClient
+from .client import DaemonClient, RemoteDaemonConfigurationError
 from .daemon_screen import DaemonScreen
 from .daemon_targets import DaemonTargets, remote_url
 from .copied_notice import CopiedNotice
@@ -59,7 +60,7 @@ from .model_screen import ModelScreen
 from .mcps_screen import McpsScreen
 from .permissions_screen import PermissionsScreen
 from .decision_model_screen import DecisionModelScreen
-from .manual_approval import ManualApprovalView, was_ai_refused
+from .manual_approval import CompactActionButton, ManualApprovalView, was_ai_refused
 from .tool_view import ReadView, ToolView
 from .turn_activity import ActivityToggle, TurnActivity
 from .resume_screen import ResumeScreen
@@ -75,6 +76,9 @@ from .permission_card import PermissionCard
 from .question_screen import QuestionScreen
 from .updates import VERSION, latest_update, install_and_restart
 from .update_screen import UpdateScreen
+
+
+REMOTE_RETRY_DELAYS = (0, 2, 5, 10, 15, 15, 15, 15, 15, 15)
 
 
 @dataclass
@@ -233,6 +237,7 @@ class SosApp(App[None]):
         self.daemon_targets = DaemonTargets(socket_path)
         self.daemon_preference_error = None
         self.daemon_screen = None
+        self.remote_retry_panel: Vertical | None = None
         try:
             self.daemon_targets.load()
         except (OSError, ValueError, TypeError):
@@ -909,6 +914,12 @@ class SosApp(App[None]):
             self.set_status("Working…")
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "remote-retry-button":
+            event.stop()
+            if self.remote_retry_panel is not None and not event.button.disabled and not self.connected:
+                event.button.disabled = True
+                self.listen(retry_remote=True)
+            return
         if isinstance(event.button, (ModeButton, ConfirmationBar)):
             event.stop()
             if self.implementation.discussion_preview:
@@ -1521,7 +1532,7 @@ class SosApp(App[None]):
             request_type, session_id, screen = resume_request
             if kind not in ("session.attach_started", "session.history_chunk"):
                 self.resume_requests.pop(event.get("requestId", ""), None)
-            if self.resume_screen is not screen:
+            if screen is not None and self.resume_screen is not screen:
                 return
             if kind == "session.listed":
                 self.resume_screen.set_sessions(event["sessions"])
@@ -1560,6 +1571,7 @@ class SosApp(App[None]):
                     else:
                         if self.daemon_targets.remote:
                             self.session_id = None
+                            self.switch_request = None
                             self.query_one("#message", MessageInput).disabled = False
                             self.set_status("Could not attach · /resume to choose a session")
                         else:
@@ -1681,10 +1693,9 @@ class SosApp(App[None]):
         candidate = None
         handed_off = False
         try:
-            retry = choice == "daemon-retry"
-            remote = targets.remote if retry else choice == "daemon-remote"
-            endpoint = remote_url(targets.endpoint if retry else endpoint) if remote else ""
-            token = (token if not retry else "") if remote else ""
+            remote = choice == "daemon-remote"
+            endpoint = remote_url(endpoint) if remote else ""
+            token = token if remote else ""
             if token and (len(token) != 64 or any(char not in "0123456789abcdef" for char in token)):
                 raise ValueError("Enter a 64-character lowercase hexadecimal daemon token")
             credential = (token or targets.token(endpoint)) if remote else ""
@@ -1728,7 +1739,14 @@ class SosApp(App[None]):
                 await candidate.close()
 
     @work(group="daemon-listener", exclusive=True)
-    async def listen(self, prepared: dict | None = None) -> None:
+    async def listen(self, prepared: dict | None = None, *, retry_remote: bool = False) -> None:
+        if self.remote_retry_panel is not None:
+            panel, self.remote_retry_panel = self.remote_retry_panel, None
+            await panel.remove()
+        if retry_remote:
+            prepared = await self.reconnect_remote()
+            if prepared is None:
+                return
         if prepared is None:
             try:
                 if self.daemon_preference_error:
@@ -1746,8 +1764,47 @@ class SosApp(App[None]):
             prepared = None
             if not retry:
                 return
-            self.set_status("Reconnecting to daemon…")
-            await asyncio.sleep(1)
+            if self.daemon_targets.remote:
+                prepared = await self.reconnect_remote()
+                if prepared is None:
+                    return
+            else:
+                self.set_status("Reconnecting to daemon…")
+                await asyncio.sleep(1)
+
+    async def reconnect_remote(self) -> dict | None:
+        notice = Static(classes="remote-retry")
+        button = CompactActionButton("Retry", id="remote-retry-button")
+        button.display = False
+        panel = Vertical(notice, button, classes="chat-message generation-retry")
+        self.query_one(HistoryViewport).mount_live(panel)
+        limit = len(REMOTE_RETRY_DELAYS)
+        try:
+            for attempt, delay in enumerate(REMOTE_RETRY_DELAYS, start=1):
+                prefix = f"Disconnected · Retry {attempt}/{limit}"
+                for seconds in range(delay, -1, -1):
+                    state = f"Retrying in {seconds}s" if seconds else "Reconnecting…"
+                    status = f"{prefix} · {state}"
+                    self.set_status(status)
+                    notice.update(Text(status, style=f"bold {SLOP_COLOR}"))
+                    if seconds:
+                        await sleep(1)
+                try:
+                    return await self.prepare_daemon(self.client, True, self.mode)
+                except (RemoteDaemonConfigurationError, ValueError, KeyError, TypeError) as error:
+                    self.set_status("Disconnected · /daemon or F2 to configure")
+                    self.append_chat("Connection error", str(error), f"bold {SLOP_COLOR}")
+                    return None
+                except OSError as error:
+                    failure = f"Could not reconnect after {limit} retries. {error}"
+            self.set_status("Disconnected · Retry below the connection error")
+            notice.update(Text("Connection error\n" + failure, style=f"bold {SLOP_COLOR}"))
+            button.display = True
+            self.remote_retry_panel = panel
+            return None
+        finally:
+            if self.remote_retry_panel is not panel:
+                await panel.remove()
 
     async def listen_once(self, prepared: dict | None = None) -> bool:
         client = self.client
@@ -1763,11 +1820,11 @@ class SosApp(App[None]):
             self.starting = False
             self.set_status("Connected")
             entry = self.query_one("#message", MessageInput)
-            entry.disabled = False
-            entry.focus()
+            entry.disabled = bool(self.session_id)
             if self.session_id:
-                await self.send_resume_request("session.attach", self.session_id)
-                entry.disabled = True
+                await self.send_resume_request("session.attach", self.session_id, automatic=remote)
+            else:
+                entry.focus()
             request, self.startup_message = self.startup_message, None
             if request is not None and not remote:
                 await self.dispatch_user_message(request, self.pending_images)
@@ -1776,6 +1833,7 @@ class SosApp(App[None]):
         except asyncio.CancelledError:
             raise
         except (OSError, ValueError, KeyError, TypeError) as error:
+            retry_remote = remote and self.connected and isinstance(error, OSError)
             self.query_one(ImplementationWorkspace).show_loading(False)
             self.history_window.invalidate()
             self.connected = False
@@ -1785,6 +1843,9 @@ class SosApp(App[None]):
             self.turn_navigation.reset()
             self.busy = False
             self.clear_permission_card()
+            if remote and self.question_screen is not None:
+                screen, self.question_screen = self.question_screen, None
+                screen.dismiss(None)
             self.restore_queued_message()
             self.restore_pending_text()
             self.pending_request = None
@@ -1792,7 +1853,7 @@ class SosApp(App[None]):
             self.btw.disconnected()
             self.implementation.finish()
             self.query_one("#message", MessageInput).disabled = not remote
-            self.set_status("Disconnected · /daemon or F2 to retry" if remote else "Disconnected")
+            self.set_status("Disconnected · /daemon or F2 to connect" if remote else "Disconnected")
             if self.resume_screen is not None and self.resume_screen in self.screen_stack:
                 self.resume_screen.attach_failed("Daemon disconnected · Esc Close")
             if self.connect_screen is not None:
@@ -1806,8 +1867,9 @@ class SosApp(App[None]):
                 self.worktree_screen.receive({"type": "request.failed", "error": "Daemon disconnected"})
             if self.permissions_screen is not None:
                 self.permissions_screen.fail("Daemon disconnected")
-            self.append_chat("Connection error", str(error) or type(error).__name__, f"bold {SLOP_COLOR}")
-            return not remote and isinstance(error, OSError)
+            if not retry_remote:
+                self.append_chat("Connection error", str(error) or type(error).__name__, f"bold {SLOP_COLOR}")
+            return retry_remote or (not remote and isinstance(error, OSError))
         finally:
             self.connected = False
             self.resume_transfer = None
@@ -2213,18 +2275,20 @@ class SosApp(App[None]):
             self.connect_screen = None
         await self.reset_session(event).wait()
 
-    async def send_resume_request(self, kind: str, session_id: str = "") -> None:
+    async def send_resume_request(self, kind: str, session_id: str = "", *, automatic: bool = False) -> None:
         self.request_number += 1
         request_id = str(self.request_number)
         if kind == "session.attach":
             self.switch_request = request_id
-        self.resume_requests[request_id] = (kind, session_id, self.resume_screen)
+        self.resume_requests[request_id] = (kind, session_id, None if automatic else self.resume_screen)
         request = {"type": kind, "requestId": request_id}
         if session_id:
             request["sessionId"] = session_id
         try:
             await self.client.send(request)
         except (OSError, ValueError) as error:
+            if automatic:
+                raise
             self.handle_event({"type": "request.failed", "requestId": request_id, "error": str(error)})
 
     async def on_resume_screen_preview_requested(self, event: ResumeScreen.PreviewRequested) -> None:
