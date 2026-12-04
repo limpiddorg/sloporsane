@@ -11,7 +11,7 @@ from textual.widgets import Static
 from .config import ALGAE_MD, BOLD_MD, MUTED_COLOR, SLOP_COLOR, MISC_MD
 from .code_colors import highlighted_lines, ADDED_BACKGROUND, REMOVED_BACKGROUND
 
-from .presentation_diff import HEADER, ChangeZone, change_signs
+from .presentation_diff import ChangeZone, change_signs  # noqa: F401 - re-exported for existing importers
 from .presentation_diff import patch_rows as semantic_patch_rows, change_zones as semantic_change_zones
 
 

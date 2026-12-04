@@ -356,7 +356,6 @@ class SosApp(App[None]):
     def on_mount(self) -> None:
         self._disable_tooltips = True
         self.query_one(MessageInput).focus()
-        self.update_version = None
         self.start_services()
 
     def start_services(self) -> None:

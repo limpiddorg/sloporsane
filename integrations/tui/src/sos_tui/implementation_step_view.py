@@ -13,7 +13,7 @@ from .config import TITLE_MD, MISC_MD
 from .response_markdown import ResponseMarkdown
 from .scan_animation import validation_sweep
 from .tool_view import ReadView, ToolView
-from .turn_activity import TurnActivity, format_duration
+from .turn_activity import TurnActivity
 from .presentation_state import performance_summary, substep_progress, step_progress, construction_state, UNNECESSARY_DESCRIPTION
 
 

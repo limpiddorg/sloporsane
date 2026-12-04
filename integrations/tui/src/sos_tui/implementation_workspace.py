@@ -1,5 +1,4 @@
 """Construction inspection and ordered review, separate from execution progress."""
-from pathlib import PurePosixPath
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
