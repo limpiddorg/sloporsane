@@ -158,7 +158,6 @@ TEST_F(ImplementationWorktreeTest, DirtyBaselineDoesNotTouchUserBranchIndexOrHoo
     EXPECT_FALSE(fs::exists(directory / "hook"));
     EXPECT_EQ(read(repo / ".git/index"), index);
     EXPECT_EQ(git({"--no-optional-locks", "status", "--porcelain=v1"}), status);
-    EXPECT_EQ(read(repo / ".git/index"), index);
     EXPECT_EQ(git({"rev-parse", "HEAD"}), head);
     work.close(); EXPECT_FALSE(fs::exists(checkout));
     EXPECT_TRUE(git({"for-each-ref", "refs/heads/sos/dirty"}).empty());
