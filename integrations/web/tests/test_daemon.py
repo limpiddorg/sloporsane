@@ -245,6 +245,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.until(socket, 'session.attached')
         await socket.send_json({'type': 'integration.close', 'reason': 'unload'})
         await socket.receive(timeout=2)
+        await socket.close()
         # A reload of the same tab within the grace period keeps its daemon integration.
         restored = await self.connect()
         ready = await self.until(restored, 'daemon.ready')
@@ -255,6 +256,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         # A closed tab does not return: its integration is released after the grace period.
         await restored.send_json({'type': 'integration.close', 'reason': 'unload'})
         await restored.receive(timeout=2)
+        await restored.close()
         await self.wait_request('integration.close')
         fresh = await self.connect()
         ready = await self.until(fresh, 'daemon.ready')
