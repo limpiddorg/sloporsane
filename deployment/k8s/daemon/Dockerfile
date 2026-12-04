@@ -17,5 +17,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=build /src/build-ai/bin/sosd /usr/local/bin/sosd
 COPY deployment/k8s/daemon/launch.py /usr/local/lib/sos/launch.py
 ENV HOME=/data/home TMPDIR=/tmp PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ENV PATH="${PATH}:${HOME}/.local/bin"
 USER 10001:10001
 ENTRYPOINT ["python3", "/usr/local/lib/sos/launch.py"]
