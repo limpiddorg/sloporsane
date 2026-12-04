@@ -2,8 +2,8 @@
 
 ## Workflows
 
-`.github/workflows/ci.yml` builds and tests pushes to `main` and `integration/web`,
-as well as pull requests targeting `main`. `.github/workflows/release.yml` builds the
+`.github/workflows/ci.yml` builds and tests pushes to `main`, as well as pull
+requests targeting `main`. `.github/workflows/release.yml` builds the
 exact commit tagged `vMAJOR.MINOR.PATCH` (optionally with a prerelease suffix).
 Both use `.github/actions/build` for native tests, Textual tests, installer tests,
 web protocol and Chromium tests, bundling and real standalone TUI/web startup
