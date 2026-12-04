@@ -17,6 +17,7 @@ from .config import ALGAE_MD, TITLE_MD, TEXT_COLOR, MUTED_COLOR, INPUT_QUOTE_BAC
 from .paste_blocks import Paste, PathPaste, PasteBlock, PasteEdit, compact_paste, expand_range
 from .paste_preview import PastePreview
 from .images import ImagePaste, pasted_paths, clipboard_image, check_budget
+from .inline_quotes import highlight_inline_quotes
 
 
 class MessageInput(TextArea):
@@ -113,18 +114,23 @@ class MessageInput(TextArea):
     def get_line(self, line_index: int):
         line = super().get_line(line_index)
         start = self.document.get_index_from_location((line_index, 0))
-        if self.suggestions is not None and not self._is_quote_row(line_index):
+        quote_row = self._is_quote_row(line_index)
+        end = start + len(line)
+        atoms = [(max(0, block.start - start), min(end, block.end) - start)
+                 for block in self.paste_blocks if block.start < end and block.end > start]
+        if self.suggestions is not None and not quote_row:
             for left, right in skill_reference_spans(line.plain, self.suggestions.skills()):
                 # Preview labels are paste atoms, not editable skill references.
-                if not any(block.start < start + right and block.end > start + left
-                           for block in self.paste_blocks):
+                if not any(a < right and b > left for a, b in atoms):
                     line.stylize(ALGAE_MD, left, right)
-        if not self.show_line_numbers and (line.plain == ">" or line.plain.startswith("> ")):
+        if not self.show_line_numbers and quote_row:
             # Preserve prefix width so editing, hit testing and copying use Markdown positions.
             line.plain = " " + line.plain[1:]
-        for block in self.paste_blocks:
-            if start <= block.start < start + len(line):
-                line.stylize(TITLE_MD, block.start - start, block.end - start)
+            line.stylize(TEXT_COLOR)
+        highlight_inline_quotes(line, unfinished=True, opaque=atoms)
+        for left, right in atoms:
+            if not quote_row or self.show_line_numbers:
+                line.stylize(TITLE_MD, left, right)
         return line
 
     @property
@@ -174,12 +180,12 @@ class MessageInput(TextArea):
             return strip
         theme = self._theme
         base = theme.base_style if theme and theme.base_style is not None else self.rich_style
-        quote_style = Style(color=TEXT_COLOR, bgcolor=INPUT_QUOTE_BACKGROUND_COLOR)
+        quote_style = Style(bgcolor=INPUT_QUOTE_BACKGROUND_COLOR)
         # Preserve selection and cursor backgrounds.
         strip = Strip(Segment(segment.text,
                               (segment.style or Style()) + quote_style
                               if segment.style is None or segment.style.bgcolor == base.bgcolor
-                              else segment.style + Style(color=TEXT_COLOR),
+                              else segment.style,
                               segment.control) for segment in strip)
         prefix = "▌" + " " * (self._visual_prefix_width(offset) - 1)
         band = Strip([Segment(prefix, Style(color=MUTED_COLOR, bgcolor=INPUT_QUOTE_BACKGROUND_COLOR))])
