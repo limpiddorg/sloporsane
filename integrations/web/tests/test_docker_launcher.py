@@ -27,10 +27,12 @@ elif sys.argv[1:3] == ['image', 'inspect']:
     print('sha256:' + 'a' * 64)
 elif sys.argv[1] == 'run':
     Path(os.environ['RUN_READY']).touch()
+    if 'RUN_EXIT' in os.environ:
+        sys.exit(int(os.environ['RUN_EXIT']))
     while True:
         time.sleep(1)
 elif sys.argv[1] == 'stop':
-    pass
+    sys.exit(1 if 'RUN_EXIT' in os.environ else 0)
 else:
     sys.exit(2)
 ''')
@@ -77,6 +79,20 @@ else:
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=15)
+
+    def test_failed_container_start_does_not_block_later_updates(self):
+        # For example, Docker refuses an already allocated port and --rm removes the container.
+        result = subprocess.run([str(native_binary()), 'launch', '--image', 'sos-web:test', '--workspace', str(self.directory),
+                                 '--socket', str(self.directory / 's.sock')], env=dict(self.env, RUN_EXIT='125'),
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 125, result.stderr)
+        self.assertNotIn('Cannot confirm container shutdown', result.stderr)
+        commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
+        self.assertFalse(any(command[0] == 'stop' for command in commands))
+        launches = self.directory / 'state/sos/web'
+        self.assertEqual(list(launches.iterdir()) if launches.exists() else [], [])
+        shutdown = subprocess.run([str(native_binary()), 'shutdown-web'], env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(shutdown.returncode, 0, shutdown.stderr)
 
     def test_remote_docker_is_rejected_before_provisioning_or_startup(self):
         result = subprocess.run([str(native_binary()), 'launch', '--image', 'sos-web:test'],

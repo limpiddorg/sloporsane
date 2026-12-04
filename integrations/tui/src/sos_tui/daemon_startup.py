@@ -9,6 +9,8 @@ import subprocess
 import threading
 from collections.abc import Awaitable, Callable
 
+from .daemon_targets import xdg
+
 
 BUNDLED_DAEMON = Path(__file__).parent / "bin" / "sosd"
 STARTUP_TIMEOUT = 10.0
@@ -24,11 +26,9 @@ def daemon_log_path() -> Path:
 
 async def connect_or_start(connect: Callable[[], Awaitable[None]], socket_path: str) -> None:
     def check_update():
-        data = Path(os.environ.get("XDG_DATA_HOME", ""))
-        if not data.is_absolute():
-            data = Path.home() / ".local/share"
-        if (data / "sos/app/.install.lock/activating").exists():
-            raise ConnectionError("SOS is updating. Wait for installation to finish.")
+        lock = xdg("XDG_DATA_HOME", ".local/share") / "app/.install.lock"
+        if (lock / "activating").exists():
+            raise ConnectionError(f"SOS is updating. Wait for installation to finish. If no installation is running, remove {lock}")
 
     check_update()
     try:

@@ -27,6 +27,8 @@ std::filesystem::path PathResolution::sessionsDirectory() { return stateDirector
 std::filesystem::path PathResolution::daemonLog() { return stateDirectory() / "sosd.log"; }
 std::filesystem::path PathResolution::installedAppsDirectory() { return dataDirectory() / "app"; }
 std::filesystem::path PathResolution::updatesDirectory() { return stateDirectory() / "updates"; }
+std::filesystem::path PathResolution::updateActivationMarker() { return installedAppsDirectory() / ".install.lock/activating"; }
+std::filesystem::path PathResolution::webLaunchesDirectory() { return stateDirectory() / "web"; }
 std::filesystem::path PathResolution::managedToolsDirectory() { return dataDirectory() / "bin"; }
 std::filesystem::path PathResolution::snapshotsDirectory() { return dataDirectory() / "snapshots"; }
 std::filesystem::path PathResolution::worktreesDirectory() { return dataDirectory() / "worktrees"; }

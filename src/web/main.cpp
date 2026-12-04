@@ -88,6 +88,7 @@ int main(int argc, char** argv) {
         config.bind = settings.value("bind", "0.0.0.0");
         config.port = port(std::to_string(settings.value("port", 8000)));
         config.controlPort = port(std::to_string(settings.value("controlPort", 0)), true);
+        config.unloadGrace = std::chrono::milliseconds(settings.value("unloadGraceMs", 10000));
         server = std::make_unique<WebServer>(io, std::move(config));
         net::co_spawn(io, server->run(), [&](std::exception_ptr error) {
             if (error && !stopping) { exitCode = 1; io.stop(); }

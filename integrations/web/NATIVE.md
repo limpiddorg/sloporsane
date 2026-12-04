@@ -51,10 +51,17 @@ integration. Accepted mutations are never replayed. A slow browser is disconnect
 without blocking heartbeat processing. No offline event log is accumulated.
 
 Release is explicit. `integration.close` releases only the requesting tab's
-integration. Shutdown closes the web-owned connections, never another client's
+integration. Leaving or closing a connected tab asks through the browser's native
+unload confirmation; after confirmation, `pagehide` sends `integration.close` with
+`reason: "unload"`. The browser cannot distinguish a reload from a close, so the
+server keeps that integration for a 10-second grace period: the same tab identity
+returning within it resumes, otherwise it is released. Browsers show the native
+confirmation only after user interaction with the page; without it, the release is
+still sent. Shutdown closes the web-owned connections, never another client's
 connection or the shared daemon process. The daemon still applies its own
 attachment lease and cancellation rules. Duplicate concurrent tab identities are
-rejected; at most 32 integrations are retained until release or shutdown. Loss of
+rejected; at most 32 integrations are retained until release or shutdown. A tab
+that crashes without unloading keeps its integration until shutdown. Loss of
 the container/relay loses those integrations; it must not be presented as a
 successful resume of an unacknowledged mutation.
 
@@ -77,8 +84,10 @@ keys mode 0600 under `$XDG_STATE_HOME/sos/web/`. Normal shutdown removes them;
 an uncatchable crash can leave private files there. Certificates expire after
 seven days; restart `sos web` for new credentials rather than disable verification.
 
-The relay listens on a dedicated ephemeral IPv4 port reachable from Docker
-(`0.0.0.0` on the host). This is not a plaintext or unauthenticated daemon port:
+The relay and host update control listen on dedicated ephemeral IPv4 ports reachable
+from Docker: `127.0.0.1` on macOS, where Docker Desktop and OrbStack forward
+`host.docker.internal` to host loopback, and `0.0.0.0` on Linux, where containers
+reach the bridge gateway. These are not plaintext or unauthenticated daemon ports:
 connections lacking this launch's client certificate cannot reach the Unix socket.
 The browser port is published only on `127.0.0.1`. The container is read-only,
 uses the invoking user's UID/GID, drops capabilities and has no Docker socket.
@@ -117,7 +126,7 @@ Construction, read-only review and explicit human import remain distinct.
 Historical views use daemon snapshots with no checkout fallback.
 
 Tab identity and update-return metadata live in sessionStorage. Drafts and attachment bytes remain in
-page memory: reload warns before discarding unsent data. Ordinary socket disconnection does not.
+page memory: leaving or reloading a connected tab asks for native confirmation. Ordinary socket disconnection does not.
 Sending clears only the acknowledged draft, not subsequent typing. Review drafts
 survive tab switches. Saved image metadata remains escaped filename/type labels.
 Queued messages dispatch only on successful terminal execution/summary events,
@@ -150,7 +159,10 @@ activation marker prevents new web launches and automatic daemon starts during
 switching. Registered launchers in the current XDG state profile are stopped over
 authenticated control, never by signalling a stored PID. Shutdown waits for their
 containers; an unconfirmed container shutdown blocks activation and leaves explicit
-manual-cleanup diagnostics. The installer then stops the user's exact `sos`/`sosd`
+manual-cleanup diagnostics. A container that already exited, for example because its
+port was taken, is gone (`--rm`) and never counts as an unconfirmed shutdown. If an
+interrupted installer leaves the activation marker, startup errors name the
+`.install.lock` directory to remove once no installation is running. The installer then stops the user's exact `sos`/`sosd`
 process names and atomically switches the launcher. Only the initiating web launch
 is restarted. Separate custom XDG profiles are not enumerated as web launchers.
 

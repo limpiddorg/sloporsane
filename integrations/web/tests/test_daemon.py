@@ -28,7 +28,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.session = {'id': 'a' * 32, 'title': 'Saved conversation', 'mode': 'sane'}
         self.server = await asyncio.start_unix_server(self.accept, path=self.path)
         self.addAsyncCleanup(self.stop_daemon)
-        self.native = NativeWebServer(Path(self.directory) / 'native', self.path, self.directory)
+        self.native = NativeWebServer(Path(self.directory) / 'native', self.path, self.directory, unload_grace_ms=500)
         self.addAsyncCleanup(self.native.cleanup)
         await self.native.start()
         self.origin = self.native.public_url
@@ -236,6 +236,38 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.until(socket, 'session.attached')
         self.assertEqual(sum(item['type'] == 'session.history' for item in self.requests), 1)
         self.assertFalse(any(item['type'] in ('session.attach', 'worktree.switch', 'message.send') for item in self.requests))
+        await socket.close()
+
+    async def test_unload_release_resumes_on_reload_and_closes_after_grace(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await socket.send_json({'type': 'session.attach', 'requestId': 'attach', 'sessionId': self.session['id']})
+        await self.until(socket, 'session.attached')
+        await socket.send_json({'type': 'integration.close', 'reason': 'unload'})
+        await socket.receive(timeout=2)
+        # A reload of the same tab within the grace period keeps its daemon integration.
+        restored = await self.connect()
+        ready = await self.until(restored, 'daemon.ready')
+        self.assertEqual(ready['session']['id'], self.session['id'])
+        await asyncio.sleep(1)
+        self.assertNotIn('integration.close', [item['type'] for item in self.requests])
+        self.assertEqual(len(self.writers), 1)
+        # A closed tab does not return: its integration is released after the grace period.
+        await restored.send_json({'type': 'integration.close', 'reason': 'unload'})
+        await restored.receive(timeout=2)
+        await self.wait_request('integration.close')
+        fresh = await self.connect()
+        ready = await self.until(fresh, 'daemon.ready')
+        self.assertIsNone(ready['session'])
+        self.assertEqual(len(self.writers), 2)
+        await fresh.close()
+
+    async def test_invalid_release_is_rejected_without_closing(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await socket.send_json({'type': 'integration.close', 'reason': 'other'})
+        self.assertEqual((await self.until(socket, 'request.failed'))['error'], 'Invalid browser request.')
+        self.assertNotIn('integration.close', [item['type'] for item in self.requests])
         await socket.close()
 
     async def test_slow_browser_is_disconnected_without_losing_daemon_heartbeats(self):

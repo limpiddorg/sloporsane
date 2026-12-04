@@ -15,6 +15,8 @@ struct WebConfig {
     std::string bind = "0.0.0.0";
     unsigned short port = 8000;
     unsigned short controlPort = 0;
+    // A page unload may be a reload: keep its integration briefly for the same tab.
+    std::chrono::milliseconds unloadGrace = 10s;
 };
 // Typed projections of the protocol fields owned by the bridge. The remaining
 // daemon document is retained verbatim for forwarding, never used as local state.
@@ -78,6 +80,7 @@ public:
     void release();
     void stop();
     bool closed = false, occupied = false;
+    std::shared_ptr<net::steady_timer> pendingRelease;
 private:
     net::awaitable<Json> receive();
     net::awaitable<void> listen();

@@ -10,6 +10,7 @@ public:
     void shutdown();
 private:
     net::awaitable<void> handle(Tcp::socket socket);
+    void releaseAfterUnload(const std::string& identity, const std::shared_ptr<BrowserIntegration>& integration);
     net::io_context& io;
     WebConfig config;
     ssl::context tls{ssl::context::tls_client};

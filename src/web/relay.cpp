@@ -30,7 +30,7 @@ net::awaitable<bool> tryConnect(Unix::socket& socket, const std::string& path) {
     co_return false;
 }
 net::awaitable<void> connectDaemon(Unix::socket& socket, const RelayConfig& config) {
-    if (updateActivating()) throw std::runtime_error("SOS is updating");
+    if (updateActivating()) throw std::runtime_error(updateActivatingMessage());
     if (co_await tryConnect(socket, config.socket)) co_return;
     if (config.daemon.empty()) throw std::runtime_error("Daemon is unavailable");
     const auto deadline = std::chrono::steady_clock::now() + 10s;
@@ -52,7 +52,7 @@ net::awaitable<void> connectDaemon(Unix::socket& socket, const RelayConfig& conf
     std::filesystem::create_directories(logPath.parent_path());
     Descriptor log{open(logPath.c_str(), O_CREAT | O_APPEND | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600)};
     if (log.value < 0) throw std::runtime_error("Cannot open daemon log");
-    if (updateActivating()) throw std::runtime_error("SOS is updating");
+    if (updateActivating()) throw std::runtime_error(updateActivatingMessage());
     spawnProcess({config.daemon.string(), config.socket}, log.value, true);
     // The launcher reaps exited children. A live daemon belongs to all integrations,
     // not to this relay; relay shutdown must never terminate a shared daemon.

@@ -6,7 +6,7 @@
 namespace sos::web {
 class HostControl {
 public:
-    HostControl(net::io_context& io, const std::filesystem::path& credentials,
+    HostControl(net::io_context& io, const std::string& bind, const std::filesystem::path& credentials,
         std::filesystem::path state, std::filesystem::path helper, std::string version,
         std::function<void()> stop);
     net::awaitable<void> run();
@@ -30,5 +30,7 @@ net::awaitable<Json> controlRequest(ssl::context& tls, std::string host,
     unsigned short port, Json request);
 bool shutdownWebLaunchers();
 bool updateActivating();
+// Names the marker so an interrupted installation can be recovered manually.
+std::string updateActivatingMessage();
 }
 #endif

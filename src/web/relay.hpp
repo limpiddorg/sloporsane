@@ -6,7 +6,7 @@ struct RelayConfig {
     std::filesystem::path credentials;
     std::string socket;
     std::filesystem::path daemon;
-    std::string bind = "0.0.0.0";
+    std::string bind = "127.0.0.1";
     unsigned short port = 0;
 };
 class Relay {

@@ -135,7 +135,7 @@ if [[ "$web" == yes ]]; then
     packaged_version=$(< "$destination/sos/_internal/sos_tui/VERSION")
     [[ "${packaged_version#v}" == "${version#v}" ]] || fail "Archive version differs from the confirmed release."
     image=$(< "$destination/sos/_internal/sos_web/WEB_IMAGE")
-    [[ "$image" =~ ^ghcr\.io/limpiddorg/sos-web@sha256:[a-f0-9]{64}$ ]] || fail "Archive has no pinned release image."
+    [[ "$image" =~ ^ghcr\.io/[a-z0-9._-]+/sos-web@sha256:[a-f0-9]{64}$ ]] || fail "Archive has no pinned release image."
     phase pulling-image
     "$native" prepare-image --image "$image" || fail "Cannot prepare the release web image. Current SOS instances were not stopped."
 fi

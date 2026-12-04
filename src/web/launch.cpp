@@ -40,6 +40,12 @@ pid_t spawnProcess(const std::vector<std::string>& arguments, int output, bool d
     return child;
 }
 namespace {
+#ifdef __linux__
+constexpr const char* CONTAINER_REACHABLE_BIND = "0.0.0.0";
+#else
+// Docker Desktop and OrbStack forward host.docker.internal to host loopback.
+constexpr const char* CONTAINER_REACHABLE_BIND = "127.0.0.1";
+#endif
 struct CommandResult { int status; std::string output; };
 CommandResult command(const std::vector<std::string>& arguments, std::chrono::seconds timeout = 30s) {
     int descriptors[2];
@@ -81,7 +87,7 @@ struct LaunchDirectory {
     std::filesystem::path path;
     bool retained = false;
     LaunchDirectory() {
-        auto base = PathResolution::stateDirectory() / "web";
+        auto base = PathResolution::webLaunchesDirectory();
         std::filesystem::create_directories(base);
         std::filesystem::permissions(base, std::filesystem::perms::owner_all);
         auto pattern = (base / "launch-XXXXXX").string();
@@ -114,7 +120,7 @@ std::string dockerImage(const std::string& reference) {
 }
 }
 int launch(const LaunchConfig& config) {
-    if (updateActivating()) throw std::runtime_error("SOS is updating. Wait for installation to finish.");
+    if (updateActivating()) throw std::runtime_error(updateActivatingMessage());
     const auto workspace = std::filesystem::canonical(config.workspace);
     if (!std::filesystem::is_directory(workspace)) throw std::invalid_argument("Workspace must be a directory");
     const auto socket = std::filesystem::absolute(config.socket).string();
@@ -132,8 +138,10 @@ int launch(const LaunchConfig& config) {
         if (!output) throw std::runtime_error("Cannot write private update configuration");
         if (config.updateState.empty()) spawnProcess({config.updateHelper.string(), "_web-update", "check", (updateState / "config.json").string()}, -1, true);
     }
-    HostControl control(io, directory.path / "host", updateState, config.updateHelper, config.version, [&] { io.stop(); });
-    Relay relay(io, {directory.path / "host", socket, config.daemon});
+    HostControl control(io, CONTAINER_REACHABLE_BIND, directory.path / "host", updateState, config.updateHelper, config.version, [&] { io.stop(); });
+    // Linux containers reach the host through the bridge gateway, not host loopback.
+    // Both listeners require this launch's client certificate before any operation.
+    Relay relay(io, {directory.path / "host", socket, config.daemon, CONTAINER_REACHABLE_BIND});
     const auto origin = "http://127.0.0.1:" + std::to_string(config.port);
     const Json settings{{"credentials", "/run/sos-web"}, {"assets", "/app/assets"}, {"origin", origin},
         {"workspace", workspace.string()}, {"relayHost", "host.docker.internal"}, {"relayPort", relay.port()}, {"controlPort", control.port()}};
@@ -158,7 +166,7 @@ int launch(const LaunchConfig& config) {
     net::signal_set signals(io, SIGINT, SIGTERM, SIGCHLD);
     // Registration precedes this check: shutdown either sees this launch, or the
     // activation marker prevents it from creating a container after enumeration.
-    if (updateActivating()) throw std::runtime_error("SOS is updating. Wait for installation to finish.");
+    if (updateActivating()) throw std::runtime_error(updateActivatingMessage());
     const auto container = spawnProcess(arguments);
     int exitCode = 0;
     bool containerExited = false;
@@ -183,8 +191,9 @@ int launch(const LaunchConfig& config) {
     std::cout << "Starting SOS web at " << origin << "\nPress Ctrl+C to stop the web container and host relay.\n" << std::flush;
     io.run();
     // Only the uniquely named container belongs to this launch. Never stop sosd or a TUI.
-    bool stopped = containerExited && exitCode == 0;
-    try { stopped = command({"docker", "stop", "--time", "3", name}, 10s).status == 0 || stopped; } catch (...) {}
+    // An exited --rm container no longer exists, whatever its exit status.
+    bool stopped = containerExited;
+    if (!stopped) try { stopped = command({"docker", "stop", "--time", "3", name}, 10s).status == 0; } catch (...) {}
     if (!stopped) {
         directory.retained = true;
         std::ofstream(directory.path / "shutdown-failed") << name << '\n';

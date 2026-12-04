@@ -18,11 +18,15 @@ std::string phase(const std::filesystem::path& state) {
 }
 }
 bool updateActivating() {
-    return std::filesystem::exists(PathResolution::installedAppsDirectory() / ".install.lock/activating");
+    return std::filesystem::exists(PathResolution::updateActivationMarker());
 }
-HostControl::HostControl(net::io_context& io, const std::filesystem::path& credentials,
+std::string updateActivatingMessage() {
+    return "SOS is updating. Wait for installation to finish. If no installation is running, remove "
+        + PathResolution::updateActivationMarker().parent_path().string();
+}
+HostControl::HostControl(net::io_context& io, const std::string& bind, const std::filesystem::path& credentials,
     std::filesystem::path state, std::filesystem::path helper, std::string version, std::function<void()> stop)
-    : io(io), acceptor(io, Tcp::endpoint(Tcp::v4(), 0)), state(std::move(state)), helper(std::move(helper)),
+    : io(io), acceptor(io, Tcp::endpoint(net::ip::make_address(bind), 0)), state(std::move(state)), helper(std::move(helper)),
       version(std::move(version)), stop(std::move(stop)) {
     configureTls(tls, credentials, true);
 }
@@ -110,7 +114,7 @@ net::awaitable<Json> controlRequest(ssl::context& tls, std::string host, unsigne
     co_return parseMessage(buffer);
 }
 bool shutdownWebLaunchers() {
-    const auto directory = PathResolution::stateDirectory() / "web";
+    const auto directory = PathResolution::webLaunchesDirectory();
     if (!std::filesystem::exists(directory)) return true;
     for (const auto& entry : std::filesystem::directory_iterator(directory)) {
         if (std::filesystem::exists(entry.path() / "shutdown-failed")) return false;

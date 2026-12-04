@@ -97,6 +97,10 @@ export class DaemonConnection {
     this.rejectPending(); this.transfers.clear();
   }
   release() { this.socket?.send(JSON.stringify({ type: 'integration.close' })); }
+  /** The server keeps the integration briefly, so a reload of the same tab resumes it. */
+  releaseOnUnload() {
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: 'integration.close', reason: 'unload' }));
+  }
   private rejectPending() {
     for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(new Error('Connection lost. Request outcome may be unknown; inspect before retrying.')); }
     this.pending.clear();

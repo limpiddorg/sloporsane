@@ -115,7 +115,7 @@ class DaemonStartupTest(unittest.IsolatedAsyncioTestCase):
         marker = self.root / 'data/sos/app/.install.lock/activating'
         marker.parent.mkdir(parents=True)
         marker.touch()
-        with self.assertRaisesRegex(ConnectionError, 'SOS is updating'):
+        with self.assertRaisesRegex(ConnectionError, 'SOS is updating.*remove .*/sos/app/.install.lock$'):
             await self.client().connect()
         self.assertEqual(self.processes, [])
         marker.unlink()

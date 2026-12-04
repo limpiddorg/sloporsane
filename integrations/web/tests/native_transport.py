@@ -25,7 +25,7 @@ def free_port():
 
 
 class NativeWebServer:
-    def __init__(self, directory, socket_path, workspace, *, port=None, binary=None, daemon=None, env=None):
+    def __init__(self, directory, socket_path, workspace, *, port=None, binary=None, daemon=None, env=None, unload_grace_ms=None):
         self.directory = Path(directory)
         self.socket_path = str(socket_path)
         self.workspace = str(workspace)
@@ -35,6 +35,7 @@ class NativeWebServer:
         self.binary = binary or native_binary()
         self.daemon = daemon
         self.env = env
+        self.unload_grace_ms = unload_grace_ms
         self.relay = self.server = None
         self.logs = []
 
@@ -63,9 +64,12 @@ class NativeWebServer:
         assert line.startswith(b'Relay port: '), (line, (self.directory / 'relay.log').read_text())
         self.relay_port = int(line.split(b': ')[1])
         config = self.directory / 'web.json'
-        config.write_text(json.dumps({'credentials': str(credentials / 'client'), 'assets': str(self.assets),
-                                      'origin': self.public_url, 'workspace': self.workspace, 'relayHost': '127.0.0.1',
-                                      'relayPort': self.relay_port, 'bind': '127.0.0.1', 'port': self.port}))
+        settings = {'credentials': str(credentials / 'client'), 'assets': str(self.assets),
+                    'origin': self.public_url, 'workspace': self.workspace, 'relayHost': '127.0.0.1',
+                    'relayPort': self.relay_port, 'bind': '127.0.0.1', 'port': self.port}
+        if self.unload_grace_ms is not None:
+            settings['unloadGraceMs'] = self.unload_grace_ms
+        config.write_text(json.dumps(settings))
         web_log = (self.directory / 'web.log').open('w')
         self.logs.append(web_log)
         self.server = await asyncio.create_subprocess_exec(str(self.binary), 'serve', '--config', str(config),

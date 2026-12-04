@@ -18,6 +18,8 @@ struct PathResolution {
     static std::filesystem::path daemonLog();
     static std::filesystem::path installedAppsDirectory();
     static std::filesystem::path updatesDirectory();
+    static std::filesystem::path updateActivationMarker();
+    static std::filesystem::path webLaunchesDirectory();
     static std::filesystem::path managedToolsDirectory();
     static std::filesystem::path snapshotsDirectory();
     static std::filesystem::path worktreesDirectory();

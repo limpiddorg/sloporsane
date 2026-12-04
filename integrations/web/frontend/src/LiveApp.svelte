@@ -198,8 +198,12 @@
     } } finally { dispatching = false; }
   }
   function beforeUnload(event: BeforeUnloadEvent) {
-    if (!reloadConfirmed && (draft || attachments.length || queued || Object.values(reviewDrafts).some(Boolean) || Object.values(btwDrafts).some(Boolean))) { event.preventDefault(); event.returnValue = ''; }
+    // Leaving disconnects this tab from sosd, so the browser asks natively before closing.
+    if (!reloadConfirmed && (live.connected || draft || attachments.length || queued || Object.values(reviewDrafts).some(Boolean) || Object.values(btwDrafts).some(Boolean))) { event.preventDefault(); event.returnValue = ''; }
   }
+  // pagehide follows only a confirmed unload; a reload of this tab resumes within the server grace period.
+  function pageHide() { connection.releaseOnUnload(); }
+  function pageShow(event: PageTransitionEvent) { if (event.persisted) start(); }
   $effect(() => { document.title = `${live.running ? '[Running] ' : ''}${live.session?.title ?? 'New session'} · SOS`; });
   $effect(() => {
     const id = live.session?.id;
@@ -435,7 +439,7 @@
   }
 </script>
 
-<svelte:window onkeydown={keydown} onbeforeunload={beforeUnload} onfocusin={event => focused = event.target as HTMLElement} />
+<svelte:window onkeydown={keydown} onbeforeunload={beforeUnload} onpagehide={pageHide} onpageshow={pageShow} onfocusin={event => focused = event.target as HTMLElement} />
 <main class="native-shell live-shell">
   <ConfirmDialog />
   {#if feature === 'permissions'}<PermissionsDialog {connection} info={live.info} onclose={() => feature = ''} />

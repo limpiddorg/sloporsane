@@ -71,6 +71,17 @@ WebServer::WebServer(net::io_context& io, WebConfig config)
     acceptor.bind(endpoint);
     acceptor.listen(16);
 }
+void WebServer::releaseAfterUnload(const std::string& identity, const std::shared_ptr<BrowserIntegration>& integration) {
+    auto timer = std::make_shared<net::steady_timer>(io, config.unloadGrace);
+    integration->pendingRelease = timer;
+    timer->async_wait([this, identity, weak = std::weak_ptr(integration)](boost::system::error_code error) {
+        const auto integration = weak.lock();
+        if (error || !integration || integration->occupied) return;
+        integration->release();
+        const auto found = clients.find(identity);
+        if (found != clients.end() && found->second == integration) clients.erase(found);
+    });
+}
 void WebServer::shutdown() {
     boost::system::error_code ignored;
     acceptor.close(ignored);
@@ -162,6 +173,8 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
     auto integration = starting ? std::make_shared<BrowserIntegration>(io, tls, config) : found->second;
     clients[identity] = integration;
     integration->occupied = true;
+    // The same tab returned within the unload grace period: this was a reload.
+    if (integration->pendingRelease) { integration->pendingRelease->cancel(); integration->pendingRelease.reset(); }
     bool failed = false;
     if (starting) {
         try { co_await integration->start(); }
@@ -181,8 +194,9 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
             try {
                 value = parseMessage(text);
                 if (value.is_object() && value.value("type", "") == "integration.close") {
-                    integration->release();
-                    clients.erase(identity);
+                    if (value.size() == 2 && value.value("reason", "") == "unload") releaseAfterUnload(identity, integration);
+                    else if (value.size() == 1) { integration->release(); clients.erase(identity); }
+                    else throw std::invalid_argument("Invalid integration release");
                     break;
                 }
                 integration->request(value);
