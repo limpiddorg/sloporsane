@@ -218,8 +218,15 @@ then `Reconnecting…`. It disappears on recovery. Escape still cancels while
 waiting. After ten failed retries, the spinner stops and the final error appears
 under Activity; the submitted message remains in chat, not the composer.
 Permanent errors are not retried. Titles, recaps, compactions and TUI/daemon
-disconnections do not use this mechanism. Retry/failure notices are live-only,
+disconnections do not retry model calls. Retry/failure notices are live-only,
 not added to model context or persistent history.
+
+If an established remote daemon connection drops, the TUI retries the same
+endpoint automatically with the same ten-attempt schedule. One `Disconnected`
+notice shows the attempt and countdown, then clears on reconnection. The TUI
+reattaches the open session without resending the draft or replaying the turn.
+If all ten attempts fail, the `Retry` button below the error starts another
+batch. Use `/daemon` or F2 to choose a daemon or correct its configuration.
 
 Catalog reads also retry: a network outage shows `Connection problem`, not an
 image-support error. A fetched catalog without capability declaration remains

@@ -21,6 +21,10 @@ class DirectWebSocket(connect):
         return exc
 
 
+class RemoteDaemonConfigurationError(ConnectionError):
+    """The remote connection needs a configuration change, not another retry."""
+
+
 class DaemonClient:
     def __init__(self, socket_path: str, *, endpoint: str = "", token: str = "") -> None:
         self.socket_path = socket_path
@@ -42,16 +46,17 @@ class DaemonClient:
                         open_timeout=5, close_timeout=1, max_size=MAX_MESSAGE, compression=None,
                     )
                 except ssl.SSLCertVerificationError:
-                    raise ConnectionError(
+                    raise RemoteDaemonConfigurationError(
                         "Daemon TLS certificate could not be verified. Check the hostname and certificate trust."
                     ) from None
                 except InvalidStatus as error:
                     status = error.response.status_code
                     if status in (401, 403):
-                        raise ConnectionError("Daemon rejected the bearer token. Check the token and try again.") from None
-                    raise ConnectionError(f"Daemon refused the WebSocket upgrade (HTTP {status}). Check the URL and proxy.") from None
+                        raise RemoteDaemonConfigurationError("Daemon rejected the bearer token. Check the token and try again.") from None
+                    failure = ConnectionError if status in (408, 429) or 500 <= status < 600 else RemoteDaemonConfigurationError
+                    raise failure(f"Daemon refused the WebSocket upgrade (HTTP {status}). Check the URL and proxy.") from None
                 except ssl.SSLError:
-                    raise ConnectionError("Could not establish TLS with the daemon. Check the URL and TLS configuration.") from None
+                    raise RemoteDaemonConfigurationError("Could not establish TLS with the daemon. Check the URL and TLS configuration.") from None
                 except (OSError, WebSocketException, ValueError):
                     raise ConnectionError("Could not connect to the remote daemon. Check the URL and that the service is running.") from None
                 await self.handshake()

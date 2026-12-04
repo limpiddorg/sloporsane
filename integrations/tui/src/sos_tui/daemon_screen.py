@@ -34,8 +34,6 @@ class DaemonScreen(DialogScreen):
         status = "Current" if self.connected else "Last used"
         modes = [Option(dialog_row("Local", "" if self.remote else status), id="daemon-local"),
                  Option(dialog_row("Remote", status if self.remote else ""), id="daemon-remote")]
-        if not self.connected:
-            modes.append(Option(dialog_row("Retry last connection"), id="daemon-retry"))
         with Vertical(classes="popup-dialog"):
             yield Static("Select a daemon", id="daemon-title", classes="popup-heading")
             with Vertical(id="daemon-picker", classes="popup-picker"):
@@ -74,7 +72,7 @@ class DaemonScreen(DialogScreen):
             return
         if event.option_id == "daemon-remote":
             self.show_form(True)
-        elif event.option_id in ("daemon-local", "daemon-retry"):
+        elif event.option_id == "daemon-local":
             self.connect(event.option_id)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:

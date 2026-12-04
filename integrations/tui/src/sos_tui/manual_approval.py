@@ -17,28 +17,32 @@ APPROVAL_BACKGROUND = Color.parse(BACKGROUND_COLOR).blend(Color.parse(MUTED_COLO
 APPROVAL_HOVER_BACKGROUND = Color.parse(BACKGROUND_COLOR).blend(Color.parse(MUTED_COLOR), 0.30).hex
 
 
+class CompactActionButton(Button):
+    DEFAULT_CSS = f"""
+    CompactActionButton.-style-default {{ height: 1; min-width: 0; width: auto; margin: 0;
+        border: none; padding: 0 1; }}
+    CompactActionButton.-style-default, CompactActionButton.-style-default:hover,
+    CompactActionButton.-style-default:focus, CompactActionButton.-style-default:disabled {{
+        background: {APPROVAL_BACKGROUND}; color: {ALGAE_MD};
+        background-tint: transparent; tint: transparent; text-style: bold; text-opacity: 1; opacity: 1;
+    }}
+    CompactActionButton.-style-default:hover {{ background: {APPROVAL_HOVER_BACKGROUND}; }}
+    CompactActionButton.-style-default:focus {{
+        background: {DEPTH_MD}; color: {TEXT_COLOR}; text-style: bold;
+    }}
+    """
+
+    def __init__(self, label="", **kwargs):
+        super().__init__(label, compact=True, **kwargs)
+        self.active_effect_duration = 0
+
+
 class ManualApprovalView(ChatCollapsible):
     DEFAULT_CSS = f"""
     ManualApprovalView > CollapsibleTitle {{ color: {SLOP_COLOR}; }}
     ManualApprovalView.approved > CollapsibleTitle {{ color: {SANE_COLOR}; }}
-    ManualApprovalView Button.approval-action {{ height: 1; min-width: 0; width: auto; margin: 0;
-        border: none; padding: 0 1; }}
-    ManualApprovalView Button.approval-action,
-    ManualApprovalView Button.approval-action:hover,
-    ManualApprovalView Button.approval-action:focus,
-    ManualApprovalView Button.approval-action:disabled {{
-        background: {APPROVAL_BACKGROUND}; color: {ALGAE_MD};
-        background-tint: transparent; tint: transparent; text-style: bold; text-opacity: 1; opacity: 1;
-    }}
-    ManualApprovalView.approved Button.approval-action,
-    ManualApprovalView.approved Button.approval-action:hover,
-    ManualApprovalView.approved Button.approval-action:focus,
-    ManualApprovalView.approved Button.approval-action:disabled {{ color: {SLOP_COLOR}; }}
-    ManualApprovalView Button.approval-action:hover {{ background: {APPROVAL_HOVER_BACKGROUND}; }}
-    ManualApprovalView Button.approval-action:focus,
-    ManualApprovalView.approved Button.approval-action:focus {{
-        background: {DEPTH_MD}; color: {TEXT_COLOR}; text-style: bold;
-    }}
+    ManualApprovalView.approved CompactActionButton.-style-default {{ color: {SLOP_COLOR}; }}
+    ManualApprovalView.approved CompactActionButton.-style-default:focus {{ color: {TEXT_COLOR}; }}
     ManualApprovalView .approval-error {{ height: auto; color: {SLOP_COLOR}; }}
     """
 
@@ -121,8 +125,7 @@ class ManualApprovalView(ChatCollapsible):
         if event.collapsible is not self or self.collapsed:
             return
         if self.button is None:
-            self.button = Button(classes="approval-action", compact=True)
-            self.button.active_effect_duration = 0
+            self.button = CompactActionButton(classes="approval-action")
             self.update_button()
             await self.query_one(Collapsible.Contents).mount(self.button, before=self.error)
         if not self.details_loaded and not self.detail_loading:
