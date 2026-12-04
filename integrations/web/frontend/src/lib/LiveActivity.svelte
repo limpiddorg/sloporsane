@@ -1,5 +1,6 @@
 <script lang="ts">
   import Button from './Button.svelte';
+  import Icon from './ui/Icon.svelte';
   import SafeContent from './SafeContent.svelte';
   import Disclosure from './ui/Disclosure.svelte';
   import ActivityIndicators from './ui/ActivityIndicators.svelte';
@@ -64,11 +65,11 @@
     {#if item.toolName === 'read'}
       <button type="button" class="activity-read" title={item.arguments?.filePath ?? ''} aria-expanded={openReads.includes(index)}
         onclick={() => { openReads = openReads.includes(index) ? openReads.filter(value => value !== index) : [...openReads, index]; if (openReads.includes(index)) void detail(entry.activityIndex ?? index); }}>
-        <span>read</span><span class="activity-path">{item.arguments?.filePath ?? ''}</span><span class:error={item.result?.isError}>{item.result?.isError ? 'Error' : 'Complete'}</span>
+        <span class="disclosure-chevron" class:expanded={openReads.includes(index)}><Icon name="chevronRight" size="sm" /></span><span class="activity-read-label">read</span><span class="activity-path">{item.arguments?.filePath ?? ''}</span><span class:error={item.result?.isError}>{item.result?.isError ? 'Error' : 'Complete'}</span>
       </button>
       {#if openReads.includes(index)}{#if loaded[entry.activityIndex ?? index]}<ToolDetails tool={item.toolName} args={item.arguments} result={item.result} />{:else}<p>Loading details…</p>{/if}{/if}
     {:else}
-      <Disclosure class={item.kind === 'reasoning' ? 'activity-reasoning' : item.result?.isError ? 'activity-error' : 'activity-tool'} title={item.kind === 'reasoning' ? 'Reasoning' : `${item.toolName ?? 'Tool'} · ${item.arguments?.mainCommand ?? item.arguments?.pattern ?? item.arguments?.filePath ?? item.arguments?.name ?? ''}`} onchange={open => { if (open) void detail(entry.activityIndex ?? index); }}>
+      <Disclosure class={item.kind === 'reasoning' ? 'activity-reasoning' : item.result?.isError ? 'activity-error' : item.toolName === 'skill' ? 'activity-skill' : 'activity-tool'} title={item.kind === 'reasoning' ? 'Reasoning' : `${item.toolName ?? 'Tool'} · ${item.arguments?.mainCommand ?? item.arguments?.pattern ?? item.arguments?.filePath ?? item.arguments?.name ?? ''}`} onchange={open => { if (open) void detail(entry.activityIndex ?? index); }}>
         {#if loaded[entry.activityIndex ?? index]}
           {#if item.kind === 'reasoning'}<SafeContent html={renderMarkdown(item.text ?? '')} />
           {:else}<ToolDetails tool={item.toolName} args={item.arguments} result={item.result} />

@@ -149,7 +149,9 @@ as a decorative colored left stripe. Review and BTW use the same boxed treatment
 near their own input. Historical content keeps its existing recorded presentation.
 
 Feature dialogs use compact content widths, explicit field spacing and one aligned
-footer for primary actions and Close. Permission policies remain visible together
+footer for primary actions and one dismissal action. A dialog with its own
+Not now action omits Close. All permission policies use Save, closing only after
+acknowledgement. Permission policies remain visible together
 in their semantic colors, with 12px gaps and 44px targets. The Permissions dialog
 is top-anchored: changing policies grows the content downward without moving the
 choices, including when an error appears. AI Check uses a clickable 0–100% range with keyboard
@@ -187,7 +189,8 @@ code, Activity, permissions and question states share these foundations. Below
 navigation stacks above content. Desktop sidebar collapse uses its own motion
 parameters; no session or daemon state is lost by changing presentation.
 
-Settings uses two quiet groups, Account and Model, above a compact connection footer.
+Settings uses quiet Account, Model and Display groups above a compact connection footer.
+Display can hide the bottom keyboard help for the open page without disabling keys.
 The masked key/device authorization controls are disclosed through `Connect provider`;
 collapsing or closing clears the unsent key. An ongoing authorization reopens the
 section. Values use inline selects and secondary actions use ghost buttons. Inputs
@@ -197,7 +200,11 @@ connection dot and plain wrapping workspace path. Submission and confirmation re
 explicit; changing a field or disclosure never sends credentials.
 
 Activity rows use a 24px minimum on fine pointers, 44px on coarse pointers. Nested
-details have shallow indentation, 2px spacing, compact code headers, and code output
+read rows have the same directional chevron as other expandable rows. Labels and
+chevrons share semantic colors: reads yellow, tools coral, reasoning turquoise and
+skills algae; errors retain their error color. Collapsed groups use summary flags
+without requesting historical bodies just to recover a color. Nested details
+have shallow indentation, 2px spacing, compact code headers, and code output
 scrolls within a 240px region without truncating its text or Copy result. The
 implementation sidebar, historical diffs and review have distinct subtle surfaces;
 review's turquoise heading distinguishes inspection from green Sane planning.

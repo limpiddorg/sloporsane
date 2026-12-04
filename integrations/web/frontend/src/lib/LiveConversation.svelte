@@ -53,7 +53,7 @@
             {#if part.type === 'reasoning'}<Disclosure class="activity-reasoning" title="Reasoning"><SafeContent html={renderMarkdown(part.text ?? '')} /></Disclosure>
             {:else}
               {@const result = results.get(part.callId)}
-              <Disclosure class={result?.isError ? 'activity-error' : 'activity-tool'} title={`${part.toolName} · ${part.arguments?.mainCommand ?? part.arguments?.pattern ?? part.arguments?.filePath ?? ''} · ${result ? result.isError ? 'Error' : 'Complete' : 'Requested'}`}>
+              <Disclosure class={result?.isError ? 'activity-error' : part.toolName === 'read' ? 'activity-read-tool' : part.toolName === 'skill' ? 'activity-skill' : 'activity-tool'} title={`${part.toolName} · ${part.arguments?.mainCommand ?? part.arguments?.pattern ?? part.arguments?.filePath ?? ''} · ${result ? result.isError ? 'Error' : 'Complete' : 'Requested'}`}>
                 <ToolDetails tool={part.toolName} args={part.arguments} {result} />
               </Disclosure>
             {/if}

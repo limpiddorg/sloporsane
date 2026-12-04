@@ -54,8 +54,12 @@ async def check_feature_screens(page, url, artifacts):
         assert all(box['height'] >= 44 for box in boxes), boxes
         assert all(right['left'] - left['right'] >= 12 for left, right in zip(boxes, boxes[1:])), boxes
         await check_resize(dialog, 'input[value="ask"]', anchored=True)
+        await expect(dialog.get_by_role('button', name='Save', exact=True)).to_be_visible()
         await check_resize(dialog, 'input[value="auto"]', anchored=True)
+        await expect(dialog.get_by_role('button', name='Save', exact=True)).to_be_visible()
         await check_resize(dialog, 'input[value="danger"]', anchored=True)
+        await expect(dialog.get_by_role('button', name='Save', exact=True)).to_be_visible()
+        await expect(dialog.get_by_role('button', name='Select policy', exact=True)).to_have_count(0)
         await page.emulate_media(reduced_motion='reduce')
         await check_resize(dialog, 'input[value="auto"]', anchored=True, reduced=True)
         await page.emulate_media(reduced_motion='no-preference')
@@ -206,6 +210,8 @@ async def check_feature_screens(page, url, artifacts):
     await page.get_by_role('button', name='Review update', exact=True).click()
     update = page.get_by_role('dialog', name='Update SOS', exact=True)
     await expect(update.get_by_role('button', name='Not now', exact=True)).to_be_focused()
+    await expect(update.get_by_role('button', name='Close', exact=True)).to_have_count(0)
+    await expect(update.get_by_role('button')).to_have_count(2)
     await expect(update).to_contain_text('All your SOS terminal and web instances')
     await capture('update-confirmation')
     await page.keyboard.press('Escape')

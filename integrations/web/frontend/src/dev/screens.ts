@@ -96,9 +96,10 @@ function snapshot(id: string): LiveState {
   if (id === 'archive') state.info.implementation_archive = true;
   if (id === 'slop-long') state.info = { ...state.info, last_turn_used_context: 171658, total_context: 280000 };
   if (id === 'activity') {
-    state.messages = [{ id: 'activity-all', role: 'activity', content: [], count: 5, activities: [
+    state.messages = [{ id: 'activity-all', role: 'activity', content: [], count: 6, activities: [
       { kind: 'reasoning', text: 'Inspect the existing search behavior before changing it.' },
       { kind: 'tool', toolName: 'read', arguments: { filePath: '/preview/search/src/search.py' }, result: { isError: false } },
+      { kind: 'tool', toolName: 'grep', arguments: { pattern: 'max_results', path: '/preview/search' }, result: { output: 'src/search.py:12: max_results = 100' } },
       { kind: 'tool', toolName: 'skill', arguments: { name: 'check-api' }, result: { output: 'Synthetic skill instructions. No permissions granted.' } },
       { kind: 'tool', toolName: 'bash', arguments: { mainCommand: 'python', command: 'python -m unittest' }, result: { output: 'Synthetic test output\n' + 'test_search ... ok\n'.repeat(40) } },
       { kind: 'tool', toolName: 'bash', arguments: { mainCommand: 'git', command: 'git status' }, result: { isError: true, output: 'Sample refusal. No command was executed.', metadata: { refused_message_id: 'preview-refusal' } } },

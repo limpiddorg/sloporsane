@@ -61,7 +61,7 @@
    {:else if mode === 'danger'}<p role="alert">No permission checks. Actions can delete files. Prefer AI Check if unsure. Sane restrictions still apply.</p>
   {:else}<p>You will be asked before commands with side effects.</p>{/if}
   </div>{/key}
-  {#snippet actions()}<Button disabled={busy || (mode === 'auto' && !supported)} onclick={() => save()}>{mode === 'auto' ? 'Save' : 'Select policy'}</Button>{/snippet}
+  {#snippet actions()}<Button disabled={busy || (mode === 'auto' && !supported)} onclick={() => save()}>Save</Button>{/snippet}
 </FeatureDialog>
 {#if editing}
   <FeatureDialog title="Change decision model" onclose={() => { candidateKey = ''; editing = false; }} onescape={() => { candidateKey = ''; if (fields) fields = false; else editing = false; }}>

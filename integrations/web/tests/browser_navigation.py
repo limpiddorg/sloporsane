@@ -76,11 +76,16 @@ async def check_turn_navigation(page, project, provider, sent):
     provider.navigation = True
     draft = page.get_by_label('Discussion draft', exact=True)
     toggle = page.get_by_role('switch', name='Slop mode', exact=True)
+    undo = page.get_by_role('button', name='Undo last turn', exact=True)
+    redo = page.get_by_role('button', name='Redo last turn', exact=True)
+    confirmation = page.get_by_role('dialog', name='Confirm action', exact=True)
     await toggle.click()
     await expect(toggle).to_be_checked()
     await draft.fill('Create a navigation fixture.')
     await draft.press('Enter')
     await expect(page.get_by_role('button', name='Allow once', exact=True)).to_be_enabled(timeout=15000)
+    await expect(undo).to_be_disabled()
+    await expect(redo).to_be_disabled()
     await page.get_by_role('button', name='Allow once', exact=True).click()
     await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_be_visible(timeout=15000)
     await expect(page.get_by_role('button', name='Cancel execution', exact=True)).to_have_count(0)
@@ -88,14 +93,27 @@ async def check_turn_navigation(page, project, provider, sent):
     target = project / 'navigation.txt'
     original = target.read_text()
     calls = provider.calls
+    await expect(undo).to_be_enabled()
+    await expect(redo).to_be_enabled()
+    await expect(page.get_by_label('Session workspace', exact=True)).to_have_text(str(project))
+    await draft.fill('Keep this navigation draft')
+    before = sum(item['type'] == 'session.undo' for item in sent)
+    await undo.click()
+    await expect(confirmation.get_by_role('button', name='Cancel', exact=True)).to_be_focused()
+    await confirmation.get_by_role('button', name='Cancel', exact=True).click()
+    await expect(draft).to_have_value('Keep this navigation draft')
+    assert target.read_text() == original
+    assert sum(item['type'] == 'session.undo' for item in sent) == before
     target.write_text('An unrelated human edit.\n')
-    await command(page, 'undo')
+    await undo.click()
+    await confirmation.get_by_role('button', name='Continue', exact=True).click()
     await expect(page.get_by_role('alert')).to_be_visible()
-    await expect(draft).to_have_value('/undo ')
+    await expect(draft).to_have_value('Keep this navigation draft')
     assert target.read_text() == 'An unrelated human edit.\n'
     await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_be_visible()
     target.write_text(original)
-    await command(page, 'undo')
+    await undo.click()
+    await confirmation.get_by_role('button', name='Continue', exact=True).click()
     try:
         await expect(draft).to_have_value('Create a navigation fixture.')
     except AssertionError as failure:
@@ -103,7 +121,8 @@ async def check_turn_navigation(page, project, provider, sent):
                               'requests': [item['type'] for item in sent[-8:]]}) from failure
     assert not target.exists()
     await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_have_count(0)
-    await command(page, 'redo')
+    await redo.click()
+    await confirmation.get_by_role('button', name='Continue', exact=True).click()
     await expect(draft).to_have_value('')
     await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_be_visible()
     assert target.read_text() == original

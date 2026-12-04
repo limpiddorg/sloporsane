@@ -121,7 +121,7 @@ async def check_parity(page, project, provider, provider_port, sent):
     await command(page, 'permissions')
     await expect(permissions.get_by_label('Minimum allow probability (%)')).to_have_value('0')
     await permissions.get_by_role('radio', name='Ask before', exact=True).check()
-    await permissions.get_by_role('button', name='Select policy', exact=True).click()
+    await permissions.get_by_role('button', name='Save', exact=True).click()
     await expect(permissions).to_have_count(0)
 
     print('Parity: MCP trust, connect, disable without disconnect, disconnect', flush=True)

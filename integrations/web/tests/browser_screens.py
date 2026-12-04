@@ -65,15 +65,25 @@ async def check_screens(page, url, artifacts):
 
     async def context_counter():
         counter = page.get_by_label('Context usage', exact=True)
-        await expect(counter).to_have_text('171 658 / 280 000 [61%]')
+        await expect(counter).to_have_text('61%')
+        assert (await counter.get_attribute('title')).startswith('171 658 / 280 000 [61%]')
         await expect(counter).to_have_css('font-size', '11px')
         await expect(counter).to_have_css('opacity', '0.6')
         await expect(counter).to_have_css('white-space', 'nowrap')
-        assert await counter.evaluate('node => node.clientHeight === parseFloat(getComputedStyle(node).lineHeight) + parseFloat(getComputedStyle(node).paddingBottom) && node.scrollWidth === node.clientWidth')
+        assert await counter.evaluate('node => node.clientHeight === parseFloat(getComputedStyle(node).lineHeight) && node.scrollWidth === node.clientWidth')
         box = await counter.bounding_box()
         field = await page.get_by_label('Discussion draft', exact=True).bounding_box()
         composer = await page.locator('.chat-composer').bounding_box()
-        assert box['x'] == field['x'] and composer['y'] < box['y'] < field['y']
+        assert abs(box['x'] + box['width'] / 2 - composer['x'] - composer['width'] / 2) < 1
+        toolbar = await page.locator('.chat-composer-toolbar').bounding_box()
+        assert box['y'] >= field['y'] + field['height']
+        assert abs(box['y'] + box['height'] / 2 - toolbar['y'] - toolbar['height'] / 2) < 1
+        workspace = page.get_by_label('Session workspace', exact=True)
+        await expect(workspace).to_have_text('/preview/search')
+        location = await workspace.bounding_box()
+        assert composer['y'] < location['y'] < field['y'], (composer, location, field)
+        padding = await page.get_by_label('Discussion draft', exact=True).evaluate('node => parseFloat(getComputedStyle(node).paddingLeft)')
+        assert location['x'] == field['x'] + padding, (location, field, padding)
 
     async def pace_geometry():
         picker = page.locator('.live-plan .pace-picker')
@@ -132,7 +142,9 @@ async def check_screens(page, url, artifacts):
         await screenshot(f'screen-{index:02}.png')
 
     await select('Sane · Plan draft')
-    await expect(page.get_by_label('Context usage', exact=True)).to_have_count(0)
+    await expect(page.get_by_label('Context usage', exact=True)).to_be_visible()
+    await expect(page.get_by_label('Session workspace', exact=True)).to_have_text('/preview/search')
+    await expect(page.get_by_role('group', name='Turn navigation', exact=True)).to_have_count(0)
     tabs = page.get_by_role('tablist', name='Workspace tabs')
     await expect(tabs.get_by_role('tab', name='Implement')).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
     await expect(tabs.get_by_role('tab', name='Implement')).to_have_css('border-bottom-width', '1px')
@@ -198,10 +210,30 @@ async def check_screens(page, url, artifacts):
     await page.get_by_role('button', name='Tweak design', exact=True).click()
     await select('Slop · Long conversation')
     await context_counter()
+    title = page.locator('.session-title')
+    await expect(title).to_have_text('Slop · Long conversation')
+    await expect(title).to_have_css('border-radius', '9999px')
+    await expect(title).to_have_css('padding', '4px 16px')
+    resume = page.get_by_role('button', name='Resume session', exact=True)
+    await expect(resume.locator('.sidebar-label')).to_be_visible()
+    await page.get_by_role('button', name='Collapse sidebar', exact=True).click()
+    await expect(page.locator('.session-sidebar')).to_have_css('width', '48px')
+    await expect(resume).to_be_visible()
+    await expect(resume.locator('.sidebar-label')).not_to_be_visible()
+    await expect(resume.locator('svg')).to_be_visible()
+    await expect(page.locator('.recent-sessions')).not_to_be_visible()
+    await expect(title).to_be_visible()
+    await context_counter()
+    await screenshot('collapsed-sidebar-title.png')
+    await resume.click()
+    await expect(page.get_by_role('dialog', name='Resume Session', exact=True)).to_be_visible()
+    await page.keyboard.press('Escape')
+    await page.get_by_role('button', name='Expand sidebar', exact=True).click()
+    await expect(page.locator('.session-sidebar')).to_have_css('width', '260px')
     await page.get_by_label('Discussion draft', exact=True).fill('Unsent input does not change measured usage.')
     await context_counter()
     await page.get_by_role('switch', name='Slop mode', exact=True).click()
-    await expect(page.get_by_label('Context usage', exact=True)).to_have_count(0)
+    await context_counter()
     await page.get_by_role('switch', name='Slop mode', exact=True).click()
     await context_counter()
     await page.get_by_label('Discussion draft', exact=True).fill('')
@@ -214,7 +246,7 @@ async def check_screens(page, url, artifacts):
     await expect(page.get_by_label('Context usage', exact=True)).to_have_text('-')
 
     await select('Activity · all kinds')
-    group = page.get_by_role('button', name='Activity · 5', exact=True)
+    group = page.get_by_role('button', name='Activity · 6', exact=True)
     # All dots are present before detail is loaded, using summary/in-memory flags.
     colors = {'tools': 'rgb(244, 163, 138)', 'reasoning': 'rgb(129, 216, 208)', 'read': 'rgb(233, 196, 106)',
               'skill': 'rgb(138, 212, 161)', 'refused': 'rgb(245, 29, 83)'}
@@ -223,7 +255,20 @@ async def check_screens(page, url, artifacts):
     await group.press('Enter')
     await expect(page.locator('.activity-read')).to_be_visible()
     assert (await page.locator('.activity-read').bounding_box())['height'] <= 26
+    await expect(page.locator('.activity-read-label')).to_have_css('color', colors['read'])
+    chevron = page.locator('.activity-read .disclosure-chevron')
+    await expect(chevron.locator('svg')).to_be_visible()
+    await expect(chevron).to_have_css('color', colors['read'])
+    await expect(page.get_by_role('button', name='grep · max_results', exact=True)).to_have_css('color', colors['tools'])
+    await expect(page.get_by_role('button', name='skill · check-api', exact=True)).to_have_css('color', colors['skill'])
+    await expect(page.get_by_role('button', name='bash · python', exact=True)).to_have_css('color', colors['tools'])
+    await page.locator('.activity-read').click()
+    await expect(page.locator('.activity-read')).to_have_attribute('aria-expanded', 'true')
+    await expect(chevron).to_have_css('transform', 'matrix(0, 1, -1, 0, 0, 0)')
+    await page.locator('.activity-read').click()
+    await expect(chevron).to_have_css('transform', 'none')
     reasoning = page.get_by_role('button', name='Reasoning', exact=True)
+    await expect(reasoning).to_have_css('color', colors['reasoning'])
     await reasoning.press('Enter')
     await expect(page.get_by_text('Inspect the existing search behavior before changing it.', exact=True)).to_be_visible()
     await page.get_by_role('button', name='bash · python', exact=True).click()
@@ -551,6 +596,20 @@ async def check_screens(page, url, artifacts):
     await expect(dialog.get_by_label('API key', exact=True)).to_have_count(0)
     await expect(dialog).to_be_visible()
     await expect(dialog).to_have_css('opacity', '1')
+    shortcuts = dialog.get_by_role('switch', name='Show keyboard shortcuts', exact=True)
+    await expect(shortcuts).to_be_checked()
+    assert (await shortcuts.bounding_box())['width'] < 60
+    await shortcuts.uncheck()
+    await expect(page.locator('.keyboard-help')).to_have_count(0)
+    await page.keyboard.press('Escape')
+    # Hiding the help does not disable shortcuts or forget the choice on reopening.
+    await page.get_by_label('Discussion draft', exact=True).focus()
+    await page.keyboard.press('Tab')
+    await expect(page.get_by_role('switch', name='Slop mode', exact=True)).to_be_checked()
+    await page.get_by_role('button', name='Settings', exact=True).click()
+    await expect(shortcuts).not_to_be_checked()
+    await shortcuts.check()
+    await expect(page.locator('.keyboard-help')).to_be_visible()
     await screenshot('settings-minimal.png')
     await dialog.get_by_role('button', name='Connect provider', exact=True).click()
     await dialog.get_by_label('API key', exact=True).fill('synthetic-unsent-value')
@@ -573,6 +632,7 @@ async def check_screens(page, url, artifacts):
         assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), name
         if name == 'Slop · Long conversation':
             await context_counter()
+            await expect(page.locator('.session-title')).to_be_in_viewport()
             await screenshot('slop-context-counter-mobile.png')
             await command_layout('Discussion draft', 'command-suggestions-mobile.png')
         if name == 'Sane · Plan draft':

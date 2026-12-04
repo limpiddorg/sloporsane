@@ -27,6 +27,7 @@
   import Disclosure from './lib/ui/Disclosure.svelte';
   import TabBar from './lib/ui/TabBar.svelte';
   import PacePicker from './lib/ui/PacePicker.svelte';
+  import Choice from './lib/ui/Choice.svelte';
   import { confirmAction } from './lib/ui/confirmation.svelte';
   import { modal } from './lib/ui/overlays';
   import { resize } from './lib/ui/motion';
@@ -81,6 +82,7 @@
   let autoObjective: { id: string; branch: string } | null = null;
   let paceDialog: HTMLDialogElement;
   let settings = $state(false);
+  let showKeyboardHelp = $state(true);
   let worktreesOpen = $state(false);
   let credentialsOpen = $state(false);
   let sidebarOpen = $state(false);
@@ -111,6 +113,8 @@
   let page = $derived(frozenDiscussion ? previewPage : live.page);
   let home = $derived(!live.session && !implementing && !displayMessages.length);
   let working = $derived(live.running || !!live.summary);
+  let canNavigateTurn = $derived(ready && !working && !implementing && !!live.session && !readingFiles && !queued &&
+    !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
   let waiting = $derived.by(() => {
     if (!live.running) return [];
     const implementation = live.implementation, step = implementation?.steps?.[implementation.work_step];
@@ -360,10 +364,11 @@
       if (name === 'worktree') worktreesOpen = true;
       else {
         if (!live.session) { error = 'Start a conversation before using undo/redo.'; return false; }
+        const previousDraft = draft, previousAttachments = attachments;
         const result = await request(`session.${name}`);
         if (!result) return false;
-        draft = name === 'undo' ? result.draft.text : '';
-        attachments = name === 'undo' ? result.draft.attachments : [];
+        if (draft === previousDraft) draft = name === 'undo' ? result.draft.text : '';
+        if (attachments === previousAttachments) attachments = name === 'undo' ? result.draft.attachments : [];
         mode = live.session?.mode ?? mode;
         preview = []; previewLoaded = false;
       }
@@ -375,6 +380,12 @@
     if (await confirmAction('Disconnect this web integration? Its active execution will be cancelled. Other clients are unaffected.')) {
       settingsDialog.close(); connection.release();
     }
+  }
+  async function navigateTurn(direction: 'undo' | 'redo') {
+    if (!canNavigateTurn) return;
+    if ((draft || attachments.length) && !await confirmAction('Replace the current draft and attachments by navigating this turn?')) return;
+    if (!canNavigateTurn) return;
+    await localCommand(direction);
   }
   function composerKey(event: KeyboardEvent) {
     if (event.repeat && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); return; }
@@ -490,6 +501,10 @@
         <div class="settings-actions"><Button onclick={() => { settingsDialog.close(); feature = 'permissions'; }}>Permissions</Button><Button onclick={() => { settingsDialog.close(); feature = 'mcps'; }}>MCP servers</Button></div>
         <p class="settings-hint">Permission policy: {live.info.permission_mode ?? 'ask'}.</p>
       </section>
+      <section class="settings-section" aria-labelledby="display-heading">
+        <h3 id="display-heading">Display</h3>
+        <Choice kind="switch" label="Show keyboard shortcuts" bind:checked={showKeyboardHelp} />
+      </section>
       <section class="settings-section" aria-labelledby="connection-heading">
         <h3 id="connection-heading" class="sr-only">Connection</h3>
         <div class="settings-row"><span class="settings-connection" class:connected={live.connected}><span class="connection-dot" aria-hidden="true"></span>{live.connected ? 'Connected to sosd' : 'Disconnected'}</span>
@@ -514,7 +529,7 @@
       <span class="sidebar-label">New chat</span>
     </Button>
     <h2 class="recents-heading" id="recents-heading">Recents</h2>
-    <Button variant="ghost" onclick={() => feature = 'resume'}>Browse sessions</Button>
+    <Button variant="ghost" class="sidebar-action" aria-label="Resume session" title="Resume session" onclick={() => feature = 'resume'}><Icon name="resume" /><span class="sidebar-label">Resume session</span></Button>
     <nav class="recent-sessions" aria-labelledby="recents-heading">
       {#each live.sessions as session (session.id)}
         <button class="recent-session" disabled={!ready || readingFiles} title={session.title}
@@ -527,6 +542,7 @@
   <div class="native-workspace">
     <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>
     <div class="mobile-toolbar"><button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button><span>SOS</span></div>
+    {#if live.session?.title}<div class="session-heading"><h1 class="session-title" title={live.session.title}>{live.session.title}</h1></div>{/if}
     {#if implementing}<header class="workspace-header">
       <TabBar id="workspace-tab" panelId="workspace-panel" label="Workspace tabs" value={tab} disabled={!ready}
         items={[{ id: 'discussion', label: 'Discussion' }, { id: 'implement', label: 'Implement' }]}
@@ -564,8 +580,12 @@
               <WorkspaceWaves />
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 <form class="chat-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
-                  {#if mode === 'slop' && !implementing}<p class="chat-context-usage statistics" aria-label="Context usage"
-                    title="Context tokens from the latest provider response / effective context limit. Excludes later additions and unsent input. A dash means unavailable.">{contextUsage(live.info)}</p>{/if}
+                  <div class="composer-location"><p class="chat-workspace" aria-label="Session workspace" title={live.info.workspace || live.session?.workspace || ''}>{live.info.workspace || live.session?.workspace || 'Workspace unavailable'}</p>
+                    {#if live.session && !implementing}<div class="turn-navigation" role="group" aria-label="Turn navigation">
+                      <button type="button" class="icon-control" aria-label="Undo last turn" title="Undo last turn and supported file changes" disabled={!canNavigateTurn} onclick={() => navigateTurn('undo')}><Icon name="undo" size="sm" /></button>
+                      <button type="button" class="icon-control" aria-label="Redo last turn" title="Redo last turn and supported file changes without replaying tools" disabled={!canNavigateTurn} onclick={() => navigateTurn('redo')}><Icon name="redo" size="sm" /></button>
+                    </div>{/if}
+                  </div>
                   <CommandSuggestions bind:this={suggestions} bind:value={draft} bind:open={suggestionsOpen} info={live.info} target="live-draft"
                     quotes={displayMessages.filter(item => ['user', 'assistant'].includes(item.role)).map(textContent).filter(Boolean)} />
                 {#if attachments.length}<div class="draft-attachments" aria-label="Attachments">
@@ -582,6 +602,7 @@
                    ondrop={event => { if (event.dataTransfer?.files.length) { event.preventDefault(); void attachFiles(event.dataTransfer.files); } }}
                    onkeydown={composerKey}></textarea>
                 <div class="chat-composer-toolbar">
+                  <div class="composer-toolbar-start">
                   <input bind:this={fileInput} type="file" accept={ACCEPT_ATTACHMENTS} multiple hidden aria-label="Choose attachments"
                     onchange={event => { void attachFiles(event.currentTarget.files); event.currentTarget.value = ''; }} />
                   <button type="button" class="icon-control attach-control" aria-label="Add attachments" title="Add text documents or images"
@@ -589,16 +610,19 @@
                     <Icon name="plus" size="lg" />
                   </button>
                   <ModePicker mode={implementing ? 'sane' : mode} disabled={!ready || live.running || implementing} onselect={changeMode} />
-                  {#if readingFiles}<span class="attachment-loading" role="status">Reading files…</span>{/if}
-                  <span class="composer-spacer"></span>
+                  </div>
+                  <span class="chat-context-usage statistics" aria-label="Context usage" title={`${contextUsage(live.info)} · Latest provider context / effective limit. Excludes later additions and unsent input. A dash means unavailable.`}>{contextUsage(live.info, true)}</span>
+                  <div class="composer-toolbar-end">
                   <ModelPicker {connection} info={live.info} {ready} onsettings={openSettings}
                     onselect={async (provider, model) => !!await request('model.select', { provider, model })} />
-                  {#if working}<Button type="submit" disabled={!canSend}>Queue message</Button><button type="button" class="icon-control send-control" aria-label="Cancel execution" title="Cancel execution" disabled={!ready} onclick={cancel}>
+                  {#if working}<button type="submit" class="icon-control" aria-label="Queue message" title="Queue message" disabled={!canSend}><Icon name="arrowUp" /></button><button type="button" class="icon-control send-control" aria-label="Cancel execution" title="Cancel execution" disabled={!ready} onclick={cancel}>
                     <Icon name="stop" />
                   </button>{:else}<button type="submit" class="icon-control send-control" aria-label="Send" title="Send (Enter) · New line (Shift+Enter)" disabled={!canSend}>
                     <Icon name="arrowUp" size="lg" />
                   </button>{/if}
+                  </div>
                 </div>
+                {#if readingFiles}<span class="attachment-loading" role="status">Reading files…</span>{/if}
               </form>
               </div></div>
               </div>
@@ -614,7 +638,7 @@
         {/if}
       {/if}
     </div>
-    <KeyboardHelp items={help} />
+    {#if showKeyboardHelp}<KeyboardHelp items={help} />{/if}
   </div>
 </main>
 {#snippet status()}

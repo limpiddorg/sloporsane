@@ -15,6 +15,18 @@ test('provider usage and effective budget use spaced integers and rounded percen
   assert.equal(contextUsage({ last_turn_used_context: 1, total_context: 8 }), '1 / 8 [13%]');
   assert.equal(contextUsage({ last_turn_used_context: 300000, total_context: 280000 }), '300 000 / 280 000 [107%]');
 });
+test('compact composer percentage uses the same measurement, never draft estimates', () => {
+  assert.equal(contextUsage({ last_turn_used_context: 171658, total_context: 280000 }, true), '61%');
+  assert.equal(contextUsage({ last_turn_used_context: 0, total_context: 280000 }, true), '0%');
+  assert.equal(contextUsage({ last_turn_used_context: 1, total_context: 8 }, true), '13%');
+  assert.equal(contextUsage({ last_turn_used_context: 300000, total_context: 280000 }, true), '107%');
+  assert.equal(contextUsage({}, true), '-');
+  for (const invalid of [null, -1, 1.5, '100', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(contextUsage({ last_turn_used_context: invalid, total_context: 280000 }, true), '-');
+    assert.equal(contextUsage({ last_turn_used_context: 120, total_context: invalid }, true), '-');
+  }
+  assert.equal(contextUsage({ last_turn_used_context: 120, total_context: 0 }, true), '-');
+});
 test('missing or invalid measurements never invent zero usage or a percentage', () => {
   assert.equal(contextUsage({}), '-');
   assert.equal(contextUsage({ last_turn_used_context: null, total_context: 280000 }), '- / 280 000 [-]');

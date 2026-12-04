@@ -182,6 +182,32 @@ async def smoke():
                 await expect(touch.get_by_role('radio', name='Everything', exact=True)).to_be_checked()
                 assert await touch.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 await touch.screenshot(path=str(ARTIFACTS / 'planning-controls-touch.png'))
+                # The centered counter must leave room for every control, including
+                # both queue and cancel on a narrow touch screen.
+                for width in (390, 320):
+                    await touch.set_viewport_size({'width': width, 'height': 800})
+                    for scene in ('slop-long', 'retry'):
+                        await touch.goto(url + '/__screens?screen=' + scene)
+                        await expect(touch.get_by_label('Context usage', exact=True)).to_be_visible()
+                        assert await touch.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                        boxes = await touch.locator('.chat-composer-toolbar').evaluate('''node => [
+                            node.querySelector('.attach-control'), node.querySelector('.mode-pill'),
+                            node.querySelector('.chat-context-usage'), node.querySelector('.composer-model'),
+                            ...node.querySelectorAll('.composer-toolbar-end > button')
+                        ].map(control => control.getBoundingClientRect().toJSON())''')
+                        assert all(left['right'] <= right['left'] for left, right in zip(boxes, boxes[1:])), boxes
+                        composer = await touch.locator('.chat-composer').bounding_box()
+                        assert abs(boxes[2]['x'] + boxes[2]['width'] / 2 - composer['x'] - composer['width'] / 2) < 1
+                        for label in ('Undo last turn', 'Redo last turn'):
+                            control = touch.get_by_role('button', name=label, exact=True)
+                            bounds = await control.bounding_box()
+                            assert bounds['width'] >= 44 and bounds['height'] >= 44, bounds
+                            if scene == 'retry':
+                                await expect(control).to_be_disabled()
+                        await touch.screenshot(path=str(ARTIFACTS / f'composer-{scene}-touch-{width}.png'))
+                await touch.goto(url + '/__screens?screen=activity')
+                await touch.get_by_role('button', name='Activity · 6', exact=True).tap()
+                assert (await touch.locator('.activity-read').bounding_box())['height'] >= 44
                 await touch.close()
                 assert not errors, errors
                 await browser.close()

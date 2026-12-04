@@ -17,7 +17,7 @@
   {:else if update.available && update.available !== update.current && dismissed !== update.offerId}<StatusBox title={`SOS ${update.available} is available`}>
     {#snippet actions()}<Button onclick={() => open = true}>Review update</Button><Button variant="ghost" onclick={() => dismissed = update.offerId || ''}>Not now</Button>{/snippet}</StatusBox>{/if}
 {/if}
-{#if open}<FeatureDialog title="Update SOS" onclose={() => open = false}>
+{#if open}<FeatureDialog title="Update SOS" showClose={false} onclose={() => open = false}>
   <p>Install <strong>{update.available}</strong>?</p>
   <p>All your SOS terminal and web instances and the shared daemon will close. Running work will be interrupted. Only this web instance will reopen.</p>
   <p class="secondary">The archive and web image are prepared before shutdown. Unsent drafts in other windows are not saved automatically.</p>

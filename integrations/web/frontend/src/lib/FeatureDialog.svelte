@@ -3,8 +3,8 @@
   import Button from './Button.svelte';
   import { modal } from './ui/overlays';
   import { resize } from './ui/motion';
-  let { title, onclose, onescape, children, actions, busy = false, wide = false, anchored = false }: {
-    title: string; onclose: () => void; onescape?: () => void; children: Snippet; actions?: Snippet; busy?: boolean; wide?: boolean; anchored?: boolean;
+  let { title, onclose, onescape, children, actions, busy = false, wide = false, anchored = false, showClose = true }: {
+    title: string; onclose: () => void; onescape?: () => void; children: Snippet; actions?: Snippet; busy?: boolean; wide?: boolean; anchored?: boolean; showClose?: boolean;
   } = $props();
   let dialog: HTMLDialogElement;
   onMount(() => dialog.showModal());
@@ -14,7 +14,7 @@
   <div class="ds-dialog-resize" use:resize={{ throttle: false }}><div class="ds-dialog-content">
   <h2>{title}</h2>
   <div class="feature-body">{@render children()}</div>
-  <footer><div class="feature-actions">{@render actions?.()}</div><Button disabled={busy} onclick={onclose}>Close</Button></footer>
+  <footer><div class="feature-actions">{@render actions?.()}</div>{#if showClose}<Button disabled={busy} onclick={onclose}>Close</Button>{/if}</footer>
   </div></div>
 </dialog>
 <style>
