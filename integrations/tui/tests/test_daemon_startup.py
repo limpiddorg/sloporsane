@@ -111,6 +111,17 @@ class DaemonStartupTest(unittest.IsolatedAsyncioTestCase):
         await self.client().connect()
         self.assertEqual(len(self.processes), 1)
 
+    async def test_activation_blocks_connect_and_old_daemon_start(self):
+        marker = self.root / 'data/sos/app/.install.lock/activating'
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        with self.assertRaisesRegex(ConnectionError, 'SOS is updating.*remove .*/sos/app/.install.lock$'):
+            await self.client().connect()
+        self.assertEqual(self.processes, [])
+        marker.unlink()
+        await self.client().connect()
+        self.assertEqual(len(self.processes), 1)
+
     async def test_regular_file_is_not_removed(self):
         path = Path(self.socket_path)
         path.write_text("Keep me")

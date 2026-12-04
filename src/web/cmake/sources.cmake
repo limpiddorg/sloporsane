@@ -1,0 +1,16 @@
+set(SOS_WEB_SOURCES
+    main.cpp
+    common.hpp
+    credentials.cpp
+    credentials.hpp
+    relay.cpp
+    relay.hpp
+    bridge.cpp
+    bridge.hpp
+    server.cpp
+    server.hpp
+    launch.cpp
+    launch.hpp
+    host_control.cpp
+    host_control.hpp
+)

@@ -41,6 +41,92 @@ jobs:
           path: build-ai/release/*.tar.gz
           if-no-files-found: error
           retention-days: 7
+  web-image:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.8.22"
+      - name: Build native host relay and test environment
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/build-ai/web-venv
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ ninja-build libssl-dev
+          cmake -S . -B build-ai -G Ninja -DSOS_WEB_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-ai --parallel 2 --target sos-web-native
+          uv sync --project integrations/web --locked --group browser --python 3.12
+      - name: Build and test the platform image before publishing
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          docker build -f integrations/web/Dockerfile -t sos-web:test --build-arg "SOS_VERSION=$TAG" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$TAG" .
+          build-ai/web-venv/bin/python -B integrations/web/tests/container_smoke.py --image sos-web:test
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the tested bytes to the single GHCR package
+        env:
+          TAG: ${{ github.ref_name }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/sos-web"
+          reference="$image:$TAG-$ARCH"
+          if docker manifest inspect "$reference" >/dev/null 2>&1; then
+            echo 'Refusing to overwrite an existing versioned image.' >&2
+            exit 1
+          fi
+          docker tag sos-web:test "$reference"
+          docker push "$reference"
+  web-manifest:
+    needs: web-image
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    outputs:
+      image: ${{ steps.manifest.outputs.image }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: manifest
+        name: Publish the multiarchitecture manifest
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/sos-web"
+          if docker manifest inspect "$image:$TAG" >/dev/null 2>&1; then
+            echo 'Refusing to overwrite an existing versioned image.' >&2
+            exit 1
+          fi
+          docker buildx imagetools create --tag "$image:$TAG" "$image:$TAG-amd64" "$image:$TAG-arm64"
+          digest=$(docker buildx imagetools inspect "$image:$TAG" --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "image=$image@$digest" >> "$GITHUB_OUTPUT"
   kubernetes-images:
     needs: build
     strategy:
@@ -156,7 +242,7 @@ jobs:
         with:
           release-version: ${{ needs.kubernetes-publish.outputs.version }}
   draft:
-    needs: [build, kubernetes-verify]
+    needs: [build, web-manifest, kubernetes-verify]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -171,9 +257,12 @@ jobs:
           path: build-ai/release
       - name: Prepare release assets
         shell: bash
+        env:
+          WEB_IMAGE: ${{ needs.web-manifest.outputs.image }}
         run: |
           test -f build-ai/release/sos-macos-arm64.tar.gz
           test -f build-ai/release/sos-linux-x86_64.tar.gz
+          python3 -B scripts/bind_web_image.py "$WEB_IMAGE" build-ai/release/sos-*.tar.gz
           cp scripts/install.sh.in build-ai/release/install.sh.in
           cp docs/distribution.md build-ai/release/distribution.md
           (cd build-ai/release && sha256sum sos-*.tar.gz install.sh.in > SHA256SUMS)

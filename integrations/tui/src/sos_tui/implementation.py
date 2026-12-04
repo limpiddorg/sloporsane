@@ -10,6 +10,7 @@ from .implementation_plan import ImplementationPlan
 from .objective_workspace import ObjectiveWorkspace, ImplementationPlanWorkspace
 from .implementation_workspace import ImplementationWorkspace
 from .discussion_preview import DiscussionPreview
+from .ui_host import backend_action_allowed
 
 
 class ImplementationConversations:
@@ -26,6 +27,8 @@ class ImplementationConversations:
 
     async def request(self, kind, branch_id="", *, generate=False, objective_id="", auto_plan_pace=""):
         app = self.app
+        if not backend_action_allowed(app):
+            return
         if (not app.connected or app.busy or self.request_id or app.history_loads
                 or app.pending_request or app.history_rendering or app.switch_request
                 or app.queued_message or app.recap_request or app.new_request

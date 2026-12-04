@@ -2,12 +2,20 @@
 
 ## Workflows
 
-`.github/workflows/ci.yml` builds and tests pushes to `main` only. Pull requests
-and other branches do not trigger it. `.github/workflows/release.yml` builds the
+`.github/workflows/ci.yml` builds and tests pushes to `main`, as well as pull
+requests targeting `main`. `.github/workflows/release.yml` builds the
 exact commit tagged `vMAJOR.MINOR.PATCH` (optionally with a prerelease suffix).
 Both use `.github/actions/build` for native tests, Textual tests, installer tests,
-bundling and a real standalone startup smoke test. No provider credentials are
+web protocol and Chromium tests, bundling and real standalone TUI/web startup
+smoke tests. The archive includes `sos`, the native `sos web` launcher/relay and the
+shared daemon, without fixture pages or galleries. Web assets live in the single
+`ghcr.io/limpiddorg/sos-web` image. No provider credentials are
 needed. All project build, test and installation paths are under `build-ai/`.
+The live browser workflow uses the real C++ transports and daemon with an isolated
+deterministic local provider. Both host platforms check bundled native startup
+with no Python or Node on PATH. Linux also builds the real Docker image and runs
+the packaged browser through it, with only Docker on PATH. These are distinct
+checks: a native-only pass does not establish that Docker networking works.
 
 Supported release targets:
 
@@ -20,7 +28,23 @@ There is no macOS Intel or Linux ARM64 asset. Bundles are not cross-compiled.
 macOS distributions are not Developer ID signed or notarized; Gatekeeper can
 block downloaded software. Linux bundles are not static universal executables.
 
-After both release builds pass, the release job creates a **draft** containing:
+After both release builds pass, release jobs build and exercise the web image
+natively on Linux AMD64 and ARM64, then push those tested images to the same GHCR
+package using version/architecture tags. A versioned multiarchitecture manifest
+joins them. `scripts/bind_web_image.py` binds the tested host archives to that
+manifest's digest before checksums are generated. It only changes
+`sos/_internal/sos_web/WEB_IMAGE`; the tested native binaries remain unchanged.
+No floating `latest` tag is selected at runtime. Existing version tags are not
+intentionally overwritten; partial publication may require manual cleanup before
+retrying a failed release. Only image publication jobs receive `packages: write`.
+
+The package must be publicly readable before distributing a public release.
+Verify its visibility in GHCR and anonymous pulls of both architectures. Do not
+embed registry credentials in archives or ask users to paste them into SOS.
+Container publication and macOS Docker Desktop behavior require actual remote
+CI/local-engine verification, not just a successful Dockerfile edit.
+
+After the image manifest is available, the release job creates a **draft** containing:
 
 - Both archives, each containing the complete `sos/` directory.
 - `SHA256SUMS`, covering both archives and the installer template.
@@ -28,7 +52,7 @@ After both release builds pass, the release job creates a **draft** containing:
 - This distribution contract.
 
 Publish the draft manually in GitHub after reviewing the notes and assets.
-No release is created if either platform fails. Only the draft job has
+No release is created if either host build or either image check fails. Only the draft job has
 `contents: write`; build jobs have read-only repository access. Existing releases
 are not overwritten on reruns. If a draft needs rebuilding, delete that draft
 explicitly before rerunning; do not replace already published version assets.
@@ -137,6 +161,32 @@ in the terminal and the previous launcher remains unchanged.
 The backend code lives in the separate webapp repository; deploy its endpoint
 before shipping a version that checks for updates. Existing `v0.0.1` bundles do
 not gain in-app updating retroactively.
+
+### Web updates
+
+Stable packaged `sos web` launches reuse the same discovery and public installer.
+Source/dev builds and explicit image overrides do not query release discovery.
+The host launcher, not the container or `sosd`, owns a dedicated mTLS control
+channel accepting only status reads and an explicitly accepted offer identity.
+The browser never supplies a shell command, download URL or installation path.
+
+The independent handoff requires `# SOS_WEB_UPDATE_PROTOCOL=1` and passes
+`--yes --expected-version VERSION --web --status-directory PRIVATE_DIRECTORY`.
+The installer verifies archive checksums and the embedded version, prepares the
+image pinned by that archive's `WEB_IMAGE`, then coordinates native web shutdown
+before stopping TUIs and the shared daemon. `.install.lock/activating` blocks old
+automatic daemon startup during the switch. Global interruption is announced;
+there is no hot migration or automatic restart of every window.
+
+The initiating launch returns on its original port, workspace and socket using
+the new pinned image. Browser reload is explicit and warns before losing unsent
+drafts/images. Only the saved conversation is attached; work is never replayed.
+Operation state and `update.log` remain in `$XDG_STATE_HOME/sos/updates/` even after
+temporary launch credentials disappear. A failed preparation keeps current
+instances running. Failure after shutdown may require a manual restart; old
+bundle files are retained, but a failed new launch is not automatically rolled back.
+See [native web ownership](../integrations/web/NATIVE.md#host-updates) for scope,
+authentication and recovery details.
 
 ## Local verification
 

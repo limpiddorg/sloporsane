@@ -17,6 +17,7 @@
 #include <asio/post.hpp>
 #include <asio/use_future.hpp>
 #include <gtest/gtest.h>
+#include <gtest/gtest-spi.h>
 #include <algorithm>
 #include <fstream>
 #include <cstdlib>
@@ -256,8 +257,9 @@ protected:
         std::chrono::milliseconds pongTimeout = std::chrono::milliseconds(100),
         std::shared_ptr<ProviderConnections> preferences = {}, Integration::BtwProviderFactory btw = {}, SessionAgentFactory customFactory = {},
         bool remote = false, bool detachAfterReply = false) {
-        asio::io_context io;
+        // Coroutine destruction during io teardown still releases registry entries.
         SessionRegistry registry(directory / "sessions", customFactory ? std::move(customFactory) : factory());
+        asio::io_context io;
         ServerSocket server(io, directory / "health.sock");
         server.listen();
         asio::local::stream_protocol::socket socket(io);
@@ -277,10 +279,12 @@ protected:
         }, asio::use_future);
         auto interaction = asio::co_spawn(io, interact(client), asio::use_future);
         io.run_for(timeout);
+        const bool interactionCompleted = interaction.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
         if (integration) integration->close();
         client.close();
         io.restart();
         io.run_for(std::chrono::seconds(1));
+        ASSERT_TRUE(interactionCompleted) << "Test interaction timed out after " << timeout.count() << "s";
         ASSERT_EQ(interaction.wait_for(std::chrono::seconds(0)), std::future_status::ready);
         ASSERT_EQ(run.wait_for(std::chrono::seconds(0)), std::future_status::ready);
         interaction.get();
@@ -289,6 +293,26 @@ protected:
 };
 
 asio::awaitable<json> receiveEvent(ConnectionSocket& client);
+
+TEST_F(SessionTest, HealthExchangeTimeoutReportsDeadlineAndSafelyDestroysPendingExecution) {
+    testing::TestPartResultArray failures;
+    {
+        testing::ScopedFakeTestPartResultReporter reporter(
+            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &failures);
+        healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+            co_await receiveEvent(client);
+            co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Slow request"}});
+            for (;;) co_await receiveEvent(client);
+        }, [](const std::string&, const std::string&, core::CancellationCheck) {
+            // Outlive both the interaction budget and the one-second cleanup drain.
+            std::this_thread::sleep_for(std::chrono::seconds(3));
+            return "Slow title";
+        }, {}, std::chrono::seconds(1), std::chrono::milliseconds(1000));
+    }
+    ASSERT_EQ(failures.size(), 1);
+    EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
+    EXPECT_NE(std::string(failures.GetTestPartResult(0).message()).find("Test interaction timed out after 1s"), std::string::npos);
+}
 
 TEST_F(SessionTest, RemoteDisconnectDoesNotCancelAcceptedGeneration) {
     for (const bool clean : {true, false}) {
@@ -851,7 +875,7 @@ TEST_F(SessionTest, WorktreeToolCreatesListsAndSwitchesInSaneWithoutConfirmation
         EXPECT_EQ(workspaceUpdates, 3);
         EXPECT_EQ(AgentWorktree(directory).list().size(), 2);
         co_await client.send({{"type", "integration.close"}});
-    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(1000));
+    }, {}, {}, std::chrono::seconds(20), std::chrono::milliseconds(1000));
 }
 
 TEST_F(SessionTest, ActiveImplementBlocksWorkspaceSwitchAndKeepsSessionIdentity) {

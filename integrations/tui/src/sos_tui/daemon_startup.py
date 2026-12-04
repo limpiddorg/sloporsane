@@ -9,6 +9,8 @@ import subprocess
 import threading
 from collections.abc import Awaitable, Callable
 
+from .daemon_targets import xdg
+
 
 BUNDLED_DAEMON = Path(__file__).parent / "bin" / "sosd"
 STARTUP_TIMEOUT = 10.0
@@ -23,6 +25,12 @@ def daemon_log_path() -> Path:
 
 
 async def connect_or_start(connect: Callable[[], Awaitable[None]], socket_path: str) -> None:
+    def check_update():
+        lock = xdg("XDG_DATA_HOME", ".local/share") / "app/.install.lock"
+        if (lock / "activating").exists():
+            raise ConnectionError(f"SOS is updating. Wait for installation to finish. If no installation is running, remove {lock}")
+
+    check_update()
     try:
         await connect()
         return
@@ -64,6 +72,7 @@ async def connect_or_start(connect: Callable[[], Awaitable[None]], socket_path: 
                     socket.unlink()  # An existing socket that refused connection is stale.
 
                 log_path.parent.mkdir(parents=True, exist_ok=True)
+                check_update()
                 with log_path.open("ab") as log:
                     process = subprocess.Popen(
                         [str(BUNDLED_DAEMON.resolve()), str(socket)],

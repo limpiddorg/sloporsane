@@ -1,5 +1,4 @@
 """Construction inspection and ordered review, separate from execution progress."""
-from pathlib import PurePosixPath
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
@@ -29,6 +28,9 @@ from .implementation_revision_plan import ImplementationRevisionPlan, RevisionPl
 from .response_markdown import ResponseMarkdown
 from .implementation_step_view import ImplementationStepView, substep_progress, UNNECESSARY_DESCRIPTION, performance_summary
 from .config import MISC_MD, TITLE_MD, BOLD_MD, ALGAE_MD, MUTED_COLOR
+from .ui_host import backend_action_allowed
+from . import presentation_state as presentation
+from .presentation_changes import change_scope, display_path
 
 
 class ImplementationModeScreen(QuestionScreen):
@@ -263,7 +265,7 @@ class ImplementationWorkspace(Vertical):
             if self.app.runtime_info.get("auto_plan_pending"):
                 self.show_loading(False)
             elif self.loading and "implementation.state" not in self.pending.values():
-                self.command("implementation.state")
+                self.request_state()
             return
         self.session_id = session_id
         self.diff_positions.clear()
@@ -298,12 +300,17 @@ class ImplementationWorkspace(Vertical):
         self.query_one(ImplementationChangesTree).reset_baseline(None)
         await self.query_one("#implementation-review-history", ImplementationReviewChat).reset_history()
         if not self.app.runtime_info.get("auto_plan_pending"):
-            self.command("implementation.state")
+            self.request_state()
         else:
             self.show_loading(False)
 
+    def request_state(self):
+        self.command("implementation.state")
+
     @work(group="implementation-command")
     async def command(self, kind, *, directory_key=None, **fields):
+        if not backend_action_allowed(self.app):
+            return
         if kind in ("implementation.validate", "implementation.unvalidate") and self.state:
             fields.setdefault("revision", self.state.get("revision", 0))
         self.app.request_number += 1
@@ -332,16 +339,18 @@ class ImplementationWorkspace(Vertical):
             self.app.notify(str(error), title="Implement", severity="error", markup=False)
 
     def choose_mode(self):
+        if not backend_action_allowed(self.app):
+            return
         self.app.push_screen(ImplementationModeScreen(), self.mode_chosen)
 
     def mode_chosen(self, choice):
-        if choice is not None:
+        if choice is not None and backend_action_allowed(self.app):
             self.session_id = self.app.session_id
             self.command("implementation.start", pace=("step_by_step", "everything")[choice])
 
     @property
     def archive(self):
-        return self._archive or self.version_index < self.version_count - 1
+        return presentation.archived_version(self.version_index, self.version_count, self._archive)
 
     @archive.setter
     def archive(self, value):
@@ -375,8 +384,8 @@ class ImplementationWorkspace(Vertical):
         self.sync_version_navigation()
 
     def select_version(self, index):
-        if (not 0 <= index < self.version_count or self.rework_preparing or self.validating_step is not None
-                or (self.live_state or {}).get("status") == "revising"):
+        if not presentation.version_available(index, self.version_count, self.live_state,
+                preparing=self.rework_preparing, validating=self.validating_step is not None):
             return
         if index < self.version_count - 1 and len(self.version_states) != self.version_count - 1:
             self.requested_version = index
@@ -386,13 +395,10 @@ class ImplementationWorkspace(Vertical):
         self.requested_version = None
         self.version_index = index
         target = self.live_state if index == self.version_count - 1 else self.version_states[index]
-        selected = self.selection[0] if self.selection else 0
-        identity = self.state["steps"][selected].get("identity") if self.state and self.selection else None
-        selected = next((i for i, step in enumerate(target["steps"]) if identity and step.get("identity") == identity),
-                        min(selected, len(target["steps"]) - 1))
+        selection = presentation.version_selection(self.state, target, self.selection)
         self.chat_open = self.conclusion_visible = self.revision_page_visible = False
         self.expanded.clear()
-        self.selection = (selected, -1) if target["steps"] else None
+        self.selection = selection
         self.visible_selection = None
         self.state = None
         self.shown_view = None
@@ -417,8 +423,7 @@ class ImplementationWorkspace(Vertical):
         if state and (previous or {}).get("review_step") != state.get("review_step"):
             self.review_records, self.review_running = self.step_reviews.get(state.get("review_step"), ([], False))
             self.render_review()
-        self.query_one("#implementation-conclusion", Button).disabled = not bool(
-            state and state["steps"] and all(step["whole"]["complete"] for step in state["steps"]))
+        self.query_one("#implementation-conclusion", Button).disabled = not presentation.conclusion_available(state)
         if self.query_one("#implementation-conclusion", Button).disabled:
             self.conclusion_visible = False
         if identity and state:
@@ -529,6 +534,8 @@ class ImplementationWorkspace(Vertical):
             disabled=self.review_running or any(kind in ("implementation.rework", "implementation.revision.open", "implementation.rework.reject") for kind in self.pending.values()))
 
     def confirm_rework(self):
+        if not backend_action_allowed(self.app):
+            return
         if self.archive or not self.state or self.review_running or self.rework_preparing or not self.state.get("proposed_rework"):
             return
         kind = "implementation.revision.open" if self.state.get("proposed_plan_markdown") else "implementation.rework"
@@ -624,6 +631,8 @@ class ImplementationWorkspace(Vertical):
 
     def on_implementation_revision_plan_accept(self, event):
         event.stop()
+        if not backend_action_allowed(self.app):
+            return
         if self.state and self.state.get("revision_planning") and not self.revision_running and not self.archive and not self.rework_preparing:
             self.prepare_revision_view()
             self.command("implementation.rework", revision=self.state["revision"])
@@ -640,6 +649,8 @@ class ImplementationWorkspace(Vertical):
 
     def on_implementation_revision_plan_discuss(self, event):
         event.stop()
+        if not backend_action_allowed(self.app):
+            return
         if self.revision_running or self.archive or not event.text.strip():
             return
         page = self.query_one(ImplementationRevisionPlan)
@@ -677,39 +688,31 @@ class ImplementationWorkspace(Vertical):
 
     def row_options(self):
         options, rows = [], []
-        for s, (plan, built) in enumerate(zip(self.state["plan"]["steps"], self.state["steps"])):
-            rows.append((s, -1))
-            options.append(Option(self.step_prompt(s)))
-            if s in self.expanded and built["whole"]["complete"]:
-                parts = built["substeps"] + ([] if built["whole"]["reviewed"] else [built["whole"]])
-                for u, part in enumerate(parts):
-                    if u == len(built["substeps"]) and not self.can_validate_step(s):
-                        continue
-                    if (u < len(built["substeps"]) and part["complete"] and not part["diffs"]
-                            and not part.get("unnecessary")):
-                        continue
-                    title = plan["substeps"][u]["title"] if u < len(built["substeps"]) else "Human validation"
-                    rows.append((s, u))
-                    skipped = u < len(built["substeps"]) and self.skipped(part)
-                    style = "dim strike" if skipped else ALGAE_MD if part["reviewed"] else MISC_MD if u == len(built["substeps"]) else "white"
-                    prompt = SubstepTitle(f'  {title}', style=style)
-                    if u < len(built["substeps"]) and (summary := performance_summary(part)):
-                        prompt.append("\n" + summary, style=self.statistics_color((s, u)))
-                    options.append(Option(prompt,
-                                          disabled=not built["whole"]["complete"] or not part["complete"] or skipped))
+        for s, u, disabled in presentation.inspection_rows(self.state, self.expanded, self.archive):
+            rows.append((s, u))
+            if u == -1:
+                options.append(Option(self.step_prompt(s)))
+                continue
+            plan, built = self.state["plan"]["steps"][s], self.state["steps"][s]
+            part = presentation.selected_item(self.state, (s, u))
+            title = plan["substeps"][u]["title"] if u < len(built["substeps"]) else "Human validation"
+            skipped = u < len(built["substeps"]) and self.skipped(part)
+            style = "dim strike" if skipped else ALGAE_MD if part["reviewed"] else MISC_MD if u == len(built["substeps"]) else "white"
+            prompt = SubstepTitle(f'  {title}', style=style)
+            if u < len(built["substeps"]) and (summary := performance_summary(part)):
+                prompt.append("\n" + summary, style=self.statistics_color((s, u)))
+            options.append(Option(prompt, disabled=disabled))
         return options, rows
 
     @staticmethod
     def skipped(part):
-        return part.get("unnecessary", False) or (part["complete"] and not part["diffs"])
+        return presentation.skipped(part)
 
     def finished_review(self):
-        return bool(self.state and self.state["status"] == "completed" and self.state["steps"]
-                    and all(step["whole"]["reviewed"] for step in self.state["steps"]))
+        return presentation.finished_review(self.state)
 
     def can_validate_step(self, step):
-        first = next((s for s, built in enumerate(self.state["steps"]) if not built["whole"]["reviewed"]), None)
-        return not self.archive and not self.state.get("proposed_rework") and self.state["status"] != "revising" and step == first and self.state["steps"][step]["whole"]["complete"]
+        return presentation.can_validate_step(self.state, step, self.archive)
 
     def select_after_validation(self, step, state):
         self.expanded.discard(step)
@@ -725,13 +728,7 @@ class ImplementationWorkspace(Vertical):
             self.query_one("#implementation-close", Button).focus()
 
     def selected_item(self):
-        if not self.state or self.selection is None:
-            return None
-        s, u = self.selection
-        if u < -1:
-            return None
-        built = self.state["steps"][s]
-        return built["substeps"][u] if 0 <= u < len(built["substeps"]) else built["whole"]
+        return presentation.selected_item(self.state, self.selection)
 
     def summary(self, step, *, include_overview=True):
         plan, built = self.state["plan"]["steps"][step], self.state["steps"][step]
@@ -795,15 +792,8 @@ class ImplementationWorkspace(Vertical):
         plan = self.state["plan"]["steps"][s] if self.state else None
         substep = bool(built and 0 <= u < len(built["substeps"]))
         self.zones = change_zones(part["diffs"]) if part and substep else []
-        key = (self.version_index, built.get("identity", s), built.get("display_revision", 0), u) if built else None
-        if diff_index is not None:
-            self.diff_index = diff_index
-        else:
-            position = self.diff_positions.get(key)
-            self.diff_index = next((i for i, zone in enumerate(self.zones, 1)
-                                    if position and position[:2] == (zone.path, zone.hunk)),
-                                   position[2] if position else 1)
-        self.diff_index = max(1, min(self.diff_index, len(self.zones))) if self.zones else 0
+        key = presentation.diff_position_key(self.version_index, built, s, u) if built else None
+        self.diff_index = presentation.resolve_diff_position(self.zones, self.diff_positions.get(key), diff_index)
         if self.diff_index:
             zone = self.zones[self.diff_index - 1]
             self.diff_positions[key] = (zone.path, zone.hunk, self.diff_index)
@@ -889,25 +879,10 @@ class ImplementationWorkspace(Vertical):
             step=self.selection[0] if self.selection else None)
 
     def change_tree_scope(self, built):
-        self.change_targets = {}
-        substeps = built.get("substeps", [])
         substep = self.selection[1] if self.selection else -1
-        if 0 <= substep < len(substeps):
-            self.change_targets = {index: (substep, index) for index in range(1, len(self.zones) + 1)}
-            return substeps[substep]["diffs"], self.zones, self.diff_index
-        zones = []
-        changes = built.get("whole", {}).get("diffs", [])
-        changed_paths = {self.display_path(diff["path"]) for diff in changes}
-        if built.get("whole", {}).get("complete"):
-            for index, part in enumerate(substeps):
-                if not part["complete"] or self.skipped(part):
-                    continue
-                for diff_index, zone in enumerate(change_zones(part["diffs"]), 1):
-                    if self.display_path(zone.path) not in changed_paths:
-                        continue
-                    zones.append(zone)
-                    self.change_targets[len(zones)] = (index, diff_index)
-        return changes, zones, 0
+        changes, zones, selected, self.change_targets = change_scope(
+            built, substep, self.zones, self.diff_index, self.display_path, change_zones)
+        return changes, zones, selected
 
     def on_implementation_changes_tree_directory_requested(self, event):
         event.stop()
@@ -918,12 +893,7 @@ class ImplementationWorkspace(Vertical):
 
     def display_path(self, path):
         root = self.state["steps"][self.selection[0]].get("repository_root", "") if self.selection else ""
-        if root and PurePosixPath(path).is_absolute():
-            try:
-                return str(PurePosixPath(path).relative_to(root))
-            except ValueError:
-                pass
-        return path
+        return display_path(path, root)
 
     def show_item_view(self, s, u, plan, built, part, substep):
         code = self.query_one("#implementation-diff", HistoricalCode)
@@ -1138,11 +1108,11 @@ class ImplementationWorkspace(Vertical):
         if u == -1:
             built = self.state["steps"][s]
             if not built["whole"]["complete"]:
-                if not self.archive and s == self.state["work_step"]:
-                    if self.state["status"] == "running":
-                        self.confirm_construction_cancel()
-                    elif self.state["status"] in ("interrupted", "failed"):
-                        self.command("implementation.resume")
+                action = presentation.construction_action(self.state, s, self.archive)
+                if action == "cancel":
+                    self.confirm_construction_cancel()
+                elif action == "continue":
+                    self.command("implementation.resume")
                 return
             if s in self.expanded:
                 self.expanded.remove(s)
@@ -1165,6 +1135,8 @@ class ImplementationWorkspace(Vertical):
                 self.command(kind, step=s, substep=u)
 
     def validate_step(self, step):
+        if not backend_action_allowed(self.app):
+            return
         if self.validating_step is not None or not self.can_validate_step(step):
             return
         built = self.state["steps"][step]
@@ -1229,10 +1201,8 @@ class ImplementationWorkspace(Vertical):
         entry.insert("/")
 
     def review_available(self):
-        if self.archive or not self.state or self.selection is None or self.plan_visible or self.conclusion_visible:
-            return False
-        step, _ = self.selection
-        return step == self.state["review_step"] and self.state["steps"][step]["whole"]["complete"]
+        return presentation.review_available(self.state, self.selection, archive=self.archive,
+            plan_visible=self.plan_visible, conclusion_visible=self.conclusion_visible)
 
     def require_review_available(self):
         if self.review_available():
@@ -1325,6 +1295,8 @@ class ImplementationWorkspace(Vertical):
                 self.validate_step(self.selection[0])
         elif event.button.has_class("implementation-continue") and not self.archive:
             event.stop()
+            if not backend_action_allowed(self.app):
+                return
             event.button.disabled = True
             self.command("implementation.resume")
         elif event.button.has_class("implementation-cancel") and not self.archive:
@@ -1332,6 +1304,8 @@ class ImplementationWorkspace(Vertical):
             self.confirm_construction_cancel()
 
     def confirm_construction_cancel(self):
+        if not backend_action_allowed(self.app):
+            return
         session, step = self.app.session_id, self.state["work_step"]
         def decided(choice):
             if choice == 1:
@@ -1362,6 +1336,8 @@ class ImplementationWorkspace(Vertical):
 
     async def on_message_input_submitted(self, event):
         event.stop()
+        if not backend_action_allowed(self.app):
+            return
         entry = self.query_one(ReviewInput)
         text = event.text.strip()
         command = text.split(maxsplit=1)[0] if text and event.interpret_commands else ""

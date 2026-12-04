@@ -1,0 +1,21 @@
+#ifndef SOS_WEB_LAUNCH_HPP
+#define SOS_WEB_LAUNCH_HPP
+#include "common.hpp"
+#include <sys/types.h>
+#include <vector>
+namespace sos::web {
+struct LaunchConfig {
+    std::string image;
+    std::string socket;
+    std::filesystem::path daemon;
+    std::filesystem::path workspace;
+    unsigned short port = 8000;
+    std::filesystem::path updateHelper;
+    std::filesystem::path updateState;
+    std::string version = "dev";
+};
+pid_t spawnProcess(const std::vector<std::string>& arguments, int output = -1, bool daemon = false);
+int launch(const LaunchConfig& config);
+void prepareWebImage(const std::string& reference);
+}
+#endif

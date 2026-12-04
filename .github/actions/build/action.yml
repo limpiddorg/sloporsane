@@ -1,5 +1,5 @@
 name: Build and test SOS
-description: Build the native daemon, test both layers and smoke-test the standalone bundle.
+description: Test the daemon, TUI and live web application, then smoke-test the standalone bundle.
 inputs:
   platform:
     description: Stable release platform name
@@ -13,6 +13,9 @@ runs:
     - uses: astral-sh/setup-uv@v6
       with:
         version: "0.8.22"
+    - uses: actions/setup-node@v4
+      with:
+        node-version: "24"
     - name: Install Linux dependencies
       if: runner.os == 'Linux'
       shell: bash
@@ -29,6 +32,7 @@ runs:
       shell: bash
       run: |
         uv python install 3.12
+        echo "UV_PYTHON=3.12" >> "$GITHUB_ENV"
         echo "UV_PROJECT_ENVIRONMENT=$GITHUB_WORKSPACE/build-ai/tui-venv" >> "$GITHUB_ENV"
         uv sync --project integrations/tui --group build --locked --python 3.12
       env:
@@ -53,7 +57,7 @@ runs:
           -DSOS_TUI_INSTALL_DIR="$GITHUB_WORKSPACE/build-ai/install/app"
     - name: Compile
       shell: bash
-      run: cmake --build build-ai --parallel "$SOS_BUILD_JOBS" --target sosd agent-runtime-tests daemon-transport-tests daemon-session-tests session-fixture
+      run: cmake --build build-ai --parallel "$SOS_BUILD_JOBS" --target sosd sos-web-native agent-runtime-tests daemon-transport-tests daemon-session-tests session-fixture
     - name: Native tests
       shell: bash
       run: ctest --test-dir build-ai --output-on-failure --parallel "$SOS_BUILD_JOBS" -E '^TuiBundleTest\.'
@@ -62,6 +66,15 @@ runs:
       run: |
         build-ai/tui-venv/bin/python integrations/tui/run_tests.py -j "$SOS_BUILD_JOBS"
         build-ai/tui-venv/bin/python -B scripts/test_installer.py build-ai/installer-tests
+    - name: Set up browser checks
+      shell: bash
+      env:
+        UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/build-ai/web-venv
+        UV_CACHE_DIR: ${{ github.workspace }}/build-ai/uv-cache
+        PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/build-ai/playwright
+      run: |
+        uv sync --project integrations/web --locked --group browser --python 3.12
+        build-ai/web-venv/bin/python -m playwright install --with-deps chromium
     - name: Build and smoke-test standalone archive
       shell: bash
       run: |
@@ -70,6 +83,12 @@ runs:
           *) echo 'Runner does not match the release platform' >&2; exit 1 ;;
         esac
         cmake --build build-ai --parallel "$SOS_BUILD_JOBS" --target build-tui
+        node integrations/web/frontend/tasks.mjs check
+        node --test integrations/web/tests/*.mjs
+        build-ai/web-venv/bin/python -B -m unittest discover -s integrations/web/tests
+        build-ai/web-venv/bin/python -B integrations/web/tests/browser_live.py
+        build-ai/web-venv/bin/python -B integrations/web/tests/browser_design_system.py
+        build-ai/web-venv/bin/python -B integrations/web/tests/browser_smoke.py --native-only
         archive=(build-ai/tui/dist/sos-*.tar.gz)
         test "${#archive[@]}" -eq 1
         test -f "${archive[0]}"
@@ -78,3 +97,14 @@ runs:
         cp "${archive[0]}" "build-ai/release/sos-${PLATFORM}.tar.gz"
       env:
         PLATFORM: ${{ inputs.platform }}
+        PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/build-ai/playwright
+    - name: Test the actual Docker application
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/build-ai/playwright
+      run: |
+        docker build -f integrations/web/Dockerfile -t sos-web:test .
+        build-ai/web-venv/bin/python -B integrations/web/tests/container_smoke.py --image sos-web:test
+        build-ai/web-venv/bin/python -B integrations/web/tests/browser_live.py --image sos-web:test
+        build-ai/web-venv/bin/python -B integrations/web/tests/browser_smoke.py --image sos-web:test

@@ -1,0 +1,403 @@
+"""Exercise the native browser/TLS/Unix boundary without a model provider."""
+
+import asyncio
+import json
+from pathlib import Path
+import ssl
+import tempfile
+import unittest
+import uuid
+
+from aiohttp import ClientSession, WSServerHandshakeError, WSMsgType
+from native_transport import NativeWebServer
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+class BridgeTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        (ROOT / 'build-ai/tmp').mkdir(parents=True, exist_ok=True)
+        self.directory = self.enterContext(tempfile.TemporaryDirectory(dir=ROOT / 'build-ai/tmp'))
+        self.path = str(Path(self.directory).relative_to(Path.cwd()) / 's.sock')
+        self.requests = []
+        self.writers = []
+        self.tasks = set()
+        self.events = asyncio.Queue()
+        self.record = {'id': 'm1', 'role': 'user', 'content': [{'type': 'text', 'text': 'Saved text'}]}
+        self.history = [self.record]
+        self.session = {'id': 'a' * 32, 'title': 'Saved conversation', 'mode': 'sane'}
+        self.server = await asyncio.start_unix_server(self.accept, path=self.path)
+        self.addAsyncCleanup(self.stop_daemon)
+        self.native = NativeWebServer(Path(self.directory) / 'native', self.path, self.directory, unload_grace_ms=500)
+        self.addAsyncCleanup(self.native.cleanup)
+        await self.native.start()
+        self.origin = self.native.public_url
+        self.client = ClientSession(base_url=self.origin)
+        self.addAsyncCleanup(self.client.close)
+        self.identity = str(uuid.uuid4())
+
+    async def stop_daemon(self):
+        self.server.close()
+        await self.server.wait_closed()
+        for writer in self.writers:
+            writer.close()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+
+    async def emit(self, writer, value):
+        writer.write((json.dumps(value) + '\n').encode())
+        await writer.drain()
+
+    async def accept(self, reader, writer):
+        self.tasks.add(asyncio.current_task())
+        self.writers.append(writer)
+        try:
+            await self.emit(writer, {'type': 'daemon.ready', 'protocolVersion': 7, 'info': {}})
+            while line := await reader.readline():
+                value = json.loads(line)
+                self.requests.append(value)
+                await self.events.put(value)
+                kind, request = value['type'], value.get('requestId')
+                if kind == 'integration.close':
+                    break
+                if kind == 'integration.configure':
+                    await self.emit(writer, {'type': 'integration.configured', 'requestId': request, 'info': {}})
+                elif kind == 'session.list':
+                    await self.emit(writer, {'type': 'session.listed', 'requestId': request, 'sessions': [self.session]})
+                elif kind in ('session.attach', 'session.history'):
+                    header = {'requestId': request, 'sessionId': self.session['id'], 'messageCount': len(self.history)}
+                    await self.emit(writer, dict(header, type='session.attach_started', session=self.session, purpose='page',
+                                                page={'first': 'm1', 'last': 'm1', 'hasOlder': False, 'hasNewer': False}))
+                    for index, record in enumerate(self.history):
+                        data = json.dumps(record)
+                        for part, fragment in enumerate((data[:10], data[10:])):
+                            await self.emit(writer, dict(header, type='session.history_chunk', messageIndex=index, partIndex=part, last=part == 1, data=fragment))
+                    await self.emit(writer, dict(header, type='session.attached'))
+                elif kind == 'implementation.state':
+                    await self.emit(writer, {'type': 'implementation.updated', 'requestId': request, 'implementation': None})
+                elif kind == 'message.send':
+                    await self.emit(writer, {'type': 'message.accepted', 'requestId': request, 'sessionId': self.session['id']})
+                elif kind == 'session.new':
+                    await self.emit(writer, {'type': 'session.reset', 'requestId': request})
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            self.tasks.discard(asyncio.current_task())
+
+    async def connect(self, identity=None):
+        return await self.client.ws_connect('/sos?client=' + (identity or self.identity), headers={'Origin': self.origin})
+
+    async def until(self, websocket, kind):
+        for _ in range(20):
+            value = await websocket.receive_json(timeout=2)
+            if value['type'] == kind:
+                return value
+        self.fail(f'Missing {kind}')
+
+    async def wait_request(self, kind):
+        async with asyncio.timeout(2):
+            while True:
+                value = await self.events.get()
+                if value['type'] == kind:
+                    return value
+
+    async def test_same_origin_and_host_required_before_daemon_connection(self):
+        for headers in ({}, {'Origin': 'null'}, {'Origin': 'https://example.com'}, {'Origin': self.origin, 'Host': 'evil.example'}):
+            with self.assertRaises(WSServerHandshakeError) as error:
+                await self.client.ws_connect('/sos?client=' + self.identity, headers=headers)
+            self.assertEqual(error.exception.status, 403)
+        self.assertFalse(self.writers)
+
+    async def test_browser_refresh_preserves_execution_permissions_and_heartbeats(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await socket.send_json({'type': 'session.attach', 'requestId': 'attach', 'sessionId': self.session['id']})
+        await self.until(socket, 'session.attached')
+        await socket.send_json({'type': 'message.send', 'requestId': 'send', 'text': 'Only once'})
+        await self.until(socket, 'message.accepted')
+        permission = {'type': 'permission.requested', 'permissionId': 'p1', 'tool': 'write'}
+        await self.emit(self.writers[0], permission)
+        await self.until(socket, 'permission.requested')
+        await socket.close()
+        await self.emit(self.writers[0], {'type': 'integration.ping', 'pingId': 'health'})
+        self.assertEqual((await self.wait_request('integration.pong'))['pingId'], 'health')
+        self.assertNotIn('integration.close', [item['type'] for item in self.requests])
+        restored = await self.connect()
+        ready = await self.until(restored, 'daemon.ready')
+        self.assertTrue(ready['live']['executing'])
+        self.assertEqual(ready['live']['permission'], permission)
+        completed = await self.until(restored, 'session.attached')
+        self.assertTrue(completed['live']['executing'])
+        self.assertEqual(len(self.writers), 1)
+        self.assertEqual(sum(item['type'] == 'session.attach' for item in self.requests), 1)
+        self.assertEqual(sum(item['type'] == 'message.send' for item in self.requests), 1)
+        await restored.close()
+
+    async def test_duplicate_tab_cannot_take_over_or_cancel(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        with self.assertRaises(WSServerHandshakeError) as error:
+            await self.connect()
+        self.assertEqual(error.exception.status, 409)
+        self.assertFalse(socket.closed)
+        independent = await self.connect(str(uuid.uuid4()))
+        await self.until(independent, 'daemon.ready')
+        self.assertEqual(len(self.writers), 2)
+        await socket.close()
+        await independent.close()
+
+    async def test_configuration_is_server_owned_and_bad_input_is_not_forwarded(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        for value in ([], {'type': 'integration.configure', 'requestId': 'bad', 'workspace': '/'}, {'type': 'message.send', 'requestId': 'bridge:restore'}):
+            await socket.send_json(value)
+            result = await self.until(socket, 'request.failed')
+            self.assertEqual(result['error'], 'Invalid browser request.')
+        await socket.send_json({'type': 'message.send', 'requestId': 'good', 'workspace': '/', 'text': 'Hello'})
+        await self.until(socket, 'message.accepted')
+        self.assertEqual(self.requests[-1]['workspace'], self.directory)
+        await socket.close()
+
+    async def test_explicit_release_closes_only_its_unix_integration(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await socket.send_json({'type': 'integration.close'})
+        await socket.receive(timeout=2)
+        await self.wait_request('integration.close')
+        restored = await self.connect()
+        await self.until(restored, 'daemon.ready')
+        self.assertEqual(len(self.writers), 2)
+        await restored.close()
+
+    async def test_new_clears_live_state_and_parent_preview_keeps_branch_attachment(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await self.emit(self.writers[0], {'type': 'session.attach_started', 'sessionId': 'branch', 'session': {'id': 'branch'}})
+        await self.until(socket, 'session.attach_started')
+        await self.emit(self.writers[0], {'type': 'implementation.updated', 'implementation': {'status': 'waiting'}})
+        await self.until(socket, 'implementation.updated')
+        await self.emit(self.writers[0], {'type': 'session.attach_started', 'sessionId': 'parent', 'session': {'id': 'parent'},
+                                        'info': {'implementation_view': True, 'discussion_id': 'parent'}})
+        await self.until(socket, 'session.attach_started')
+        await socket.close()
+        socket = await self.connect()
+        ready = await self.until(socket, 'daemon.ready')
+        self.assertEqual(ready['session']['id'], 'branch')
+        await self.until(socket, 'session.attached')
+        await socket.send_json({'type': 'session.new', 'requestId': 'new'})
+        await self.until(socket, 'session.reset')
+        await socket.close()
+        socket = await self.connect()
+        ready = await self.until(socket, 'daemon.ready')
+        self.assertIsNone(ready['session'])
+        self.assertIsNone(ready['live']['implementation'])
+        await socket.close()
+
+    async def test_shutdown_releases_daemon_connections(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        self.native.server.terminate()
+        await self.wait_request('integration.close')
+        await self.native.server.wait()
+        await socket.close()
+
+    async def test_typed_restore_preserves_opaque_documents_and_correlates_prompt_resolution(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        info = {'execution_model': None, 'auto_plan_running': False, 'provider_extension': {'nested': [1, 'kept']}}
+        permission = {'type': 'permission.requested', 'permissionId': 'current', 'arguments': {'unknown': [True]}}
+        question = {'type': 'question.requested', 'questionId': 'current', 'question': 'Choose', 'options': ['One']}
+        implementation = {'status': 'waiting', 'steps': [], 'unknown_extension': {'retained': True}}
+        for event in [dict(type='session.updated', info=info), permission, question,
+                      dict(type='implementation.updated', implementation=implementation),
+                      dict(type='permission.resolved', permissionId='old'), dict(type='question.answered', questionId='old')]:
+            await self.emit(self.writers[0], event)
+            await self.until(socket, event['type'])
+        await socket.close()
+        socket = await self.connect()
+        ready = await self.until(socket, 'daemon.ready')
+        self.assertEqual(ready['info'], info)
+        self.assertEqual(ready['live']['permission'], permission)
+        self.assertEqual(ready['live']['question'], question)
+        self.assertEqual(ready['live']['implementation'], implementation)
+        self.assertFalse(ready['live']['executing'])
+        await socket.close()
+
+    async def test_first_worktree_switch_is_retained_across_reload_without_replaying(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await self.emit(self.writers[0], {'type': 'worktree.switched', 'sessionId': self.session['id'],
+                                        'info': {'workspace': '/selected'}})
+        await self.until(socket, 'worktree.switched')
+        await socket.close()
+        socket = await self.connect()
+        ready = await self.until(socket, 'daemon.ready')
+        self.assertEqual(ready['session']['id'], self.session['id'])
+        self.assertFalse(ready['live']['executing'])
+        await self.until(socket, 'session.attached')
+        self.assertEqual(sum(item['type'] == 'session.history' for item in self.requests), 1)
+        self.assertFalse(any(item['type'] in ('session.attach', 'worktree.switch', 'message.send') for item in self.requests))
+        await socket.close()
+
+    async def test_unload_release_resumes_on_reload_and_closes_after_grace(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await socket.send_json({'type': 'session.attach', 'requestId': 'attach', 'sessionId': self.session['id']})
+        await self.until(socket, 'session.attached')
+        await socket.send_json({'type': 'integration.close', 'reason': 'unload'})
+        await socket.receive(timeout=2)
+        await socket.close()
+        # A reload of the same tab within the grace period keeps its daemon integration.
+        restored = await self.connect()
+        ready = await self.until(restored, 'daemon.ready')
+        self.assertEqual(ready['session']['id'], self.session['id'])
+        await asyncio.sleep(1)
+        self.assertNotIn('integration.close', [item['type'] for item in self.requests])
+        self.assertEqual(len(self.writers), 1)
+        # A closed tab does not return: its integration is released after the grace period.
+        await restored.send_json({'type': 'integration.close', 'reason': 'unload'})
+        await restored.receive(timeout=2)
+        await restored.close()
+        await self.wait_request('integration.close')
+        fresh = await self.connect()
+        ready = await self.until(fresh, 'daemon.ready')
+        self.assertIsNone(ready['session'])
+        self.assertEqual(len(self.writers), 2)
+        await fresh.close()
+
+    async def test_invalid_release_is_rejected_without_closing(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await socket.send_json({'type': 'integration.close', 'reason': 'other'})
+        self.assertEqual((await self.until(socket, 'request.failed'))['error'], 'Invalid browser request.')
+        self.assertNotIn('integration.close', [item['type'] for item in self.requests])
+        await socket.close()
+
+    async def test_slow_browser_is_disconnected_without_losing_daemon_heartbeats(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        # Do not consume the browser socket while filling its bounded outgoing queue.
+        for _ in range(24):
+            await self.emit(self.writers[0], {'type': 'session.listed', 'padding': 'x' * (2 * 1024 * 1024)})
+        await self.emit(self.writers[0], {'type': 'integration.ping', 'pingId': 'after-overflow'})
+        self.assertEqual((await self.wait_request('integration.pong'))['pingId'], 'after-overflow')
+        async with asyncio.timeout(10):
+            while (await socket.receive()).type == WSMsgType.TEXT:
+                pass
+        await socket.close()
+        restored = await self.connect()
+        await self.until(restored, 'daemon.ready')
+        self.assertEqual(len(self.writers), 1)
+        await restored.close()
+
+    async def test_buffered_history_burst_reaches_a_healthy_browser_and_restores(self):
+        self.history = [dict(self.record, id=f'm{index}') for index in range(40)]
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await socket.send_json({'type': 'session.attach', 'requestId': 'attach', 'sessionId': self.session['id']})
+        for restoring in (False, True):
+            if restoring:
+                socket = await self.connect()
+                await self.until(socket, 'daemon.ready')
+            header = await socket.receive_json(timeout=2)
+            self.assertEqual(header['type'], 'session.attach_started')
+            for index, record in enumerate(self.history):
+                parts = [await socket.receive_json(timeout=2) for _ in range(2)]
+                self.assertEqual([part['messageIndex'] for part in parts], [index, index])
+                self.assertEqual([part['partIndex'] for part in parts], [0, 1])
+                self.assertEqual(json.loads(''.join(part['data'] for part in parts)), record)
+            self.assertEqual((await socket.receive_json(timeout=2))['type'], 'session.attached')
+            await self.emit(self.writers[0], {'type': 'integration.ping', 'pingId': 'after-burst'})
+            self.assertEqual((await self.wait_request('integration.pong'))['pingId'], 'after-burst')
+            await socket.close()
+        self.assertEqual(sum(item['type'] == 'session.attach' for item in self.requests), 1)
+        self.assertEqual(sum(item['type'] == 'session.history' for item in self.requests), 1)
+
+    async def test_capacity_is_bounded_and_binary_input_does_not_close_daemon(self):
+        sockets = []
+        for _ in range(32):
+            socket = await self.connect(str(uuid.uuid4()))
+            await self.until(socket, 'daemon.ready')
+            sockets.append(socket)
+        with self.assertRaises(WSServerHandshakeError) as error:
+            await self.connect(str(uuid.uuid4()))
+        self.assertEqual(error.exception.status, 503)
+        await sockets[0].send_bytes(b'not JSON text')
+        await sockets[0].receive(timeout=2)
+        for socket in sockets:
+            await socket.close()
+        self.assertNotIn('integration.close', [item['type'] for item in self.requests])
+
+    async def test_tls_rejects_missing_client_certificate_before_opening_unix_socket(self):
+        context = ssl.create_default_context(cafile=self.native.directory / 'tls/client/ca.pem')
+        with self.assertRaises((ssl.SSLError, ConnectionError)):
+            reader, writer = await asyncio.open_connection('127.0.0.1', self.native.relay_port,
+                                                          ssl=context, server_hostname='sos-web-relay')
+            try:
+                self.assertEqual(await asyncio.wait_for(reader.read(1), 2), b'')
+                raise ConnectionError('Peer rejected the unauthenticated connection')
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except (ssl.SSLError, ConnectionError):
+                    pass
+        self.assertFalse(self.writers)
+
+    async def test_deep_json_is_rejected_without_losing_the_connection(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await socket.send_str('[' * 1000 + 'null' + ']' * 1000)
+        self.assertEqual((await self.until(socket, 'request.failed'))['error'], 'Invalid browser request.')
+        await socket.send_json({'type': 'session.list', 'requestId': 'still-live'})
+        await self.until(socket, 'session.listed')
+        await socket.close()
+
+    async def test_reload_retains_summary_retry_and_explicit_authorization_without_replay(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await socket.send_json({'type': 'auth.start', 'requestId': 'auth', 'provider': 'openai', 'method': 'browser'})
+        await self.wait_request('auth.start')
+        await self.emit(self.writers[0], {'type': 'auth.started', 'requestId': 'auth', 'authId': 'flow',
+            'url': 'https://example.test/authorize', 'instructions': 'Continue in your browser'})
+        await self.until(socket, 'auth.started')
+        await socket.send_json({'type': 'mcp.oauth_start', 'requestId': 'oauth', 'name': 'fixture', 'identity': 'reviewed'})
+        await self.wait_request('mcp.oauth_start')
+        await self.emit(self.writers[0], {'type': 'mcp.oauth_started', 'requestId': 'oauth',
+            'url': 'http://127.0.0.1:123/authorize', 'instructions': 'Authorize the fixture'})
+        await self.emit(self.writers[0], {'type': 'compaction.progress', 'requestId': 'compact', 'attempt': 2, 'limit': 3})
+        await self.emit(self.writers[0], {'type': 'execution.retry', 'retry': {'attempt': 2, 'limit': 10, 'seconds': 30}})
+        await self.until(socket, 'execution.retry')
+        await socket.close()
+        restored = await self.connect()
+        live = (await self.until(restored, 'daemon.ready'))['live']
+        self.assertEqual(live['summary'], {'kind': 'compaction', 'requestId': 'compact', 'automatic': False, 'attempt': 2, 'limit': 3})
+        self.assertEqual(live['retry']['attempt'], 2)
+        self.assertGreater(live['retry']['until'], 0)
+        self.assertEqual(live['providerAuth']['authId'], 'flow')
+        self.assertEqual(live['mcpAuth']['identity'], 'reviewed')
+        self.assertEqual(sum(item['type'] == 'auth.start' for item in self.requests), 1)
+        self.assertEqual(sum(item['type'] == 'mcp.oauth_start' for item in self.requests), 1)
+        for kind in ('auth.cancelled', 'mcp.cancelled', 'compaction.cancelled', 'execution.cancelled'):
+            await self.emit(self.writers[0], {'type': kind})
+        await self.until(restored, 'execution.cancelled')
+        await restored.close()
+        cleared = await self.connect()
+        live = (await self.until(cleared, 'daemon.ready'))['live']
+        for key in ('summary', 'retry', 'providerAuth', 'mcpAuth'):
+            self.assertIsNone(live[key])
+        await cleared.close()
+
+    async def test_assets_and_origin_checks_do_not_require_a_daemon_connection(self):
+        for route in ('/gallery/', '/preview/', '/native/ws', '/assets/../server.py', '/assets/%2e%2e/server.py'):
+            async with self.client.get(route) as response:
+                self.assertIn(response.status, (403, 404))
+        async with self.client.get('/') as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("script-src 'self'", response.headers['Content-Security-Policy'])
+        async with self.client.get('/', headers={'Host': 'evil.example'}) as response:
+            self.assertEqual(response.status, 403)
+        self.assertFalse(self.writers)
+
+
+if __name__ == '__main__':
+    unittest.main()
