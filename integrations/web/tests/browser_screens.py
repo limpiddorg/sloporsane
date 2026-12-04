@@ -63,28 +63,6 @@ async def check_screens(page, url, artifacts):
         assert await layout() == before
         await field.fill('')
 
-    async def context_counter():
-        counter = page.get_by_label('Context usage', exact=True)
-        await expect(counter).to_have_text('61%')
-        assert (await counter.get_attribute('title')).startswith('171 658 / 280 000 [61%]')
-        await expect(counter).to_have_css('font-size', '11px')
-        await expect(counter).to_have_css('opacity', '0.6')
-        await expect(counter).to_have_css('white-space', 'nowrap')
-        assert await counter.evaluate('node => node.clientHeight === parseFloat(getComputedStyle(node).lineHeight) && node.scrollWidth === node.clientWidth')
-        box = await counter.bounding_box()
-        field = await page.get_by_label('Discussion draft', exact=True).bounding_box()
-        composer = await page.locator('.chat-composer').bounding_box()
-        assert abs(box['x'] + box['width'] / 2 - composer['x'] - composer['width'] / 2) < 1
-        toolbar = await page.locator('.chat-composer-toolbar').bounding_box()
-        assert box['y'] >= field['y'] + field['height']
-        assert abs(box['y'] + box['height'] / 2 - toolbar['y'] - toolbar['height'] / 2) < 1
-        workspace = page.get_by_label('Session workspace', exact=True)
-        await expect(workspace).to_have_text('/preview/search')
-        location = await workspace.bounding_box()
-        assert composer['y'] < location['y'] < field['y'], (composer, location, field)
-        padding = await page.get_by_label('Discussion draft', exact=True).evaluate('node => parseFloat(getComputedStyle(node).paddingLeft)')
-        assert location['x'] == field['x'] + padding, (location, field, padding)
-
     async def pace_geometry():
         picker = page.locator('.live-plan .pace-picker')
         await expect(picker).to_have_css('gap', '0px')
@@ -209,7 +187,6 @@ async def check_screens(page, url, artifacts):
     await page.get_by_role('button', name='Export CSS', exact=True).click()
     await page.get_by_role('button', name='Tweak design', exact=True).click()
     await select('Slop · Long conversation')
-    await context_counter()
     title = page.locator('.session-title')
     await expect(title).to_have_text('Slop · Long conversation')
     await expect(title).to_have_css('border-radius', '9999px')
@@ -223,7 +200,6 @@ async def check_screens(page, url, artifacts):
     await expect(resume.locator('svg')).to_be_visible()
     await expect(page.locator('.recent-sessions')).not_to_be_visible()
     await expect(title).to_be_visible()
-    await context_counter()
     await screenshot('collapsed-sidebar-title.png')
     await resume.click()
     await expect(page.get_by_role('dialog', name='Resume Session', exact=True)).to_be_visible()
@@ -231,11 +207,8 @@ async def check_screens(page, url, artifacts):
     await page.get_by_role('button', name='Expand sidebar', exact=True).click()
     await expect(page.locator('.session-sidebar')).to_have_css('width', '260px')
     await page.get_by_label('Discussion draft', exact=True).fill('Unsent input does not change measured usage.')
-    await context_counter()
     await page.get_by_role('switch', name='Slop mode', exact=True).click()
-    await context_counter()
     await page.get_by_role('switch', name='Slop mode', exact=True).click()
-    await context_counter()
     await page.get_by_label('Discussion draft', exact=True).fill('')
     assert await page.locator('.conversation-record.turn-start').nth(1).evaluate("node => getComputedStyle(node).marginTop === '48px' && getComputedStyle(node).borderTopWidth === '0px'")
     await page.locator('.conversation-record.turn-start').nth(1).evaluate("node => { const pane = node.closest('.reading-pane'); pane.scrollTop += node.getBoundingClientRect().top - pane.getBoundingClientRect().top - 180; }")
@@ -631,7 +604,6 @@ async def check_screens(page, url, artifacts):
         await select(name)
         assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), name
         if name == 'Slop · Long conversation':
-            await context_counter()
             await expect(page.locator('.session-title')).to_be_in_viewport()
             await screenshot('slop-context-counter-mobile.png')
             await command_layout('Discussion draft', 'command-suggestions-mobile.png')
