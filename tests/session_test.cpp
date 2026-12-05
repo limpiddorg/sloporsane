@@ -3632,6 +3632,89 @@ TEST_F(SessionTest, QuestionChoiceFlowsThroughToolBeforeFinalPlan) {
     }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500));
 }
 
+TEST_F(SessionTest, BashPromptWaitsForItsOwnReplyAndKeepsHiddenValuesOutOfTheSession) {
+    const std::string secret = "-fake-test-value-4821";
+    const std::string command = "grep -F -e \"$PATTERN\" -- sample.txt | wc -l";
+    std::ofstream(directory / "sample.txt") << secret << '\n';
+    provider->respond = [&](const json&, std::size_t call) {
+        if (call != 1 && call != 3) return reply("prompt-done", "Checked.");
+        return json{{"id", "prompt-call-" + std::to_string(call)}, {"status", "completed"}, {"output", json::array({{
+            {"type", "function_call"}, {"id", "item-1"}, {"call_id", "call-1"}, {"name", "bash_prompt"},
+            {"arguments", json{{"command", command}, {"mainCommand", "grep"},
+                {"inputs", {{"PATTERN", {{"hidden", true}}}}}}.dump()}}})}};
+    };
+    const auto promptFactory = [this](const SessionInfo& info) {
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), info.model,
+            ToolRegistry{}, ToolContext{info.workspace, info.workspace}, info.reasoning);
+    };
+    std::string sessionId;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "integration.configured");
+        co_await client.send({{"type", "message.send"}, {"requestId", "send"}, {"workspace", directory.string()},
+            {"text", "Check for a pattern"}, {"mode", "sane"}});
+        bool prompted = false, badReplyRejected = false, resultReceived = false;
+        std::string promptId;
+        std::string transcript;
+        for (;;) {
+            const auto event = co_await receiveEvent(client);
+            const auto type = event.at("type");
+            EXPECT_EQ(event.dump().find(secret), std::string::npos);
+            transcript += event.value("messages", json::array()).dump() + '\n';
+            EXPECT_NE(type, "permission.requested");
+            if (type == "bash_prompt.requested") {
+                prompted = true;
+                promptId = event.at("questionId").get<std::string>();
+                sessionId = event.at("sessionId").get<std::string>();
+                EXPECT_EQ(event.at("command"), command);
+                EXPECT_EQ(event.at("workdir"), fs::canonical(directory).string());
+                EXPECT_EQ(event.at("fields"), (json{{"PATTERN", true}}));
+                co_await client.send({{"type", "bash_prompt.reply"}, {"questionId", promptId},
+                    {"values", {{"WRONG_FIELD", secret}}}, {"requestId", "bad"}});
+            } else if (event.value("requestId", "") == "bad") {
+                EXPECT_EQ(type, "request.failed");
+                badReplyRejected = true;
+                co_await client.send({{"type", "bash_prompt.reply"}, {"questionId", promptId},
+                    {"values", {{"PATTERN", secret}}}, {"requestId", "answer"}});
+            } else if (event.dump().find("Exit code: 0") != std::string::npos) {
+                EXPECT_TRUE(prompted && badReplyRejected);
+                EXPECT_NE(event.dump().find("1\\n"), std::string::npos);
+                resultReceived = true;
+            }
+            if (type == "execution.completed" || type == "execution.failed" || type == "execution.cancelled") {
+                EXPECT_EQ(type, "execution.completed");
+                break;
+            }
+        }
+        EXPECT_TRUE(resultReceived) << transcript;
+        co_await client.send({{"type", "message.send"}, {"requestId", "send-cancel"}, {"workspace", directory.string()},
+            {"text", "Check another pattern"}, {"mode", "sane"}});
+        bool rejected = false;
+        for (;;) {
+            const auto event = co_await receiveEvent(client);
+            const auto type = event.at("type");
+            if (type == "bash_prompt.requested") {
+                rejected = true;
+                co_await client.send({{"type", "bash_prompt.reject"}, {"questionId", event.at("questionId")},
+                    {"requestId", "reject"}});
+            }
+            if (type == "execution.completed" || type == "execution.failed" || type == "execution.cancelled") {
+                EXPECT_EQ(type, "execution.cancelled");
+                break;
+            }
+        }
+        EXPECT_TRUE(rejected);
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, {}, promptFactory);
+    EXPECT_NE(std::find(provider->toolNames.begin(), provider->toolNames.end(), "bash_prompt"), provider->toolNames.end());
+    ASSERT_FALSE(sessionId.empty());
+    ASSERT_EQ(provider->inputs.size(), 3);
+    EXPECT_EQ(provider->inputs.back().dump().find(secret), std::string::npos);
+    SessionRegistry registry(directory / "sessions", factory());
+    EXPECT_EQ(json(registry.load(sessionId)->getMessages()).dump().find(secret), std::string::npos);
+}
+
 asio::awaitable<json> receiveEvent(ConnectionSocket& client) {
     for (;;) {
         const auto event = co_await receiveReply(client);

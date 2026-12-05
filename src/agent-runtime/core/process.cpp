@@ -42,6 +42,22 @@ ProcessResult runProcess(const std::filesystem::path& executable, const std::vec
     std::vector<char*> argv;
     for (auto& value : storage) argv.push_back(value.data());
     argv.push_back(nullptr);
+    std::vector<std::string> overrides;
+    std::vector<char*> env;
+    if (!options.environmentOverrides.empty()) {
+        for (const auto& [key, value] : options.environmentOverrides) {
+            if (key.empty() || key.find('=') != std::string::npos || key.find('\0') != std::string::npos ||
+                value.find('\0') != std::string::npos) throw std::invalid_argument("Invalid process environment entry");
+            overrides.push_back(key + "=" + value);
+        }
+        for (auto entry = environ; *entry; ++entry) {
+            const std::string_view variable(*entry);
+            if (!options.environmentOverrides.contains(std::string(variable.substr(0, variable.find('=')))))
+                env.push_back(*entry);
+        }
+        for (auto& entry : overrides) env.push_back(entry.data());
+        env.push_back(nullptr);
+    }
     Pipe output;
     Pipe error;
     posix_spawn_file_actions_t actions;
@@ -58,7 +74,7 @@ ProcessResult runProcess(const std::filesystem::path& executable, const std::vec
     checked(posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP));
     checked(posix_spawnattr_setpgroup(&attributes, 0));
     pid_t pid;
-    checked(posix_spawnp(&pid, executable.c_str(), &actions, &attributes, argv.data(), environ));
+    checked(posix_spawnp(&pid, executable.c_str(), &actions, &attributes, argv.data(), env.empty() ? environ : env.data()));
     output.closeEnd(1);
     error.closeEnd(1);
     ProcessResult result{0, {}, {}, false};

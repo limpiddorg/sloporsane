@@ -18,6 +18,18 @@ TEST(BashAnalysisTest, DetectsExplicitExternalPathsAndRedirectionTargets) {
     EXPECT_EQ(analysis.approvalScopes, (std::vector<std::string>{"cat /outside/a.txt && echo done > ../other/b.txt"}));
 }
 
+TEST(BashAnalysisTest, OnlyRecognizesPromptExpansionsInDataOnlySlots) {
+    const std::map<std::string, bool> fields{{"PATTERN", true}};
+    EXPECT_TRUE(analyzeBash("grep -F -e \"$PATTERN\" -- /outside/file.txt", "/workspace", fields).readOnly);
+    const auto paths = analyzeBash("grep -F -e \"${PATTERN}\" -- /outside/file.txt", "/workspace", fields).paths;
+    EXPECT_NE(std::find(paths.begin(), paths.end(), "/outside/file.txt"), paths.end());
+    for (const auto* command : {"grep -F -e \"$OTHER\" -- file",
+        "grep -F -e $PATTERN -- file", "grep -F -e \"$PATTERN\" -- \"$PATTERN\"",
+        "grep -F -e \"$PATTERN\" -- file > result", "\"$PATTERN\"", "touch \"$PATTERN\""})
+        EXPECT_FALSE(analyzeBash(command, "/workspace", fields).readOnly) << command;
+    EXPECT_FALSE(analyzeBash("grep -F -e \"$PATTERN\" -- file", "/workspace").readOnly);
+}
+
 TEST(BashAnalysisTest, ApprovalsKeepUnknownInterpretersExactAndSeparateShellCommands) {
     EXPECT_EQ(analyzeBash("git status && rm a", "/workspace").approvalScopes,
         (std::vector<std::string>{"git status *", "rm *"}));

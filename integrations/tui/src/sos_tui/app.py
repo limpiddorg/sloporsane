@@ -74,6 +74,7 @@ from .history_window import HistoryWindow
 from .history_viewport import HistoryActivity, HistoryViewport
 from .permission_card import PermissionCard
 from .question_screen import QuestionScreen
+from .bash_prompt_screen import BashPromptScreen
 from .updates import VERSION, latest_update, install_and_restart
 from .update_screen import UpdateScreen
 
@@ -305,7 +306,7 @@ class SosApp(App[None]):
         self.history_loads: set[object] = set()
         self.history_input_disabled = True
         self.permission_card: PermissionCard | None = None
-        self.question_screen: QuestionScreen | None = None
+        self.question_screen: QuestionScreen | BashPromptScreen | None = None
         self.permission_reply_id: str | None = None
         self.connect_screen: ConnectScreen | None = None
         self.connect_requests: dict[str, ConnectScreen] = {}
@@ -837,7 +838,7 @@ class SosApp(App[None]):
         if workspace.permission_popup:
             workspace.permission_popup.dismiss(None)
             return
-        if isinstance(self.screen, QuestionScreen):
+        if isinstance(self.screen, (QuestionScreen, BashPromptScreen)):
             self.screen.dismiss(None)
             return
         if workspace.display and not isinstance(self.screen, ModalScreen) and not workspace.archive:
@@ -934,23 +935,29 @@ class SosApp(App[None]):
                 if self.runtime_info.get("implementation_view"):
                     return  # Planning and acceptance actions live below the plan.
 
-    def question_answered(self, choice: int | None) -> None:
-        screen = self.question_screen
+    def question_answered(self, screen: QuestionScreen | BashPromptScreen,
+                          answer: int | dict[str, str] | None) -> None:
+        if self.question_screen is not screen:
+            return
         self.question_screen = None
-        if screen is not None and screen.session_id == self.session_id:
-            self.send_question_answer(screen.question_id, choice)
+        if screen.session_id == self.session_id:
+            self.send_question_answer(screen.question_id, answer, isinstance(screen, BashPromptScreen))
 
     @work(group="question")
-    async def send_question_answer(self, question_id: str, choice: int | None) -> None:
+    async def send_question_answer(self, question_id: str, answer: int | dict[str, str] | None, bash_prompt: bool) -> None:
         self.request_number += 1
-        request: dict[str, Any] = {"type": "question.reject" if choice is None else "question.reply",
+        prefix = "bash_prompt" if bash_prompt else "question"
+        request: dict[str, Any] = {"type": f"{prefix}.{'reject' if answer is None else 'reply'}",
                                    "questionId": question_id, "requestId": str(self.request_number)}
-        if choice is not None:
-            request["choice"] = choice
+        if answer is not None:
+            request["values" if bash_prompt else "choice"] = answer
         try:
             await self.client.send(request)
         except (OSError, ValueError) as error:
-            self.append_chat("Question reply failed", str(error), f"bold {SLOP_COLOR}")
+            if bash_prompt:
+                self.append_chat("Bash prompt reply failed", "Could not reach the daemon.", f"bold {SLOP_COLOR}")
+            else:
+                self.append_chat("Question reply failed", str(error), f"bold {SLOP_COLOR}")
 
     def active_info_bar(self) -> AgentInfoBar:
         workspace = self.query_one(ImplementationWorkspace)
@@ -1378,12 +1385,13 @@ class SosApp(App[None]):
                 self.history_live.clear()  # These events precede the daemon's page snapshot.
             return
         kind = event["type"]
-        if kind == "question.requested":
+        if kind in ("question.requested", "bash_prompt.requested"):
             if self.question_screen is None and event["sessionId"] == self.session_id:
-                self.question_screen = QuestionScreen(event)
-                self.push_screen(self.question_screen, self.question_answered)
+                screen = BashPromptScreen(event) if kind == "bash_prompt.requested" else QuestionScreen(event)
+                self.question_screen = screen
+                self.push_screen(screen, lambda answer: self.question_answered(screen, answer))
             return
-        if kind == "question.answered":
+        if kind in ("question.answered", "bash_prompt.answered"):
             return
         if kind == "mcp.restored":
             if self.mcps_screen is not None and not self.mcps_screen.finished:

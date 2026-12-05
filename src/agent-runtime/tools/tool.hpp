@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -38,6 +39,11 @@ struct ApprovedToolAction {
 
 using FileMutationHandler = std::function<void(const std::vector<std::filesystem::path>&, const std::function<void()>&, const std::string&)>;
 
+using BashPromptFields = std::map<std::string, bool>;
+using BashPromptValues = std::map<std::string, std::string>;
+using BashPromptHandler = std::function<BashPromptValues(const std::string&, const std::filesystem::path&,
+    const BashPromptFields&, const std::function<void()>&)>;
+
 struct ToolContext {
     std::filesystem::path directory;
     std::filesystem::path worktree;
@@ -54,6 +60,7 @@ struct ToolContext {
     // Optional owner hook after permission/revalidation. Editing tools hold the
     // mutation lock; Bash passes no paths and does not hold it during execution.
     FileMutationHandler mutateFiles;
+    BashPromptHandler askBashPrompt;
 };
 
 class Tool {

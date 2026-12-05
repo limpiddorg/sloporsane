@@ -2,6 +2,7 @@
 #define SOS_PROCESS_RESULT_HPP
 
 #include <filesystem>
+#include <map>
 #include <functional>
 #include <string>
 #include <vector>
@@ -25,6 +26,7 @@ struct ProcessOptions {
     std::function<void(std::string_view)> onOutput;
     std::function<void(std::string_view)> onStdout;
     std::optional<std::filesystem::path> inputFile;
+    std::map<std::string, std::string> environmentOverrides;
 };
 
 // Executes an argv directly, without a shell. A false onLine result stops the process.

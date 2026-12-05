@@ -57,6 +57,8 @@ public:
     void setQuestionHandler(std::function<std::string(const std::string&, const std::vector<std::string>&,
         const std::function<void()>&)> handler);
     void setSanePlanning(bool enabled, std::string plan = {}, std::string stack = {});
+    void setBashPromptHandler(BashPromptHandler handler);
+    void setBashPromptAvailable(bool enabled);
     void setImplementationPlanning(bool enabled);
     using ImplementationProgressHandler = std::function<std::int64_t(const nlohmann::json&)>;
     void setImplementationExecution(bool enabled, std::function<nlohmann::json()> inspect = {},

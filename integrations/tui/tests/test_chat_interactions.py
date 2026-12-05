@@ -11,6 +11,7 @@ from textual.screen import ModalScreen
 
 from sos_tui.agent_info_bar import AgentInfoBar
 from sos_tui.app import SosApp
+from sos_tui.bash_prompt_screen import BashPromptScreen, CommandPreview, PromptInput
 from sos_tui.config import CONTENT_BACKGROUND_COLOR, SANE_COLOR
 from sos_tui.chat_collapsible import ChatCollapsible
 from sos_tui.history_detail import HistoryReasoning, HistoryToolView
@@ -181,6 +182,75 @@ class ChatInteractionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.client.send.call_args.args[0]["type"], "question.reject")
         self.assertEqual(self.app.client.send.call_args.args[0]["questionId"], "q2")
         self.assertIsNone(self.app.cancel_request_id)
+
+    async def open_bash_prompt(self, command):
+        self.app.session_id = "s"
+        self.app.handle_event({"type": "bash_prompt.requested", "sessionId": "s", "questionId": "b1",
+                               "command": command, "workdir": "/workspace",
+                               "fields": {"NAME": False, "TOKEN": True}})
+        await self.until(lambda: isinstance(self.app.screen, BashPromptScreen))
+        return self.app.screen
+
+    async def test_bash_prompt_scrolls_masks_and_submits_outside_the_composer(self):
+        self.entry.text = "Unsent draft"
+        command = "\n".join(f'printf "%s" "$NAME" "$TOKEN" # {i}' for i in range(10))
+        screen = await self.open_bash_prompt(command)
+        await self.pilot.pause()
+        preview = screen.query_one(CommandPreview)
+        self.assertEqual(preview.size.height, 5)
+        self.assertGreater(preview.max_scroll_y, 0)
+        preview.focus()
+        await self.pilot.press("down")
+        await self.until(lambda: preview.scroll_y > 0)
+        token = screen.query_one(PromptInput)
+        label = screen.query_one("#bash-prompt-label")
+        warning = screen.query_one("#bash-prompt-warning")
+        self.assertEqual(len(screen.query(PromptInput)), 1)
+        self.assertEqual(token.size.height, 1)
+        self.assertFalse(token.password)
+        self.assertEqual(label.render().plain, "NAME")
+        self.assertFalse(warning.display)
+        token.value = "public value"
+        token.focus()
+        await self.pilot.press("enter")
+        self.app.client.send.assert_not_awaited()
+        self.assertTrue(token.password)
+        self.assertEqual(label.render().plain, "TOKEN (secret)")
+        self.assertTrue(warning.display)
+        self.assertEqual(token.value, "")
+        token.value = "fake-token-for-test"
+        token.selection = type(token.selection)(0, len(token.value))
+        with patch.object(self.app, "copy_to_clipboard") as copy:
+            token.action_copy()
+            token.action_cut()
+            copy.assert_not_called()
+        self.app.client.send.assert_not_awaited()
+        token.focus()
+        await self.pilot.press("enter")
+        await self.until(lambda: self.app.client.send.await_count == 1)
+        request = self.app.client.send.call_args.args[0]
+        self.assertEqual(request["type"], "bash_prompt.reply")
+        self.assertEqual(request["values"], {"NAME": "public value", "TOKEN": "fake-token-for-test"})
+        self.assertEqual(token.value, "")
+        self.assertFalse(screen.values)
+        self.assertEqual(self.entry.text, "Unsent draft")
+
+    async def test_bash_prompt_escape_rejects_without_sending_draft_values(self):
+        screen = await self.open_bash_prompt('printf "%s" "$NAME" "$TOKEN"')
+        await self.pilot.pause()
+        self.assertEqual(screen.query_one(CommandPreview).size.height, 1)
+        token = screen.query_one(PromptInput)
+        token.value = "confirmed first"
+        await self.pilot.press("enter")
+        self.assertTrue(token.password)
+        token.value = "discard me"
+        await self.pilot.press("escape")
+        await self.until(lambda: self.app.client.send.await_count == 1)
+        request = self.app.client.send.call_args.args[0]
+        self.assertEqual(request["type"], "bash_prompt.reject")
+        self.assertEqual(request["questionId"], "b1")
+        self.assertNotIn("values", request)
+        self.assertEqual(token.value, "")
 
     async def test_restored_plan_is_distinct_and_restores_implement(self):
         self.app.session_id = "s"

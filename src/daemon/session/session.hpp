@@ -80,6 +80,7 @@ public:
     void setReasoningEffort(const std::string& effort);
     void applySelection(const ProviderSelection& selection, std::unique_ptr<Provider> replacement = {});
     void setPermissionHandler(ToolPermissionHandler handler, const std::filesystem::path& root);
+    void setBashPromptHandler(BashPromptHandler handler);
     void setQuestionHandler(std::function<std::string(const std::string&, const std::vector<std::string>&,
         const std::function<void()>&)> handler);
     // Called by the Asio event consumer, never by the agent's worker.
@@ -117,6 +118,7 @@ private:
     Agent::WorkspaceHandler workspaceHandler;
     std::function<std::string(const std::string&, const std::vector<std::string>&,
         const std::function<void()>&)> questionHandler;
+    BashPromptHandler bashPromptHandler;
     std::filesystem::path permissionRoot;
     SessionHistoryService displayHistory;
     std::vector<Message> pending;
