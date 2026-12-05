@@ -12,12 +12,13 @@ namespace {
 std::string text(TSNode node, const std::string& source) {
     return source.substr(ts_node_start_byte(node), ts_node_end_byte(node) - ts_node_start_byte(node));
 }
-bool literal(TSNode node, const std::string& source) {
+bool literal(TSNode node, const std::string& source, TSNode data = {}) {
+    if (ts_node_eq(node, data)) return true;
     const std::string type = ts_node_type(node);
     if (type == "expansion" || type == "simple_expansion" || type == "command_substitution" ||
         type == "process_substitution" || type == "concatenation") return false;
     for (std::uint32_t i = 0; i < ts_node_named_child_count(node); ++i)
-        if (!literal(ts_node_named_child(node, i), source)) return false;
+        if (!literal(ts_node_named_child(node, i), source, data)) return false;
     return true;
 }
 std::string unquote(std::string value) {
@@ -67,16 +68,31 @@ void addPath(BashAnalysis& result, std::string value, const std::filesystem::pat
     path = std::filesystem::weakly_canonical(path);
     if (std::find(result.paths.begin(), result.paths.end(), path) == result.paths.end()) result.paths.push_back(path);
 }
-void visit(TSNode node, const std::string& source, const std::filesystem::path& cwd, BashAnalysis& result) {
+TSNode promptPattern(TSNode node, const std::string& source, const std::map<std::string, bool>& fields) {
+    // This exact argument is consumed as a fixed-string pattern, not an option,
+    // path or shell fragment. Other expansions keep the usual Bash policy.
+    if (fields.empty() || ts_node_named_child_count(node) < 6) return {};
+    const auto word = [&](unsigned index) { return text(ts_node_named_child(node, index), source); };
+    if (word(0) != "grep" || word(1) != "-F" || word(2) != "-e" || word(4) != "--") return {};
+    for (const auto& [name, hidden] : fields) {
+        if (word(3) == "\"$SOS_INPUT_" + name + "\"" || word(3) == "\"${SOS_INPUT_" + name + "}\"")
+            return ts_node_named_child(node, 3);
+    }
+    return {};
+}
+void visit(TSNode node, const std::string& source, const std::filesystem::path& cwd, BashAnalysis& result,
+    const std::map<std::string, bool>& promptFields) {
     const std::string type = ts_node_type(node);
+    TSNode data{};
     if (type == "command") {
+        data = promptPattern(node, source, promptFields);
         std::vector<std::string> words;
-        bool simple = literal(node, source);
+        bool simple = literal(node, source, data);
         for (std::uint32_t i = 0; i < ts_node_named_child_count(node); ++i) {
             const auto child = ts_node_named_child(node, i);
             const std::string childType = ts_node_type(child);
             if (childType == "variable_assignment") { simple = false; continue; }
-            words.push_back(unquote(text(child, source)));
+            words.push_back(ts_node_eq(child, data) ? std::string() : unquote(text(child, source)));
         }
         const auto command = text(node, source);
         result.commands.push_back(command);
@@ -109,19 +125,22 @@ void visit(TSNode node, const std::string& source, const std::filesystem::path& 
         type != "comment" && type != "number") {
         result.readOnly = false;
     }
-    for (std::uint32_t i = 0; i < ts_node_named_child_count(node); ++i)
-        visit(ts_node_named_child(node, i), source, cwd, result);
+    for (std::uint32_t i = 0; i < ts_node_named_child_count(node); ++i) {
+        const auto child = ts_node_named_child(node, i);
+        if (!ts_node_eq(child, data)) visit(child, source, cwd, result, promptFields);
+    }
 }
 }
 
-BashAnalysis analyzeBash(const std::string& command, const std::filesystem::path& cwd) {
+BashAnalysis analyzeBash(const std::string& command, const std::filesystem::path& cwd,
+    const std::map<std::string, bool>& promptFields) {
     const auto parser = std::unique_ptr<TSParser, decltype(&ts_parser_delete)>(ts_parser_new(), ts_parser_delete);
     if (!parser || !ts_parser_set_language(parser.get(), tree_sitter_bash())) throw std::runtime_error("Cannot initialize Bash parser");
     const auto tree = std::unique_ptr<TSTree, decltype(&ts_tree_delete)>(
         ts_parser_parse_string(parser.get(), nullptr, command.data(), static_cast<std::uint32_t>(command.size())), ts_tree_delete);
     if (!tree) throw std::runtime_error("Cannot parse Bash command");
     BashAnalysis result;
-    visit(ts_tree_root_node(tree.get()), command, cwd, result);
+    visit(ts_tree_root_node(tree.get()), command, cwd, result, promptFields);
     if (ts_node_has_error(ts_tree_root_node(tree.get())) || result.commands.empty()) result.readOnly = false;
     // Redirections and compound syntax must not inherit a broad approval for a harmless prefix.
     if (!result.readOnly && (command.find_first_of("><$`\n") != std::string::npos || result.commands.empty()))

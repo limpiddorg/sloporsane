@@ -19,6 +19,31 @@ and does not restore an old in-memory permission or question.
 MCP field validation failures instead return a generic `request.failed` without
 echoing credential-bearing parse diagnostics or closing the connection.
 
+## Bash prompts
+
+In Slop and Sane Discussion, a `bash_prompt` tool call applies the normal Bash
+permissions to the command template, then pauses execution. It accepts the Bash
+arguments plus `inputs`, a map of uppercase names to `{"hidden": true}` or
+`{"hidden": false}`. The daemon sends:
+
+```json
+{"type":"bash_prompt.requested","sessionId":"s","questionId":"1","command":"grep -F -e \"$SOS_INPUT_PATTERN\" -- file.txt","workdir":"/workspace","fields":{"PATTERN":true}}
+```
+
+Send `bash_prompt.reply` with `questionId` and a `values` map containing exactly
+the requested names with string values (up to 4 KiB each, no null bytes). Send
+`bash_prompt.reject` with `questionId` to cancel the turn. Accepted replies
+receive `bash_prompt.answered`, which never echoes values. Only the request
+metadata can be restored via `live.question` on a live reattach; saved history
+cannot replay input or execute a command.
+
+Values are supplied only in the child process environment as `SOS_INPUT_<NAME>`.
+Use quoted expansions to pass data, not shell code. Sane continues to reject
+mutating or unclassified syntax; `grep -F -e "$SOS_INPUT_PATTERN" -- file.txt`
+is supported because the input occupies a fixed-string pattern slot, not a path
+or option. With any hidden field, stdout and stderr are discarded. The command
+itself can still send or save the input, so inspect it before submitting.
+
 ## Workspace switching
 
 The model's native `workspace` tool takes an absolute `path` to an existing

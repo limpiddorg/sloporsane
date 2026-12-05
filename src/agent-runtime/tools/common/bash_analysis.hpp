@@ -2,6 +2,7 @@
 #define SOS_BASH_ANALYSIS_HPP
 
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,7 @@ struct BashAnalysis {
 };
 
 // Syntactic permission analysis, not an OS sandbox. Unknown constructs are potentially mutating.
-BashAnalysis analyzeBash(const std::string& command, const std::filesystem::path& cwd);
+BashAnalysis analyzeBash(const std::string& command, const std::filesystem::path& cwd,
+    const std::map<std::string, bool>& promptFields = {});
 
 #endif // SOS_BASH_ANALYSIS_HPP

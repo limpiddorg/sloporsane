@@ -212,10 +212,11 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
         try { request = json->get<IntegrationRequest>(); }
         catch (const std::exception&) {
             const auto type = json->value("type", "");
-            if (!type.starts_with("mcp.") && type != "permissions.select") throw;
+            if (!type.starts_with("mcp.") && type != "permissions.select" && !type.starts_with("bash_prompt.")) throw;
             // Never echo parse diagnostics that could contain a credential.
             request = IntegrationRequest{};
-            request.type = type == "permissions.select" ? "permissions.invalid" : "mcp.invalid";
+            request.type = type == "permissions.select" ? "permissions.invalid" :
+                type.starts_with("bash_prompt.") ? "bash_prompt.invalid" : "mcp.invalid";
             request.requestId = json->value("requestId", "");
             request.invalidMcp = type.starts_with("mcp.");
         }
@@ -263,6 +264,12 @@ void Integration::subscribe() {
             asio::post(executor, [queue, event = std::move(event)]() mutable { queue->push(std::move(event)); });
         });
     });
+    session->setBashPromptHandler([questions = questions, executor = io.get_executor(), queue = events]
+        (const std::string& command, const std::filesystem::path& cwd, const BashPromptFields& fields, const std::function<void()>& check) {
+        return questions->askBash(command, cwd, fields, check, [executor, queue](QuestionEvent event) {
+            asio::post(executor, [queue, event = std::move(event)]() mutable { queue->push(std::move(event)); });
+        });
+    });
     session->setPermissionHandler([policy = permissions](const ToolPermissionRequest& request, const std::function<void()>& check) {
         return policy->ask(request, check);
     }, root);
@@ -275,6 +282,7 @@ void Integration::subscribe() {
 asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& request) {
     using nlohmann::json;
     if (request.type == "permissions.invalid") throw std::invalid_argument("Invalid AI Check settings; check the configuration fields and version");
+    if (request.type == "bash_prompt.invalid") throw std::invalid_argument("Invalid Bash prompt reply");
     if (request.invalidMcp) throw std::invalid_argument("Invalid MCP request; check the configuration fields");
     if (request.type == "mcp.cancel") co_return co_await handleMcp(request);
     if (request.mcpRequest) co_return co_await handleMcp(request);
@@ -320,6 +328,11 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     }
     if (request.type == "mode.set" || request.type == "permission.reply")
         co_return handlePermissions(request);
+    if (request.type == "bash_prompt.reply" || request.type == "bash_prompt.reject") {
+        questions->replyBash(request.questionId, request.bashPromptValues, [this] { session->cancel(); });
+        pendingQuestion = nullptr;
+        co_return json{{"type", "bash_prompt.answered"}, {"requestId", request.requestId}};
+    }
     if (request.type == "question.reply" || request.type == "question.reject") {
         questions->reply(request.questionId, request.questionChoice);
         pendingQuestion = nullptr;
@@ -1142,8 +1155,13 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
     }
     if (const auto* question = std::get_if<QuestionEvent>(&event)) {
         if (!session || !session->isExecuting()) co_return nullptr;
-        pendingQuestion = nlohmann::json{{"type", "question.requested"}, {"questionId", question->id},
-            {"question", question->question}, {"options", question->options}, {"sessionId", session->getInfo().id}};
+        pendingQuestion = nlohmann::json{{"questionId", question->id}, {"sessionId", session->getInfo().id}};
+        if (question->fields.empty()) {
+            pendingQuestion.update({{"type", "question.requested"}, {"question", question->question}, {"options", question->options}});
+        } else {
+            pendingQuestion.update({{"type", "bash_prompt.requested"}, {"command", question->question},
+                {"workdir", question->workdir.string()}, {"fields", question->fields}});
+        }
         co_return pendingQuestion;
     }
     co_return nullptr;

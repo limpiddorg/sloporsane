@@ -42,6 +42,7 @@ struct IntegrationRequest {
     bool historyAll = false;
     std::string questionId;
     std::optional<std::size_t> questionChoice;
+    std::optional<BashPromptValues> bashPromptValues;
     std::vector<SkillInvocation> skills;
     std::string branchId;
     std::string objectiveId;

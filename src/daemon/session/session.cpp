@@ -360,6 +360,7 @@ void Session::installAgent(std::unique_ptr<Agent> agent) {
     state.discussionAgent->setContextLimit(contextLimit);
     if (permissionHandler) state.discussionAgent->setPermissionHandler(permissionHandler, permissionRoot);
     if (questionHandler) state.discussionAgent->setQuestionHandler(questionHandler);
+    if (bashPromptHandler) state.discussionAgent->setBashPromptHandler(bashPromptHandler);
     if (workspaceHandler) state.discussionAgent->setWorkspaceHandler(workspaceHandler);
     state.discussionAgent->setEventHandler(eventHandler);
 }
@@ -491,6 +492,11 @@ void Session::setQuestionHandler(std::function<std::string(const std::string&, c
     const std::function<void()>&)> handler) {
     questionHandler = std::move(handler);
     if (agentReady()) state.discussionAgent->setQuestionHandler(questionHandler);
+}
+
+void Session::setBashPromptHandler(BashPromptHandler handler) {
+    bashPromptHandler = std::move(handler);
+    if (agentReady()) state.discussionAgent->setBashPromptHandler(bashPromptHandler);
 }
 
 void Session::setReasoningEffort(const std::string& effort) {
@@ -626,6 +632,7 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
         objective ? objective->objectiveStack.value_or("") : "");
     const bool implementationPlanning = !state.info.discussionId.empty() && phase == ImplementationPhase::PLANNING;
     state.discussionAgent->setImplementationPlanning(implementationPlanning);
+    state.discussionAgent->setBashPromptAvailable(state.info.discussionId.empty());
     constructionTurn = phase == ImplementationPhase::EXECUTION;
     completedImplementation.reset();
     if (!preparedTurn) {

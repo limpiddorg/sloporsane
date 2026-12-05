@@ -1,4 +1,5 @@
 #include <agent-runtime/agent.hpp>
+#include <agent-runtime/core/cancellation.hpp>
 #include <agent-runtime/tools/common/bash.hpp>
 #include <agent-runtime/tools/common/webfetch.hpp>
 #include <agent-runtime/tools/fs/common.hpp>
@@ -126,6 +127,54 @@ TEST_F(CommonToolsTest, BashHonorsCancellationAndDenial) {
     context.ask = [](const auto&) { throw std::runtime_error("Denied"); };
     EXPECT_THROW(BashTool{}.execute({{"command", "touch should-not-exist"}, {"mainCommand", "touch"}}, context), std::runtime_error);
     EXPECT_FALSE(fs::exists(directory / "should-not-exist"));
+}
+
+TEST_F(CommonToolsTest, BashPromptInsertsLiteralValuesOnlyInTheChildEnvironment) {
+    const std::string command = "printf '%s|%s' \"$SOS_INPUT_FIRST\" \"$SOS_INPUT_SECOND\"";
+    const std::string value = "$(touch should-not-exist); ' $HOME";
+    context.askBashPrompt = [&](const auto& preview, const auto& cwd, const auto& fields, const auto&) {
+        EXPECT_EQ(preview, command);
+        EXPECT_EQ(cwd, directory);
+        EXPECT_EQ(fields, (BashPromptFields{{"FIRST", false}, {"SECOND", false}}));
+        EXPECT_FALSE(permissions.empty());
+        return BashPromptValues{{"FIRST", value}, {"SECOND", "with spaces"}};
+    };
+    const auto result = BashPromptTool{}.execute({{"command", command}, {"mainCommand", "printf"},
+        {"inputs", {{"FIRST", {{"hidden", false}}}, {"SECOND", {{"hidden", false}}}}}}, context);
+    EXPECT_TRUE(result.output.starts_with(value + "|with spaces"));
+    EXPECT_EQ(result.title, command);
+    EXPECT_EQ(result.metadata["exit"], 0);
+    EXPECT_FALSE(fs::exists(directory / "should-not-exist"));
+    EXPECT_TRUE(BashTool{}.execute({{"command", "printf '%s' \"${SOS_INPUT_FIRST-unset}\""},
+        {"mainCommand", "printf"}}, context).output.starts_with("unset"));
+}
+
+TEST_F(CommonToolsTest, BashPromptNeverCapturesHiddenOutputAndDoesNotRunIfDeniedOrCancelled) {
+    const json args{{"command", "touch ran; for ((i=0;i<2100;i++)); do printf '%s\\n' \"$SOS_INPUT_TOKEN\"; done; printf '%s' \"$SOS_INPUT_TOKEN\" >&2"},
+        {"mainCommand", "touch"}, {"inputs", {{"TOKEN", {{"hidden", true}}}}}};
+    int calls = 0;
+    const auto allow = context.ask;
+    context.ask = [](const auto&) { throw std::runtime_error("Denied"); };
+    context.askBashPrompt = [&](const auto&, const auto&, const auto&, const auto&) -> BashPromptValues {
+        ++calls;
+        throw core::Cancelled();
+    };
+    EXPECT_THROW(BashPromptTool{}.execute(args, context), std::runtime_error);
+    EXPECT_EQ(calls, 0);
+    context.ask = allow;
+    EXPECT_THROW(BashPromptTool{}.execute(args, context), core::Cancelled);
+    EXPECT_EQ(calls, 1);
+    EXPECT_FALSE(fs::exists(directory / "ran"));
+    context.askBashPrompt = [](const auto&, const auto&, const auto&, const auto&) {
+        return BashPromptValues{{"TOKEN", "fake-token-for-test"}};
+    };
+    const auto result = BashPromptTool{}.execute(args, context);
+    EXPECT_TRUE(fs::exists(directory / "ran"));
+    EXPECT_EQ(result.output.find("fake-token-for-test"), std::string::npos);
+    EXPECT_TRUE(result.output.starts_with("(output withheld"));
+    EXPECT_EQ(result.metadata["exit"], 0);
+    EXPECT_FALSE(result.metadata.contains("outputPath"));
+    EXPECT_FALSE(fs::exists(directory / ".sos/tool-output"));
 }
 
 TEST_F(CommonToolsTest, BashSpoolsLargeOutputAndReplacesInvalidUtf8) {
