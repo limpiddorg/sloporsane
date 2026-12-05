@@ -3668,7 +3668,7 @@ TEST_F(SessionTest, BashPromptWaitsForItsOwnReplyAndKeepsHiddenValuesOutOfTheSes
                 promptId = event.at("questionId").get<std::string>();
                 sessionId = event.at("sessionId").get<std::string>();
                 EXPECT_EQ(event.at("command"), command);
-                EXPECT_EQ(event.at("workdir"), directory.string());
+                EXPECT_EQ(event.at("workdir"), fs::canonical(directory).string());
                 EXPECT_EQ(event.at("fields"), (json{{"PATTERN", true}}));
                 co_await client.send({{"type", "bash_prompt.reply"}, {"questionId", promptId},
                     {"values", {{"WRONG_FIELD", secret}}}, {"requestId", "bad"}});
