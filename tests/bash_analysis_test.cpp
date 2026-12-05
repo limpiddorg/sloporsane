@@ -20,14 +20,14 @@ TEST(BashAnalysisTest, DetectsExplicitExternalPathsAndRedirectionTargets) {
 
 TEST(BashAnalysisTest, OnlyRecognizesPromptExpansionsInDataOnlySlots) {
     const std::map<std::string, bool> fields{{"PATTERN", true}};
-    EXPECT_TRUE(analyzeBash("grep -F -e \"$SOS_INPUT_PATTERN\" -- /outside/file.txt", "/workspace", fields).readOnly);
-    const auto paths = analyzeBash("grep -F -e \"$SOS_INPUT_PATTERN\" -- /outside/file.txt", "/workspace", fields).paths;
+    EXPECT_TRUE(analyzeBash("grep -F -e \"$PATTERN\" -- /outside/file.txt", "/workspace", fields).readOnly);
+    const auto paths = analyzeBash("grep -F -e \"${PATTERN}\" -- /outside/file.txt", "/workspace", fields).paths;
     EXPECT_NE(std::find(paths.begin(), paths.end(), "/outside/file.txt"), paths.end());
-    for (const auto* command : {"grep -F -e \"$SOS_INPUT_OTHER\" -- file",
-        "grep -F -e $SOS_INPUT_PATTERN -- file", "grep -F -e \"$SOS_INPUT_PATTERN\" -- \"$SOS_INPUT_PATTERN\"",
-        "grep -F -e \"$SOS_INPUT_PATTERN\" -- file > result", "\"$SOS_INPUT_PATTERN\"", "touch \"$SOS_INPUT_PATTERN\""})
+    for (const auto* command : {"grep -F -e \"$OTHER\" -- file",
+        "grep -F -e $PATTERN -- file", "grep -F -e \"$PATTERN\" -- \"$PATTERN\"",
+        "grep -F -e \"$PATTERN\" -- file > result", "\"$PATTERN\"", "touch \"$PATTERN\""})
         EXPECT_FALSE(analyzeBash(command, "/workspace", fields).readOnly) << command;
-    EXPECT_FALSE(analyzeBash("grep -F -e \"$SOS_INPUT_PATTERN\" -- file", "/workspace").readOnly);
+    EXPECT_FALSE(analyzeBash("grep -F -e \"$PATTERN\" -- file", "/workspace").readOnly);
 }
 
 TEST(BashAnalysisTest, ApprovalsKeepUnknownInterpretersExactAndSeparateShellCommands) {

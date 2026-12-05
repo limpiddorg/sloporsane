@@ -130,7 +130,7 @@ TEST_F(CommonToolsTest, BashHonorsCancellationAndDenial) {
 }
 
 TEST_F(CommonToolsTest, BashPromptInsertsLiteralValuesOnlyInTheChildEnvironment) {
-    const std::string command = "printf '%s|%s' \"$SOS_INPUT_FIRST\" \"$SOS_INPUT_SECOND\"";
+    const std::string command = "printf '%s|%s|%s' \"$FIRST\" \"${SECOND}\" '$FIRST'";
     const std::string value = "$(touch should-not-exist); ' $HOME";
     context.askBashPrompt = [&](const auto& preview, const auto& cwd, const auto& fields, const auto&) {
         EXPECT_EQ(preview, command);
@@ -141,7 +141,7 @@ TEST_F(CommonToolsTest, BashPromptInsertsLiteralValuesOnlyInTheChildEnvironment)
     };
     const auto result = BashPromptTool{}.execute({{"command", command}, {"mainCommand", "printf"},
         {"inputs", {{"FIRST", {{"hidden", false}}}, {"SECOND", {{"hidden", false}}}}}}, context);
-    EXPECT_TRUE(result.output.starts_with(value + "|with spaces"));
+    EXPECT_TRUE(result.output.starts_with(value + "|with spaces|$FIRST"));
     EXPECT_EQ(result.title, command);
     EXPECT_EQ(result.metadata["exit"], 0);
     EXPECT_FALSE(fs::exists(directory / "should-not-exist"));
@@ -149,8 +149,8 @@ TEST_F(CommonToolsTest, BashPromptInsertsLiteralValuesOnlyInTheChildEnvironment)
         {"mainCommand", "printf"}}, context).output.starts_with("unset"));
 }
 
-TEST_F(CommonToolsTest, BashPromptNeverCapturesHiddenOutputAndDoesNotRunIfDeniedOrCancelled) {
-    const json args{{"command", "touch ran; for ((i=0;i<2100;i++)); do printf '%s\\n' \"$SOS_INPUT_TOKEN\"; done; printf '%s' \"$SOS_INPUT_TOKEN\" >&2"},
+TEST_F(CommonToolsTest, BashPromptReturnsHiddenCommandOutputAndDoesNotRunIfDeniedOrCancelled) {
+    const json args{{"command", "touch ran; printf 'stdout:%s\\n' \"$TOKEN\"; printf 'stderr:%s' \"$TOKEN\" >&2"},
         {"mainCommand", "touch"}, {"inputs", {{"TOKEN", {{"hidden", true}}}}}};
     int calls = 0;
     const auto allow = context.ask;
@@ -170,11 +170,23 @@ TEST_F(CommonToolsTest, BashPromptNeverCapturesHiddenOutputAndDoesNotRunIfDenied
     };
     const auto result = BashPromptTool{}.execute(args, context);
     EXPECT_TRUE(fs::exists(directory / "ran"));
-    EXPECT_EQ(result.output.find("fake-token-for-test"), std::string::npos);
-    EXPECT_TRUE(result.output.starts_with("(output withheld"));
+    EXPECT_TRUE(result.output.starts_with("stdout:fake-token-for-test\nstderr:fake-token-for-test"));
+    EXPECT_EQ(result.title, args["command"].get<std::string>());
+    EXPECT_EQ(result.title.find("fake-token-for-test"), std::string::npos);
     EXPECT_EQ(result.metadata["exit"], 0);
     EXPECT_FALSE(result.metadata.contains("outputPath"));
     EXPECT_FALSE(fs::exists(directory / ".sos/tool-output"));
+}
+
+TEST_F(CommonToolsTest, BashPromptDoesNotSetBashStartupVariables) {
+    std::ofstream(directory / "startup") << "touch should-not-exist\n";
+    context.askBashPrompt = [](const auto&, const auto&, const auto&, const auto&) {
+        return BashPromptValues{{"BASH_ENV", "./startup"}};
+    };
+    const auto result = BashPromptTool{}.execute({{"command", "printf '%s' \"$BASH_ENV\""}, {"mainCommand", "printf"},
+        {"inputs", {{"BASH_ENV", {{"hidden", false}}}}}}, context);
+    EXPECT_TRUE(result.output.starts_with("./startup"));
+    EXPECT_FALSE(fs::exists(directory / "should-not-exist"));
 }
 
 TEST_F(CommonToolsTest, BashSpoolsLargeOutputAndReplacesInvalidUtf8) {

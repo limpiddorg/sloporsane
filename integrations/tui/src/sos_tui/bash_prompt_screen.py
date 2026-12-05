@@ -6,6 +6,7 @@ from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.widgets import Input, Static
 
+from .config import SLOP_COLOR
 from .dialog_screen import DialogScreen
 
 
@@ -29,7 +30,7 @@ def preview_text(value: str) -> Text:
 
 
 class BashPromptScreen(DialogScreen):
-    BINDINGS = [Binding("escape", "dismiss_prompt", "Cancel"), Binding("enter", "submit_prompt", "Run")]
+    BINDINGS = [Binding("escape", "dismiss_prompt", "Cancel")]
     DEFAULT_CSS = """
     BashPromptScreen CommandPreview {
         height: auto; max-height: 5; border-left: solid $muted;
@@ -38,6 +39,10 @@ class BashPromptScreen(DialogScreen):
     }
     BashPromptScreen CommandPreview:focus { border-left: solid $title-md; border-right: solid $title-md; }
     BashPromptScreen .bash-prompt-label { height: 1; margin-top: 1; }
+    BashPromptScreen PromptInput, BashPromptScreen PromptInput:focus {
+        height: 1; min-height: 1; border: none; padding: 0; margin: 0 0 1 0;
+    }
+    BashPromptScreen .bash-prompt-secret { color: $slop; }
     """
 
     def __init__(self, event: dict) -> None:
@@ -47,44 +52,60 @@ class BashPromptScreen(DialogScreen):
         self.command = event["command"]
         self.workdir = event["workdir"]
         self.fields: dict[str, bool] = event["fields"]
+        self.pending_fields = iter(self.fields.items())
+        self.current = next(self.pending_fields)
+        self.values: dict[str, str] = {}
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(classes="popup-dialog"):
             yield Static("Bash prompt", classes="popup-heading")
             with CommandPreview():
                 yield Static(preview_text(self.command))
-            yield Static(preview_text(f"Working directory: {self.workdir}"), classes="popup-status")
-            if any(self.fields.values()):
-                yield Static("Only enter secrets if you trust this command and its destination. Output will be withheld.",
-                             classes="popup-status")
-            for name, hidden in self.fields.items():
-                yield Static(f"{name} (hidden)" if hidden else name, markup=False, classes="bash-prompt-label")
-                yield PromptInput(password=hidden, max_length=4096, select_on_focus=False)
-            yield Static("Tab Focus (including command) · ↑/↓ Scroll command · Enter Run · Esc Cancel",
-                         classes="popup-status")
+            yield Static(preview_text(self.workdir), classes="popup-status")
+            yield Static("", classes="bash-prompt-label", id="bash-prompt-label")
+            yield PromptInput(max_length=4096, select_on_focus=False)
             yield Static("", markup=False, classes="popup-status", id="bash-prompt-error")
+            yield Static("The model won’t see this value in the command, but it can see it if the command prints it.",
+                         classes="popup-status bash-prompt-secret", id="bash-prompt-warning")
+            yield Static("Enter Confirm · Esc Cancel", classes="popup-status")
 
     def on_mount(self) -> None:
-        self.query_one(PromptInput).focus()
+        self.show_field()
+
+    def show_field(self) -> None:
+        name, hidden = self.current
+        field = self.query_one(PromptInput)
+        field.value = ""
+        field.password = hidden
+        label = Text(name)
+        if hidden:
+            label.append(" (secret)", style=SLOP_COLOR)
+        self.query_one("#bash-prompt-label", Static).update(label)
+        self.query_one("#bash-prompt-warning").display = hidden
+        self.query_one("#bash-prompt-error").display = False
+        field.focus()
 
     def dismiss(self, result=None):
+        self.values = {}
         for field in self.query(PromptInput):
             field.value = ""
         return super().dismiss(result)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
-        self.action_submit_prompt()
-
-    def action_submit_prompt(self) -> None:
-        fields = list(self.query(PromptInput))
-        values = {name: field.value for name, field in zip(self.fields, fields, strict=True)}
-        for (name, value), field in zip(values.items(), fields, strict=True):
-            if "\0" in value or len(value.encode("utf-8")) > 4096:
-                self.query_one("#bash-prompt-error", Static).update(f"{name} exceeds input limits (4 KiB, no null bytes).")
-                field.focus()
-                return
-        self.dismiss(values)
+        name, _ = self.current
+        if "\0" in event.value or len(event.value.encode("utf-8")) > 4096:
+            error = self.query_one("#bash-prompt-error", Static)
+            error.update(f"{name} exceeds input limits (4 KiB, no null bytes).")
+            error.display = True
+            return
+        self.values[name] = event.value
+        following = next(self.pending_fields, None)
+        if following is None:
+            self.dismiss(self.values)
+        else:
+            self.current = following
+            self.show_field()
 
     def action_dismiss_prompt(self) -> None:
         self.dismiss(None)

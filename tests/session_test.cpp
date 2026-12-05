@@ -3634,7 +3634,7 @@ TEST_F(SessionTest, QuestionChoiceFlowsThroughToolBeforeFinalPlan) {
 
 TEST_F(SessionTest, BashPromptWaitsForItsOwnReplyAndKeepsHiddenValuesOutOfTheSession) {
     const std::string secret = "-fake-test-value-4821";
-    const std::string command = "grep -F -e \"$SOS_INPUT_PATTERN\" -- sample.txt";
+    const std::string command = "grep -F -e \"$PATTERN\" -- sample.txt | wc -l";
     std::ofstream(directory / "sample.txt") << secret << '\n';
     provider->respond = [&](const json&, std::size_t call) {
         if (call != 1 && call != 3) return reply("prompt-done", "Checked.");
@@ -3677,9 +3677,9 @@ TEST_F(SessionTest, BashPromptWaitsForItsOwnReplyAndKeepsHiddenValuesOutOfTheSes
                 badReplyRejected = true;
                 co_await client.send({{"type", "bash_prompt.reply"}, {"questionId", promptId},
                     {"values", {{"PATTERN", secret}}}, {"requestId", "answer"}});
-            } else if (event.dump().find("output withheld") != std::string::npos) {
+            } else if (event.dump().find("Exit code: 0") != std::string::npos) {
                 EXPECT_TRUE(prompted && badReplyRejected);
-                EXPECT_NE(event.dump().find("Exit code: 0"), std::string::npos);
+                EXPECT_NE(event.dump().find("1\\n"), std::string::npos);
                 resultReceived = true;
             }
             if (type == "execution.completed" || type == "execution.failed" || type == "execution.cancelled") {

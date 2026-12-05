@@ -52,6 +52,8 @@ namespace {
 ToolResult runBash(const BashArguments& params, const ToolContext& context, const BashPromptFields& fields = {}) {
     const auto cwd = fs_tools::resolve(context, params.workdir.value_or(context.directory.string()));
     const auto analysis = analyzeBash(params.command, cwd, fields);
+    if (analysis.promptVariables.size() != fields.size())
+        throw std::invalid_argument("Reference each Bash prompt input as $NAME or ${NAME} in a valid command");
     ToolPermissionRequest permission{"bash", analysis.commands, analysis.approvalScopes,
         {{"command", params.command}, {"workdir", cwd.string()}, {"timeout", params.timeout}}};
     permission.readOnly = analysis.readOnly;
@@ -69,15 +71,14 @@ ToolResult runBash(const BashArguments& params, const ToolContext& context, cons
     options.timeout = std::chrono::milliseconds(params.timeout);
     options.mergeError = true;
     options.captureOutput = false;
-    const bool hidden = std::any_of(fields.begin(), fields.end(), [](const auto& field) { return field.second; });
-    if (!hidden) options.onOutput = [&](std::string_view chunk) { capture.append(chunk); };
+    options.onOutput = [&](std::string_view chunk) { capture.append(chunk); };
     if (!fields.empty()) {
         const auto values = context.askBashPrompt(params.command, cwd, fields, context.checkCancelled);
         if (values.size() != fields.size()) throw std::invalid_argument("Bash prompt reply does not match the requested fields");
         for (const auto& [name, value] : values) {
             if (!fields.contains(name) || value.size() > 4096 || value.find('\0') != std::string::npos)
                 throw std::invalid_argument("Invalid Bash prompt reply");
-            options.environmentOverrides.emplace("SOS_INPUT_" + name, value);
+            options.environmentOverrides.emplace(analysis.promptVariables.at(name), value);
         }
     }
     core::ProcessResult result{};
@@ -85,8 +86,9 @@ ToolResult runBash(const BashArguments& params, const ToolContext& context, cons
     // An empty path list requests a workspace checkpoint, not an editing-tool
     // journal entry. The owner also finalizes it when runProcess throws.
     fs_tools::mutate(context, {}, [&] {
-        result = core::runProcess("/bin/bash", {"-c", params.command}, cwd, context.checkCancelled, {}, options);
-        output = hidden ? "(output withheld because a hidden input was used)" : capture.finish();
+        result = core::runProcess("/bin/bash", {"-c", fields.empty() ? params.command : analysis.promptCommand},
+            cwd, context.checkCancelled, {}, options);
+        output = capture.finish();
     });
     if (output.empty()) output = "(no output)";
     if (capture.isTruncated()) output = "...output truncated...\n\nFull output saved to: " + capture.getPath().string() + "\n\n" + output;
@@ -111,11 +113,11 @@ ToolDefinition BashPromptTool::getDefinition() const {
     definition.description =
         "Ask the user for input in a blocking dialog, then run Bash without seeing their reply. The dialog shows the "
         "exact command and directory. Use inputs as a map from uppercase names to {hidden: true or false}. "
-        "Each value is available only in the child process as a variable named SOS_INPUT_<NAME>. "
-        "Use quoted expansions such as \"$SOS_INPUT_TOKEN\" to pass values as data; never evaluate input as code. "
-        "Do not save or print secrets. If any input is hidden, stdout and stderr are discarded and only status is returned. "
+        "Reference each input by its exact name, using quoted expansions such as \"$TOKEN\" or \"${TOKEN}\". "
+        "Never evaluate inputs as code. Hidden values are masked in the dialog and not included in the command shown to the model. "
+        "Stdout and stderr are returned normally, so do not print or save secrets. "
         "Bash permissions still apply. In Sane, use prompts only with read-only commands, for example "
-        "grep -F -e \"$SOS_INPUT_PATTERN\" -- file. Escape cancels the turn.";
+        "grep -F -e \"$PATTERN\" -- file. Escape cancels the turn.";
     definition.parameters["properties"]["inputs"] = {{"type", "object"}, {"minProperties", 1}, {"maxProperties", 8},
         {"additionalProperties", {{"type", "object"}, {"properties", {{"hidden", {{"type", "boolean"}}}}},
             {"required", {"hidden"}}, {"additionalProperties", false}}}};

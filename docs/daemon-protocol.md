@@ -27,7 +27,7 @@ arguments plus `inputs`, a map of uppercase names to `{"hidden": true}` or
 `{"hidden": false}`. The daemon sends:
 
 ```json
-{"type":"bash_prompt.requested","sessionId":"s","questionId":"1","command":"grep -F -e \"$SOS_INPUT_PATTERN\" -- file.txt","workdir":"/workspace","fields":{"PATTERN":true}}
+{"type":"bash_prompt.requested","sessionId":"s","questionId":"1","command":"grep -F -e \"$PATTERN\" -- file.txt","workdir":"/workspace","fields":{"PATTERN":true}}
 ```
 
 Send `bash_prompt.reply` with `questionId` and a `values` map containing exactly
@@ -37,12 +37,13 @@ receive `bash_prompt.answered`, which never echoes values. Only the request
 metadata can be restored via `live.question` on a live reattach; saved history
 cannot replay input or execute a command.
 
-Values are supplied only in the child process environment as `SOS_INPUT_<NAME>`.
-Use quoted expansions to pass data, not shell code. Sane continues to reject
-mutating or unclassified syntax; `grep -F -e "$SOS_INPUT_PATTERN" -- file.txt`
+Reference inputs by their exact name with quoted expansions such as `"$PATTERN"`
+or `"${PATTERN}"`. SOS binds these references to private names in the child
+process environment without inserting values into shell source. Sane continues
+to reject mutating or unclassified syntax; `grep -F -e "$PATTERN" -- file.txt`
 is supported because the input occupies a fixed-string pattern slot, not a path
-or option. With any hidden field, stdout and stderr are discarded. The command
-itself can still send or save the input, so inspect it before submitting.
+or option. Stdout and stderr are returned normally, even for hidden fields. If
+the command prints a secret, it is visible to the model and may be saved in history.
 
 ## Workspace switching
 

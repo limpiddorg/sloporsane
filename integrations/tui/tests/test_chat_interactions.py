@@ -193,7 +193,7 @@ class ChatInteractionsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_bash_prompt_scrolls_masks_and_submits_outside_the_composer(self):
         self.entry.text = "Unsent draft"
-        command = "\n".join(f'printf "%s" "$SOS_INPUT_TOKEN" # {i}' for i in range(10))
+        command = "\n".join(f'printf "%s" "$NAME" "$TOKEN" # {i}' for i in range(10))
         screen = await self.open_bash_prompt(command)
         await self.pilot.pause()
         preview = screen.query_one(CommandPreview)
@@ -202,10 +202,23 @@ class ChatInteractionsTest(unittest.IsolatedAsyncioTestCase):
         preview.focus()
         await self.pilot.press("down")
         await self.until(lambda: preview.scroll_y > 0)
-        name, token = screen.query(PromptInput)
-        self.assertFalse(name.password)
+        token = screen.query_one(PromptInput)
+        label = screen.query_one("#bash-prompt-label")
+        warning = screen.query_one("#bash-prompt-warning")
+        self.assertEqual(len(screen.query(PromptInput)), 1)
+        self.assertEqual(token.size.height, 1)
+        self.assertFalse(token.password)
+        self.assertEqual(label.render().plain, "NAME")
+        self.assertFalse(warning.display)
+        token.value = "public value"
+        token.focus()
+        await self.pilot.press("enter")
+        self.app.client.send.assert_not_awaited()
         self.assertTrue(token.password)
-        name.value, token.value = "public value", "fake-token-for-test"
+        self.assertEqual(label.render().plain, "TOKEN (secret)")
+        self.assertTrue(warning.display)
+        self.assertEqual(token.value, "")
+        token.value = "fake-token-for-test"
         token.selection = type(token.selection)(0, len(token.value))
         with patch.object(self.app, "copy_to_clipboard") as copy:
             token.action_copy()
@@ -218,14 +231,18 @@ class ChatInteractionsTest(unittest.IsolatedAsyncioTestCase):
         request = self.app.client.send.call_args.args[0]
         self.assertEqual(request["type"], "bash_prompt.reply")
         self.assertEqual(request["values"], {"NAME": "public value", "TOKEN": "fake-token-for-test"})
-        self.assertEqual((name.value, token.value), ("", ""))
+        self.assertEqual(token.value, "")
+        self.assertFalse(screen.values)
         self.assertEqual(self.entry.text, "Unsent draft")
 
     async def test_bash_prompt_escape_rejects_without_sending_draft_values(self):
-        screen = await self.open_bash_prompt('printf "%s" "$SOS_INPUT_TOKEN"')
+        screen = await self.open_bash_prompt('printf "%s" "$NAME" "$TOKEN"')
         await self.pilot.pause()
         self.assertEqual(screen.query_one(CommandPreview).size.height, 1)
-        token = list(screen.query(PromptInput))[-1]
+        token = screen.query_one(PromptInput)
+        token.value = "confirmed first"
+        await self.pilot.press("enter")
+        self.assertTrue(token.password)
         token.value = "discard me"
         await self.pilot.press("escape")
         await self.until(lambda: self.app.client.send.await_count == 1)

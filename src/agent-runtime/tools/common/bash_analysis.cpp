@@ -75,7 +75,7 @@ TSNode promptPattern(TSNode node, const std::string& source, const std::map<std:
     const auto word = [&](unsigned index) { return text(ts_node_named_child(node, index), source); };
     if (word(0) != "grep" || word(1) != "-F" || word(2) != "-e" || word(4) != "--") return {};
     for (const auto& [name, hidden] : fields) {
-        if (word(3) == "\"$SOS_INPUT_" + name + "\"" || word(3) == "\"${SOS_INPUT_" + name + "}\"")
+        if (word(3) == "\"$" + name + "\"" || word(3) == "\"${" + name + "}\"")
             return ts_node_named_child(node, 3);
     }
     return {};
@@ -130,6 +130,25 @@ void visit(TSNode node, const std::string& source, const std::filesystem::path& 
         if (!ts_node_eq(child, data)) visit(child, source, cwd, result, promptFields);
     }
 }
+
+void bindPromptReferences(TSNode node, const std::string& source, const std::map<std::string, bool>& fields,
+    const std::string& prefix, BashAnalysis& result, std::size_t& copied) {
+    const std::string_view type = ts_node_type(node);
+    if (type == "simple_expansion" || type == "expansion") {
+        const auto reference = text(node, source);
+        for (const auto& [name, hidden] : fields) {
+            if (reference != "$" + name && reference != "${" + name + "}") continue;
+            const auto variable = prefix + name;
+            result.promptVariables.emplace(name, variable);
+            result.promptCommand.append(source, copied, ts_node_start_byte(node) - copied);
+            result.promptCommand += "${" + variable + "}";
+            copied = ts_node_end_byte(node);
+            return;
+        }
+    }
+    for (std::uint32_t i = 0; i < ts_node_named_child_count(node); ++i)
+        bindPromptReferences(ts_node_named_child(node, i), source, fields, prefix, result, copied);
+}
 }
 
 BashAnalysis analyzeBash(const std::string& command, const std::filesystem::path& cwd,
@@ -145,5 +164,14 @@ BashAnalysis analyzeBash(const std::string& command, const std::filesystem::path
     // Redirections and compound syntax must not inherit a broad approval for a harmless prefix.
     if (!result.readOnly && (command.find_first_of("><$`\n") != std::string::npos || result.commands.empty()))
         result.approvalScopes = {command};
+    if (!promptFields.empty() && !ts_node_has_error(ts_tree_root_node(tree.get()))) {
+        // Do not install user values under Bash or program configuration names
+        // such as BASH_ENV or PATH. Only the explicit parameter references bind.
+        std::string prefix = "SOS_INPUT_";
+        while (command.find(prefix) != std::string::npos) prefix += '_';
+        std::size_t copied = 0;
+        bindPromptReferences(ts_tree_root_node(tree.get()), command, promptFields, prefix, result, copied);
+        result.promptCommand.append(command, copied);
+    }
     return result;
 }
