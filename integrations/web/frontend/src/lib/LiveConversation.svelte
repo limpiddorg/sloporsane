@@ -6,11 +6,13 @@
   import ActivityIndicators from './ui/ActivityIndicators.svelte';
   import ToolDetails from './LiveToolDetails.svelte';
   import RetryStatus from './RetryStatus.svelte';
+  import ModeGlyph from './ModeGlyph.svelte';
   import { statistics } from './statistics';
   import { activityKinds } from './activity';
   import { appear } from './ui/motion';
   import { renderMarkdown, textContent } from './markdown';
   import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
+  import type { Mode } from './protocol';
   let { records, info = {}, connection, sessionId, readonly = false, animate = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {} }: {
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; readonly?: boolean;
     onobjective?: (id: string, branch: string, auto: boolean) => void;
@@ -18,6 +20,16 @@
     threads?: Record<string, SideThread>; expandedThreads?: string[]; onbtw?: (id: string) => void;
   } = $props();
   const internal = new Set(['report_implementation_progress', 'complete_implementation_step', 'submit_objective_plan', 'patch_objective_plan', 'submit_implementation_plan']);
+  // Assistant replies inherit the mode recorded on the user message that started their turn.
+  let modes = $derived.by(() => {
+    const result = new Map<string, Mode>();
+    let mode: Mode | undefined;
+    for (const record of records) {
+      if (record.role === 'user') mode = record.metadata?.mode;
+      else if (mode) result.set(record.id, mode);
+    }
+    return result;
+  });
   let results = $derived(new Map(records.flatMap(record => record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part] as const))));
 </script>
 
@@ -32,7 +44,7 @@
       {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
         {#if textContent(record) || record.images?.length}
           <article class="conversation-message" class:user-message={record.role === 'user'} in:appear={{ enabled: animate }}>
-            <strong>{record.role === 'user' ? 'You' : record.recap ? 'Conversation Recap' : record.compaction ? 'Compaction' : 'Assistant'}</strong>
+            <strong>{#if record.role === 'user'}You{:else if record.recap}Conversation Recap{:else if record.compaction}Compaction{:else}{#if modes.has(record.id)}<ModeGlyph mode={modes.get(record.id)!} />{/if}Assistant{/if}</strong>
             {#if textContent(record)}
               {#if record.role === 'user'}<p class="plain-message">{textContent(record)}</p>
               {:else}<SafeContent html={renderMarkdown(textContent(record))} />{/if}

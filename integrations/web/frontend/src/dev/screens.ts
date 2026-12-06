@@ -123,7 +123,7 @@ function snapshot(id: string): LiveState {
   if (['btw', 'queue', 'retry', 'compaction', 'recap', 'wait', 'worktrees'].includes(id)) {
     state.session = { id: `preview-${id}`, title: 'Search behavior', mode: 'slop' };
     state.messages = records([
-      { role: 'user', content: [{ type: 'text', text: 'Keep search results bounded and explain the empty-query behavior.' }] },
+      { role: 'user', metadata: { mode: 'slop' }, content: [{ type: 'text', text: 'Keep search results bounded and explain the empty-query behavior.' }] },
       { role: 'assistant', content: [{ type: 'text', text: 'The result limit and empty-query behavior can be handled independently.' }] },
     ], id);
   }
