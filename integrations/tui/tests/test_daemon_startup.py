@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from sos_tui.client import DaemonClient
+from sos_tui.daemon_startup import DaemonUnavailable
 # Exercise real startup without requiring a packaged/installed TUI.
 DAEMON = Path(__file__).resolve().parents[3] / "build-ai/bin/sosd"
 
@@ -111,16 +112,25 @@ class DaemonStartupTest(unittest.IsolatedAsyncioTestCase):
         await self.client().connect()
         self.assertEqual(len(self.processes), 1)
 
-    async def test_activation_blocks_connect_and_old_daemon_start(self):
-        marker = self.root / 'data/sos/app/.install.lock/activating'
+    @unittest.skipUnless(DAEMON.is_file(), "Build build-ai/bin/sosd first")
+    async def test_real_daemon_refuses_integrations_while_an_update_activates(self):
+        marker = self.root / "data/sos/app/.install.lock/activating"
         marker.parent.mkdir(parents=True)
         marker.touch()
-        with self.assertRaisesRegex(ConnectionError, 'SOS is updating.*remove .*/sos/app/.install.lock$'):
+        with patch("sos_tui.daemon_startup.BUNDLED_DAEMON", DAEMON):
+            with self.assertRaisesRegex(DaemonUnavailable, "SOS is updating"):
+                await self.client().connect()
+            self.assertEqual(self.processes[-1].returncode, 75)
+            self.assertIn("remove " + str(marker.parent), (self.root / "state/sos/sosd.log").read_text())
+            marker.unlink()
             await self.client().connect()
-        self.assertEqual(self.processes, [])
-        marker.unlink()
-        await self.client().connect()
-        self.assertEqual(len(self.processes), 1)
+            marker.touch()
+            with self.assertRaisesRegex(DaemonUnavailable, "remove .*/sos/app/.install.lock$"):
+                await self.client().connect()
+            self.assertTrue(Path(self.socket_path).is_socket())
+            marker.unlink()
+            await self.client().connect()
+            self.assertEqual(len(self.processes), 2)
 
     async def test_regular_file_is_not_removed(self):
         path = Path(self.socket_path)

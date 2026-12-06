@@ -174,8 +174,8 @@ The independent handoff requires `# SOS_WEB_UPDATE_PROTOCOL=1` and passes
 `--yes --expected-version VERSION --web --status-directory PRIVATE_DIRECTORY`.
 The installer verifies archive checksums and the embedded version, prepares the
 image pinned by that archive's `WEB_IMAGE`, then coordinates native web shutdown
-before stopping TUIs and the shared daemon. `.install.lock/activating` blocks old
-automatic daemon startup during the switch. Global interruption is announced;
+before stopping TUIs and the shared daemon. `.install.lock/activating` makes sosd refuse
+new integrations and startup, and the web launcher refuse new launches, during the switch. Global interruption is announced;
 there is no hot migration or automatic restart of every window.
 
 The initiating launch returns on its original port, workspace and socket using

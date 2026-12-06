@@ -14,6 +14,8 @@ inline constexpr std::size_t MAX_SESSION_TITLE_WORDS = 6;
 inline constexpr auto INTEGRATION_PING_INTERVAL = std::chrono::seconds(15);
 inline constexpr auto INTEGRATION_PONG_TIMEOUT = std::chrono::seconds(30);
 inline constexpr auto INITIAL_CONNECTION_TIMEOUT = std::chrono::seconds(30);
+// EX_TEMPFAIL: an update is switching installations; clients report it instead of a crash.
+inline constexpr int UPDATE_ACTIVATING_EXIT_CODE = 75;
 }  // namespace daemon_config
 
 #endif  // SOS_CONFIG_HPP

@@ -4,7 +4,11 @@ Local transport: Unix stream socket, one JSON object per line (JSONL).
 The opt-in [remote listener](remote-daemon.md) uses WebSocket with one JSON
 object per text message, authenticated at the HTTP upgrade. The daemon sends
 `{"type":"daemon.ready","protocolVersion":7}` on connection. This does not create
-a session. Incoming frames are limited to 16 MiB. Malformed requests close the
+a session. While an update activation marker exists
+(`$XDG_DATA_HOME/sos/app/.install.lock/activating`), sosd instead answers each new
+connection with `{"type":"daemon.unavailable","error":"..."}` and closes it; existing
+connections are unaffected. A sosd started during activation exits with code 75
+before listening. Clients report either case and never treat that socket as stale. Incoming frames are limited to 16 MiB. Malformed requests close the
 connection; valid requests that fail return `request.failed` with an error string.
 On WebSocket connections, `daemon.ready.info.workspace` is the daemon's launch
 workspace. Remote `session.new` returns to this workspace, and a first message

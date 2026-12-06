@@ -9,12 +9,15 @@ import subprocess
 import threading
 from collections.abc import Awaitable, Callable
 
-from .daemon_targets import xdg
-
 
 BUNDLED_DAEMON = Path(__file__).parent / "bin" / "sosd"
 STARTUP_TIMEOUT = 10.0
 RETRY_INTERVAL = 0.05
+UPDATE_ACTIVATING_EXIT_CODE = 75  # sosd refuses to start while an update switches installations.
+
+
+class DaemonUnavailable(OSError):
+    """sosd refused this integration; unlike a connection failure, its socket is live."""
 
 
 def daemon_log_path() -> Path:
@@ -24,17 +27,7 @@ def daemon_log_path() -> Path:
     return state / "sos" / "sosd.log"
 
 
-def ensure_not_activating() -> None:
-    # Mirrors PathResolution::updateActivationMarker(); the installer owns this lock.
-    lock = xdg("XDG_DATA_HOME", ".local/share") / "app/.install.lock"
-    if (lock / "activating").exists():
-        raise ConnectionError(
-            f"SOS is updating. Wait for installation to finish. If no installation is running, remove {lock}"
-        )
-
-
 async def connect_or_start(connect: Callable[[], Awaitable[None]], socket_path: str) -> None:
-    ensure_not_activating()
     try:
         await connect()
         return
@@ -76,7 +69,6 @@ async def connect_or_start(connect: Callable[[], Awaitable[None]], socket_path: 
                     socket.unlink()  # An existing socket that refused connection is stale.
 
                 log_path.parent.mkdir(parents=True, exist_ok=True)
-                ensure_not_activating()
                 with log_path.open("ab") as log:
                     process = subprocess.Popen(
                         [str(BUNDLED_DAEMON.resolve()), str(socket)],
@@ -93,8 +85,11 @@ async def connect_or_start(connect: Callable[[], Awaitable[None]], socket_path: 
                         connected = True
                         return
                     except (FileNotFoundError, ConnectionError):
-                        if process.poll() is not None:
-                            raise ConnectionError(f"sosd exited with code {process.returncode}; see {log_path}")
+                        code = process.poll()
+                        if code == UPDATE_ACTIVATING_EXIT_CODE:
+                            raise DaemonUnavailable(f"SOS is updating. Wait for installation to finish; see {log_path}")
+                        if code is not None:
+                            raise ConnectionError(f"sosd exited with code {code}; see {log_path}")
                         await asyncio.sleep(RETRY_INTERVAL)
     except TimeoutError as error:
         raise ConnectionError(f"Timed out waiting for sosd; see {log_path}") from error

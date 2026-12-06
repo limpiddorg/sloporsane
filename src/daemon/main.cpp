@@ -29,6 +29,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
 
 namespace {
 using Connections = std::map<std::size_t, std::shared_ptr<Integration>>;
@@ -38,6 +40,14 @@ std::unique_ptr<MessageChannel> asChannel(ConnectionSocket socket) {
 }
 
 std::unique_ptr<MessageChannel> asChannel(std::unique_ptr<MessageChannel> channel) { return channel; }
+
+// The installer's activation marker keeps every client of the replaced version away from sosd.
+std::optional<std::string> updateActivation() {
+    const auto marker = PathResolution::updateActivationMarker();
+    if (!std::filesystem::exists(marker)) return std::nullopt;
+    return "SOS is updating. Wait for installation to finish. If no installation is running, remove " +
+        marker.parent_path().string();
+}
 
 void closeConnections(Connections& connections) {
     for (const auto& [id, connection] : connections) connection->close();
@@ -56,6 +66,11 @@ asio::awaitable<void> acceptConnections(asio::io_context& io, Server& server,
         if (stopping) {
             socket->close();
             co_return;
+        }
+        if (const auto activation = updateActivation()) {
+            try { co_await socket->send({{"type", "daemon.unavailable"}, {"error", *activation}}); } catch (...) {}
+            socket->close();
+            continue;
         }
         initialIdle.cancel();
         auto connection = std::make_shared<Integration>(io, std::move(socket), registry, SessionTitleGenerator{},
@@ -135,6 +150,10 @@ int main(int argc, char* argv[]) {
             remoteWorkspace = std::filesystem::canonical(remoteWorkspace);
         }
         const std::filesystem::path socketPath = argc > first ? argv[first] : daemon_config::DEFAULT_SOCKET_PATH;
+        if (const auto activation = updateActivation()) {
+            std::cerr << "[sosd] " << *activation << '\n';
+            return daemon_config::UPDATE_ACTIVATING_EXIT_CODE;
+        }
         asio::io_context io;
         ServerSocket server(io, socketPath);
         auto providers = std::make_shared<ProviderConnections>();
