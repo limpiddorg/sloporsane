@@ -17,7 +17,6 @@ from .config import ALGAE_MD, TITLE_MD, TEXT_COLOR, MUTED_COLOR, INPUT_QUOTE_BAC
 from .paste_blocks import Paste, PathPaste, PasteBlock, PasteEdit, compact_paste, expand_range
 from .paste_preview import PastePreview
 from .images import ImagePaste, pasted_paths, clipboard_image, check_budget
-from .ui_host import backend_action_allowed
 
 
 class MessageInput(TextArea):
@@ -91,9 +90,6 @@ class MessageInput(TextArea):
 
     async def action_paste_image(self) -> None:
         if self.read_only or self.disabled:
-            return
-        if not getattr(self.app, "local_input_enabled", True):
-            await self.app.show_input_error("Preview only: host clipboard images are unavailable.", warning=True)
             return
         driver = self.app._driver
         if driver is None or driver.is_headless or driver.is_web:
@@ -279,7 +275,7 @@ class MessageInput(TextArea):
         if self.read_only or self.disabled:
             return
         try:
-            attachments = pasted_paths(text) if getattr(self.app, "local_input_enabled", True) else ()
+            attachments = pasted_paths(text)
             if attachments:
                 self.add_attachments(attachments)
                 return
@@ -446,8 +442,6 @@ class MessageInput(TextArea):
             return
         if self.suggestions is not None:
             self.suggestions.dismiss(self.text)
-        if not backend_action_allowed(self.app):
-            return
         self.post_message(self.Submitted(self.expanded_text, interpret_commands=bool(self.command_text)))
 
     def action_cursor_up(self, select: bool = False) -> None:

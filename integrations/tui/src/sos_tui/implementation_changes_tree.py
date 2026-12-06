@@ -10,7 +10,6 @@ from textual.widgets._tree import _TreeLine
 from textual.geometry import Size
 from .config import ALGAE_MD, BACKGROUND_COLOR, CONTENT_BACKGROUND_COLOR, DEPTH_MD, SLOP_COLOR, TEXT_COLOR
 from .implementation_code import change_signs
-from .presentation_changes import VISIBLE_NEIGHBORS, changed_directories, bounded_children
 
 SELECTED_BACKGROUND = Color.parse(BACKGROUND_COLOR).blend(Color.parse(TEXT_COLOR), 0.06).hex
 HOVER_BACKGROUND = Color.parse(BACKGROUND_COLOR).blend(Color.parse(TEXT_COLOR), 0.10).hex
@@ -22,7 +21,7 @@ class ImplementationChangesTree(Tree, can_focus=False):
     ImplementationChangesTree > .tree--highlight-line {{ background: {HOVER_BACKGROUND}; }}
     """
     FOCUS_ON_CLICK = False
-    VISIBLE_NEIGHBORS = VISIBLE_NEIGHBORS
+    VISIBLE_NEIGHBORS = 5
 
     class DirectoryRequested(Message):
         def __init__(self, baseline, path):
@@ -158,7 +157,8 @@ class ImplementationChangesTree(Tree, can_focus=False):
             self._invalidate()
         self.changed_paths, self.change_patches = set(changes), patches
         self.zone_indexes = zone_indexes
-        self.final_directories, self.changed_directories = changed_directories(changes)
+        self.final_directories = {str(PurePosixPath(path).parent) for path in changes}
+        self.changed_directories = {str(parent) for path in changes for parent in PurePosixPath(path).parents}
         for directory in sorted(self.final_directories):
             self.request_directory("" if directory == "." else directory)
         if self.show_all:
@@ -232,7 +232,14 @@ class ImplementationChangesTree(Tree, can_focus=False):
         if self.show_all or path not in self.final_directories or len(children) <= self.VISIBLE_NEIGHBORS:
             return children
         required = {child for child in children if self.contains_change(child)}
-        visible = bounded_children(children, required, self.VISIBLE_NEIGHBORS)
+        remaining = max(0, self.VISIBLE_NEIGHBORS - len(required))
+        visible = []
+        for child in children:
+            if child in required:
+                visible.append(child)
+            elif remaining:
+                visible.append(child)
+                remaining -= 1
         if len(visible) < len(children):
             if node.id not in self.more_nodes:
                 marker = self._add_node(node, Text("...", style="dim"), None)

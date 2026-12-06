@@ -14,7 +14,6 @@ from textual.widget import Widget
 from textual.widgets import Collapsible, Rule, Static
 
 from .config import ALGAE_MD, BOLD_MD, MISC_MD, MUTED_COLOR, SLOP_COLOR, TITLE_MD
-from .presentation_state import format_duration
 
 
 class ProcessWaiting(Message):
@@ -27,6 +26,17 @@ class ProcessWaiting(Message):
 
 def reasoning_label(effort: str | None) -> str:
     return "No reasoning" if effort == "none" else effort or "—"
+
+
+def format_duration(milliseconds: int) -> str:
+    seconds = max(0, milliseconds // 1000)
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes, seconds = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes}m {seconds:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes:02d}m"
 
 
 class ActivityToggle(Static, can_focus=True):

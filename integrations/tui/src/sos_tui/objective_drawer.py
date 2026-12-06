@@ -76,10 +76,6 @@ class ObjectivePlanDrawer(ChatCollapsible):
         disabled = self.app.busy or not self.app.connected or bool(active and not branch)
         for button in self.query(Button):
             button.disabled = disabled
-        # An offline presentation host may already have this branch's view locally.
-        can_open = getattr(self.app, "can_open_implementation", None)
-        if branch and can_open is not None and can_open(branch):
-            self.query_one(".objective-link").disabled = False
 
     async def on_collapsible_expanded(self, event: Collapsible.Expanded):
         if event.collapsible is not self or self.built:

@@ -10,7 +10,6 @@ from textual.widgets import Button, Collapsible, Static
 from .chat_collapsible import ChatCollapsible
 from .config import ALGAE_MD, BACKGROUND_COLOR, DEPTH_MD, MUTED_COLOR, SANE_COLOR, SLOP_COLOR, TEXT_COLOR
 from .history_detail import ActivityDetailRequested
-from .ui_host import backend_action_allowed
 from .tool_view import format_arguments, tool_display_name, permission_suffix, styled_tool_title
 
 
@@ -93,8 +92,6 @@ class ManualApprovalView(ChatCollapsible):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
         if event.button is not self.button or self.pending or not self.refused_id or not self.details_loaded:
-            return
-        if not backend_action_allowed(self.app):
             return
         self.pending = True
         self.button.disabled = True
