@@ -46,8 +46,9 @@ tokens or API keys are retained in these restore projections.
 One TLS/Unix connection is retained per browser-tab UUID, independently of the
 browser socket. Refresh only detaches the browser sink. The bridge keeps reading
 events and answering daemon heartbeats, then sends current live state and requests
-`session.history` on reconnection, never `session.attach` on that existing
-integration. Accepted mutations are never replayed. A slow browser is disconnected
+`session.history` on reconnection, after any manual summary finishes, never
+`session.attach` on that existing integration. History transfers still streaming
+for the previous page are not forwarded to the new one. Accepted mutations are never replayed. A slow browser is disconnected
 without blocking heartbeat processing. No offline event log is accumulated.
 
 Release is explicit. `integration.close` releases only the requesting tab's

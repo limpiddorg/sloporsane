@@ -122,7 +122,13 @@ Json BrowserIntegration::observe(Json event) {
         mcpAuthorization->instructions = event.value("instructions", "");
     }
     if (kind == "mcp.cancelled" || ((kind == "mcp.listed" || kind == "request.failed") && event.value("requestId", "") == mcpAuthorizationRequest)) mcpAuthorization.reset();
-    if (event.contains("info")) info = decodeInfo(event.at("info"));
+    if (event.contains("info")) {
+        info = decodeInfo(event.at("info"));
+        if (event["info"].is_object() && event["info"].contains("workspace") && event["info"]["workspace"].is_string())
+            workspace = event["info"]["workspace"].get<std::string>();
+    }
+    if (kind == "session.reset" && event.contains("workspace") && event["workspace"].is_string())
+        workspace = event["workspace"].get<std::string>();
     if (info.executing || info.autoPlanning) running = true;
     const bool parent = info.implementationView && event.value("sessionId", "") == info.discussionId;
     const auto purpose = event.value("purpose", "page");
@@ -167,19 +173,38 @@ Json BrowserIntegration::observe(Json event) {
     else if ((kind == "permission.resolved" || kind == "permission.dismissed") && permission &&
              permission->id == event.value("permissionId", "")) permission.reset();
     if (kind == "question.requested") question = decodePrompt(event, "questionId");
-    else if ((kind == "question.answered" || kind == "question.dismissed") && question &&
-             question->id == event.value("questionId", "")) question.reset();
+    else if (kind == "question.dismissed" && question && question->id == event.value("questionId", "")) question.reset();
+    if ((kind == "question.answered" || kind == "request.failed") && questionReply &&
+        questionReply->first == event.value("requestId", "")) {
+        if (kind == "question.answered" && question && question->id == questionReply->second) question.reset();
+        questionReply.reset();
+    }
     if (kind == "implementation.updated") {
         implementation = decodeImplementation(event.value("implementation", Json(nullptr)));
         if (implementation && implementation->running) running = true;
     }
-    if (kind == "session.attached" && !parent && event.value("requestId", "") == "bridge:restore") event["live"] = live();
+    if (kind == "session.attached" && !parent && !restoreRequest.empty() && event.value("requestId", "") == restoreRequest) event["live"] = live();
+    // A manual summary rejects history reads, so restoration waits for it to finish.
+    if (restorePending && (!summary || summary->automatic)) restore();
     return event;
+}
+bool BrowserIntegration::obsoleteTransfer(const Json& event) {
+    const auto kind = event.value("type", "");
+    const auto id = event.value("requestId", "");
+    const bool transfer = kind == "session.attach_started" || kind == "session.history_chunk" || kind == "session.attached" ||
+        kind == "btw.started" || kind == "btw.chunk" || kind == "btw.finished";
+    if (kind == "session.attach_started" || kind == "btw.started") transfers.insert(id);
+    const bool obsolete = transfer && obsoleteTransfers.contains(id);
+    if (kind == "session.attached" || kind == "btw.finished" || kind == "request.failed") {
+        transfers.erase(id);
+        obsoleteTransfers.erase(id);
+    }
+    return obsolete;
 }
 net::awaitable<void> BrowserIntegration::listen() {
     while (!closed) {
         auto event = observe(co_await receive());
-        if (browser) browser->send(event.dump());
+        if (!obsoleteTransfer(event) && browser) browser->send(event.dump());
         // Give the browser writer a turn between buffered history frames.
         co_await net::post(net::use_awaitable);
     }
@@ -217,13 +242,20 @@ net::awaitable<void> BrowserIntegration::write() {
 }
 void BrowserIntegration::attach(std::shared_ptr<Browser> sink) {
     browser = std::move(sink);
+    // The new page never saw the start of transfers already streaming; it receives a fresh snapshot instead.
+    obsoleteTransfers = transfers;
     browser->send(Json{{"type", "daemon.ready"}, {"protocolVersion", 7}, {"info", Json::parse(info.serialized)},
         {"live", live()}, {"session", forwarded(session)}}.dump());
-    if (session) {
-        send({{"type", "session.history"}, {"requestId", "bridge:restore"}, {"sessionId", session->id}, {"direction", "latest"}});
-        if (info.implementationView)
-            send({{"type", "implementation.state"}, {"requestId", "bridge:state"}, {"sessionId", session->id}});
-    }
+    restorePending = session.has_value();
+    if (restorePending && (!summary || summary->automatic)) restore();
+}
+void BrowserIntegration::restore() {
+    restorePending = false;
+    if (!session) return;
+    restoreRequest = "bridge:restore:" + std::to_string(++restores);
+    send({{"type", "session.history"}, {"requestId", restoreRequest}, {"sessionId", session->id}, {"direction", "latest"}});
+    if (info.implementationView)
+        send({{"type", "implementation.state"}, {"requestId", "bridge:state"}, {"sessionId", session->id}});
 }
 void BrowserIntegration::detach(const std::shared_ptr<Browser>& sink) {
     if (browser == sink) { browser->stop(); browser.reset(); }
@@ -237,11 +269,13 @@ void BrowserIntegration::request(Json value) {
     if (id.empty() || id.size() > 128 || id.starts_with("bridge:") || kind.starts_with("integration."))
         throw std::invalid_argument("Invalid browser request");
     if (kind == "message.send") {
-        if (!session) value["workspace"] = config.workspace;
+        if (!session) value["workspace"] = workspace.empty() ? config.workspace : workspace;
         executionRequest = id;
         startedAt = nowMilliseconds();
         running = true;
     }
+    if ((kind == "question.reply" || kind == "question.reject") && value.contains("questionId") && value["questionId"].is_string())
+        questionReply = std::pair{id, value["questionId"].get<std::string>()};
     if (kind == "auth.start" || kind == "auth.poll") providerAuthorizationRequest = id;
     if (kind == "mcp.oauth_start") mcpAuthorization = BridgeMcpAuthorization{value.at("name").get<std::string>(), value.at("identity").get<std::string>(), "", ""};
     if (kind == "mcp.oauth_start" || kind == "mcp.oauth_poll") mcpAuthorizationRequest = id;

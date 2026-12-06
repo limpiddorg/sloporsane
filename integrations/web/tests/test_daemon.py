@@ -222,6 +222,73 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ready['live']['executing'])
         await socket.close()
 
+    async def attached_reload(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await self.emit(self.writers[0], {'type': 'session.created', 'requestId': 'send', 'session': self.session})
+        await self.until(socket, 'session.created')
+        return socket
+
+    def history_reads(self):
+        return [item for item in self.requests if item['type'] == 'session.history']
+
+    async def test_reload_during_manual_summary_restores_after_it_finishes(self):
+        socket = await self.attached_reload()
+        await self.emit(self.writers[0], {'type': 'compaction.started', 'requestId': 'compact', 'sessionId': self.session['id']})
+        await self.until(socket, 'compaction.started')
+        await socket.close()
+        socket = await self.connect()
+        ready = await self.until(socket, 'daemon.ready')
+        self.assertEqual(ready['live']['summary']['requestId'], 'compact')
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.history_reads(), [])
+        await self.emit(self.writers[0], {'type': 'compaction.completed', 'requestId': 'compact', 'sessionId': self.session['id']})
+        await self.until(socket, 'session.attached')
+        self.assertEqual(len(self.history_reads()), 1)
+        await socket.close()
+
+    async def test_reload_drops_history_transfer_started_for_previous_page(self):
+        socket = await self.attached_reload()
+        header = {'requestId': 'old', 'sessionId': self.session['id'], 'messageCount': 1}
+        await self.emit(self.writers[0], dict(header, type='session.attach_started', session=self.session, purpose='page',
+                                              page={'first': 'm1', 'last': 'm1', 'hasOlder': False, 'hasNewer': False}))
+        await self.until(socket, 'session.attach_started')
+        await socket.close()
+        socket = await self.connect()
+        await self.until(socket, 'session.attached')
+        await self.emit(self.writers[0], dict(header, type='session.history_chunk', messageIndex=0, partIndex=0, last=True,
+                                              data=json.dumps(self.record)))
+        await self.emit(self.writers[0], dict(header, type='session.attached'))
+        await self.emit(self.writers[0], {'type': 'session.listed', 'requestId': 'marker', 'sessions': []})
+        received = []
+        while (value := await socket.receive_json(timeout=2)).get('requestId') != 'marker':
+            received.append(value)
+        self.assertFalse([item for item in received if item.get('requestId') == 'old'])
+        await socket.close()
+
+    async def test_answered_question_is_not_restored(self):
+        socket = await self.attached_reload()
+        await self.emit(self.writers[0], {'type': 'question.requested', 'questionId': 'q1', 'question': 'Choose', 'options': ['One']})
+        await self.until(socket, 'question.requested')
+        await socket.send_json({'type': 'question.reply', 'requestId': 'answer', 'questionId': 'q1', 'choice': 0})
+        await self.wait_request('question.reply')
+        await self.emit(self.writers[0], {'type': 'question.answered', 'requestId': 'answer'})
+        await self.until(socket, 'question.answered')
+        await socket.close()
+        socket = await self.connect()
+        ready = await self.until(socket, 'daemon.ready')
+        self.assertIsNone(ready['live']['question'])
+        await socket.close()
+
+    async def test_new_conversation_uses_daemon_workspace_not_browser_or_launch_workspace(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await self.emit(self.writers[0], {'type': 'session.reset', 'requestId': 'new', 'workspace': '/selected', 'info': {'workspace': '/selected'}})
+        await self.until(socket, 'session.reset')
+        await socket.send_json({'type': 'message.send', 'requestId': 'send', 'text': 'Hello', 'workspace': '/browser'})
+        self.assertEqual((await self.wait_request('message.send'))['workspace'], '/selected')
+        await socket.close()
+
     async def test_first_worktree_switch_is_retained_across_reload_without_replaying(self):
         socket = await self.connect()
         await self.until(socket, 'daemon.ready')

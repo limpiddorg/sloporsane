@@ -3,6 +3,7 @@
 #include "common.hpp"
 #include <deque>
 #include <optional>
+#include <set>
 
 namespace sos::web {
 struct WebConfig {
@@ -87,6 +88,8 @@ private:
     net::awaitable<void> write();
     void send(Json value);
     Json observe(Json event);
+    bool obsoleteTransfer(const Json& event);
+    void restore();
     Json live() const;
     Tls daemon;
     const WebConfig& config;
@@ -104,6 +107,14 @@ private:
     std::optional<BridgeAuthorization> providerAuthorization;
     std::optional<BridgeMcpAuthorization> mcpAuthorization;
     std::string mcpAuthorizationRequest, providerAuthorizationRequest;
+    // Reply request identity and the question it answers; the daemon acknowledges by request identity only.
+    std::optional<std::pair<std::string, std::string>> questionReply;
+    std::set<std::string> transfers, obsoleteTransfers;
+    std::string restoreRequest;
+    // Daemon-reported idle workspace, such as a selected worktree; the launch workspace until reported.
+    std::string workspace;
+    std::uint64_t restores = 0;
+    bool restorePending = false;
     bool running = false;
     std::int64_t startedAt = 0;
     std::string executionRequest;

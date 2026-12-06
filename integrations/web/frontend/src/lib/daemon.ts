@@ -282,6 +282,10 @@ export class DaemonConnection {
     else if (type === 'implementation.history') this.state.versions = event.implementations ?? [];
     else if (type === 'request.failed') {
       this.state.error = event.error || 'Request failed.';
+      if (typeof event.requestId === 'string' && event.requestId.startsWith('bridge:restore:')) {
+        this.state.restoring = false;
+        this.state.error = `History could not be restored: ${this.state.error} Reload the page to retry.`;
+      }
       if (event.requestId === this.executionRequest) this.state.running = false;
       if (event.requestId === this.state.summary?.requestId) this.state.summary = null;
     }
