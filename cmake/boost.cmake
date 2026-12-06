@@ -1,4 +1,7 @@
 include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
 find_package(Boost 1.86 QUIET CONFIG)
 if(NOT TARGET Boost::headers)
     FetchContent_Declare(sos_boost

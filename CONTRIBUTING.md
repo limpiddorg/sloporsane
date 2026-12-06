@@ -77,7 +77,8 @@ These downloads require network access during the first configuration.
 Bash parsing uses Tree-sitter 0.25.10 and the Bash grammar 0.25.0,
 downloaded and statically compiled through `src/agent-runtime/cmake/tree_sitter.cmake`.
 
-The full build also requires `uv`, Node 22.12+ (24 recommended) and npm.
+The full build also requires `uv`. Web frontend checks and assets require
+Node 22.12+ (24 recommended) and npm, outside CMake.
 All building and installation are orchestrated
 by CMake; the integrations' Makefile has been removed.
 The root `CMakeLists.txt` adds `cmake/build-tui/` with `add_subdirectory()`.
@@ -119,8 +120,8 @@ For source TUI development, start the built `bin/sosd` separately and use
 standalone `tui/dist/sos/sos` launcher, which includes the matching daemon.
 The installed `sos` command preserves the directory it was invoked from.
 
-`SOS_BUILD_TEXTUAL=OFF` disables application packaging and its dependencies on
-`uv` and Node, allowing a native daemon-only build.
+`SOS_BUILD_TEXTUAL=OFF` disables application packaging, the native web launcher
+and their dependencies on `uv` and OpenSSL SSL, allowing a daemon-only build.
 `SOS_WEB_ONLY=ON` builds only the native web server/host relay, without configuring
 the agent runtime or daemon. The image's multi-stage Dockerfile uses this target.
 

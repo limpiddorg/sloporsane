@@ -83,7 +83,9 @@ runs:
           *) echo 'Runner does not match the release platform' >&2; exit 1 ;;
         esac
         cmake --build build-ai --parallel "$SOS_BUILD_JOBS" --target build-tui
+        node integrations/web/frontend/tasks.mjs install
         node integrations/web/frontend/tasks.mjs check
+        node integrations/web/frontend/tasks.mjs build
         node --test integrations/web/tests/*.mjs
         build-ai/web-venv/bin/python -B -m unittest discover -s integrations/web/tests
         build-ai/web-venv/bin/python -B integrations/web/tests/browser_live.py

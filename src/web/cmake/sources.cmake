@@ -13,4 +13,6 @@ set(SOS_WEB_SOURCES
     launch.hpp
     host_control.cpp
     host_control.hpp
+    # Compiled directly so the launcher shares global paths without linking the agent runtime.
+    ../agent-runtime/common/path_resolution.cpp
 )

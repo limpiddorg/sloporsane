@@ -253,7 +253,9 @@ on PATH. `--native-only` verifies packaged native binaries without Docker and mu
 not be reported as a successful container test.
 
 ```sh
+node integrations/web/frontend/tasks.mjs install
 node integrations/web/frontend/tasks.mjs check
+node integrations/web/frontend/tasks.mjs build
 node integrations/web/tests/live_protocol.mjs
 node integrations/web/tests/attachments.mjs
 node integrations/web/tests/split_diff.mjs
