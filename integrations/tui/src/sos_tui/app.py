@@ -1677,8 +1677,7 @@ class SosApp(App[None]):
 
     def action_choose_daemon(self) -> None:
         if self.daemon_screen is None:
-            targets = self.daemon_targets
-            self.daemon_screen = DaemonScreen(targets.remote, targets.endpoint, self.connected)
+            self.daemon_screen = DaemonScreen(self.daemon_targets, self.connected)
             self.push_screen(self.daemon_screen, lambda _: setattr(self, "daemon_screen", None))
 
     async def prepare_daemon(self, client: DaemonClient, remote: bool, mode: str) -> dict:
@@ -1696,13 +1695,16 @@ class SosApp(App[None]):
         return configured.get("info", {})
 
     @work(group="daemon-switch", exclusive=True)
-    async def switch_daemon(self, screen: DaemonScreen, choice: str, endpoint: str, token: str) -> None:
+    async def switch_daemon(self, screen: DaemonScreen, endpoint: str, token: str, name: str | None,
+                            *, forget: str = "") -> None:
         targets = self.daemon_targets
         candidate = None
         handed_off = False
         try:
-            remote = choice == "daemon-remote"
+            remote = name is not None or bool(endpoint)
             endpoint = remote_url(endpoint) if remote else ""
+            if name is not None:
+                name = targets.profile_name(endpoint, name)
             token = token if remote else ""
             if token and (len(token) != 64 or any(char not in "0123456789abcdef" for char in token)):
                 raise ValueError("Enter a 64-character lowercase hexadecimal daemon token")
@@ -1712,7 +1714,10 @@ class SosApp(App[None]):
             configured = await self.prepare_daemon(candidate, remote, "sane" if changed else self.mode)
             if self.daemon_screen is not screen or screen not in self.screen_stack:
                 return
-            targets.save(remote, endpoint, token or None)
+            if forget:
+                targets.delete(forget)
+            else:
+                targets.save(remote, endpoint, token or None, name=name)
             self.daemon_preference_error = None
             listening = list(worker for worker in self.workers if worker.group == "daemon-listener")
             for worker in listening:
@@ -1736,7 +1741,11 @@ class SosApp(App[None]):
                 workspace.pending.clear()
                 await self.implementation.sync()
             self.client = candidate
-            await screen.dismiss()
+            if forget:
+                screen.connected = True
+                screen.deleted()
+            else:
+                await screen.dismiss()
             self.listen(configured)
             handed_off = True
         except (OSError, ValueError, KeyError, TypeError) as error:
@@ -1745,6 +1754,18 @@ class SosApp(App[None]):
         finally:
             if candidate is not None and not handed_off:
                 await candidate.close()
+
+    def delete_daemon(self, screen: DaemonScreen, endpoint: str) -> None:
+        targets = self.daemon_targets
+        if targets.remote and targets.endpoint == endpoint:
+            screen.connect("", forget=endpoint)
+            return
+        try:
+            targets.delete(endpoint)
+        except (OSError, ValueError) as error:
+            screen.failed(str(error))
+        else:
+            screen.deleted()
 
     @work(group="daemon-listener", exclusive=True)
     async def listen(self, prepared: dict | None = None, *, retry_remote: bool = False) -> None:

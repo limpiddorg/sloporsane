@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from textual.widgets import Input, OptionList, Static
+from textual.widgets import Button, Input, OptionList, Static
 
 from sos_tui.app import SosApp
 from sos_tui.client import RemoteDaemonConfigurationError
@@ -54,6 +54,7 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("f2")
                 screen = app.daemon_screen
                 await pilot.press("down", "enter")
+                screen.query_one("#daemon-name", Input).value = "Production"
                 screen.query_one("#daemon-url", Input).value = self.endpoint
                 token = screen.query_one("#daemon-token", Input)
                 self.assertTrue(token.password)
@@ -79,15 +80,16 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(screen.focused, modes)
                 self.assertEqual(modes.highlighted, 1)
                 self.assertFalse(screen.query_one("#daemon-form").display)
-                await pilot.press("enter")
+                await pilot.press("down", "enter")
+                name = screen.query_one("#daemon-name", Input)
                 url = screen.query_one("#daemon-url", Input)
                 token = screen.query_one("#daemon-token", Input)
-                self.assertIs(screen.focused, url)
-                self.assertEqual(url.value, self.endpoint)
+                self.assertIs(screen.focused, name)
+                self.assertEqual(url.value, "")
                 self.assertEqual(token.value, "")
                 self.assertFalse(screen.query_one("#daemon-picker").display)
                 mode = app.mode
-                await pilot.press("tab")
+                await pilot.press("tab", "tab")
                 self.assertIs(screen.focused, token)
                 await pilot.press("shift+tab")
                 self.assertIs(screen.focused, url)
@@ -98,8 +100,8 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(screen.query_one("#daemon-form").display)
                 self.assertEqual(token.value, "")
                 switch.assert_not_called()
-                await pilot.press("up", "enter")
-                switch.assert_called_once_with(screen, "daemon-local", self.endpoint, "")
+                await pilot.press("up", "up", "enter")
+                switch.assert_called_once_with(screen, "", "", None, forget="")
 
     async def test_long_remote_url_follows_cursor_without_a_scrollbar(self):
         app = SosApp()
@@ -110,6 +112,7 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("f2", "down", "enter")
                 url = app.daemon_screen.query_one("#daemon-url", Input)
                 url.value = endpoint
+                url.focus()
                 await pilot.press("home", "end", "x")
                 self.assertEqual(url.value, endpoint + "x")
                 self.assertGreater(url.scroll_x, 0)
@@ -130,6 +133,7 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("f2")
                 screen = app.daemon_screen
                 await pilot.press("down", "enter")
+                screen.query_one("#daemon-name", Input).value = "Production"
                 screen.query_one("#daemon-url", Input).value = self.endpoint
                 screen.query_one("#daemon-token", Input).value = self.token
                 await pilot.press("enter")
@@ -143,6 +147,7 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                 restarted = DaemonTargets("/tmp/sosd.sock")
                 restarted.load()
                 self.assertTrue(restarted.remote)
+                self.assertEqual(restarted.profiles, {self.endpoint: "Production"})
                 self.assertEqual(restarted.token(restarted.endpoint), self.token)
                 self.assertNotIn("sessions", json.loads(restarted.state.read_text()))
 
@@ -150,6 +155,7 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
         targets = DaemonTargets("/tmp/sosd.sock")
         targets.save(True, self.endpoint, self.token)
         state = json.loads(targets.state.read_text())
+        state.pop("profiles")
         state["sessions"] = {self.endpoint: "remembered"}
         targets.state.write_text(json.dumps(state))
         self.assertNotIn(self.token, targets.state.read_text())
@@ -182,11 +188,12 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                 await first_attempt.wait()
                 await pilot.pause()
                 self.assertTrue(app.daemon_targets.remote)
+                self.assertEqual(app.daemon_targets.profiles, {self.endpoint: "server.example"})
                 self.assertFalse(app.connected)
                 self.assertIsNone(app.session_id)
                 await pilot.press("f2")
-                self.assertEqual(app.daemon_screen.query_one(OptionList).option_count, 2)
-                await pilot.press("enter", "enter")
+                self.assertEqual(app.daemon_screen.query_one(OptionList).option_count, 3)
+                await pilot.press("enter")
                 await asyncio.wait_for(parked.wait(), 3)
                 await pilot.pause()
                 self.assertTrue(app.connected)
@@ -194,6 +201,94 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.query_one("#workspace", Static).render().plain, "Remote - /server/project")
                 self.assertEqual(sent, [])
                 local.assert_not_awaited()
+
+    async def test_delete_is_disabled_on_local_and_add_and_only_forgets_the_selected_profile(self):
+        app = SosApp()
+        targets = app.daemon_targets
+        other = "wss://other.example/sos"
+        targets.save(True, self.endpoint, self.token, name="Production")
+        targets.save(True, other, "b" * 64, name="Staging")
+        targets.save(False, "")
+        with patch.object(app, "listen"), patch.object(app, "prepare_daemon", new=AsyncMock()) as prepare:
+            async with app.run_test() as pilot:
+                await pilot.press("f2")
+                screen = app.daemon_screen
+                modes = screen.query_one(OptionList)
+                delete = screen.query_one("#daemon-delete", Button)
+                self.assertTrue(delete.disabled)
+                self.assertEqual(screen.selected_action, "save")
+                await pilot.press("right")
+                self.assertEqual(screen.selected_action, "save")
+                await pilot.press("down", "right")
+                self.assertFalse(delete.disabled)
+                self.assertEqual(screen.selected_action, "delete")
+                modes.highlighted = 3  # Add
+                await pilot.pause()
+                self.assertTrue(delete.disabled)
+                self.assertEqual(screen.selected_action, "save")
+                await pilot.press("up", "left", "right", "enter")
+                self.assertEqual(targets.profiles, {self.endpoint: "Production"})
+                self.assertEqual(modes.option_count, 3)
+                self.assertFalse(targets.token_path(other).exists())
+                self.assertEqual(targets.token(self.endpoint), self.token)
+                self.assertNotIn(self.token, targets.state.read_text())
+                prepare.assert_not_awaited()
+                restarted = DaemonTargets("/tmp/sosd.sock")
+                restarted.load()
+                self.assertEqual(restarted.profiles, targets.profiles)
+                self.assertFalse(restarted.remote)
+
+    async def test_saved_remote_uses_its_own_token_after_restart(self):
+        targets = DaemonTargets("/tmp/sosd.sock")
+        other = "wss://other.example/sos"
+        targets.save(True, self.endpoint, self.token, name="Production")
+        targets.save(True, other, "b" * 64, name="Staging")
+        app = SosApp()
+        seen = []
+
+        async def prepare(candidate, remote, mode):
+            seen.append((candidate.endpoint, candidate._token, remote))
+            return {}
+
+        with patch.object(app, "listen"), patch.object(app, "prepare_daemon", side_effect=prepare):
+            async with app.run_test() as pilot:
+                self.assertEqual(app.daemon_targets.profiles, {self.endpoint: "Production", other: "Staging"})
+                await pilot.press("f2")
+                self.assertEqual(app.daemon_screen.selected(), other)
+                await pilot.press("up", "enter")
+                await app.workers.wait_for_complete()
+                self.assertEqual(seen, [(self.endpoint, self.token, True)])
+                self.assertEqual(app.daemon_targets.endpoint, self.endpoint)
+
+    async def test_delete_active_switches_to_local_only_after_local_connects(self):
+        app = SosApp()
+        targets = app.daemon_targets
+        targets.save(True, self.endpoint, self.token, name="Production")
+        original = app.client
+        prepare = AsyncMock(side_effect=[ConnectionError("Local unavailable"), {}])
+        with patch.object(app, "listen") as listen, patch.object(app, "prepare_daemon", prepare), \
+                patch.object(original, "close", new=AsyncMock()) as close:
+            async with app.run_test() as pilot:
+                app.connected = True
+                app.session_id = "remote-session"
+                await pilot.press("f2", "right", "enter")
+                await app.workers.wait_for_complete()
+                self.assertTrue(targets.remote)
+                self.assertEqual(targets.token(self.endpoint), self.token)
+                self.assertEqual(app.session_id, "remote-session")
+                close.assert_not_awaited()
+                screen = app.daemon_screen
+                self.assertEqual(str(screen.query_one("#daemon-status", Static).render()), "Local unavailable")
+                await pilot.press("enter")
+                await app.workers.wait_for_complete()
+                self.assertIs(app.daemon_screen, screen)
+                self.assertEqual(screen.selected(), "daemon-local")
+                self.assertFalse(targets.remote)
+                self.assertFalse(targets.profiles)
+                self.assertFalse(targets.token_path(self.endpoint).exists())
+                self.assertIsNone(app.session_id)
+                close.assert_awaited_once()
+                listen.assert_called_with({})
 
     async def test_remote_disconnect_counts_down_then_reattaches_without_resending_draft(self):
         app = SosApp()
