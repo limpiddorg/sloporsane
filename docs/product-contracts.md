@@ -124,6 +124,12 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   Confirm/Connect/Cancel/Close buttons. Distinct actions remain visible;
   left/right selects an action, confirmation/Save selected by default. Preserve
   left/right editing inside fields.
+- `/daemon` lists Local, named saved remote connections, and Add remote daemon
+  connection. Save is selected by default; Delete is enabled only on saved
+  remotes. The add form starts with the name, then the URL and masked bearer
+  token. Save a profile only after connecting; keep bearer tokens separate from
+  the names and URLs. Deleting the active remote requires a successful switch
+  to Local; deleting another profile leaves the active connection unchanged.
 - Up/down controls the last visible active list used, even from a field/action;
   without a list, retain normal navigation. In Implement, up/down always controls
   steps, even from Changes or review. Show appropriate keyboard help.

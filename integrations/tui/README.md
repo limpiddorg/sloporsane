@@ -228,6 +228,16 @@ reattaches the open session without resending the draft or replaying the turn.
 If all ten attempts fail, the `Retry` button below the error starts another
 batch. Use `/daemon` or F2 to choose a daemon or correct its configuration.
 
+The daemon picker lists `Local`, saved remote connections by name, and
+`Add remote daemon connection`. Choose an action with Left/Right and confirm
+with Enter. `Save` switches to the selected connection or opens the add form.
+Enter a name, a WebSocket URL and a masked bearer token. A blank token reuses
+the saved token for that URL. The profile is saved and selected only after the
+connection succeeds. Adding the same URL again updates its profile or token.
+`Delete` removes the selected remote profile and its saved token. Deleting the
+active remote profile first requires a successful connection to Local. An
+existing remote preference appears as a saved entry named after its host.
+
 Catalog reads also retry: a network outage shows `Connection problem`, not an
 image-support error. A fetched catalog without capability declaration remains
 blocking for caution; an explicitly non-image model is rejected without retry.
