@@ -173,7 +173,8 @@ requires restarting it. Close all integrations and relaunch `sos`. Simultaneous
 starts are serialized by a lock. Logs are in `$XDG_STATE_HOME/sos/sosd.log` or
 `~/.local/state/sos/sosd.log`. Source `uv run tui` connects to an already-running
 daemon. The standalone `tui/dist/sos/sos` distribution includes the matching
-`sosd` for automatic startup; packaging leaves source directories untouched.
+`sosd` for automatic startup; packaging also copies it into the ignored
+`src/sos_tui/bin/` directory.
 
 ### Discussion and scrolling
 

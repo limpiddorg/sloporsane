@@ -83,12 +83,12 @@ All building and installation are orchestrated
 by CMake; the integrations' Makefile has been removed.
 The root `CMakeLists.txt` adds `cmake/build-tui/` with `add_subdirectory()`.
 The `build-tui` target depends on `sosd` and `sos-web-native`, syncs the web
-project's `build` group using its `uv.lock`, builds production Svelte assets for
-checks, then uses PyInstaller to bundle the TUI, web dispatch, Python, `sosd`, the
-native host relay and required non-system libraries. Assets are shipped in one
-Docker image, not duplicated in the host archive.
-Dependencies, caches and generated files stay inside the selected build directory;
-no development daemon is copied into the source tree. Plain `sos` retains its
+project's `build` group using its `uv.lock`, then uses PyInstaller to bundle the
+TUI, web dispatch, Python, `sosd`, the native host relay and required non-system
+libraries. Svelte assets are not built by CMake: the Docker image builds the shipped
+assets, and `integrations/web/frontend/tasks.mjs` builds and checks them for tests.
+Dependencies, caches and generated files stay inside the selected build directory,
+except the development `sosd` copied into the ignored `integrations/tui/src/sos_tui/bin/`. Plain `sos` retains its
 Python daemon client. `sos web` execs the native Docker launcher; both share the
 Unix daemon and startup lock. No fixture UI or gallery is distributed.
 It produces `tui/dist/sos/` and `tui/dist/sos-<OS>-<architecture>.tar.gz`

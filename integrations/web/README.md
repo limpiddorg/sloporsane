@@ -218,7 +218,7 @@ per browser-tab ID. The ID lives in sessionStorage; drafts and image bytes remai
 in page memory. Reload warns about unsent drafts/images and restores accepted history.
 A network disconnect without a page reload retains the draft for inspection.
 
-Closing or refreshing a page **does not close the Unix connection**. The server
+Refreshing a page **does not close the Unix connection**. The server
 continues consuming events and answering heartbeats. Reconnect restores a
 read-only `session.history` snapshot plus pending permissions/questions and
 implementation state, summary progress, retry countdown and active authorization
@@ -232,9 +232,12 @@ rejected rather than stealing it. Independent tabs have independent connections;
 the daemon's single-owner attachment lease prevents two clients from attaching
 the same conversation. **Release connection** closes this Unix integration and
 can cancel its work, without affecting other clients. Server shutdown closes all
-its integrations but never kills the shared daemon process. Closing a page alone
-retains its integration until explicit release or server shutdown, with a limit
-of 32 retained integrations.
+its integrations but never kills the shared daemon process. Leaving a connected
+page asks for native confirmation, then requests release: the server keeps the
+integration for a 10-second grace period so a reload of the same tab resumes it,
+otherwise it is released and its work can be cancelled. A socket loss or crash
+without that unload notification retains the integration until explicit release
+or server shutdown, with a limit of 32 retained integrations.
 
 Origin and Host are checked before WebSocket upgrade or daemon connection. CSP
 disallows model HTML scripts, external scripts, framing and evaluation; links are
