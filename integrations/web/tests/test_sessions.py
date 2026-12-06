@@ -1,7 +1,7 @@
 """Fixture integrity survives retirement of the terminal-host wrappers."""
 
 import unittest
-from sos_tui.presentation_diff import change_zones
+from preview.presentation_diff import change_zones
 from preview.fixtures import sample_sessions
 
 

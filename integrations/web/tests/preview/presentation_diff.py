@@ -1,4 +1,4 @@
-"""Immutable diff projections. Inputs are saved snapshots, never checkout paths."""
+"""Immutable diff projections mirrored from the TUI. Inputs are saved snapshots, never checkout paths."""
 
 import re
 from dataclasses import dataclass

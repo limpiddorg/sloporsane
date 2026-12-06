@@ -4,8 +4,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qsl
 
-from sos_tui.presentation_diff import change_zones
-from sos_tui.presentation_state import conclusion_available, review_available
+from .presentation_diff import change_zones
+from .presentation_state import conclusion_available, review_available
 from .fixtures import SessionFixture
 
 

@@ -1,6 +1,6 @@
 """Regression labels over shared immutable implementation presentation rules."""
 
-from sos_tui import presentation_state as rules
+from . import presentation_state as rules
 
 
 def menu_rows(state, expanded, archive):

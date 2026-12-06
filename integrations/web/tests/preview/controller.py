@@ -4,9 +4,9 @@ from copy import deepcopy
 from hashlib import sha256
 from urllib.parse import urlencode
 
-from sos_tui import presentation_state as rules
-from sos_tui.presentation_diff import change_zones, change_signs
-from sos_tui.presentation_changes import change_scope, changed_directories, display_path, bounded_children
+from . import presentation_state as rules
+from .presentation_diff import change_zones, change_signs
+from .presentation_changes import change_scope, changed_directories, display_path, bounded_children
 from .fixtures import SessionFixture, sample_sessions
 from .urls import parse_view, resolve_view
 from .view_state import SessionView

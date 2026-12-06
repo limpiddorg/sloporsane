@@ -1,4 +1,4 @@
-"""Pure implementation presentation rules shared by terminal and browser hosts."""
+"""Implement presentation rules mirrored from the TUI for gallery previews."""
 
 UNNECESSARY_DESCRIPTION = "No longer necessary given the changes in previous steps."
 

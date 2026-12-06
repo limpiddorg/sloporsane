@@ -7,7 +7,7 @@ import json
 from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
-from sos_tui.presentation_state import format_duration
+from .presentation_state import format_duration
 
 
 def safe_link(url):

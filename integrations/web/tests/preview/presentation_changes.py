@@ -1,4 +1,4 @@
-"""Data-level Changes rules; directory IO and renderer geometry stay with hosts."""
+"""Changes tree rules mirrored from the TUI for gallery previews."""
 
 from pathlib import PurePosixPath
 from .presentation_diff import change_zones
