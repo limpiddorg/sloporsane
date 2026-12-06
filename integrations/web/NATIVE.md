@@ -155,8 +155,8 @@ the same offer return its state, without rerunning the installer. Lost replies
 lead to bounded status polling, never mutation replay.
 
 The installer prepares the verified host archive and pinned web image first. Its
-activation marker prevents new web launches and automatic daemon starts during
-switching. Registered launchers in the current XDG state profile are stopped over
+activation marker prevents new web launches, TUI daemon connections and automatic
+daemon starts during switching. Registered launchers in the current XDG state profile are stopped over
 authenticated control, never by signalling a stored PID. Shutdown waits for their
 containers; an unconfirmed container shutdown blocks activation and leaves explicit
 manual-cleanup diagnostics. A container that already exited, for example because its
