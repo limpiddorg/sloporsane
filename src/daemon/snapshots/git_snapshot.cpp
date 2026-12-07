@@ -5,12 +5,15 @@
 #include <openssl/sha.h>
 #include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #include <fcntl.h>
 #include <fstream>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 extern char** environ;
@@ -33,8 +36,92 @@ public:
     ~StorageLock() { flock(fd, LOCK_UN); ::close(fd); }
     StorageLock(const StorageLock&) = delete;
     StorageLock& operator=(const StorageLock&) = delete;
+    int descriptor() const { return fd; }
 private:
     int fd;
+};
+
+// Reserve Git's default index.lock against legacy or external Git writers. A
+// hard link to the held StorageLock proves the reservation is SOS-owned. Git
+// children use a separate index, so only the holder of StorageLock can own it.
+class IndexReservation {
+public:
+    IndexReservation(const fs::path& storage, const StorageLock& lock) {
+        const auto repository = storage / "repo.git";
+        fd = ::open(repository.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) throw std::system_error(errno, std::generic_category(), "Cannot open snapshot archive " + repository.string());
+        try {
+            const auto lockPath = repository / LOCK;
+            const auto ownerPath = storage / "lock";
+            if (::fstat(lock.descriptor(), &owner) != 0 || !S_ISREG(owner.st_mode) ||
+                owner.st_uid != ::geteuid() || (owner.st_mode & (S_IRWXG | S_IRWXO)))
+                throw std::runtime_error("Unexpected snapshot storage lock: " + ownerPath.string());
+
+            // With StorageLock held, an existing matching reservation has no
+            // live owner. Adopt it without opening a gap for another Git writer.
+            if (ownsLock()) return;
+            struct stat named{};
+            if (::lstat(ownerPath.c_str(), &named) != 0 || !sameInode(named) || named.st_nlink != 1)
+                throw std::runtime_error("Unexpected links to snapshot storage lock: " + ownerPath.string());
+            if (::linkat(AT_FDCWD, ownerPath.c_str(), fd, LOCK, 0) != 0) {
+                if (errno == EEXIST)
+                    throw std::runtime_error("Unverified snapshot Git index lock left in place: " + lockPath.string() +
+                        ". Stop writers to this snapshot archive and verify that the lock is orphaned before removing it and retrying.");
+                throw std::system_error(errno, std::generic_category(), "Cannot reserve snapshot Git index " + lockPath.string());
+            }
+            if (!ownsLock()) throw std::runtime_error("Snapshot Git index lock changed during reservation: " + lockPath.string());
+        } catch (...) {
+            ::close(fd);
+            throw;
+        }
+    }
+    ~IndexReservation() {
+        if (ownsLock()) ::unlinkat(fd, LOCK, 0);
+        ::close(fd);
+    }
+    IndexReservation(const IndexReservation&) = delete;
+    IndexReservation& operator=(const IndexReservation&) = delete;
+
+private:
+    static constexpr auto LOCK = "index.lock";
+    int fd;
+    struct stat owner{};
+
+    bool sameInode(const struct stat& file) const {
+        return S_ISREG(file.st_mode) && file.st_dev == owner.st_dev && file.st_ino == owner.st_ino;
+    }
+    bool ownsLock() const {
+        struct stat lock{};
+        return ::fstatat(fd, LOCK, &lock, AT_SYMLINK_NOFOLLOW) == 0 && sameInode(lock) && lock.st_nlink == 2;
+    }
+};
+
+class SnapshotIndex {
+private:
+    StorageLock lock;
+    IndexReservation reservation;
+    fs::path directory;
+
+    static fs::path createDirectory(const fs::path& storage) {
+        auto name = (storage / "index-XXXXXX").string();
+        if (!::mkdtemp(name.data()))
+            throw std::system_error(errno, std::generic_category(), "Cannot create snapshot staging index in " + storage.string());
+        return name;
+    }
+
+public:
+    explicit SnapshotIndex(const fs::path& storage)
+        : lock(storage), reservation(storage, lock), directory(createDirectory(storage)),
+          file(directory / "index"), input(directory / "input") {}
+    ~SnapshotIndex() {
+        // Never reuse another operation's scratch files: its Git child could
+        // outlive the daemon. Only clean up our own files, not an unknown lock.
+        ::unlink(file.c_str());
+        ::unlink(input.c_str());
+        ::rmdir(directory.c_str());
+    }
+    const fs::path file;
+    const fs::path input;
 };
 
 std::string digest(const std::string& text) {
@@ -58,7 +145,8 @@ std::string line(std::string text) {
 // Strip inherited Git routing/index/config overrides; never run through a shell.
 // Source queries retain global ignore configuration. Private storage uses no global config.
 core::ProcessResult runGit(const fs::path& cwd, const std::vector<std::string>& arguments,
-                           bool isolated = false, const core::ProcessOptions& options = {}) {
+                           bool isolated = false, const core::ProcessOptions& options = {},
+                           const std::optional<fs::path>& indexFile = {}) {
     std::vector<std::string> args;
     for (auto variable = environ; *variable; ++variable) {
         const std::string entry(*variable);
@@ -69,6 +157,7 @@ core::ProcessResult runGit(const fs::path& cwd, const std::vector<std::string>& 
     }
     args.insert(args.end(), {"GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"});
     if (isolated) args.insert(args.end(), {"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"});
+    if (indexFile) args.push_back("GIT_INDEX_FILE=" + indexFile->string());
     args.insert(args.end(), {"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
                              "-c", "core.autocrlf=false", "-c", "gc.auto=0"});
     args.insert(args.end(), arguments.begin(), arguments.end());
@@ -174,12 +263,13 @@ GitSnapshot::GitSnapshot(const fs::path& directory) {
     initialize();
 }
 
-std::string GitSnapshot::git(const std::vector<std::string>& arguments, const std::optional<fs::path>& input) const {
+std::string GitSnapshot::git(const std::vector<std::string>& arguments, const std::optional<fs::path>& input,
+                            const std::optional<fs::path>& indexFile) const {
     auto args = privateArgs(storage);
     args.insert(args.end(), arguments.begin(), arguments.end());
     core::ProcessOptions options;
     options.inputFile = input;
-    return success(runGit(storage, args, true, options));
+    return success(runGit(storage, args, true, options, indexFile));
 }
 
 GitSnapshot::GitSnapshot(const fs::path& directory, const fs::path& objectStorage) {
@@ -217,7 +307,7 @@ GitSnapshot GitSnapshot::directory(const fs::path& directory, const fs::path& ob
 }
 
 std::pair<GitSnapshotId, GitSnapshotId> GitSnapshot::prepareImport(const GitSnapshotId& before, const GitSnapshotId& after) const {
-    const StorageLock lock(storage);
+    const SnapshotIndex staging(storage);
     std::vector<GitSnapshotChange> mutations;
     std::vector<fs::path> problems;
     for (const auto& change : changes(before, after)) {
@@ -255,14 +345,13 @@ std::pair<GitSnapshotId, GitSnapshotId> GitSnapshot::prepareImport(const GitSnap
         throw std::runtime_error(message);
     }
     const auto tree = [&](bool forward) {
-        git({"read-tree", "--empty"});
+        git({"read-tree", "--empty"}, {}, staging.file);
         std::string index;
         for (const auto& change : mutations) if (const auto& file = forward ? change.after : change.before; file)
             index += file->mode + " " + file->blob + '\t' + change.path.generic_string() + '\0';
-        const auto input = storage / "input";
-        writeBytes(input, index);
-        git({"update-index", "-z", "--index-info"}, input);
-        const auto id = line(git({"write-tree"}));
+        writeBytes(staging.input, index);
+        git({"update-index", "-z", "--index-info"}, staging.input, staging.file);
+        const auto id = line(git({"write-tree"}, {}, staging.file));
         git({"update-ref", "refs/snapshots/" + id, id});
         return GitSnapshotId{id};
     };
@@ -271,10 +360,10 @@ std::pair<GitSnapshotId, GitSnapshotId> GitSnapshot::prepareImport(const GitSnap
 
 std::pair<GitSnapshotId, GitSnapshotId> GitSnapshot::contributionTrees(const GitSnapshotId& before, const GitSnapshotId& after,
     const std::vector<ImplementationDiff>& diffs) const {
-    const StorageLock lock(storage);
+    const SnapshotIndex staging(storage);
     const auto original = files(before), final = files(after);
     const auto tree = [&](bool forward) {
-        git({"read-tree", "--empty"});
+        git({"read-tree", "--empty"}, {}, staging.file);
         std::string index;
         for (const auto& diff : diffs) {
             fs::path path(diff.path);
@@ -293,9 +382,9 @@ std::pair<GitSnapshotId, GitSnapshotId> GitSnapshot::contributionTrees(const Git
             const auto blob = line(git({"hash-object", "-w", "--no-filters", input.string()}));
             index += mode + " " + blob + '\t' + path.generic_string() + '\0';
         }
-        const auto input = storage / "input"; writeBytes(input, index);
-        git({"update-index", "-z", "--index-info"}, input);
-        const auto id = line(git({"write-tree"})); git({"update-ref", "refs/snapshots/" + id, id});
+        writeBytes(staging.input, index);
+        git({"update-index", "-z", "--index-info"}, staging.input, staging.file);
+        const auto id = line(git({"write-tree"}, {}, staging.file)); git({"update-ref", "refs/snapshots/" + id, id});
         return GitSnapshotId{id};
     };
     return {tree(false), tree(true)};
@@ -482,8 +571,7 @@ void GitSnapshot::excludeInternalFiles() {
     excludeInternalData = true;
 }
 
-void GitSnapshot::stageFiles(const std::vector<std::string>& paths) const {
-    const auto input = storage / "input";
+void GitSnapshot::stageFiles(const std::vector<std::string>& paths, const fs::path& input, const fs::path& indexFile) const {
     std::vector<std::pair<std::string, std::string>> entries;
     std::string hashInput;
     fs::create_directories(storage / "links");
@@ -515,14 +603,14 @@ void GitSnapshot::stageFiles(const std::vector<std::string>& paths) const {
         index += mode + " " + blob + '\t' + name + '\0';
     }
     writeBytes(input, index);
-    git({"update-index", "-z", "--index-info"}, input);
+    git({"update-index", "-z", "--index-info"}, input, indexFile);
 }
 
 GitSnapshotId GitSnapshot::capture() const {
-    const StorageLock lock(storage);
-    git({"read-tree", "--empty"});
-    stageFiles(eligiblePaths());
-    const auto tree = line(git({"write-tree"}));
+    const SnapshotIndex staging(storage);
+    git({"read-tree", "--empty"}, {}, staging.file);
+    stageFiles(eligiblePaths(), staging.input, staging.file);
+    const auto tree = line(git({"write-tree"}, {}, staging.file));
     if (!objectId(tree)) throw std::runtime_error("Invalid snapshot tree ID");
     // Pin trees so snapshots survive reopening and Git garbage collection.
     git({"update-ref", "refs/snapshots/" + tree, tree});
