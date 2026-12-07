@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -42,43 +43,57 @@ else:
                         COMMAND_LOG=str(self.commands), RUN_READY=str(self.directory / 'running'))
         self.env.pop('DOCKER_CONTEXT', None)
 
+    def start_launcher(self, log):
+        process = subprocess.Popen([str(native_binary()), 'launch', '--image', 'sos-web:test',
+                                    '--workspace', str(self.directory), '--socket', str(self.directory / 's.sock')],
+                                   env=self.env, stdout=log, stderr=log)
+        def stop():
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=15)
+        self.addCleanup(stop)
+        deadline = time.monotonic() + 10
+        while not (self.directory / 'running').exists():
+            self.assertIsNone(process.poll(), (self.directory / 'launcher.log').read_text())
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+        return process
+
     def test_one_private_container_and_cleanup_without_touching_shared_daemon(self):
         with (self.directory / 'launcher.log').open('w') as log:
-            process = subprocess.Popen([str(native_binary()), 'launch', '--image', 'sos-web:test',
-                                        '--workspace', str(self.directory), '--socket', str(self.directory / 's.sock')],
-                                       env=self.env, stdout=log, stderr=log)
-            try:
-                deadline = time.monotonic() + 10
-                while not (self.directory / 'running').exists():
-                    self.assertIsNone(process.poll(), (self.directory / 'launcher.log').read_text())
-                    self.assertLess(time.monotonic(), deadline)
-                    time.sleep(.02)
-                commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
-                run = next(command for command in commands if command[0] == 'run')
-                self.assertEqual(run.count('--mount'), 1)
-                self.assertEqual(run[run.index('--publish') + 1], '127.0.0.1:8000:8000')
-                self.assertEqual(run[run.index('--pull') + 1], 'never')
-                self.assertIn('--read-only', run)
-                self.assertIn('no-new-privileges', run)
-                self.assertEqual(run[-4:], ['sha256:' + 'a' * 64, 'serve', '--config', '/run/sos-web/config.json'])
-                mount = run[run.index('--mount') + 1]
-                credentials = Path(mount.split('src=', 1)[1].split(',', 1)[0])
-                self.assertEqual(set(path.name for path in credentials.iterdir()), {'cert.pem', 'key.pem', 'ca.pem', 'config.json'})
-                self.assertEqual((credentials / 'key.pem').stat().st_mode & 0o777, 0o600)
-                self.assertEqual(credentials.stat().st_mode & 0o777, 0o700)
-                self.assertEqual(json.loads((credentials / 'config.json').read_text())['workspace'], str(self.directory))
-                self.assertFalse((self.directory / 's.sock').exists(), 'No authenticated client has asked for a daemon yet')
-                process.terminate()
-                self.assertEqual(process.wait(timeout=15), 0)
-                self.assertFalse(credentials.exists())
-                commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
-                stop = next(command for command in commands if command[0] == 'stop')
-                self.assertEqual(stop[-1], run[run.index('--name') + 1])
-                self.assertEqual(sum(command[0] == 'run' for command in commands), 1)
-            finally:
-                if process.poll() is None:
-                    process.terminate()
-                    process.wait(timeout=15)
+            process = self.start_launcher(log)
+            commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
+            run = next(command for command in commands if command[0] == 'run')
+            self.assertEqual(run.count('--mount'), 1)
+            self.assertEqual(run[run.index('--publish') + 1], '127.0.0.1:8000:8000')
+            self.assertEqual(run[run.index('--pull') + 1], 'never')
+            self.assertIn('--read-only', run)
+            self.assertIn('no-new-privileges', run)
+            self.assertEqual(run[-4:], ['sha256:' + 'a' * 64, 'serve', '--config', '/run/sos-web/config.json'])
+            mount = run[run.index('--mount') + 1]
+            credentials = Path(mount.split('src=', 1)[1].split(',', 1)[0])
+            self.assertEqual(set(path.name for path in credentials.iterdir()), {'cert.pem', 'key.pem', 'ca.pem', 'config.json'})
+            self.assertEqual((credentials / 'key.pem').stat().st_mode & 0o777, 0o600)
+            self.assertEqual(credentials.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(json.loads((credentials / 'config.json').read_text())['workspace'], str(self.directory))
+            self.assertFalse((self.directory / 's.sock').exists(), 'No authenticated client has asked for a daemon yet')
+            process.terminate()
+            self.assertEqual(process.wait(timeout=15), 0)
+            self.assertFalse(credentials.exists())
+            commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
+            stop = next(command for command in commands if command[0] == 'stop')
+            self.assertEqual(stop[-1], run[run.index('--name') + 1])
+            self.assertEqual(sum(command[0] == 'run' for command in commands), 1)
+
+    def test_closing_the_terminal_stops_the_container(self):
+        with (self.directory / 'launcher.log').open('w') as log:
+            process = self.start_launcher(log)
+            process.send_signal(signal.SIGHUP)
+            self.assertEqual(process.wait(timeout=15), 0, (self.directory / 'launcher.log').read_text())
+        commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
+        run = next(command for command in commands if command[0] == 'run')
+        self.assertIn(['stop', '--time', '3', run[run.index('--name') + 1]], commands)
+        self.assertEqual(list((self.directory / 'state/sos/web').iterdir()), [])
 
     def test_failed_container_start_does_not_block_later_updates(self):
         # For example, Docker refuses an already allocated port and --rm removes the container.

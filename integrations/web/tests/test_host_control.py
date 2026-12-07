@@ -20,6 +20,7 @@ class HostControlTest(test_docker_launcher.DockerLauncherTest):
     test_one_private_container_and_cleanup_without_touching_shared_daemon = None
     test_remote_docker_is_rejected_before_provisioning_or_startup = None
     test_failed_container_start_does_not_block_later_updates = None
+    test_closing_the_terminal_stops_the_container = None
 
     def setUp(self):
         super().setUp()

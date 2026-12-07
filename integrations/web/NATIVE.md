@@ -92,7 +92,9 @@ reach the bridge gateway. These are not plaintext or unauthenticated daemon port
 connections lacking this launch's client certificate cannot reach the Unix socket.
 The browser port is published only on `127.0.0.1`. The container is read-only,
 uses the invoking user's UID/GID, drops capabilities and has no Docker socket.
-Stopping the launcher stops only its own container. Docker remains responsible
+Stopping the launcher stops only its own container; closing its terminal (SIGHUP)
+stops it like Ctrl+C. A launcher killed with SIGKILL or crashing cannot clean up:
+remove its `sos-web-*` container with `docker stop` before updating. Docker remains responsible
 for enforcing its configured network/firewall policy.
 
 Host and Origin are checked before WebSocket upgrade or daemon connection.

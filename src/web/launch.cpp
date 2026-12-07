@@ -163,7 +163,9 @@ int launch(const LaunchConfig& config) {
     arguments.insert(arguments.end(), {"--add-host", "host.docker.internal:host-gateway"});
 #endif
     arguments.insert(arguments.end(), {image, "serve", "--config", "/run/sos-web/config.json"});
+    // Closing the terminal (SIGHUP) must stop the container like Ctrl+C: the setsid docker client survives it.
     net::signal_set signals(io, SIGINT, SIGTERM, SIGCHLD);
+    signals.add(SIGHUP);
     // Registration precedes this check: shutdown either sees this launch, or the
     // activation marker prevents it from creating a container after enumeration.
     if (updateActivating()) throw std::runtime_error(updateActivatingMessage());
