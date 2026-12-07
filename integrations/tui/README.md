@@ -173,6 +173,36 @@ starts are serialized by a lock. Logs are in `$XDG_STATE_HOME/sos/sosd.log` or
 `~/.local/state/sos/sosd.log`. For `uv run tui`, build `build-tui` first to provide
 the package's development copy of `sosd`.
 
+### Observe open sessions
+
+Each running TUI publishes a local, read-only status stream, whether its daemon
+is local or remote. Find `tui-*.sock` in `$XDG_RUNTIME_DIR/sos/` (or
+`/tmp/sos-<uid>/` when `XDG_RUNTIME_DIR` is unset or relative). The directory and
+sockets are private to the TUI's OS user. Connect to each socket you want to
+observe; there is no request, token or heartbeat to send.
+
+The first newline-delimited JSON frame is the current state. Each later frame
+replaces it, rather than describing a delta:
+
+```json
+{"type":"session.status","version":1,"session":{"sessionId":"s","discussionId":"s","busy":true,"permissionPending":true,"question":null,"validationStep":null}}
+```
+
+`session` is `null` without an attached session, including after a disconnect
+or reset. A session switch replaces the IDs. `busy` describes the principal
+conversation or construction, not a side chat. `permissionPending` signals a
+manual approval; `question` is `null`, `"choice"`, or `"bash_prompt"`.
+`validationStep` is the zero-based built step awaiting human validation, or
+`null`. The stream never contains prompts, commands, results, history, diffs,
+Bash input values, or daemon credentials. Only the TUI sends decisions to its
+daemon.
+
+Clear a TUI's status when its stream ends. Normal shutdown removes its socket;
+ignore stale paths that refuse a connection after an abrupt exit. A subscriber
+that sends bytes or falls too far behind is disconnected; reconnect for a fresh
+snapshot. A remote session that continues without a TUI on this computer is
+not part of this feed.
+
 ### Discussion and scrolling
 
 The Discussion tab occupies a top row. The last row shows workspace on the left
