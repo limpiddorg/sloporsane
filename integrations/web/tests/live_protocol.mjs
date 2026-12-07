@@ -43,6 +43,22 @@ test('partial history leaves the old view intact and disables input', () => {
   assert.equal(connection.state.permission.permissionId, 'p');
 });
 
+test('refreshing the displayed conversation keeps input available; restoring it after reload does not', () => {
+  const connection = new Connection(() => {});
+  connection.state.session = { id: 's' };
+  connection.state.messages = [record];
+  connection.receive({ ...header, type: 'session.attach_started' });
+  assert.equal(connection.state.restoring, false);
+  assert.deepEqual(connection.state.messages, [record]);
+  connection.receive(chunk);
+  connection.receive({ ...header, type: 'session.attached' });
+  assert.equal(connection.state.restoring, false);
+  const reloaded = new Connection(() => {});
+  reloaded.receive({ type: 'daemon.ready', protocolVersion: 7, session: { id: 's' }, live: {} });
+  reloaded.receive({ ...header, type: 'session.attach_started' });
+  assert.equal(reloaded.state.restoring, true);
+});
+
 test('Discussion preview never replaces the attached implementation or permissions', () => {
   const connection = new Connection(() => {});
   connection.state.info = { implementation_view: true, discussion_id: 's' };

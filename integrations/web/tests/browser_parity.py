@@ -210,7 +210,11 @@ async def check_parity(page, project, provider, provider_port, sent):
     provider.parity_ready = asyncio.Event()
     await draft.fill('Hold a rejected parity response.')
     await draft.press('Enter')
-    await expect(page.get_by_role('button', name='Cancel execution', exact=True)).to_be_visible()
+    try:
+        await expect(page.get_by_role('button', name='Cancel execution', exact=True)).to_be_visible()
+    except AssertionError as failure:
+        raise AssertionError({'draft': await draft.input_value(), 'alerts': await page.get_by_role('alert').all_text_contents(),
+                              'sent': [item.get('text') for item in sent if item['type'] == 'message.send'][-3:]}) from failure
     await draft.fill('Restore this pending message')
     await draft.press('Enter')
     provider.parity_error = True

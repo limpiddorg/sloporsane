@@ -187,7 +187,9 @@ export class DaemonConnection {
       if (event.purpose === 'navigation' && (type !== 'session.attach_started' || event.requestId !== this.navigationRequest ||
           event.sessionId !== this.state.session?.id)) throw new Error('Unexpected undo/redo history transfer.');
       this.transfers.set(event.requestId, new HistoryTransfer(event));
-      if (type === 'session.attach_started' && (event.purpose ?? 'page') === 'page' &&
+      // Refreshing the displayed conversation keeps input available; only a missing or different history blocks it.
+      const replacing = event.sessionId !== this.state.session?.id || !this.state.messages.length;
+      if (type === 'session.attach_started' && (event.purpose ?? 'page') === 'page' && replacing &&
           !(this.state.info.implementation_view && event.sessionId === this.state.info.discussion_id)) this.state.restoring = true;
     } else if (type === 'session.history_chunk' || type === 'btw.chunk') {
       const transfer = this.transfers.get(event.requestId);
