@@ -51,6 +51,12 @@ events and answering daemon heartbeats, then sends current live state and reques
 for the previous page are not forwarded to the new one. Accepted mutations are never replayed. A slow browser is disconnected
 without blocking heartbeat processing. No offline event log is accumulated.
 
+Pending `bash_prompt.requested` metadata uses the same `live.question` slot as
+ordinary questions. Input values are sent once, never cached for restoration.
+The bridge correlates `bash_prompt.answered` to its reply and adds `questionId`
+for browsers reloaded before the acknowledgement; an older reply cannot clear
+a newer prompt. A rejected reply leaves the current prompt available.
+
 Release is explicit. `integration.close` releases only the requesting tab's
 integration. Leaving or closing a connected tab asks through the browser's native
 unload confirmation; after confirmation, `pagehide` sends `integration.close` with
@@ -93,7 +99,11 @@ connections lacking this launch's client certificate cannot reach the Unix socke
 The browser port is published only on `127.0.0.1`. The container is read-only,
 uses the invoking user's UID/GID, drops capabilities and has no Docker socket.
 Stopping the launcher stops only its own container; closing its terminal (SIGHUP)
-stops it like Ctrl+C. A launcher killed with SIGKILL or crashing cannot clean up:
+stops it like Ctrl+C. An exited Docker CLI does not prove that its container stopped:
+the launcher still requests an engine-side stop. If that fails, only a successful
+exact-name container listing proving absence permits cleanup. Otherwise credentials
+and registration remain with `shutdown-failed`, blocking updates until manual cleanup.
+A launcher killed with SIGKILL or crashing cannot clean up:
 remove its `sos-web-*` container with `docker stop` before updating. Docker remains responsible
 for enforcing its configured network/firewall policy.
 
@@ -163,7 +173,7 @@ and startup during switching, for the TUI and the web alike. Registered launcher
 authenticated control, never by signalling a stored PID. Shutdown waits for their
 containers; an unconfirmed container shutdown blocks activation and leaves explicit
 manual-cleanup diagnostics. A container that already exited, for example because its
-port was taken, is gone (`--rm`) and never counts as an unconfirmed shutdown. If an
+port was taken, does not block updates once Docker confirms its absence (`--rm`). If an
 interrupted installer leaves the activation marker, startup errors name the
 `.install.lock` directory to remove once no installation is running. The installer then stops the user's exact `sos`/`sosd`
 process names and atomically switches the launcher. Only the initiating web launch
@@ -185,7 +195,9 @@ before creating the draft release. Development builds require an explicit image
 override; they never guess a floating `latest` tag.
 
 Native protocol tests run actual C++ server/relay processes against a controlled
-Unix peer. Chromium tests use the real daemon and deterministic local provider.
+Unix peer; Bash prompt Chromium regressions use that same boundary to control
+reload and delayed acknowledgement. The broader Chromium workflows use the real
+daemon and deterministic local provider.
 `browser_smoke.py --native-only` checks packaged native binaries without claiming
 Docker coverage. `container_smoke.py` and the default packaged browser smoke
 require a real Docker engine and fail if it is unavailable. Galleries/fixtures stay

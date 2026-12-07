@@ -172,11 +172,16 @@ Json BrowserIntegration::observe(Json event) {
     if (kind == "permission.requested") permission = decodePrompt(event, "permissionId");
     else if ((kind == "permission.resolved" || kind == "permission.dismissed") && permission &&
              permission->id == event.value("permissionId", "")) permission.reset();
-    if (kind == "question.requested") question = decodePrompt(event, "questionId");
+    if (kind == "question.requested" || kind == "bash_prompt.requested") question = decodePrompt(event, "questionId");
     else if (kind == "question.dismissed" && question && question->id == event.value("questionId", "")) question.reset();
-    if ((kind == "question.answered" || kind == "request.failed") && questionReply &&
+    if ((kind == "question.answered" || kind == "bash_prompt.answered" || kind == "request.failed") && questionReply &&
         questionReply->first == event.value("requestId", "")) {
-        if (kind == "question.answered" && question && question->id == questionReply->second) question.reset();
+        if (kind != "request.failed") {
+            // A reloaded browser has no pending request map. Preserve correlation
+            // when the acknowledgement arrives after its restored prompt.
+            event["questionId"] = questionReply->second;
+            if (question && question->id == questionReply->second) question.reset();
+        }
         questionReply.reset();
     }
     if (kind == "implementation.updated") {
@@ -274,7 +279,8 @@ void BrowserIntegration::request(Json value) {
         startedAt = nowMilliseconds();
         running = true;
     }
-    if ((kind == "question.reply" || kind == "question.reject") && value.contains("questionId") && value["questionId"].is_string())
+    if ((kind == "question.reply" || kind == "question.reject" || kind == "bash_prompt.reply" || kind == "bash_prompt.reject") &&
+        value.contains("questionId") && value["questionId"].is_string())
         questionReply = std::pair{id, value["questionId"].get<std::string>()};
     if (kind == "auth.start" || kind == "auth.poll") providerAuthorizationRequest = id;
     if (kind == "mcp.oauth_start") mcpAuthorization = BridgeMcpAuthorization{value.at("name").get<std::string>(), value.at("identity").get<std::string>(), "", ""};

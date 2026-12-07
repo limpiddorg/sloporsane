@@ -22,18 +22,31 @@ class DockerLauncherTest(unittest.TestCase):
 from pathlib import Path
 with open(os.environ['COMMAND_LOG'], 'a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\\n')
+container = Path(os.environ['RUN_READY']).with_name('container')
 if sys.argv[1] == 'info':
     print('test-engine')
 elif sys.argv[1:3] == ['image', 'inspect']:
     print('sha256:' + 'a' * 64)
 elif sys.argv[1] == 'run':
-    Path(os.environ['RUN_READY']).touch()
+    Path(os.environ['RUN_READY']).write_text(str(os.getpid()))
     if 'RUN_EXIT' in os.environ:
         sys.exit(int(os.environ['RUN_EXIT']))
+    container.write_text(sys.argv[sys.argv.index('--name') + 1])
+    if 'CLIENT_EXIT' in os.environ:
+        sys.exit(int(os.environ['CLIENT_EXIT']))
     while True:
         time.sleep(1)
 elif sys.argv[1] == 'stop':
-    sys.exit(1 if 'RUN_EXIT' in os.environ else 0)
+    if 'STOP_FAIL' in os.environ or not container.exists():
+        sys.exit(1)
+    assert sys.argv[-1] == container.read_text()
+    container.unlink()
+elif sys.argv[1:3] == ['container', 'ls']:
+    if 'LIST_FAIL' in os.environ:
+        sys.exit(1)
+    if container.exists():
+        assert sys.argv[sys.argv.index('--filter') + 1] == 'name=^/' + container.read_text() + '$'
+        print('test-container-id')
 else:
     sys.exit(2)
 ''')
@@ -103,11 +116,57 @@ else:
         self.assertEqual(result.returncode, 125, result.stderr)
         self.assertNotIn('Cannot confirm container shutdown', result.stderr)
         commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
-        self.assertFalse(any(command[0] == 'stop' for command in commands))
+        self.assertTrue(any(command[0] == 'stop' for command in commands))
+        self.assertTrue(any(command[:3] == ['container', 'ls', '--all'] for command in commands))
         launches = self.directory / 'state/sos/web'
         self.assertEqual(list(launches.iterdir()) if launches.exists() else [], [])
         shutdown = subprocess.run([str(native_binary()), 'shutdown-web'], env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(shutdown.returncode, 0, shutdown.stderr)
+
+    def test_dead_docker_client_does_not_leave_its_container_running(self):
+        with (self.directory / 'launcher.log').open('w') as log:
+            process = self.start_launcher(log)
+            deadline = time.monotonic() + 5
+            while not (self.directory / 'container').exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+            os.kill(int((self.directory / 'running').read_text()), signal.SIGKILL)
+            self.assertEqual(process.wait(timeout=20), 1)
+        self.assertFalse((self.directory / 'container').exists())
+        self.assertEqual(list((self.directory / 'state/sos/web').iterdir()), [])
+        commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
+        run = next(command for command in commands if command[0] == 'run')
+        self.assertIn(['stop', '--time', '3', run[run.index('--name') + 1]], commands)
+
+    def test_failed_stop_preserves_registration_and_blocks_updates(self):
+        result = subprocess.run([str(native_binary()), 'launch', '--image', 'sos-web:test', '--workspace', str(self.directory)],
+                                env=dict(self.env, CLIENT_EXIT='1', STOP_FAIL='1'), capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((self.directory / 'container').exists())
+        launch = next((self.directory / 'state/sos/web').iterdir())
+        self.assertTrue((launch / 'owner.json').exists())
+        self.assertTrue((launch / 'client/key.pem').exists())
+        self.assertTrue((launch / 'shutdown-failed').exists())
+        self.assertIn(str(launch), result.stderr)
+        shutdown = subprocess.run([str(native_binary()), 'shutdown-web'], env=self.env, capture_output=True, timeout=10)
+        self.assertNotEqual(shutdown.returncode, 0)
+
+    def test_successful_client_exit_still_requires_container_shutdown(self):
+        result = subprocess.run([str(native_binary()), 'launch', '--image', 'sos-web:test', '--workspace', str(self.directory)],
+                                env=dict(self.env, CLIENT_EXIT='0'), capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.directory / 'container').exists())
+        self.assertEqual(list((self.directory / 'state/sos/web').iterdir()), [])
+        self.assertTrue(any(json.loads(line)[0] == 'stop' for line in self.commands.read_text().splitlines()))
+
+    def test_failed_engine_query_is_not_treated_as_an_absent_container(self):
+        result = subprocess.run([str(native_binary()), 'launch', '--image', 'sos-web:test', '--workspace', str(self.directory)],
+                                env=dict(self.env, RUN_EXIT='125', LIST_FAIL='1'), capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Cannot confirm container shutdown', result.stderr)
+        launch = next((self.directory / 'state/sos/web').iterdir())
+        self.assertTrue((launch / 'owner.json').exists())
+        self.assertTrue((launch / 'shutdown-failed').exists())
 
     def test_remote_docker_is_rejected_before_provisioning_or_startup(self):
         result = subprocess.run([str(native_binary()), 'launch', '--image', 'sos-web:test'],

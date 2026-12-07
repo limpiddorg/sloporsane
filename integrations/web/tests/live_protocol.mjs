@@ -218,6 +218,42 @@ function navigationConnection(t) {
   return { connection, sent };
 }
 
+test('Bash prompts restore metadata and clear only on their own acknowledged reply', async t => {
+  const { connection, sent } = navigationConnection(t);
+  const prompt = { type: 'bash_prompt.requested', sessionId: 's', questionId: 'q',
+    command: 'grep -F -e "$PATTERN" -- file.txt', workdir: '/workspace', fields: { PATTERN: true } };
+  connection.receive(prompt);
+  assert.deepEqual(connection.state.question, prompt);
+  const reloaded = new Connection(() => {});
+  reloaded.receive({ type: 'daemon.ready', protocolVersion: 7, session: { id: 's' }, live: { executing: true, question: prompt } });
+  assert.deepEqual(reloaded.state.question, prompt);
+  assert.equal(reloaded.state.running, true);
+  assert.deepEqual(reloaded.requests.map(item => item.type), ['session.list', 'btw.list']);
+  const rejected = connection.request('bash_prompt.reply', { questionId: 'q', values: { PATTERN: 'private-test-input' } });
+  connection.receive({ type: 'request.failed', requestId: sent.at(-1).requestId, error: 'Invalid Bash prompt reply' });
+  await assert.rejects(rejected, /Invalid Bash prompt/);
+  assert.deepEqual(connection.state.question, prompt);
+  const pending = connection.request('bash_prompt.reply', { questionId: 'q', values: { PATTERN: 'private-test-input' } });
+  assert.ok(!JSON.stringify(connection.state).includes('private-test-input'));
+  assert.deepEqual(Object.keys([...connection.pending.values()][0]).sort(), ['questionId', 'reject', 'resolve', 'timer', 'type']);
+  connection.receive({ type: 'bash_prompt.answered', requestId: 'unrelated' });
+  assert.deepEqual(connection.state.question, prompt);
+  connection.receive({ ...prompt, questionId: 'next' });
+  connection.receive({ type: 'bash_prompt.answered', requestId: sent.at(-1).requestId });
+  await pending;
+  assert.equal(connection.state.question.questionId, 'next');
+  const cancelled = connection.request('bash_prompt.reject', { questionId: 'next' });
+  assert.equal(Object.hasOwn(sent.at(-1), 'values'), false);
+  connection.receive({ type: 'bash_prompt.answered', requestId: sent.at(-1).requestId });
+  await cancelled;
+  assert.equal(connection.state.question, null);
+  for (const type of ['execution.completed', 'execution.cancelled', 'execution.failed', 'session.reset']) {
+    connection.receive(prompt);
+    connection.receive({ type });
+    assert.equal(connection.state.question, null);
+  }
+});
+
 test('undo and redo commit only complete navigation history and exclude the draft record', async t => {
   const { connection, sent } = navigationConnection(t);
   for (const type of ['session.undo', 'session.redo']) {

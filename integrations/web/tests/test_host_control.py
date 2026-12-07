@@ -21,6 +21,10 @@ class HostControlTest(test_docker_launcher.DockerLauncherTest):
     test_remote_docker_is_rejected_before_provisioning_or_startup = None
     test_failed_container_start_does_not_block_later_updates = None
     test_closing_the_terminal_stops_the_container = None
+    test_dead_docker_client_does_not_leave_its_container_running = None
+    test_failed_stop_preserves_registration_and_blocks_updates = None
+    test_failed_engine_query_is_not_treated_as_an_absent_container = None
+    test_successful_client_exit_still_requires_container_shutdown = None
 
     def setUp(self):
         super().setUp()

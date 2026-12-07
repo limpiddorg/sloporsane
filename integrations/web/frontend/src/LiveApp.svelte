@@ -10,6 +10,7 @@
   import ModelsDialog from './lib/ModelsDialog.svelte';
   import ResumeDialog from './lib/ResumeDialog.svelte';
   import BtwDialog from './lib/BtwDialog.svelte';
+  import BashPromptDialog from './lib/BashPromptDialog.svelte';
   import AttachmentDialog from './lib/AttachmentDialog.svelte';
   import RetryStatus from './lib/RetryStatus.svelte';
   import StatusBox from './lib/StatusBox.svelte';
@@ -125,7 +126,8 @@
   });
   let canSend = $derived(ready && !readingFiles && (!!draft.trim() || !!attachments.length));
   let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
-  let help = $derived<KeyHint[]>(live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
+  let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
+    live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
     [['PgUp/PgDn', 'Scroll'], ...(!frozenDiscussion && !archived && ready ?
       [...(!live.running ? [['Enter', 'Send'], ['Shift+Enter', 'New line']] as KeyHint[] : [['Esc', 'Cancel']] as KeyHint[]),
@@ -450,6 +452,11 @@
   {:else if feature === 'btw'}<BtwDialog {connection} {live} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
   {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
   {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} />{/if}
+  {#if live.connected && live.question?.type === 'bash_prompt.requested'}
+    {#key `${live.question.sessionId}/${live.question.questionId}`}
+      <BashPromptDialog prompt={live.question} {connection} disabled={!ready} />
+    {/key}
+  {/if}
   <dialog bind:this={settingsDialog} use:modal class="settings-dialog" aria-labelledby="settings-title"
     onclose={() => { settings = false; key = ''; credentialsOpen = false; }}
     onclick={event => {
@@ -661,7 +668,7 @@
       </div>
     </section>
   {/if}
-  {#if live.question}
+  {#if live.question && live.question.type !== 'bash_prompt.requested'}
     <section class="live-permission" aria-label="Question"><h2>{live.question.question}</h2><div class="actions">
       {#each live.question.options ?? [] as option, index}<Button disabled={!ready} onclick={() => request('question.reply', { questionId: live.question?.questionId, choice: index })}>{typeof option === 'string' ? option : option.label}</Button>{/each}
       <Button disabled={!ready} onclick={() => request('question.reject', { questionId: live.question?.questionId })}>Cancel question</Button>

@@ -289,6 +289,52 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.wait_request('message.send'))['workspace'], '/selected')
         await socket.close()
 
+    async def test_bash_prompt_reload_rejection_and_acknowledgement_never_replay_values(self):
+        socket = await self.attached_reload()
+        prompt = {'type': 'bash_prompt.requested', 'sessionId': self.session['id'], 'questionId': 'bash-1',
+                  'command': 'grep -F -e "$PATTERN" -- file.txt', 'workdir': self.directory, 'fields': {'PATTERN': True}}
+        await self.emit(self.writers[0], prompt)
+        await self.until(socket, 'bash_prompt.requested')
+        await socket.close()
+        socket = await self.connect()
+        ready = await self.until(socket, 'daemon.ready')
+        self.assertEqual(ready['live']['question'], prompt)
+        self.assertTrue(ready['live']['executing'])
+        self.assertEqual((await self.until(socket, 'session.attached'))['live']['question'], prompt)
+        for kind in ('bash_prompt.reply', 'bash_prompt.reject'):
+            request_id = kind + '-test'
+            fields = {'values': {'PATTERN': 'private-test-input'}} if kind.endswith('.reply') else {}
+            await socket.send_json({'type': kind, 'requestId': request_id, 'questionId': prompt['questionId'], **fields})
+            self.assertEqual((await self.wait_request(kind)).get('values'), fields.get('values'))
+            # A rejected reply leaves the request restorable, without retaining its values.
+            await self.emit(self.writers[0], {'type': 'request.failed', 'requestId': request_id, 'error': 'Invalid Bash prompt reply'})
+            await self.until(socket, 'request.failed')
+            await socket.close()
+            socket = await self.connect()
+            ready = await self.until(socket, 'daemon.ready')
+            self.assertEqual(ready['live']['question'], prompt)
+            self.assertNotIn('private-test-input', json.dumps(ready))
+            await self.until(socket, 'session.attached')
+            await socket.send_json({'type': kind, 'requestId': request_id + '-accepted', 'questionId': prompt['questionId'], **fields})
+            await self.wait_request(kind)
+            await self.emit(self.writers[0], {'type': 'bash_prompt.answered', 'requestId': request_id + '-accepted'})
+            await self.until(socket, 'bash_prompt.answered')
+            await socket.close()
+            socket = await self.connect()
+            self.assertIsNone((await self.until(socket, 'daemon.ready'))['live']['question'])
+            await self.until(socket, 'session.attached')
+            self.assertEqual(sum(item['type'] == kind for item in self.requests), 2)
+            await self.emit(self.writers[0], prompt)
+            await self.until(socket, 'bash_prompt.requested')
+        await self.emit(self.writers[0], {'type': 'execution.cancelled'})
+        await self.until(socket, 'execution.cancelled')
+        await socket.close()
+        socket = await self.connect()
+        self.assertIsNone((await self.until(socket, 'daemon.ready'))['live']['question'])
+        await socket.close()
+        self.assertEqual(len(self.writers), 1)
+        self.assertFalse(any(item['type'] in ('message.send', 'session.attach') for item in self.requests))
+
     async def test_first_worktree_switch_is_retained_across_reload_without_replaying(self):
         socket = await self.connect()
         await self.until(socket, 'daemon.ready')

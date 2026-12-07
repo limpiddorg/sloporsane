@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import signal
 import tempfile
 import time
 import uuid
@@ -57,7 +58,8 @@ async def smoke(image):
         log = log_path.open('w')
         process = await asyncio.create_subprocess_exec(str(native_binary()), 'launch', '--image', image,
                     '--workspace', str(work), '--socket', str(sock), '--port', str(port),
-                    env=dict(os.environ, XDG_STATE_HOME=str(work / 'state')), stdout=log, stderr=log)
+                     env=dict(os.environ, XDG_STATE_HOME=str(work / 'state')), stdout=log, stderr=log)
+        container_name = None
         try:
             async with ClientSession(timeout=ClientTimeout(total=20)) as client:
                 deadline = time.monotonic() + 60
@@ -104,10 +106,30 @@ async def smoke(image):
                     await socket.send_json({'type': 'integration.close'})
                     await socket.receive(timeout=5)
                 print('Docker image smoke passed: real container, static assets, mutual TLS, Unix protocol, reload and detached heartbeats.')
+                launch = next((work / 'state/sos/web').glob('launch-*'))
+                container_name = 'sos-web-' + launch.name
+                # Kill only the attached CLI after HTTP readiness, not the launcher or container.
+                children = await asyncio.create_subprocess_exec('pgrep', '-P', str(process.pid), stdout=asyncio.subprocess.PIPE)
+                stdout, _ = await children.communicate()
+                assert children.returncode == 0 and len(stdout.split()) == 1, stdout
+                os.kill(int(stdout.strip()), signal.SIGKILL)
+                assert await asyncio.wait_for(process.wait(), 20) != 0
+                remaining = await asyncio.create_subprocess_exec('docker', 'container', 'ls', '--all', '--filter',
+                    'name=^/' + container_name + '$', '--format', '{{.ID}}', stdout=asyncio.subprocess.PIPE)
+                stdout, _ = await remaining.communicate()
+                assert remaining.returncode == 0 and not stdout.strip(), 'Docker client exit left its container behind'
+                assert not launch.exists(), 'Confirmed shutdown should remove launch credentials and registration'
+                shutdown = await asyncio.create_subprocess_exec(str(native_binary()), 'shutdown-web',
+                    env=dict(os.environ, XDG_STATE_HOME=str(work / 'state')), stdout=log, stderr=log)
+                assert await asyncio.wait_for(shutdown.wait(), 10) == 0
+                print('Docker lifecycle regression passed: killed CLI, stopped container, clean registration and coordinated shutdown.')
         finally:
             if process.returncode is None:
                 process.terminate()
                 await asyncio.wait_for(process.wait(), 20)
+            if container_name:
+                cleanup = await asyncio.create_subprocess_exec('docker', 'stop', '--time', '3', container_name, stdout=log, stderr=log)
+                await asyncio.wait_for(cleanup.wait(), 15)
             daemon.close()
             await daemon.wait_closed()
             for writer in writers:

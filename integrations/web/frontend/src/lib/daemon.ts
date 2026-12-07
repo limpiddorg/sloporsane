@@ -58,7 +58,7 @@ export class DaemonConnection {
   state = emptyState();
   private socket: WebSocket | null = null;
   private transfers = new Map<string, HistoryTransfer>();
-  private pending = new Map<string, { type: string; resolve: (value: Payload) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private pending = new Map<string, { type: string; questionId?: string; resolve: (value: Payload) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private sequence = 0;
   private epoch = '';
   private executionRequest = '';
@@ -129,7 +129,9 @@ export class DaemonConnection {
         if (navigation) { state.connected = false; this.socket?.close(); this.publish(); }
         reject(new Error('No acknowledgement. Inspect the session before retrying; the request may have been accepted.'));
       }, 120000);
-      this.pending.set(requestId, { type, resolve, reject, timer });
+      // Retain only the prompt identity for acknowledgement, never its entered values.
+      const questionId = ['question.reply', 'question.reject', 'bash_prompt.reply', 'bash_prompt.reject'].includes(type) ? fields.questionId : undefined;
+      this.pending.set(requestId, { type, questionId, resolve, reject, timer });
       this.socket!.send(JSON.stringify({ ...fields, type, requestId }));
     }).finally(() => {
       // A component may unmount while awaiting acknowledgement. Keep the guard
@@ -143,6 +145,8 @@ export class DaemonConnection {
   private settle(event: Payload) {
     const pending = this.pending.get(event.requestId);
     if (!pending) return;
+    if (pending.questionId && this.state.question?.questionId === pending.questionId &&
+        event.type === `${pending.type.split('.')[0]}.answered`) this.state.question = null;
     if (['mcp.oauth_start', 'mcp.oauth_poll'].includes(pending.type) && ['mcp.listed', 'request.failed'].includes(event.type)) this.state.mcpAuth = null;
     if (['auth.start', 'auth.poll'].includes(pending.type) && event.type === 'request.failed') this.state.providerAuth = null;
     this.pending.delete(event.requestId); clearTimeout(pending.timer);
@@ -273,9 +277,10 @@ export class DaemonConnection {
     } else if (type === 'permission.requested') this.state.permission = event;
     else if (type === 'permission.dismissed' || type === 'permission.resolved') {
       if (this.state.permission?.permissionId === event.permissionId) this.state.permission = null;
-    } else if (type === 'question.requested') this.state.question = event;
-    else if (type === 'question.answered' || type === 'question.dismissed') this.state.question = null;
-    else if (type === 'implementation.updated') {
+    } else if (type === 'question.requested' || type === 'bash_prompt.requested') this.state.question = event;
+    else if (['question.dismissed', 'question.answered', 'bash_prompt.answered'].includes(type)) {
+      if (event.questionId && this.state.question?.questionId === event.questionId) this.state.question = null;
+    } else if (type === 'implementation.updated') {
       // Publishing another candidate does not end its plan discussion.
       if (!event.implementation?.revision_planning) this.state.revisionReview = null;
       this.state.implementation = event.implementation;

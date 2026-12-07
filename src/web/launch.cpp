@@ -83,6 +83,14 @@ CommandResult command(const std::vector<std::string>& arguments, std::chrono::se
     while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) output.pop_back();
     return {WIFEXITED(status) ? WEXITSTATUS(status) : 1, output};
 }
+bool stopContainer(const std::string& name) {
+    // The Docker client may exit while its container is still running. Only the
+    // engine can confirm shutdown; a failed query is not evidence of absence.
+    if (command({"docker", "stop", "--time", "3", name}, 10s).status == 0) return true;
+    const auto remaining = command({"docker", "container", "ls", "--all", "--filter", "name=^/" + name + "$",
+        "--format", "{{.ID}}"}, 5s);
+    return remaining.status == 0 && remaining.output.empty();
+}
 struct LaunchDirectory {
     std::filesystem::path path;
     bool retained = false;
@@ -169,9 +177,9 @@ int launch(const LaunchConfig& config) {
     // Registration precedes this check: shutdown either sees this launch, or the
     // activation marker prevents it from creating a container after enumeration.
     if (updateActivating()) throw std::runtime_error(updateActivatingMessage());
-    const auto container = spawnProcess(arguments);
+    const auto dockerClient = spawnProcess(arguments);
     int exitCode = 0;
-    bool containerExited = false;
+    bool clientExited = false;
     std::function<void()> observe;
     observe = [&] {
         signals.async_wait([&](boost::system::error_code error, int signal) {
@@ -181,7 +189,7 @@ int launch(const LaunchConfig& config) {
                 pid_t child;
                 while ((child = waitpid(-1, &status, WNOHANG)) > 0) {
                     control.childExited(child, status);
-                    if (child == container) { containerExited = true; exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 1; io.stop(); }
+                    if (child == dockerClient) { clientExited = true; exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 1; io.stop(); }
                 }
                 if (!io.stopped()) observe();
             } else io.stop();
@@ -193,18 +201,17 @@ int launch(const LaunchConfig& config) {
     std::cout << "Starting SOS web at " << origin << "\nPress Ctrl+C to stop the web container and host relay.\n" << std::flush;
     io.run();
     // Only the uniquely named container belongs to this launch. Never stop sosd or a TUI.
-    // An exited --rm container no longer exists, whatever its exit status.
-    bool stopped = containerExited;
-    if (!stopped) try { stopped = command({"docker", "stop", "--time", "3", name}, 10s).status == 0; } catch (...) {}
+    bool stopped = false;
+    try { stopped = stopContainer(name); } catch (...) {}
     if (!stopped) {
         directory.retained = true;
         std::ofstream(directory.path / "shutdown-failed") << name << '\n';
         std::cerr << "Cannot confirm container shutdown. Stop " << name << " manually, then remove " << directory.path << '\n';
         exitCode = 1;
     }
-    if (!containerExited) {
-        kill(-container, SIGTERM);
-        while (waitpid(container, nullptr, 0) < 0 && errno == EINTR) {}
+    if (!clientExited) {
+        kill(-dockerClient, SIGTERM);
+        while (waitpid(dockerClient, nullptr, 0) < 0 && errno == EINTR) {}
     }
     return exitCode;
 }
