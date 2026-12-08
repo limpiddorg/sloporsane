@@ -231,8 +231,10 @@ The `model.list`, `model.select` and `model.cancel` commands go through
 `ProviderConnection`. Selection preserves the conversation and reasoning;
 the next user message applies the provider/model change to the agent context.
 All generations in an already-started turn retain their settings and metadata.
-`/new`, session resumption and the final `/connect` selection cancel and save
-the main agent before switching.
+On Unix, `/new` and session resumption cancel and save the main agent before
+switching. On WebSocket, `/resume` leaves an active turn running on the daemon,
+and `/new` still requires idle execution. The final `/connect` selection cancels
+and saves the main agent before switching.
 `/model` then requests an integer `context_limit`, at least 32,768 and capped
 at the catalog's known maximum. This value is saved with the conversation and
 the last global choice in `config.json`, without a per-model table. The list
@@ -539,9 +541,11 @@ mode. Sending in a different mode adds a system announcement just before the use
 message, then updates the session mode. No announcement is added on switching
 or between model calls in a running turn; the existing prefix remains unchanged.
 Old sessions retain their original prompt.
-`always` approvals remain connection-specific and are not saved with the mode.
-The TUI configures this workspace at startup; resuming a session does not change
-this authorization root. In Sane, `write`, `edit`, `apply_patch` and mutating or
+`always` approvals remain in memory and are not saved with the mode. On
+WebSocket, a live session keeps its policy when detached, but those approvals
+do not follow the client to a different session. Unix resumption keeps the
+workspace configured by the TUI; remote resumption uses the session's workspace.
+In Sane, `write`, `edit`, `apply_patch` and mutating or
 unknown bash commands are refused. In Slop, these operations require confirmation.
 Detected external access requires confirmation in both modes.
 `webfetch` and internal reads/searches remain allowed.

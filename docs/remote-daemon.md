@@ -25,8 +25,12 @@ Only one integration can hold the attachment. Use `/daemon` (or F2) in the TUI
 to choose Local, enter a Remote URL and token, or retry the last successful
 target. A new TUI opens without a session, even when it reconnects to the saved
 daemon. Send a message to start a new conversation or use `/resume` for an
-existing session. Unix mode continues to cancel active work on disconnect.
-Remote mode never starts a local daemon.
+existing session. You can use `/resume` during a turn: selecting another session
+leaves the previous turn running on the daemon and keeps the same connection.
+A pending approval still waits for your reply. Return with `/resume` to see the
+same Activity and pending decisions, or the result if the turn finished. Failed
+or cancelled accepted turns are marked in history. Unix mode continues to cancel
+active work on disconnect. Remote mode never starts a local daemon.
 
 ## Use from another host
 
@@ -37,11 +41,10 @@ Remote mode never starts a local daemon.
    choose **Remote**. The client verifies the certificate using its trust store.
 3. Run `/resume` to open an existing session, or send a message (after `/new`
    if another session is open) to start in the daemon's configured workspace.
-4. Start a turn and close the client or disconnect its network. From another
-   integration connected to the same daemon, use `/resume` once the old
-   attachment is released. Check that the turn continued or is waiting for the
-   same approval. If the session is still occupied, wait for the old connection
-   to close or time out, then retry; there is no forced takeover.
+4. Start a turn, then use `/resume` to switch to another session or close the
+   client. Use `/resume` again, from the same client or another one, to return
+   after the old attachment has been released. If another client still holds
+   it, wait for that client to switch, close, or time out; there is no forced takeover.
 
 Switching daemons does not move sessions or files. Repositories, tools,
 worktrees, configuration, and provider/MCP credentials remain on the daemon

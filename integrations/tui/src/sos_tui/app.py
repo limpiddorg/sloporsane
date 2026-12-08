@@ -71,7 +71,7 @@ from .terminal_identity import resolve_terminal_identity
 from .history_transfer import HistoryTransfer
 from .turn_navigation import TurnNavigation
 from .history_window import HistoryWindow
-from .history_viewport import HistoryActivity, HistoryViewport
+from .history_viewport import HistoryActivity, HistoryViewport, turn_outcome_widget
 from .permission_card import PermissionCard
 from .question_screen import QuestionScreen
 from .bash_prompt_screen import BashPromptScreen
@@ -1229,6 +1229,13 @@ class SosApp(App[None]):
             self.retry_notice.update(text)
 
     def display_message(self, message: dict[str, Any]) -> None:
+        if message.get("turn_outcome"):
+            chat = self.query_one(HistoryViewport)
+            chat.prepare_live_update()
+            notice = turn_outcome_widget(message)
+            chat.follow_response(notice, chat.mount_live(notice))
+            chat.register_message(message, notice)
+            return
         if message.get("recap"):
             text = "\n".join(part["text"] for part in message["content"] if part["type"] == "text")
             chat = self.query_one(HistoryViewport)
@@ -1576,6 +1583,7 @@ class SosApp(App[None]):
                     self.resume_transfer = None
                     if screen is not None:
                         screen.attach_failed(event["error"])
+                        self.dispatch_queued_message()
                     else:
                         if self.daemon_targets.remote:
                             self.session_id = None
@@ -1610,8 +1618,9 @@ class SosApp(App[None]):
                 screen = self.question_screen
                 self.question_screen = None
                 screen.dismiss(None)
-            if event.get("messages"):
-                self.display_live_messages(event["messages"])
+            messages = event.get("messages", [])
+            if messages:
+                self.display_live_messages(messages)
             self.clear_running_compaction()
             self.clear_permission_card()
             if self.running_activity is not None and event.get("metadata") is not None:
@@ -1625,16 +1634,19 @@ class SosApp(App[None]):
             self.restore_pending_text()
             self.pending_request = None
             self.finish_pending_tools()
-            if kind == "execution.cancelled":
+            # Older daemons and cancellations before message acceptance have no journal entry.
+            recorded_outcome = any(message.get("turn_outcome") for message in messages)
+            if kind == "execution.cancelled" and not recorded_outcome:
                 self.append_chat("Execution cancelled", "", f"bold {SLOP_COLOR}")
             elif kind == "execution.failed":
-                if event.get("code") == "retries_exhausted":
-                    self.append_chat(event["error"], "", f"bold {SLOP_COLOR}", classes="generation-error")
-                elif event.get("code") == "image_input":
+                if event.get("code") == "image_input":
                     self.call_later(self.show_input_error, event.get("error") or kind)
-                else:
-                    self.append_chat("Execution error", event.get("error") or kind, f"bold {SLOP_COLOR}",
-                                     classes="generation-error")
+                elif not recorded_outcome:
+                    if event.get("code") == "retries_exhausted":
+                        self.append_chat(event["error"], "", f"bold {SLOP_COLOR}", classes="generation-error")
+                    else:
+                        self.append_chat("Execution error", event.get("error") or kind, f"bold {SLOP_COLOR}",
+                                         classes="generation-error")
             entry.disabled = not self.connected
             if self.connected:
                 entry.focus()
@@ -2345,6 +2357,45 @@ class SosApp(App[None]):
                 self.history_window.page.setdefault("first", message["id"])
         self.call_after_refresh(self.query_one(ObjectiveWorkspace).sync)
 
+    async def bind_history_activity(self, viewport: HistoryViewport) -> None:
+        if not self.history_window.latest or self.runtime_info.get("implementation_execution"):
+            return
+        active = None
+        for record, widget in reversed(viewport.rendered):
+            if record["role"] == "user" or record.get("compaction") is not None or record.get("turn_outcome"):
+                break
+            if not isinstance(widget, HistoryActivity):
+                continue
+            if active is None:
+                active = (record, widget)
+            # Only the last group and groups with pending calls need their rows.
+            # The snapshot supplies summaries; arguments and results remain lazy.
+            if "activities" not in record:
+                continue
+            pending = {item["callId"] for item in record["activities"]
+                       if item.get("callId") and "result" not in item}
+            if not widget.built:
+                await widget.populate(record)
+            for tool in widget.body.children:
+                if isinstance(tool, (ToolView, ReadView)) and tool.call_id in pending:
+                    self.pending_tools[tool.call_id] = tool
+        if active is None:
+            return
+        record, drawer = active
+        self.current_activity = drawer
+        self.activity_after_text = viewport.rendered[-1][1] is not drawer
+        if not self.busy or record.get("metadata"):
+            return
+        self.running_activity = drawer
+        if self.activity_clock is not None and self.activity_clock[0] == drawer.group_id:
+            _, started_at, settings = self.activity_clock
+        else:
+            now = monotonic()
+            started_at = min(now, (self.request_started_at or now) + (record.get("started_ms") or 0) / 1000)
+            settings = record.get("generation") or self.generation_info()
+        drawer.toggle.start_generation(settings, started_at)
+        drawer.toggle.set_spinner(self.active_info_bar().query_one(ModeButton).spinner_frame)
+
     @work(exclusive=True, group="history-navigation")
     async def on_history_viewport_navigate(self, event: HistoryViewport.Navigate) -> None:
         event.stop()
@@ -2388,28 +2439,8 @@ class SosApp(App[None]):
                     return False
                 await viewport.replace(result, direction, collapse=clean,
                                        preview=(preview.user, preview.activity) if preview is not None else None)
-            # If navigating back into an active turn, reconnect its live tool views.
-            if preview is None and self.busy and self.history_window.latest and result["messages"]:
-                last = result["messages"][-1]
-                if last["role"] == "activity":
-                    drawer = next(item for item in viewport.query(HistoryActivity) if item.group_id == last["id"])
-                    record = await self.history_window.activities(self.client.send, last["id"])
-                    await drawer.populate(record)
-                    if not self.busy:
-                        return True
-                    self.current_activity = drawer
-                    self.running_activity = drawer
-                    if self.activity_clock is not None and self.activity_clock[0] == drawer.group_id:
-                        _, started_at, settings = self.activity_clock
-                        drawer.toggle.start_generation(settings, started_at)
-                        drawer.toggle.set_spinner(self.active_info_bar().query_one(ModeButton).spinner_frame)
-                    elif self.request_started_at is not None and record.get("started_ms") is not None:
-                        drawer.toggle.start_generation(record.get("generation") or self.generation_info(),
-                                                       self.request_started_at + record["started_ms"] / 1000)
-                        drawer.toggle.set_spinner(self.active_info_bar().query_one(ModeButton).spinner_frame)
-                    for tool in drawer.query(ToolView):
-                        if tool.result is None:
-                            self.pending_tools[tool.call_id] = tool
+                if preview is None and (self.busy or self.history_live):
+                    await self.bind_history_activity(viewport)
             if loading is not None:
                 self.set_status("Working…" if self.busy else "Ready")
             return True
@@ -2424,6 +2455,8 @@ class SosApp(App[None]):
                 viewport.navigation_pending = False
                 queued, self.history_live = self.history_live, []
                 self.display_live_messages(queued)
+                if not self.busy:
+                    self.finish_pending_tools()
                 self.btw.render()
                 if self.retry_status is not None:
                     self.show_generation_retry(self.retry_status)
@@ -2462,7 +2495,7 @@ class SosApp(App[None]):
         if event.get("automatic_reconnect"):
             self.history_input_disabled = False
         try:
-            if self.resume_screen is not None:
+            if self.resume_screen is self.screen:
                 await self.resume_screen.dismiss()
             self.set_status("Restoring history…")
             await self.render_restored_session(event)
@@ -2492,13 +2525,21 @@ class SosApp(App[None]):
             self.query_one("#discussion-body").display = False
         self.take_queued_message()
         self.switch_request = None
-        self.busy = bool(event.get("live", {}).get("executing"))
+        self.clear_retry_notice()
+        self.clear_running_compaction()
+        self.reset_cancel_confirmation()
+        self.cancel_request_id = None
+        live = event.get("live", {})
+        self.busy = bool(live.get("executing"))
+        self.request_started_at = monotonic() - live.get("elapsed_ms", 0) / 1000 if self.busy else None
+        self.activity_clock = None
         self.clear_permission_card()
         if self.question_screen is not None:
             screen, self.question_screen = self.question_screen, None
             screen.dismiss(None)
         self.btw.reset()
-        self.query_one(HistoryViewport).clear_generation_footer()
+        viewport = self.query_one(HistoryViewport)
+        viewport.clear_generation_footer()
         entry = self.query_one(MessageInput)
         entry.disabled = True
         chat = self.query_one("#chat", VerticalScroll)
@@ -2520,8 +2561,12 @@ class SosApp(App[None]):
         self.update_workspace_path()
         self.query_one("#session-title", Static).update(Text(" ".join(session["title"].split())))
         async with self.history_render_lock:
-            await self.query_one(HistoryViewport).replace(event)
-        self.finish_pending_tools()
+            await viewport.replace(event)
+            if self.busy and not self.runtime_info.get("implementation_execution"):
+                await self.bind_history_activity(viewport)
+                last = viewport.rendered[-1][0] if viewport.rendered else {}
+                if last.get("role") != "assistant" or not last.get("metadata"):
+                    viewport.start_generation_footer(self.generation_info(), self.request_started_at)
         if self.resume_screen is not None:
             if self.resume_screen in self.screen_stack:
                 await self.resume_screen.dismiss()

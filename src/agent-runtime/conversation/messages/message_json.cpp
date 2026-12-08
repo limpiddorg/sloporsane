@@ -39,6 +39,12 @@ void to_json(nlohmann::json& json, const Message& message) {
     if (message.elapsedMs) json["elapsed_ms"] = *message.elapsedMs;
     if (message.modelCall) json["model_call"] = *message.modelCall;
     if (message.recap) json["recap"] = true;
+    if (message.turnOutcome) {
+        if (message.role != MessageRole::SYSTEM || !message.content.empty())
+            throw std::invalid_argument("Turn outcome requires a display-only system record");
+        json["turn_outcome"] = {{"status", message.turnOutcome->status == TurnOutcome::Status::CANCELLED ? "cancelled" : "failed"},
+            {"error", message.turnOutcome->error}};
+    }
     if (message.objectivePlan) json["objective_plan"] = true;
     if (message.objectiveCompleted) json["objective_completed"] = true;
     if (message.implementationPlan) json["implementation_plan"] = *message.implementationPlan;
@@ -122,6 +128,15 @@ void from_json(const nlohmann::json& json, Message& message) {
     else if (role == "assistant") result.role = MessageRole::ASSISTANT;
     else if (role == "tool") result.role = MessageRole::TOOL;
     else throw std::invalid_argument("Unknown message role: " + role);
+    if (json.contains("turn_outcome")) {
+        if (result.role != MessageRole::SYSTEM || json.at("content") != nlohmann::json::array())
+            throw std::invalid_argument("Turn outcome requires a display-only system record");
+        const auto& outcome = json.at("turn_outcome");
+        const auto status = outcome.at("status").get<std::string>();
+        if (status != "cancelled" && status != "failed") throw std::invalid_argument("Unknown turn outcome");
+        result.turnOutcome = TurnOutcome{status == "cancelled" ? TurnOutcome::Status::CANCELLED : TurnOutcome::Status::FAILED,
+            outcome.at("error").get<std::string>()};
+    }
     if (json.contains("provider_text")) {
         if (result.role != MessageRole::USER) throw std::invalid_argument("Provider text requires a user message");
         result.providerText = json.at("provider_text").get<std::string>();

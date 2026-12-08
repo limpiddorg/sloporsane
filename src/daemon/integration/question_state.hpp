@@ -3,8 +3,10 @@
 
 #include <agent-runtime/core/cancellation.hpp>
 #include <agent-runtime/tools/tool.hpp>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -21,7 +23,7 @@ struct QuestionEvent {
 };
 
 // The worker waits without blocking Asio. A reply is correlated to this
-// integration's one pending question; dismissal or disconnect releases it.
+// context's one pending question, even when the transport moves between contexts.
 class QuestionState {
     using Answer = std::variant<std::size_t, BashPromptValues>;
 public:
@@ -94,7 +96,7 @@ private:
     std::condition_variable changed;
     std::optional<QuestionEvent> pending;
     std::optional<std::optional<Answer>> answer;
-    std::size_t sequence = 0;
+    inline static std::atomic<std::uint64_t> sequence{0};
     bool closed = false;
 };
 

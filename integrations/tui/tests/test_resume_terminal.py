@@ -181,6 +181,35 @@ class ResumeTerminalTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(app.live_restore_events)
                 self.assertFalse(any(call.args[0]["type"] == "permission.reply" for call in app.client.send.call_args_list))
 
+    async def test_question_arriving_during_resume_stays_unanswered_in_the_previous_session(self):
+        app = SosApp()
+        with patch.object(app, "listen"):
+            async with app.run_test() as pilot:
+                app.connected = True
+                app.busy = True
+                app.session_id = "old"
+                app.client.send = AsyncMock()
+                app.resume_screen = ResumeScreen()
+                await app.push_screen(app.resume_screen)
+                await app.send_resume_request("session.attach", "other")
+                request_id = app.switch_request
+                app.handle_event({"type": "question.requested", "sessionId": "old", "questionId": "q",
+                                  "question": "Pick one", "options": ["One", "Two"]})
+                await pilot.pause()
+                self.assertIs(app.screen, app.question_screen)
+
+                common = {"sessionId": "other", "requestId": request_id, "messageCount": 0}
+                app.handle_event(dict(common, type="session.attach_started", session={
+                    "id": "other", "title": "Other", "workspace": app.workspace}))
+                app.handle_event(dict(common, type="session.attached"))
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                self.assertEqual(app.session_id, "other")
+                self.assertIsNone(app.question_screen)
+                self.assertIsNone(app.resume_screen)
+                self.assertFalse(any(call.args[0]["type"].startswith("question.")
+                                     for call in app.client.send.call_args_list))
+
     async def test_disconnect_during_restore_does_not_crash_worker(self):
         app = SosApp()
         with patch.object(app, "listen"):

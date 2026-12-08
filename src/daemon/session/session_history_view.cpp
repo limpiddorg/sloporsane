@@ -7,6 +7,7 @@
 
 namespace {
 nlohmann::json textMessage(const Message& message) {
+    if (message.turnOutcome) return nlohmann::json(message);
     nlohmann::json result{{"id", message.id}, {"role", message.role == MessageRole::USER ? "user" : "assistant"},
         {"content", nlohmann::json::array()}};
     for (const auto& part : message.content)
@@ -70,7 +71,7 @@ void SessionHistoryView::update(const std::vector<Message>& history) {
             previousGroup.reset();
             continue;
         }
-        if (message.role == MessageRole::SYSTEM) continue;
+        if (message.role == MessageRole::SYSTEM && !message.turnOutcome) continue;
         if (message.role == MessageRole::USER) {
             turnGroups.clear();
             turnGeneration.reset();
@@ -99,12 +100,16 @@ void SessionHistoryView::update(const std::vector<Message>& history) {
                 if (activity.modelCall) activity.modelCall->outputTokens.reset();
             }
         }
-        if (message.metadata) {
+        if (message.metadata && (!message.turnOutcome || previousGroup)) {
             const auto group = currentGroup ? *currentGroup : previousGroup ? *previousGroup : ensureGroup(message, indexed, 0);
             records[group].metadata = indexed;
             turnGeneration = *message.metadata;
             for (const auto turnGroup : turnGroups)
                 if (!records[turnGroup].generation) records[turnGroup].generation = turnGeneration;
+        }
+        if (message.turnOutcome) {
+            records.push_back({Kind::MESSAGE, message.id, indexed, {}, {}, true});
+            continue;
         }
         bool displayed = false;
         for (std::size_t part = 0; part < message.content.size(); ++part) {
