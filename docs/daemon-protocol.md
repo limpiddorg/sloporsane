@@ -129,8 +129,15 @@ by supplying a phase in `message.send`.
 - `implementation.rework`: accepts the correction or revised-plan proposal using its integer `revision` token, in either pace. Pauses/drains active construction before restoring verified isolated state. Requires finished review, a current unvalidated completed step and no import intent from that step onward. Starts corrections immediately; permissions still apply.
 - `implementation.rework.reject`: dismisses the proposal using its `revision` token and resumes paused construction without changing the plan/results.
 - `implementation.revision.open`: accepts opening revised-plan discussion using `revision`, not execution. Returns `revision_planning: true` and status `revision_planning`; construction remains paused.
-- `implementation.revision.review`: `text` continues the independent read-only candidate-plan discussion. Returns `implementation.revision.review.accepted` then BTW transfers marked `revision_planning`. The discussion exposes only the plan-proposal tool, not local rework or editing tools.
+- `implementation.revision.review`: `text` continues the independent read-only candidate-plan discussion. Returns `implementation.revision.review.accepted` with `branchId`, then BTW transfers marked `revision_planning`. The discussion exposes only the plan-proposal tool, not local rework or editing tools.
 - `implementation.history`: `step` selects previous results by stable identity; `all: true` includes all previous results, including removed steps. Returns `implementation.history` with `versions` (each has `revision`, `request`, `plan`, `state`). With `all: true`, `implementations` also contains one complete immutable workspace view per accepted correction archive, oldest first, excluding the live version. Each view includes its original plan/steps, Activities, diffs, repository baselines, `accepted_plan_markdown`, `version_request`, and `status: archived`. These are projections of persisted evidence, not a checkout or replay.
+
+An archived reworked step can carry `review_end`, the inclusive message ID marking
+the end of its `review_branch` at acceptance. A read-only archive should show only
+that prefix, excluding later exchanges and live status. A step already human-validated
+in the archive cannot receive later review exchanges and needs no boundary. Otherwise,
+if the boundary is absent or cannot be resolved, do not show a mutable transcript in
+place of saved evidence.
 
 `implementation.updated.implementation` includes `revision`, `proposed_rework`
 and `accepted_rework` strings (empty when absent), `proposed_revision`,
@@ -653,10 +660,11 @@ streams one branch. Both finish with `btw.listed`. Live updates use the same
 bounded transfer: `btw.started` carries `sessionId`, a transfer `requestId`,
 `session: {id}`, branch metadata and `messageCount`; `btw.chunk` uses the existing
 history message/part/last/data fields; `btw.finished` validates the final count.
-Only displayable user/assistant texts are transferred, not the frozen snapshot
-or image pixels. Tool results, reasoning and provider metadata remain persisted
-for continued generation. `btw.retry` carries the branch ID and the normal retry
-counter/countdown. No BTW event is a terminal event for the principal.
+Ordinary BTW transfers include only displayable user/assistant texts. Read-only
+review branches also transfer their recorded Activity and system markers for
+compaction and incorporated review (`review-integrated-`). The frozen principal
+snapshot is never transferred. `btw.retry` carries the branch ID and the normal
+retry counter/countdown. No BTW event is a terminal event for the principal.
 
 For a branch created during execution, `standalone` is false and `anchor` is the
 principal user message ID. Its panel is nested before Activity. For an idle branch,
@@ -1555,15 +1563,18 @@ the transfer. `requestId` is echoed in request replies when provided.
 
 ### History window
 
-`Session` owns an incremental in-memory `SessionHistoryView` index referencing the
-append-only journal. Navigation belongs to each client, not the session. The journal
+The daemon maintains an incremental display index alongside the append-only
+journal. Navigation belongs to each client, not the session. The journal
 and model context are unchanged. Initial attachment selects the latest 20 user and
 visible assistant messages combined. System messages are omitted except for turn
 outcomes; technical-only assistant messages contribute activities, not messages.
 A mixed assistant message counts once, even when its text blocks are separated
-by activity drawers. Compaction
-checkpoints are separate display markers outside the message budget. Projection
-records omit provider replay data. A failed or cancelled accepted chat turn has
+by activity drawers. Each projected assistant text fragment retains the message
+`id` and carries `textPart`, its zero-based index in the original `content` array.
+Use the pair for display identity, but use only `id` as a paging anchor. Older
+daemons may omit `textPart`. Compaction checkpoints are separate display markers
+outside the message budget. Projection records omit provider replay data.
+A failed or cancelled accepted chat turn has
 a display-only `role: "system"` record with `content: []` and an object
 `turn_outcome: {status, error}` (`status` is `"failed"` or `"cancelled"`). It is
 included in terminal event `messages` and persisted outside the 20-message history

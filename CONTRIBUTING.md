@@ -23,19 +23,13 @@ is written in English.
 
 TUI changes concern the Python/Textual integration in `integrations/tui/`.
 
-## Mobile integration (planned)
+## Mobile integration
 
-The Android and iOS apps will share Kotlin and Compose Multiplatform code.
-They will connect to an existing `sosd` over the authenticated WebSocket
-[remote transport](docs/remote-daemon.md), using the existing
-[daemon protocol](docs/daemon-protocol.md). The daemon stays on the server.
-
-- **Android debug APK:** use JDK 17 and the Android SDK Command-line Tools.
-  Set `JAVA_HOME` and `ANDROID_HOME` and install the SDK platform and Build Tools
-  required by the Gradle project. Once the project exists, run its Gradle wrapper
-  with `assembleDebug`. No Android Studio, emulator, or device is needed to build
-  the APK on Linux.
-- **iOS build:** use macOS with Xcode, locally or on a macOS CI runner.
+The development Android and iOS clients share Kotlin and Compose Multiplatform
+code. They connect to an existing `sosd` over the authenticated WebSocket
+[remote transport](docs/remote-daemon.md); the daemon stays on the server.
+See the [mobile guide](integrations/mobile/README.md) for building Android on
+Linux, building iOS with Xcode, and verifying the client against a remote daemon.
 
 ## C++
 

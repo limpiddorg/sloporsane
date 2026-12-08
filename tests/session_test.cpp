@@ -1780,9 +1780,13 @@ TEST_F(SessionTest, PreviousBoundaryStorageIsRejectedWithoutChangingSchemaOrEvid
 
 TEST_F(SessionTest, RevisionArchivesRequireExplicitPlanAndReworkedStep) {
     ImplementationRevisionArchive archive{implementationPlan().get<ImplementationPlan>(),
-        {ImplementationStepState{}}, "Repair", 1, 2, 0};
+        {ImplementationStepState{}}, "Repair", 1, 2, 0, "review-integrated-example"};
     const auto current = json(archive);
     EXPECT_EQ(json(current.get<ImplementationRevisionArchive>()), current);
+    EXPECT_EQ(current.at("review_end"), "review-integrated-example");
+    auto legacy = current;
+    legacy.erase("review_end");
+    EXPECT_TRUE(legacy.get<ImplementationRevisionArchive>().reviewEnd.empty());
     for (const auto* field : {"plan_number", "reworked_step"}) {
         auto incomplete = current;
         incomplete.erase(field);

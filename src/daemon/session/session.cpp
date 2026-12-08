@@ -168,11 +168,11 @@ void Session::recordTerminalOpen(const std::string& terminalSessionId, std::uint
 }
 std::vector<Message> Session::getMessages() const { return journal->readAll(); }
 std::vector<Message> Session::reviewSnapshot(std::optional<std::size_t> end) const { return loadConversation({}, end).getMessages(); }
-void Session::incorporateAcceptedReview(const std::string& branchId, const std::string& request) {
-    if (branchId.empty()) return;
+std::string Session::incorporateAcceptedReview(const std::string& branchId, const std::string& request) {
+    if (branchId.empty()) return {};
     if (executing) throw std::logic_error("Stop construction before incorporating an accepted review");
     auto branch = journal->readBtw(branchId);
-    if (branch.reviewSegmentStart == branch.messages.size()) return;
+    if (branch.reviewSegmentStart == branch.messages.size()) return branch.messages.empty() ? "" : branch.messages.back().id;
     const auto id = "accepted-review-" + branchId + "-" + std::to_string(branch.messages.size());
     Message accepted{id, MessageRole::SYSTEM, {TextContent{
         "The user accepted the following review request. This review segment is now part of construction history. "
@@ -192,6 +192,7 @@ void Session::incorporateAcceptedReview(const std::string& branchId, const std::
         catch (...) { state.discussionAgent.reset(); throw; }
         state.discussionAgent->setEventHandler(eventHandler);
     }
+    return branch.messages.back().id;
 }
 TurnSnapshot Session::completedSnapshot() const {
     const auto snapshot = journal->navigationTurn(false);

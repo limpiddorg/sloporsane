@@ -25,16 +25,17 @@ asio::awaitable<void> Integration::acceptImplementationRevision(const Integratio
     });
     co_await awaitFuture(job); job.get();
     const auto reviewStart = session->messageCount();
-    session->incorporateAcceptedReview(run.reviewBranch, run.view().at("proposed_rework").get<std::string>());
+    const auto correction = run.view().at("proposed_rework").get<std::string>();
+    auto reviewEnd = session->incorporateAcceptedReview(run.stepReviewBranch(first), correction);
     if (!run.revisionBranch.empty())
-        session->incorporateAcceptedReview(run.revisionBranch, run.view().at("proposed_rework").get<std::string>());
+        session->incorporateAcceptedReview(run.revisionBranch, correction);
     auto construction = run.reviewConstruction(first);
     if (construction) {
         const auto accepted = session->btwStore()->readFrom(reviewStart);
         construction->insert(construction->end(), accepted.begin(), accepted.end());
         run.saveReviewConstruction(first, *construction);
     }
-    run.commitRevision(request.revision);
+    run.commitRevision(request.revision, std::move(reviewEnd));
     co_await sendReply({{"type", "implementation.updated"}, {"sessionId", request.sessionId}, {"implementation", run.view(implementationSummaries())}});
     implementationStopping = false;
     events->push(ImplementationNext{});

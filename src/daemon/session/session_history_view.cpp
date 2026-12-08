@@ -375,8 +375,11 @@ nlohmann::json SessionHistoryView::record(const std::vector<Message>& history, s
     if (entry.kind != Kind::ACTIVITY) {
         const auto message = read ? read(entry.source) : history[entry.source];
         auto result = textMessage(message);
-        if (entry.textPart) result["content"] = nlohmann::json::array({{
-            {"type", "text"}, {"text", std::get<TextContent>(message.content.at(*entry.textPart)).text}}});
+        if (entry.textPart) {
+            result["textPart"] = *entry.textPart;
+            result["content"] = nlohmann::json::array({{
+                {"type", "text"}, {"text", std::get<TextContent>(message.content.at(*entry.textPart)).text}}});
+        }
         return result;
     }
     nlohmann::json result{{"id", entry.id}, {"role", "activity"}, {"content", nlohmann::json::array()},
