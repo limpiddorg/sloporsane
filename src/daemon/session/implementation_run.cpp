@@ -529,6 +529,7 @@ Json ImplementationRun::versions() const {
         value["conclusion"] = complete && !archive.steps.empty() ? archive.steps.back().conclusion : "";
         for (std::size_t i = 0; i < archive.steps.size(); ++i) {
             auto& step = value["steps"][i];
+            if (i == archive.reworkedStep && !archive.reviewEnd.empty()) step["review_end"] = archive.reviewEnd;
             step["correction_request"] = "";
             for (const auto& previous : revisionArchive)
                 if (previous.revision == archive.steps[i].displayRevision) step["correction_request"] = previous.request;

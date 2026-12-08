@@ -1,0 +1,112 @@
+name: Mobile CI
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'integrations/mobile/**'
+      - 'src/agent-runtime/**'
+      - 'src/daemon/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/mobile-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'integrations/mobile/**'
+      - 'src/agent-runtime/**'
+      - 'src/daemon/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/mobile-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mobile-ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GRADLE_USER_HOME: ${{ github.workspace }}/build-ai/mobile-gradle
+      ANDROID_USER_HOME: ${{ github.workspace }}/build-ai/mobile-android
+      ANDROID_AVD_HOME: ${{ github.workspace }}/build-ai/mobile-avd
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Build the remote daemon fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14 ninja-build libcurl4-openssl-dev libssl-dev libxml2-dev openssl
+          CC=gcc-14 CXX=g++-14 cmake -S . -B build-ai/mobile-daemon -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DSOS_BUILD_TEXTUAL=OFF -DBUILD_TESTING=OFF
+          cmake --build build-ai/mobile-daemon --parallel "$(nproc)" --target sosd
+      - name: Run JVM checks against the remote daemon
+        run: python3 -u integrations/mobile/tests/verify_daemon.py --daemon build-ai/mobile-daemon/bin/sosd
+      - name: Build and verify the APK
+        run: |
+          ./integrations/mobile/gradlew -p integrations/mobile \
+            --project-cache-dir "$PWD/build-ai/mobile-project-cache" \
+            -Pkotlin.project.persistent.dir="$PWD/build-ai/mobile-kotlin" \
+            -PsosBuildDir="$PWD/build-ai/mobile" assembleDebug
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose build-ai/mobile/outputs/apk/debug/sos-mobile-debug.apk
+      - name: Enable the Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          mkdir -p "$ANDROID_AVD_HOME"
+      - name: Run Android UI and storage checks
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: >-
+            ./integrations/mobile/gradlew -p integrations/mobile
+            --project-cache-dir "$PWD/build-ai/mobile-project-cache"
+            -Pkotlin.project.persistent.dir="$PWD/build-ai/mobile-kotlin"
+            -PsosBuildDir="$PWD/build-ai/mobile" connectedDebugAndroidTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mobile-android-checks
+          path: |
+            build-ai/mobile/test-results/
+            build-ai/mobile/outputs/androidTest-results/
+            build-ai/mobile-daemon-test/*.log
+          retention-days: 7
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.3.app/Contents/Developer
+      ANDROID_USER_HOME: ${{ github.workspace }}/build-ai/mobile-ios/android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+      - name: Build the Swift and Kotlin application for Simulator
+        run: |
+          xcodebuild -version
+          out="$PWD/build-ai/mobile-ios"
+          xcodebuild -project integrations/mobile/iosApp/SOSMobileApp.xcodeproj \
+            -scheme SOSMobileApp -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$out/DerivedData" SOS_MOBILE_BUILD_ROOT="$out" \
+            SOS_KOTLIN_BUILD_DIR="$out/kotlin" ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO build

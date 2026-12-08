@@ -56,7 +56,7 @@ public:
     const std::filesystem::path& storageDirectory() const { return directory; }
     Conversation activeConversation();
     std::vector<Message> reviewSnapshot(std::optional<std::size_t> end = {}) const;
-    void incorporateAcceptedReview(const std::string& branchId, const std::string& request);
+    std::string incorporateAcceptedReview(const std::string& branchId, const std::string& request);
     TurnSnapshot completedSnapshot() const;
     std::optional<TurnSnapshot> latestSnapshot() const { return journal->navigationTurn(false); }
     const std::optional<ImplementationCompletion>& implementationCompletion() const { return completedImplementation; }

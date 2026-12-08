@@ -56,16 +56,19 @@ struct ImplementationRevisionArchive {
     std::uint64_t revision = 0;
     std::size_t planNumber = 0;
     std::size_t reworkedStep = 0;
+    std::string reviewEnd;
 };
 inline void to_json(nlohmann::json& json, const ImplementationRevisionArchive& archive) {
     json = {{"plan", archive.plan}, {"steps", archive.steps}, {"request", archive.request}, {"revision", archive.revision}, {"plan_number", archive.planNumber}};
     json["reworked_step"] = archive.reworkedStep;
+    if (!archive.reviewEnd.empty()) json["review_end"] = archive.reviewEnd;
 }
 inline void from_json(const nlohmann::json& json, ImplementationRevisionArchive& archive) {
     json.at("plan").get_to(archive.plan); json.at("steps").get_to(archive.steps);
     json.at("request").get_to(archive.request); json.at("revision").get_to(archive.revision);
     json.at("plan_number").get_to(archive.planNumber);
     json.at("reworked_step").get_to(archive.reworkedStep);
+    archive.reviewEnd = json.value("review_end", "");
     if (!archive.planNumber || archive.reworkedStep >= archive.steps.size())
         throw std::invalid_argument("Invalid implementation revision archive");
 }
@@ -150,7 +153,7 @@ public:
     void setRevisionBranch(const std::string& id) { revisionBranch = id; save(); }
     std::string revisionBranch;
     TurnSnapshot prepareRevision(std::uint64_t expected);
-    void commitRevision(std::uint64_t expected);
+    void commitRevision(std::uint64_t expected, std::string reviewEnd = {});
     bool needsRevisionSeed() const;
     const ImplementationRevisionSource& revisionSource() const { return revisionSources.at(workStep); }
     void seedRevision(const ImplementationRevisionSeed& seed);

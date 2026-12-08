@@ -97,7 +97,8 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
             run.revisionPlanContext();
             const auto branch = startBtw(planning);
             run.setRevisionBranch(branch->branch.id);
-            co_await sendReply({{"type", "implementation.revision.review.accepted"}, {"requestId", request.requestId}, {"sessionId", request.sessionId}});
+            co_await sendReply({{"type", "implementation.revision.review.accepted"}, {"requestId", request.requestId},
+                {"sessionId", request.sessionId}, {"branchId", branch->branch.id}});
             co_await sendBtw(branch->branch, request.sessionId);
         } else if (request.type == "implementation.rework.reject") {
             if (!run.revisionBranch.empty() && btwRuns.contains(request.sessionId + "/" + run.revisionBranch))

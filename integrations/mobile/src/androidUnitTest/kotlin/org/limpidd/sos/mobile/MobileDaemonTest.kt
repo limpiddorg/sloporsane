@@ -1,0 +1,283 @@
+package org.limpidd.sos.mobile
+
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import org.junit.Test
+import org.junit.Assume.assumeTrue
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.Executors
+import kotlin.test.*
+
+class MobileDaemonTest {
+    @Test
+    fun exercisesHistoryAndBothImplementationPaces() = runBlocking {
+        val directory = System.getenv("SOS_MOBILE_LIVE_ROOT")
+        assumeTrue("Run tests/verify_daemon.py for the isolated daemon fixture", directory != null)
+        val root = Path.of(requireNotNull(directory))
+        val url = requireNotNull(System.getenv("SOS_MOBILE_LIVE_URL"))
+        val redirectUrl = requireNotNull(System.getenv("SOS_MOBILE_LIVE_REDIRECT"))
+        val providerUrl = requireNotNull(System.getenv("SOS_MOBILE_LIVE_PROVIDER"))
+        val token = root.resolve("token").toFile().readText().trim()
+        daemonHttpClient().use { client ->
+            suspend fun rejected(endpoint: String, credential: String, expected: String) {
+                val failure = assertFailsWith<ConnectionFailure> { openWire(client, endpoint, credential).close(false) }
+                assertFalse(failure.retryable)
+                assertContains(failure.message.orEmpty(), expected)
+            }
+            rejected(url.replace("localhost", "127.0.0.1"), token, "TLS")
+            val invalidToken = (if (token.first() == '0') "1" else "0") + token.drop(1)
+            rejected(url, invalidToken, "rejected the bearer token")
+            rejected(redirectUrl, token, "redirected")
+        }
+        val first = root.resolve("workspace/first.txt")
+        val second = root.resolve("workspace/second.txt")
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
+            withContext(dispatcher) {
+                val storage = object : MobileStorage {
+                    var profile: String? = null
+                    var secret: String? = null
+                    override fun preferences() = profile
+                    override fun savePreferences(value: String) { profile = value }
+                    override fun token(endpoint: String) = secret
+                    override fun saveToken(endpoint: String, token: String?) { secret = token }
+                }
+                val http = daemonHttpClient()
+                var dials = 0
+                val controller = MobileController(storage, http, dispatcher) { endpoint, credential ->
+                    openWire(http, endpoint, credential).also { dials++ }
+                }
+                fun current() = controller.state.value
+                suspend fun await(phase: String, matches: (MobileState) -> Boolean): MobileState = try {
+                    withTimeout(12_000) {
+                        controller.state.first { check(it.failure.isEmpty()) { "$phase: ${it.failure}" }; matches(it) }
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    val s = current()
+                    fail("$phase timed out: work=${s.work}, historyBusy=${s.historyBusy}, run=${s.implementation.str("status")}, error=${s.implementation.str("error")}")
+                }
+                suspend fun turn(prompt: String) {
+                    controller.editDraft(prompt)
+                    controller.submit()
+                    await(prompt) { s -> !s.busy && s.records.any { it.str("role") == "user" && it.text() == prompt } }
+                }
+                fun built(s: MobileState, index: Int) = s.implementation.items("steps").getOrNull(index)?.obj("whole")?.flag("complete") == true
+                fun validationFields(step: Int, substep: Int) = arrayOf("step" to step, "substep" to substep, "revision" to (current().implementation.long("revision") ?: 0L))
+                fun diff(s: MobileState, step: Int) = s.implementation.items("steps")[step].obj("whole").items("diffs").single()
+                try {
+                    controller.connect("Fixture", url, token)
+                    await("connect") { it.connected }
+                    val provider = controller.ask("provider.create", "name" to "Fixture", "base_url" to providerUrl)
+                    controller.ask("provider.select", "provider" to provider.str("created_provider"))
+                    repeat(11) { turn("History fixture ${it + 1}") }
+                    val live = current()
+                    assertFalse(live.records.any { it.text() == "History fixture 1" })
+                    assertTrue(live.page.flag("hasOlder"))
+                    assertTrue(live.page.str("first").isNotEmpty())
+                    controller.loadPage("before")
+                    assertTrue(current().records.any { it.text() == "History fixture 1" })
+                    val other = current().sessionId
+                    controller.freshSession()
+                    controller.setMode("slop").join()
+                    controller.editDraft("Exercise remembered approval")
+                    controller.submit()
+                    val permission = await("remembered approval") { it.permission.isNotEmpty() }.permission
+                    assertEquals(listOf("*"), permission.words("always"))
+                    val remembered = current().sessionId
+                    val rememberedFirst = root.resolve("workspace/remembered-first.txt")
+                    val rememberedSecond = root.resolve("workspace/remembered-second.txt")
+                    assertFalse(Files.exists(rememberedFirst))
+                    daemonHttpClient().use { client ->
+                        val secondConnection = openWire(client, url, token)
+                        try {
+                            withTimeout(5_000) {
+                                assertEquals("daemon.ready", secondConnection.receive().kind)
+                                secondConnection.send(obj("type" to "session.attach", "sessionId" to remembered, "requestId" to "competing-attach"))
+                                val refusal = secondConnection.receive()
+                                assertEquals("request.failed", refusal.kind)
+                                assertEquals("competing-attach", refusal.str("requestId"))
+                                assertContains(refusal.str("error"), "attached")
+                            }
+                        } finally { secondConnection.close(true) }
+                    }
+                    controller.editDraft("Draft during approval")
+                    val beforeDrop = dials
+                    Files.createFile(root.resolve("drop-connection"))
+                    await("reattach at approval after transport loss") {
+                        dials > beforeDrop && it.sessionReady && it.permission.str("permissionId") == permission.str("permissionId")
+                    }
+                    assertEquals(remembered, current().sessionId)
+                    assertEquals("Draft during approval", current().draft.text)
+                    assertFalse(Files.exists(rememberedFirst))
+                    controller.replyPermission(permission.str("permissionId"), "always").join()
+                    val question = await("Bash prompt after first write") { it.question.kind == "bash_prompt.requested" }.question
+                    assertTrue(Files.exists(rememberedFirst))
+                    controller.disconnect().join()
+                    controller.retry()
+                    val restoredPrompt = await("reattach at Bash prompt") {
+                        it.connected && !it.historyBusy && it.question.str("questionId") == question.str("questionId")
+                    }.question
+                    assertEquals(question.str("command"), restoredPrompt.str("command"))
+                    assertEquals(question.obj("fields"), restoredPrompt.obj("fields"))
+                    controller.replyQuestion(question.str("questionId"), values = obj("NEEDLE" to "One")).join()
+                    await("second write after a new socket") { s ->
+                        assertTrue(s.permission.isEmpty(), "The remembered approval was cleared by the reconnect.")
+                        !s.busy && Files.exists(rememberedSecond)
+                    }
+                    controller.loadPage("latest")
+                    assertEquals(1, current().records.count { it.str("role") == "user" && it.text() == "Exercise remembered approval" })
+                    val writes = current().records.filter { it.str("role") == "activity" }.flatMap { row ->
+                        controller.activity(row.str("id")).items("activities")
+                    }.filter { it.str("toolName") == "write" }
+                    assertEquals(2, writes.size)
+                    controller.navigateTurn(redo = false)
+                    assertFalse(Files.exists(rememberedFirst))
+                    assertFalse(Files.exists(rememberedSecond))
+                    assertEquals("Exercise remembered approval\n\nDraft during approval", current().draft.text)
+                    controller.navigateTurn(redo = true)
+                    assertEquals("One\n", rememberedFirst.toFile().readText())
+                    assertEquals("Two\n", rememberedSecond.toFile().readText())
+                    assertTrue(current().draft.blank)
+                    controller.freshSession()
+                    controller.setMode("slop").join()
+                    controller.editDraft("Exercise queued draft")
+                    controller.submit()
+                    val queuedSession = await("permission before queuing") { it.permission.isNotEmpty() }.sessionId
+                    controller.editDraft("Unsent queued follow-up")
+                    controller.submit()
+                    assertEquals("Unsent queued follow-up", current().queued?.text)
+                    controller.attach(other)
+                    yield()
+                    controller.ask("session.list")
+                    controller.attach(queuedSession)
+                    assertEquals("Unsent queued follow-up", current().draft.text)
+                    assertNull(current().queued)
+                    assertFalse(Files.exists(root.resolve("workspace/queued-fixture.txt")))
+                    yield()
+                    controller.ask("session.list")
+                    controller.freshSession()
+
+                    for (pace in listOf("step_by_step", "everything")) {
+                        Files.deleteIfExists(first)
+                        Files.deleteIfExists(second)
+                        turn("Add the two audit fixtures ($pace)")
+                        val discussion = current().sessionId
+                        val objective = current().info.items("objective_plans").single().str("id")
+                        assertNotNull(current().info.items("objective_plan_turns").singleOrNull())
+                        assertTrue(objective.isNotEmpty())
+                        val approving = launch {
+                            var seen = ""
+                            controller.state.collect { s ->
+                                val permission = s.permission.str("permissionId")
+                                if (permission.isNotEmpty() && permission != seen) {
+                                    assertEquals("write", s.permission.str("tool"))
+                                    assertFalse(Files.exists(first) && s.implementation.int("work_step") == 0)
+                                    seen = permission
+                                    controller.replyPermission(permission, "yes")
+                                }
+                            }
+                        }
+                        try {
+                            controller.openImplementation(objective, pace = pace.takeIf { it == "everything" })
+                            if (pace == "step_by_step") {
+                                val planning = await("manual plan") { it.implementationView && it.info.flag("implementation_plan_ready") && !it.busy }
+                                assertTrue(planning.info.obj("implementation_plan").text().contains("Step 1"))
+                                assertFalse(planning.constructing)
+                                assertEquals("implementation.updated", controller.implementation("implementation.start", "pace" to pace).kind)
+                                await("intentional interruption") { it.implementation.str("status") == "interrupted" && !it.busy }
+                                assertFalse(Files.exists(first))
+                                controller.implementation("implementation.resume")
+                            }
+                            val initial = await("initial results ($pace)") { s -> s.constructing && !s.busy && built(s, 0) && (pace == "step_by_step" || built(s, 1)) }
+                            val implementation = initial.sessionId
+                            assertNotEquals(discussion, implementation)
+                            assertFalse(initial.canCompose)
+                            assertFalse(Files.exists(first))
+                            assertFalse(Files.exists(second))
+                            assertEquals(pace == "everything", built(initial, 1))
+                            val baseline = initial.implementation.items("steps").first().str("repository_tree")
+                            controller.snapshotEntries(implementation, 0, baseline, "")
+                            val original = diff(initial, 0)
+                            assertEquals("First\n", original.str("after"))
+                            assertNotNull(historicalFile(original))
+                            val parent = controller.parentHistory()
+                            assertEquals(discussion, parent.session.str("id"))
+                            assertEquals(implementation, current().sessionId)
+                            assertTrue(parent.messages.any { it.text().startsWith("Add the two audit fixtures") })
+
+                            suspend fun review(input: String): String {
+                                val change = diff(current(), 0)
+                                val accepted = controller.implementation("implementation.review", "step" to 0, "substep" to 1,
+                                    "text" to input, "path" to change.str("path"), "hunk" to 0)
+                                assertEquals("implementation.review.accepted", accepted.kind)
+                                val branch = accepted.str("branchId")
+                                await("read-only review") { s -> s.threads[branch]?.let { thread ->
+                                    thread.branch.str("status") != "running" && thread.messages.any { it.text() == input }
+                                } == true }
+                                assertFalse(Files.exists(first))
+                                return branch
+                            }
+                            if (pace == "step_by_step") {
+                                val branch = review("Change the first fixture to its revised text.")
+                                assertEquals("btw.listed", controller.ask("btw.history", "sessionId" to implementation, "branchId" to branch).kind)
+                                val proposed = await("correction proposal") { it.implementation.str("proposed_rework").isNotEmpty() }
+                                val revision = proposed.implementation.long("revision")
+                                controller.implementation("implementation.rework", "revision" to revision)
+                                val corrected = await("corrected first step") { s -> !s.busy && built(s, 0) && s.implementation.int("version_count") == 2 }
+                                assertEquals("First revised\n", diff(corrected, 0).str("after"))
+                                val archive = controller.implementation("implementation.history", "all" to true).items("implementations").single()
+                                val record = archive.items("steps").first().obj("whole").items("diffs").single()
+                                assertEquals(original, record)
+                                controller.snapshotEntries(implementation, 0, archive.items("steps").first().str("repository_tree"), "")
+                                val later = "What changed after the correction?"
+                                val updatedThread = review(later)
+                                val historicalStep = archive.items("steps").first()
+                                val liveThread = assertNotNull(current().threads[updatedThread])
+                                assertEquals(updatedThread, historicalStep.str("review_branch"))
+                                assertTrue(liveThread.messages.any { it.text() == later })
+                                val frozen = assertNotNull(liveThread.frozenReview(historicalStep))
+                                assertTrue(frozen.messages.any { it.text() == "Change the first fixture to its revised text." })
+                                assertFalse(frozen.messages.any { it.text() == later })
+                            } else review("What changed in the first fixture?")
+                            assertEquals("implementation.updated", controller.implementation("implementation.validate", *validationFields(0, 0)).kind)
+                            assertTrue(current().implementation.items("steps").first().items("substeps").first().flag("reviewed"))
+                            assertFalse(Files.exists(first))
+                            controller.implementation("implementation.validate", *validationFields(0, 1))
+                            assertEquals(if (pace == "step_by_step") "First revised\n" else "First\n", first.toFile().readText())
+                            assertFalse(Files.exists(second))
+                            await("final step built ($pace)") { !it.busy && built(it, 1) }
+                            controller.implementation("implementation.validate", *validationFields(1, 1))
+                            assertEquals("Second\n", second.toFile().readText())
+                            assertTrue(current().implementation.str("conclusion").isNotBlank())
+                            controller.switchImplementation("implementation.close")
+                            assertEquals(discussion, current().sessionId)
+                            assertTrue(current().canCompose)
+                            controller.openImplementation(objective, branch = implementation)
+                            val archived = await("archived implementation ($pace)") { it.archive && it.implementation.isNotEmpty() }
+                            assertFalse(archived.canCompose)
+                            assertEquals(if (pace == "step_by_step") "First revised\n" else "First\n", diff(archived, 0).str("after"))
+                            controller.switchImplementation()
+                            assertTrue(current().canCompose)
+                            // Let the post-attach side-thread refresh enter the serialized daemon queue.
+                            yield()
+                            controller.ask("session.list")
+                            controller.freshSession()
+                            println("Verified $pace: isolated changes, review, step import, conclusion, close, and archive.")
+                        } finally {
+                            approving.cancel()
+                        }
+                    }
+                } finally {
+                    controller.disconnect().join()
+                    controller.close()
+                }
+            }
+        }
+    }
+}
