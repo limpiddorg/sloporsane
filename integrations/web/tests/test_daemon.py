@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from pathlib import Path
 import ssl
 import tempfile
@@ -106,6 +107,18 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                 await self.client.ws_connect('/sos?client=' + self.identity, headers=headers)
             self.assertEqual(error.exception.status, 403)
         self.assertFalse(self.writers)
+
+    async def test_favicon_is_a_local_png_served_by_the_production_asset_route(self):
+        async with self.client.get('/') as response:
+            self.assertEqual(response.status, 200)
+            html = await response.text()
+        icon = re.search(r'<link rel="icon"[^>]+href="(/assets/favicon-buoy-[^\"]+\.png)"', html)
+        self.assertIsNotNone(icon, html)
+        async with self.client.get(icon[1]) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers['Content-Type'], 'image/png')
+            self.assertEqual(await response.read(), (ROOT / 'integrations/web/frontend/src/assets/favicon-buoy.png').read_bytes())
+        self.assertFalse(self.writers, 'A favicon fetch must not create a daemon integration')
 
     async def test_browser_refresh_preserves_execution_permissions_and_heartbeats(self):
         socket = await self.connect()
@@ -401,6 +414,9 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.until(restored, 'daemon.ready')
         self.assertEqual(len(self.writers), 1)
         await restored.close()
+        log = (self.native.directory / 'web.log').read_text()
+        self.assertIn('Browser queue byte limit exceeded', log)
+        self.assertNotIn('padding', log)
 
     async def test_buffered_history_burst_reaches_a_healthy_browser_and_restores(self):
         self.history = [dict(self.record, id=f'm{index}') for index in range(40)]
@@ -424,6 +440,22 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             await socket.close()
         self.assertEqual(sum(item['type'] == 'session.attach' for item in self.requests), 1)
         self.assertEqual(sum(item['type'] == 'session.history' for item in self.requests), 1)
+
+    async def test_live_burst_survives_a_brief_browser_pause(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        # A busy page/network can briefly stop reading while tools publish a burst.
+        # This is below the byte budget and must not be treated as a stalled peer.
+        count = 192
+        for index in range(count):
+            await self.emit(self.writers[0], {'type': 'provider.message_arrived', 'index': index,
+                                            'padding': 'x' * 65536})
+        async with asyncio.timeout(10):
+            for index in range(count):
+                self.assertEqual((await socket.receive_json())['index'], index)
+        await self.emit(self.writers[0], {'type': 'integration.ping', 'pingId': 'after-live-burst'})
+        self.assertEqual((await self.wait_request('integration.pong'))['pingId'], 'after-live-burst')
+        await socket.close()
 
     async def test_capacity_is_bounded_and_binary_input_does_not_close_daemon(self):
         sockets = []

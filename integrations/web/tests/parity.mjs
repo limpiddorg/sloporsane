@@ -13,7 +13,8 @@ async function load(name) {
 }
 const { highlightLines, highlightPatch } = await load('syntax');
 const { authorizationUrl } = await load('authorization');
-const { statistics } = await load('statistics');
+const { statistics, aggregateModelCalls } = await load('statistics');
+const { activityRows, visibleActivity, activityKinds } = await load('activity');
 const { RecapIdle } = await load('recap-idle');
 
 test('recap requires five continuous idle minutes and never retries a consumed period', () => {
@@ -32,6 +33,87 @@ test('statistics preserve unknown durations and missing throughput', () => {
   assert.equal(statistics(null, null), '');
   assert.equal(statistics(125000, { duration_ms: 2000, output_tokens: 100 }), '2m 5s · 50.0 tokens/s');
   assert.equal(statistics(1000, { duration_ms: 2000 }), '1s');
+});
+
+test('activity throughput is weighted by measured model time, never missing measurements or wall time', () => {
+  const measured = [{ output_tokens: 40, duration_ms: 2000 }, { output_tokens: 300, duration_ms: 3000 }];
+  assert.equal(statistics(undefined, aggregateModelCalls(measured)), '68.0 tokens/s');
+  const missing = [null, undefined, {}, { duration_ms: 60000 }, { output_tokens: 100 },
+    { output_tokens: -1, duration_ms: 1000 }, { output_tokens: 100, duration_ms: 0 },
+    { output_tokens: 100, duration_ms: -100 }, { output_tokens: Infinity, duration_ms: 1000 },
+    { output_tokens: 100, duration_ms: Infinity }, { output_tokens: NaN, duration_ms: 1000 },
+    { output_tokens: 100, duration_ms: '1000' }];
+  assert.equal(aggregateModelCalls(missing), undefined);
+  assert.deepEqual(aggregateModelCalls([...measured, ...missing]), { output_tokens: 340, duration_ms: 5000 });
+  assert.equal(statistics(undefined, aggregateModelCalls([{ output_tokens: 0, duration_ms: 1000 }])), '0.0 tokens/s');
+});
+
+function activityRecord(id, content, model_call) {
+  return { id, role: 'assistant', content, ...(model_call ? { model_call } : {}) };
+}
+const reasoningRecord = id => activityRecord(id, [{ type: 'reasoning', text: `Thinking ${id}` }]);
+
+test('Sane activity bundles retain ordered tools/results, count entries and leave source history untouched', () => {
+  const records = [
+    activityRecord('first', [{ type: 'reasoning', text: 'Inspect the code' },
+      { type: 'tool_call', toolName: 'read', callId: 'read', arguments: { filePath: 'src/main.ts' } },
+      { type: 'tool_call', toolName: 'grep', callId: 'grep', arguments: { pattern: 'ready' } }], { output_tokens: 40, duration_ms: 2000 }),
+    { id: 'read-result', role: 'tool', content: [{ type: 'tool_result', callId: 'read', output: 'Historical code', duration_ms: 90000 }] },
+    { id: 'grep-result', role: 'tool', content: [{ type: 'tool_result', callId: 'grep', output: 'Match', isError: false }] },
+    activityRecord('second', [{ type: 'reasoning', text: 'Build it' },
+      { type: 'tool_call', toolName: 'bash', callId: 'build', arguments: { mainCommand: 'cargo' } },
+      { type: 'tool_call', toolName: 'report_implementation_progress', callId: 'internal' }], { output_tokens: 300, duration_ms: 3000 }),
+    { id: 'build-result', role: 'tool', content: [{ type: 'tool_result', callId: 'build', isError: true, output: 'Failure', metadata: { refused_message_id: 'refused' } }] },
+  ];
+  const before = structuredClone(records);
+  for (const record of records) { Object.freeze(record.content); Object.freeze(record); }
+  Object.freeze(records);
+  const rows = activityRows(records, true);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].record.id, 'first');
+  assert.equal(rows[0].bundled, true);
+  assert.deepEqual(rows[0].record.content, records.flatMap(record => record.content));
+  const entries = visibleActivity(rows[0].record.content);
+  assert.equal(entries.length, 5);
+  assert.deepEqual(entries.map(part => part.toolName || part.type), ['reasoning', 'read', 'grep', 'reasoning', 'bash']);
+  assert.equal(statistics(undefined, rows[0].record.model_call), '68.0 tokens/s');
+  const results = new Map(rows[0].record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part]));
+  assert.deepEqual(activityKinds(entries.map(part => ({ ...part, kind: part.type, result: results.get(part.callId) }))), ['reasoning', 'read', 'tools', 'refused']);
+  assert.deepEqual(records, before);
+  assert.ok(activityRows(records).every((row, index) => !row.bundled && row.record === records[index]));
+});
+
+test('bundles never cross visible text, user/system records, compaction, recap or lazy history boundaries', () => {
+  const boundaries = [
+    activityRecord('message', [{ type: 'text', text: 'Keep this explanation' }, { type: 'reasoning', text: 'Separate' }]),
+    { ...reasoningRecord('compaction'), compaction: true },
+    { ...reasoningRecord('recap'), recap: true },
+    reasoningRecord('compaction-status-running'),
+    { ...reasoningRecord('user'), role: 'user' },
+    { ...reasoningRecord('system'), role: 'system' },
+    { id: 'summary', role: 'activity', content: [], count: 2, kinds: ['read'] },
+    { ...reasoningRecord('image'), images: [{ name: 'screen.png' }] },
+    { ...reasoningRecord('footer'), metadata: { model: 'recorded-model', duration_ms: 2000 } },
+    activityRecord('unknown', [{ type: 'future-visible-content' }]),
+  ];
+  for (const boundary of boundaries) {
+    const rows = activityRows([reasoningRecord('before'), boundary, reasoningRecord('after')], true);
+    assert.deepEqual(rows.map(row => row.bundled), [true, false, true], boundary.id);
+    assert.equal(rows[1].record, boundary);
+  }
+});
+
+test('live bundles keep their first identity, recompute measured rates and do not invent empty activity', () => {
+  const first = activityRecord('stable', [{ type: 'reasoning', text: 'Start' }]);
+  assert.equal(activityRows([first], true)[0].record.model_call, undefined);
+  const updated = { ...first, model_call: { output_tokens: 50, duration_ms: 1000 } };
+  const rows = activityRows([updated, reasoningRecord('next')], true);
+  assert.equal(rows[0].record.id, first.id);
+  assert.equal(visibleActivity(rows[0].record.content).length, 2);
+  assert.equal(statistics(undefined, rows[0].record.model_call), '50.0 tokens/s');
+  const empty = activityRecord('empty', [{ type: 'tool_call', toolName: 'complete_implementation_step' }]);
+  assert.equal(activityRows([empty], true)[0].record, empty);
+  assert.equal(activityRows([empty], true)[0].bundled, false);
 });
 test('whole-document syntax retains multiline lexical context and never trusts source HTML', () => {
   const code = '/* start\n<script>unsafe</script>\nend */\nconst value = "text";';

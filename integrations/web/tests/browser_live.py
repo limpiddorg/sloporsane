@@ -112,6 +112,8 @@ async def smoke(packaged=False, docker_image=None):
         seed = work / 'seed.json'
         messages = [{'id': f'm{index}', 'role': 'user' if index % 2 == 0 else 'assistant',
                      'content': [{'type': 'text', 'text': f'Saved message {index}'}]} for index in range(50)]
+        messages[44]['metadata'] = {'mode': 'sane'}
+        messages[46]['metadata'] = {'mode': 'slop'}
         messages[-1]['content'][0]['text'] += '\n\n<script>window.pwned = true</script>'
         image = {'id': 'img-audit', 'mime': 'image/png', 'name': 'screenshot.png', 'origin': 'file',
                  'data': 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='}
@@ -252,22 +254,22 @@ async def smoke(packaged=False, docker_image=None):
                     assert await settings.evaluate("node => node.matches(':modal')")
                     after_modal = await page.locator('.chat-composer').bounding_box()
                     assert after_modal == before_modal, (before_modal, after_modal)
-                    # Quiet settings values remain keyboard-operable inside the modal.
-                    provider_selector = settings.get_by_role('button', name='Provider', exact=True)
-                    await expect(provider_selector).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
-                    await expect(provider_selector).to_have_css('border-top-color', 'rgba(0, 0, 0, 0)')
+                    # Categorized settings keep navigation and native keyboard semantics.
+                    await expect(settings.get_by_role('button', name='General', exact=True)).to_have_attribute('aria-current', 'page')
                     await expect(settings.get_by_label('API key', exact=True)).to_have_count(0)
                     await expect(settings).to_have_css('opacity', '1')
                     await page.screenshot(path=str(artifacts / 'live-settings-minimal.png'), full_page=True)
+                    await settings.get_by_role('button', name='Connections', exact=True).click()
                     await settings.get_by_role('button', name='Connect provider', exact=True).click()
-                    await expect(settings.get_by_label('API key', exact=True)).to_have_css('border-top-color', 'rgba(0, 0, 0, 0)')
+                    await expect(settings.get_by_label('API key', exact=True)).to_have_attribute('type', 'password')
+                    provider_selector = settings.get_by_role('button', name='Provider', exact=True)
+                    await expect(provider_selector).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
                     await provider_selector.press('ArrowDown')
                     await expect(page.get_by_role('listbox', name='Provider', exact=True)).to_be_visible()
                     await page.keyboard.press('Escape')
                     await expect(provider_selector).to_be_focused()
                     await expect(settings).to_be_visible()
-                    for label in ('Connect API key', 'Select model', 'Next level', 'Release connection'):
-                        await expect(settings.get_by_role('button', name=label, exact=True)).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+                    await expect(settings.get_by_role('button', name='Release connection', exact=True)).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
                     await expect(settings.locator('.settings-workspace')).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
                     for _ in range(14):
                         await page.keyboard.press('Tab')
@@ -284,6 +286,7 @@ async def smoke(packaged=False, docker_image=None):
                     await menu.get_by_role('menuitem', name='Settings', exact=True).click()
                     await expect(settings).to_be_visible()
                     await expect(settings.get_by_label('API key', exact=True)).to_have_count(0)
+                    await settings.get_by_role('button', name='Connections', exact=True).click()
                     await settings.get_by_role('button', name='Connect provider', exact=True).click()
                     await expect(settings.get_by_label('API key', exact=True)).to_have_value('')
                     await expect(settings).to_have_css('opacity', '1')
@@ -304,6 +307,12 @@ async def smoke(packaged=False, docker_image=None):
                     image_only = page.locator('[data-message-id="m46"]')
                     await expect(image_only.get_by_role('list', name='Image attachments')).to_contain_text('screenshot.png')
                     await expect(image_only).to_contain_text('You')
+                    for index, recorded_mode in ((44, 'Sane'), (46, 'Slop')):
+                        for message in (index, index + 1):
+                            await expect(page.locator(f'[data-message-id="m{message}"] > .conversation-message > strong')
+                                         .get_by_role('img', name=recorded_mode, exact=True)).to_have_count(1)
+                    await expect(page.locator('[data-message-id="m48"] .mode-glyph')).to_have_count(0)
+                    await expect(page.locator('[data-message-id="m49"] .mode-glyph')).to_have_count(0)
                     await expect(page.locator('[data-message-id="m47"]')).to_contain_text('<img src=https://invalid.example/audit>')
                     await expect(page.locator('.conversation-record img')).to_have_count(0)
                     assert not await page.evaluate('window.pwned === true')
@@ -364,6 +373,7 @@ async def smoke(packaged=False, docker_image=None):
                     await peer.send({'type': 'session.attach', 'requestId': 'occupied', 'sessionId': session_id})
                     assert (await peer.receive())['type'] == 'request.failed'
                     await page.get_by_role('button', name='Settings', exact=True).click()
+                    await settings.get_by_role('button', name='Connections', exact=True).click()
                     await page.get_by_role('button', name='Release connection').click()
                     await page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
                     await expect(page.get_by_role('button', name='Reconnect')).to_be_visible()
@@ -482,9 +492,9 @@ async def smoke(packaged=False, docker_image=None):
                     version_reads = sum(item['type'] == 'implementation.history' for item in sent)
                     await page.locator('.live-step-menu .live-step').first.focus()
                     await page.keyboard.press('Tab')
-                    await expect(page.locator('.review-floating')).to_be_visible()
-                    await expect(page.locator('.floating-review-position')).to_have_css('position', 'absolute')
-                    await expect(page.locator('.review-floating .mode-label')).to_have_count(0)
+                    await expect(page.locator('.live-review')).to_be_visible()
+                    await expect(page.locator('.review-dock')).to_have_css('position', 'relative')
+                    await expect(page.locator('.live-review .mode-label')).to_have_count(0)
                     await expect(page.get_by_text('Review is read-only. Corrections require explicit acceptance.', exact=True)).to_have_count(0)
                     provider.review_ready = asyncio.Event()
                     await page.get_by_label('Review draft', exact=True).fill('Review the whole step before import.')
@@ -514,12 +524,17 @@ async def smoke(packaged=False, docker_image=None):
                     await tree.locator('[data-path="feature.txt"]').click()
                     await expect(page.get_by_role('region', name='Historical diff')).to_be_visible()
                     await expect(page.locator('pre[aria-label="Historical patch"]')).to_contain_text('+Created in an isolated implementation.')
-                    await page.get_by_role('button', name='Read full explanation', exact=True).click()
+                    requests_before_explanation = len(sent)
+                    await page.get_by_role('button', name='Expand explanation', exact=True).click()
                     await expect(page.locator('.full-explanation')).to_contain_text('fixture')
-                    await page.get_by_role('button', name='Hide explanation', exact=True).click()
-                    await expect(page.get_by_label('Diff description', exact=True)).to_have_count(0)
                     await page.keyboard.press('e')
+                    await expect(page.locator('.full-explanation')).to_be_visible()
+                    await page.get_by_role('button', name='Collapse explanation', exact=True).click()
+                    await expect(page.locator('.full-explanation')).to_have_count(0)
+                    await page.keyboard.press('E')
                     await expect(page.get_by_label('Diff description', exact=True)).to_be_visible()
+                    await expect(page.locator('.diff-explanation-toggle')).to_have_attribute('aria-expanded', 'false')
+                    assert not any(item['type'].startswith('implementation.') for item in sent[requests_before_explanation:]), 'Expanding the explanation uses only preserved text'
                     requests_before_layout = len(sent)
                     await page.get_by_role('tab', name='Side by side', exact=True).click()
                     await expect(page.locator('pre[aria-label="Before"]')).to_be_visible()
@@ -535,8 +550,8 @@ async def smoke(packaged=False, docker_image=None):
                     await page.get_by_label('Review draft', exact=True).fill('Keep this unsent review draft.')
                     before_cancel = len(sent)
                     await page.get_by_label('Review draft', exact=True).press('Escape')
-                    await expect(page.get_by_role('button', name='Cancel review response', exact=True)).to_be_enabled()
-                    assert any(item['type'] == 'implementation.review.cancel' for item in sent[before_cancel:])
+                    await expect(page.get_by_role('button', name='Cancel review response', exact=True)).to_have_count(0)
+                    assert not any(item['type'] == 'implementation.review.cancel' for item in sent[before_cancel:])
                     assert not any(item['type'] == 'implementation.review' for item in sent[before_cancel:]), 'The secondary composer action must not submit the draft'
                     await expect(page.get_by_label('Review draft', exact=True)).to_have_value('Keep this unsent review draft.')
                     await page.screenshot(path=str(artifacts / 'live-implementation.png'), full_page=True)
@@ -613,8 +628,20 @@ async def smoke(packaged=False, docker_image=None):
                         await page.screenshot(path=str(artifacts / 'validation-failure.png'), full_page=True)
                         raise
                     assert (project / 'feature.txt').read_text() == 'Created in an isolated implementation.\n'
-                    await page.get_by_role('tab', name='Discussion', exact=True).click()
+                    finish = page.get_by_role('button', name='Finish implementation', exact=True)
+                    await expect(page.get_by_role('button', name='Conclusion', exact=True)).to_have_attribute('aria-pressed', 'true')
+                    await expect(finish).to_be_enabled()
+                    await expect(finish).to_be_focused()
+                    await expect(finish.locator('.implement-glow')).to_have_count(1)
+                    implementation_id = next(item['sessionId'] for item in reversed(sent) if item['type'] == 'implementation.validate')
+                    checkout = work / 'data/sos/worktrees' / implementation_id
+                    assert checkout.is_dir()
+                    closes = sum(item['type'] == 'implementation.close' for item in sent)
+                    await finish.press('Enter')
                     await expect(page.get_by_label('Discussion draft', exact=True)).to_be_enabled(timeout=15000)
+                    assert sum(item['type'] == 'implementation.close' for item in sent) == closes + 1
+                    assert not checkout.exists(), 'Finish must close the isolated checkout after human validation'
+                    assert (project / 'feature.txt').read_text() == 'Created in an isolated implementation.\n'
                     assert provider.construction == 1, 'Refresh must never restart accepted construction'
                     assert not errors, errors
                     await browser.close()

@@ -19,3 +19,6 @@
   <div class="dialog-actions"><Button onclick={() => answer(false)}>Cancel</Button><Button variant="primary" onclick={() => answer(true)}>Continue</Button></div>
   </div></div>
 </dialog>
+<style>
+  p { white-space: pre-line; overflow-wrap: anywhere; }
+</style>

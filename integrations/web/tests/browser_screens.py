@@ -1,6 +1,8 @@
 """Screen gallery assertions, run by browser_design_system with its isolated Vite."""
 from playwright.async_api import expect
 from browser_screen_features import check_feature_screens
+from browser_layout import check_layout
+from browser_settings import check_settings
 
 
 async def check_screens(page, url, artifacts):
@@ -36,7 +38,7 @@ async def check_screens(page, url, artifacts):
         await page.wait_for_function("!document.getAnimations().some(a => a.effect.getTiming().iterations !== Infinity)")
 
         async def layout():
-            return await page.evaluate("""() => ['.chat-composer', '.workspace-waves', '.reading-pane', '.review-floating', '.review-thread',
+            return await page.evaluate("""() => ['.chat-composer', '.workspace-waves', '.reading-pane', '.live-review', '.review-thread',
                 '.composer', '#live-draft', '#live-review-draft'].flatMap(selector => {
                   const node = document.querySelector(selector);
                   return node ? [{ selector, box: node.getBoundingClientRect().toJSON(), scroll: [node.scrollTop, node.scrollLeft] }] : [];
@@ -91,24 +93,24 @@ async def check_screens(page, url, artifacts):
         controls = await review.locator('.composer-actions').bounding_box()
         send = await review.get_by_role('button', name='Send', exact=True).bounding_box()
         cancel = review.get_by_role('button', name='Cancel review response', exact=True)
-        await expect(cancel).to_have_attribute('type', 'button')
-        cancel_box = await cancel.bounding_box()
+        await expect(cancel).to_have_count(0)
         assert thread['y'] - header['y'] - header['height'] == 12
         assert composer['y'] - thread['y'] - thread['height'] == 12
         assert field['y'] - label['y'] - label['height'] == 8
         assert controls['y'] - field['y'] - field['height'] == 8
-        assert cancel_box['y'] == send['y'] and send['x'] - cancel_box['x'] - cancel_box['width'] == 8
         assert thread['height'] >= 60, thread
         bounds = await review.bounding_box()
-        if await page.locator('.floating-review-position').evaluate("node => getComputedStyle(node).position === 'absolute'"):
-            inspection = await page.locator('.live-inspection').bounding_box()
-            assert abs(inspection['y'] + inspection['height'] - bounds['y'] - bounds['height'] - 32) < 1
-        assert abs(send['x'] + send['width'] - bounds['x'] - bounds['width'] + 17) < 1
-        assert abs(send['y'] + send['height'] - bounds['y'] - bounds['height'] + 17) < 1
+        assert abs(send['x'] + send['width'] - bounds['x'] - bounds['width'] + 16) < 1
+        assert abs(send['y'] + send['height'] - bounds['y'] - bounds['height'] + 16) < 1
+        await expect(review.locator('.plain-message').first).to_have_css('font-size', '14px')
 
     for index, name in enumerate(names):
         await select(name)
         assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), name
+        assert await page.locator('.screen-stage .statistics, .screen-stage time, .screen-stage .menu-statistics').evaluate_all("""nodes => nodes.every(node => {
+            const style = getComputedStyle(node);
+            return style.fontFamily === style.getPropertyValue('--font-code').trim();
+        })"""), f'Non-monospace indicator: {name}'
         await expect(page.locator('.implementation-main > .inspection-header')).to_have_count(0)
         await expect(page.get_by_text('Technical checks do not replace human validation.', exact=True)).to_have_count(0)
         if name == 'Historical implementation':
@@ -258,21 +260,21 @@ async def check_screens(page, url, artifacts):
     await select('Sane · Human review')
     await page.get_by_role('button', name='Toggle review', exact=True).click()
     await expect(page.get_by_role('heading', name='Read-only review')).to_be_visible()
-    await expect(page.locator('.floating-review-position')).to_have_css('position', 'absolute')
+    await expect(page.locator('.review-dock')).to_have_css('position', 'relative')
     await expect(page.locator('.live-implementation-content .live-review')).to_have_count(0)
     await expect(page.locator('.review-context')).to_have_count(0)
     await review_spacing()
-    box = await page.locator('.floating-review-position').bounding_box()
+    box = await page.locator('.review-dock').bounding_box()
     inspection = await page.locator('.live-inspection').bounding_box()
-    assert abs(box['x'] + box['width'] / 2 - inspection['x'] - inspection['width'] / 2) < 1
-    assert box['width'] == 640 and box['y'] > inspection['y'] + inspection['height'] / 3
+    assert abs(box['x'] + box['width'] - inspection['x'] - inspection['width']) < 1
+    assert box['width'] >= 320 and box['height'] == inspection['height']
     await page.get_by_label('Review draft', exact=True).fill('Keep this step review draft.')
-    await page.locator('.review-thread').evaluate('node => node.scrollTop = node.scrollHeight')
+    await page.locator('.review-thread .reading-pane').evaluate('node => node.scrollTop = node.scrollHeight')
     await screenshot('review-proposal.png')
     await page.locator('.live-implementation-content').evaluate('node => node.scrollTop = node.scrollHeight')
     last_section = await page.locator('.technical-validation').bounding_box()
-    assert last_section['y'] + last_section['height'] <= box['y'], (last_section, box)
-    assert await page.locator('.floating-review-position').bounding_box() == box, 'Review stays anchored while step content scrolls'
+    assert last_section['x'] + last_section['width'] <= box['x'], (last_section, box)
+    assert await page.locator('.review-dock').bounding_box() == box, 'Review stays anchored while step content scrolls'
     await page.get_by_role('button', name='Close review', exact=True).click()
     await expect(page.get_by_role('button', name='Toggle review', exact=True)).to_be_focused()
     await page.get_by_role('button', name='Toggle review', exact=True).click()
@@ -335,6 +337,7 @@ async def check_screens(page, url, artifacts):
     await expect(description).to_have_css('white-space', 'nowrap')
     await expect(description).to_have_css('text-overflow', 'ellipsis')
     assert await description.evaluate("node => node.clientHeight === parseFloat(getComputedStyle(node).lineHeight) && node.title === node.textContent")
+    assert await page.locator('.diff-view-toolbar').evaluate('node => node.clientHeight === parseFloat(getComputedStyle(node).getPropertyValue("--control-height"))')
     code = await page.locator('pre[aria-label="Historical patch"]').bounding_box()
     inspection = await page.locator('.diff-inspection').bounding_box()
     main = await page.locator('.implementation-main').bounding_box()
@@ -342,6 +345,25 @@ async def check_screens(page, url, artifacts):
     assert code['height'] > inspection['height'] * .8, (code, inspection)
     assert abs(code['y'] + code['height'] - inspection['y'] - inspection['height']) < 3
     await screenshot('code-diff.png')
+    for label in ('E Toggle explanation', 'Hide explanation', 'Show explanation', 'Read full explanation'):
+        await expect(page.get_by_text(label, exact=True)).to_have_count(0)
+    toggle = page.locator('.diff-explanation-toggle')
+    await expect(toggle).to_have_accessible_name('Expand explanation')
+    await expect(toggle).to_have_text('')
+    await expect(toggle).to_have_attribute('aria-expanded', 'false')
+    await toggle.press('Enter')
+    await expect(toggle).to_have_accessible_name('Collapse explanation')
+    await expect(toggle).to_have_attribute('aria-expanded', 'true')
+    await expect(page.locator('.full-explanation')).to_be_visible()
+    assert await toggle.get_attribute('aria-controls') == await page.locator('.full-explanation').get_attribute('id')
+    await expect(description).to_be_visible()
+    await screenshot('code-explanation-expanded.png')
+    await toggle.press('Space')
+    await expect(toggle).to_have_attribute('aria-expanded', 'false')
+    await expect(page.locator('.full-explanation')).to_have_count(0)
+    await expect(description).to_be_visible()
+    await toggle.press('Tab')
+    await expect(page.get_by_role('tab', name='Unified', exact=True)).to_be_focused()
     await page.get_by_role('tab', name='Unified', exact=True).press('ArrowRight')
     await expect(page.get_by_role('tab', name='Side by side', exact=True)).to_be_focused()
     await expect(page.get_by_role('tab', name='Side by side', exact=True)).to_have_attribute('aria-selected', 'true')
@@ -375,11 +397,11 @@ async def check_screens(page, url, artifacts):
     await expect(page.get_by_role('tab', name='Unified', exact=True)).to_be_focused()
     await expect(page.locator('pre[aria-label="Historical patch"]')).to_contain_text('+from search import search')
     await select('Code · Diff with review')
-    await expect(page.locator('.review-floating')).to_be_visible()
-    box = await page.locator('.floating-review-position').bounding_box()
+    await expect(page.locator('.live-review')).to_be_visible()
+    box = await page.locator('.review-dock').bounding_box()
     inspection = await page.locator('.diff-inspection').bounding_box()
-    assert abs(box['x'] + box['width'] / 2 - inspection['x'] - inspection['width'] / 2) < 1
-    assert box['y'] > inspection['y'] + inspection['height'] / 3
+    assert inspection['x'] + inspection['width'] <= box['x']
+    assert box['height'] >= inspection['height']
     await page.get_by_label('Review draft', exact=True).fill('Explain the selected diff without changing it.')
     await tree.locator('[data-path="tests/test_search.py"]').click()
     await expect(page.get_by_label('Review draft', exact=True)).to_be_focused()
@@ -388,26 +410,26 @@ async def check_screens(page, url, artifacts):
     await expect(page.get_by_label('Review draft', exact=True)).to_have_value('Explain the selected diff without changing it.')
     await review_spacing()
     await screenshot('code-diff-review.png')
-    await page.locator('.review-thread').evaluate('node => node.scrollTop = node.scrollHeight')
+    await page.locator('.review-thread .reading-pane').evaluate('node => node.scrollTop = node.scrollHeight')
     await expect(page.get_by_role('button', name='Accept corrections', exact=True)).to_be_in_viewport()
-    proposal = page.locator('.review-floating .review-proposal')
+    proposal = page.locator('.live-review .review-proposal')
     text = await proposal.locator('.rich-content').bounding_box()
     actions = await proposal.locator('.review-actions').bounding_box()
     assert actions['y'] - text['y'] - text['height'] == 12
-    await page.locator('.review-floating').screenshot(path=str(artifacts / 'review-spacing-proposal.png'))
+    await page.locator('.live-review').screenshot(path=str(artifacts / 'review-spacing-proposal.png'))
     await page.locator('pre[aria-label="Historical patch"]').evaluate('node => node.scrollTop = node.scrollHeight')
     last_line = await page.locator('.ds-code-line').last.bounding_box()
-    assert last_line['y'] + last_line['height'] <= box['y'], (last_line, box)
+    assert last_line['x'] + last_line['width'] <= box['x'], (last_line, box)
     await page.get_by_role('tab', name='Side by side', exact=True).click()
     await expect(page.get_by_label('Review draft', exact=True)).to_have_value('Explain the selected diff without changing it.')
     # Force real overflow: this short sample fits without scrolling on tall screens.
-    await page.set_viewport_size({'width': 1440, 'height': 700})
+    await page.set_viewport_size({'width': 1440, 'height': 540})
     await review_spacing()
-    box = await page.locator('.floating-review-position').bounding_box()
+    box = await page.locator('.review-dock').bounding_box()
     await page.locator('pre[aria-label="Before"]').evaluate('node => node.scrollTop = node.scrollHeight')
     await page.wait_for_function("(() => { const [a, b] = document.querySelectorAll('.split-code'); return a.scrollTop > 0 && a.scrollTop === b.scrollTop; })()")
     last_line = await page.locator('pre[aria-label="After"] .split-code-line').last.bounding_box()
-    assert last_line['y'] + last_line['height'] <= box['y'], (last_line, box)
+    assert last_line['y'] + last_line['height'] <= box['y'] + box['height'], (last_line, box)
     await screenshot('code-side-by-side-review.png')
     await page.get_by_role('button', name='Close review', exact=True).click()
     await expect(page.get_by_role('button', name='Discuss changes', exact=True)).to_be_focused()
@@ -487,13 +509,15 @@ async def check_screens(page, url, artifacts):
     await page.keyboard.press('ArrowDown')
     await expect(page.locator('.live-part').first).to_be_focused()
     await expect(page.get_by_role('region', name='Historical diff')).to_be_visible()
-    await expect(page.get_by_role('button', name='E Toggle explanation', exact=True)).to_have_count(0)
+    await expect(page.get_by_text('E Toggle explanation', exact=True)).to_have_count(0)
     await page.keyboard.press('e')
-    await expect(page.get_by_label('Diff description', exact=True)).to_have_count(0)
+    await expect(page.get_by_label('Diff description', exact=True)).to_be_visible()
+    await expect(page.locator('.diff-explanation-toggle')).to_have_attribute('aria-expanded', 'false')
     await page.keyboard.press('ArrowRight')
-    await expect(page.get_by_label('Diff description', exact=True)).to_have_count(0)
+    await expect(page.get_by_label('Diff description', exact=True)).to_be_visible()
     await page.keyboard.press('E')
     await expect(page.get_by_label('Diff description', exact=True)).to_be_visible()
+    await expect(page.locator('.diff-explanation-toggle')).to_have_attribute('aria-expanded', 'false')
     await page.keyboard.press('Tab')
     await expect(page.get_by_role('region', name='Step review')).to_be_visible()
     # Proposals own left/right, even from the strictly empty review field.
@@ -546,7 +570,7 @@ async def check_screens(page, url, artifacts):
     await page.keyboard.press('ArrowRight')
     await expect(page.get_by_role('button', name='Deny and cancel', exact=True)).to_be_focused()
     await page.keyboard.press('ArrowRight')
-    await expect(page.get_by_role('button', name='Always for displayed scopes', exact=True)).to_be_focused()
+    await expect(page.get_by_role('button', name='Remember approval…', exact=True)).to_be_focused()
     await page.keyboard.press('Enter')
     confirm = page.get_by_role('dialog', name='Confirm action')
     await expect(confirm).to_be_visible()
@@ -584,6 +608,7 @@ async def check_screens(page, url, artifacts):
     await shortcuts.check()
     await expect(page.locator('.keyboard-help')).to_be_visible()
     await screenshot('settings-minimal.png')
+    await dialog.get_by_role('button', name='Connections', exact=True).click()
     await dialog.get_by_role('button', name='Connect provider', exact=True).click()
     await dialog.get_by_label('API key', exact=True).fill('synthetic-unsent-value')
     await dialog.get_by_role('button', name='Connect provider', exact=True).click()
@@ -618,7 +643,7 @@ async def check_screens(page, url, artifacts):
         if name == 'Sane · Human review':
             await page.get_by_role('button', name='Toggle review', exact=True).click()
             await expect(page.get_by_label('Review draft', exact=True)).to_be_in_viewport()
-            await expect(page.locator('.floating-review-position')).to_have_css('position', 'static')
+            await expect(page.locator('.live-implementation-content')).not_to_be_visible()
             await review_spacing()
             await screenshot('step-review-mobile.png')
             await command_layout('Review draft', 'command-suggestions-review-mobile.png')
@@ -636,6 +661,14 @@ async def check_screens(page, url, artifacts):
             assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             description = page.get_by_label('Diff description', exact=True)
             assert await description.evaluate("node => node.clientHeight === parseFloat(getComputedStyle(node).lineHeight)")
+            await page.get_by_role('button', name='Expand explanation', exact=True).click()
+            await expect(page.locator('.full-explanation')).to_be_in_viewport()
+            await expect(description).to_be_visible()
+            assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            await screenshot('code-explanation-expanded-mobile.png')
+            await page.get_by_role('button', name='Collapse explanation', exact=True).click()
             await screenshot('code-side-by-side-mobile.png')
     await page.set_viewport_size({'width': 1440, 'height': 1000})
     await check_feature_screens(page, url, artifacts)
+    await check_layout(page, url, artifacts)
+    await check_settings(page, url, artifacts)

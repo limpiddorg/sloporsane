@@ -103,9 +103,17 @@ async def smoke(image):
                             break
                 async with client.ws_connect(origin + '/sos?client=' + identity, headers={'Origin': origin}) as socket:
                     await socket.receive_json(timeout=5)
+                    # A brief reader pause must not close a healthy Docker socket
+                    # simply because more than eight frames accumulate.
+                    for index in range(192):
+                        writers[0].write((json.dumps({'type': 'provider.message_arrived', 'index': index,
+                                                     'padding': 'x' * 65536}) + '\n').encode())
+                        await writers[0].drain()
+                    for index in range(192):
+                        assert (await socket.receive_json(timeout=10))['index'] == index
                     await socket.send_json({'type': 'integration.close'})
                     await socket.receive(timeout=5)
-                print('Docker image smoke passed: real container, static assets, mutual TLS, Unix protocol, reload and detached heartbeats.')
+                print('Docker image smoke passed: real container, static assets, mutual TLS, Unix protocol, reload, live burst and detached heartbeats.')
                 launch = next((work / 'state/sos/web').glob('launch-*'))
                 container_name = 'sos-web-' + launch.name
                 # Kill only the attached CLI after HTTP readiness, not the launcher or container.

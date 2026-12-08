@@ -8,18 +8,18 @@
   import RetryStatus from './RetryStatus.svelte';
   import ModeGlyph from './ModeGlyph.svelte';
   import { statistics } from './statistics';
-  import { activityKinds } from './activity';
+  import { activityKinds, activityRows, visibleActivity } from './activity';
   import { appear } from './ui/motion';
   import { renderMarkdown, textContent } from './markdown';
   import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
   import type { Mode } from './protocol';
-  let { records, info = {}, connection, sessionId, readonly = false, animate = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {} }: {
+  let { records, info = {}, connection, sessionId, readonly = false, animate = false, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {} }: {
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; readonly?: boolean;
     onobjective?: (id: string, branch: string, auto: boolean) => void;
-    animate?: boolean;
+    animate?: boolean; bundleActivities?: boolean;
     threads?: Record<string, SideThread>; expandedThreads?: string[]; onbtw?: (id: string) => void;
   } = $props();
-  const internal = new Set(['report_implementation_progress', 'complete_implementation_step', 'submit_objective_plan', 'patch_objective_plan', 'submit_implementation_plan']);
+  let rows = $derived(activityRows(records, bundleActivities));
   // Assistant replies inherit the mode recorded on the user message that started their turn.
   let modes = $derived.by(() => {
     const result = new Map<string, Mode>();
@@ -34,7 +34,8 @@
 </script>
 
 <div class="conversation">
-  {#each records as record (`${sessionId}/${record.id}`)}
+  {#each rows as row (`${sessionId}/${row.record.id}`)}
+    {@const record = row.record}
     {@const turn = (info.objective_plan_turns ?? []).find((item: Payload) => item.message_id === record.id)}
     {@const plan = turn && (info.objective_plans ?? []).find((item: Payload) => item.id === turn.objective_id)}
     {@const branch = plan && (info.implementation_branches ?? []).find((item: Payload) => item.objective_id === plan.id)}
@@ -44,7 +45,12 @@
       {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
         {#if textContent(record) || record.images?.length}
           <article class="conversation-message" class:user-message={record.role === 'user'} in:appear={{ enabled: animate }}>
-            <strong>{#if record.role === 'user'}You{:else if record.recap}Conversation Recap{:else if record.compaction}Compaction{:else}{#if modes.has(record.id)}<ModeGlyph mode={modes.get(record.id)!} />{/if}Assistant{/if}</strong>
+            <strong>
+              {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}You
+              {:else if record.recap}Conversation Recap
+              {:else if record.compaction}Compaction
+              {:else}{#if modes.has(record.id)}<ModeGlyph mode={modes.get(record.id)!} />{/if}Assistant{/if}
+            </strong>
             {#if textContent(record)}
               {#if record.role === 'user'}<p class="plain-message">{textContent(record)}</p>
               {:else}<SafeContent html={renderMarkdown(textContent(record))} />{/if}
@@ -58,8 +64,10 @@
             {/if}
           </article>
         {/if}
-        {@const activity = record.content.filter(part => part.type === 'reasoning' || (part.type === 'tool_call' && !internal.has(part.toolName)))}
-        {#if activity.length}<Disclosure class="live-activity" title={`Activity · ${activity.length}`}>
+        {@const activity = visibleActivity(record.content)}
+        {@const rate = row.bundled ? statistics(undefined, record.model_call) : ''}
+        {#if activity.length}<Disclosure class="live-activity">
+          {#snippet title()}Activity · {activity.length}{#if rate}{' · '}<span class="statistics">{rate}</span>{/if}{/snippet}
           {#snippet indicators()}<ActivityIndicators kinds={activityKinds(activity.map(part => ({ ...part, kind: part.type, result: results.get(part.callId) })))} />{/snippet}
           {#each activity as part}
             {#if part.type === 'reasoning'}<Disclosure class="activity-reasoning" title="Reasoning"><SafeContent html={renderMarkdown(part.text ?? '')} /></Disclosure>
@@ -71,7 +79,7 @@
             {/if}
           {/each}
         </Disclosure>{/if}
-        {#if record.model_call}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
+        {#if record.model_call && !row.bundled}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}
           <Disclosure class="live-objective" title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
             {#if plan.objective_stack}<p class="secondary">{plan.objective_stack}</p>{/if}
@@ -84,7 +92,7 @@
             {/if}
           </Disclosure>
         {/if}
-        {#if record.metadata?.model}<p class="message-footer secondary">{record.metadata.model} · {record.metadata.reasoning} · {statistics(record.metadata.duration_ms, null)}</p>{/if}
+        {#if record.metadata?.model}<p class="message-footer secondary">{record.metadata.model} · {record.metadata.reasoning} · <span class="statistics">{statistics(record.metadata.duration_ms, null)}</span></p>{/if}
       {/if}
       {#each Object.values(threads).filter(item => item.branch.anchor === record.id) as thread (thread.branch.id)}
         <div class:btw-nested={!thread.branch.standalone} data-btw-id={thread.branch.id}>

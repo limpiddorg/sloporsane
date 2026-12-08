@@ -2,22 +2,35 @@
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import type { ReadingPosition } from './workspace-memory.svelte';
   import { numeric } from './ui/motion';
+  import Button from './Button.svelte';
   let { viewKey, positions, label = 'Conversation history', followLatest = true,
-    hasOlder = false, hasNewer = false, loadPage, children }: {
+    hasOlder = false, hasNewer = false, loadPage, children, showJump = false }: {
     viewKey: string; positions: Map<string, ReadingPosition>; label?: string; followLatest?: boolean; children: Snippet;
     hasOlder?: boolean; hasNewer?: boolean; loadPage?: (direction: 'before' | 'after') => Promise<boolean>;
+    showJump?: boolean;
   } = $props();
   let viewport: HTMLDivElement;
   let body: HTMLDivElement;
   let active = '';
   let restoring = false;
-  let following = true;
+  let following = $state(true);
   let loading = $state(false);
   let lastTop = 0;
 
+  export function jumpToLatest() {
+    if (!viewport || !active) return;
+    following = followLatest;
+    viewport.scrollTop = viewport.scrollHeight;
+    lastTop = viewport.scrollTop;
+    positions.set(active, { top: lastTop, following });
+  }
+
   function remember(fromScroll = false) {
-    if (!viewport || !active || restoring) return;
+    // Teardown can run after removal; an empty detached viewport is not "at bottom".
+    if (!viewport?.isConnected || !viewport.clientHeight || !active || restoring) return;
     const direction = viewport.scrollTop < lastTop ? -1 : viewport.scrollTop > lastTop ? 1 : 0;
+    // A queued programmatic scroll can arrive after the next response has grown.
+    if (fromScroll && !direction) return;
     lastTop = viewport.scrollTop;
     following = followLatest && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < numeric(viewport, 'scroll-follow-threshold', 24);
     positions.set(active, { top: viewport.scrollTop, following });
@@ -78,9 +91,10 @@
   });
   onMount(() => {
     const observer = new ResizeObserver(() => {
-      if (!restoring && following) viewport.scrollTop = viewport.scrollHeight;
+      if (!restoring && following && viewport.clientHeight) jumpToLatest();
     });
     observer.observe(body);
+    observer.observe(viewport);
     return () => { remember(); observer.disconnect(); };
   });
 </script>
@@ -89,5 +103,10 @@
 <div class="reading-pane" bind:this={viewport} role="region" aria-label={label} aria-busy={loading} tabindex="0"
   onscroll={() => remember(true)} onwheel={event => boundary(event.deltaY)} onkeydown={keydown}>
   <div class="reading-body" bind:this={body}>{@render children()}</div>
+  {#if showJump && !following && followLatest}<div class="reading-jump"><Button onclick={jumpToLatest}>Jump to latest</Button></div>{/if}
   {#if loading}<span class="history-loading" role="status">Loading history…</span>{/if}
 </div>
+<style>
+  .reading-jump { position: sticky; bottom: var(--space-3); height: 0; display: flex; justify-content: flex-end; overflow-anchor: none; z-index: var(--z-sticky); }
+  .reading-jump :global(button) { transform: translateY(-100%); box-shadow: var(--shadow-sm); }
+</style>

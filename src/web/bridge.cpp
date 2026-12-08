@@ -32,8 +32,9 @@ net::awaitable<void> Browser::accept(const http::request<http::string_body>& req
     websocket.set_option(ws::stream_base::timeout{IO_TIMEOUT, 45s, true});
     co_await websocket.async_accept(request, net::use_awaitable);
 }
-void Browser::stop() {
+void Browser::stop(std::string_view reason) {
     if (stopped) return;
+    std::cerr << "[sos-web] " << nowMilliseconds() << ' ' << reason << " (queued frames=" << queue.size() << ", bytes=" << bytes << ")\n";
     stopped = true;
     deadline.cancel();
     boost::system::error_code ignored;
@@ -48,13 +49,16 @@ net::awaitable<std::string> Browser::receive() {
 }
 void Browser::send(std::string text) {
     if (stopped) return;
-    if (queue.size() >= 8 || bytes + text.size() > MAX_QUEUE_BYTES) { stop(); return; }
+    // Short tool/history bursts are not stalled browsers. Bound both memory and
+    // tiny-frame overhead, while the write deadline still rejects a blocked peer.
+    if (queue.size() >= MAX_BROWSER_QUEUE_FRAMES) { stop("Browser queue frame limit exceeded"); return; }
+    if (bytes + text.size() > MAX_QUEUE_BYTES) { stop("Browser queue byte limit exceeded"); return; }
     bytes += text.size();
     queue.push_back(std::move(text));
     if (writing) return;
     writing = true;
     net::co_spawn(websocket.get_executor(), pump(), [self = shared_from_this()](std::exception_ptr error) {
-        if (error) self->stop();
+        if (error) self->stop("WebSocket write failed");
     });
 }
 net::awaitable<void> Browser::pump() {
@@ -65,7 +69,7 @@ net::awaitable<void> Browser::pump() {
         bytes -= text.size();
         deadline.expires_after(IO_TIMEOUT);
         deadline.async_wait([weak = weak_from_this()](boost::system::error_code error) {
-            if (!error) if (auto self = weak.lock()) self->stop();
+            if (!error) if (auto self = weak.lock()) self->stop("WebSocket write timed out");
         });
         co_await websocket.async_write(net::buffer(text), net::use_awaitable);
         deadline.cancel();
@@ -100,7 +104,7 @@ net::awaitable<void> BrowserIntegration::start() {
     if (configured.value("type", "") != "integration.configured") throw std::runtime_error("Cannot configure workspace");
     info = decodeInfo(configured.value("info", Json::object()));
     beast::get_lowest_layer(daemon).expires_never();
-    net::co_spawn(daemon.get_executor(), listen(), [self = shared_from_this()](std::exception_ptr) { self->stop(); });
+    net::co_spawn(daemon.get_executor(), listen(), [self = shared_from_this()](std::exception_ptr) { self->stop("Daemon stream ended or invalid event"); });
 }
 Json BrowserIntegration::live() const {
     return {{"executing", running}, {"startedAt", startedAt}, {"permission", forwarded(permission)}, {"question", forwarded(question)},
@@ -218,7 +222,7 @@ void BrowserIntegration::send(Json value) {
     if (closed) throw std::runtime_error("Daemon connection lost; request outcome unknown");
     auto text = value.dump() + '\n';
     if (text.size() > MAX_FRAME_BYTES || outgoing.size() >= 32 || queuedBytes + text.size() > MAX_QUEUE_BYTES) {
-        stop();
+        stop("Daemon write queue is full");
         throw std::runtime_error("Daemon write queue is full");
     }
     queuedBytes += text.size();
@@ -226,7 +230,7 @@ void BrowserIntegration::send(Json value) {
     if (writing) return;
     writing = true;
     net::co_spawn(daemon.get_executor(), write(), [self = shared_from_this()](std::exception_ptr error) {
-        if (error) self->stop();
+        if (error) self->stop("Daemon write failed");
     });
 }
 net::awaitable<void> BrowserIntegration::write() {
@@ -237,7 +241,7 @@ net::awaitable<void> BrowserIntegration::write() {
         // A separate timer avoids changing the concurrent TLS read deadline.
         net::steady_timer timer(daemon.get_executor(), IO_TIMEOUT);
         timer.async_wait([weak = weak_from_this()](boost::system::error_code error) {
-            if (!error) if (auto self = weak.lock()) self->stop();
+            if (!error) if (auto self = weak.lock()) self->stop("Daemon write timed out");
         });
         co_await net::async_write(daemon, net::buffer(text), net::use_awaitable);
         timer.cancel();
@@ -294,9 +298,11 @@ void BrowserIntegration::release() {
     catch (...) { stop(); }
     if (browser) browser->stop();
 }
-void BrowserIntegration::stop() {
+void BrowserIntegration::stop(std::string_view reason) {
+    if (closed) return;
+    std::cerr << "[sos-web] " << nowMilliseconds() << ' ' << reason << '\n';
     closed = true;
     close(daemon);
-    if (browser) browser->stop();
+    if (browser) browser->stop(reason);
 }
 }

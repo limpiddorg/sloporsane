@@ -16,6 +16,7 @@ h3, h4, .type-subsection { font-size: var(--text-subsection); line-height: var(-
 .type-metadata, .message-footer { color: var(--color-text-muted); font-size: var(--text-metadata); line-height: var(--leading-metadata); }
 .type-indicator { font-size: var(--text-indicator); line-height: var(--leading-indicator); font-weight: var(--font-weight-medium); }
 .statistics, time, progress, .message-footer, .menu-statistics, .code-gutter { font-variant-numeric: tabular-nums; }
+.statistics, time, .menu-statistics { font-family: var(--font-code); }
 code, pre, kbd, .path { font-family: var(--font-code); font-size: var(--text-code); line-height: var(--leading-code); }
 a { color: var(--color-link); text-decoration: underline; text-underline-offset: var(--space-2); }
 .rich-content, .plain-message { font-size: var(--text-conversation); line-height: var(--leading-conversation); overflow-wrap: anywhere; min-width: 0; }

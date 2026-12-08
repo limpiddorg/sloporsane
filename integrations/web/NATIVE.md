@@ -109,8 +109,12 @@ for enforcing its configured network/firewall policy.
 
 Host and Origin are checked before WebSocket upgrade or daemon connection.
 Lifecycle/configuration requests are server-owned, apart from explicit release.
-Frames are limited to 16 MiB. Browser queues allow eight queued frames and 32 MiB,
-plus one frame in flight, with a five-second write timeout. The daemon write queue
+Frames are limited to 16 MiB. Browser queues allow 1,024 queued frames and 32 MiB,
+plus one frame in flight, with a five-second write timeout. Short tool/history
+bursts can accumulate without being mistaken for a stalled browser; the byte limit
+and write deadline still disconnect a genuinely slow peer without blocking daemon
+heartbeats. Closure logs include a timestamp, cause and queue counts, never message
+contents or credentials. The daemon write queue
 is also bounded. Relay copies use fixed-size buffers and have bounded concurrent
 connections and TLS handshake deadlines. Static serving rejects traversal,
 symlinks and directory listing. CSP allows local scripts/connections only;
@@ -121,6 +125,29 @@ Markdown HTML remains disabled and remote images are not fetched.
 `frontend/src/lib/daemon.ts` validates correlated history fragments and complete
 transfers before replacing visible history. Incomplete transfers fail explicitly;
 mutations reject on disconnection and are never automatically retried.
+The connection notice reports the WebSocket close code. Rejected background reads
+cannot overwrite that diagnosis or introduce stale errors after reconnection.
+A running container or daemon does not imply that a browser WebSocket is connected.
+
+Unexpected socket loss retries automatically with the same tab UUID. The first
+retry waits 500–1,000 ms; exponential backoff with jitter caps the delay at 30 s.
+Only ten seconds of stable, restored connectivity reset the backoff. A single
+attempt owns the socket and timers; `Retry now` replaces a scheduled retry, never
+starts a concurrent handshake. Handshake and snapshot deadlines are 15 s and 30 s;
+the bridge's wait for a manual summary is respected. Loopback recovery does not
+depend on `navigator.onLine`. Release, page unload and disposal stop retries, as do
+normal closure, explicit protocol/policy rejection and malformed snapshots.
+Pre-upgrade HTTP failures are opaque to the WebSocket API and therefore remain
+retryable transport failures; the browser cannot diagnose them as protocol errors.
+
+The last snapshot and local drafts remain mounted while disconnected. Mutations
+stay blocked until a complete correlated bridge snapshot (and, for Implement,
+current review state) has arrived. Rejected pending requests are never queued or
+replayed, including approvals, Bash input, undo/redo and messages. If a restarted
+bridge has lost the previous attachment, the old view remains non-actionable and
+`Resume session` explicitly claims the attachment; recovery never silently starts
+a new conversation or repeats accepted work.
+
 Undo/redo transfers must match the pending navigation request and attached session.
 Their first record restores the draft and is excluded from displayed history;
 captured images are validated before committing either view. Timeouts disconnect

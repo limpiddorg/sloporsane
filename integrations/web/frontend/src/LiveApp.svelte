@@ -11,6 +11,7 @@
   import ResumeDialog from './lib/ResumeDialog.svelte';
   import BtwDialog from './lib/BtwDialog.svelte';
   import BashPromptDialog from './lib/BashPromptDialog.svelte';
+  import PermissionCard from './lib/PermissionCard.svelte';
   import AttachmentDialog from './lib/AttachmentDialog.svelte';
   import RetryStatus from './lib/RetryStatus.svelte';
   import StatusBox from './lib/StatusBox.svelte';
@@ -28,6 +29,7 @@
   import Disclosure from './lib/ui/Disclosure.svelte';
   import TabBar from './lib/ui/TabBar.svelte';
   import PacePicker from './lib/ui/PacePicker.svelte';
+  import ResizablePanel from './lib/ui/ResizablePanel.svelte';
   import Choice from './lib/ui/Choice.svelte';
   import { confirmAction } from './lib/ui/confirmation.svelte';
   import { modal } from './lib/ui/overlays';
@@ -41,6 +43,7 @@
   import CommandSuggestions from './lib/CommandSuggestions.svelte';
   import { parseCommand } from './lib/commands';
   import { contextUsage } from './lib/context-usage';
+  import { authorizationUrl } from './lib/authorization';
   import { editable, moveChoice, overlayOwnsKeys, pageScroll, type KeyHint } from './lib/keyboard';
   import { DaemonConnection, emptyState } from './lib/daemon';
   import type { LiveState, Payload, RecordMessage } from './lib/daemon';
@@ -54,6 +57,7 @@
     createConnection?: (changed: (state: LiveState) => void) => DaemonConnection;
     initialInspection?: { substep: number; diff: number; review?: boolean };
   } = $props();
+  const questionRecommendationId = $props.id();
   // Source-only previews supply a transport without importing fixtures into the app.
   const connection = untrack(() => createConnection(next => { live = next; }));
   let update = $state<UpdateState>({ enabled: false, phase: 'idle' });
@@ -80,9 +84,12 @@
   let previewPage = $state<Payload>({});
   let previewLoaded = $state(false);
   let pace = $state('step_by_step');
+  let planWidth = $state<number | undefined>();
   let autoObjective: { id: string; branch: string } | null = null;
   let paceDialog: HTMLDialogElement;
   let settings = $state(false);
+  let settingsSection = $state('general');
+  let settingsNotice = $state('');
   let showKeyboardHelp = $state(true);
   let worktreesOpen = $state(false);
   let credentialsOpen = $state(false);
@@ -90,9 +97,16 @@
   let sidebarCollapsed = $state(false);
   let settingsDialog: HTMLDialogElement;
   let provider = $state('openai');
+  let modelProvider = $state('openai');
   let model = $state('');
   let key = $state('');
   let auth = $state<Payload | null>(null);
+  let authUrl = $derived(authorizationUrl(auth?.url));
+  let providerOptions = $derived([
+    { value: 'openai', label: 'OpenAI' }, { value: 'openrouter', label: 'OpenRouter' },
+    ...(live.info.provider && !['openai', 'openrouter'].includes(live.info.provider) ? [{ value: live.info.provider, label: live.info.provider_name || live.info.provider }] : []),
+  ]);
+  let providerName = $derived(providerOptions.find(item => item.value === live.info.provider)?.label || 'Not selected');
   let attachments = $state<Attachment[]>([]);
   let readingFiles = $state(false);
   let fileInput = $state<HTMLInputElement>();
@@ -102,10 +116,13 @@
   let suggestions = $state<CommandSuggestions>();
   let suggestionsOpen = $state(false);
   const positions = new Map();
+  const reviewPositions = new Map();
   const inspectionMemory = new Map<string, Payload>();
   const inspectionPositions = new Map<string, number>();
   let updateBlocked = $derived(updating(update) || (update.phase === 'completed' && update.current?.replace(/^v/, '') !== __SOS_VERSION__.replace(/^v/, '')));
   let ready = $derived(live.connected && !live.restoring && !live.navigating && !busy && !updateBlocked);
+  let connectionLabel = $derived(live.connected ? live.sessionLost ? 'Session needs resuming' : live.restoring ? 'Restoring session…' : 'Connected to sosd' :
+    live.reconnecting ? 'Reconnecting…' : live.connecting ? 'Connecting…' : 'Disconnected');
   let implementing = $derived(!!live.info.implementation_view);
   let frozenDiscussion = $derived(implementing && tab === 'discussion' && (!!live.implementation || live.running));
   let archived = $derived(!!live.info.implementation_archive);
@@ -127,6 +144,7 @@
   let canSend = $derived(ready && !readingFiles && (!!draft.trim() || !!attachments.length));
   let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
+    inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
     [['PgUp/PgDn', 'Scroll'], ...(!frozenDiscussion && !archived && ready ?
@@ -140,6 +158,8 @@
     start();
     updates.resume(); void updates.poll();
     const unsubscribe = connection.subscribe(event => {
+      if (event.type === 'auth.started') auth = event;
+      if (['auth.saved', 'auth.cancelled'].includes(event.type)) auth = null;
       if (event.type === 'btw.accepted') { expandedThreads = [event.branchId]; pendingThread = event.branchId; }
       if (event.type === 'btw.finished' && event.header?.branch?.id === pendingThread) {
         pendingThread = ''; void revealThread(event.header.branch);
@@ -294,6 +314,7 @@
       { sessionId: live.session?.id, pace } : { text: 'Implementation plan request', mode: 'sane', implementation_request: true });
   }
   async function discussion() {
+    if (!ready) return;
     if (!implementing) { tab = 'discussion'; return; }
     if (complete || (archived && !live.info.active_implementation_id) || (!live.implementation && !live.running)) {
       const result = await request(complete && !archived ? 'implementation.close' : 'implementation.view', { sessionId: live.info.discussion_id });
@@ -338,13 +359,30 @@
   async function cancel() {
     if (await confirmAction('Cancel the current execution? Partial effects may already exist.')) void request('execution.cancel');
   }
-  async function saveKey() { const secret = key; key = ''; await request('auth.api', { provider, key: secret }); }
-  async function oauth() { auth = await request('auth.start', { provider: 'openai', method: 'device' }) ?? null; }
-  function openSettings() {
-    provider = live.info.provider || 'openai'; model = ''; key = '';
-    credentialsOpen = !!auth;
-    settings = true; settingsDialog.showModal();
+  async function saveKey() {
+    if (!ready || !key || auth) return;
+    const secret = key; key = ''; settingsNotice = '';
+    if (await request('auth.api', { provider, key: secret })) settingsNotice = 'Credentials saved. Your current model is unchanged.';
+  }
+  async function oauth() {
+    if (!ready || auth) return;
+    key = ''; settingsNotice = '';
+    auth = await request('auth.start', { provider: 'openai', method: 'device' }) ?? null;
+  }
+  async function applyModel() {
+    if (!ready || !model.trim()) return;
+    settingsNotice = '';
+    if (await request('model.select', { provider: modelProvider, model: model.trim() })) { model = ''; settingsNotice = 'Model updated.'; }
+  }
+  function settingsPage(section: string) {
+    settingsSection = section; key = ''; settingsNotice = ''; credentialsOpen = !!auth;
     settingsDialog.querySelector('.settings-body')?.scrollTo(0, 0);
+  }
+  function openSettings() {
+    provider = modelProvider = live.info.provider || 'openai'; model = ''; key = '';
+    auth = live.providerAuth ?? auth;
+    settingsPage(auth ? 'connections' : 'general');
+    settings = true; settingsDialog.showModal();
   }
   async function localCommand(name: string, input = '') {
     if (name === 'connect' || name === 'model') {
@@ -387,6 +425,13 @@
       settingsDialog.close(); connection.release();
     }
   }
+  function questionChoice(option: string | { label: string }) {
+    const label = typeof option === 'string' ? option : option.label;
+    // Protocol 7 carries option labels, not a separate recommendation field.
+    const match = /^(.*?)\s*\(recommended\)\s*$/is.exec(label);
+    const recommended = !!match?.[1].trim();
+    return { label: recommended ? match![1].trimEnd() : label, recommended };
+  }
   async function navigateTurn(direction: 'undo' | 'redo') {
     if (!canNavigateTurn) return;
     if ((draft || attachments.length) && !await confirmAction('Replace the current draft and attachments by navigating this turn?')) return;
@@ -415,13 +460,17 @@
       return;
     }
     if (event.ctrlKey && event.key === 'q') { event.preventDefault(); if (!event.repeat) void disconnect(); return; }
+    if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
     if (live.permission || live.question) {
       const card = document.querySelector(live.permission ? '[aria-label="Permission requested"]' : '[aria-label="Question"]');
       if (!ready || editable(target) || event.ctrlKey) return;
+      if (target.closest('.ds-disclosure-toggle')) return;
+      if (target.closest('.permission-body') && event.key !== 'Escape') return;
+      const actions = card?.querySelector('.actions') ?? null;
       if (['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(event.key)) {
-        event.preventDefault(); moveChoice(card, ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1);
+        event.preventDefault(); moveChoice(actions, ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1);
       } else if (event.key === 'Enter' && !card?.contains(target)) {
-        event.preventDefault(); card?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+        event.preventDefault(); actions?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
       } else if (event.key === 'Escape') {
         event.preventDefault();
         if (live.permission) void request('permission.reply', { permissionId: live.permission.permissionId, decision: 'no' });
@@ -470,59 +519,106 @@
         <Icon name="close" />
       </button>
     </header>
-    <div class="settings-resize" use:resize={{ throttle: false }}><div class="settings-body">
-      {#if settings && (error || live.error)}<StatusBox error title={error || live.error} />{/if}
-      <section class="settings-section" aria-labelledby="provider-heading">
-        <h3 id="provider-heading">Account</h3>
-        <div class="settings-row"><span>Provider</span><Select label="Provider" variant="inline" bind:value={provider} options={[
-          { value: 'openai', label: 'OpenAI' }, { value: 'openrouter', label: 'OpenRouter' },
-          ...(live.info.provider && !['openai', 'openrouter'].includes(live.info.provider) ? [{ value: live.info.provider, label: live.info.provider_name || live.info.provider }] : [])]} /></div>
-        <Disclosure class="settings-credentials" title="Connect provider" bind:open={credentialsOpen} onchange={open => { if (!open) key = ''; }}>
-        {#if ['openai', 'openrouter'].includes(provider)}
-          <div class="settings-field"><label for="settings-api-key">API key</label>
-            <div class="settings-field-control"><input id="settings-api-key" type="password" bind:value={key} autocomplete="off" placeholder="Enter an API key" />
-              <Button variant="ghost" aria-label="Connect API key" disabled={!ready || !key} onclick={saveKey}>Connect</Button>
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="Settings sections">
+        {#each [{ id: 'general', label: 'General' }, { id: 'models', label: 'Models' }, { id: 'connections', label: 'Connections' }] as section}
+          <button type="button" aria-current={settingsSection === section.id ? 'page' : undefined}
+            aria-controls="settings-content" onclick={() => settingsPage(section.id)}>{section.label}</button>
+        {/each}
+        <span class="settings-connection" class:connected={live.connected && !live.restoring}><span class="connection-dot" aria-hidden="true"></span>{connectionLabel}</span>
+      </nav>
+      <div class="settings-body" id="settings-content">
+        {#if settings && (error || live.error)}<StatusBox error title={error || live.error} />{/if}
+        {#if settingsNotice}<p class="settings-feedback" role="status">{settingsNotice}</p>{/if}
+        {#if settingsSection === 'general'}
+          <section class="settings-section" aria-labelledby="general-heading">
+            <header class="settings-section-heading"><h3 id="general-heading">General</h3><p>How you work with SOS.</p></header>
+            <div class="settings-row">
+              <div class="settings-copy"><h4>Implementation pace</h4><p>Choose the pace for your next implementation. This does not start work.</p></div>
+              <PacePicker bind:value={pace} />
             </div>
-          </div>
-          {#if provider === 'openai'}<div class="settings-actions"><Button variant="ghost" disabled={!ready} onclick={oauth}>Connect with device code</Button></div>{/if}
+            <div class="settings-row settings-shortcuts">
+              <div class="settings-copy"><h4>Keyboard help</h4><p>Show shortcut hints at the bottom of this page. Shortcuts stay active when hidden.</p></div>
+              <Choice kind="switch" label="Show keyboard shortcuts" bind:checked={showKeyboardHelp} />
+            </div>
+            <div class="settings-row">
+              <div class="settings-copy"><h4>Permissions</h4><p>Control which actions need your approval.</p><span class="settings-value">Policy: {live.info.permission_mode ?? 'ask'}</span></div>
+              <Button disabled={!ready} onclick={() => { settingsDialog.close(); feature = 'permissions'; }}>Permissions<Icon name="chevronRight" size="sm" /></Button>
+            </div>
+            <p class="settings-note">Pace and keyboard help apply to this open page.</p>
+          </section>
+        {:else if settingsSection === 'models'}
+          <section class="settings-section" aria-labelledby="model-heading">
+            <header class="settings-section-heading"><h3 id="model-heading">Models</h3><p>Choose the model and reasoning for this conversation.</p></header>
+            <div class="settings-row">
+              <div class="settings-copy"><h4>Current model</h4><p>{providerName}</p><span class="settings-value settings-model" title={live.info.model}>{live.info.model || 'No model selected'}</span></div>
+              <Button disabled={!ready} onclick={() => { settingsDialog.close(); feature = 'model'; }}>Browse models<Icon name="chevronRight" size="sm" /></Button>
+            </div>
+            <div class="settings-row">
+              <div class="settings-copy"><h4>Reasoning</h4><p>Cycle through the levels supported by this model.</p></div>
+              <div class="settings-inline-actions"><span class="settings-value" aria-live="polite">{live.info.reasoning === 'none' ? 'No reasoning' : live.info.reasoning || 'Default'}</span>
+                <Button variant="ghost" disabled={!ready} onclick={() => request('reasoning.next')}>Next level</Button></div>
+            </div>
+            <Disclosure class="settings-disclosure" title="Enter a model ID manually">
+              <form class="settings-form" onsubmit={event => { event.preventDefault(); void applyModel(); }}>
+                <div class="settings-row"><span>Provider</span><Select label="Model provider" variant="inline" bind:value={modelProvider} options={providerOptions} disabled={!ready} /></div>
+                <div class="settings-field"><label for="settings-model-id">Model ID</label>
+                  <div class="settings-field-control"><input id="settings-model-id" bind:value={model} placeholder="Enter the exact model ID" disabled={!ready} />
+                    <Button type="submit" aria-label="Select model" disabled={!ready || !model.trim()}>Apply</Button>
+                  </div>
+                </div>
+                <p class="settings-hint">Use a connected provider. Nothing changes until you apply.</p>
+              </form>
+            </Disclosure>
+            <p class="settings-note">Model choices preserve this conversation and also become the default for new conversations. Past messages keep their recorded settings.</p>
+          </section>
+        {:else}
+          <section class="settings-section" aria-labelledby="connections-heading">
+            <header class="settings-section-heading"><h3 id="connections-heading">Connections</h3><p>Providers, external tools and this browser's connection.</p></header>
+            <div class="settings-row">
+              <div class="settings-copy"><h4>Model providers</h4><p>Manage accounts or add a custom provider.</p></div>
+              <Button disabled={!ready} onclick={() => { settingsDialog.close(); feature = 'connect'; }}>Manage providers<Icon name="chevronRight" size="sm" /></Button>
+            </div>
+            <Disclosure class="settings-disclosure settings-credentials" title="Connect provider" bind:open={credentialsOpen} onchange={open => { if (!open) key = ''; }}>
+              <div class="settings-form">
+                {#if !auth}
+                  <div class="settings-row"><span>Provider to connect</span><Select label="Provider" variant="inline" bind:value={provider} options={providerOptions}
+                    disabled={!ready} onchange={() => { key = ''; settingsNotice = ''; }} /></div>
+                  {#if ['openai', 'openrouter'].includes(provider)}
+                    {#if provider === 'openai'}<Button disabled={!ready} onclick={oauth}>Connect with device code</Button><p class="settings-hint">Or connect with an API key</p>{/if}
+                    <form class="settings-field" onsubmit={event => { event.preventDefault(); void saveKey(); }}>
+                      <label for="settings-api-key">API key</label>
+                      <div class="settings-field-control"><input id="settings-api-key" type="password" bind:value={key} autocomplete="off" placeholder="Enter an API key" disabled={!ready} />
+                        <Button type="submit" aria-label="Connect API key" disabled={!ready || !key}>Connect</Button>
+                      </div>
+                    </form>
+                  {:else}<p class="settings-hint">Use Manage providers to configure this custom provider.</p>{/if}
+                {:else}
+                  <p class="plain-message">{auth.instructions}</p>
+                  {#if authUrl}<a href={authUrl} target="_blank" rel="noopener noreferrer">Open authorization page</a>{:else}<p role="alert">Invalid authorization URL.</p>{/if}
+                  <p class="settings-hint" role="status">Waiting for authorization…</p>
+                  <div class="settings-actions">
+                    <Button disabled={!ready} onclick={async () => { const result = await request('auth.poll', { authId: auth?.authId }); if (result?.type === 'auth.saved') { auth = null; settingsNotice = 'Credentials saved. Your current model is unchanged.'; } }}>Check authorization</Button>
+                    <Button variant="ghost" disabled={!ready} onclick={async () => { if (await request('auth.cancel', { authId: auth?.authId })) auth = null; }}>Cancel authorization</Button>
+                  </div>
+                {/if}
+                <p class="settings-hint">Credentials stay with sosd, never in browser storage or chat. Connecting here does not change your current model.</p>
+              </div>
+            </Disclosure>
+            <div class="settings-row">
+              <div class="settings-copy"><h4>MCP servers</h4><p>Connect external tools and control which are enabled.</p></div>
+              <Button disabled={!ready} onclick={() => { settingsDialog.close(); feature = 'mcps'; }}>MCP servers<Icon name="chevronRight" size="sm" /></Button>
+            </div>
+            <div class="settings-row">
+              <div class="settings-copy"><h4>Browser connection</h4><span class="settings-connection" class:connected={live.connected && !live.restoring}><span class="connection-dot" aria-hidden="true"></span>{connectionLabel}</span><p>Disconnecting cancels this integration's active execution. Other clients are unaffected.</p></div>
+              {#if live.connected}<Button variant="ghost" disabled={!ready} onclick={disconnect} aria-label="Release connection">Disconnect</Button>
+              {:else}<Button disabled={live.connecting} onclick={start}>{live.reconnecting ? 'Retry now' : 'Reconnect'}</Button>{/if}
+            </div>
+            <div class="settings-workspace"><h4>Workspace</h4><p>{live.info.workspace || 'Workspace unavailable'}</p></div>
+          </section>
         {/if}
-        {#if auth}
-          <SafeContent html={renderMarkdown(`${auth.instructions ?? ''}\n\n${auth.url ? `[Open authorization page](${auth.url})` : ''}`)} />
-          <div class="settings-actions">
-            <Button variant="ghost" disabled={!ready} onclick={async () => { const result = await request('auth.poll', { authId: auth?.authId }); if (result?.type === 'auth.saved') auth = null; }}>Check authorization</Button>
-            <Button variant="ghost" disabled={!ready} onclick={async () => { await request('auth.cancel', { authId: auth?.authId }); auth = null; }}>Cancel authorization</Button>
-          </div>
-        {/if}
-        <p class="settings-hint">Credentials stay with sosd, never in browser storage or chat.</p>
-        </Disclosure>
-      </section>
-      <section class="settings-section" aria-labelledby="model-heading">
-        <h3 id="model-heading">Model</h3>
-        <div class="settings-field"><label for="settings-model-id">Model ID</label>
-          <div class="settings-field-control"><input id="settings-model-id" bind:value={model} placeholder={live.info.model ?? 'Model ID'} />
-            <Button variant="ghost" aria-label="Select model" disabled={!ready || !model.trim()} onclick={() => request('model.select', { provider, model: model.trim() })}>Apply</Button>
-          </div>
-        </div>
-        <div class="settings-row"><span>Reasoning</span><div class="settings-inline-actions">
-          <span class="settings-hint">{live.info.reasoning === 'none' ? 'No reasoning' : live.info.reasoning || 'Default'}</span>
-          <Button variant="ghost" disabled={!ready} onclick={() => request('reasoning.next')}>Next level</Button></div>
-        </div>
-        <div class="settings-row"><span>Implementation pace</span><PacePicker bind:value={pace} /></div>
-        <div class="settings-actions"><Button onclick={() => { settingsDialog.close(); feature = 'connect'; }}>Manage providers</Button><Button onclick={() => { settingsDialog.close(); feature = 'model'; }}>Full model catalog</Button></div>
-        <div class="settings-actions"><Button onclick={() => { settingsDialog.close(); feature = 'permissions'; }}>Permissions</Button><Button onclick={() => { settingsDialog.close(); feature = 'mcps'; }}>MCP servers</Button></div>
-        <p class="settings-hint">Permission policy: {live.info.permission_mode ?? 'ask'}.</p>
-      </section>
-      <section class="settings-section" aria-labelledby="display-heading">
-        <h3 id="display-heading">Display</h3>
-        <Choice kind="switch" label="Show keyboard shortcuts" bind:checked={showKeyboardHelp} />
-      </section>
-      <section class="settings-section" aria-labelledby="connection-heading">
-        <h3 id="connection-heading" class="sr-only">Connection</h3>
-        <div class="settings-row"><span class="settings-connection" class:connected={live.connected}><span class="connection-dot" aria-hidden="true"></span>{live.connected ? 'Connected to sosd' : 'Disconnected'}</span>
-          <Button variant="ghost" disabled={!ready} onclick={disconnect} aria-label="Release connection">Disconnect</Button></div>
-        {#if live.info.workspace}<p class="settings-workspace">{live.info.workspace}</p>{/if}
-      </section>
-    </div></div>
+      </div>
+    </div>
   </dialog>
   <dialog bind:this={paceDialog} use:modal class="ds-modal" aria-label="Choose implementation pace">
     <div class="ds-dialog-resize" use:resize={{ throttle: false }}><div class="ds-dialog-content">
@@ -563,7 +659,7 @@
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
     <div class="workspace-body" id="workspace-panel" role={implementing ? 'tabpanel' : undefined} aria-labelledby={implementing ? `workspace-tab-${tab}` : undefined}>
       {#if implementing && tab === 'implement' && live.implementation}
-        {#key live.session?.id}<LiveImplementation bind:this={inspection} bind:help={implementationHelp} bind:drafts={reviewDrafts} {focused} state={live} {connection} {initialInspection} {status} blocked={updateBlocked} memory={inspectionMemory} positions={inspectionPositions} oncommand={localCommand} onerror={message => error = message} />{/key}
+        {#key live.session?.id}<LiveImplementation bind:this={inspection} bind:help={implementationHelp} bind:drafts={reviewDrafts} {focused} state={live} {connection} {initialInspection} status={implementationStatus} {attention} {reviewPositions} blocked={updateBlocked} memory={inspectionMemory} positions={inspectionPositions} oncommand={localCommand} onfinish={discussion} onerror={message => error = message} />{/key}
       {:else}
         <div class="discussion-column" class:empty-home={home}>
           {#if home}<div class="home-intro" aria-live="polite"><p>{mode === 'sane' ? 'Build together, step by step.' : 'Describe it. Let SOS build.'}</p></div>
@@ -580,12 +676,12 @@
             <div class="composer-host chat-composer-host">
               <div class="composer-notices">{@render status()}
               {#if queued}<div aria-label="Pending message"><StatusBox><Disclosure title="Pending message"><p class="plain-message">{queued.text}</p><p>{queued.attachments.length} attachments</p></Disclosure>{#snippet actions()}<Button variant="ghost" onclick={restoreQueued}>Restore pending draft</Button>{/snippet}</StatusBox></div>{/if}
-               {#if working && !live.permission && !live.question}<StatusBox title={live.summary ? live.summary.kind === 'recap' ? 'Conversation Recap' : 'Compaction' : undefined}>
+               {#if working && !live.permission && !live.question}<StatusBox inline={!live.summary && !live.retry && !waiting.length} title={live.summary ? live.summary.kind === 'recap' ? 'Conversation Recap' : 'Compaction' : undefined}>
                 {#if live.summary}<span>Working{live.summary.attempt > 1 ? ` · ${live.summary.attempt} / ${live.summary.limit}` : ''}…</span>
                 {:else if live.retry}<RetryStatus retry={live.retry} />
                 {:else if waiting.length}{#each waiting as item}<WaitStatus status={item.arguments?.status || 'Waiting for external operation'} />{/each}
                 {:else}<AgentStatus active={!live.permission && !live.question} label={live.permission ? 'Waiting for permission' : live.question ? 'Waiting for your answer' : 'Working'} />{/if}
-                {#if live.running}<div class="execution-meta"><span>{live.info.execution_model || live.info.model} · {live.info.execution_reasoning || live.info.reasoning}</span><ExecutionTiming startedAt={live.startedAt} /></div>{/if}
+                 {#if live.running}<div class="execution-meta"><span title={[live.info.execution_model || live.info.model, live.info.execution_reasoning || live.info.reasoning].filter(Boolean).join(' · ')}>{[live.info.execution_model || live.info.model, live.info.execution_reasoning || live.info.reasoning].filter(Boolean).join(' · ')}</span><ExecutionTiming startedAt={live.startedAt} /></div>{/if}
               </StatusBox>{/if}</div>
               <div class="composer-input-region">
               <WorkspaceWaves />
@@ -627,7 +723,7 @@
                   <ModelPicker {connection} info={live.info} {ready} onsettings={openSettings}
                     onselect={async (provider, model) => !!await request('model.select', { provider, model })} />
                   {#if working}<button type="submit" class="icon-control" aria-label="Queue message" title="Queue message" disabled={!canSend}><Icon name="arrowUp" /></button><button type="button" class="icon-control send-control" aria-label="Cancel execution" title="Cancel execution" disabled={!ready} onclick={cancel}>
-                    <Icon name="stop" />
+                     <Icon name="stop" size="sm" />
                   </button>{:else}<button type="submit" class="icon-control send-control" aria-label="Send" title="Send (Enter) · New line (Shift+Enter)" disabled={!canSend}>
                     <Icon name="arrowUp" size="lg" />
                   </button>{/if}
@@ -641,11 +737,11 @@
           {:else}{@render status()}<p class="secondary">{archived ? 'Historical implementation · read-only.' : 'Finish implementation before sending a Discussion message.'}</p>{/if}
         </div>
         {#if implementing && tab === 'implement' && live.info.implementation_plan}
-          <aside class="live-plan"><h2>Implementation plan</h2><SafeContent html={renderMarkdown(textContent(live.info.implementation_plan))} />
+          <ResizablePanel label="implementation plan" side="right" class="live-plan" bind:width={planWidth}><h2>Implementation plan</h2><SafeContent html={renderMarkdown(textContent(live.info.implementation_plan))} />
             <div class="planning-actions"><PacePicker bind:value={pace} />
             <Button implementGlow disabled={!ready || live.running || archived || !live.info.implementation_plan_ready} onclick={() => request('implementation.start', { sessionId: live.session?.id, pace })}>Implement</Button>
             </div>
-          </aside>
+          </ResizablePanel>
         {/if}
       {/if}
     </div>
@@ -653,29 +749,38 @@
   </div>
 </main>
 {#snippet status()}
-  <UpdateStatus state={update} onstart={() => { restoreQueued(); void updates.start(live.session?.id); }} onreload={reloadUpdate} />
+  {@render attention()}
+  {@render implementationStatus()}
+{/snippet}
+{#snippet attention()}
   {#if live.permission}
-    <section class="live-permission" aria-label="Permission requested">
-      <h2>Allow {live.permission.tool}?</h2><p>{live.permission.permission}</p>
-      <pre>{JSON.stringify(live.permission.arguments ?? live.permission.details, null, 2)}</pre>
-      <p class="secondary">Workspace: {live.permission.working_directory ?? live.info.workspace}</p>
-      <div class="actions">
-        <Button disabled={!ready} onclick={() => request('permission.reply', { permissionId: live.permission?.permissionId, decision: 'yes' })}>Allow once</Button>
-        <Button disabled={!ready} onclick={() => request('permission.reply', { permissionId: live.permission?.permissionId, decision: 'no' })}>Deny and cancel</Button>
-        <Button disabled={!ready} onclick={async () => { const permissionId = live.permission?.permissionId;
-          if (await confirmAction(`Remember approval for: ${JSON.stringify(live.permission?.always ?? [])}?`) && live.permission?.permissionId === permissionId)
-            void request('permission.reply', { permissionId, decision: 'always' }); }}>Always for displayed scopes</Button>
-      </div>
-    </section>
+    <PermissionCard permission={live.permission} workspace={live.info.workspace} {ready}
+      onreply={(permissionId, decision) => request('permission.reply', { permissionId, decision })} />
   {/if}
   {#if live.question && live.question.type !== 'bash_prompt.requested'}
-    <section class="live-permission" aria-label="Question"><h2>{live.question.question}</h2><div class="actions">
-      {#each live.question.options ?? [] as option, index}<Button disabled={!ready} onclick={() => request('question.reply', { questionId: live.question?.questionId, choice: index })}>{typeof option === 'string' ? option : option.label}</Button>{/each}
+    <section class="live-permission" aria-label="Question"><h2>{live.question.question}</h2>
+      <span class="sr-only" id={questionRecommendationId}>Recommended option</span>
+      <div class="actions">
+      {#each live.question.options ?? [] as option, index}
+        {@const choice = questionChoice(option)}
+        <Button class={choice.recommended ? 'question-recommended' : ''} aria-describedby={choice.recommended ? questionRecommendationId : undefined}
+          disabled={!ready} onclick={() => request('question.reply', { questionId: live.question?.questionId, choice: index })}>{choice.label}</Button>
+      {/each}
       <Button disabled={!ready} onclick={() => request('question.reject', { questionId: live.question?.questionId })}>Cancel question</Button>
     </div></section>
   {/if}
+{/snippet}
+{#snippet implementationStatus()}
+  <UpdateStatus state={update} onstart={() => { restoreQueued(); void updates.start(live.session?.id); }} onreload={reloadUpdate} />
   {#if implementing && live.implementation && tab === 'implement' && (live.retry || waiting.length)}<StatusBox>{#if live.retry}<RetryStatus retry={live.retry} />{:else}{#each waiting as item}<WaitStatus status={item.arguments?.status || 'Waiting for external operation'} />{/each}{/if}</StatusBox>{/if}
-  {#if !live.connected && !updateBlocked}<StatusBox title="Daemon connection">{live.error || 'Connecting to the shared sosd…'}{#snippet actions()}<Button onclick={start}>Reconnect</Button>{/snippet}</StatusBox>
+   {#if !live.connected && !updateBlocked}
+     <StatusBox title={live.reconnecting ? 'Reconnecting…' : live.connecting ? 'Connecting to SOS…' : 'Connection to SOS'}>
+       {#if live.reconnecting}<span title={live.error}>Your conversation and drafts are kept. No actions are replayed.</span>
+       {:else if !live.connecting}{live.error || 'Disconnected from SOS.'}{/if}
+       {#snippet actions()}<Button disabled={live.connecting} onclick={start}>{live.reconnecting ? 'Retry now' : 'Reconnect'}</Button>{/snippet}
+     </StatusBox>
+   {:else if live.sessionLost}<StatusBox title="Session needs resuming">The server no longer has this session attached. Resume it to inspect accepted work. Nothing will be replayed.
+     {#snippet actions()}<Button disabled={busy || updateBlocked} onclick={() => request('session.attach', { sessionId: live.session?.id })}>Resume session</Button>{/snippet}</StatusBox>
   {:else if live.restoring}<StatusBox title="Restoring history">Waiting for the complete daemon snapshot…</StatusBox>
   {:else if live.navigating}<StatusBox title="Updating conversation">Waiting for the complete undo/redo snapshot…</StatusBox>{/if}
   {#if live.info.auto_plan_pending}<StatusBox title={live.info.auto_plan_running ? 'Generating implementation plan' : 'Auto plan paused'}>{live.info.auto_plan_error || 'Construction starts only after a finalized plan.'}
@@ -684,8 +789,10 @@
 {/snippet}
 <style>
   .web-version { position: absolute; top: var(--space-3); right: var(--space-4); color: var(--color-text-secondary); font-size: var(--text-control); pointer-events: none; }
-  .composer-notices { display: grid; gap: var(--space-2); padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); margin-bottom: var(--space-2); }
+   .composer-notices { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); margin-bottom: var(--space-2); }
   .composer-notices:not(:has(:global(*))) { display: none; }
-  .execution-meta { display: flex; gap: var(--space-3); margin-top: var(--space-1); color: var(--color-text-secondary); font-size: var(--text-description); }
+   .execution-meta { display: flex; flex: 1; align-items: center; min-width: 0; gap: var(--space-3); color: var(--color-text-secondary); font-size: var(--text-description); }
+   .execution-meta > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+   .execution-meta > :global(.statistics) { flex: none; white-space: nowrap; }
   @media (max-width: 700px) { .composer-notices { padding-inline: var(--space-3); } }
 </style>

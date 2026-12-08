@@ -45,8 +45,8 @@ roles rather than mode colors for ordinary actions, success or errors.
 | Conversation width | 800px maximum |
 | Icons | Lucide outline, 12/14/16/20/24px, 1.5 stroke, rounded caps and joins |
 
-The dominant radius is 10px. Shadows belong to floating menus, popovers, dialogs
-and the floating review, not ordinary panels. Buttons use a softer mixed surface
+The dominant radius is 10px. Shadows belong to floating menus, popovers and dialogs,
+not ordinary panels. Buttons use a softer mixed surface
 (`--color-button`) with transparent resting borders, rather than a hard outline.
 Borders are neutral and low contrast; keyboard
 focus has its own stronger outline. Disabled controls retain their shape and use
@@ -61,6 +61,13 @@ and human-reviewed numbers algae. Ordinary text remains neutral.
 Live step summaries use turquoise and their numbered step/substep headings use
 yellow. Substep content is ordered title, compact Activity, then explanation;
 future substeps retain their titles without invented activity or explanations.
+Within each substep or technical validation, consecutive activity-only messages
+share one Activity drawer with a total entry count, combined kind indicators and
+inline weighted tokens/s. The expanded drawer retains reasoning and tool details
+in order, including failures and requested tools. Text, compaction and substep
+boundaries remain separate. Only complete token/time measurements contribute to
+the rate; tool and human waiting time do not. This presentation does not rewrite
+history, load closed historical details or change chat/Slop and menu statistics.
 The text progress bar uses eight stable character cells beside the completion
 count, without a redundant Construction label. Review/validation actions are quiet
 ghost controls. A single bottom keyboard help line stays outside scrollable content
@@ -88,7 +95,9 @@ monospace stack. Use weights 400, 500 and 600.
 | Prose section | 17 / 25px |
 | Prose subsection label | 12 / 18px, medium weight and secondary color |
 
-Statistics use tabular numbers. Markdown shares these roles for headings, lists,
+Statistics, durations, retry countdowns and timestamps use the code monospace stack
+with tabular numbers, including inline Activity rates. Adjacent labels retain the
+text font. Markdown shares these roles for headings, lists,
 links, tables, quotations and code. Code scrolls horizontally instead of breaking
 historical source lines. Model-provided HTML remains escaped by the existing
 Markdown renderer; styling does not change content trust.
@@ -96,8 +105,8 @@ Markdown renderer; styling does not change content trust.
 Prose uses a 16px block gap and 28px section gap. Plan chrome is a small secondary
 label, not another heading competing with step titles. Each new user turn after
 an existing record starts 48px lower (`--conversation-turn-gap`); no separator is
-added between turns. Activity's compact internal spacing is unchanged. The floating
-review uses a smaller local turn gap to fit its bounded conversation viewport.
+added between turns. Activity's compact internal spacing is unchanged. Review uses
+the normal conversation typography with a bounded, independently scrolling viewport.
 
 ### Identity
 
@@ -147,6 +156,10 @@ a neutral `StatusBox` immediately above the composer, or inside a blocking input
 area. Never present execution state as loose text at the top of the workspace or
 as a decorative colored left stripe. Review and BTW use the same boxed treatment
 near their own input. Historical content keeps its existing recorded presentation.
+Ordinary execution uses one line: status, secondary model/reasoning, then elapsed
+time. Only the model label ellipsizes when space is constrained; its full value is
+available in its title. Retry/compaction explanations can use multiple lines.
+The main composer's stop glyph is 14px without shrinking its control target.
 
 Feature dialogs use compact content widths, explicit field spacing and one aligned
 footer for primary actions and one dismissal action. A dialog with its own
@@ -170,7 +183,7 @@ tiny native list text. Do not reserve empty preview space before a selection.
 | `ConfirmDialog` / `modal` | Native modal dialog, title, explanation, Cancel/Continue. Cancel is initially focused for consequential actions. Native inertness/focus trapping and scroll locking do not wait for animations. Escape cancels. Closing Settings clears its temporary key. |
 | `Choice` / `Slider` | Native checkbox, radio, switch and range input semantics; visible labels and keyboard operation. Switches are rectangular, not decorative mode pills. |
 | `TabBar` / `Tabs` | Thin text tabs with a 1px active underline, no filled button surface. Roving focus and labelled panel; Left/Right and Home/End select and focus. Workspace tab transitions retain the existing asynchronous Discussion/history workflow. |
-| `PacePicker` | Step by step and Everything share a single segmented pill with a contrasting selected segment. Both segments and Implement use the same control height, including coarse-pointer targets. Native radio semantics and arrow keys remain; choosing a pace never starts construction. Used in settings, Auto plan and planning. |
+| `PacePicker` | Step by step and Everything share a single segmented pill with a contrasting selected segment and identical 16px horizontal padding. Both segments and Implement use the same control height, including coarse-pointer targets. Native radio semantics and arrow keys remain; visually hidden inputs stay positioned inside their own segment so focus never scrolls the page. Choosing a pace never starts construction. Used in settings, Auto plan and planning. |
 | `Badge` / `Notice` | Compact metadata or an inline message. Neutral status by default; mode variants explicit. Notices retain text and alert/status semantics. |
 | `Toast` | Status text and dismiss button, configurable lifetime, pause while hovered/focused. Not a substitute for persistent errors, permissions or validation. |
 | `Disclosure` | Full-width labelled toggle, directional chevron, lazily mounted content. `aria-expanded`/`aria-controls`; Enter/Space; optional open callback for historical reads. Reversing a transition does not replay a tool. |
@@ -181,7 +194,7 @@ tiny native list text. Do not reserve empty preview space before a selection.
 | `ResizablePanel` | Scrollable content and directly manipulated divider. Pointer capture, Left/Right and Home/End; constrained width. Manual resizing is never eased. Small screens stack navigation and inspection. |
 | `Composer` / live chat composer | Labelled draft, attachments, mode/model controls and submit/cancel. Drafts clear only after acknowledgement, retaining later edits. Intrinsic growth is observed independently of its animated wrapper. |
 | `LiveConversation`, `LiveActivity`, `LiveImplementation` | Domain compositions of the shared primitives. Lazy historical loading, approval boundaries, review and import are retained. Historical messages do not receive per-token or repeating animation. |
-| `LiveDiff` | One-line plain-text description (ellipsis and full title) beside thin Unified / Side by side tabs; code fills the remaining inspection height. Layout selection survives file navigation. Unified preserves literal patch signs and Copy. `SideBySideDiff` displays full historical files with aligned line numbers, changes, blank placeholders, synchronized vertical scrolling and independent horizontal scrolling/Copy. Missing text is explicit; inconsistent patches fall back to unmarked snapshots, never the current checkout. |
+| `LiveDiff` | Always-visible one-line description (ellipsis and full title) with a single labelled chevron to expand/collapse the full explanation, beside thin Unified / Side by side tabs. No hide action or `E` shortcut. Code fills the remaining inspection height. Layout selection survives file navigation. Unified preserves literal patch signs and Copy. `SideBySideDiff` displays full historical files with aligned line numbers, changes, blank placeholders, synchronized vertical scrolling and independent horizontal scrolling/Copy. Missing text is explicit; inconsistent patches fall back to unmarked snapshots, never the current checkout. |
 
 Settings, pace, confirmation, Discussion, planning, construction, review, historical
 code, Activity, permissions and question states share these foundations. Below
@@ -189,15 +202,58 @@ code, Activity, permissions and question states share these foundations. Below
 navigation stacks above content. Desktop sidebar collapse uses its own motion
 parameters; no session or daemon state is lost by changing presentation.
 
-Settings uses quiet Account, Model and Display groups above a compact connection footer.
-Display can hide the bottom keyboard help for the open page without disabling keys.
-The masked key/device authorization controls are disclosed through `Connect provider`;
-collapsing or closing clears the unsent key. An ongoing authorization reopens the
-section. Values use inline selects and secondary actions use ghost buttons. Inputs
-have a subtly contrasting surface and acquire a border on focus. Apply actions sit
-alongside their inputs. Only the connection footer has a divider, with a labelled
-connection dot and plain wrapping workspace path. Submission and confirmation remain
-explicit; changing a field or disclosure never sends credentials.
+The unaccepted implementation plan has a resizable left divider with pointer and
+keyboard control. Chat and plan scroll independently inside the bounded workspace;
+changing pace never moves the page. Resizing is constrained by available space and
+keeps at least 320px for chat on wide screens; narrow screens stack the panes.
+
+Permission cards show the action, target, explanation and actual working directory
+before the command or proposed diff. Raw request data is collapsed under Technical
+details. The footer stays outside the scrolling content. Remembered scopes and
+their reset conditions are visible before confirmation: edit `*` means further file
+edits, not all commands, and never bypasses read-only or external-directory checks.
+
+Question options with a trailing `(recommended)` marker show a quiet, static Sane
+halo instead of that suffix. The recommendation remains available to assistive
+technology, without preselection, automatic focus or submission. Other label text,
+stored options and reply indices stay unchanged; this is presentation only.
+
+Settings has three categories: General (pace, keyboard help, permissions), Models
+(current provider/model, reasoning, catalog and optional manual ID), and Connections
+(provider credentials, MCP servers, browser connection and workspace). A stable
+820×620px frame keeps its header and 168px navigation column outside the scrolling
+content; semantic dimension tokens control those sizes. Below 700px, navigation
+becomes a horizontal row and setting controls stack below their descriptions. The
+frame remains bounded by the viewport, including short screens. Native modal focus,
+Escape, backdrop dismissal and the unsent conversation draft are preserved.
+
+Each setting pairs a label and short description with its control. Neutral selected
+navigation, subtle row dividers and one restrained form surface replace the mixed
+button groups. The current model is an actual value, not an input placeholder;
+Browse models leads to the existing catalog. Manual IDs require explicit Apply.
+Reasoning retains Next level because the protocol exposes cycling, not direct selection.
+General can hide keyboard help for the open page without disabling shortcuts.
+
+`Connect provider` discloses masked API-key/device controls. Collapsing, closing,
+changing category or changing the target provider clears the unsent key. Model and
+authentication provider drafts are separate; neither selection implies a connection
+or active-model change. An ongoing authorization reopens Connections, uses a validated
+external URL, and replaces the credential form until checked or cancelled. Success
+feedback follows acknowledgement. Existing provider-selection and disconnect
+confirmations remain. No credentials enter chat or browser storage; opening a form
+never sends them. The browser connection has a textual state and wrapping workspace.
+
+Transient connection loss shows a neutral `Reconnecting…` notice and `Retry now`,
+without clearing the conversation, drafts or attachments. Retry is disabled while
+an attempt is in flight. Settings distinguish connecting, reconnecting, restoring
+and connected states. Actions stay disabled until restoration completes; no send
+or approval is replayed. A lost server attachment offers explicit `Resume session`
+instead of enabling actions against a stale view. Deliberate disconnect stays
+disconnected until the user chooses `Reconnect`.
+
+User and assistant author labels share `ModeGlyph`, including its size and spacing.
+User glyphs use that message's recorded mode, never the current composer mode;
+legacy messages without mode metadata have no invented marker.
 
 Activity rows use a 24px minimum on fine pointers, 44px on coarse pointers. Nested
 read rows have the same directional chevron as other expandable rows. Labels and
@@ -214,16 +270,31 @@ not on every progress event or menu interaction. The inline Version selector
 replaces the manual loading button; failures show a retry without changing the
 displayed snapshot. Clicking a changed file opens its dedicated diff view.
 
+After final human validation, open Conclusion and focus Finish implementation below
+its text without forcing a scroll. The action uses the same green aura as Implement,
+is absent from historical views and before all steps are built and human-validated,
+and disables while closing. It shares Discussion's existing close-and-archive path;
+failure keeps the conclusion and allows an explicit retry without replaying work.
+
 `Toggle review` on a step and `Discuss changes` on a diff open the same non-modal
-panel centered near the inspection area's bottom. It has a bounded scrolling
-thread, persistent unsent draft and explicit
-close control; closing returns focus to the trigger. The floating panel uses 16px
-outer padding, 12px between header/thread/composer and 8px within the composer.
-Correction actions stay grouped with their proposal. Cancel review response and
-Send share a footer row without a mode badge or boilerplate hint.
-The secondary action never submits the form. Extra inspection scroll space lets
-the final step content or code lines move above the panel. On narrow screens the
-review stacks below content instead of covering it and opening it scrolls it into view.
+panel beside the inspection content. Its width is adjustable by pointer or keyboard;
+Expand/Restore temporarily uses the inspection area's width without recreating the
+conversation. The panel uses 16px outer padding, 12px between header/thread/composer
+and 8px within the compact, pinned composer. Reading position and unsent drafts
+survive closing/reopening and switching tabs. Closing returns focus to the trigger.
+The shared `ReadingPane` follows incoming responses only while already at the bottom;
+otherwise `Jump to latest` leaves the reader in control. Explicit sending returns to
+the latest exchange. The panel never continuously grows with the response.
+Correction actions stay grouped with their proposal. Stop appears only during a
+review response and never submits the draft. There is no mode badge or boilerplate hint.
+When the inspection area is too narrow for both surfaces, review takes its available
+width; closing it reveals the unchanged step or diff. Mobile navigation is compact
+while reviewing, so the conversation and composer stay in the viewport.
+Construction approvals and questions stay in a separate implementation area, collapsed
+as `Approval needed` or `Answer needed` while reviewing. They do not steal focus or
+block a read-only review message. Only explicit approval releases a waiting action;
+correction acceptance and human validation remain gated. Bash input retains its
+dedicated masked dialog, not the review thread.
 Step review keeps whole-step context; diff review includes the displayed substep and path,
 without inventing a selected file or hunk. Archive inspection never exposes review actions;
 correction acceptance and human import retain their existing confirmation boundaries.
@@ -257,7 +328,7 @@ finite effects without delaying focus, dialog closure or permission decisions.
 | Intrinsic resize | `--resize-*`: separate expansion/collapse timing, threshold and stream throttle. Measures the intrinsic child, animates only its wrapper, retargets from the current visual size and cancels fill after completion to restore intrinsic layout. Dialogs capture discrete changes before paint, without the stream throttle or a zero-height opening. Entrance transforms do not affect measurements. No max-height animation. |
 | Agent | `--agent-dot-*`, `--agent-sweep-*`: independent dot pulse and subtle text-only sweep, duration/pause/delay and intensity. The sweep gradient never paints a surface or border. |
 | Workspace sea | `--workspace-waves-enabled`: decorative 12 FPS maximum loop, independent of agent status, paused when hidden/offscreen or motion is disabled. See Identity for rendering bounds. |
-| Implement glow | A decorative green border highlight makes one linear revolution in 4000ms, only on the enabled Implement action. It never indicates execution/progress. Uses the shared visibility-aware loop; reduced motion leaves a static highlight. |
+| Implement glow | A decorative green border highlight makes one linear revolution in 4000ms on enabled Implement, Validate step and Finish implementation actions. Validate step requires a built, eligible step; Finish implementation requires all steps to be human-validated. The glow indicates an available action, not execution/progress or approval. Uses the shared visibility-aware loop; reduced motion leaves a static highlight. |
 | Messages | `--message-*`: entrance on newly mounted live messages, not text-token updates or restored history |
 | Modal / backdrop | `--modal-*`, `--backdrop-*`: native top-layer dialog with discrete paint transitions. Closing releases semantic modal state immediately, independently of exit paint. Blur defaults to zero. |
 | Sidebar | `--sidebar-*`: width expansion/collapse and content fade; manual panel resizing bypasses it |
@@ -319,7 +390,7 @@ validation, review proposals, correction versions, interruption and conclusion, 
 dense Activity, permissions, questions, archives, restoration and disconnection,
 plus the feature dialogs and execution states listed below.
 `?screen=diff` and `?screen=diff-review` open code inspection directly, respectively
-without and with the floating review. Before/after text is preserved in the fixtures.
+without and with the docked review. Before/after text is preserved in the fixtures.
 Use the real step/version menus to inspect each snapshot and Settings to compare
 collapsed/expanded connection controls. `?screen=sane-review` links to a scenario.
 
@@ -399,7 +470,7 @@ daemon or external HTTP request is made and that fixture markers are absent from
 production assets.
 It also verifies native pace keyboard selection, thin tabs, round spacing without
 dividers, one-line diff descriptions, full-height unified and side-by-side layouts,
-aligned snapshots, layout persistence, synchronized scrolling, floating review geometry,
+aligned snapshots, layout persistence, synchronized scrolling, docked review geometry,
 draft retention and mobile access. The live test exercises file-scoped review
 against the real daemon before explicit human validation/import.
 Artifacts stay

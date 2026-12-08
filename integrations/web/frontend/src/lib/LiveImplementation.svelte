@@ -4,6 +4,9 @@
   import Composer from './Composer.svelte';
   import SafeContent from './SafeContent.svelte';
   import LiveConversation from './LiveConversation.svelte';
+  import ReadingPane from './ReadingPane.svelte';
+  import Disclosure from './ui/Disclosure.svelte';
+  import type { ReadingPosition } from './workspace-memory.svelte';
   import ChangesTree from './ChangesTree.svelte';
   import { liveChanges, relativeDirectory, repositoryPath } from './changes';
   import type { DirectoryView } from './protocol';
@@ -21,12 +24,14 @@
   import ExecutionTiming from './ExecutionTiming.svelte';
   import StatusBox from './StatusBox.svelte';
   import type { DaemonConnection, LiveState, Payload } from './daemon';
-  let { state: live, connection, onerror, initialInspection, oncommand, status, blocked = false, help = $bindable([]), drafts = $bindable({}), focused, memory = new Map<string, Payload>(), positions = new Map<string, number>() }: {
+  let { state: live, connection, onerror, initialInspection, oncommand, onfinish, status, attention, blocked = false, help = $bindable([]), drafts = $bindable({}), focused, memory = new Map<string, Payload>(), positions = new Map<string, number>(), reviewPositions = new Map<string, ReadingPosition>() }: {
     state: LiveState; connection: DaemonConnection; onerror: (message: string) => void;
     initialInspection?: { substep: number; diff: number; review?: boolean };
     oncommand: (name: string) => void; help?: KeyHint[]; drafts?: Record<string, string>; focused?: HTMLElement;
+    onfinish: () => Promise<void>;
     memory?: Map<string, Payload>; positions?: Map<string, number>;
     status?: Snippet;
+    attention?: Snippet; reviewPositions?: Map<string, ReadingPosition>;
     blocked?: boolean;
   } = $props();
   let selected = $state(0);
@@ -41,11 +46,11 @@
   let panel = $state<'step' | 'plan' | 'conclusion' | 'diff'>(untrack(() => initialInspection ? 'diff' : 'step'));
   let diffSelection = $state(untrack(() => ({ substep: initialInspection?.substep ?? 0, diff: initialInspection?.diff ?? 0 })));
   let diffView = $state('unified');
-  let explanation = $state(true);
   let version = $state(-1);
   let busy = $state(false);
   let reviewOpen = $state(untrack(() => !!initialInspection?.review));
-  let reviewHost = $state<HTMLDivElement>();
+  let reviewExpanded = $state(false), reviewWidth = $state<number | undefined>();
+  let reviewReader = $state<ReadingPane>();
   let versionsError = $state('');
   let versionsLoading = $state(false);
   let historyKey = '';
@@ -78,6 +83,8 @@
   let reviewVisible = $derived(reviewOpen && canReview && (panel === 'step' || panel === 'diff'));
   let ready = $derived(live.connected && !live.restoring && !busy && !blocked);
   let canMutate = $derived(ready && !live.permission && !live.question);
+  let canFinish = $derived(!archived && current?.status === 'completed' && current.steps.every((step: Payload) => step.whole.complete && step.whole.reviewed));
+  let finishReady = $derived(canFinish && canMutate && !live.running && !reviewBusy);
   let constructionAction = $derived(!archived && selected === current?.work_step && !built?.whole.complete ?
     current?.status === 'running' ? 'Cancel' : ['interrupted', 'failed'].includes(current?.status) ? 'Continue' : '' : '');
   let rows = $derived<{ step: number; part: number }[]>((current?.steps ?? []).flatMap((step: Payload, index: number) => [
@@ -94,13 +101,15 @@
     if (saved && saved.revision === live.implementation?.revision) {
       selected = saved.selected; selectedPart = saved.selectedPart; version = saved.version;
       panel = saved.panel; diffSelection = saved.diffSelection; hunk = saved.hunk; expanded = saved.expanded;
-      explanation = saved.explanation; diffView = saved.diffView;
-    } else if (!initialInspection && ['running', 'interrupted', 'failed'].includes(live.implementation?.status)) selected = live.implementation?.work_step ?? 0;
+      diffView = saved.diffView;
+      reviewWidth = saved.reviewWidth; reviewExpanded = saved.reviewExpanded ?? false;
+    } else if (!initialInspection && canFinish) void showConclusion();
+    else if (!initialInspection && ['running', 'interrupted', 'failed'].includes(live.implementation?.status)) selected = live.implementation?.work_step ?? 0;
   });
   onDestroy(() => {
     remember();
     memory.set(`${live.session?.id}/last-selection`, { revision: live.implementation?.revision, selected, selectedPart, version, panel,
-      diffSelection: { ...diffSelection }, hunk, expanded: [...expanded], explanation, diffView });
+      diffSelection: { ...diffSelection }, hunk, expanded: [...expanded], diffView, reviewWidth, reviewExpanded });
   });
   $effect(() => {
     const key = reviewVisible && current?.proposed_rework ? `${current.revision}/${current.proposed_rework}` : '';
@@ -116,8 +125,8 @@
     else {
       if (reviewVisible && current?.proposed_rework) hints.push(['←/→', 'Proposal choices']);
       else if (zones.length && (panel === 'step' || panel === 'diff')) hints.push([reviewVisible ? 'Ctrl+←/→' : '←/→', 'Diff']);
-      if (canReview && (canMutate || reviewVisible) && chatKeyAvailable && (panel === 'step' || panel === 'diff')) hints.push(['Tab', reviewVisible ? 'Close chat' : 'Chat']);
-      if (reviewVisible && focused?.id === 'live-review-draft' && canMutate) {
+      if (canReview && (ready || reviewVisible) && chatKeyAvailable && (panel === 'step' || panel === 'diff')) hints.push(['Tab', reviewVisible ? 'Close chat' : 'Chat']);
+      if (reviewVisible && focused?.id === 'live-review-draft' && ready) {
         if (!reviewBusy) hints.push(['Enter', 'Send']);
         hints.push(['Shift+Enter', 'New line']);
       }
@@ -127,7 +136,7 @@
       }
       else if (focused?.matches('button:not(:disabled)')) hints.push(['Enter', 'Activate']);
       hints.push(['PgUp/PgDn', reviewVisible ? 'Chat scroll' : 'Scroll']);
-      if (reviewVisible && canMutate) hints.push(['Esc', 'Cancel response']);
+      if (reviewVisible && ready && reviewBusy) hints.push(['Esc', 'Cancel response']);
     }
     help = hints;
   });
@@ -169,24 +178,35 @@
   }
   async function toggleReview() {
     if (reviewVisible) { await closeReview(); return; }
-    if (!canReview || !canMutate || !['step', 'diff'].includes(panel)) { onerror('Review is available only on the first built, unvalidated step in the current version.'); return; }
+    if (!canReview || !ready || !['step', 'diff'].includes(panel)) { onerror('Review is available only on the first built, unvalidated step in the current version.'); return; }
     reviewOpen = !reviewOpen;
     await tick();
     (root.querySelector<HTMLButtonElement>('.review-actions button:not(:disabled)') ?? document.getElementById('live-review-draft'))?.focus({ preventScroll: true });
-    // Narrow layouts stack the panel below content instead of covering it.
-    if (reviewHost && getComputedStyle(reviewHost).position === 'static') reviewHost.scrollIntoView({ block: 'nearest' });
   }
   async function closeReview() { reviewOpen = false; await tick(); document.getElementById(reviewToggleId)?.focus(); }
+  async function showConclusion() {
+    panel = 'conclusion'; reviewOpen = false;
+    await tick();
+    root?.querySelector<HTMLButtonElement>('.finish-implementation')?.focus({ preventScroll: true });
+  }
+  async function finish() {
+    if (!finishReady) return;
+    busy = true;
+    try { await onfinish(); }
+    finally { busy = false; }
+  }
   async function validate(substep: number, reviewed: boolean) {
     if (!current || !canMutate || !eligible || current.proposed_rework || reviewBusy) return;
     const revision = current.revision, step = selected;
     if (substep === built.substeps.length && !await confirmAction('Validate and import this step into your workspace? This is human validation, separate from technical checks.')) return;
     if (revision !== current?.revision || step !== selected || !canMutate || !eligible || current.proposed_rework || reviewBusy) return;
-    await action(reviewed ? 'implementation.unvalidate' : 'implementation.validate', { step, substep, revision });
+    const result = await action(reviewed ? 'implementation.unvalidate' : 'implementation.validate', { step, substep, revision });
+    if (result && canFinish) await showConclusion();
   }
   async function review() {
     const text = draft, key = draftKey;
-    if (!text.trim() || !canMutate || !canReview) return;
+    // Review is an independent read-only branch, not the construction awaiting approval.
+    if (!text.trim() || !ready || !canReview) return;
     const command = parseCommand(text, live.info, true);
     if (command.error) { onerror(command.error); return; }
     if (command.local) { setDraft('', key); oncommand(command.local); return; }
@@ -197,6 +217,7 @@
         step: selected, substep: panel === 'diff' && diff ? diffSelection.substep : built.substeps.length,
         ...(panel === 'diff' && diff ? { path: diff.path, ...(/^@@/m.test(diff.patch ?? '') ? { hunk } : {}) } : {}), text, ...(command.skills ? { skills: command.skills } : {}) });
       if (result && drafts[key] === text) setDraft('', key);
+      if (result && draftKey === key) reviewReader?.jumpToLatest();
     } finally { reviewSending = false; }
   }
   async function directory(snapshot: string, path: string): Promise<DirectoryView> {
@@ -273,14 +294,14 @@
   }
   export function handleKey(event: KeyboardEvent) {
     const target = event.target as HTMLElement;
-    if (event.defaultPrevented || event.isComposing || event.metaKey || event.altKey || live.permission || live.question || !root) return;
+    if (event.defaultPrevented || event.isComposing || event.metaKey || event.altKey || !root) return;
     if (target !== document.body && !root.contains(target)) return;
     const typing = editable(target);
-    if (!typing && !reviewVisible && panel === 'diff' && event.key.toLowerCase() === 'e' && !event.ctrlKey) { event.preventDefault(); explanation = !explanation; return; }
     if (!event.ctrlKey && (event.key === 'PageUp' || event.key === 'PageDown')) {
-      event.preventDefault(); pageScroll(root.querySelector(reviewVisible ? '.review-thread' : panel === 'diff' ? '.live-code-view pre' : '.live-implementation-content'), event.key === 'PageUp' ? -1 : 1); return;
+      event.preventDefault(); pageScroll(root.querySelector(reviewVisible ? '.review-thread .reading-pane' : panel === 'diff' ? '.live-code-view pre' : '.live-implementation-content'), event.key === 'PageUp' ? -1 : 1); return;
     }
-    if (event.key === 'Escape' && reviewVisible && canMutate) { event.preventDefault(); void action('implementation.review.cancel'); return; }
+    if (event.key === 'Escape' && reviewVisible && ready && reviewBusy) { event.preventDefault(); void action('implementation.review.cancel'); return; }
+    if (target.closest('.ds-resize-handle, .review-header, .reading-jump, .diff-explanation-toggle')) return;
     if (target.closest('[role="tablist"], [aria-haspopup], .version-controls')) {
       if (target.closest('.version-controls') && ['ArrowLeft', 'ArrowRight'].includes(event.key) && !event.ctrlKey && !versionsLoading) {
         event.preventDefault();
@@ -293,6 +314,7 @@
     if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && chatKeyAvailable) {
       event.preventDefault(); void toggleReview();
     } else if (['ArrowUp', 'ArrowDown'].includes(event.key) && !event.shiftKey) {
+      if (typing && !event.ctrlKey) return;
       event.preventDefault(); void moveStep(event.key === 'ArrowUp' ? -1 : 1);
     } else if (['ArrowLeft', 'ArrowRight'].includes(event.key) && !event.shiftKey) {
       if (!event.ctrlKey && typing && (target as HTMLTextAreaElement).value !== '') return;
@@ -304,7 +326,7 @@
       event.preventDefault(); enterSelection();
     } else if (event.key === '/') {
       event.preventDefault();
-      if (!canReview || !canMutate || !['step', 'diff'].includes(panel)) { onerror('Review is unavailable for this selection.'); return; }
+      if (!canReview || !ready || !['step', 'diff'].includes(panel)) { onerror('Review is unavailable for this selection.'); return; }
       reviewOpen = true; setDraft(draft + '/'); void tick().then(() => document.getElementById('live-review-draft')?.focus());
     }
   }
@@ -344,9 +366,22 @@
   </aside></ResizablePanel>
   <div class="implementation-main live-inspection" class:has-review={reviewVisible} class:inspecting={panel === 'diff'}>
     {#if current.error}<p role="alert">{current.error}</p>{/if}
+    <div class="inspection-notices">{@render status?.()}</div>
+    {#if live.permission || (live.question && live.question.type !== 'bash_prompt.requested')}
+      <div class="implementation-attention">
+        {#if reviewVisible}
+          {#key live.permission?.permissionId || live.question?.questionId}
+            <Disclosure title={live.permission ? 'Approval needed · construction is paused' : 'Answer needed · construction is paused'}>{@render attention?.()}</Disclosure>
+          {/key}
+        {:else}{@render attention?.()}{/if}
+      </div>
+    {/if}
+    <div class="inspection-layout" class:review-expanded={reviewVisible && reviewExpanded}>
     <div class="live-implementation-content" class:inspecting={panel === 'diff'}>
       {#if panel === 'plan'}<SafeContent html={renderMarkdown(current.accepted_plan_markdown ?? '')} />
-      {:else if panel === 'conclusion'}<SafeContent html={renderMarkdown(current.conclusion ?? '')} />
+       {:else if panel === 'conclusion'}
+         <SafeContent html={renderMarkdown(current.conclusion ?? '')} />
+         {#if canFinish}<div class="implementation-finish"><Button class="finish-implementation" implementGlow disabled={!finishReady} onclick={finish}>Finish implementation</Button></div>{/if}
       {:else if panel === 'diff'}
         <div class="diff-inspection">
           <header class="diff-toolbar">
@@ -354,10 +389,9 @@
             <Select label="Changed file" variant="inline" value={`${diffSelection.substep}/${diffSelection.diff}`} options={diffOptions}
               onchange={value => { const [substep, index] = value.split('/').map(Number); inspect(substep, index); }} />
             {#if canReview}<Button variant="ghost" id={reviewToggleId} disabled={!ready} aria-expanded={reviewOpen} onclick={toggleReview}>Discuss changes</Button>{/if}
-            {#if !reviewVisible}<span class="secondary">E Toggle explanation</span>{/if}
           </header>
           {#if diff}
-            {#key `${version}/${selected}/${diffSelection.substep}/${diffSelection.diff}`}<LiveDiff {diff} bind:view={diffView} bind:explanation {positions} positionKey={`${live.session?.id}/${current.revision}/${version}/${selected}/${diffSelection.substep}/${diffSelection.diff}`} />{/key}
+            {#key `${version}/${selected}/${diffSelection.substep}/${diffSelection.diff}`}<LiveDiff {diff} bind:view={diffView} {positions} positionKey={`${live.session?.id}/${current.revision}/${version}/${selected}/${diffSelection.substep}/${diffSelection.diff}`} />{/key}
           {:else}<p class="secondary">This diff is no longer available in the displayed version. Return to the step overview.</p>{/if}
         </div>
       {:else if built && definition}
@@ -370,13 +404,13 @@
           {#if constructionAction}
             <Button variant="ghost" disabled={!canMutate} onclick={construction}>{constructionAction}</Button>
           {/if}
-          {#if canReview}<Button variant="ghost" id={reviewToggleId} disabled={!canMutate} aria-expanded={reviewOpen} onclick={toggleReview}>Toggle review</Button>{/if}
-          {#if eligible}<Button variant="ghost" disabled={!canMutate || !!current.proposed_rework || reviewBusy} onclick={() => validate(built.substeps.length, false)}>Validate step</Button>{/if}
+            {#if canReview}<Button variant="ghost" id={reviewToggleId} disabled={!ready} aria-expanded={reviewOpen} onclick={toggleReview}>Toggle review</Button>{/if}
+          {#if eligible}<Button variant="ghost" implementGlow disabled={!canMutate || !!current.proposed_rework || reviewBusy} onclick={() => validate(built.substeps.length, false)}>Validate step</Button>{/if}
         </div>
         {#each built.substeps as part, index}
           <section class="live-substep">
             <h3 class:unnecessary={part.unnecessary}><span class="substep-number">{index + 1}.</span> {definition.substeps[index]?.title}</h3>
-            <LiveConversation records={part.activity ?? []} {connection} sessionId={live.session?.id} readonly animate={!archived && current.status === 'running' && current.work_step === selected && current.work_substep === index} />
+             <LiveConversation records={part.activity ?? []} {connection} sessionId={live.session?.id} readonly bundleActivities animate={!archived && current.status === 'running' && current.work_step === selected && current.work_substep === index} />
             {#if part.unnecessary}<p class="secondary">Previous changes make this substep unnecessary.</p>
             {:else if part.explanation}<SafeContent html={renderMarkdown(part.explanation)} />{/if}
             {#if eligible && !part.unnecessary}<Button variant="ghost" class="substep-review-action" disabled={!canMutate || !!current.proposed_rework || reviewBusy} onclick={() => validate(index, !!part.reviewed)}>{part.reviewed ? 'Clear validation indicator' : 'Mark reviewed'}</Button>{/if}
@@ -387,25 +421,27 @@
         {/each}
         {#if built.validation?.started}
           <section class="live-substep technical-validation"><h3>Validating the step</h3>
-            <LiveConversation records={built.validation.activity ?? []} {connection} sessionId={live.session?.id} readonly animate={!archived && current.status === 'running' && current.work_step === selected && current.work_substep === built.substeps.length} />
+             <LiveConversation records={built.validation.activity ?? []} {connection} sessionId={live.session?.id} readonly bundleActivities animate={!archived && current.status === 'running' && current.work_step === selected && current.work_substep === built.substeps.length} />
           </section>
         {/if}
       {/if}
     </div>
-    {#if !reviewVisible}<div class="inspection-notices">{@render status?.()}</div>{/if}
-    {#if reviewVisible}<div class="floating-review-position" bind:this={reviewHost}>{@render reviewPanel()}</div>{/if}
+    {#if reviewVisible}<ResizablePanel label="review" side="right" class="review-dock" bind:width={reviewWidth}>{@render reviewPanel()}</ResizablePanel>{/if}
+    </div>
   </div>
 </section>
 {/if}
 
 {#snippet reviewPanel()}
   {#if current}
-    <section class="live-review review-floating" aria-label="Step review">
-      <header class="review-header"><h2>Read-only review</h2>
-        {#if panel === 'diff' && diff}<span class="review-context" title={diff.path}>{diff.path}</span>{/if}
+    <section class="live-review" aria-label="Step review">
+      <header class="review-header"><div class="review-heading"><h2>Read-only review</h2>
+        {#if panel === 'diff' && diff}<span class="review-context" title={diff.path}>{diff.path}</span>{/if}</div>
+        <button type="button" class="icon-control review-expand" aria-label={reviewExpanded ? 'Restore review size' : 'Expand review'} aria-pressed={reviewExpanded} onclick={() => reviewExpanded = !reviewExpanded}><Icon name={reviewExpanded ? 'restore' : 'expand'} size="sm" /></button>
         <button type="button" class="icon-control" aria-label="Close review" onclick={closeReview}><Icon name="close" size="sm" /></button>
       </header>
       <div class="review-thread">
+        <ReadingPane bind:this={reviewReader} viewKey={`${draftKey}/${current.revision}`} positions={reviewPositions} label="Review conversation" showJump>
         <LiveConversation records={reviewThread?.records ?? []} {connection} sessionId={live.session?.id} readonly />
         {#if current.proposed_rework}
           <div class="review-proposal">
@@ -426,25 +462,27 @@
             }}>Accept revised plan</Button></div>
           </div>
         {/if}
+        </ReadingPane>
       </div>
-      <div class="review-notices">{@render status?.()}
+      <div class="review-notices">
         {#if reviewRunning}<StatusBox>{revisionPlanning ? 'Discussing revised plan…' : 'Reviewing…'}</StatusBox>{/if}
         {#if reviewThread?.error || reviewThread?.status === 'failed'}<StatusBox error>{reviewThread?.error || 'Review failed. You can try again.'}</StatusBox>
         {:else if reviewThread?.status === 'interrupted'}<StatusBox>Review interrupted. You can continue the discussion.</StatusBox>{/if}
       </div>
       <CommandSuggestions bind:this={suggestions} bind:value={() => draft, setDraft} bind:open={suggestionsOpen} info={live.info} target="live-review-draft" review />
       <Composer id="live-review-draft" label="Review draft" bind:value={() => draft, setDraft} disabled={!live.connected || live.restoring} mode={null} hint="" busy={reviewBusy}
-        busyLabel={reviewRunning ? 'Reviewing…' : 'Sending…'} submitDisabled={!canMutate || !canReview || !draft.trim()}
+        busyLabel={reviewRunning ? 'Reviewing…' : 'Sending…'} submitDisabled={!ready || !canReview || !draft.trim()}
         onkeydown={reviewKey} onsubmit={review}>
         {#snippet secondaryActions()}
-          <Button variant="ghost" disabled={!ready} onclick={() => action('implementation.review.cancel')}>Cancel review response</Button>
+          {#if reviewBusy}<Button variant="ghost" disabled={!ready} aria-label="Cancel review response" onclick={() => action('implementation.review.cancel')}>Stop</Button>{/if}
         {/snippet}
       </Composer>
     </section>
   {/if}
 {/snippet}
 <style>
+  .implementation-finish { margin-top: var(--space-5); }
   .inspection-notices, .review-notices { display: grid; gap: var(--space-2); }
-  .inspection-notices { padding: var(--space-4); }
+  .inspection-notices { flex: none; max-height: 30%; overflow: auto; padding: var(--space-4); }
   .inspection-notices:not(:has(:global(*))), .review-notices:not(:has(:global(*))) { display: none; }
 </style>

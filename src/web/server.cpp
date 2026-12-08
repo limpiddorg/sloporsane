@@ -207,7 +207,10 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
                     {"error", "Invalid browser request."}}.dump());
             }
         }
-    } catch (...) { browser->stop(); }
+    } catch (const boost::system::system_error& error) {
+        // Network error codes contain no protocol payloads or credentials.
+        browser->stop(error.code().message());
+    } catch (...) { browser->stop("Invalid browser frame or request"); }
     integration->detach(browser);
 }
 }

@@ -134,6 +134,7 @@ async def smoke(executable, *, native_only=False, image=None):
                         assert [item['mode'] for item in sent if item['type'] == 'mode.set'] == ['slop', 'sane']
                         assert not any(item['type'] == 'message.send' for item in sent)
                         await page.get_by_role('button', name='Settings', exact=True).click()
+                        await page.get_by_role('button', name='Connections', exact=True).click()
                         await page.get_by_role('button', name='Connect provider', exact=True).click()
                         await expect(page.get_by_label('API key', exact=True)).to_have_attribute('type', 'password')
                         settings = page.get_by_role('dialog', name='Settings', exact=True)
@@ -151,6 +152,7 @@ async def smoke(executable, *, native_only=False, image=None):
                         await page.reload()
                         await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled(timeout=15000)
                         await page.get_by_role('button', name='Settings', exact=True).click()
+                        await page.get_by_role('button', name='Connections', exact=True).click()
                         await page.get_by_role('button', name='Release connection').click()
                         await page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
                         await expect(page.get_by_role('button', name='Reconnect')).to_be_visible()

@@ -15,6 +15,7 @@
   let openReads = $state<number[]>([]);
   let error = $state('');
   let loading = $state(false);
+  let summary = $derived(statistics(record.duration_ms ?? record.metadata?.duration_ms, record.model_call));
   let refusals = $derived((entries ?? []).map((entry, index) => ({ index: entry.activityIndex ?? index, item: loaded[entry.activityIndex ?? index] ?? entry }))
     .filter(({ item }) => item.result?.metadata?.permissions?.some((permission: Payload) => permission.decision === 'ai_refused')));
   async function load() {
@@ -45,7 +46,8 @@
   }
 </script>
 
-<Disclosure class="live-activity" title={`Activity · ${record.count ?? record.activities?.length ?? 0} ${statistics(record.duration_ms ?? record.metadata?.duration_ms, record.model_call)}${loading ? ' · Loading…' : ''}`} onchange={open => { if (open) void load(); }}>
+<Disclosure class="live-activity" onchange={open => { if (open) void load(); }}>
+  {#snippet title()}Activity · {record.count ?? record.activities?.length ?? 0}{#if summary}{' '}<span class="statistics">{summary}</span>{/if}{#if loading}{' · Loading…'}{/if}{/snippet}
   {#snippet indicators()}<ActivityIndicators kinds={activityKinds(record.activities ?? entries ?? [], record.kinds)} />{/snippet}
   {#if error}<p role="alert">{error}</p><Button onclick={load}>Retry</Button>{/if}
   {#if refusals.length}<h3>Refused tools</h3>

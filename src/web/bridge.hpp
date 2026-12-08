@@ -61,7 +61,7 @@ public:
     net::awaitable<void> accept(const http::request<http::string_body>& request);
     net::awaitable<std::string> receive();
     void send(std::string text);
-    void stop();
+    void stop(std::string_view reason = "Browser disconnected");
     bool active() const { return websocket.is_open() && !stopped; }
 private:
     net::awaitable<void> pump();
@@ -79,7 +79,7 @@ public:
     void detach(const std::shared_ptr<Browser>& browser);
     void request(Json value);
     void release();
-    void stop();
+    void stop(std::string_view reason = "Daemon integration closed");
     bool closed = false, occupied = false;
     std::shared_ptr<net::steady_timer> pendingRelease;
 private:

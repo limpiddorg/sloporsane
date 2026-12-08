@@ -82,7 +82,7 @@ input[type='range'] { width: 100%; min-height: var(--control-height); accent-col
 .ds-tabbar [aria-disabled='true'] { opacity: var(--opacity-disabled); cursor: not-allowed; }
 .ds-tabs [role='tabpanel'] { padding: var(--panel-padding); }
 .pace-picker { display: inline-flex; flex-wrap: nowrap; gap: 0; width: max-content; max-width: 100%; min-width: 0; padding: 0; margin: 0; border: 0; border-radius: var(--radius-full); background: var(--color-inspection); box-shadow: inset 0 0 0 var(--border-width) var(--border-default); }
-.pace-choice.control { flex: 1; height: var(--control-height); min-height: var(--control-height); padding-block: 0; border: 0; border-radius: var(--radius-full); white-space: nowrap; background: transparent; cursor: pointer; color: var(--color-text-secondary); font-weight: var(--font-weight-regular); }
+.pace-choice.control { position: relative; flex: 1; height: var(--control-height); min-height: var(--control-height); padding: 0 var(--space-5); border: 0; border-radius: var(--radius-full); white-space: nowrap; background: transparent; cursor: pointer; color: var(--color-text-secondary); font-weight: var(--font-weight-regular); }
 .pace-choice:has(:checked) { background: var(--color-control); color: var(--color-text-primary); box-shadow: inset 0 0 0 var(--border-width) var(--border-strong); }
 .pace-choice:has(:focus-visible) { outline: var(--focus-ring-width) solid var(--border-focus); outline-offset: calc(-1 * var(--focus-ring-width)); }
 .pace-choice:has(:disabled) { opacity: var(--opacity-disabled); cursor: not-allowed; }
@@ -91,6 +91,8 @@ input[type='range'] { width: 100%; min-height: var(--control-height); accent-col
 .ds-panel-scroll { height: 100%; overflow: auto; overscroll-behavior: contain; }
 .ds-resize-handle { position: absolute; top: 0; right: 0; width: var(--panel-handle-width); height: 100%; padding: 0; border: 0; background: transparent; cursor: col-resize; touch-action: none; }
 .ds-resize-handle:hover, .ds-resize-handle:focus-visible { background: var(--border-strong); }
+.panel-right { border-right: 0; }
+.panel-right > .ds-resize-handle { right: auto; left: 0; }
 .ds-resizable .implementation-sidebar { width: 100%; border: 0; }
 .conversation-message { padding-block: var(--space-5); }
 .user-message { border-radius: var(--radius-sm); padding: var(--space-4); }
