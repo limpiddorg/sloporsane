@@ -106,8 +106,12 @@ void TurnFiles::mutate(const std::vector<fs::path>& paths, const std::function<v
             path = (target.is_absolute() ? target : path.parent_path() / target).lexically_normal();
         }
     }
+    // Bash has no explicit paths; retain continuity for already-journaled files.
+    if (paths.empty()) {
+        for (const auto& edit : turn.edits) actual.insert(edit.path);
+    }
     for (const auto& path : actual) {
-        if (git && git->covers(path)) continue;
+        if (!paths.empty() && git && git->covers(path)) continue;
         turn.edits.push_back({path.string(), captureFile(path), {}, false});
     }
     SessionJournal store(directory);

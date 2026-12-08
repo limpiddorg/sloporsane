@@ -27,12 +27,13 @@ The runtime has no snapshot implementation: an optional
 `FileMutationHandler` hook wraps `write`, `edit`, and `apply_patch`, after permission
 and revalidation, under the existing mutation mutex. The daemon uses it to save
 before/after file states for ignored files, files outside Git and non-Git workspaces.
-Partial tool failures are recorded with their observed outcome. Changes made by
-Bash to these fallback files are not undone; changes interleaved between two tool
-edits on the same fallback file cause a conflict instead of being erased.
+Partial tool failures are recorded with their observed outcome. Bash captures
+before/after states only for fallback paths already journaled in the current turn,
+so interleaved command changes preserve continuity. Other fallback paths remain
+untracked by Bash; changes outside the hooks still cause continuity conflicts.
 Bash uses the same owner hook with no explicit paths, after permission checks.
-It does not hold the editing mutex while running, and creates no fallback editing
-journal entries. Its process has terminated before the current snapshot is captured.
+It does not hold the editing mutex while running. Its process has terminated
+before the current snapshot is captured.
 Approved tool replays use these same tool implementations and hooks.
 
 SQLite session schema 6 stores turn boundaries, snapshots, mutation records,
