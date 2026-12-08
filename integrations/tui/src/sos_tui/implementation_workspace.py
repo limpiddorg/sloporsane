@@ -707,9 +707,20 @@ class ImplementationWorkspace(Vertical):
         return bool(self.state and self.state["status"] == "completed" and self.state["steps"]
                     and all(step["whole"]["reviewed"] for step in self.state["steps"]))
 
+    @staticmethod
+    def pending_validation_step(state):
+        if not state or state.get("proposed_rework") or state["status"] == "revising":
+            return None
+        for index, built in enumerate(state["steps"]):
+            if not built["whole"]["reviewed"]:
+                return index if built["whole"]["complete"] else None
+        return None
+
     def can_validate_step(self, step):
-        first = next((s for s, built in enumerate(self.state["steps"]) if not built["whole"]["reviewed"]), None)
-        return not self.archive and not self.state.get("proposed_rework") and self.state["status"] != "revising" and step == first and self.state["steps"][step]["whole"]["complete"]
+        return step is not None and not self.archive and step == self.pending_validation_step(self.state)
+
+    def live_validation_step(self):
+        return None if self._archive else self.pending_validation_step(self.live_state)
 
     def select_after_validation(self, step, state):
         self.expanded.discard(step)

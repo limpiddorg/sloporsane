@@ -25,6 +25,7 @@ from textual.widgets._collapsible import CollapsibleTitle
 from textual.widget import Widget
 
 from .client import DaemonClient, RemoteDaemonConfigurationError
+from .session_events import SessionEvents
 from .daemon_screen import DaemonScreen
 from .daemon_targets import DaemonTargets, remote_url
 from .copied_notice import CopiedNotice
@@ -244,6 +245,10 @@ class SosApp(App[None]):
         except (OSError, ValueError, TypeError):
             self.daemon_preference_error = "Could not read daemon preferences; select a target in /daemon"
         self.session_id: str | None = None
+        self.session_events = SessionEvents()
+        self.observed_session_id: str | None = None
+        self.observed_discussion_id: str | None = None
+        self.observed_permission_id: str | None = None
         self.connected = False
         self.starting = True
         self.startup_message: dict[str, Any] | None = None
@@ -350,10 +355,14 @@ class SosApp(App[None]):
             yield workspace
             yield Static("-", id="session-title", markup=False)
 
-    def on_mount(self) -> None:
+    async def on_mount(self) -> None:
         self._disable_tooltips = True
         self.query_one(MessageInput).focus()
         self.set_interval(1, self.check_auto_recap)
+        try:
+            await self.session_events.start()
+        except OSError as error:
+            self.log.warning(f"Local session status unavailable: {error}")
         self.listen()
         self.update_version = None
         if VERSION != "dev" and not self.daemon_targets.remote and not self.daemon_preference_error:
@@ -499,6 +508,8 @@ class SosApp(App[None]):
                 self.running_activity.toggle.finish_generation()
                 self.running_activity.toggle.set_spinner(None)
                 self.running_activity = None
+            if self.session_events.running:
+                self.call_later(self.publish_session_status)
 
     def on_mode_button_spinner_frame(self, event: ModeButton.SpinnerFrame) -> None:
         # A queued spinner message may arrive after shutdown unmounted the chat.
@@ -942,6 +953,7 @@ class SosApp(App[None]):
         self.question_screen = None
         if screen.session_id == self.session_id:
             self.send_question_answer(screen.question_id, answer, isinstance(screen, BashPromptScreen))
+            self.publish_session_status()
 
     @work(group="question")
     async def send_question_answer(self, question_id: str, answer: int | dict[str, str] | None, bash_prompt: bool) -> None:
@@ -1361,12 +1373,59 @@ class SosApp(App[None]):
                                                          started_at if started_at is not None else self.request_started_at or monotonic())
             self.running_activity.toggle.set_spinner(self.active_info_bar().query_one(ModeButton).spinner_frame)
 
-    def handle_event(self, event: dict[str, Any]) -> None:
+    def observe_session(self, session_id: str | None, discussion_id: str = "") -> None:
+        if self.observed_session_id != session_id:
+            self.observed_session_id = session_id
+            self.observed_permission_id = None
+        self.observed_discussion_id = discussion_id or session_id
+        self.publish_session_status()
+
+    def publish_session_status(self) -> None:
+        if not self.session_events.running:
+            return
+        session_id = self.observed_session_id
+        if not self.connected or session_id is None or session_id != self.session_id:
+            self.session_events.publish(None)
+            return
+        if self.live_restore_events is not None:
+            return  # The attach snapshot and buffered live events are still being restored.
+        screen = self.question_screen
+        question = None if screen is None or screen.session_id != session_id else (
+            "bash_prompt" if isinstance(screen, BashPromptScreen) else "choice")
+        validation = None
+        if self.runtime_info.get("implementation_execution"):
+            workspace = self.query_one(ImplementationWorkspace)
+            if workspace.session_id == session_id:
+                validation = workspace.live_validation_step()
+        self.session_events.publish({
+            "sessionId": session_id,
+            "discussionId": self.observed_discussion_id or session_id,
+            "busy": bool(self.busy or self.runtime_info.get("auto_plan_running")),
+            "permissionPending": self.observed_permission_id is not None,
+            "question": question,
+            "validationStep": validation,
+        })
+
+    def handle_event(self, event: dict[str, Any], *, publish_status: bool = True) -> None:
         if self.live_restore_events is not None:
             if len(self.live_restore_events) >= 256:
                 raise ValueError("Too many updates arrived while restoring the session")
             self.live_restore_events.append(event)
             return
+        self.handle_daemon_event(event)
+        if self.observed_session_id is not None and event.get("sessionId") == self.observed_session_id:
+            kind = event["type"]
+            if kind == "permission.requested":
+                self.observed_permission_id = event["permissionId"]
+            elif (kind in ("permission.resolved", "permission.dismissed")
+                  and event["permissionId"] == self.observed_permission_id):
+                self.observed_permission_id = None
+            elif kind in ("execution.completed", "execution.failed", "execution.cancelled"):
+                self.observed_permission_id = None
+        if publish_status:
+            self.publish_session_status()
+
+    def handle_daemon_event(self, event: dict[str, Any]) -> None:
         self.update_agent_info(event.get("info", {}))
         if self.query_one(ImplementationWorkspace).receive(event):
             return
@@ -1471,7 +1530,8 @@ class SosApp(App[None]):
         if worktree_screen is not None:
             if kind == "worktree.switched":
                 self.session_id = event.get("sessionId", self.session_id)
-                self.handle_event({"type": "session.updated", "info": event["info"]})
+                self.handle_event({"type": "session.updated", "info": event["info"]}, publish_status=False)
+                self.observe_session(self.session_id, event["info"].get("discussion_id", ""))
             if self.worktree_screen is worktree_screen and not worktree_screen.finished:
                 worktree_screen.receive(event)
             return
@@ -1601,6 +1661,7 @@ class SosApp(App[None]):
                 self.pending_sane_request = False
                 self.pending_images = ()
             self.set_status("Working…")
+            self.observe_session(self.session_id, event["session"].get("discussion_id", ""))
         elif kind in ("harness.message_arrived", "provider.message_arrived"):
             self.display_live_messages(event["messages"])
         elif kind == "execution.retry":
@@ -1725,6 +1786,7 @@ class SosApp(App[None]):
             await asyncio.gather(*(worker.wait() for worker in listening), return_exceptions=True)
             await self.client.close()
             self.connected = False
+            self.observe_session(None)
             if changed:
                 self.implementation.finish()
                 self.clear_permission_card()
@@ -1901,6 +1963,7 @@ class SosApp(App[None]):
             return retry_remote or (not remote and isinstance(error, OSError))
         finally:
             self.connected = False
+            self.observe_session(None)
             self.resume_transfer = None
             self.live_restore_events = None
             self.resume_requests.clear()
@@ -2160,6 +2223,10 @@ class SosApp(App[None]):
             self.cleaning_history = False
 
     async def on_unmount(self) -> None:
+        try:
+            await self.session_events.close()
+        except OSError as error:
+            self.log.warning(f"Could not remove local session status socket: {error}")
         await self.client.close()
 
     async def on_permissions_screen_requested(self, event: PermissionsScreen.Requested) -> None:
@@ -2471,10 +2538,11 @@ class SosApp(App[None]):
                 live = event["live"]
                 if "implementation" in live:
                     self.handle_event({"type": "implementation.updated", "sessionId": self.session_id,
-                                       "implementation": live["implementation"]})
+                                       "implementation": live["implementation"]}, publish_status=False)
                 for decision in (live.get("permission"), live.get("question")):
                     if decision is not None:
-                        self.handle_event(decision)
+                        self.handle_event(decision, publish_status=False)
+                self.publish_session_status()
                 for update in deferred:
                     self.handle_event(update)
         finally:
@@ -2483,6 +2551,7 @@ class SosApp(App[None]):
             if self.resume_screen is not None and self.resume_screen not in self.screen_stack:
                 self.resume_screen = None
             self.end_history_loading(loading)
+            self.publish_session_status()
 
     async def render_restored_session(self, event: dict[str, Any]) -> None:
         if event.get("info", {}).get("implementation_execution"):
@@ -2519,6 +2588,7 @@ class SosApp(App[None]):
         self.workspace = session["workspace"]
         self.update_workspace_path()
         self.query_one("#session-title", Static).update(Text(" ".join(session["title"].split())))
+        self.observe_session(self.session_id, session.get("discussion_id", ""))
         async with self.history_render_lock:
             await self.query_one(HistoryViewport).replace(event)
         self.finish_pending_tools()
@@ -2541,6 +2611,7 @@ class SosApp(App[None]):
 
     @work(exclusive=True, group="new-session")
     async def reset_session(self, event: dict[str, Any]) -> None:
+        self.observe_session(None)
         self.take_queued_message()
         self.switch_request = None
         self.busy = False
