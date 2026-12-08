@@ -84,7 +84,7 @@ public:
     void setQuestionHandler(std::function<std::string(const std::string&, const std::vector<std::string>&,
         const std::function<void()>&)> handler);
     // Called by the Asio event consumer, never by the agent's worker.
-    void record(const AgentEvent& event);
+    std::optional<Message> record(const AgentEvent& event);
     void save(bool publish = true);
     void setAutoPlan(std::string pace, std::string error = {});
     void setManualApproval(const std::string& refusedMessageId, bool approved);
@@ -125,6 +125,7 @@ private:
     AgentEventHandler eventHandler;
     std::shared_future<void> execution;
     bool executing = false;
+    std::chrono::steady_clock::time_point executionStartedAt;
     std::string executionReasoning;
     std::optional<ProviderSelection> pendingSelection;
     std::unique_ptr<Provider> pendingProvider;

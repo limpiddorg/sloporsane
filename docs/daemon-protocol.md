@@ -10,9 +10,11 @@ On WebSocket connections, `daemon.ready.info.workspace` is the daemon's launch
 workspace. Remote `session.new` returns to this workspace, and a first message
 creates a session there. Client-supplied workspace fields do not override it.
 `session.attach` still opens the recorded workspace of the selected session.
-When `session.attach` takes over a detached live context, `session.attached`
-includes `live`: `executing`, `permission` and `question` (the original request
-events or null), and `implementation` if a run is loaded. This state and the
+When `session.attach` opens a detached live context or refreshes the already
+attached live session over WebSocket, `session.attached`
+includes `live`: `executing`, `elapsed_ms` (time since the active turn started,
+when executing), `permission` and `question` (the original request events or
+null), and `implementation` if a run is loaded. This state and the
 history page precede subsequent live events on the wire. Never replay an
 unacknowledged mutation after reconnecting. Cold attach uses durable recovery
 and does not restore an old in-memory permission or question.
@@ -1505,25 +1507,31 @@ shows progress, then replaces its one display window before enabling input.
 Transfer failures close the connection so a stale client view cannot be used with
 a partially switched session. The TUI discards partial transfer state on disconnect.
 
-Attaching does not construct or start the agent. Unknown sessions and sessions attached to
-another integration are rejected. Switching during execution cancels the principal
-and saves its remaining events before the history transfer. Reattaching the current
-session also stops an active principal and returns its history; switching to another
-session saves the old one and loads the target before releasing the old reference,
-so a load failure leaves the current session attached, but does not restart a
-cancelled execution. `requestId` is echoed in
-request replies when provided.
+Attaching does not construct or start the agent. Unknown sessions and sessions held by
+another integration are rejected. On WebSocket, `session.attach` can switch sessions
+during execution. The source keeps its worker, journal and pending decisions without
+holding the attachment. The target must be available before the attachment is released.
+The WebSocket stays open; clients must wait for `session.attached` before sending
+requests for the target session. Permission and question IDs are opaque and do not
+collide across live contexts within the same daemon. On Unix, switching or reattaching
+during execution still cancels the principal and saves its remaining events before
+the transfer. `requestId` is echoed in request replies when provided.
 
 ### History window
 
 `Session` owns an incremental in-memory `SessionHistoryView` index referencing the
 append-only journal. Navigation belongs to each client, not the session. The journal
 and model context are unchanged. Initial attachment selects the latest 20 user and
-visible assistant messages combined. System messages are omitted; technical-only
-assistant messages contribute activities, not messages. A mixed assistant message
-counts once, even when its text blocks are separated by activity drawers. Compaction
+visible assistant messages combined. System messages are omitted except for turn
+outcomes; technical-only assistant messages contribute activities, not messages.
+A mixed assistant message counts once, even when its text blocks are separated
+by activity drawers. Compaction
 checkpoints are separate display markers outside the message budget. Projection
-records omit provider replay data.
+records omit provider replay data. A failed or cancelled accepted chat turn has
+a display-only `role: "system"` record with `content: []` and an object
+`turn_outcome: {status, error}` (`status` is `"failed"` or `"cancelled"`). It is
+included in terminal event `messages` and persisted outside the 20-message history
+budget. It is never passed to the model.
 
 The same framed transfer serves these requests on the currently attached session,
 including during execution:
@@ -1603,10 +1611,12 @@ does not rebuild classifications from summaries or full message bodies.
 Each visible reasoning block counts once. Groups follow the existing drawers
 between text blocks and are indivisible.
 
-Snapshots preload only the last activity group in the entire session, if that
+Snapshots preload the last activity group in the entire session, if that
 group belongs to the requested window. Its row list is included whole, even above 50
 activities, and may be empty or in progress. Older windows do not substitute their
-own last group. All other groups carry summaries only. Opening an unloaded drawer
+own last group. The latest window of a running chat turn also preloads row summaries
+for groups with unresolved calls so a resumed result can update the original row.
+All other groups carry aggregate summaries only. Opening an unloaded drawer
 requests only its group; its response uses `purpose: "activities"`, `groupId`, and
 one activity record. The bounded framing also applies to very large individual
 groups. Explicitly opened groups remain cached while retained in the display

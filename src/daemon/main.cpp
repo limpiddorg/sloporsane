@@ -163,6 +163,8 @@ int main(int argc, char* argv[]) {
             initialIdle.cancel();
             server.close();
             if (remote) remote->close();
+            // A remote session switch can create contexts without a listener entry.
+            registry.closeExecutions();
             closeConnections(connections);
             signals.cancel();
         };

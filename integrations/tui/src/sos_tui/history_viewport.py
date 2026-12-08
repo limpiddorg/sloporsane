@@ -26,6 +26,16 @@ from .conversation_recap import ConversationRecap
 from .permission_card import PermissionCard
 from .manual_approval import ManualApprovalView, was_ai_refused
 from .queued_message import QueuedMessage
+from .config import SLOP_COLOR
+
+
+def turn_outcome_widget(record: dict[str, Any]) -> Static:
+    outcome = record["turn_outcome"]
+    cancelled = outcome["status"] == "cancelled"
+    text = Text("Execution cancelled" if cancelled else "Execution error", style=f"bold {SLOP_COLOR}")
+    if not cancelled and outcome.get("error"):
+        text = Text.assemble(text, "\n", outcome["error"])
+    return Static(text, classes="chat-message generation-error")
 
 
 class HistoryActivity(TurnActivity):
@@ -360,7 +370,10 @@ class HistoryViewport(StableScroll):
             record["objective_stack"] = message["objective_stack"]
         if message.get("images"):
             record["images"] = message["images"]
-        self.message_ids[widget] = record["id"]
+        if message.get("turn_outcome"):
+            record["turn_outcome"] = message["turn_outcome"]
+        else:
+            self.message_ids[widget] = record["id"]
         self.rendered.append((record, widget))
         self._grow_extent()
         self.call_later(self.trim_live_window)
@@ -566,6 +579,9 @@ class HistoryViewport(StableScroll):
                     continue
                 if record["role"] == "activity":
                     rendered.append((record, HistoryActivity(record)))
+                    continue
+                if record.get("turn_outcome"):
+                    rendered.append((record, turn_outcome_widget(record)))
                     continue
                 text = "\n".join(part["text"] for part in record["content"] if part["type"] == "text")
                 if record.get("recap"):

@@ -48,6 +48,12 @@ struct ManualApprovalChange {
     bool approved = false;
 };
 
+struct TurnOutcome {
+    enum class Status { FAILED, CANCELLED };
+    Status status;
+    std::string error;
+};
+
 struct Message {
     std::string id;
     MessageRole role = MessageRole::USER;
@@ -74,6 +80,10 @@ struct Message {
     std::optional<ImplementationPlan> implementationPlan;
     // Harness boundary: keep historical plans, but stop carrying the objective forward.
     bool objectiveCompleted = false;
+    // Display-only; diagnostics are never message content or provider input.
+    std::optional<TurnOutcome> turnOutcome;
+
+    bool displayOnly() const { return manualApproval.has_value() || recap || turnOutcome.has_value(); }
 };
 
 #endif // SOS_MESSAGE_HPP

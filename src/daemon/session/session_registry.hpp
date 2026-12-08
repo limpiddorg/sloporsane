@@ -24,6 +24,7 @@ public:
     std::vector<SessionInfo> list() const;
     void retainExecution(std::shared_ptr<Integration> context);
     void releaseExecution(const Integration* context);
+    void closeExecutions();
     std::shared_ptr<Integration> detachedExecution(const std::string& family, const Integration* exclude) const;
     std::shared_ptr<const Attachment> claimAttachment(const std::string& sessionId,
         const std::shared_ptr<const Attachment>& current = {});

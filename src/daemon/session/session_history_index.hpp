@@ -16,11 +16,12 @@ public:
         bool hasOlder = false, hasNewer = false;
         std::vector<std::int64_t> records;
         std::int64_t lastGroup = -1;
+        std::unordered_set<std::int64_t> pendingGroups;
         std::size_t start = 0, end = 0, total = 0;
     };
     explicit SessionHistoryIndex(SessionDatabase& db) : db(db) {}
     Page page(const std::string& direction, const std::string& anchor, std::size_t minimumSource = 0,
-        std::optional<std::size_t> maximumSource = {}) const;
+        std::optional<std::size_t> maximumSource = {}, bool includePending = false) const;
     bool lastIsRecap() const;
     std::string lastRecordId() const;
     nlohmann::json record(std::int64_t index, bool expanded, const Reader& reader) const;
