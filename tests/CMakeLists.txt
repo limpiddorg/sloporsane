@@ -35,3 +35,9 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME daemon-service-transport COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/daemon_service_test.py"
     $<TARGET_FILE:sosd> $<TARGET_FILE:session-fixture>)
 set_tests_properties(daemon-service-transport PROPERTIES TIMEOUT 55)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME daemon-launcher-recovery COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/daemon_launcher_test.py"
+        $<TARGET_FILE:sosd>)
+    set_tests_properties(daemon-launcher-recovery PROPERTIES TIMEOUT 30)
+endif()

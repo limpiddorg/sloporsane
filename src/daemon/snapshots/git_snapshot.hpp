@@ -70,7 +70,8 @@ private:
     std::filesystem::path storage;
     bool directoryOnly = false;
     bool excludeInternalData = false;
-    std::string git(const std::vector<std::string>& arguments, const std::optional<std::filesystem::path>& input = {}) const;
+    std::string git(const std::vector<std::string>& arguments, const std::optional<std::filesystem::path>& input = {},
+        const std::optional<std::filesystem::path>& indexFile = {}) const;
     void initialize() const;
     bool ignored(const std::filesystem::path& relative) const;
     bool safeParents(const std::filesystem::path& relative) const;
@@ -79,7 +80,8 @@ private:
     std::vector<std::string> eligiblePaths() const;
     std::vector<std::string> directoryPaths(const std::filesystem::path& relative = {}) const;
     std::set<std::string> excludedDirectoryPaths(const std::string& candidates) const;
-    void stageFiles(const std::vector<std::string>& paths) const;
+    void stageFiles(const std::vector<std::string>& paths, const std::filesystem::path& input,
+        const std::filesystem::path& indexFile) const;
     void apply(const std::vector<GitSnapshotChange>& changes, bool forward) const;
     std::vector<std::filesystem::path> checkConflicts(const GitSnapshotId& expected, const GitSnapshotId& target, bool resume) const;
 };

@@ -5,8 +5,14 @@
 #include <agent-runtime/core/process.hpp>
 #include <gtest/gtest.h>
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
+#include <fcntl.h>
 #include <fstream>
+#include <future>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
 
 namespace {
 namespace fs = std::filesystem;
@@ -47,6 +53,18 @@ protected:
         return {std::istreambuf_iterator<char>(file), {}};
     }
 };
+
+void expectUnverifiedIndexLock(const GitSnapshot& snapshots, const fs::path& lock) {
+    try {
+        snapshots.capture();
+        ADD_FAILURE() << "Capture should refuse an unverified index lock";
+    } catch (const std::runtime_error& error) {
+        const std::string message = error.what();
+        EXPECT_NE(message.find(lock.string()), std::string::npos) << message;
+        EXPECT_NE(message.find("left in place"), std::string::npos) << message;
+        EXPECT_NE(message.find("verify that the lock is orphaned"), std::string::npos) << message;
+    }
+}
 
 TEST_F(GitSnapshotTest, DiscoversRootWithoutCreatingAnythingOutsideGit) {
     fs::create_directories(repo / "nested/deeper");
@@ -101,6 +119,108 @@ TEST_F(GitSnapshotTest, CapturesUnbornRepositoryAndPinsPersistentTrees) {
     EXPECT_EQ(read("file"), "before");
     EXPECT_TRUE(reopened.restore(before, after).empty());
     EXPECT_EQ(read("file"), "after");
+}
+
+TEST_F(GitSnapshotTest, RecoversAfterSigkillAndPreservesPinnedSnapshots) {
+    write("file", "before");
+    GitSnapshot snapshots(repo);
+    const auto before = snapshots.capture();
+    const auto archive = snapshots.storageDirectory() / "repo.git";
+    const auto lock = archive / "index.lock";
+    const auto reference = archive / "refs/snapshots" / before.tree;
+    write("file", "after");
+
+    // Interrupt a real capture after it has claimed its index reservation and
+    // started staging files, without running any parent-side cleanup.
+    const auto tools = directory / "tools";
+    write(tools / "git", R"(#!/bin/sh
+for argument; do
+    if [ "$argument" = update-index ]; then
+        kill -KILL "$SOS_TEST_CAPTURE_PID"
+        exit 1
+    fi
+done
+PATH=$SOS_TEST_ORIGINAL_PATH
+export PATH
+exec git "$@"
+)");
+    fs::permissions(tools / "git", fs::perms::owner_all);
+    const auto* path = std::getenv("PATH");
+    ASSERT_NE(path, nullptr);
+    ASSERT_EXIT({
+        setenv("SOS_TEST_ORIGINAL_PATH", path, 1);
+        setenv("PATH", (tools.string() + ":" + path).c_str(), 1);
+        setenv("SOS_TEST_CAPTURE_PID", std::to_string(::getpid()).c_str(), 1);
+        snapshots.capture();
+        std::_Exit(0);
+    }, testing::KilledBySignal(SIGKILL), "");
+    ASSERT_TRUE(fs::is_regular_file(lock));
+
+    GitSnapshot reopened(repo);
+    const auto after = reopened.capture();
+    EXPECT_FALSE(fs::exists(lock));
+    EXPECT_EQ(read(reference), before.tree + "\n");
+    EXPECT_TRUE(reopened.restore(after, before).empty());
+    EXPECT_EQ(read("file"), "before");
+    EXPECT_TRUE(reopened.restore(before, after).empty());
+    EXPECT_EQ(read("file"), "after");
+}
+
+TEST_F(GitSnapshotTest, LeavesUnverifiedEmptyAndSymlinkIndexLocksInPlace) {
+    GitSnapshot snapshots(repo);
+    snapshots.capture();
+    const auto lock = snapshots.storageDirectory() / "repo.git/index.lock";
+    write(lock, "");
+    expectUnverifiedIndexLock(snapshots, lock);
+    EXPECT_TRUE(fs::is_regular_file(lock));
+    EXPECT_EQ(fs::file_size(lock), 0);
+
+    fs::remove(lock);
+    write(directory / "untouched", "foreign data");
+    fs::create_symlink(directory / "untouched", lock);
+    expectUnverifiedIndexLock(snapshots, lock);
+    EXPECT_EQ(fs::read_symlink(lock), directory / "untouched");
+    EXPECT_EQ(read(directory / "untouched"), "foreign data");
+}
+
+TEST_F(GitSnapshotTest, DoesNotTakeOverAnIndexLockHeldByAnotherGit) {
+    write("file", "before");
+    GitSnapshot snapshots(repo);
+    const auto before = snapshots.capture();
+    const auto archive = snapshots.storageDirectory() / "repo.git";
+    const auto lock = archive / "index.lock";
+    const auto fifo = directory / "writer-input";
+    ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
+    const int reader = ::open(fifo.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    ASSERT_GE(reader, 0);
+    const int writer = ::open(fifo.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    ::close(reader);
+    ASSERT_GE(writer, 0);
+
+    auto concurrent = std::async(std::launch::async, [&] {
+        // Git locks the index before reading index-info from stdin. Keep it
+        // there until the competing capture has inspected the real lock.
+        core::ProcessOptions options;
+        options.timeout = std::chrono::seconds(10);
+        return core::runProcess("/bin/sh", {"-c", "exec git --git-dir=\"$1\" update-index -z --index-info < \"$2\"",
+            "writer", archive.string(), fifo.string()}, directory, {}, {}, options);
+    });
+    {
+        struct CloseInput { int fd; ~CloseInput() { ::close(fd); } } input{writer};
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!fs::exists(lock) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        struct stat original{}, current{};
+        ASSERT_EQ(::lstat(lock.c_str(), &original), 0);
+        expectUnverifiedIndexLock(snapshots, lock);
+        ASSERT_EQ(::lstat(lock.c_str(), &current), 0);
+        EXPECT_EQ(current.st_ino, original.st_ino);
+        EXPECT_EQ(current.st_dev, original.st_dev);
+    }
+    const auto result = concurrent.get();
+    ASSERT_EQ(result.exitCode, 0) << result.error;
+    EXPECT_FALSE(fs::exists(lock));
+    EXPECT_EQ(snapshots.capture().tree, before.tree);
 }
 
 TEST_F(GitSnapshotTest, RepositoryPathsStayAtTheHistoricalBaseline) {
