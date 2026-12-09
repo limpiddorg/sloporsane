@@ -3,6 +3,7 @@
 import unittest
 from unittest.mock import patch
 
+from async_fixture import wait_until
 from sos_tui.app import SosApp
 from sos_tui.input_error_notice import InputErrorNotice
 from sos_tui.message_input import MessageInput
@@ -20,14 +21,15 @@ class InputErrorNoticeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_full_width_half_band_and_draft_preserved(self):
         self.entry.paste_text("First line\nSecond line\nThird line")
+        await self.pilot.pause()
         selection, blocks = self.entry.selection, self.entry.paste_blocks
         before = self.app.query_one("#chat").region
         await self.app.show_input_error("This model does not support image input. [literal]")
-        await self.pilot.pause()
         notice = self.app.screen.query_one(InputErrorNotice)
-        self.assertEqual(notice.region.width, 98)
+        bar = self.app.query_one("#agent-info")
+        await wait_until(self.pilot, lambda: notice.region.width == 98 and notice.region.bottom == bar.region.y,
+                         "notice aligned with the info bar")
         self.assertEqual(notice.region.x, 1)
-        self.assertEqual(notice.region.bottom, self.app.query_one("#agent-info").region.y)
         self.assertEqual(notice.styles.border_left[0], "outer")
         self.assertEqual(notice.styles.border_left[1].hex, SLOP_COLOR)
         self.assertTrue(notice.render_lines(notice.region.size.region)[0].text.startswith("▌"))
@@ -37,9 +39,8 @@ class InputErrorNoticeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.entry.paste_blocks, blocks)
         self.assertEqual(self.app.query_one("#chat").region, before)
         await self.pilot.resize_terminal(45, 24)
-        await self.pilot.pause()
-        self.assertEqual(notice.region.width, 43)
-        self.assertEqual(notice.region.bottom, self.app.query_one("#agent-info").region.y)
+        await wait_until(self.pilot, lambda: notice.region.width == 43 and notice.region.bottom == bar.region.y,
+                         "notice aligned after resize")
 
     async def test_startup_warning_keeps_slash_navigation_responsive_and_settles(self):
         errors = [f"/workspace/.sos/skills/test-{index}/SKILL.md: Required argument "
