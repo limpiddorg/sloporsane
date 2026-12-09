@@ -420,9 +420,14 @@ TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
     const auto target = directory / "reattached.txt";
     provider->respond = [target](const json&, std::size_t call) {
         if (call > 1) return reply("finished", "Completed through the new attachment");
-        return json{{"id", "reattach-permission"}, {"status", "completed"}, {"output", json::array({{
+        auto response = reply("reattach-permission", "Assistant text between Activity groups");
+        auto& output = response.at("output");
+        output.insert(output.begin(), json{
             {"type", "function_call"}, {"id", "edit-call"}, {"call_id", "edit-call"}, {"name", "write"},
-            {"arguments", json{{"filePath", target.string()}, {"content", "Approved once\n"}}.dump()}}})}};
+            {"arguments", json{{"filePath", target.string()}, {"content", "Approved once\n"}}.dump()}});
+        output.push_back({{"type", "reasoning"}, {"id", "after-text"},
+            {"summary", json::array({{{"type", "summary_text"}, {"text", "Wait for approval"}}})}});
+        return response;
     };
     SessionRegistry registry(directory / "sessions", [this](const SessionInfo& info) {
         ToolRegistry tools;
@@ -483,7 +488,13 @@ TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
         if (!restored.contains("live")) co_return;
         EXPECT_TRUE(restored.at("live").at("executing"));
         EXPECT_EQ(restored.at("live").at("permission").at("permissionId"), permission);
-        EXPECT_NE(restored.at("messages").dump().find("Write only after reattachment"), std::string::npos);
+        const auto& messages = restored.at("messages");
+        EXPECT_EQ(messages.size(), 4);
+        EXPECT_NE(messages.dump().find("Write only after reattachment"), std::string::npos);
+        EXPECT_EQ(messages.at(1).at("activities").at(0).at("callId"), "edit-call");
+        EXPECT_FALSE(messages.at(1).at("activities").at(0).contains("result"));
+        EXPECT_EQ(messages.at(2).at("role"), "assistant");
+        EXPECT_EQ(messages.at(3).at("activities").at(0).at("kind"), "reasoning");
         co_await local.send({{"type", "permission.reply"}, {"requestId", "allow"}, {"permissionId", permission}, {"decision", "yes"}});
         co_await local.send({{"type", "permission.reply"}, {"requestId", "duplicate"}, {"permissionId", permission}, {"decision", "yes"}});
         bool done = false, refused = false;
@@ -3713,6 +3724,89 @@ TEST_F(SessionTest, QuestionChoiceFlowsThroughToolBeforeFinalPlan) {
     }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500));
 }
 
+TEST_F(SessionTest, BashPromptWaitsForItsOwnReplyAndKeepsHiddenValuesOutOfTheSession) {
+    const std::string secret = "-fake-test-value-4821";
+    const std::string command = "grep -F -e \"$PATTERN\" -- sample.txt | wc -l";
+    std::ofstream(directory / "sample.txt") << secret << '\n';
+    provider->respond = [&](const json&, std::size_t call) {
+        if (call != 1 && call != 3) return reply("prompt-done", "Checked.");
+        return json{{"id", "prompt-call-" + std::to_string(call)}, {"status", "completed"}, {"output", json::array({{
+            {"type", "function_call"}, {"id", "item-1"}, {"call_id", "call-1"}, {"name", "bash_prompt"},
+            {"arguments", json{{"command", command}, {"mainCommand", "grep"},
+                {"inputs", {{"PATTERN", {{"hidden", true}}}}}}.dump()}}})}};
+    };
+    const auto promptFactory = [this](const SessionInfo& info) {
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), info.model,
+            ToolRegistry{}, ToolContext{info.workspace, info.workspace}, info.reasoning);
+    };
+    std::string sessionId;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "integration.configured");
+        co_await client.send({{"type", "message.send"}, {"requestId", "send"}, {"workspace", directory.string()},
+            {"text", "Check for a pattern"}, {"mode", "sane"}});
+        bool prompted = false, badReplyRejected = false, resultReceived = false;
+        std::string promptId;
+        std::string transcript;
+        for (;;) {
+            const auto event = co_await receiveEvent(client);
+            const auto type = event.at("type");
+            EXPECT_EQ(event.dump().find(secret), std::string::npos);
+            transcript += event.value("messages", json::array()).dump() + '\n';
+            EXPECT_NE(type, "permission.requested");
+            if (type == "bash_prompt.requested") {
+                prompted = true;
+                promptId = event.at("questionId").get<std::string>();
+                sessionId = event.at("sessionId").get<std::string>();
+                EXPECT_EQ(event.at("command"), command);
+                EXPECT_EQ(event.at("workdir"), fs::canonical(directory).string());
+                EXPECT_EQ(event.at("fields"), (json{{"PATTERN", true}}));
+                co_await client.send({{"type", "bash_prompt.reply"}, {"questionId", promptId},
+                    {"values", {{"WRONG_FIELD", secret}}}, {"requestId", "bad"}});
+            } else if (event.value("requestId", "") == "bad") {
+                EXPECT_EQ(type, "request.failed");
+                badReplyRejected = true;
+                co_await client.send({{"type", "bash_prompt.reply"}, {"questionId", promptId},
+                    {"values", {{"PATTERN", secret}}}, {"requestId", "answer"}});
+            } else if (event.dump().find("Exit code: 0") != std::string::npos) {
+                EXPECT_TRUE(prompted && badReplyRejected);
+                EXPECT_NE(event.dump().find("1\\n"), std::string::npos);
+                resultReceived = true;
+            }
+            if (type == "execution.completed" || type == "execution.failed" || type == "execution.cancelled") {
+                EXPECT_EQ(type, "execution.completed");
+                break;
+            }
+        }
+        EXPECT_TRUE(resultReceived) << transcript;
+        co_await client.send({{"type", "message.send"}, {"requestId", "send-cancel"}, {"workspace", directory.string()},
+            {"text", "Check another pattern"}, {"mode", "sane"}});
+        bool rejected = false;
+        for (;;) {
+            const auto event = co_await receiveEvent(client);
+            const auto type = event.at("type");
+            if (type == "bash_prompt.requested") {
+                rejected = true;
+                co_await client.send({{"type", "bash_prompt.reject"}, {"questionId", event.at("questionId")},
+                    {"requestId", "reject"}});
+            }
+            if (type == "execution.completed" || type == "execution.failed" || type == "execution.cancelled") {
+                EXPECT_EQ(type, "execution.cancelled");
+                break;
+            }
+        }
+        EXPECT_TRUE(rejected);
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, {}, promptFactory);
+    EXPECT_NE(std::find(provider->toolNames.begin(), provider->toolNames.end(), "bash_prompt"), provider->toolNames.end());
+    ASSERT_FALSE(sessionId.empty());
+    ASSERT_EQ(provider->inputs.size(), 3);
+    EXPECT_EQ(provider->inputs.back().dump().find(secret), std::string::npos);
+    SessionRegistry registry(directory / "sessions", factory());
+    EXPECT_EQ(json(registry.load(sessionId)->getMessages()).dump().find(secret), std::string::npos);
+}
+
 asio::awaitable<json> receiveEvent(ConnectionSocket& client) {
     for (;;) {
         const auto event = co_await receiveReply(client);
@@ -3755,20 +3849,38 @@ TEST_F(SessionTest, UndoRedoRemovesWholeTurnsPersistsAndDoesNotCallProvider) {
 TEST_F(SessionTest, FailedAndCancelledTurnsRemainUndoable) {
     SessionRegistry registry(directory / "sessions", factory());
     auto session = registry.create(info());
+    const auto tail = [&] {
+        const auto page = session->history().page();
+        return page.count ? page.record(page.count - 1) : json(nullptr);
+    };
     std::vector<AgentEventType> events;
     provider->fail = true;
     turn(*session, "failing request", events);
     EXPECT_EQ(events.back(), AgentEventType::EXECUTION_FAILED);
+    const auto outcome = tail();
+    ASSERT_TRUE(outcome.contains("turn_outcome"));
+    EXPECT_EQ(outcome.at("turn_outcome"), (json{{"status", "failed"}, {"error", "Provider failed"}}));
+    EXPECT_TRUE(outcome.at("content").empty());
     navigate(*session, false);
     EXPECT_EQ(session->messageCount(), 1);
+    EXPECT_TRUE(tail().is_null());
     navigate(*session, true);
     EXPECT_EQ(session->lastUserMessage(), "failing request");
+    EXPECT_EQ(tail(), outcome);
     provider->fail = false;
-    provider->respond = [](const auto&, auto) -> json { throw core::Cancelled{}; };
+    provider->respond = [](const json& input, auto) -> json {
+        EXPECT_EQ(input.dump().find("Provider failed"), std::string::npos);
+        throw core::Cancelled{};
+    };
     turn(*session, "cancelled request", events);
     EXPECT_EQ(events.back(), AgentEventType::EXECUTION_CANCELLED);
+    const auto id = session->getInfo().id;
+    session.reset();
+    session = registry.load(id);
+    EXPECT_EQ(tail().at("turn_outcome").at("status"), "cancelled");
     navigate(*session, false);
     EXPECT_EQ(session->lastUserMessage(), "failing request");
+    EXPECT_EQ(tail(), outcome);
 }
 
 TEST_F(SessionTest, UndoAfterProviderFailureRestoresActualToolWrites) {
@@ -3934,7 +4046,10 @@ TEST_F(SessionTest, BtwRunsBesidePrincipalSurvivesItsCancellationAndContinuesAft
         const auto branch = journal.readBtw("btw-1");
         EXPECT_EQ(branch.messages.size(), 4);
         EXPECT_EQ(branch.status, "completed");
-        EXPECT_EQ(journal.readAll().size(), 3); // No BTW messages in the principal context.
+        const auto messages = journal.readAll();
+        ASSERT_EQ(messages.size(), 4); // Includes cancellation, but no BTW messages.
+        ASSERT_TRUE(messages.back().turnOutcome);
+        EXPECT_EQ(messages.back().turnOutcome->status, TurnOutcome::Status::CANCELLED);
     }
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
         co_await receiveEvent(client);
@@ -4357,9 +4472,11 @@ TEST_F(SessionTest, CancellationStopsRetryCountdownAndKeepsTheUserMessage) {
     EXPECT_EQ(provider->inputs.size(), 2);
     SessionRegistry restored(directory / "sessions", factory());
     const auto messages = restored.load(id)->getMessages();
-    ASSERT_EQ(messages.size(), 3);
+    ASSERT_EQ(messages.size(), 4);
     EXPECT_EQ(messages[1].role, MessageRole::USER);
     EXPECT_EQ(messages[2].role, MessageRole::SYSTEM);
+    ASSERT_TRUE(messages.back().turnOutcome);
+    EXPECT_EQ(messages.back().turnOutcome->status, TurnOutcome::Status::CANCELLED);
 }
 
 TEST_F(SessionTest, ImageInputIsCheckedBeforeTitleAndSurvivesResumeWithoutPixelHistoryFrames) {
@@ -5040,8 +5157,14 @@ TEST_F(SessionTest, HeartbeatTimeoutCancelsAndPersistsTheActiveRun) {
     });
     SessionRegistry registry(directory / "sessions", factory());
     auto restored = registry.load(id);
-    EXPECT_EQ(restored->getMessages().back().role, MessageRole::SYSTEM);
-    EXPECT_NE(std::get<TextContent>(restored->getMessages().back().content[0]).text.find("interrupted"), std::string::npos);
+    const auto messages = restored->getMessages();
+    ASSERT_GE(messages.size(), 2);
+    ASSERT_TRUE(messages.back().turnOutcome);
+    EXPECT_EQ(messages.back().turnOutcome->status, TurnOutcome::Status::CANCELLED);
+    const auto& interruption = messages[messages.size() - 2];
+    EXPECT_EQ(interruption.role, MessageRole::SYSTEM);
+    ASSERT_FALSE(interruption.content.empty());
+    EXPECT_NE(std::get<TextContent>(interruption.content.front()).text.find("interrupted"), std::string::npos);
 }
 
 TEST_F(SessionTest, PongIsReadWhileTheEventConsumerWaitsForTheTitle) {
@@ -5424,7 +5547,7 @@ TEST_F(SessionTest, FailureStillSavesUserAndAllowsNextRun) {
     turn(*session, "Hi", events);
     EXPECT_EQ(events.back(), AgentEventType::EXECUTION_FAILED);
     EXPECT_FALSE(session->isExecuting());
-    EXPECT_EQ(session->getMessages().size(), 2);
+    EXPECT_EQ(session->lastUserMessage(), "Hi");
     provider->fail = false;
     turn(*session, "Retry", events);
     EXPECT_EQ(events.back(), AgentEventType::EXECUTION_COMPLETED);
@@ -5728,8 +5851,10 @@ TEST_F(SessionTest, DisconnectCancelsAndDrainsBeforeSessionIsReleased) {
     interaction.get();
     integration.reset();
     auto loaded = registry.load(id);
-    EXPECT_EQ(loaded->getMessages().size(), 4); // Late response and interruption note are both saved.
-    EXPECT_EQ(loaded->getMessages().back().role, MessageRole::SYSTEM);
+    EXPECT_EQ(loaded->getMessages().size(), 5); // Late response, interruption note and visible outcome.
+    const auto outcome = loaded->getMessages().back().turnOutcome;
+    ASSERT_TRUE(outcome);
+    EXPECT_EQ(outcome->status, TurnOutcome::Status::CANCELLED);
 }
 
 TEST_F(SessionTest, InterruptedCallsAreNotAutomaticallyReexecutedOnLoad) {

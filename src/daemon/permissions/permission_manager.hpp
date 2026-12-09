@@ -4,6 +4,7 @@
 #include <agent-runtime/tools/permission.hpp>
 #include "execution_mode.hpp"
 #include "permission_mode.hpp"
+#include <atomic>
 #include <condition_variable>
 #include <filesystem>
 #include <mutex>
@@ -20,7 +21,7 @@ struct PermissionEvent {
 };
 void to_json(nlohmann::json& json, const PermissionEvent& event);
 
-// One instance per connection. Asio owns configuration/replies; the agent worker calls ask().
+// One instance per execution context. Asio owns configuration/replies; the agent worker calls ask().
 class PermissionManager {
 public:
     explicit PermissionManager(std::function<void(PermissionEvent)> notify);
@@ -69,7 +70,8 @@ private:
     std::set<std::string> shellCommands;
     std::set<std::string> mcpTools;
     std::optional<Pending> pending;
-    std::uint64_t nextId = 0;
+    // A reply from a former attachment must never match another context's pending decision.
+    inline static std::atomic<std::uint64_t> nextId{0};
     bool closed = false;
     std::function<void(PermissionEvent)> notify;
 };

@@ -117,6 +117,7 @@ def run_batch(names, asyncio_debug):
     with tempfile.TemporaryDirectory(prefix="sos-tests-", dir="/tmp") as directory:
         environment = {f"XDG_{kind}_HOME": str(Path(directory) / kind.lower())
                        for kind in ("STATE", "CONFIG", "DATA", "CACHE")}
+        environment["XDG_RUNTIME_DIR"] = directory
         with patch.dict(os.environ, environment), redirect_stdout(output), redirect_stderr(output):
             with patch.object(unittest.IsolatedAsyncioTestCase, "_setupAsyncioRunner", setup_asyncio):
                 suite = unittest.defaultTestLoader.loadTestsFromNames(names)

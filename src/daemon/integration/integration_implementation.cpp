@@ -305,7 +305,7 @@ asio::awaitable<void> Integration::finishImplementationStep(const AgentEvent& ev
                 // A correction must not inherit construction of successors that
                 // happened before the user returned to this step in Everything.
                 for (const auto& message : session->btwStore()->readFrom(snapshot.start))
-                    if (!message.compaction && !message.recap && !message.manualApproval)
+                    if (!message.compaction && !message.displayOnly())
                         previousConstruction->push_back(message);
             }
             run.saveReviewConstruction(step, previousConstruction ? *previousConstruction : session->reviewSnapshot());

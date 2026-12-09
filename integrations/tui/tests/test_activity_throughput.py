@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 from sos_tui.app import SosApp
 from sos_tui.history_viewport import HistoryActivity, HistoryViewport
+from sos_tui.tool_view import ReadView
 from sos_tui.turn_activity import ActivityToggle
 from sos_tui.mode_button import ModeButton
 
@@ -174,6 +175,34 @@ class ActivityThroughputTest(unittest.IsolatedAsyncioTestCase):
                 "model": "test-model", "reasoning": "none", "duration_ms": 51000}})
         self.assertIsNone(toggle.started_at)
         self.assertEqual(toggle.render().plain, "▸ Activity ▪ 1 step | 51s - 25 tok/s")
+
+    async def test_live_restore_keeps_pending_read_before_assistant_text(self):
+        app = self.app
+        app.update_agent_info({"model": "test-model", "reasoning": "none"})
+        messages = [
+            {"id": "u", "role": "user", "content": [{"type": "text", "text": "Check file"}]},
+            {"id": "u/activity/0", "role": "activity", "kinds": ["read"], "terminal": False,
+             "activities": [{"kind": "tool", "toolName": "read", "callId": "read", "arguments": {"filePath": "sample"}}]},
+            {"id": "a", "role": "assistant", "content": [{"type": "text", "text": "Checking"}]},
+            {"id": "a/activity/2", "role": "activity", "kinds": ["reasoning"], "started_ms": 3000,
+             "activities": [{"kind": "reasoning", "activityIndex": 0}]},
+        ]
+        with patch("sos_tui.app.monotonic", return_value=140.0):
+            await app.render_restored_session({"session": {"id": "saved", "title": "Saved", "workspace": app.workspace},
+                                               "page": {}, "messages": messages,
+                                               "live": {"executing": True, "elapsed_ms": 40000}})
+        first, last = app.query(HistoryActivity)
+        read = first.query_one(ReadView)
+        self.assertIs(app.pending_tools["read"], read)
+        self.assertIs(app.running_activity, last)
+        self.assertEqual(last.toggle.started_at, 103.0)
+        self.assertEqual(app.query_one(HistoryViewport).live_footer.started_at, 100.0)
+        app.display_message({"id": "r", "role": "tool", "content": [
+            {"type": "tool_result", "callId": "read", "output": "Read failed", "isError": True}]})
+        self.assertTrue(read.failed)
+        self.assertFalse(app.pending_tools)
+        self.assertEqual(list(app.query(HistoryActivity)), [first, last])
+        self.assertEqual(last.toggle.step_count, 1)
 
     async def test_step_count_restores_without_loading_or_counting_model_calls(self):
         toggle = await self.mount_activity(count=12, kinds=["tools"], model_call=call(4000, 100))

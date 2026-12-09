@@ -197,9 +197,12 @@ void SessionHistoryIndex::appendItem(State& state, const Message& message, std::
 }
 
 void SessionHistoryIndex::append(const Message& message, std::size_t source) {
-    if (message.role == MessageRole::SYSTEM && !message.compaction) return;
+    if (message.role == MessageRole::SYSTEM && !message.compaction && !message.turnOutcome) return;
     auto value = state();
-    if (message.recap) {
+    if (message.turnOutcome) {
+        if (value.previous >= 0) updateGeneration(value, message, source);
+        insertRecord(value, message, source, Kind::MESSAGE, -1, false);
+    } else if (message.recap) {
         insertRecord(value, message, source, Kind::MESSAGE, -1, true);
     } else if (message.compaction) {
         insertRecord(value, message, source, Kind::COMPACTION, -1, false);
@@ -230,7 +233,7 @@ void SessionHistoryIndex::append(const Message& message, std::size_t source) {
 }
 
 SessionHistoryIndex::Page SessionHistoryIndex::page(const std::string& direction, const std::string& anchor,
-    std::size_t minimumSource, std::optional<std::size_t> maximumSource) const {
+    std::size_t minimumSource, std::optional<std::size_t> maximumSource, bool includePending) const {
     auto value = state();
     if (maximumSource) {
         Statement limit(db, "SELECT COALESCE(MIN(position), ?) FROM history_records WHERE source>=?");
@@ -298,6 +301,13 @@ SessionHistoryIndex::Page SessionHistoryIndex::page(const std::string& direction
     Statement last(db, "SELECT position FROM history_groups WHERE position<? ORDER BY position DESC LIMIT 1");
     last.bind(1, value.records);
     if (last.step()) result.lastGroup = last.integer(0);
+    if (includePending && !result.hasNewer) {
+        // A provider reply can place tool calls on either side of assistant text.
+        Statement pending(db, "SELECT DISTINCT group_id FROM history_calls WHERE group_id>=? AND group_id<?");
+        pending.bind(1, firstRecord);
+        pending.bind(2, lastRecord);
+        while (pending.step()) result.pendingGroups.insert(pending.integer(0));
+    }
     return result;
 }
 

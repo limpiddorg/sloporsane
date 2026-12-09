@@ -107,6 +107,15 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   and any exit code; this descriptive label changes neither execution nor
   permissions. Preserve labels and grep/glob patterns in lightweight summaries,
   without reading old bodies.
+- `bash_prompt` is available in Slop and Sane Discussion, not Implement or review.
+  Apply Bash permissions before opening the dialog. Show the command template in
+  a box one to five lines high, scrollable if needed, with the muted directory
+  path just below. Show one single-line input at a time, labeled with the same
+  name as its reference in the command. Add a Slop-colored `(secret)` marker and
+  an output warning for masked fields. Enter confirms the current input and runs
+  the command after the last input; Escape cancels without sending any values.
+  Replies are not chat messages. Keep the command template and return ordinary
+  stdout and stderr even if an input was masked.
 - Title paths, read rows and file headers use one line, middle-shortened with
   beginning/end retained and recalculated on resize. Summaries gray, content DEPTH.
 - Indent Activity's inner arrows by two columns. Expanded content begins two
@@ -115,6 +124,12 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   Confirm/Connect/Cancel/Close buttons. Distinct actions remain visible;
   left/right selects an action, confirmation/Save selected by default. Preserve
   left/right editing inside fields.
+- `/daemon` lists Local, named saved remote connections, and Add remote daemon
+  connection. Save is selected by default; Delete is enabled only on saved
+  remotes. The add form starts with the name, then the URL and masked bearer
+  token. Save a profile only after connecting; keep bearer tokens separate from
+  the names and URLs. Deleting the active remote requires a successful switch
+  to Local; deleting another profile leaves the active connection unchanged.
 - Up/down controls the last visible active list used, even from a field/action;
   without a list, retain normal navigation. In Implement, up/down always controls
   steps, even from Changes or review. Show appropriate keyboard help.

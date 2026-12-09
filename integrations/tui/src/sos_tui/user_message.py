@@ -8,6 +8,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Static
 
 from .config import ALGAE_MD, MODE_COLORS, TITLE_MD, TEXT_COLOR
+from .inline_quotes import highlight_inline_quotes
 
 
 class UserMessage(Horizontal):
@@ -35,6 +36,7 @@ class UserMessage(Horizontal):
                 break
             text.stylize(ALGAE_MD, *token.span())
         cursor = 0
+        labels = []
         for image in self.images:
             origin = image.get("origin")
             if not origin:
@@ -43,7 +45,10 @@ class UserMessage(Horizontal):
             start = self.text.find(label, cursor)
             if start != -1:
                 cursor = start + len(label)
-                text.stylize(TITLE_MD, start, cursor)
+                labels.append((start, cursor))
+        highlight_inline_quotes(text, opaque=labels)
+        for start, end in labels:
+            text.stylize(TITLE_MD, start, end)
         return text
 
     def set_images(self, images) -> None:
@@ -67,7 +72,7 @@ class UserMessage(Horizontal):
             quoted = line.plain == ">" or line.plain.startswith("> ")
             if quoted:
                 line = line[2:]
-                line.stylize(TEXT_COLOR)
+                line.stylize_before(TEXT_COLOR)
             if blocks and blocks[-1][0] == quoted:
                 blocks[-1][1].append("\n").append(line)
             else:

@@ -364,6 +364,7 @@ Message SessionJournal::summarize(const Message& message) {
     Message result{message.id, message.role, {}, message.metadata, message.userMetadata, message.compaction};
     result.elapsedMs = message.elapsedMs;
     result.manualApproval = message.manualApproval;
+    if (message.turnOutcome) result.turnOutcome = TurnOutcome{message.turnOutcome->status, {}};
     result.modelCall = message.modelCall;
     result.recap = message.recap;
     result.objectivePlan = message.objectivePlan;

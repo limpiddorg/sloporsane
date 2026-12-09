@@ -104,7 +104,7 @@ bool PermissionManager::forbidden(const ToolPermissionRequest& request) const {
         ((request.permission == "worktree" || request.permission == "workspace") && !request.readOnly && implementationPhase == ImplementationPhase::REVIEW) ||
         (request.permission == "mcp" && !request.readOnly) ||
         ((request.permission == "bash" || (request.permission == "external_directory" &&
-            (request.toolName == "bash" || request.toolName == "wait"))) && !request.readOnly));
+             (request.toolName == "bash" || request.toolName == "wait" || request.toolName == "bash_prompt"))) && !request.readOnly));
 }
 
 void PermissionManager::requireAllowed(const ToolPermissionRequest& request) const {

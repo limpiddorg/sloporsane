@@ -1,5 +1,6 @@
 #include "agent.hpp"
 #include "tools/common/view_image.hpp"
+#include "tools/common/bash.hpp"
 #include "tools/common/rerun_approved_action.hpp"
 #include "tools/fs/edit.hpp"
 #include "tools/fs/write.hpp"
@@ -361,6 +362,19 @@ void Agent::setSanePlanning(bool enabled, std::string plan, std::string stack) {
         if (!implementationPlanning) tools.remove("ask_choice");
     }
     sanePlanning = enabled;
+}
+
+void Agent::setBashPromptHandler(BashPromptHandler handler) {
+    std::lock_guard lock(mutex);
+    if (running) throw std::logic_error("Cannot replace Bash prompt handler while running");
+    toolContext.askBashPrompt = std::move(handler);
+}
+
+void Agent::setBashPromptAvailable(bool enabled) {
+    std::lock_guard lock(mutex);
+    if (running) throw std::logic_error("Cannot change Bash prompt availability while running");
+    tools.remove("bash_prompt");
+    if (enabled && toolContext.askBashPrompt) tools.add(std::make_unique<BashPromptTool>());
 }
 
 void Agent::setImplementationExecution(bool enabled, std::function<nlohmann::json()> inspect, ImplementationProgressHandler progress) {

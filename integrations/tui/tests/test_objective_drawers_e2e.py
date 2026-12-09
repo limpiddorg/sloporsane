@@ -34,6 +34,7 @@ class ObjectiveDrawersE2ETest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
         self.enterContext(patch.dict(os.environ, {
+            "XDG_RUNTIME_DIR": str(self.root),
             "XDG_DATA_HOME": str(self.root / "data"), "XDG_CONFIG_HOME": str(self.root / "config"),
             "XDG_STATE_HOME": str(self.root / "state"), "XDG_CACHE_HOME": str(self.root / "cache")}))
         self.seed_session()
@@ -55,6 +56,21 @@ class ObjectiveDrawersE2ETest(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.app.session_id == SESSION and not self.app.history_loads)
         await self.pilot.pause()
         self.chat = self.app.query_one(HistoryViewport)
+
+    async def test_observer_sees_attached_session_without_querying_daemon(self):
+        (socket,) = (self.root / "sos").glob("tui-*.sock")
+        self.requests.reset_mock()
+        reader, writer = await asyncio.open_unix_connection(socket)
+        try:
+            snapshot = json.loads(await asyncio.wait_for(reader.readline(), 3))
+            self.assertEqual(snapshot, {"type": "session.status", "version": 1, "session": {
+                "sessionId": SESSION, "discussionId": SESSION, "busy": False, "permissionPending": False,
+                "question": None, "validationStep": None,
+            }})
+            self.requests.assert_not_awaited()
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
     def seed_session(self):
         directory = self.root / "sessions" / SESSION
@@ -123,7 +139,8 @@ class ObjectiveDrawersE2ETest(unittest.IsolatedAsyncioTestCase):
         button.scroll_visible(animate=False)
         await self.pilot.pause()
         await self.pilot.click(button)
-        await self.until(lambda: self.app.runtime_info.get("implementation_view") and self.app.session_id != SESSION)
+        await self.until(lambda: self.app.runtime_info.get("implementation_view") and self.app.session_id != SESSION
+                         and self.app.implementation.request_id is None)
         sent = [call.args[0] for call in self.requests.await_args_list if call.args[0].get("type") == "implementation.open"]
         self.assertEqual([request.get("objectiveId") for request in sent], ["plan-1"])
         branch = next(branch for branch in self.app.runtime_info["implementation_branches"]

@@ -326,7 +326,7 @@ Conversation Session::loadConversation(core::CancellationCheck cancelled, std::o
     const auto contextBoundary = std::min(state.info.providerContextStart, summaries.size());
     const auto contextCount = [&](std::size_t first, std::size_t last) {
         return static_cast<std::size_t>(std::count_if(summaries.begin() + first, summaries.begin() + last,
-            [](const auto& message) { return !message.manualApproval && !message.recap; }));
+            [](const auto& message) { return !message.displayOnly(); }));
     };
     std::size_t start = 0, portable = contextCount(0, contextBoundary);
     if (checkpoint != summaries.rend()) {
@@ -348,7 +348,7 @@ Conversation Session::loadConversation(core::CancellationCheck cancelled, std::o
         portable = active.getMessages().size() + (contextBoundary > start ? contextCount(start, contextBoundary) : 0);
     }
     for (auto i = start; i < summaries.size(); ++i)
-        if (!summaries[i].manualApproval && !summaries[i].recap) active.append(read(i));
+        if (!summaries[i].displayOnly()) active.append(read(i));
     core::checkCancellation(cancelled);
     active.rebuildProviderContext(portable);
     return active;
@@ -360,6 +360,7 @@ void Session::installAgent(std::unique_ptr<Agent> agent) {
     state.discussionAgent->setContextLimit(contextLimit);
     if (permissionHandler) state.discussionAgent->setPermissionHandler(permissionHandler, permissionRoot);
     if (questionHandler) state.discussionAgent->setQuestionHandler(questionHandler);
+    if (bashPromptHandler) state.discussionAgent->setBashPromptHandler(bashPromptHandler);
     if (workspaceHandler) state.discussionAgent->setWorkspaceHandler(workspaceHandler);
     state.discussionAgent->setEventHandler(eventHandler);
 }
@@ -478,7 +479,11 @@ std::optional<Conversation> Session::compactBeforeGeneration(const CompactionCon
 bool Session::isExecuting() const { return executing; }
 const std::string& Session::getExecutionReasoning() const { return executionReasoning; }
 GenerationMetadata Session::executionGeneration() const {
-    return state.discussionAgent ? state.discussionAgent->executionGeneration() : GenerationMetadata{state.info.model, state.info.reasoning, 0};
+    auto generation = state.discussionAgent ? state.discussionAgent->executionGeneration() : GenerationMetadata{state.info.model, state.info.reasoning, 0};
+    if (executing)
+        generation.durationMs = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - executionStartedAt).count());
+    return generation;
 }
 void Session::cancel() { if (agentReady()) state.discussionAgent->cancel(); }
 void Session::setPermissionHandler(ToolPermissionHandler handler, const std::filesystem::path& root) {
@@ -491,6 +496,11 @@ void Session::setQuestionHandler(std::function<std::string(const std::string&, c
     const std::function<void()>&)> handler) {
     questionHandler = std::move(handler);
     if (agentReady()) state.discussionAgent->setQuestionHandler(questionHandler);
+}
+
+void Session::setBashPromptHandler(BashPromptHandler handler) {
+    bashPromptHandler = std::move(handler);
+    if (agentReady()) state.discussionAgent->setBashPromptHandler(bashPromptHandler);
 }
 
 void Session::setReasoningEffort(const std::string& effort) {
@@ -626,6 +636,7 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
         objective ? objective->objectiveStack.value_or("") : "");
     const bool implementationPlanning = !state.info.discussionId.empty() && phase == ImplementationPhase::PLANNING;
     state.discussionAgent->setImplementationPlanning(implementationPlanning);
+    state.discussionAgent->setBashPromptAvailable(state.info.discussionId.empty());
     constructionTurn = phase == ImplementationPhase::EXECUTION;
     completedImplementation.reset();
     if (!preparedTurn) {
@@ -721,6 +732,7 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
     appendSkillCalls(message.id, loadedSkills);
     executionReasoning = state.info.reasoning;
     prepareAutomaticCompaction();
+    executionStartedAt = startedAt;
     execution = state.discussionAgent->run(startedAt);
     executing = true;
 }
@@ -738,8 +750,8 @@ void Session::appendSkillCalls(const std::string& userId, const std::vector<Load
     }
 }
 
-void Session::record(const AgentEvent& event) {
-    if (event.type == AgentEventType::EXECUTION_RETRY || event.type == AgentEventType::COMPACTION_PROGRESS) return;
+std::optional<Message> Session::record(const AgentEvent& event) {
+    if (event.type == AgentEventType::EXECUTION_RETRY || event.type == AgentEventType::COMPACTION_PROGRESS) return std::nullopt;
     if (event.type == AgentEventType::COMPACTION_COMPLETED) {
         try {
             if (event.messages.size() != 1 || !event.messages.front().compaction)
@@ -750,22 +762,34 @@ void Session::record(const AgentEvent& event) {
             if (event.persisted) event.persisted->set_exception(std::current_exception());
             throw;
         }
-        return;
+        return std::nullopt;
     }
     if (event.type == AgentEventType::COMPACTION_STARTED || event.type == AgentEventType::COMPACTION_FAILED ||
-        event.type == AgentEventType::COMPACTION_CANCELLED) return;
+        event.type == AgentEventType::COMPACTION_CANCELLED) return std::nullopt;
     state.info.context = event.context;
     pending.insert(pending.end(), event.messages.begin(), event.messages.end());
     captureSubmittedPlans(event.messages);
     if (event.type == AgentEventType::EXECUTION_COMPLETED) appendFinalizedPlans();
+    std::optional<Message> outcome;
     if (event.isTerminal()) {
-        if (event.type != AgentEventType::EXECUTION_COMPLETED) completedImplementation.reset();
+        if (event.type != AgentEventType::EXECUTION_COMPLETED) {
+            completedImplementation.reset();
+            // Construction already persists its outcome in the implementation run.
+            if (executing && !constructionTurn) {
+                outcome = Message{"turn_outcome_" + state.info.id + "_" + std::to_string(messageCount() + pending.size()),
+                    MessageRole::SYSTEM, {}, event.metadata};
+                outcome->turnOutcome = TurnOutcome{event.type == AgentEventType::EXECUTION_CANCELLED
+                    ? TurnOutcome::Status::CANCELLED : TurnOutcome::Status::FAILED, event.error};
+                pending.push_back(*outcome);
+            }
+        }
         constructionTurn = false;
         saneTurn = implementationTurn = false;
         submittedImplementationPlan.reset();
     }
     if (pendingSelection) state.info.providerContextStart = messageCount() + pending.size();
     save(false);
+    return outcome;
 }
 
 void Session::captureSubmittedPlans(const std::vector<Message>& messages) {

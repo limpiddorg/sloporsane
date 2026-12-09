@@ -176,6 +176,36 @@ daemon. The standalone `tui/dist/sos/sos` distribution includes the matching
 `sosd` for automatic startup; packaging also copies it into the ignored
 `src/sos_tui/bin/` directory.
 
+### Observe open sessions
+
+Each running TUI publishes a local, read-only status stream, whether its daemon
+is local or remote. Find `tui-*.sock` in `$XDG_RUNTIME_DIR/sos/` (or
+`/tmp/sos-<uid>/` when `XDG_RUNTIME_DIR` is unset or relative). The directory and
+sockets are private to the TUI's OS user. Connect to each socket you want to
+observe; there is no request, token or heartbeat to send.
+
+The first newline-delimited JSON frame is the current state. Each later frame
+replaces it, rather than describing a delta:
+
+```json
+{"type":"session.status","version":1,"session":{"sessionId":"s","discussionId":"s","busy":true,"permissionPending":true,"question":null,"validationStep":null}}
+```
+
+`session` is `null` without an attached session, including after a disconnect
+or reset. A session switch replaces the IDs. `busy` describes the principal
+conversation or construction, not a side chat. `permissionPending` signals a
+manual approval; `question` is `null`, `"choice"`, or `"bash_prompt"`.
+`validationStep` is the zero-based built step awaiting human validation, or
+`null`. The stream never contains prompts, commands, results, history, diffs,
+Bash input values, or daemon credentials. Only the TUI sends decisions to its
+daemon.
+
+Clear a TUI's status when its stream ends. Normal shutdown removes its socket;
+ignore stale paths that refuse a connection after an abrupt exit. A subscriber
+that sends bytes or falls too far behind is disconnected; reconnect for a fresh
+snapshot. A remote session that continues without a TUI on this computer is
+not part of this feed.
+
 ### Discussion and scrolling
 
 The Discussion tab occupies a top row. The last row shows workspace on the left
@@ -221,8 +251,25 @@ then `Reconnecting…`. It disappears on recovery. Escape still cancels while
 waiting. After ten failed retries, the spinner stops and the final error appears
 under Activity; the submitted message remains in chat, not the composer.
 Permanent errors are not retried. Titles, recaps, compactions and TUI/daemon
-disconnections do not use this mechanism. Retry/failure notices are live-only,
+disconnections do not retry model calls. Retry/failure notices are live-only,
 not added to model context or persistent history.
+
+If an established remote daemon connection drops, the TUI retries the same
+endpoint automatically with the same ten-attempt schedule. One `Disconnected`
+notice shows the attempt and countdown, then clears on reconnection. The TUI
+reattaches the open session without resending the draft or replaying the turn.
+If all ten attempts fail, the `Retry` button below the error starts another
+batch. Use `/daemon` or F2 to choose a daemon or correct its configuration.
+
+The daemon picker lists `Local`, saved remote connections by name, and
+`Add remote daemon connection`. Choose an action with Left/Right and confirm
+with Enter. `Save` switches to the selected connection or opens the add form.
+Enter a name, a WebSocket URL and a masked bearer token. A blank token reuses
+the saved token for that URL. The profile is saved and selected only after the
+connection succeeds. Adding the same URL again updates its profile or token.
+`Delete` removes the selected remote profile and its saved token. Deleting the
+active remote profile first requires a successful connection to Local. An
+existing remote preference appears as a saved entry named after its host.
 
 Catalog reads also retry: a network outage shows `Connection problem`, not an
 image-support error. A fetched catalog without capability declaration remains

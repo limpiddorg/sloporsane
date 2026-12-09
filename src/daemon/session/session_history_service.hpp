@@ -18,7 +18,7 @@ public:
 
     explicit SessionHistoryService(std::shared_ptr<SessionJournal> journal);
     Page page(const std::string& direction = "latest", const std::string& anchor = "", bool clean = false,
-        std::size_t minimumSource = 0, std::optional<std::size_t> maximumSource = {});
+        std::size_t minimumSource = 0, std::optional<std::size_t> maximumSource = {}, bool includePending = false);
     nlohmann::json activity(const std::string& groupId);
     nlohmann::json detail(const std::string& groupId, std::size_t index);
 

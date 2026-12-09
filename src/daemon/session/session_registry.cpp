@@ -300,6 +300,10 @@ void SessionRegistry::retainExecution(std::shared_ptr<Integration> context) {
 
 void SessionRegistry::releaseExecution(const Integration* context) { executions.erase(context); }
 
+void SessionRegistry::closeExecutions() {
+    for (const auto& [key, context] : executions) context->close();
+}
+
 std::shared_ptr<Integration> SessionRegistry::detachedExecution(const std::string& family, const Integration* exclude) const {
     for (const auto& [key, context] : executions)
         if (key != exclude && context->isDetachedFamily(family)) return context;

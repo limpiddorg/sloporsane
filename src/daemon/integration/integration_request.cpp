@@ -49,6 +49,13 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         }
     } else if (request.type == "message.check") {
         request.hasImages = json.value("has_images", false);
+    } else if (request.type == "bash_prompt.reply" || request.type == "bash_prompt.reject") {
+        json.at("questionId").get_to(request.questionId);
+        if (request.type == "bash_prompt.reply") {
+            const auto& values = json.at("values");
+            if (!values.is_object() || values.size() > 8) throw std::invalid_argument("Invalid Bash prompt reply");
+            request.bashPromptValues = values.get<BashPromptValues>();
+        }
     } else if (request.type == "question.reply" || request.type == "question.reject") {
         json.at("questionId").get_to(request.questionId);
         if (request.type == "question.reply") {

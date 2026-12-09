@@ -45,6 +45,7 @@ struct IntegrationRequest {
     std::int64_t detailBoundary = 0;
     std::string questionId;
     std::optional<std::size_t> questionChoice;
+    std::optional<BashPromptValues> bashPromptValues;
     std::vector<SkillInvocation> skills;
     std::string branchId;
     std::string objectiveId;
@@ -98,7 +99,7 @@ public:
 
 private:
     struct Disconnected {};
-    struct Reattach { std::weak_ptr<IntegrationPeer> source; IntegrationRequest request; };
+    struct Reattach { std::weak_ptr<IntegrationPeer> source; IntegrationRequest request; bool live; };
     struct Ping {};
     struct McpRestored { std::vector<std::string> errors; bool hasServers = false; };
     struct BtwRun {
@@ -169,7 +170,11 @@ private:
     asio::awaitable<nlohmann::json> selectPermissions(const IntegrationRequest& request);
     nlohmann::json newSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> attachSession(const IntegrationRequest& request);
-    asio::awaitable<void> resumeLive(const Reattach& request);
+    asio::awaitable<void> prepareAttachment(const std::string& sessionId, bool remote, core::CancellationCheck cancelled);
+    void handoffPeer(Integration& target, std::shared_ptr<const SessionRegistry::Attachment> lease,
+        const IntegrationRequest& request, bool live);
+    asio::awaitable<void> sendAttachedHistory(const IntegrationRequest& request, bool live);
+    asio::awaitable<void> restorePeer(const Reattach& request);
     asio::awaitable<nlohmann::json> switchImplementation(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleImplementation(const IntegrationRequest& request);
     asio::awaitable<void> prepareImplementationCheckout();
