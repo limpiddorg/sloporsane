@@ -81,7 +81,8 @@
     activeStarted = current?.status === 'running' && typeof current.active_duration_ms === 'number' ?
       Date.now() - ((step?.whole.duration_ms ?? 0) + current.active_duration_ms - (part?.duration_ms ?? 0)) : 0;
   });
-  let revisionPlanning = $derived(current?.status === 'revision_planning');
+  let revisionPlanning = $derived(!!current?.revision_planning);
+  let revisionPreparing = $derived(current?.status === 'revising');
   let draftKey = $derived(`${live.session?.id}/${revisionPlanning ? 'revision' : 'step'}/${selected}`);
   let draft = $derived(drafts[draftKey] ?? '');
   function setDraft(value: string, key = draftKey) { drafts = { ...drafts, [key]: value }; }
@@ -115,7 +116,7 @@
   let diffOptions = $derived((built?.substeps ?? []).flatMap((part: Payload, substep: number) =>
     (part.diffs ?? []).map((item: Payload, index: number) => ({ value: `${substep}/${index}`, label: `${substep + 1}. ${item.path}` }))));
   let eligible = $derived(!archived && !!built?.whole.complete && selected === current?.steps.findIndex((step: Payload) => !step.whole.reviewed));
-  let canReview = $derived(!archived && !!built?.whole.complete && selected === current?.review_step);
+  let canReview = $derived(!archived && (!!built?.whole.complete || revisionPlanning || (revisionPreparing && !!current?.proposed_rework)) && selected === current?.review_step);
   let reviewVisible = $derived(reviewOpen && canReview && (panel === 'step' || panel === 'diff'));
   let ready = $derived(live.connected && !live.restoring && !busy && !blocked);
   let canMutate = $derived(ready && !live.permission && !live.question);
@@ -125,8 +126,8 @@
     current?.status === 'running' ? 'Cancel' : ['interrupted', 'failed'].includes(current?.status) ? 'Continue' : '' : '');
   let rows = $derived<{ step: number; part: number }[]>((current?.steps ?? []).flatMap((step: Payload, index: number) => [
     { step: index, part: -1 }, ...(expanded.includes(index) && step.whole.complete ?
-      [...step.substeps.map((part: Payload, partIndex: number) => ({ step: index, part: partIndex, unnecessary: part.unnecessary })),
-        { step: index, part: step.substeps.length }].filter(row => !row.unnecessary) : [])]));
+      [...step.substeps.flatMap((part: Payload, partIndex: number) => part.unnecessary ? [] : [{ step: index, part: partIndex }]),
+        ...(!step.whole.reviewed ? [{ step: index, part: step.substeps.length }] : [])] : [])]));
   let zones = $derived<{ substep: number; index: number; hunk: number }[]>((built?.substeps ?? []).flatMap((part: Payload, substep: number) =>
     (part.diffs ?? []).flatMap((file: Payload, index: number) => Array.from({ length: Math.max(1, file.hunk_count ?? (file.patch?.match(/^@@/gm) ?? []).length) },
       (_, hunk) => ({ substep, index, hunk })))));
@@ -202,6 +203,11 @@
       diffSelection = saved.diffSelection; hunk = saved.hunk; panel = saved.panel;
     } else if (part >= 0 && current?.steps[index]?.substeps[part]?.diffs?.length) { diffSelection = { substep: part, diff: 0 }; hunk = 0; panel = 'diff'; }
   }
+  function toggleStep(index: number) {
+    select(index);
+    if (current?.steps[index]?.whole.complete)
+      expanded = expanded.includes(index) ? expanded.filter(step => step !== index) : [...expanded, index];
+  }
   function selectionKey() { return `${live.session?.id}/${current?.revision}/${version}/${selected}/${selectedPart}`; }
   function remember() { memory.set(selectionKey(), { diffSelection: { ...diffSelection }, hunk, panel }); }
   function inspect(substep: number, index: number) { remember(); diffSelection = { substep, diff: index }; hunk = 0; panel = 'diff'; }
@@ -232,17 +238,27 @@
     finally { busy = false; }
   }
   async function validate(substep: number, reviewed: boolean) {
-    if (!current || !canMutate || !eligible || current.proposed_rework || reviewBusy) return;
+    const whole = substep === built?.substeps.length;
+    if (!current || !canMutate || !eligible || current.proposed_rework || (whole && reviewBusy)) return;
     const revision = current.revision, step = selected;
-    if (substep === built.substeps.length && !await confirmAction('Validate and import this step into your workspace? This is human validation, separate from technical checks.')) return;
-    if (revision !== current?.revision || step !== selected || !canMutate || !eligible || current.proposed_rework || reviewBusy) return;
+    if (whole && !await confirmAction('Validate and import this step into your workspace? This is human validation, separate from technical checks.')) return;
+    if (revision !== current?.revision || step !== selected || !canMutate || !eligible || current.proposed_rework || (whole && reviewBusy)) return;
     const result = await action(reviewed ? 'implementation.unvalidate' : 'implementation.validate', { step, substep, revision });
-    if (result && canFinish) await showConclusion();
+    if (!whole || !result?.implementation?.steps?.[step]?.whole.reviewed) return;
+    expanded = expanded.filter(index => index !== step);
+    if (selected !== step || archived || current?.revision !== result.implementation.revision) return;
+    if (canFinish) await showConclusion();
+    else {
+      select(Math.min(step + 1, current.steps.length - 1));
+      await tick();
+      const active = root?.querySelector<HTMLElement>('.live-step-menu .live-step[aria-pressed="true"]');
+      active?.focus({ preventScroll: true }); active?.scrollIntoView({ block: 'nearest' });
+    }
   }
   async function review() {
     const text = draft, key = draftKey;
     // Review is an independent read-only branch, not the construction awaiting approval.
-    if (!text.trim() || !ready || !canReview) return;
+    if (!text.trim() || !ready || !canReview || revisionPreparing) return;
     const command = parseCommand(text, live.info, true);
     if (command.error) { onerror(command.error); return; }
     if (command.local) { setDraft('', key); oncommand(command.local); return; }
@@ -270,10 +286,11 @@
   }
   async function proposal(accept: boolean) {
     if (!current || !canMutate || !canReview || reviewBusy) return;
+    if (revisionPreparing && !accept) return;
     const revision = current.revision;
     if (!await confirmAction(accept ? 'Accept these corrections? Construction will resume with current permissions.' : 'Decline this proposal?')) return;
     if (revision !== current?.revision || !canMutate || !canReview || reviewBusy) return;
-    await action(accept ? current.proposed_revision ? 'implementation.revision.open' : 'implementation.rework' : 'implementation.rework.reject', { revision: current.revision });
+    await action(accept ? current.proposed_plan_markdown && !revisionPreparing ? 'implementation.revision.open' : 'implementation.rework' : 'implementation.rework.reject', { revision: current.revision });
   }
   async function construction() {
     if (!canMutate || !constructionAction) return;
@@ -382,7 +399,7 @@
       <Button aria-pressed={panel === 'plan'} onclick={() => panel = 'plan'}>Implementation plan</Button>
       {#each current.plan.steps as step, index}
         {@const state = current.steps[index]?.whole.reviewed ? 'reviewed' : index === current.work_step ? 'active' : current.steps[index]?.whole.complete ? 'built' : 'pending'}
-        <Button class="live-step" data-state={state} aria-expanded={current.steps[index]?.whole.complete ? expanded.includes(index) : undefined} aria-pressed={(panel === 'step' || panel === 'diff') && selected === index && selectedPart < 0} onclick={() => select(index)}><span class="live-step-number">{index + 1}.</span><span>{step.title}</span></Button>
+        <Button class="live-step" data-state={state} aria-expanded={current.steps[index]?.whole.complete ? expanded.includes(index) : undefined} aria-pressed={(panel === 'step' || panel === 'diff') && selected === index && selectedPart < 0} onclick={() => toggleStep(index)}><span class="live-step-number">{index + 1}.</span><span>{step.title}</span></Button>
         {#if !archived && current.work_step === index && activeStarted}<p><ExecutionTiming startedAt={activeStarted} /></p>
         {:else if current.steps[index]?.whole.duration_ms != null}<p class="secondary statistics">{statistics(current.steps[index].whole.duration_ms, current.steps[index].whole.model_statistics)}</p>{/if}
         {#if expanded.includes(index) && current.steps[index]?.whole.complete}
@@ -390,7 +407,7 @@
              {#if !part.unnecessary}<Button class="live-part" data-state={part.reviewed ? 'reviewed' : 'built'} aria-pressed={selected === index && selectedPart === partIndex && (panel === 'step' || panel === 'diff')} onclick={() => select(index, partIndex)}>{partIndex + 1}. {step.substeps[partIndex]?.title}</Button>{/if}
              {#if !part.unnecessary && part.duration_ms != null}<p class="secondary statistics">{statistics(part.duration_ms, part.model_statistics)}</p>{/if}
           {/each}
-          <Button class="live-part" aria-pressed={selected === index && selectedPart === current.steps[index].substeps.length && panel === 'step'} onclick={() => select(index, current.steps[index].substeps.length)}>Human validation</Button>
+          {#if !current.steps[index].whole.reviewed}<Button class="live-part" aria-pressed={selected === index && selectedPart === current.steps[index].substeps.length && panel === 'step'} onclick={() => select(index, current.steps[index].substeps.length)}>Human validation</Button>{/if}
         {/if}
       {/each}
       {#if current.conclusion}<Button aria-pressed={panel === 'conclusion'} onclick={() => panel = 'conclusion'}>Conclusion</Button>{/if}
@@ -453,7 +470,7 @@
              <LiveConversation records={part.activity ?? []} {connection} sessionId={live.session?.id} readonly bundleActivities animate={!archived && current.status === 'running' && current.work_step === selected && current.work_substep === index} />
             {#if part.unnecessary}<p class="secondary">Previous changes make this substep unnecessary.</p>
             {:else if part.explanation}<SafeContent html={renderMarkdown(part.explanation)} />{/if}
-            {#if eligible && !part.unnecessary}<Button variant="ghost" class="substep-review-action" disabled={!canMutate || !!current.proposed_rework || reviewBusy} onclick={() => validate(index, !!part.reviewed)}>{part.reviewed ? 'Clear validation indicator' : 'Mark reviewed'}</Button>{/if}
+            {#if eligible && !part.unnecessary}<Button variant="ghost" class="substep-review-action" disabled={!canMutate || !!current.proposed_rework} onclick={() => validate(index, !!part.reviewed)}>{part.reviewed ? 'Clear validation indicator' : 'Mark reviewed'}</Button>{/if}
             {#each part.diffs ?? [] as file, fileIndex}
               <button type="button" class="diff-file-button" aria-label={file.path} title={file.path} onclick={() => inspect(index, fileIndex)}><Icon name="chevronRight" size="sm" /><span>{file.path}</span><span class="type-metadata">View diff</span></button>
             {/each}
@@ -488,12 +505,12 @@
       <div class="review-thread">
         <ReadingPane bind:this={reviewReader} viewKey={`${draftKey}/${current.revision}`} positions={reviewPositions} label="Review conversation" showJump>
         <LiveConversation records={reviewThread?.records ?? []} {connection} sessionId={live.session?.id} readonly />
-        {#if current.proposed_rework}
+        {#if current.proposed_rework && !revisionPlanning}
           <div class="review-proposal">
             <SafeContent html={renderMarkdown(current.proposed_plan_markdown || current.proposed_rework)} />
             <div class="review-actions">
-              <Button disabled={!canMutate || reviewBusy} onclick={() => proposal(true)}>{current.proposed_revision ? 'Discuss revised plan' : 'Accept corrections'}</Button>
-              <Button variant="ghost" disabled={!canMutate || reviewBusy} onclick={() => proposal(false)}>Decline</Button>
+              <Button disabled={!canMutate || reviewBusy} onclick={() => proposal(true)}>{revisionPreparing ? 'Retry accepting corrections' : current.proposed_plan_markdown ? 'Discuss revised plan' : 'Accept corrections'}</Button>
+              <Button variant="ghost" disabled={!canMutate || reviewBusy || revisionPreparing} onclick={() => proposal(false)}>Decline</Button>
             </div>
           </div>
         {/if}
@@ -504,7 +521,8 @@
               const revision = current.revision;
               if (await confirmAction('Accept the revised plan and resume construction?') && revision === current?.revision && revisionPlanning && canMutate && !reviewBusy)
                 void action('implementation.rework', { revision });
-            }}>Accept revised plan</Button></div>
+            }}>{revisionPreparing ? 'Retry accepting revised plan' : 'Accept revised plan'}</Button>
+            <Button variant="ghost" disabled={!canMutate || reviewBusy || revisionPreparing} onclick={() => proposal(false)}>Decline</Button></div>
           </div>
         {/if}
         </ReadingPane>
@@ -516,7 +534,7 @@
       </div>
       <CommandSuggestions bind:this={suggestions} bind:value={() => draft, setDraft} bind:open={suggestionsOpen} info={live.info} target="live-review-draft" review />
       <Composer id="live-review-draft" label="Review draft" bind:value={() => draft, setDraft} disabled={!live.connected || live.restoring} mode={null} hint="" busy={reviewBusy}
-        busyLabel={reviewRunning ? 'Reviewing…' : 'Sending…'} submitDisabled={!ready || !canReview || !draft.trim()}
+        busyLabel={reviewRunning ? 'Reviewing…' : 'Sending…'} submitDisabled={!ready || !canReview || revisionPreparing || !draft.trim()}
         onkeydown={reviewKey} onsubmit={review}>
         {#snippet secondaryActions()}
           {#if reviewBusy}<Button variant="ghost" disabled={!ready} aria-label="Cancel review response" onclick={() => action('implementation.review.cancel')}>Stop</Button>{/if}

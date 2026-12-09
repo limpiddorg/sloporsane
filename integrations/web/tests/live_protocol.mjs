@@ -450,6 +450,30 @@ function restoreSnapshot(socket, info = {}, live = {}) {
   return () => socket.emit({ ...start, type: 'session.attached' });
 }
 
+for (const timeout of [false, true]) test(`worktree creation followed by history ${timeout ? 'timeout' : 'failure'} requires reconnect without replay`, async t => {
+  const { connection, sockets } = reconnectingConnection(t), socket = sockets[0];
+  socket.emit({ type: 'daemon.ready', protocolVersion: 7, info: {} });
+  const creation = connection.request('worktree.create', { name: 'new-worktree' });
+  socket.emit({ type: 'worktree.switched', requestId: socket.sent.at(-1).requestId, sessionId: 's' });
+  await creation;
+  const history = socket.sent.find(request => request.type === 'session.history');
+  socket.emit({ ...header, type: 'session.attach_started', requestId: history.requestId });
+  const fragment = { ...chunk, requestId: history.requestId };
+  socket.emit({ ...fragment, last: false, data: '{' });
+  if (timeout) t.mock.timers.tick(125000);
+  else socket.emit({ type: 'request.failed', requestId: history.requestId, error: 'Injected read failure' });
+  await Promise.resolve();
+  assert.equal(connection.state.connected, false);
+  assert.equal(connection.state.restoring, false);
+  assert.equal(connection.state.reconnecting, false);
+  assert.match(connection.state.error, /Reconnect/);
+  assert.deepEqual(connection.state.messages, []);
+  assert.equal(connection.transfers.size, 0);
+  t.mock.timers.tick(125000);
+  assert.equal(sockets.length, 1);
+  assert.equal(socket.sent.filter(request => request.type === 'worktree.create').length, 1);
+});
+
 test('automatic reconnect keeps the snapshot and tab identity, blocks mutations and never replays requests', async t => {
   const { connection, sockets } = reconnectingConnection(t);
   restoreSnapshot(sockets[0])();

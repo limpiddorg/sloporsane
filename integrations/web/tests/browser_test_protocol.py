@@ -25,6 +25,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.diff_details = {}
         self.version_details = {}
         self.history_records = []
+        self.histories = {}
         self.history_ready = asyncio.Event()
         self.history_ready.set()
         self.addCleanup(self.history_ready.set)
@@ -91,14 +92,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 elif kind == 'implementation.review':
                     await self.emit({'type': 'implementation.review.accepted', 'requestId': request_id, 'sessionId': self.session['id']}, writer)
                 elif kind in ('session.history', 'session.attach'):
-                    header = {'requestId': request_id, 'sessionId': self.session['id'], 'messageCount': len(self.history_records)}
-                    await self.emit(dict(header, type='session.attach_started', session=self.session, purpose='page',
-                                          page={'first': '', 'last': '', 'hasOlder': False, 'hasNewer': False}), writer)
-                    await self.history_ready.wait()
-                    for index, record in enumerate(self.history_records):
-                        await self.emit(dict(header, type='session.history_chunk', messageIndex=index, partIndex=0,
-                                             last=True, data=json.dumps(record)), writer)
-                    await self.emit(dict(header, type='session.attached'), writer)
+                    session, records = self.histories.get(request.get('sessionId'), (self.session, self.history_records))
+                    await self.send_history(request_id, session, records, writer=writer)
                 elif kind == 'permission.reply':
                     await self.emit({'type': 'permission.resolved', 'requestId': request_id,
                                       'permissionId': request['permissionId']}, writer)
@@ -123,6 +118,18 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 request = await self.events.get()
                 if request['type'] == kind:
                     return request
+
+    async def send_history(self, request_id, session, records, *, info=None, writer=None):
+        header = {'requestId': request_id, 'sessionId': session['id'], 'messageCount': len(records)}
+        if info is not None:
+            header['info'] = info
+        await self.emit(dict(header, type='session.attach_started', session=session, purpose='page',
+                             page={'first': '', 'last': '', 'hasOlder': False, 'hasNewer': False}), writer)
+        await self.history_ready.wait()
+        for index, record in enumerate(records):
+            await self.emit(dict(header, type='session.history_chunk', messageIndex=index, partIndex=0,
+                                 last=True, data=json.dumps(record)), writer)
+        await self.emit(dict(header, type='session.attached'), writer)
 
     async def prompt(self, identity='prompt-1'):
         command = 'grep -F -e "$FIRST" -- "$SECOND"'
@@ -476,6 +483,156 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((reply['permissionId'], reply['decision']), ('construction-approval', 'yes'))
         await expect(attention).to_have_count(0)
         await expect(draft).to_have_value('Keep this next question.')
+
+    async def test_planning_and_discussion_keep_separate_drafts_and_selected_history(self):
+        page = self.page
+        parent = self.session
+        parent_records = [{'id': 'parent-message', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Discussion history'}]}]
+        self.history_records = parent_records
+        await self.emit({'type': 'execution.completed'})
+        await expect(page.get_by_text('Discussion history', exact=True)).to_be_visible()
+        await page.get_by_label('Discussion draft', exact=True).fill('Unsent Discussion text')
+        await page.get_by_label('Choose attachments', exact=True).set_input_files(
+            {'name': 'discussion.txt', 'mimeType': 'text/plain', 'buffer': b'Discussion attachment'})
+        branch = {'id': 'b' * 32, 'title': 'Planning session', 'mode': 'sane'}
+        records = [{'id': 'plan-message', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Planning history'}]}]
+        self.histories = {parent['id']: (parent, parent_records), branch['id']: (branch, records)}
+        info = {'implementation_view': True, 'discussion_id': parent['id']}
+        await self.send_history('open-planning', branch, records, info=info)
+        planning = page.get_by_label('Planning draft', exact=True)
+        await expect(planning).to_have_value('')
+        await expect(page.get_by_role('button', name='Remove discussion.txt', exact=True)).to_have_count(0)
+        await planning.fill('Only the Planning text')
+        await page.get_by_label('Choose attachments', exact=True).set_input_files(
+            {'name': 'planning.txt', 'mimeType': 'text/plain', 'buffer': b'Planning attachment'})
+        await self.emit({'type': 'execution.preparing'})
+        await page.get_by_role('tab', name='Discussion', exact=True).click()
+        await expect(page.get_by_text('Discussion history', exact=True)).to_be_visible()
+        await expect(planning).to_have_count(0)
+        await self.emit({'type': 'execution.completed', 'info': info})
+        await expect(page.get_by_role('tab', name='Discussion', exact=True)).to_have_attribute('aria-selected', 'true')
+        await expect(page.get_by_text('Discussion history', exact=True)).to_be_visible()
+        await expect(page.get_by_text('Planning history', exact=True)).to_have_count(0)
+        await expect(page.locator('#live-draft')).to_have_count(0)
+        self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
+        await page.get_by_role('tab', name='Implement', exact=True).click()
+        await expect(planning).to_have_value('Only the Planning text')
+        await expect(page.get_by_role('button', name='Remove planning.txt', exact=True)).to_be_visible()
+        await planning.press('Enter')
+        sent = await self.next_request('message.send')
+        self.assertIn('Only the Planning text', sent['text'])
+        self.assertIn('Planning attachment', sent['text'])
+        self.assertNotIn('Discussion', sent['text'])
+        await self.emit({'type': 'request.failed', 'requestId': sent['requestId'], 'error': 'Keep the rejected Planning draft'})
+        await page.get_by_role('tab', name='Discussion', exact=True).click()
+        back = await self.next_request('implementation.view')
+        await self.send_history(back['requestId'], parent, parent_records, info={})
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('Unsent Discussion text')
+        await expect(page.get_by_role('button', name='Remove discussion.txt', exact=True)).to_be_visible()
+        await expect(page.get_by_role('button', name='Remove planning.txt', exact=True)).to_have_count(0)
+        await self.send_history('reopen-planning', branch, records, info=info)
+        await expect(planning).to_have_value('Only the Planning text')
+        await expect(page.get_by_role('button', name='Remove planning.txt', exact=True)).to_be_visible()
+
+    async def test_first_message_acknowledgement_keeps_subsequent_typing(self):
+        await self.emit({'type': 'session.reset', 'info': {}})
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await expect(self.page.get_by_role('button', name='Send', exact=True)).to_be_disabled()
+        await draft.fill('First message')
+        await self.page.get_by_label('Choose attachments', exact=True).set_input_files(
+            {'name': 'first.txt', 'mimeType': 'text/plain', 'buffer': b'First attachment'})
+        await draft.press('Enter')
+        request = await self.next_request('message.send')
+        await draft.fill('Typed while awaiting acknowledgement')
+        await self.emit({'type': 'session.created', 'requestId': request['requestId'], 'session': {'id': 'c' * 32}})
+        await expect(draft).to_have_value('Typed while awaiting acknowledgement')
+        await expect(self.page.get_by_role('button', name='Remove first.txt', exact=True)).to_have_count(0)
+        self.assertIn('First attachment', request['text'])
+        self.assertEqual(sum(item['type'] == 'message.send' for item in self.requests), 1)
+
+    async def test_failed_revision_acceptance_keeps_its_draft_and_explicit_retry(self):
+        review = await self.open_review()
+        self.implementation.update(status='revision_planning', revision_planning=True,
+            proposed_rework='Revise the plan', proposed_revision={'plan': {}}, proposed_plan_markdown='Revised plan')
+        await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
+        await expect(review.get_by_role('button', name='Accept revised plan', exact=True)).to_be_enabled()
+        draft = review.get_by_label('Review draft', exact=True)
+        await draft.fill('Keep this revision question')
+        await review.get_by_role('button', name='Accept revised plan', exact=True).click()
+        await self.page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
+        request = await self.next_request('implementation.rework')
+        self.implementation['status'] = 'revising'
+        self.implementation['steps'][0]['whole']['complete'] = False
+        await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
+        await self.emit({'type': 'request.failed', 'requestId': request['requestId'], 'error': 'Injected revision preparation failure'})
+        await expect(draft).to_have_value('Keep this revision question')
+        await expect(review.get_by_role('button', name='Discuss revised plan', exact=True)).to_have_count(0)
+        retry = review.get_by_role('button', name='Retry accepting revised plan', exact=True)
+        await expect(retry).to_be_enabled()
+        self.assertEqual(sum(item['type'] == 'implementation.rework' for item in self.requests), 1)
+        await retry.click()
+        await self.page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
+        retried = await self.next_request('implementation.rework')
+        self.assertEqual(retried['revision'], request['revision'])
+        self.assertNotEqual(retried['requestId'], request['requestId'])
+        self.assertFalse(any(item['type'] == 'implementation.revision.open' for item in self.requests))
+        await expect(retry).to_be_disabled()
+        await self.emit({'type': 'request.failed', 'requestId': retried['requestId'], 'error': 'Still unavailable'})
+        await expect(retry).to_be_enabled()
+        await self.page.reload()
+        await self.page.get_by_role('button', name='Toggle review', exact=True).click()
+        await expect(retry).to_be_enabled()
+        self.assertEqual(sum(item['type'] == 'implementation.rework' for item in self.requests), 2)
+
+    async def test_substep_review_during_response_and_advance_only_after_confirmed_import(self):
+        review = await self.open_review()
+        self.implementation['plan']['steps'][0]['substeps'] = [{'title': 'First part'}]
+        self.implementation['steps'][0]['substeps'] = [{'complete': True, 'reviewed': False, 'diffs': []}]
+        self.implementation['plan']['steps'].append({'title': 'Next step', 'objective': 'Next summary', 'substeps': []})
+        self.implementation['steps'].append({'whole': {'complete': False, 'reviewed': False}, 'substeps': []})
+        await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
+        await self.review_history(1, status='running')
+        await expect(self.page.get_by_role('button', name='Validate step', exact=True)).to_be_disabled()
+        mark = self.page.get_by_role('button', name='Mark reviewed', exact=True)
+        await expect(mark).to_be_enabled()
+        await mark.click()
+        request = await self.next_request('implementation.validate')
+        self.assertEqual(request['substep'], 0)
+        self.implementation['steps'][0]['substeps'][0]['reviewed'] = True
+        await self.emit({'type': 'implementation.updated', 'requestId': request['requestId'], 'implementation': self.implementation})
+        await expect(review.get_by_role('button', name='Cancel review response')).to_be_enabled()
+        await self.review_history(2)
+        await self.page.get_by_role('button', name='Close review', exact=True).click()
+        step = self.page.get_by_role('button', name='1. Inspect the result', exact=True)
+        await step.click()
+        await expect(step).to_have_attribute('aria-expanded', 'true')
+        await self.page.get_by_role('button', name='Human validation', exact=True).click()
+        for success in (False, True):
+            await self.page.get_by_role('button', name='Validate step', exact=True).click()
+            await self.page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
+            request = await self.next_request('implementation.validate')
+            self.assertEqual(request['substep'], 1)
+            await expect(step).to_have_attribute('aria-expanded', 'true')
+            await expect(self.page.get_by_role('button', name='Human validation', exact=True)).to_have_attribute('aria-pressed', 'true')
+            if not success:
+                await self.emit({'type': 'request.failed', 'requestId': request['requestId'], 'error': 'Import conflict'})
+                await expect(self.page.get_by_role('alert')).to_contain_text('Import conflict')
+                await expect(step).to_have_attribute('aria-expanded', 'true')
+            else:
+                self.implementation.update(work_step=1, review_step=1, status='running', revision=2)
+                self.implementation['steps'][0]['whole']['reviewed'] = True
+                await self.emit({'type': 'implementation.updated', 'requestId': request['requestId'], 'implementation': self.implementation})
+        await expect(step).to_have_attribute('aria-expanded', 'false')
+        next_step = self.page.get_by_role('button', name='2. Next step', exact=True)
+        await expect(next_step).to_have_attribute('aria-pressed', 'true')
+        await expect(next_step).to_be_focused()
+        await next_step.click()
+        await step.click()
+        await expect(step).to_have_attribute('aria-expanded', 'true')
+        await expect(self.page.get_by_role('button', name='Human validation', exact=True)).to_have_count(0)
+        await step.click()
+        await expect(step).to_have_attribute('aria-expanded', 'false')
+        self.assertFalse(any(item['type'] in ('execution.cancel', 'implementation.review.cancel') for item in self.requests))
 
     async def test_large_lazy_diff_renders_hunk_context_and_does_not_reload_on_progress(self):
         await self.open_review()

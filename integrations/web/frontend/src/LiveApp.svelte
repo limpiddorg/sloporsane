@@ -57,9 +57,15 @@
     createConnection?: (changed: (state: LiveState) => void) => DaemonConnection;
     initialInspection?: { substep: number; diff: number; review?: boolean };
   } = $props();
+  type PendingDraft = { text: string; attachments: Attachment[]; literal: boolean };
+  type ComposerDraft = PendingDraft & { queued: PendingDraft | null };
+  const emptyDraft = (): ComposerDraft => ({ text: '', attachments: [], literal: false, queued: null });
+  let composer = $state<ComposerDraft>(emptyDraft());
+  let composerSession = '';
+  const composerDrafts = new Map<string, ComposerDraft>();
   const questionRecommendationId = $props.id();
   // Source-only previews supply a transport without importing fixtures into the app.
-  const connection = untrack(() => createConnection(next => { live = next; }));
+  const connection = untrack(() => createConnection(receiveState));
   let update = $state<UpdateState>({ enabled: false, phase: 'idle' });
   const updates = new HostUpdates((type, offerId) => connection.hostUpdate(type, offerId), state => update = state);
   let identity = '';
@@ -67,9 +73,6 @@
   let reloadConfirmed = false;
   let error = $state('');
   let busy = $state(false);
-  let draft = $state('');
-  let literalDraft = false;
-  let queued = $state<{ text: string; attachments: Attachment[]; literal: boolean } | null>(null);
   let queuedReady = $state(false), dispatching = false;
   let feature = $state(''), btwBranch = $state(''), btwDrafts = $state<Record<string, string>>({});
   let expandedThreads = $state<string[]>([]), pendingThread = '';
@@ -107,7 +110,6 @@
     ...(live.info.provider && !['openai', 'openrouter'].includes(live.info.provider) ? [{ value: live.info.provider, label: live.info.provider_name || live.info.provider }] : []),
   ]);
   let providerName = $derived(providerOptions.find(item => item.value === live.info.provider)?.label || 'Not selected');
-  let attachments = $state<Attachment[]>([]);
   let readingFiles = $state(false);
   let fileInput = $state<HTMLInputElement>();
   let inspection = $state<LiveImplementation>();
@@ -124,14 +126,14 @@
   let connectionLabel = $derived(live.connected ? live.sessionLost ? 'Session needs resuming' : live.restoring ? 'Restoring session…' : 'Connected to sosd' :
     live.reconnecting ? 'Reconnecting…' : live.connecting ? 'Connecting…' : 'Disconnected');
   let implementing = $derived(!!live.info.implementation_view);
-  let frozenDiscussion = $derived(implementing && tab === 'discussion' && (!!live.implementation || live.running));
+  let frozenDiscussion = $derived(implementing && tab === 'discussion');
   let archived = $derived(!!live.info.implementation_archive);
   let complete = $derived(live.implementation?.status === 'completed' && live.implementation.steps.every((step: Payload) => step.whole.reviewed));
   let displayMessages = $derived(frozenDiscussion ? preview : live.messages);
   let page = $derived(frozenDiscussion ? previewPage : live.page);
   let home = $derived(!live.session && !implementing && !displayMessages.length);
   let working = $derived(live.running || !!live.summary);
-  let canNavigateTurn = $derived(ready && !working && !implementing && !!live.session && !readingFiles && !queued &&
+  let canNavigateTurn = $derived(ready && !working && !implementing && !!live.session && !readingFiles && !composer.queued &&
     !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
   let waiting = $derived.by(() => {
     if (!live.running) return [];
@@ -141,7 +143,7 @@
     const parts = records.flatMap(record => record.content ?? []), completed = new Set(parts.filter(part => part.type === 'tool_result').map(part => part.callId));
     return parts.filter(part => part.type === 'tool_call' && part.toolName === 'wait' && !completed.has(part.callId));
   });
-  let canSend = $derived(ready && !readingFiles && (!!draft.trim() || !!attachments.length));
+  let canSend = $derived(ready && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
@@ -151,6 +153,24 @@
       [...(!live.running ? [['Enter', 'Send'], ['Shift+Enter', 'New line']] as KeyHint[] : [['Esc', 'Cancel']] as KeyHint[]),
         ...(!implementing && !live.running && focused?.id === 'live-draft' ? [['Tab', 'Sane / Slop']] as KeyHint[] : [])] : [])]);
 
+  function receiveState(next: LiveState) {
+    const id = next.session?.id ?? '';
+    // Keep the current input with the last confirmed view during partial restoration.
+    if (id !== composerSession && next.connected && !next.restoring) {
+      restoreQueued();
+      composerDrafts.set(composerSession, composer);
+      // The first message or worktree selection names the same conversation.
+      const created = !composerSession && !next.info.implementation_view && !composerDrafts.has(id);
+      if (created) composerDrafts.delete('');
+      else composer = composerDrafts.get(id) ?? emptyDraft();
+      composerDrafts.set(id, composer); composerSession = id; queuedReady = false;
+    }
+    live = next;
+  }
+  function hasDrafts() {
+    return [composer, ...composerDrafts.values()].some(item => item.text || item.attachments.length || item.queued) ||
+      Object.values(reviewDrafts).some(Boolean) || Object.values(btwDrafts).some(Boolean);
+  }
   function start() { error = ''; connection.connect(identity); }
   onMount(() => {
     identity = sessionStorage.getItem('sos.web.client') || crypto.randomUUID();
@@ -166,12 +186,12 @@
       }
       if (['execution.failed', 'execution.cancelled', 'compaction.failed', 'compaction.cancelled', 'recap.cancelled', 'connection.closed', 'provider.selected'].includes(event.type) ||
           (event.type === 'request.failed' && !connection.state.running && !connection.state.summary)) restoreQueued();
-      if (['execution.completed', 'recap.completed'].includes(event.type) || (event.type === 'compaction.completed' && !event.automatic)) queuedReady = !!queued;
+      if (['execution.completed', 'recap.completed'].includes(event.type) || (event.type === 'compaction.completed' && !event.automatic)) queuedReady = !!composer.queued;
       if (['message.accepted', 'session.created', 'execution.preparing'].includes(event.type)) { expandedThreads = []; recapIdle.activity(); }
     });
     const recapTimer = setInterval(() => {
       if (idleSession !== (live.session?.id ?? '') || live.running) { idleSession = live.session?.id ?? ''; recapIdle.activity(); }
-      if (!live.session || !ready || working || implementing || queued || feature || settings || overlayOwnsKeys() || document.hidden) { recapIdle.pause(); return; }
+      if (!live.session || !ready || working || implementing || composer.queued || feature || settings || overlayOwnsKeys() || document.hidden) { recapIdle.pause(); return; }
       if (!live.info.last_history_is_recap && recapIdle.due(performance.now())) {
         recapIdle.markRequested(); void request('session.recap');
       }
@@ -186,7 +206,7 @@
     document.querySelector(`[data-btw-id="${CSS.escape(branch.id)}"]`)?.scrollIntoView({ block: 'nearest' });
   }
   $effect(() => {
-    if (queuedReady && queued && ready && !working && !dispatching) untrack(() => void dispatchQueue());
+    if (queuedReady && composer.queued && ready && !working && !dispatching) untrack(() => void dispatchQueue());
   });
   $effect(() => {
     if (ready && update.phase === 'completed' && update.current?.replace(/^v/, '') === __SOS_VERSION__.replace(/^v/, '')) untrack(() => {
@@ -201,27 +221,27 @@
     });
   });
   async function reloadUpdate() {
-    if ((draft || attachments.length || queued || Object.values(reviewDrafts).some(Boolean) || Object.values(btwDrafts).some(Boolean)) &&
+    if (hasDrafts() &&
         !await confirmAction('Reload the interface? Unsent drafts and attachments will be discarded.')) return;
     reloadConfirmed = true;
     window.location.reload();
   }
   function restoreQueued() {
-    if (!queued) return;
-    draft = [queued.text, draft].filter(Boolean).join('\n');
-    attachments = [...queued.attachments, ...attachments]; literalDraft ||= queued.literal;
-    queued = null; queuedReady = false;
+    if (!composer.queued) return;
+    composer.text = [composer.queued.text, composer.text].filter(Boolean).join('\n');
+    composer.attachments = [...composer.queued.attachments, ...composer.attachments]; composer.literal ||= composer.queued.literal;
+    composer.queued = null; queuedReady = false;
   }
   async function dispatchQueue() {
-    if (!queued) return;
-    const next = queued; queued = null; queuedReady = false; dispatching = true;
+    if (!composer.queued) return;
+    const source = composer, next = source.queued!; source.queued = null; queuedReady = false; dispatching = true;
     try { if (!await submitMessage(next.text, next.attachments, next.literal)) {
-      draft = [next.text, draft].filter(Boolean).join('\n'); attachments = [...next.attachments, ...attachments]; literalDraft ||= next.literal;
+      source.text = [next.text, source.text].filter(Boolean).join('\n'); source.attachments = [...next.attachments, ...source.attachments]; source.literal ||= next.literal;
     } } finally { dispatching = false; }
   }
   function beforeUnload(event: BeforeUnloadEvent) {
     // Leaving disconnects this tab from sosd, so the browser asks natively before closing.
-    if (!reloadConfirmed && (live.connected || draft || attachments.length || queued || Object.values(reviewDrafts).some(Boolean) || Object.values(btwDrafts).some(Boolean))) { event.preventDefault(); event.returnValue = ''; }
+    if (!reloadConfirmed && (live.connected || hasDrafts())) { event.preventDefault(); event.returnValue = ''; }
   }
   // pagehide follows only a confirmed unload; a reload of this tab resumes within the server grace period.
   function pageHide() { connection.releaseOnUnload(); }
@@ -244,43 +264,43 @@
     finally { busy = false; }
   }
   async function navigate(id: string | null) {
-    if (queued) restoreQueued();
+    if (composer.queued) restoreQueued();
     if (live.running && !await confirmAction('Switching conversations cancels the current execution. Continue?')) return false;
-    if ((draft || attachments.length) && !await confirmAction('Discard this unsent draft and its attachments?')) return false;
-    const previousDraft = draft, previousAttachments = attachments;
+    if ((composer.text || composer.attachments.length) && !await confirmAction('Discard this unsent draft and its attachments?')) return false;
+    const source = composer, previousDraft = source.text, previousAttachments = source.attachments;
     const result = await request(id ? 'session.attach' : 'session.new', id ? { sessionId: id } : {});
     if (result) {
       sidebarOpen = false;
-      if (draft === previousDraft) { draft = ''; literalDraft = false; }
-      if (attachments === previousAttachments) attachments = [];
+      if (source.text === previousDraft) { source.text = ''; source.literal = false; }
+      if (source.attachments === previousAttachments) source.attachments = [];
       preview = []; previewLoaded = false;
       mode = live.session?.mode ?? 'sane'; tab = live.info.implementation_view ? 'implement' : 'discussion';
     }
     return !!result;
   }
   async function send() {
-    if (!ready || readingFiles) return;
-    const text = draft, submitted = attachments;
-    const command = literalDraft ? {} : parseCommand(text, live.info);
+    if (!ready || readingFiles || frozenDiscussion || archived) return;
+    const source = composer, text = source.text, submitted = source.attachments;
+    const command = source.literal ? {} : parseCommand(text, live.info);
     if (command.error) { error = command.error; return; }
     if (command.local) {
       if (submitted.length && !['undo', 'redo'].includes(command.local)) { error = 'Remove attachments before running a local command.'; return; }
       const done = await localCommand(command.local, command.input);
-      if (done && draft === text && !['undo', 'redo'].includes(command.local)) draft = '';
+      if (done && source.text === text && !['undo', 'redo'].includes(command.local)) source.text = '';
       return;
     }
     if (!canSend) return;
     if (working) {
       try {
-        const next = { text: [queued?.text, text].filter(Boolean).join('\n'), attachments: [...(queued?.attachments ?? []), ...submitted], literal: literalDraft || !!queued?.literal };
+        const next = { text: [source.queued?.text, text].filter(Boolean).join('\n'), attachments: [...(source.queued?.attachments ?? []), ...submitted], literal: source.literal || !!source.queued?.literal };
         messageWithAttachments(next.text, next.attachments);
-        queued = next; draft = ''; attachments = []; literalDraft = false;
+        source.queued = next; source.text = ''; source.attachments = []; source.literal = false;
       } catch (failure) { error = String(failure); }
       return;
     }
-    if (await submitMessage(text, submitted, literalDraft)) {
-      if (draft === text) { draft = ''; literalDraft = false; }
-      if (attachments === submitted) attachments = [];
+    if (await submitMessage(text, submitted, source.literal)) {
+      if (source.text === text) { source.text = ''; source.literal = false; }
+      if (source.attachments === submitted) source.attachments = [];
     }
   }
   async function submitMessage(text: string, submitted: Attachment[], literal = false) {
@@ -337,12 +357,13 @@
   }
   async function attachFiles(list: Iterable<File> | null, clipboard = false) {
     if (!list || readingFiles) return;
+    const source = composer;
     readingFiles = true;
     error = '';
     try {
       const additions = await readAttachments(list, []);
-      const next = [...attachments, ...additions.map(item => clipboard && item.kind === 'image' ? { ...item, origin: 'clipboard' } : item)];
-      messageWithAttachments(draft, next); attachments = next;
+      const next = [...source.attachments, ...additions.map(item => clipboard && item.kind === 'image' ? { ...item, origin: 'clipboard' } : item)];
+      messageWithAttachments(source.text, next); source.attachments = next;
     } catch (failure) { error = String(failure); }
     finally { readingFiles = false; }
   }
@@ -353,8 +374,8 @@
     if (text.length > 1000 || text.split('\n').length > 8) {
       event.preventDefault();
       const item: Attachment = { id: crypto.randomUUID(), kind: 'text', pasted: true, text, name: `Pasted text (${text.split('\n').length} lines)`, size: new TextEncoder().encode(text).length };
-      try { messageWithAttachments(draft, [...attachments, item]); attachments = [...attachments, item]; } catch (failure) { error = String(failure); }
-    } else if (!draft.trim() && text.trimStart().startsWith('/')) literalDraft = true;
+      try { messageWithAttachments(composer.text, [...composer.attachments, item]); composer.attachments = [...composer.attachments, item]; } catch (failure) { error = String(failure); }
+    } else if (!composer.text.trim() && text.trimStart().startsWith('/')) composer.literal = true;
   }
   async function cancel() {
     if (await confirmAction('Cancel the current execution? Partial effects may already exist.')) void request('execution.cancel');
@@ -425,14 +446,14 @@
   }
   async function navigateTurn(direction: 'undo' | 'redo') {
     if (!canNavigateTurn) return false;
-    if ((attachments.length || (draft && draft.trim() !== `/${direction}`)) &&
+    if ((composer.attachments.length || (composer.text && composer.text.trim() !== `/${direction}`)) &&
         !await confirmAction('Replace the current draft and attachments by navigating this turn?')) return false;
     if (!canNavigateTurn) return false;
-    const previousDraft = draft, previousAttachments = attachments;
+    const source = composer, previousDraft = source.text, previousAttachments = source.attachments;
     const result = await request(`session.${direction}`);
     if (!result) return false;
-    if (draft === previousDraft) draft = direction === 'undo' ? result.draft.text : '';
-    if (attachments === previousAttachments) attachments = direction === 'undo' ? result.draft.attachments : [];
+    if (source.text === previousDraft) source.text = direction === 'undo' ? result.draft.text : '';
+    if (source.attachments === previousAttachments) source.attachments = direction === 'undo' ? result.draft.attachments : [];
     mode = live.session?.mode ?? mode;
     preview = []; previewLoaded = false;
     return true;
@@ -444,7 +465,7 @@
       event.preventDefault(); void send();
     } else if (event.key === 'j' && event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault(); const field = event.target as HTMLTextAreaElement;
-      field.setRangeText('\n', field.selectionStart, field.selectionEnd, 'end'); draft = field.value;
+      field.setRangeText('\n', field.selectionStart, field.selectionEnd, 'end'); composer.text = field.value;
     }
   }
   function keydown(event: KeyboardEvent) {
@@ -674,7 +695,7 @@
           {#if !frozenDiscussion && !archived}
             <div class="composer-host chat-composer-host">
               <div class="composer-notices">{@render status()}
-              {#if queued}<div aria-label="Pending message"><StatusBox><Disclosure title="Pending message"><p class="plain-message">{queued.text}</p><p>{queued.attachments.length} attachments</p></Disclosure>{#snippet actions()}<Button variant="ghost" onclick={restoreQueued}>Restore pending draft</Button>{/snippet}</StatusBox></div>{/if}
+              {#if composer.queued}<div aria-label="Pending message"><StatusBox><Disclosure title="Pending message"><p class="plain-message">{composer.queued.text}</p><p>{composer.queued.attachments.length} attachments</p></Disclosure>{#snippet actions()}<Button variant="ghost" onclick={restoreQueued}>Restore pending draft</Button>{/snippet}</StatusBox></div>{/if}
                {#if working && !live.permission && !live.question}<StatusBox inline={!live.summary && !live.retry && !waiting.length} title={live.summary ? live.summary.kind === 'recap' ? 'Conversation Recap' : 'Compaction' : undefined}>
                 {#if live.summary}<span>Working{live.summary.attempt > 1 ? ` · ${live.summary.attempt} / ${live.summary.limit}` : ''}…</span>
                 {:else if live.retry}<RetryStatus retry={live.retry} />
@@ -692,18 +713,18 @@
                       <button type="button" class="icon-control" aria-label="Redo last turn" title="Redo last turn and supported file changes without replaying tools" disabled={!canNavigateTurn} onclick={() => navigateTurn('redo')}><Icon name="redo" size="sm" /></button>
                     </div>{/if}
                   </div>
-                  <CommandSuggestions bind:this={suggestions} bind:value={draft} bind:open={suggestionsOpen} info={live.info} target="live-draft"
+                  <CommandSuggestions bind:this={suggestions} bind:value={composer.text} bind:open={suggestionsOpen} info={live.info} target="live-draft"
                     quotes={displayMessages.filter(item => ['user', 'assistant'].includes(item.role)).map(textContent).filter(Boolean)} />
-                {#if attachments.length}<div class="draft-attachments" aria-label="Attachments">
-                  {#each attachments as attachment (attachment.id)}
+                {#if composer.attachments.length}<div class="draft-attachments" aria-label="Attachments">
+                  {#each composer.attachments as attachment (attachment.id)}
                     <button type="button" class="attachment-chip" aria-label={`View ${attachment.name}`} onclick={() => attachmentDetail = attachment}>{attachment.kind === 'image' ? 'Image' : attachment.pasted ? 'Pasted text' : 'Document'} · {attachment.name}</button>
                     <button type="button" class="attachment-chip" title={attachment.name} aria-label={`Remove ${attachment.name}`} disabled={readingFiles || busy}
-                      onclick={() => attachments = attachments.filter(item => item.id !== attachment.id)}><span>{attachment.name}</span><span aria-hidden="true">×</span></button>
+                      onclick={() => composer.attachments = composer.attachments.filter(item => item.id !== attachment.id)}><span>{attachment.name}</span><span aria-hidden="true">×</span></button>
                   {/each}
                 </div>{/if}
                 <textarea id="live-draft" aria-label={implementing ? 'Planning draft' : 'Discussion draft'} data-composer
-                   bind:value={draft} placeholder="What would you like to build?" rows="3" disabled={!live.connected || live.restoring || live.navigating}
-                   oninput={event => { if (!event.currentTarget.value) literalDraft = false; }}
+                   bind:value={composer.text} placeholder="What would you like to build?" rows="3" disabled={!live.connected || live.restoring || live.navigating}
+                   oninput={event => { if (!event.currentTarget.value) composer.literal = false; }}
                    onpaste={paste} ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
                    ondrop={event => { if (event.dataTransfer?.files.length) { event.preventDefault(); void attachFiles(event.dataTransfer.files); } }}
                    onkeydown={composerKey}></textarea>
