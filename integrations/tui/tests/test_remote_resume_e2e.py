@@ -15,6 +15,7 @@ from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 
+from textual.events import Key
 from textual.widgets import Button, OptionList
 from websockets.asyncio.client import connect
 
@@ -164,6 +165,8 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
 
     async def test_double_ctrl_c_and_resume_update_the_existing_tool_row(self):
         first = SosApp(str(self.socket))
+        reconnect = self.enterContext(patch.object(first, "reconnect_remote", wraps=first.reconnect_remote))
+        exit_app = self.enterContext(patch.object(first, "exit", wraps=first.exit))
         async with first.run_test(size=(120, 45)) as pilot:
             await self.until(lambda: first.connected, "remote connection")
             first.set_mode("slop")
@@ -171,9 +174,12 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
             await self.until(lambda: first.permission_card is not None, "write approval")
             session_id = first.session_id
             permission_id = first.permission_card.permission_id
-            await pilot.press("ctrl+c", "ctrl+c")
-            await self.until(lambda: first.client.websocket is None, "remote detach")
+            # Pilot.press waits for animation between keys, which can exhaust the quit deadline.
+            first.post_message(Key("ctrl+c", None))
+            first.post_message(Key("ctrl+c", None))
+            await self.until(lambda: first.client.websocket is None and exit_app.called, "remote detach")
 
+        reconnect.assert_not_awaited()
         self.assertFalse(self.target.exists())
         resumed = SosApp(str(self.socket))
         async with resumed.run_test(size=(120, 45)) as pilot:

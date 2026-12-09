@@ -735,6 +735,7 @@ class SosApp(App[None]):
 
     async def quit_remote(self) -> None:
         # Release the remote attachment before Textual tears down its workers.
+        self.workers.cancel_group(self, "daemon-listener")
         try:
             await self.client.close()
         finally:
