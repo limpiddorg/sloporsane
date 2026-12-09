@@ -126,7 +126,7 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 .version-controls { padding: var(--space-3) var(--space-4); }
 .version-controls .ds-select { width: fit-content; }
 .live-objective { border-left: var(--space-1) solid var(--color-sane); margin-block: var(--space-5); }
-.live-objective > .ds-disclosure-toggle { color: var(--sos-mode-sane-text); }
+.live-objective > .ds-disclosure-toggle { color: var(--color-sane-text); }
 .live-objective .ds-disclosure-body { background: color-mix(in srgb, var(--color-sane) 5%, var(--color-background)); }
 .live-activity, .live-diff { margin-block: var(--space-3); }
 .activity-indicators { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); }

@@ -6,7 +6,7 @@
   import LiveConversation from './LiveConversation.svelte';
   import ReadingPane from './ReadingPane.svelte';
   import Disclosure from './ui/Disclosure.svelte';
-  import type { ReadingPosition } from './workspace-memory.svelte';
+  import type { ReadingPosition } from './reading-positions';
   import ChangesTree from './ChangesTree.svelte';
   import { liveChanges, relativeDirectory, repositoryPath } from './changes';
   import type { DirectoryView } from './protocol';

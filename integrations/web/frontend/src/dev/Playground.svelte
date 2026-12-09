@@ -28,7 +28,7 @@
   import motion from '../motion.css?raw';
   import './playground.css';
 
-  const names = [...new Set([...`${foundations}\n${motion}`.matchAll(/(--[\w-]+)\s*:/g)].map(match => match[1]))].filter(name => !name.startsWith('--sos-'));
+  const names = [...new Set([...`${foundations}\n${motion}`.matchAll(/(--[\w-]+)\s*:/g)].map(match => match[1]))];
   let defaults = $state<Record<string, string>>({}), changes = $state<Record<string, string>>({}), search = $state('');
   let active = $state(true), reduced = $state(false), enabled = $state(true), loops = $state(true);
   let speed = $state(1), distance = $state(1), intensity = $state(1);

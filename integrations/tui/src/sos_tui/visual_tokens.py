@@ -1,7 +1,7 @@
-"""Renderer-independent visual roles, packaged with sos-tui.
+"""Shared identity palette, packaged with sos-tui.
 
-Terminal values are compatibility contracts. Web roles may differ for contrast
-and density; neither renderer should infer permissions or status from a color.
+Terminal values are compatibility contracts. Browser semantic roles live in
+frontend/src/tokens.css; neither renderer should infer permissions from a color.
 """
 
 PALETTE = {
@@ -22,51 +22,4 @@ PALETTE = {
     "misc": "#81D8D0",
     "depth": "#277be3",
     "algae": "#8AD4A1",
-}
-
-# Browser-only roles deliberately do not change the terminal's muted text or blue.
-WEB_TOKENS = {
-    "surface": PALETTE["background"],
-    "surface-content": PALETTE["content"],
-    "surface-input": PALETTE["input"],
-    "surface-code": PALETTE["code"],
-    "surface-hover": "#39475A",
-    "surface-selected": "#214C7B",
-    "text": PALETTE["text"],
-    "text-secondary": "#B2BFCC",
-    "text-on-accent": PALETTE["code"],
-    "action": "#1D5CA5",
-    "link": "#9BC8FF",
-    "focus": PALETTE["misc"],
-    "border-control": "#B2BFCC",
-    "border-subtle": "#465361",
-    "mode-sane": PALETTE["mode-sane"],
-    "mode-sane-text": "#68DDB1",
-    "mode-slop": PALETTE["mode-slop"],
-    "status-info": PALETTE["misc"],
-    "status-success": PALETTE["algae"],
-    "status-attention": PALETTE["title"],
-    "status-error": "#FF9AAE",
-    "sessions-heading": PALETTE["title"],
-    "sessions-heading-text": PALETTE["background"],
-    "diff-added-text": "#B3E8C1",
-    "diff-added-surface": "#19372B",
-    "diff-removed-text": "#FFC0CB",
-    "diff-removed-surface": "#45262E",
-    "font-ui": 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-    "font-code": 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-    "text-small": "0.75rem",
-    "text-ui": "0.875rem",
-    "text-prose": "0.9375rem",
-    "text-heading": "1.125rem",
-    "line-height": "1.5",
-    "space-1": "0.25rem",
-    "space-2": "0.5rem",
-    "space-3": "0.75rem",
-    "space-4": "1rem",
-    "space-6": "1.5rem",
-    "control-height": "2rem",
-    "radius": "0.25rem",
-    "sidebar-width": "15rem",
-    "motion-duration": "900ms",
 }

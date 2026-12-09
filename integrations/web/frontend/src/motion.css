@@ -65,10 +65,6 @@
   --resize-collapse-duration: 180ms;
   --resize-delay: 0ms;
   --resize-ease: var(--ease-resize);
-  --resize-content-fade-duration: 120ms;
-  --resize-content-fade-delay: 40ms;
-  --resize-content-start-opacity: 0;
-  --resize-content-offset: 3px;
   --resize-min-delta: 2px;
   --resize-stream-throttle: 80ms;
   --resize-animate-width: 1;
@@ -102,13 +98,6 @@
   --message-enter-ease: var(--ease-enter);
   --message-stagger-delay: 20ms;
   --message-stagger-max-delay: 100ms;
-  --stream-cursor-enabled: 1;
-  --stream-cursor-width: 2px;
-  --stream-cursor-duration: 1000ms;
-  --stream-cursor-min-opacity: 0;
-  --stream-cursor-max-opacity: 0.8;
-  --stream-scroll-duration: 160ms;
-  --stream-scroll-ease: var(--ease-standard);
   --modal-enabled: 1;
   --modal-enter-duration: 220ms;
   --modal-exit-duration: 150ms;
@@ -138,9 +127,6 @@
   --status-enter-opacity: 0;
   --status-enter-offset: 2px;
   --status-transition-ease: var(--ease-enter);
-  --status-highlight-enabled: 1;
-  --status-highlight-duration: 500ms;
-  --status-highlight-intensity: 0.08;
   --toast-enabled: 1;
   --toast-enter-duration: 200ms;
   --toast-exit-duration: 140ms;
@@ -149,13 +135,7 @@
   --toast-start-scale: 0.99;
   --toast-enter-ease: var(--ease-enter);
   --toast-exit-ease: var(--ease-exit);
-  --toast-stack-gap: 8px;
-  --toast-stack-duration: 180ms;
   --toast-default-lifetime: 5000ms;
-  --reduced-motion-duration: 0ms;
-  --reduced-motion-distance: 0px;
-  --reduced-motion-scale: 1;
-  --reduced-motion-loops: 0;
   --spinner-duration: 900ms;
   --menu-typeahead-delay: 500ms;
   --effective-motion: calc(var(--motion-enabled) * var(--motion-duration-multiplier));
@@ -179,7 +159,6 @@
   background-image: linear-gradient(var(--agent-sweep-angle), transparent, var(--agent-sweep-highlight-color), transparent);
   background-size: var(--agent-sweep-width) 100%; background-repeat: no-repeat; background-clip: text;
   opacity: calc(var(--agent-sweep-intensity) * var(--motion-intensity-multiplier)); }
-.ds-stream-cursor { display: inline-block; width: var(--stream-cursor-width); height: 1em; background: currentColor; vertical-align: text-bottom; }
 .ds-resize { min-width: 0; }
 .ds-resize-content { display: flow-root; min-width: 0; }
 @property --implement-glow-angle { syntax: '<angle>'; inherits: true; initial-value: 0deg; }

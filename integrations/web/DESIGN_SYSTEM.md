@@ -15,7 +15,7 @@ application or a shipped gallery. The source-only playground is described below.
 | Source | Responsibility |
 | --- | --- |
 | `integrations/tui/src/sos_tui/visual_tokens.py` | Shared identity palette, unchanged by the web design system |
-| `src/sos_web/design_tokens.py` | Exposes that palette as `--palette-*` alongside legacy web roles |
+| `src/sos_web/design_tokens.py` | Exposes only the shared palette as `--palette-*` |
 | `frontend/src/tokens.css` | Semantic colors, opacity, spacing, dimensions, typography, radius, borders, shadows and layers |
 | `frontend/src/typography.css` | Local DM Sans variable font, text hierarchy and Markdown |
 | `frontend/src/motion.css` | Global motion controls, effect parameters and CSS interaction/overlay motion |
@@ -24,8 +24,8 @@ application or a shipped gallery. The source-only playground is described below.
 | `frontend/src/lib/ui/motion.ts` | Interruptible transitions, intrinsic resize and visibility-aware loops |
 | `frontend/src/lib/ui/overlays.ts` | Top-layer positioning, menu keys and native modal lifecycle |
 
-`--sos-*` compatibility aliases let existing inspection components consume the same
-semantic roles. Do not copy palette literals into new components. Use semantic
+All components, including inspection, consume the semantic roles directly. Do not
+copy palette literals into components or add a parallel web palette. Use semantic
 roles rather than mode colors for ordinary actions, success or errors.
 
 ## Foundations
@@ -343,10 +343,9 @@ transparent), and `--implement-glow-blur` (4px soft outer halo). Set
 `--implement-glow-enabled: 0` to keep it static. These controls are exposed in
 the screen gallery's Tweak design panel with reset and CSS export.
 
-Token names for optional effects (stream cursor, width resize, stagger and content
-fade) are available for compositions that need them. The current conversation does
-not add a fake streaming cursor or a smooth scroll when there is no corresponding
-streaming event. Unknown-height animation skips active text selection, manual
+Motion tokens configure implemented effects, not placeholders for future effects.
+The conversation does not add a fake streaming cursor or smooth scrolling.
+Unknown-height animation skips active text selection, manual
 resizing, background documents and history readers away from the latest message.
 ResizeObserver watches the child rather than its animated parent to avoid feedback
 loops. Every observer, timer and animation is cleaned up on component destruction.

@@ -18,15 +18,15 @@ not claim complete keyboard or inspection parity with the terminal interface.
 - Dark, flat surfaces with thin separators, not nested decorative cards.
 - Sane and Slop identify mode, never success/failure. Keep the literal mode label.
 - Status, selection, focus and diff roles are independent; show text or signs as well as color.
-- System UI fonts for prose/controls and system monospace for code, paths and commands. No font downloads or CDN.
+- Bundled DM Sans for prose/controls and system monospace for code, paths, commands and statistics. No remote fonts or CDN.
 - Native buttons, links, labelled fields and disclosures remain keyboard-accessible. Reserved browser/OS shortcuts are not intercepted.
 - Shared tokens come from `sos_tui.visual_tokens` through the build-time `design_tokens.py` adapter. Do not copy palette constants into components.
 - Errors remain explicit; loading disables duplicate actions without silently retrying an uncertain mutation.
 
 ## Layout and behavior
 
-The home view is deliberately quiet: a faint, recessed buoy above a centered
-composer, without a welcome paragraph or technical footer. Recents use single-line
+The home view shows one mode-specific line above the bottom composer and a subtle
+animated ASCII sea, without a technical footer. Recents use single-line
 titles with ellipsis, not bordered cards. Settings and connection release are
 secondary controls. A lone Discussion tab is omitted; Discussion/Implement
 navigation appears only when there is an implementation to switch to.
@@ -44,24 +44,33 @@ opening a drawer does not accept a plan. The planning pane displays the proposed
 implementation plan with a distinct Implement action. Auto plan asks for a pace.
 
 The Implement view separates its plan/step/conclusion menu from inspection.
-Historical versions are read-only. Diffs expose their recorded explanation, patch
-and full before/after text, never a current checkout read. The historical tree
+Historical versions are read-only. Diffs keep a one-line explanation visible, with
+an expandable full text and unified or side-by-side code, never a current checkout
+read. Syntax highlighting uses captured source in a bounded worker. The historical tree
 loads children through `implementation.directory`. Review does not mutate files;
 corrections require acceptance. Validate step explicitly imports changes and is
-not a synonym for technical completion.
+not a synonym for technical completion. Review occupies a resizable, non-modal
+panel beside inspection; closing it preserves its draft and reading position.
 
 During construction, Discussion is a read-only history view without detaching
 work. Returning to Discussion after all steps are built and human-validated
-closes implementation and restores its composer. New messages follow only when
-the reader is already at the bottom. Drafts remain editable during execution but
-are not queued; accepted sends clear only the submitted draft.
+closes implementation and restores its composer. Finish implementation below
+Conclusion uses that same close-and-archive path. New messages follow only when
+the reader is already at the bottom. Accepted sends clear only the submitted draft.
+During Discussion execution, Enter queues the next message in page memory;
+failure, cancellation or socket loss restores it without an automatic retry.
+Review keeps the next draft editable but does not queue another turn.
 
-Settings use masked credential fields and daemon auth requests. Browser storage
-never receives provider credentials. Advanced AI Check/MCP configuration remains
-in the shared TUI. PDF/Office attachments, full TUI hunk navigation/syntax
-coloring and comprehensive terminal keyboard parity remain gaps in this web
-surface. Missing functionality must not be represented by fake controls or
-fixed synthetic outcomes.
+Settings and feature dialogs use masked credential fields and daemon auth requests.
+Browser storage never receives provider or MCP credentials. AI Check edits its
+threshold, API, endpoint, model and key as one acknowledged draft. MCP Connect
+chains exact-configuration approval, authentication and connection; server editing
+remains file-based. PDF/Office attachments and comprehensive terminal keyboard
+parity remain unsupported. Missing functionality must not be represented by fake
+controls or fixed synthetic outcomes.
+
+See [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) for visual/component contracts and
+[README.md](README.md#live-workflows) for supported workflows, shortcuts and limits.
 
 ## Component boundaries
 

@@ -7,6 +7,7 @@
   --color-text-primary: var(--palette-text);
   --color-text-secondary: #B2BFCC;
   --color-sane: var(--palette-mode-sane);
+  --color-sane-text: color-mix(in srgb, var(--color-sane) 60%, var(--color-text-primary));
   --color-slop: var(--palette-mode-slop);
   --opacity-text-muted: 0.65;
   --opacity-disabled: 0.38;
@@ -101,11 +102,6 @@
   --brand-home-size: 240px;
   --brand-wordmark-width: 52px;
   --brand-relief-opacity: 0.24;
-  --brand-relief-brightness: 0.38;
-  --brand-relief-contrast: 1.4;
-  --brand-relief-depth: 1px;
-  --brand-relief-dark: rgba(0, 0, 0, 0.65);
-  --brand-relief-light: rgba(230, 237, 243, 0.20);
   --panel-min-width: 180px;
   --panel-max-width: 420px;
   --panel-sibling-min-width: 0px;
@@ -120,8 +116,6 @@
   --switch-height: 16px;
   --switch-thumb: 12px;
   --checkbox-size: 16px;
-  --range-track-height: 2px;
-  --range-thumb-size: 12px;
   --scrollbar-width: 6px;
   --scroll-follow-threshold: 24px;
   --task-progress-width: 120px;
@@ -183,48 +177,6 @@
   --leading-indicator: 14px;
   --text-code: 13px;
   --leading-code: 20px;
-  /* Compatibility roles keep older, non-hosted inspection components consistent. */
-  --sos-surface: var(--color-background);
-  --sos-surface-content: var(--color-surface);
-  --sos-surface-input: var(--color-control);
-  --sos-surface-code: var(--color-code);
-  --sos-surface-hover: var(--color-hover);
-  --sos-surface-selected: var(--color-selected);
-  --sos-text: var(--color-text-primary);
-  --sos-text-secondary: var(--color-text-secondary);
-  --sos-text-on-accent: var(--color-on-accent);
-  --sos-mode-sane: var(--color-sane);
-  --sos-mode-slop: var(--color-slop);
-  --sos-mode-sane-text: color-mix(in srgb, var(--color-sane) 60%, var(--color-text-primary));
-  --sos-action: var(--color-control);
-  --sos-link: var(--color-link);
-  --sos-focus: var(--border-focus);
-  --sos-border: var(--border-default);
-  --sos-border-subtle: var(--border-subtle);
-  --sos-border-control: var(--border-strong);
-  --sos-status-info: var(--color-info);
-  --sos-status-success: var(--color-success);
-  --sos-status-attention: var(--color-attention);
-  --sos-status-error: var(--color-error);
-  --sos-diff-added-text: var(--color-added);
-  --sos-diff-added-surface: var(--color-added-surface);
-  --sos-diff-removed-text: var(--color-removed);
-  --sos-diff-removed-surface: var(--color-removed-surface);
-  --sos-font-ui: var(--font-text);
-  --sos-font-code: var(--font-code);
-  --sos-text-ui: var(--text-body);
-  --sos-text-small: var(--text-description);
-  --sos-text-prose: var(--text-conversation);
-  --sos-text-heading: var(--text-section);
-  --sos-line-height: calc(var(--leading-body) / var(--text-body));
-  --sos-space-1: var(--space-2);
-  --sos-space-2: var(--space-3);
-  --sos-space-3: var(--space-4);
-  --sos-space-4: var(--space-5);
-  --sos-space-6: var(--space-7);
-  --sos-control-height: var(--control-height);
-  --sos-radius: var(--radius-sm);
-  --sos-sidebar-width: var(--sidebar-expanded-width);
 }
 @media (pointer: coarse) {
   :root { --control-height: var(--touch-target); --control-height-compact: var(--touch-target); --menu-item-height: var(--touch-target); }

@@ -129,13 +129,13 @@ export function resize(node: HTMLElement, options: { width?: boolean; throttle?:
   return { destroy() { observer.disconnect(); stop(); clearTimeout(timer); cancel(); } };
 }
 
-export function loop(node: HTMLElement, options: { kind: 'dot' | 'sweep' | 'cursor' | 'spinner' | 'glow'; active: boolean }) {
+export function loop(node: HTMLElement, options: { kind: 'dot' | 'sweep' | 'spinner' | 'glow'; active: boolean }) {
   let visible = true, animation: Animation | undefined;
   const stop = () => { animation?.cancel(); animation = undefined; };
   const update = () => {
     stop();
     const kind = options.kind;
-    const prefix = kind === 'dot' ? 'agent-dot' : kind === 'sweep' ? 'agent-sweep' : kind === 'cursor' ? 'stream-cursor' : kind === 'glow' ? 'implement-glow' : 'spinner';
+    const prefix = kind === 'dot' ? 'agent-dot' : kind === 'sweep' ? 'agent-sweep' : kind === 'glow' ? 'implement-glow' : 'spinner';
     if (!options.active || !visible || document.hidden || !enabled(node, prefix) || !numeric(node, 'motion-loop-enabled', 1)) return;
     const active = duration(node, `${prefix}-duration`), pause = kind === 'sweep' ? duration(node, 'agent-sweep-pause') : 0;
     if (active <= 0) return;
@@ -146,7 +146,7 @@ export function loop(node: HTMLElement, options: { kind: 'dot' | 'sweep' | 'curs
     } else if (kind === 'spinner') frames = [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }];
     else if (kind === 'glow') frames = [{ '--implement-glow-angle': '0deg' }, { '--implement-glow-angle': '360deg' }];
     else frames = [0, 1, 0].map(max => ({ opacity: opacity(node, `${prefix}-${max ? 'max' : 'min'}-opacity`),
-      ...(kind === 'dot' ? { transform: `scale(${scale(node, `${prefix}-${max ? 'max' : 'min'}-scale`)})` } : {}) }));
+      transform: `scale(${scale(node, `${prefix}-${max ? 'max' : 'min'}-scale`)})` }));
     animation = node.animate(frames, { duration: active + pause, delay: duration(node, `${prefix}-delay`), iterations: Infinity,
       easing: token(node, `${prefix}-ease`) || token(node, 'ease-linear') });
   };

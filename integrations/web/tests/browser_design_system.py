@@ -55,7 +55,9 @@ async def smoke():
                   const ctx = canvas.getContext('2d');
                   function rgb(name) { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = style.getPropertyValue('--' + name); ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3); }
                   function luminance(name) { return rgb(name).map(v => { const c = v / 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; }).reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], 0); }
-                  const pairs = ['color-text-primary', 'color-text-secondary', 'color-error'].flatMap(fg => ['color-background', 'color-workspace-bottom', 'color-surface', 'color-control'].map(bg => [fg, bg]));
+                  const surfaces = ['color-background', 'color-workspace-bottom', 'color-surface', 'color-control', 'color-code', 'color-hover', 'color-selected', 'color-pressed'];
+                  const pairs = ['color-text-primary', 'color-text-secondary', 'color-link', 'color-info', 'color-success', 'color-attention', 'color-error'].flatMap(fg => surfaces.map(bg => [fg, bg]));
+                  pairs.push(...['color-background', 'color-hover'].map(bg => ['color-sane-text', bg]));
                   pairs.push(['color-on-accent', 'color-sane'], ['color-on-accent', 'color-slop'], ['color-added', 'color-added-surface'], ['color-removed', 'color-removed-surface']);
                   return pairs.map(([fg, bg]) => { const [a, b] = [luminance(fg), luminance(bg)].sort((a, b) => a - b); return [fg, bg, (b + .05) / (a + .05)]; });
                 }""")

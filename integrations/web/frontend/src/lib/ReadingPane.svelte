@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack, type Snippet } from 'svelte';
-  import type { ReadingPosition } from './workspace-memory.svelte';
+  import type { ReadingPosition } from './reading-positions';
   import { numeric } from './ui/motion';
   import Button from './Button.svelte';
   let { viewKey, positions, label = 'Conversation history', followLatest = true,

@@ -95,7 +95,7 @@ to the daemon and is excluded from distributed assets and routes. The companion
 components, including settings, activity, review, historical versions and failure
 states. `Tweak design` provides page-local token overrides, reset and CSS export.
 `?screen=diff` opens historical code directly; `?screen=diff-review` adds the
-bottom-centered floating review. Both use the same components as real sessions.
+resizable review panel beside inspection. Both use the same components as real sessions.
 No gallery action reaches the daemon. If 5173 is occupied, run the dev command with
 `--port 8012` and open `http://127.0.0.1:8012/__screens` instead. The
 [screen review catalog](DESIGN_SYSTEM.md#screen-review-catalog) lists direct links
@@ -111,7 +111,7 @@ state. Never enter real credentials in a fixture.
 - While generating, Enter queues one next-turn message locally; subsequent submissions merge text and attachments within the usual limits. Successful completion dispatches it once. Failure, cancellation or socket loss restores it before any newer draft, without automatic retries. Navigation restores it before the discard confirmation. Pending messages are not saved history.
 - The composer shows the session workspace above the draft in both modes. Its bottom toolbar centers the latest provider context percentage between the attachment/mode and model/send controls. The tooltip retains the full measurement, such as `171 658 / 280 000 [61%]`. It follows daemon updates, not local draft length or cumulative token totals; unavailable measurements use `-`.
 - Undo/redo icons beside the workspace path navigate the attached idle principal through the existing daemon snapshots, including supported file changes, without invoking the model or replaying tools. They are unavailable during execution, recap, restoration or an active BTW branch, and hidden in Implement. A nonempty draft or attachments require confirmation before replacement; conflicts leave them and unrelated files intact. The daemon remains authoritative about available turns.
-- Open Settings from the sidebar or the model menu in the same minimal modal. Expand `Connect provider` for masked API key/device authorization controls, or select a model and cycle reasoning. Escape, the close control or a backdrop click closes the modal without losing the chat draft; unsent keys are cleared on collapse and close. Credentials stay in the daemon's established XDG store, never browser storage or conversation messages.
+- Open Settings from the sidebar or model menu, with General, Models and Connections categories. Expand `Connect provider` for masked API key/device authorization controls, or select a model and cycle reasoning. Escape, the close control or a backdrop click closes the modal without losing the chat draft; unsent keys are cleared on collapse, category change and close. Credentials stay in the daemon's established XDG store, never browser storage or conversation messages.
 - The composer model menu offers up to three models from the active provider in daemon catalog order: newest for OpenAI API/OpenRouter, provider priority for Codex (including fast variants), and server order for custom providers. No model IDs or release dates are invented. The active model is checked when present, selection waits for acknowledgement, and catalog failures remain visible. Settings is always the last menu action.
 - `/connect` manages built-in API/browser/device authentication and custom provider creation, selection and deletion. `/model` opens the complete searchable multi-provider catalog and context-limit input. Catalog errors leave successful providers usable; closing a loading picker cancels discovery. Selecting a provider explicitly confirms cancellation and a new conversation; selecting a model preserves the current conversation and applies on the next provider call.
 - `/permissions` offers Ask before, AI Check and Danger independently of Sane/Slop. AI Check edits threshold, API, full endpoint, model and masked key as one draft, applied only after Save acknowledgement. Closing discards temporary keys; key reuse is restricted to the same API and endpoint. `/mcps` manages connection and enablement independently, chaining exact-configuration approval, masked token or OAuth and connection. Configuration editing remains file-based. OAuth links are validated, cancellation drains the journey, and reload can resume an existing authorization without restarting it.
@@ -120,19 +120,17 @@ state. Never enter real credentials in a fixture.
 - Answer current permissions and questions; cancellation is explicit. Approval never grants an execution phase or overrides Sane.
 - Bash prompts show the command template and directory, then one input at a time, masked when requested. Enter confirms each input; Escape cancels without sending values. Reload restores only the pending prompt, with empty inputs. Replies are not chat messages or browser-stored drafts; a command that prints an input can still expose it in its output.
 - Start planning from a displayed Objective Plan version, or choose a pace before Auto plan. Step by step and Everything share a segmented radio pill, the same height as Implement. The enabled Implement button has a subtle green perimeter glow with a four-second cycle; its color, thickness, opacity, fade zone and blur are adjustable in the development gallery. Discussion/Implement use thin tabs. Start, interrupt and resume construction, inspect preserved patches and full historical files, browse automatically loaded saved versions and request historical directory children.
-- Open a changed file with a one-line description above a full-height code area; expand the full explanation or hide it with E outside review. Toggle Unified / Side by side; the latter aligns historical Before and After files with line numbers and synchronized scrolling. Syntax highlighting runs in a bounded worker over the complete captured source, retaining multiline lexical context and falling back to plain text. File/hunk selections and scroll positions stay in page memory per version/substep. Discuss changes in a non-modal review; closing retains the unsent draft. Archives remain read-only.
+- Open a changed file with an always-visible one-line description above a full-height code area; use the labelled chevron to expand/collapse the full explanation. Toggle Unified / Side by side; the latter aligns historical Before and After files with line numbers and synchronized scrolling. Syntax highlighting runs in a bounded worker over the complete captured source, retaining multiline lexical context and falling back to plain text. File/hunk selections and scroll positions stay in page memory per version/substep. Archives remain read-only.
 - Changes stays open below the step navigation, in monospace with its own scroll area. Changed-file folders open automatically; clicking a file inspects its preserved diff without stealing step or review-draft focus. Neighbor listings come only from the selected historical tree, never the checkout. Other directories load on expansion; Show all / Compact controls neighbor density without hiding required changes.
-- Review completed steps independently of construction in the same floating panel used for diff review, without a mode badge or boilerplate footer hint. Step review covers the whole step; diff review keeps the selected file as context. Technical completion does not import changes. Explicit human validation imports a step; returning to Discussion closes a completed, validated implementation.
+- Review eligible built steps in a resizable, non-modal panel beside inspection; Expand/Restore adjusts it to the available inspection width. Step review covers the whole step; diff review keeps the selected file as context. Technical completion does not import changes. Explicit human validation imports a step. After final validation, Conclusion offers Finish implementation, using the same close-and-archive path as returning to Discussion. Closing failures keep the conclusion available for retry; archives never offer this action.
 - Step review and revised-plan discussion keep separate histories and show their own running, failed or interrupted status, including after reconnect. Send stays unavailable until the response ends, while the next draft remains editable. Review drafts stay in page memory per session, step and discussion purpose, so closing the panel or switching Discussion/Implement does not discard them. Reload still discards unsent data.
 
 ## Keyboard
 
 The compact bottom help line follows the workspace, focused control, suggestions
-and open dialog/menu. Settings → Display → Show keyboard shortcuts toggles the
+and open dialog/menu. Settings → General → Show keyboard shortcuts toggles the
 line for the open page without disabling shortcuts or storing drafts/preferences.
 Native controls keep their own activation and focus behavior.
-Steps use yellow headings, a turquoise summary, a compact `2/2 [########]` progress
-line and title / Activity / explanation order, without horizontal separators.
 
 | Context | Keys | Action |
 | --- | --- | --- |
@@ -155,8 +153,7 @@ Shift+Tab retains ordinary backward focus navigation outside suggestions, includ
 from review. Tab in menus, selectors, tab bars and Settings retains normal focus
 navigation. Ctrl+C remains Copy; Ctrl+T stays with the browser (use the
 reasoning button). Ctrl+G external editing and F2 daemon selection are not mapped.
-E toggles diff explanations when review is closed; full text is available through
-Read full explanation. Version labels are embedded at build time with `SOS_VERSION`,
+Diff explanations have no `E` shortcut or hide action. Version labels are embedded at build time with `SOS_VERSION`,
 defaulting to `dev`. Stable packaged launches offer host updates as described below;
 `$EDITOR` remains unavailable in the browser.
 
@@ -264,7 +261,8 @@ sets, so separating them does not skip browser coverage.
 
 The gallery exports raw snapshots from `tests/preview/fixtures.py` and renders
 them with production Svelte components. It has no separate Python server,
-navigation protocol, Markdown renderer or mirrored implementation rules to test.
+preview component tree, navigation protocol, Markdown renderer or mirrored
+implementation rules to test.
 
 Native and unit checks (no browser installation):
 
