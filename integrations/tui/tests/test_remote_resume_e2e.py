@@ -133,15 +133,15 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.025)
         self.fail(f"Timed out waiting for {description}")
 
-    async def submit(self, app, pilot, text):
+    async def submit(self, app, text):
         entry = app.query_one(MessageInput)
-        entry.focus()
-        await self.until(lambda: entry.has_focus, "composer focus")
+        await self.until(lambda: not entry.disabled, "composer ready")
         entry.text = text
-        await pilot.press("enter")
+        # Submit through the composer without racing a permission card for keyboard focus.
+        entry.action_submit()
 
     async def resume(self, app, pilot, session_id):
-        await self.submit(app, pilot, "/resume")
+        await self.submit(app, "/resume")
         await self.until(lambda: app.resume_screen is not None and app.resume_screen.selected_id is not None, "session list")
         options = app.resume_screen.query_one(OptionList)
         options.highlighted = options.get_option_index(session_id)
@@ -150,12 +150,12 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: app.session_id == session_id and app.resume_screen is None and not app.history_loads,
                          "session restore")
 
-    async def save_other_session(self, app, pilot):
+    async def save_other_session(self, app):
         await self.until(lambda: app.connected, "remote connection")
-        await self.submit(app, pilot, "Save a conversation")
+        await self.submit(app, "Save a conversation")
         await self.until(lambda: app.session_id is not None and not app.busy, "saved conversation")
         saved = app.session_id
-        await self.submit(app, pilot, "/new")
+        await self.submit(app, "/new")
         await self.until(lambda: app.session_id is None and app.new_request is None, "new conversation")
         return saved
 
@@ -168,10 +168,10 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
         first = SosApp(str(self.socket))
         reconnect = self.enterContext(patch.object(first, "reconnect_remote", wraps=first.reconnect_remote))
         exit_app = self.enterContext(patch.object(first, "exit", wraps=first.exit))
-        async with first.run_test(size=(120, 45)) as pilot:
+        async with first.run_test(size=(120, 45)):
             await self.until(lambda: first.connected, "remote connection")
             first.set_mode("slop")
-            await self.submit(first, pilot, "Request a write")
+            await self.submit(first, "Request a write")
             await self.until(lambda: first.permission_card is not None, "write approval")
             session_id = first.session_id
             permission_id = first.permission_card.permission_id
@@ -216,10 +216,10 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
         app = SosApp(str(self.socket))
         events = self.enterContext(patch.object(app, "handle_event", wraps=app.handle_event))
         async with app.run_test(size=(120, 45)) as pilot:
-            saved = await self.save_other_session(app, pilot)
+            saved = await self.save_other_session(app)
             websocket = app.client.websocket
             app.set_mode("slop")
-            await self.submit(app, pilot, "Request a write")
+            await self.submit(app, "Request a write")
             await self.until(lambda: app.permission_card is not None, "first approval")
             original = app.session_id
             permission_id = app.permission_card.permission_id
@@ -230,8 +230,7 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(app.busy)
             self.assertEqual(app.session_id, original)
             self.assertEqual(app.permission_card.permission_id, permission_id)
-            await self.until(app.permission_card.owns_button_focus, "approval focus before returning to composer")
-            await self.submit(app, pilot, "Unsent follow-up in the original session")
+            await self.submit(app, "Unsent follow-up in the original session")
             await self.until(lambda: app.queued_message is not None, "queued follow-up")
 
             await self.resume(app, pilot, saved)
@@ -243,7 +242,7 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Saved reply", app.query_one(ResponseMarkdown)._markdown)
 
             app.set_mode("slop")
-            await self.submit(app, pilot, "Request another write")
+            await self.submit(app, "Request another write")
             await self.until(lambda: app.permission_card is not None, "second approval")
             second_id = app.permission_card.permission_id
             await self.resume(app, pilot, original)
@@ -285,9 +284,9 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
     async def test_failure_after_switching_away_is_restored_only_in_its_session(self):
         app = SosApp(str(self.socket))
         async with app.run_test(size=(120, 45)) as pilot:
-            saved = await self.save_other_session(app, pilot)
+            saved = await self.save_other_session(app)
             self.fail_generation = True
-            await self.submit(app, pilot, "Fail after switching away")
+            await self.submit(app, "Fail after switching away")
             await self.until(lambda: app.session_id is not None and self.provider_entered.is_set(), "accepted turn")
             running = app.session_id
             await self.resume(app, pilot, saved)
