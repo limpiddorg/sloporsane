@@ -136,6 +136,7 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
     async def submit(self, app, pilot, text):
         entry = app.query_one(MessageInput)
         entry.focus()
+        await self.until(lambda: entry.has_focus, "composer focus")
         entry.text = text
         await pilot.press("enter")
 
@@ -229,8 +230,9 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(app.busy)
             self.assertEqual(app.session_id, original)
             self.assertEqual(app.permission_card.permission_id, permission_id)
+            await self.until(app.permission_card.owns_button_focus, "approval focus before returning to composer")
             await self.submit(app, pilot, "Unsent follow-up in the original session")
-            self.assertIsNotNone(app.queued_message)
+            await self.until(lambda: app.queued_message is not None, "queued follow-up")
 
             await self.resume(app, pilot, saved)
             self.assertIs(app.client.websocket, websocket)
