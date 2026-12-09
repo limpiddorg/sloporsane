@@ -134,7 +134,7 @@ public:
     nlohmann::json view(bool light = false) const;
     nlohmann::json versions(bool light = false) const;
     nlohmann::json version(std::uint64_t revision) const;
-    nlohmann::json diff(std::uint64_t revision, std::size_t step, std::size_t substep,
+    const ImplementationDiff& diff(std::uint64_t revision, std::size_t step, std::size_t substep,
         const std::string& path, std::uint64_t generation, std::int64_t boundary) const;
     nlohmann::json repositoryDirectory(std::size_t step, const std::string& tree, const std::string& path) const;
     TurnSnapshot repositoryBaseline(std::size_t step, const std::string& tree) const;

@@ -175,7 +175,7 @@ export class DaemonConnection {
     for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(new Error('Connection lost. Request outcome may be unknown; inspect before retrying.')); }
     this.pending.clear();
   }
-  request(type: string, fields: Payload = {}): Promise<Payload> {
+  request(type: string, fields: Payload = {}, blockingHistory = false): Promise<Payload> {
     if (!this.state.connected || !this.socket || this.socket.readyState !== WebSocket.OPEN)
       return Promise.reject(new Error('Not connected to sosd.'));
     if ((this.restoringConnection || this.state.sessionLost) &&
@@ -191,6 +191,7 @@ export class DaemonConnection {
     if (navigation && (state.navigating || state.running || state.restoring || !state.session))
       return Promise.reject(new Error('Undo/redo requires an idle, attached conversation.'));
     const requestId = `${this.epoch}:${++this.sequence}`;
+    if (blockingHistory) this.blockingHistory = requestId;
     if (review) { this.reviewRequest = requestId; state.reviewPending = true; this.publish(); }
     if (type === 'message.send') { this.executionRequest = requestId; state.startedAt = Date.now(); }
     if (type === 'mcp.oauth_start') state.mcpAuth = { name: fields.name, identity: fields.identity };
@@ -245,13 +246,45 @@ export class DaemonConnection {
     if (blocking) this.disconnected(`${message} Reconnect to restore history before making changes.`, false);
     else if (known) { this.state.error = message; this.publish(); }
   }
-  private background(type: string, fields: Payload = {}) {
+  private background(type: string, fields: Payload = {}, blockingHistory = false) {
     const state = this.state;
-    void this.request(type, fields).catch(error => {
+    void this.request(type, fields, blockingHistory).catch(error => {
       // Rejected background reads must not replace the connection diagnosis, or
       // write a stale error into a newly reconnected page.
-      if (this.state === state && state.connected) { state.error = error.message; this.publish(); }
+      if (this.state !== state || !state.connected) return;
+      if (blockingHistory) this.disconnected(`${error.message} Reconnect to restore history before making changes.`, false);
+      else { state.error = error.message; this.publish(); }
     });
+  }
+  async implementationDiff(fields: Payload, active: () => boolean) {
+    const request = async (part: Payload = {}) => {
+      if (!active()) throw new Error('Historical diff selection changed.');
+      const result = await this.request('implementation.diff', { ...fields, ...part, chunked: true });
+      if (!active()) throw new Error('Historical diff selection changed.');
+      return result;
+    };
+    const { diff, sizes } = await request();
+    if (!diff || diff.path !== fields.path) throw new Error('Invalid historical diff.');
+    if (!sizes) return diff;
+    const parts = ['patch', 'before', 'after'];
+    if (parts.some(field => !Number.isSafeInteger(sizes[field]) || sizes[field] < 0) ||
+        parts.reduce((total, field) => total + sizes[field], 0) > 64 * 1024 * 1024)
+      throw new Error('Historical diff exceeds the display limit.');
+    const encoder = new TextEncoder();
+    for (const field of parts) {
+      const chunks: string[] = [];
+      let offset = 0;
+      while (offset < sizes[field]) {
+        const { fragment } = await request({ field, offset });
+        const bytes = typeof fragment?.data === 'string' ? encoder.encode(fragment.data).byteLength : 0;
+        if (fragment?.field !== field || fragment?.offset !== offset || bytes < Math.min(1024 * 1024 - 3, sizes[field] - offset) ||
+            bytes > 1024 * 1024 || offset + bytes > sizes[field])
+          throw new Error('Invalid historical diff fragment.');
+        chunks.push(fragment.data); offset += bytes;
+      }
+      diff[field] = chunks.join('');
+    }
+    return diff;
   }
   history(direction = 'latest', anchor = '', sessionId = this.state.session?.id) {
     return this.request('session.history', { sessionId, direction, ...(anchor ? { anchor } : {}) });
@@ -318,7 +351,7 @@ export class DaemonConnection {
       const replacing = event.sessionId !== this.state.session?.id || !this.state.messages.length;
       if (type === 'session.attach_started' && (event.purpose ?? 'page') === 'page' && replacing &&
           !(this.state.info.implementation_view && event.sessionId === this.state.info.discussion_id)) {
-        this.state.restoring = true; this.blockingHistory = event.requestId;
+        this.state.restoring = true; this.blockingHistory ||= event.requestId;
       }
     } else if (type === 'session.history_chunk' || type === 'btw.chunk') {
       if (this.discardedTransfers.has(event.requestId)) return;
@@ -365,7 +398,7 @@ export class DaemonConnection {
         const changed = this.state.session?.id !== event.sessionId;
         this.state.session = transfer.header.session;
         this.state.messages = records; this.state.page = transfer.header.page;
-        this.state.restoring = this.restoringConnection || this.state.sessionLost;
+        this.state.restoring = !!this.blockingHistory || this.restoringConnection || this.state.sessionLost;
         if (changed) {
           this.state.threads = {};
           this.background('btw.list', { sessionId: event.sessionId });
@@ -395,7 +428,7 @@ export class DaemonConnection {
         if (typeof event.sessionId !== 'string' || !event.sessionId) throw new Error('Missing worktree session identity.');
         this.state.session = { id: event.sessionId };
         this.state.restoring = true;
-        this.background('session.history', { sessionId: event.sessionId, direction: 'latest' });
+        this.background('session.history', { sessionId: event.sessionId, direction: 'latest' }, true);
       }
       this.background('session.list');
     } else if (type === 'session.reset' || type === 'provider.selected') {
@@ -435,8 +468,11 @@ export class DaemonConnection {
     }
     else if (type === 'implementation.history') this.state.versions = event.implementations ?? [];
     else if (type === 'request.failed') {
+      if (['implementation.diff', 'implementation.version'].includes(this.pending.get(event.requestId)?.type ?? '')) {
+        this.settle(event); return;
+      }
       this.state.error = event.error || 'Request failed.';
-      if (this.transfers.has(event.requestId)) {
+      if ((this.blockingHistory && event.requestId === this.blockingHistory) || this.transfers.has(event.requestId)) {
         this.settle(event); this.failHistory(event.requestId, this.state.error); return;
       }
       if (typeof event.requestId === 'string' && event.requestId.startsWith('bridge:restore:')) {

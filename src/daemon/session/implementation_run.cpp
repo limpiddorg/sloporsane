@@ -621,7 +621,7 @@ Json ImplementationRun::version(std::uint64_t wanted) const {
     }
     throw std::invalid_argument("Implementation version is unavailable");
 }
-Json ImplementationRun::diff(std::uint64_t wanted, std::size_t step, std::size_t substep,
+const ImplementationDiff& ImplementationRun::diff(std::uint64_t wanted, std::size_t step, std::size_t substep,
     const std::string& path, std::uint64_t generation, std::int64_t boundary) const {
     const auto* source = wanted == revision ? &steps : nullptr;
     for (const auto& archive : revisionArchive) if (archive.revision == wanted) source = &archive.steps;

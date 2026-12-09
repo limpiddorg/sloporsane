@@ -427,7 +427,7 @@
     else if (['worktree', 'undo', 'redo'].includes(name)) {
       if (working || !ready) { error = `Wait for the current operation to finish before using /${name}.`; return false; }
       if (name === 'worktree') worktreesOpen = true;
-      else return navigateTurn(name as 'undo' | 'redo');
+      else return navigateTurn(name as 'undo' | 'redo', true);
     }
     return true;
   }
@@ -444,15 +444,18 @@
     const recommended = !!match?.[1].trim();
     return { label: recommended ? match![1].trimEnd() : label, recommended };
   }
-  async function navigateTurn(direction: 'undo' | 'redo') {
+  async function navigateTurn(direction: 'undo' | 'redo', typedCommand = false) {
     if (!canNavigateTurn) return false;
-    if ((composer.attachments.length || (composer.text && composer.text.trim() !== `/${direction}`)) &&
+    if ((composer.attachments.length || (composer.text && !(typedCommand && !composer.literal && composer.text.trim() === `/${direction}`))) &&
         !await confirmAction('Replace the current draft and attachments by navigating this turn?')) return false;
     if (!canNavigateTurn) return false;
     const source = composer, previousDraft = source.text, previousAttachments = source.attachments;
     const result = await request(`session.${direction}`);
     if (!result) return false;
-    if (source.text === previousDraft) source.text = direction === 'undo' ? result.draft.text : '';
+    if (source.text === previousDraft) {
+      source.text = direction === 'undo' ? result.draft.text : '';
+      source.literal = direction === 'undo';
+    }
     if (source.attachments === previousAttachments) source.attachments = direction === 'undo' ? result.draft.attachments : [];
     mode = live.session?.mode ?? mode;
     preview = []; previewLoaded = false;
@@ -713,7 +716,7 @@
                       <button type="button" class="icon-control" aria-label="Redo last turn" title="Redo last turn and supported file changes without replaying tools" disabled={!canNavigateTurn} onclick={() => navigateTurn('redo')}><Icon name="redo" size="sm" /></button>
                     </div>{/if}
                   </div>
-                  <CommandSuggestions bind:this={suggestions} bind:value={composer.text} bind:open={suggestionsOpen} info={live.info} target="live-draft"
+                  <CommandSuggestions bind:this={suggestions} bind:value={composer.text} bind:open={suggestionsOpen} info={live.info} target="live-draft" literal={composer.literal}
                     quotes={displayMessages.filter(item => ['user', 'assistant'].includes(item.role)).map(textContent).filter(Boolean)} />
                 {#if composer.attachments.length}<div class="draft-attachments" aria-label="Attachments">
                   {#each composer.attachments as attachment (attachment.id)}

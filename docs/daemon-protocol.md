@@ -236,10 +236,18 @@ replace file bodies with descriptors (`path`, `lazy: true`, `hunk_count`, `added
 `implementation.version { sessionId, revision }` loads one preserved version with
 light file descriptors. `implementation.diff` takes `sessionId`, `revision`, `step`,
 `substep`, `path`, and the displayed step's `generation` and `progress_boundary`
-(sent as `boundary`); it returns one `diff` with its patch and historical before/after
-text. Both replies retain their request type, request ID and session ID. Missing
-versions/files or mismatched generation/boundary fail explicitly. Reads work in
-frozen archives and never fall back to the current checkout or replay construction.
+(sent as `boundary`); small details return a `diff` with its patch and historical
+before/after text. With `chunked: true`, details above 1 MiB of text return `diff`
+metadata and `sizes` (UTF-8 byte lengths of `patch`, `before`, and `after`). Read
+these fields sequentially with the same selection plus `field` and byte `offset`,
+starting at zero. Each `fragment` echoes `field` and `offset` with up to 1 MiB of
+UTF-8 `data`, ending at a character boundary. Only complete details are displayed.
+Chunked details are capped at 64 MiB total text. The final JSON envelope, including
+escaping and the newline, must fit the unchanged frame limit; otherwise the read
+returns `request.failed` instead of closing the connection. Successful replies
+retain their request type, request ID and session ID. Missing versions/files or
+mismatched generation/boundary fail explicitly. Reads work in frozen archives
+and never fall back to the current checkout or replay construction.
 
 Each step has `substeps`, `whole`, `validation`, `repository_root`, and
 `repository_tree` (the original baseline tree ID, empty before capture). State

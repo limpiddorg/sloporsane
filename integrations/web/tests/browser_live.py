@@ -91,6 +91,47 @@ async def check_wave_motion(page):
     await expect(canvas).to_have_attribute('width', '1180')
 
 
+async def check_large_diff(page, project, provider, sent, frame_bytes):
+    # A long context line makes the patch plus both exact snapshots exceed 16 MiB.
+    path = project / 'large-diff.txt'
+    baseline = 'Before marker\n' + 'é' * (3 * 1024 * 1024) + '\n'
+    path.write_text(baseline, encoding='utf-8')
+    subprocess.run(['git', '-C', str(project), 'add', path.name], check=True)
+    subprocess.run(['git', '-C', str(project), '-c', 'user.name=Browser test', '-c', 'user.email=browser@example.invalid',
+                    '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Large historical context'], check=True)
+    provider.large_diff = True
+    provider.objective = provider.plan = False
+    provider.construction = 0
+    await page.get_by_role('button', name='New chat', exact=True).click()
+    await expect(page.locator('.home-intro')).to_be_visible()
+    await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+    draft = page.get_by_label('Discussion draft', exact=True)
+    await expect(draft).to_be_enabled()
+    await draft.fill('Change the short marker next to the large historical context.')
+    await draft.press('Enter')
+    await page.locator('.live-objective > button').click(timeout=15000)
+    await page.get_by_role('button', name='Implementation plan', exact=True).click()
+    await page.locator('.live-plan').get_by_role('button', name='Implement', exact=True).click(timeout=15000)
+    await page.get_by_role('button', name='Allow once', exact=True).click(timeout=15000)
+    await expect(page.get_by_role('button', name='Validate step', exact=True)).to_be_enabled(timeout=20000)
+    await page.get_by_role('region', name='Historical Changes').locator('[data-path="large-diff.txt"]').click()
+    large_patch = page.get_by_label('Historical patch', exact=True)
+    await expect(large_patch).to_contain_text('+After marker', timeout=20000)
+    assert await large_patch.evaluate("node => new TextEncoder().encode(node.textContent).length") > 6 * 1024 * 1024
+    await page.get_by_role('tab', name='Side by side', exact=True).click()
+    for label, marker in [('Before', 'Before marker'), ('After', 'After marker')]:
+        pane = page.get_by_label(label, exact=True)
+        assert await pane.evaluate('''(node, marker) => {
+            const source = [...node.querySelectorAll('.split-source')].map(line => line.textContent);
+            return source[0] === marker && source[1] === 'é'.repeat(3 * 1024 * 1024);
+        }''', marker), label
+    assert {item.get('field') for item in sent if item['type'] == 'implementation.diff' and item['path'] == path.name} == {None, 'patch', 'before', 'after'}
+    assert max(frame_bytes.values()) < 16 * 1024 * 1024, frame_bytes
+    await expect(page.get_by_role('button', name='Reconnect', exact=True)).to_have_count(0)
+    assert path.read_text(encoding='utf-8') == baseline
+    print('Large historical diff passed through real sosd and native bridge:', frame_bytes, flush=True)
+
+
 async def smoke(packaged=False, docker_image=None):
     artifacts = ROOT / 'build-ai' / os.environ.get('SOS_WEB_TEST_ARTIFACTS', 'web-live-smoke')
     assert artifacts.resolve().is_relative_to(ROOT / 'build-ai')
@@ -150,12 +191,19 @@ async def smoke(packaged=False, docker_image=None):
                 runner = server
                 await server.start()
                 errors, sent = [], []
+                frame_bytes = {}
+                def measure(data):
+                    event = json.loads(data)
+                    kind = event['type']
+                    if kind in ('implementation.updated', 'implementation.diff'):
+                        frame_bytes[kind] = max(frame_bytes.get(kind, 0), len(data.encode('utf-8')))
                 async with async_playwright() as pw:
                     browser = await pw.chromium.launch(headless=True)
                     page = await browser.new_page(viewport={'width': 1440, 'height': 900})
                     page.on('pageerror', lambda error: errors.append(str(error)))
                     page.on('dialog', lambda dialog: dialog.accept() if dialog.type == 'beforeunload' else dialog.dismiss())
                     page.on('websocket', lambda ws: ws.on('framesent', lambda data: sent.append(json.loads(data))))
+                    page.on('websocket', lambda ws: ws.on('framereceived', measure))
                     await page.goto(server.public_url)
                     await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
                     await expect(page.locator('.home-intro')).to_have_text('Build together, step by step.')
@@ -643,6 +691,7 @@ async def smoke(packaged=False, docker_image=None):
                     assert not checkout.exists(), 'Finish must close the isolated checkout after human validation'
                     assert (project / 'feature.txt').read_text() == 'Created in an isolated implementation.\n'
                     assert provider.construction == 1, 'Refresh must never restart accepted construction'
+                    await check_large_diff(page, project, provider, sent, frame_bytes)
                     assert not errors, errors
                     await browser.close()
                 print(('Docker' if docker_image else 'Native') + ' real sosd browser smoke passed: settings, keyboard/focus, models, sessions/history, worktree lifecycle, undo/redo file conflicts and no replay, safe image metadata, rejected drafts, refresh without replay, ownership, isolated construction, permissions, review lifecycle/errors, drafts across tabs, revised-plan discussion restoration, human import and return to Discussion.')

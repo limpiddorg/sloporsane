@@ -11,6 +11,7 @@ class LocalProvider:
         self.plan = False
         self.calls = 0
         self.construction = 0
+        self.large_diff = False
         self.navigation = False
         self.navigation_writes = 0
         self.parity = False
@@ -64,8 +65,12 @@ class LocalProvider:
         elif 'complete_implementation_step' in tools:
             self.construction += 1
             if self.construction == 1:
-                tool('write', {'filePath': 'feature.txt', 'content': 'Created in an isolated implementation.\n',
-                               'explanation': 'Add the requested browser integration fixture.'})
+                if self.large_diff:
+                    tool('edit', {'filePath': 'large-diff.txt', 'oldString': 'Before marker', 'newString': 'After marker',
+                                  'explanation': 'Change one short line next to a large line of historical context.'})
+                else:
+                    tool('write', {'filePath': 'feature.txt', 'content': 'Created in an isolated implementation.\n',
+                                   'explanation': 'Add the requested browser integration fixture.'})
                 tool('report_implementation_progress', {'substep': 0, 'status': 'completed', 'explanation': 'Created the requested fixture.'})
                 tool('report_implementation_progress', {'substep': None, 'status': 'validating', 'explanation': 'The exact fixture contents require no additional command.'})
                 tool('complete_implementation_step', {'explanation': 'The fixture is ready for human inspection.',

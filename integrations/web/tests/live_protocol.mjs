@@ -450,16 +450,18 @@ function restoreSnapshot(socket, info = {}, live = {}) {
   return () => socket.emit({ ...start, type: 'session.attached' });
 }
 
-for (const timeout of [false, true]) test(`worktree creation followed by history ${timeout ? 'timeout' : 'failure'} requires reconnect without replay`, async t => {
+for (const withHeader of [false, true]) for (const timeout of [false, true])
+test(`worktree history ${timeout ? 'timeout' : 'failure'} ${withHeader ? 'after' : 'before'} its header requires reconnect without replay`, async t => {
   const { connection, sockets } = reconnectingConnection(t), socket = sockets[0];
   socket.emit({ type: 'daemon.ready', protocolVersion: 7, info: {} });
   const creation = connection.request('worktree.create', { name: 'new-worktree' });
   socket.emit({ type: 'worktree.switched', requestId: socket.sent.at(-1).requestId, sessionId: 's' });
   await creation;
   const history = socket.sent.find(request => request.type === 'session.history');
-  socket.emit({ ...header, type: 'session.attach_started', requestId: history.requestId });
-  const fragment = { ...chunk, requestId: history.requestId };
-  socket.emit({ ...fragment, last: false, data: '{' });
+  if (withHeader) {
+    socket.emit({ ...header, type: 'session.attach_started', requestId: history.requestId });
+    socket.emit({ ...chunk, requestId: history.requestId, last: false, data: '{' });
+  }
   if (timeout) t.mock.timers.tick(125000);
   else socket.emit({ type: 'request.failed', requestId: history.requestId, error: 'Injected read failure' });
   await Promise.resolve();

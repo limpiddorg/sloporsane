@@ -41,6 +41,7 @@
   let suggestions = $state<CommandSuggestions>();
   let suggestionsOpen = $state(false);
   let hunk = $state(0);
+  let jumpToHunk = $state(false);
   let reviewSending = $state(false);
   let proposalFocus = '';
   let panel = $state<'step' | 'plan' | 'conclusion' | 'diff'>(untrack(() => initialInspection ? 'diff' : 'step'));
@@ -106,10 +107,10 @@
      let active = true;
      const fields = untrack(() => ({ sessionId: live.session?.id, revision: current?.revision, step: selected,
        substep: diffSelection.substep, path: descriptor.path, generation: built.generation, boundary: built.progress_boundary }));
-     void connection.request('implementation.diff', fields).then(result => {
-       if (!active) return;
-       if (diffCache.size >= 8) diffCache.delete(diffCache.keys().next().value!);
-       diffCache.set(key, result.diff); loadedDiff = { key, value: result.diff };
+      void connection.implementationDiff(fields, () => active && diffKey === key).then(result => {
+        if (!active) return;
+        if (diffCache.size >= 8) diffCache.delete(diffCache.keys().next().value!);
+        diffCache.set(key, result); loadedDiff = { key, value: result };
      }).catch(error => { if (active) diffError = String(error); });
      return () => { active = false; };
    });
@@ -197,7 +198,7 @@
   });
   function select(index: number, part = -1) {
     remember();
-    selected = index; selectedPart = part; panel = 'step'; reviewOpen = false;
+    selected = index; selectedPart = part; panel = 'step'; reviewOpen = false; jumpToHunk = false;
     const saved = memory.get(selectionKey());
     if (part >= 0 && saved && current?.steps[index]?.substeps[saved.diffSelection.substep]?.diffs?.[saved.diffSelection.diff]) {
       diffSelection = saved.diffSelection; hunk = saved.hunk; panel = saved.panel;
@@ -210,10 +211,10 @@
   }
   function selectionKey() { return `${live.session?.id}/${current?.revision}/${version}/${selected}/${selectedPart}`; }
   function remember() { memory.set(selectionKey(), { diffSelection: { ...diffSelection }, hunk, panel }); }
-  function inspect(substep: number, index: number) { remember(); diffSelection = { substep, diff: index }; hunk = 0; panel = 'diff'; }
+  function inspect(substep: number, index: number) { remember(); diffSelection = { substep, diff: index }; hunk = 0; panel = 'diff'; jumpToHunk = false; }
   function selectVersion(value: number) {
     remember(); memory.set(`${live.session?.id}/version/${version}`, { selected, selectedPart, expanded, panel, diffSelection, hunk });
-    version = value; reviewOpen = false;
+    version = value; reviewOpen = false; jumpToHunk = false;
     const saved = memory.get(`${live.session?.id}/version/${value}`);
     selected = saved?.selected ?? 0; selectedPart = saved?.selectedPart ?? -1; expanded = saved?.expanded ?? [];
     panel = saved?.panel ?? 'plan'; diffSelection = saved?.diffSelection ?? { substep: 0, diff: 0 }; hunk = saved?.hunk ?? 0;
@@ -317,24 +318,36 @@
     const active = root.querySelector<HTMLElement>('.live-step-menu [aria-pressed="true"]');
     active?.focus({ preventScroll: true }); active?.scrollIntoView({ block: 'nearest' });
   }
-  async function moveDiff(direction: number) {
+  function moveDiff(direction: number) {
     const position = panel === 'diff' ? zones.findIndex(zone => zone.substep === diffSelection.substep && zone.index === diffSelection.diff && zone.hunk === hunk) : -1;
     const next = zones[Math.max(0, Math.min(zones.length - 1, position + direction))];
     if (!next) return;
-    inspect(next.substep, next.index); hunk = next.hunk;
-    await tick();
-    const headers = [...root.querySelectorAll<HTMLElement>('.ds-code-line')].filter(line => line.textContent?.startsWith('@@'));
-    headers[hunk]?.scrollIntoView({ block: 'start' });
-    if (diffView === 'split') {
-      const start = [...(diff?.patch ?? '').matchAll(/^@@ -(\d+)(?:,\d+)? \+(\d+)/gm)][hunk];
-      if (start) {
+    inspect(next.substep, next.index); hunk = next.hunk; jumpToHunk = true;
+  }
+  $effect(() => {
+    if (!jumpToHunk) return;
+    if (panel !== 'diff') { jumpToHunk = false; return; }
+    if (!diff || diff.lazy) return;
+    const target = hunk, view = diffView, patch = diff.patch ?? '';
+    // Let the matching detail mount and restore its saved position before jumping.
+    let active = true;
+    void tick().then(() => requestAnimationFrame(() => {
+      if (!active || !root) return;
+      jumpToHunk = false;
+      if (view === 'split') {
+        const start = [...patch.matchAll(/^@@ -(\d+)(?:,\d+)? \+(\d+)/gm)][target];
+        if (!start) return;
         const afterLine = Math.max(1, Number(start[2]));
         const line = [...root.querySelectorAll<HTMLElement>('[aria-label="After"] .split-code-line')]
           .find(row => Number(row.querySelector('.split-gutter > span')?.textContent) === afterLine);
         line?.scrollIntoView({ block: 'start' });
+      } else {
+        const headers = [...root.querySelectorAll<HTMLElement>('.live-code-view .ds-code-line')].filter(line => line.textContent?.startsWith('@@'));
+        headers[target]?.scrollIntoView({ block: 'start' });
       }
-    }
-  }
+    }));
+    return () => { active = false; };
+  });
   function reviewKey(event: KeyboardEvent) {
     if (event.repeat && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); return; }
     if (suggestions?.handleKey(event) || event.isComposing) return;
@@ -376,7 +389,8 @@
       if (reviewVisible && current?.proposed_rework) moveChoice(root.querySelector('.review-actions'), event.key === 'ArrowLeft' ? -1 : 1);
       else void moveDiff(event.key === 'ArrowLeft' ? -1 : 1);
     } else if (typing || event.ctrlKey || event.shiftKey) return;
-    else if (event.key === 'Enter' && !reviewVisible && (target === root || target === document.body || target.closest('.live-step-menu'))) {
+    else if (event.key === 'Enter' && !reviewVisible && (target === root || target === document.body ||
+        target.closest('.live-step-menu :is(.live-step, .live-part)[aria-pressed="true"]'))) {
       event.preventDefault(); enterSelection();
     } else if (event.key === '/') {
       event.preventDefault();

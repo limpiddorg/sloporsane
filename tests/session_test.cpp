@@ -1700,7 +1700,7 @@ TEST_F(SessionTest, WebImplementationSummariesDoNotRepeatEightLargeFileSnapshots
             }
         }
     }
-    const auto detail = run.diff(0, 0, 0, "file-3.txt", 0, 0);
+    const json detail = run.diff(0, 0, 0, "file-3.txt", 0, 0);
     EXPECT_EQ(detail, diffs[3]); EXPECT_LT(detail.dump().size(), 16 * 1024 * 1024);
     EXPECT_THROW(run.diff(0, 0, 0, "file-3.txt", 1, 0), std::invalid_argument);
     EXPECT_THROW(run.diff(0, 0, 0, "file-3.txt", 0, 1), std::invalid_argument);
@@ -2274,7 +2274,7 @@ TEST_F(SessionTest, ImplementationReworkPreservesBaselineOwnershipAndRequiresFre
     EXPECT_EQ(historical["plan"], archived[0]["plan"]);
     EXPECT_TRUE(historical["steps"][0]["substeps"][0]["diffs"][0]["lazy"]);
     const auto& historicalStep = historical["steps"][0];
-    const auto originalDiff = restored.diff(historical["revision"], 0, 0, historicalStep["substeps"][0]["diffs"][0]["path"],
+    const json originalDiff = restored.diff(historical["revision"], 0, 0, historicalStep["substeps"][0]["diffs"][0]["path"],
         historicalStep["generation"], historicalStep["progress_boundary"]);
     EXPECT_EQ(originalDiff, archived[0]["steps"][0]["substeps"][0]["diffs"][0]);
     EXPECT_NE(restored.instruction().find("Replace the model implementation"), std::string::npos);

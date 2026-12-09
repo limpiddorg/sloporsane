@@ -169,8 +169,10 @@ the first message. Configuration remains inherited from the original workspace.
 
 `/undo` and `/redo` restore recorded turns and files without invoking the model or
 replaying tools. The browser waits for the complete navigation transfer before
-replacing history. Undo restores text and captured images to the draft; redo clears
-it. File conflicts preserve the current history and draft. An incomplete transfer
+replacing history. Undo restores literal text and captured images to the draft,
+never reinterpreting a restored slash command; redo clears it. Toolbar navigation
+confirms replacement even if the draft looks like a command. File conflicts preserve
+the current history and draft. An incomplete transfer
 or navigation timeout requires reconnecting to inspect the actual saved state.
 
 Advertised skills support leading chains of up to six invocations with shared raw

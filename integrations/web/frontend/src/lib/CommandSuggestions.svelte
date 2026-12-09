@@ -3,14 +3,14 @@
   import { completionAt, nativeCommands } from './commands';
   import { floating } from './ui/overlays';
   import type { Payload } from './daemon';
-  let { value = $bindable(''), info, target, review = false, open = $bindable(false), quotes = [] }: {
-    value?: string; info: Payload; target: string; review?: boolean; open?: boolean; quotes?: string[];
+  let { value = $bindable(''), info, target, review = false, literal = false, open = $bindable(false), quotes = [] }: {
+    value?: string; info: Payload; target: string; review?: boolean; literal?: boolean; open?: boolean; quotes?: string[];
   } = $props();
   let selected = $state(0), dismissed = $state<string | null>(null);
   let focused = $state(false);
   let cursor = $state(0);
   const id = $props.id();
-  let completion = $derived(completionAt(value, cursor, info, review));
+  let completion = $derived(literal ? null : completionAt(value, cursor, info, review));
   let quote = $derived(/(?:^|\n)>\s*([^\n]*)$/.exec(value.slice(0, cursor)));
   let quoteOptions = $derived(quote ? quotes.filter(text => text.toLowerCase().includes(quote![1].toLowerCase())).slice(-8).reverse() : []);
   let options = $derived(completion?.options ?? quoteOptions);

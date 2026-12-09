@@ -43,6 +43,9 @@ struct IntegrationRequest {
     bool implementationSummaries = false;
     std::uint64_t detailGeneration = 0;
     std::int64_t detailBoundary = 0;
+    bool chunkedDiff = false;
+    std::string diffField;
+    std::size_t diffOffset = 0;
     std::string questionId;
     std::optional<std::size_t> questionChoice;
     std::optional<BashPromptValues> bashPromptValues;

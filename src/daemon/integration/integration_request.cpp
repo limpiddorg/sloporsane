@@ -87,6 +87,14 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
             request.detailGeneration = json.at("generation"); request.detailBoundary = json.at("boundary");
             request.reviewPath = json.at("path").get<std::string>();
             if (request.reviewPath.size() > 4096) throw std::invalid_argument("Historical path is too long");
+            request.chunkedDiff = json.value("chunked", false);
+            if (json.contains("field")) {
+                request.diffField = json.at("field").get<std::string>();
+                if (!request.chunkedDiff || (request.diffField != "patch" && request.diffField != "before" && request.diffField != "after") ||
+                    !json.at("offset").is_number_integer() || json.at("offset") < 0)
+                    throw std::invalid_argument("Invalid historical diff fragment");
+                request.diffOffset = json.at("offset").get<std::size_t>();
+            }
         }
         if (request.type == "implementation.directory") {
             if (!json.at("step").is_number_integer() || json.at("step") < 0 || json.at("step") > 30)

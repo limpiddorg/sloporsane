@@ -1225,6 +1225,15 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
     auto destination = peer;
     if (reply.is_null() || !destination) co_return;
     reply["info"] = runtimeInfo();
+    if (reply["type"] == "implementation.diff" || reply["type"] == "implementation.version") {
+        // Check the final envelope, including JSON escaping and the Unix newline.
+        // An unavailable detail is a read error, not a transport failure.
+        bool fits = false;
+        try { fits = reply.dump().size() < daemon_config::MAX_FRAME_BYTES; }
+        catch (const nlohmann::json::exception&) {}
+        if (!fits) reply = {{"type", "request.failed"}, {"requestId", reply["requestId"]},
+            {"error", "Historical detail cannot be sent within the frame limit"}};
+    }
     try { co_await destination->send(std::move(reply)); }
     catch (...) { if (peer == destination) disconnectPeer(); }
 }

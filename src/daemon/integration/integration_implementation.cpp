@@ -4,6 +4,37 @@
 #include "../snapshots/git_snapshot.hpp"
 #include "../transport/await_future.hpp"
 #include <asio/post.hpp>
+#include <algorithm>
+
+namespace {
+constexpr std::size_t DIFF_FRAGMENT_BYTES = 1024 * 1024;
+constexpr std::size_t MAX_DIFF_BYTES = 64 * DIFF_FRAGMENT_BYTES;
+
+nlohmann::json diffDetail(const ImplementationDiff& diff, const IntegrationRequest& request) {
+    auto reply = nlohmann::json{{"type", request.type}, {"requestId", request.requestId}, {"sessionId", request.sessionId}};
+    if (!request.diffField.empty()) {
+        const auto& text = request.diffField == "patch" ? diff.patch : request.diffField == "before" ? diff.before : diff.after;
+        const auto offset = request.diffOffset;
+        const auto continuation = [&](std::size_t index) { return (static_cast<unsigned char>(text[index]) & 0xc0) == 0x80; };
+        if (offset >= text.size() || continuation(offset)) throw std::invalid_argument("Invalid historical diff offset");
+        auto end = offset + std::min(DIFF_FRAGMENT_BYTES, text.size() - offset);
+        while (end < text.size() && continuation(end)) --end;
+        reply["fragment"] = {{"field", request.diffField}, {"offset", offset}, {"data", text.substr(offset, end - offset)}};
+    } else {
+        const auto bytes = diff.patch.size() + diff.before.size() + diff.after.size();
+        if (bytes <= DIFF_FRAGMENT_BYTES || (!request.chunkedDiff && bytes < daemon_config::MAX_FRAME_BYTES)) reply["diff"] = diff;
+        else {
+            if (!request.chunkedDiff || bytes > MAX_DIFF_BYTES) throw std::invalid_argument("Historical diff exceeds the display limit");
+            reply["sizes"] = {{"patch", diff.patch.size()}, {"before", diff.before.size()}, {"after", diff.after.size()}};
+            auto& metadata = reply["diff"];
+            metadata = {{"path", diff.path}};
+            if (!diff.hunkExplanations.empty()) metadata["hunk_explanations"] = diff.hunkExplanations;
+            if (!diff.hunkOrder.empty()) metadata["hunk_order"] = diff.hunkOrder;
+        }
+    }
+    return reply;
+}
+}
 
 asio::awaitable<void> Integration::prepareImplementationCheckout() {
     auto job = std::async(std::launch::async, [directory = session->storageDirectory(), info = session->getInfo(), authorized = executionPermissionRoot()] {
@@ -53,9 +84,8 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
             {"implementation", run.version(request.revision)}};
     }
     if (request.type == "implementation.diff") {
-        co_return nlohmann::json{{"type", request.type}, {"requestId", request.requestId}, {"sessionId", request.sessionId},
-            {"diff", run.diff(request.revision, request.stepIndex, request.substepIndex, request.reviewPath,
-                request.detailGeneration, request.detailBoundary)}};
+        co_return diffDetail(run.diff(request.revision, request.stepIndex, request.substepIndex, request.reviewPath,
+            request.detailGeneration, request.detailBoundary), request);
     }
     if (request.type == "implementation.directory") {
         // Snapshot queries are read-only and remain available in frozen archives.

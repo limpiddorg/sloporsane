@@ -23,6 +23,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.hold_reply = False
         self.implementation = None
         self.diff_details = {}
+        self.held_diffs = set()
+        self.refuse_history = False
         self.version_details = {}
         self.history_records = []
         self.histories = {}
@@ -80,10 +82,16 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                     await self.emit({'type': 'session.listed', 'requestId': request_id, 'sessions': [self.session]}, writer)
                 elif kind == 'btw.list':
                     await self.emit({'type': 'btw.listed', 'requestId': request_id, 'branches': []}, writer)
+                elif kind == 'mode.set':
+                    await self.emit({'type': 'mode.updated', 'requestId': request_id, 'mode': request['mode']}, writer)
+                elif kind == 'worktree.list':
+                    await self.emit({'type': 'worktree.listed', 'requestId': request_id, 'worktrees': []}, writer)
                 elif kind == 'implementation.history':
                     await self.emit({'type': 'implementation.history', 'requestId': request_id,
                         'implementations': [{'revision': revision, 'lazy': True} for revision in self.version_details]}, writer)
                 elif kind == 'implementation.diff':
+                    if request['path'] in self.held_diffs:
+                        continue
                     await self.emit({'type': kind, 'requestId': request_id, 'diff': self.diff_details[request['path']]}, writer)
                 elif kind == 'implementation.version':
                     await self.emit({'type': kind, 'requestId': request_id, 'implementation': self.version_details[request['revision']]}, writer)
@@ -92,6 +100,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 elif kind == 'implementation.review':
                     await self.emit({'type': 'implementation.review.accepted', 'requestId': request_id, 'sessionId': self.session['id']}, writer)
                 elif kind in ('session.history', 'session.attach'):
+                    if self.refuse_history:
+                        await self.emit({'type': 'request.failed', 'requestId': request_id, 'error': 'History refused before its header'}, writer)
+                        continue
                     session, records = self.histories.get(request.get('sessionId'), (self.session, self.history_records))
                     await self.send_history(request_id, session, records, writer=writer)
                 elif kind == 'permission.reply':
@@ -119,11 +130,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 if request['type'] == kind:
                     return request
 
-    async def send_history(self, request_id, session, records, *, info=None, writer=None):
+    async def send_history(self, request_id, session, records, *, info=None, writer=None, purpose='page'):
         header = {'requestId': request_id, 'sessionId': session['id'], 'messageCount': len(records)}
         if info is not None:
             header['info'] = info
-        await self.emit(dict(header, type='session.attach_started', session=session, purpose='page',
+        await self.emit(dict(header, type='session.attach_started', session=session, purpose=purpose,
                              page={'first': '', 'last': '', 'hasOlder': False, 'hasNewer': False}), writer)
         await self.history_ready.wait()
         for index, record in enumerate(records):
@@ -550,6 +561,68 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('First attachment', request['text'])
         self.assertEqual(sum(item['type'] == 'message.send' for item in self.requests), 1)
 
+    async def test_first_worktree_history_rejection_before_header_offers_reconnect(self):
+        page = self.page
+        draft = page.get_by_label('Discussion draft', exact=True)
+        toggle = page.get_by_role('switch', name='Slop mode', exact=True)
+        await expect(toggle).to_be_disabled()
+        await self.emit({'type': 'session.reset', 'info': {}})
+        await toggle.click()
+        await expect(toggle).to_be_checked()
+        await draft.fill('/worktree ')
+        await draft.press('Escape')
+        await draft.press('Enter')
+        dialog = page.get_by_role('dialog', name='Worktrees', exact=True)
+        await dialog.get_by_role('button', name='New worktree', exact=True).click()
+        await dialog.get_by_label('Worktree name', exact=True).fill('first-worktree')
+        await dialog.get_by_role('button', name='Create', exact=True).click()
+        create = await self.next_request('worktree.create')
+        await draft.evaluate("node => { node.value = 'Keep draft'; node.dispatchEvent(new Event('input', {bubbles:true})); }")
+        self.session = {'id': 'w' * 32, 'title': 'First worktree', 'mode': 'slop'}
+        self.refuse_history = True
+        await self.emit({'type': 'worktree.switched', 'requestId': create['requestId'], 'sessionId': self.session['id']})
+        await expect(dialog).to_have_count(0)
+        await expect(page.get_by_role('button', name='Reconnect', exact=True)).to_be_visible()
+        await expect(draft).to_have_value('Keep draft')
+        await expect(draft).to_be_disabled()
+        self.refuse_history = False
+        await page.get_by_role('button', name='Reconnect', exact=True).click()
+        await expect(draft).to_be_enabled()
+        await expect(draft).to_have_value('Keep draft')
+        self.assertEqual(sum(item['type'] == 'worktree.create' for item in self.requests), 1)
+        self.assertFalse(any(item['type'] in ('session.attach', 'message.send') for item in self.requests))
+
+    async def test_undo_restores_slash_text_without_arming_redo(self):
+        page = self.page
+        await self.emit({'type': 'execution.completed'})
+        undo = page.get_by_role('button', name='Undo last turn', exact=True)
+        redo = page.get_by_role('button', name='Redo last turn', exact=True)
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await expect(undo).to_be_enabled()
+        await draft.evaluate('''node => {
+            const data = new DataTransfer(); data.setData('text/plain', '/redo');
+            node.dispatchEvent(new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:data}));
+        }''')
+        await draft.fill('/redo')
+        await draft.press('Enter')
+        first = await self.next_request('message.send')
+        self.assertEqual(first['text'], '/redo')
+        await self.emit({'type': 'message.accepted', 'requestId': first['requestId']})
+        await self.emit({'type': 'execution.completed'})
+        await undo.click()
+        request = await self.next_request('session.undo')
+        record = {'id': 'undo-draft', 'role': 'user', 'content': [{'type': 'text', 'text': '/redo'}]}
+        await self.send_history(request['requestId'], self.session, [record], purpose='navigation')
+        await expect(draft).to_have_value('/redo')
+        await redo.click()
+        confirm = page.get_by_role('dialog', name='Confirm action')
+        await expect(confirm).to_contain_text('Replace the current draft')
+        await confirm.get_by_role('button', name='Cancel', exact=True).click()
+        await draft.press('Enter')
+        resent = await self.next_request('message.send')
+        self.assertEqual(resent['text'], '/redo')
+        self.assertFalse(any(item['type'] == 'session.redo' for item in self.requests))
+
     async def test_failed_revision_acceptance_keeps_its_draft_and_explicit_retry(self):
         review = await self.open_review()
         self.implementation.update(status='revision_planning', revision_planning=True,
@@ -686,6 +759,55 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.page.reload()
         await expect(self.page.get_by_role('button', name='Toggle review', exact=True)).to_be_enabled()
         self.assertEqual(sum(item['type'] == 'implementation.state' for item in self.requests), 1)
+
+    async def test_hunk_jump_waits_for_matching_lazy_diff_and_survives_read_error(self):
+        page = self.page
+        await self.open_review()
+        await page.get_by_role('button', name='Close review', exact=True).click()
+        self.implementation['plan']['steps'][0]['substeps'] = [{'title': 'Two files'}]
+        self.implementation['steps'][0].update(generation=0, progress_boundary=0, substeps=[
+            {'complete': True, 'reviewed': False, 'diffs': [
+                {'path': path, 'lazy': True, 'hunk_count': count} for path, count in [('a.txt', 2), ('b.txt', 1)]]}])
+        self.held_diffs.add('a.txt')
+        self.diff_details['b.txt'] = {'path': 'b.txt', 'patch': '@@ -1 +1 @@\n-old B\n+new B\n'}
+        await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
+        await page.get_by_role('button', name='b.txt', exact=True).click()
+        await self.next_request('implementation.diff')
+        patch = page.get_by_label('Historical patch', exact=True)
+        await expect(patch).to_contain_text('new B')
+        await patch.press('ArrowLeft')
+        request = await self.next_request('implementation.diff')
+        self.assertEqual(request['path'], 'a.txt')
+        await expect(page.get_by_text('Loading historical diff…', exact=True)).to_be_visible()
+        await self.emit({'type': 'request.failed', 'requestId': request['requestId'], 'error': 'Historical detail unavailable'})
+        await expect(page.get_by_text('Historical detail unavailable')).to_be_visible()
+        await expect(page.get_by_role('button', name='Reconnect', exact=True)).to_have_count(0)
+        await page.get_by_role('button', name='Retry historical diff', exact=True).click()
+        retried = await self.next_request('implementation.diff')
+        first_hunk = '@@ -1,100 +1,100 @@\n-old A\n+new A\n' + ' context\n' * 99
+        detail = {'path': 'a.txt', 'patch': first_hunk + '@@ -150 +150 @@\n-old final\n+new final\n'}
+        await self.emit({'type': 'implementation.diff', 'requestId': retried['requestId'], 'diff': detail})
+        await expect(patch.get_by_text('@@ -150 +150 @@', exact=True)).to_be_in_viewport()
+        self.assertGreater(await patch.evaluate('node => node.scrollTop'), 0)
+        await page.get_by_role('button', name='Discuss changes', exact=True).click()
+        draft = page.get_by_label('Review draft', exact=True)
+        await draft.fill('Review this second hunk')
+        await draft.press('Enter')
+        review = await self.next_request('implementation.review')
+        self.assertEqual((review['path'], review['hunk']), ('a.txt', 1))
+
+    async def test_enter_on_conclusion_does_not_activate_selected_human_validation(self):
+        page = self.page
+        await self.open_review()
+        await page.get_by_role('button', name='Close review', exact=True).click()
+        self.implementation['conclusion'] = 'Read the conclusion without validating.'
+        await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
+        await page.get_by_role('button', name='1. Inspect the result', exact=True).click()
+        await page.get_by_role('button', name='Human validation', exact=True).click()
+        await page.get_by_role('button', name='Conclusion', exact=True).press('Enter')
+        await expect(page.get_by_text('Read the conclusion without validating.', exact=True)).to_be_visible()
+        await expect(page.get_by_role('dialog', name='Confirm action')).not_to_be_visible()
+        self.assertFalse(any(item['type'] == 'implementation.validate' for item in self.requests))
 
     async def test_tab_keeps_native_focus_navigation_when_review_cannot_open(self):
         await self.open_review()
