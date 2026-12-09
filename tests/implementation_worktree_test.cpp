@@ -149,13 +149,15 @@ TEST_F(ImplementationWorktreeTest, DirtyBaselineDoesNotTouchUserBranchIndexOrHoo
     write(repo / ".git/hooks/post-checkout", "#!/bin/sh\necho invoked > '" + (directory / "hook").string() + "'\n");
     fs::permissions(repo / ".git/hooks/post-checkout", fs::perms(0755));
     git({"config", "commit.gpgSign", "true"});
-    const auto status = git({"status", "--porcelain=v1"}), index = read(repo / ".git/index"), head = git({"rev-parse", "HEAD"});
+    // The observer must not refresh stat data or Git's optional index extensions.
+    const auto status = git({"--no-optional-locks", "status", "--porcelain=v1"}), index = read(repo / ".git/index"), head = git({"rev-parse", "HEAD"});
     ImplementationWorktree work(session);
     const auto checkout = work.start(repo, "dirty");
     EXPECT_EQ(read(checkout / "staged"), "unstaged"); EXPECT_EQ(read(checkout / "new"), "new");
     EXPECT_FALSE(fs::exists(checkout / "file")); EXPECT_FALSE(fs::exists(checkout / "ignored/cache"));
     EXPECT_FALSE(fs::exists(directory / "hook"));
-    EXPECT_EQ(git({"status", "--porcelain=v1"}), status); EXPECT_EQ(read(repo / ".git/index"), index);
+    EXPECT_EQ(read(repo / ".git/index"), index);
+    EXPECT_EQ(git({"--no-optional-locks", "status", "--porcelain=v1"}), status);
     EXPECT_EQ(git({"rev-parse", "HEAD"}), head);
     work.close(); EXPECT_FALSE(fs::exists(checkout));
     EXPECT_TRUE(git({"for-each-ref", "refs/heads/sos/dirty"}).empty());

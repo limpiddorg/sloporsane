@@ -265,10 +265,11 @@ class ChatScrollTest(unittest.IsolatedAsyncioTestCase):
         user = await self.submit("\n".join(f"Question line {i}" for i in range(40)))
         await self.accept(user)
         self.viewport.action_scroll_up()
-        await self.pilot.pause()
+        await asyncio.wait_for(self.pilot.wait_for_scheduled_animations(), timeout=2)
         position = self.viewport.scroll_y
         await self.activity()
         await self.reply()
+        await asyncio.wait_for(self.pilot.wait_for_scheduled_animations(), timeout=2)
         self.assertEqual(self.viewport.scroll_y, position)
         self.assertFalse(self.viewport.is_vertical_scroll_end)
 

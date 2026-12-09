@@ -131,8 +131,11 @@ public:
     std::optional<TurnSnapshot> importBoundary(std::size_t step, std::size_t substep) const;
     const ImplementationItem& item(std::size_t step, std::size_t substep) const;
     std::string instruction() const;
-    nlohmann::json view() const;
-    nlohmann::json versions() const;
+    nlohmann::json view(bool light = false) const;
+    nlohmann::json versions(bool light = false) const;
+    nlohmann::json version(std::uint64_t revision) const;
+    const ImplementationDiff& diff(std::uint64_t revision, std::size_t step, std::size_t substep,
+        const std::string& path, std::uint64_t generation, std::int64_t boundary) const;
     nlohmann::json repositoryDirectory(std::size_t step, const std::string& tree, const std::string& path) const;
     TurnSnapshot repositoryBaseline(std::size_t step, const std::string& tree) const;
     std::string reviewContext(std::size_t step, std::size_t substep, const std::string& path = {},
@@ -168,7 +171,7 @@ private:
     void validateRevision(const ImplementationRevisionProposal& proposal) const;
     void captureRevisionSources();
     std::string correctionInstruction() const;
-    nlohmann::json data() const;
+    nlohmann::json data(bool light = false) const;
     std::filesystem::path storageDirectory;
     SessionDatabase db;
     ImplementationBoundaries boundaries;

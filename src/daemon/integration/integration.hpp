@@ -40,6 +40,12 @@ struct IntegrationRequest {
     std::uint64_t revision = 0;
     bool revisionProvided = false;
     bool historyAll = false;
+    bool implementationSummaries = false;
+    std::uint64_t detailGeneration = 0;
+    std::int64_t detailBoundary = 0;
+    bool chunkedDiff = false;
+    std::string diffField;
+    std::size_t diffOffset = 0;
     std::string questionId;
     std::optional<std::size_t> questionChoice;
     std::optional<BashPromptValues> bashPromptValues;
@@ -187,6 +193,7 @@ private:
     std::shared_ptr<Session> discussion;
     std::shared_ptr<Session> implementation;
     bool viewingArchive = false;
+    bool implementationSummaries() const { return peer && peer->implementationSummaries; }
     asio::awaitable<void> sendHistory(const IntegrationRequest& request, const std::optional<Message>& draft = {},
         std::shared_ptr<Session> source = {}, nlohmann::json live = nullptr);
     asio::awaitable<nlohmann::json> navigateSession(const IntegrationRequest& request);

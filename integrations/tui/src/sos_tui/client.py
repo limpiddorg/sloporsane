@@ -8,7 +8,7 @@ from typing import Any
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus, WebSocketException
 
-from .daemon_startup import connect_or_start
+from .daemon_startup import DaemonUnavailable, connect_or_start
 from .daemon_targets import remote_url
 
 
@@ -79,6 +79,8 @@ class DaemonClient:
 
     async def handshake(self) -> None:
         ready = await asyncio.wait_for(self.receive(), timeout=5)
+        if ready.get("type") == "daemon.unavailable":
+            raise DaemonUnavailable(str(ready.get("error") or "The daemon refused this integration."))
         if ready.get("type") != "daemon.ready" or ready.get("protocolVersion") != 7:
             raise ValueError("Unsupported daemon handshake: expected protocol 7. Update the TUI and daemon together.")
         self.info = ready.get("info", {})

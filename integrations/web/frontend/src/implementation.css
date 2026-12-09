@@ -1,0 +1,21 @@
+.implementation-workspace { display: flex; width: 100%; min-width: 0; min-height: 0; }
+.implementation-sidebar { width: 15rem; flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border-subtle); }
+.tree-button:hover { background: var(--color-hover); }
+.tree-button[aria-current='true'] { background: var(--color-selected); }
+.unnecessary { text-decoration: line-through; color: var(--color-text-secondary); }
+.changes-pane { display: flex; flex-direction: column; min-height: 0; flex: 1 1 42%; border-top: 1px solid var(--border-subtle); }
+.changes-pane h2 { font-size: var(--text-body); padding: var(--space-3) var(--space-4); }
+.changes-scroll { overflow: auto; min-height: 0; padding: var(--space-3); }
+.change-row { min-width: 0; }
+.tree-button { display: block; text-align: left; color: var(--color-text-primary); background: transparent; border: 0; padding: var(--space-2); width: 100%; min-height: 1.75rem; }
+.tree-button.file, .unchanged-file { white-space: nowrap; width: max-content; min-width: 100%; }
+.tree-button.directory { white-space: nowrap; }
+.change-signs { color: var(--color-info); font-family: var(--font-code); }
+.unchanged-file { display: block; padding: var(--space-2); }
+.implementation-main { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
+.technical-validation { border-top: 1px solid var(--border-subtle); padding-top: var(--space-4); }
+.technical-validation h3 { margin-bottom: var(--space-3); color: var(--color-info); }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3); margin-top: var(--space-5); }
+@media (max-width: 1200px) {
+  .implementation-sidebar { width: 12.5rem; }
+}

@@ -358,7 +358,7 @@ asio::awaitable<nlohmann::json> Integration::recordBtwEvent(const BtwEvent& noti
                 auto& state = ensureImplementationRun();
                 state.proposeRevision(run->reviewStep, run->reviewRevision, *run->reworkProposal);
                 proposed = true;
-                co_await sendReply({{"type", "implementation.updated"}, {"sessionId", sessionId}, {"implementation", state.view()}});
+                co_await sendReply({{"type", "implementation.updated"}, {"sessionId", sessionId}, {"implementation", state.view(implementationSummaries())}});
             } catch (const std::exception& error) {
                 run->branch.error = error.what();
                 run->owner->btwStore()->saveBtw(run->branch);

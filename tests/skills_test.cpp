@@ -5,7 +5,6 @@
 #include <agent-runtime/common/path_resolution.hpp>
 #include <cstdlib>
 #include <gtest/gtest.h>
-#include <chrono>
 #include <fstream>
 
 namespace {
@@ -16,9 +15,10 @@ protected:
     fs::path root;
     std::optional<std::string> previousConfig;
     void SetUp() override {
-        root = fs::temp_directory_path() / ("sos-skills-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        fs::create_directories(root);
-        root = fs::canonical(root);
+        // Parallel CTest processes can observe the same clock tick.
+        std::string pattern = (fs::temp_directory_path() / "sos-skills-XXXXXX").string();
+        ASSERT_NE(mkdtemp(pattern.data()), nullptr);
+        root = fs::canonical(pattern);
         if (const auto* value = std::getenv("XDG_CONFIG_HOME")) previousConfig = value;
         setenv("XDG_CONFIG_HOME", (root / "config").c_str(), 1);
     }

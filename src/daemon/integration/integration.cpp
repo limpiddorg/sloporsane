@@ -376,7 +376,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         if (implementationRun && implementationRun->exists() && !session->isExecuting() && implementationRun->next()) {
             implementationRun->stop("Implementation cancelled");
             co_await sendReply({{"type", "implementation.updated"}, {"sessionId", session->getInfo().id},
-                {"implementation", implementationRun->view()}});
+                {"implementation", implementationRun->view(implementationSummaries())}});
         }
         co_return json{{"type", request.cancelApplied ? "execution.cancel_requested" : "execution.cancel_ignored"},
             {"requestId", request.requestId}};
@@ -440,6 +440,7 @@ nlohmann::json Integration::handlePermissions(const IntegrationRequest& request)
         else if (!session || !session->isExecuting()) permissions->setMode(request.mode);
         selectedMode = request.mode;
         terminalSessionId = request.terminalSessionId;
+        if (peer) peer->implementationSummaries = request.implementationSummaries;
         return {{"type", "integration.configured"}, {"requestId", request.requestId},
             {"mode", executionModeName(permissions->mode())}, {"workspace", permissions->root().string()}};
     }
@@ -649,7 +650,7 @@ asio::awaitable<void> Integration::sendAttachedHistory(const IntegrationRequest&
     if (restoreLive) {
         live = {{"executing", session->isExecuting()}, {"permission", pendingPermission}, {"question", pendingQuestion}};
         if (implementationRun && runSessionId == session->getInfo().id && implementationRun->exists())
-            live["implementation"] = implementationRun->view();
+            live["implementation"] = implementationRun->view(implementationSummaries());
     }
     try { co_await sendHistory(request, {}, {}, std::move(live)); }
     catch (...) { disconnectPeer(); throw; } // A partial transfer must never leave a usable, stale client view.
@@ -1130,7 +1131,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentEvent& 
             }
             implementationRun->recordActivity(activity);
             if (!activity.empty()) co_await sendReply({{"type", "implementation.updated"},
-                {"sessionId", session->getInfo().id}, {"implementation", implementationRun->view()}});
+                {"sessionId", session->getInfo().id}, {"implementation", implementationRun->view(implementationSummaries())}});
         }
         reply = {{"type", eventName(event.type)}, {"sessionId", session->getInfo().id},
             {"messages", event.messages}, {"error", event.error}};
@@ -1224,6 +1225,15 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
     auto destination = peer;
     if (reply.is_null() || !destination) co_return;
     reply["info"] = runtimeInfo();
+    if (reply["type"] == "implementation.diff" || reply["type"] == "implementation.version") {
+        // Check the final envelope, including JSON escaping and the Unix newline.
+        // An unavailable detail is a read error, not a transport failure.
+        bool fits = false;
+        try { fits = reply.dump().size() < daemon_config::MAX_FRAME_BYTES; }
+        catch (const nlohmann::json::exception&) {}
+        if (!fits) reply = {{"type", "request.failed"}, {"requestId", reply["requestId"]},
+            {"error", "Historical detail cannot be sent within the frame limit"}};
+    }
     try { co_await destination->send(std::move(reply)); }
     catch (...) { if (peer == destination) disconnectPeer(); }
 }

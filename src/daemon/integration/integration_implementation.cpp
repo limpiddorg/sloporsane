@@ -4,6 +4,37 @@
 #include "../snapshots/git_snapshot.hpp"
 #include "../transport/await_future.hpp"
 #include <asio/post.hpp>
+#include <algorithm>
+
+namespace {
+constexpr std::size_t DIFF_FRAGMENT_BYTES = 1024 * 1024;
+constexpr std::size_t MAX_DIFF_BYTES = 64 * DIFF_FRAGMENT_BYTES;
+
+nlohmann::json diffDetail(const ImplementationDiff& diff, const IntegrationRequest& request) {
+    auto reply = nlohmann::json{{"type", request.type}, {"requestId", request.requestId}, {"sessionId", request.sessionId}};
+    if (!request.diffField.empty()) {
+        const auto& text = request.diffField == "patch" ? diff.patch : request.diffField == "before" ? diff.before : diff.after;
+        const auto offset = request.diffOffset;
+        const auto continuation = [&](std::size_t index) { return (static_cast<unsigned char>(text[index]) & 0xc0) == 0x80; };
+        if (offset >= text.size() || continuation(offset)) throw std::invalid_argument("Invalid historical diff offset");
+        auto end = offset + std::min(DIFF_FRAGMENT_BYTES, text.size() - offset);
+        while (end < text.size() && continuation(end)) --end;
+        reply["fragment"] = {{"field", request.diffField}, {"offset", offset}, {"data", text.substr(offset, end - offset)}};
+    } else {
+        const auto bytes = diff.patch.size() + diff.before.size() + diff.after.size();
+        if (bytes <= DIFF_FRAGMENT_BYTES || (!request.chunkedDiff && bytes < daemon_config::MAX_FRAME_BYTES)) reply["diff"] = diff;
+        else {
+            if (!request.chunkedDiff || bytes > MAX_DIFF_BYTES) throw std::invalid_argument("Historical diff exceeds the display limit");
+            reply["sizes"] = {{"patch", diff.patch.size()}, {"before", diff.before.size()}, {"after", diff.after.size()}};
+            auto& metadata = reply["diff"];
+            metadata = {{"path", diff.path}};
+            if (!diff.hunkExplanations.empty()) metadata["hunk_explanations"] = diff.hunkExplanations;
+            if (!diff.hunkOrder.empty()) metadata["hunk_order"] = diff.hunkOrder;
+        }
+    }
+    return reply;
+}
+}
 
 asio::awaitable<void> Integration::prepareImplementationCheckout() {
     auto job = std::async(std::launch::async, [directory = session->storageDirectory(), info = session->getInfo(), authorized = executionPermissionRoot()] {
@@ -48,6 +79,14 @@ ImplementationRun& Integration::ensureImplementationRun() {
 asio::awaitable<nlohmann::json> Integration::handleImplementation(const IntegrationRequest& request) {
     if (!session || request.sessionId != session->getInfo().id) throw std::logic_error("Implementation session is not attached");
     auto& run = ensureImplementationRun();
+    if (request.type == "implementation.version") {
+        co_return nlohmann::json{{"type", request.type}, {"requestId", request.requestId}, {"sessionId", request.sessionId},
+            {"implementation", run.version(request.revision)}};
+    }
+    if (request.type == "implementation.diff") {
+        co_return diffDetail(run.diff(request.revision, request.stepIndex, request.substepIndex, request.reviewPath,
+            request.detailGeneration, request.detailBoundary), request);
+    }
     if (request.type == "implementation.directory") {
         // Snapshot queries are read-only and remain available in frozen archives.
         const auto snapshot = run.repositoryBaseline(request.stepIndex, request.repositoryTree);
@@ -63,8 +102,8 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
     }
     if (request.type == "implementation.history") {
         auto response = nlohmann::json{{"type", "implementation.history"}, {"requestId", request.requestId},
-            {"sessionId", request.sessionId}, {"step", request.stepIndex}, {"versions", run.history(request.historyAll ? std::nullopt : std::optional(request.stepIndex))}};
-        if (request.historyAll) response["implementations"] = run.versions();
+            {"sessionId", request.sessionId}, {"step", request.stepIndex}, {"versions", implementationSummaries() ? nlohmann::json::array() : run.history(request.historyAll ? std::nullopt : std::optional(request.stepIndex))}};
+        if (request.historyAll) response["implementations"] = run.versions(implementationSummaries());
         co_return response;
     }
     if (request.type == "implementation.state") {
@@ -124,7 +163,7 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
             run.review(request.stepIndex, request.substepIndex, request.type == "implementation.validate");
             // Publish the confirmed import before queuing any next-step preparation.
             co_await sendReply({{"type", "implementation.updated"}, {"requestId", request.requestId},
-                {"sessionId", request.sessionId}, {"implementation", run.view()}});
+                {"sessionId", request.sessionId}, {"implementation", run.view(implementationSummaries())}});
             if (!session->isExecuting() && run.next()) events->push(ImplementationNext{});
             co_return nullptr;
         } else if (request.type == "implementation.review") {
@@ -146,7 +185,7 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
         }
     }
     co_return nlohmann::json{{"type", "implementation.updated"}, {"requestId", request.requestId},
-        {"sessionId", request.sessionId}, {"implementation", run.view()}};
+        {"sessionId", request.sessionId}, {"implementation", run.view(implementationSummaries())}};
 }
 
 void Integration::acceptImplementationPlan(const std::string& pace) {
@@ -172,7 +211,7 @@ asio::awaitable<nlohmann::json> Integration::autoPlan(const IntegrationRequest& 
     if (session->implementationPlanReady()) {
         acceptImplementationPlan(request.implementationPace);
         co_return nlohmann::json{{"type", "implementation.updated"}, {"requestId", request.requestId},
-            {"sessionId", request.sessionId}, {"implementation", ensureImplementationRun().view()}};
+            {"sessionId", request.sessionId}, {"implementation", ensureImplementationRun().view(implementationSummaries())}};
     }
     auto planning = request;
     planning.type = "message.send";
@@ -197,7 +236,7 @@ asio::awaitable<void> Integration::finishAutoPlan(const AgentEvent& event) {
         if (event.type == AgentEventType::EXECUTION_COMPLETED && session->implementationPlanReady() && !closing && !implementationStopping) {
             acceptImplementationPlan(pace);
             co_await sendReply({{"type", "implementation.updated"}, {"sessionId", session->getInfo().id},
-                {"implementation", ensureImplementationRun().view()}});
+                {"implementation", ensureImplementationRun().view(implementationSummaries())}});
             co_return;
         }
         session->setAutoPlan(pace, event.error.empty() ? "Auto plan interrupted or no finalized plan was produced. Retry when ready." : event.error);
@@ -245,7 +284,7 @@ asio::awaitable<nlohmann::json> Integration::startImplementationStep() {
         permissions->setImplementationPhase(ImplementationPhase::PLANNING);
         run.stop(error.what());
     }
-    co_return nlohmann::json{{"type", "implementation.updated"}, {"sessionId", session->getInfo().id}, {"implementation", run.view()}};
+    co_return nlohmann::json{{"type", "implementation.updated"}, {"sessionId", session->getInfo().id}, {"implementation", run.view(implementationSummaries())}};
 }
 
 void Integration::configureImplementationEvidence(const ImplementationRun& run) {
@@ -307,6 +346,6 @@ asio::awaitable<void> Integration::finishImplementationStep(const AgentEvent& ev
             co_await awaitFuture(seal); seal.get();
         }
     } catch (const std::exception& error) { run.stop(std::string("Cannot finalize implementation diff: ") + error.what()); }
-    co_await sendReply({{"type", "implementation.updated"}, {"sessionId", session->getInfo().id}, {"implementation", run.view()}});
+    co_await sendReply({{"type", "implementation.updated"}, {"sessionId", session->getInfo().id}, {"implementation", run.view(implementationSummaries())}});
     if (completed && run.next() && !closing) events->push(ImplementationNext{});
 }

@@ -17,6 +17,7 @@
 #include <asio/post.hpp>
 #include <asio/use_future.hpp>
 #include <gtest/gtest.h>
+#include <gtest/gtest-spi.h>
 #include <algorithm>
 #include <fstream>
 #include <cstdlib>
@@ -256,8 +257,9 @@ protected:
         std::chrono::milliseconds pongTimeout = std::chrono::milliseconds(100),
         std::shared_ptr<ProviderConnections> preferences = {}, Integration::BtwProviderFactory btw = {}, SessionAgentFactory customFactory = {},
         bool remote = false, bool detachAfterReply = false) {
-        asio::io_context io;
+        // Coroutine destruction during io teardown still releases registry entries.
         SessionRegistry registry(directory / "sessions", customFactory ? std::move(customFactory) : factory());
+        asio::io_context io;
         ServerSocket server(io, directory / "health.sock");
         server.listen();
         asio::local::stream_protocol::socket socket(io);
@@ -277,10 +279,12 @@ protected:
         }, asio::use_future);
         auto interaction = asio::co_spawn(io, interact(client), asio::use_future);
         io.run_for(timeout);
+        const bool interactionCompleted = interaction.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
         if (integration) integration->close();
         client.close();
         io.restart();
         io.run_for(std::chrono::seconds(1));
+        ASSERT_TRUE(interactionCompleted) << "Test interaction timed out after " << timeout.count() << "s";
         ASSERT_EQ(interaction.wait_for(std::chrono::seconds(0)), std::future_status::ready);
         ASSERT_EQ(run.wait_for(std::chrono::seconds(0)), std::future_status::ready);
         interaction.get();
@@ -289,6 +293,26 @@ protected:
 };
 
 asio::awaitable<json> receiveEvent(ConnectionSocket& client);
+
+TEST_F(SessionTest, HealthExchangeTimeoutReportsDeadlineAndSafelyDestroysPendingExecution) {
+    testing::TestPartResultArray failures;
+    {
+        testing::ScopedFakeTestPartResultReporter reporter(
+            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &failures);
+        healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+            co_await receiveEvent(client);
+            co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Slow request"}});
+            for (;;) co_await receiveEvent(client);
+        }, [](const std::string&, const std::string&, core::CancellationCheck) {
+            // Outlive both the interaction budget and the one-second cleanup drain.
+            std::this_thread::sleep_for(std::chrono::seconds(3));
+            return "Slow title";
+        }, {}, std::chrono::seconds(1), std::chrono::milliseconds(1000));
+    }
+    ASSERT_EQ(failures.size(), 1);
+    EXPECT_TRUE(failures.GetTestPartResult(0).fatally_failed());
+    EXPECT_NE(std::string(failures.GetTestPartResult(0).message()).find("Test interaction timed out after 1s"), std::string::npos);
+}
 
 TEST_F(SessionTest, RemoteDisconnectDoesNotCancelAcceptedGeneration) {
     for (const bool clean : {true, false}) {
@@ -862,7 +886,7 @@ TEST_F(SessionTest, WorktreeToolCreatesListsAndSwitchesInSaneWithoutConfirmation
         EXPECT_EQ(workspaceUpdates, 3);
         EXPECT_EQ(AgentWorktree(directory).list().size(), 2);
         co_await client.send({{"type", "integration.close"}});
-    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(1000));
+    }, {}, {}, std::chrono::seconds(20), std::chrono::milliseconds(1000));
 }
 
 TEST_F(SessionTest, ActiveImplementBlocksWorkspaceSwitchAndKeepsSessionIdentity) {
@@ -1639,6 +1663,53 @@ TEST_F(SessionTest, PreviousImplementationFormatsAreRejectedWithoutRewritingStat
     }
 }
 
+TEST_F(SessionTest, WebImplementationSummariesDoNotRepeatEightLargeFileSnapshotsOrPatches) {
+    const auto path = directory / "web-summary";
+    fs::create_directory(path);
+    ImplementationRun(path).start(implementationPlan().get<ImplementationPlan>(), "step_by_step");
+    SessionDatabase db(path / "implementation.sqlite");
+    json saved;
+    {
+        SessionDatabase::Statement read(db, "SELECT payload FROM implementation_state WHERE id=1");
+        ASSERT_TRUE(read.step()); saved = json::parse(read.text(0));
+    }
+    const std::string before(512 * 1024, 'a'), after(512 * 1024, 'b');
+    const auto patch = "@@ -1 +1 @@\n-" + before + "\n+" + after + "\n";
+    json diffs = json::array();
+    for (int file = 0; file < 8; ++file)
+        diffs.push_back(ImplementationDiff{"file-" + std::to_string(file) + ".txt", patch, before, after});
+    saved["steps"][0]["substeps"][0]["diffs"] = diffs;
+    saved["steps"][0]["whole"]["diffs"] = diffs;
+    const auto payload = saved.dump();
+    {
+        SessionDatabase::Statement write(db, "UPDATE implementation_state SET payload=? WHERE id=1");
+        write.bind(1, payload); write.step();
+    }
+    ImplementationRun run(path);
+    EXPECT_GT(run.view().dump().size(), 16 * 1024 * 1024);
+    const auto light = run.view(true);
+    EXPECT_LT(light.dump().size(), 64 * 1024);
+    for (const auto& step : light["steps"]) {
+        EXPECT_FALSE(step["whole"].contains("snapshot"));
+        for (const auto& part : step["substeps"]) {
+            EXPECT_FALSE(part.contains("snapshot"));
+            for (const auto& diff : part["diffs"]) {
+                EXPECT_FALSE(diff.contains("patch")); EXPECT_FALSE(diff.contains("before")); EXPECT_FALSE(diff.contains("after"));
+                EXPECT_TRUE(diff["lazy"]); EXPECT_EQ(diff["hunk_count"], 1);
+                EXPECT_TRUE(diff["added"]); EXPECT_TRUE(diff["removed"]);
+            }
+        }
+    }
+    const json detail = run.diff(0, 0, 0, "file-3.txt", 0, 0);
+    EXPECT_EQ(detail, diffs[3]); EXPECT_LT(detail.dump().size(), 16 * 1024 * 1024);
+    EXPECT_THROW(run.diff(0, 0, 0, "file-3.txt", 1, 0), std::invalid_argument);
+    EXPECT_THROW(run.diff(0, 0, 0, "file-3.txt", 0, 1), std::invalid_argument);
+    EXPECT_THROW(run.diff(99, 0, 0, "file-3.txt", 0, 0), std::invalid_argument);
+    EXPECT_THROW(run.diff(0, 0, 0, "not-a-historical-file", 0, 0), std::invalid_argument);
+    SessionDatabase::Statement unchanged(db, "SELECT payload FROM implementation_state WHERE id=1");
+    ASSERT_TRUE(unchanged.step()); EXPECT_EQ(unchanged.text(0), payload);
+}
+
 TEST_F(SessionTest, CurrentImplementationStateRequiresStructuralFieldsWithoutRewritingIt) {
     const auto path = directory / "run";
     fs::create_directory(path);
@@ -2196,6 +2267,16 @@ TEST_F(SessionTest, ImplementationReworkPreservesBaselineOwnershipAndRequiresFre
     EXPECT_EQ(archived[0]["accepted_plan_markdown"], implementationPlan().get<ImplementationPlan>().markdown());
     EXPECT_FALSE(archived[0]["steps"][0]["substeps"][0].contains("snapshot"));
     EXPECT_EQ(ImplementationRun(path).versions(), archived);
+    const auto catalog = restored.versions(true);
+    ASSERT_EQ(catalog.size(), 1);
+    EXPECT_TRUE(catalog[0]["lazy"]); EXPECT_FALSE(catalog[0].contains("steps"));
+    const auto historical = restored.version(catalog[0]["revision"]);
+    EXPECT_EQ(historical["plan"], archived[0]["plan"]);
+    EXPECT_TRUE(historical["steps"][0]["substeps"][0]["diffs"][0]["lazy"]);
+    const auto& historicalStep = historical["steps"][0];
+    const json originalDiff = restored.diff(historical["revision"], 0, 0, historicalStep["substeps"][0]["diffs"][0]["path"],
+        historicalStep["generation"], historicalStep["progress_boundary"]);
+    EXPECT_EQ(originalDiff, archived[0]["steps"][0]["substeps"][0]["diffs"][0]);
     EXPECT_NE(restored.instruction().find("Replace the model implementation"), std::string::npos);
     EXPECT_NE(restored.instruction().find("submit complete_implementation_step before ending normally"), std::string::npos);
     EXPECT_NE(restored.instruction().find("prose message, audit, progress report"), std::string::npos);

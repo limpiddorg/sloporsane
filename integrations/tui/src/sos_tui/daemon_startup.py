@@ -13,6 +13,11 @@ from collections.abc import Awaitable, Callable
 BUNDLED_DAEMON = Path(__file__).parent / "bin" / "sosd"
 STARTUP_TIMEOUT = 10.0
 RETRY_INTERVAL = 0.05
+UPDATE_ACTIVATING_EXIT_CODE = 75  # sosd refuses to start while an update switches installations.
+
+
+class DaemonUnavailable(OSError):
+    """sosd refused this integration; unlike a connection failure, its socket is live."""
 
 
 def daemon_log_path() -> Path:
@@ -80,8 +85,11 @@ async def connect_or_start(connect: Callable[[], Awaitable[None]], socket_path: 
                         connected = True
                         return
                     except (FileNotFoundError, ConnectionError):
-                        if process.poll() is not None:
-                            raise ConnectionError(f"sosd exited with code {process.returncode}; see {log_path}")
+                        code = process.poll()
+                        if code == UPDATE_ACTIVATING_EXIT_CODE:
+                            raise DaemonUnavailable(f"SOS is updating. Wait for installation to finish; see {log_path}")
+                        if code is not None:
+                            raise ConnectionError(f"sosd exited with code {code}; see {log_path}")
                         await asyncio.sleep(RETRY_INTERVAL)
     except TimeoutError as error:
         raise ConnectionError(f"Timed out waiting for sosd; see {log_path}") from error

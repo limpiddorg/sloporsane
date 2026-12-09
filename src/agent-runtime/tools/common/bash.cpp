@@ -83,8 +83,8 @@ ToolResult runBash(const BashArguments& params, const ToolContext& context, cons
     }
     core::ProcessResult result{};
     std::string output;
-    // An empty path list requests a workspace checkpoint, not an editing-tool
-    // journal entry. The owner also finalizes it when runProcess throws.
+    // The owner checkpoints the workspace and already-journaled fallback files,
+    // including when runProcess throws. Bash does not supply new journal paths.
     fs_tools::mutate(context, {}, [&] {
         result = core::runProcess("/bin/bash", {"-c", fields.empty() ? params.command : analysis.promptCommand},
             cwd, context.checkCancelled, {}, options);

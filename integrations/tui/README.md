@@ -3,7 +3,8 @@
 Textual TUI with code in `src/sos_tui/`. Development uses uv; the CMake build
 produces a standalone application installed as `sos`.
 
-From `integrations/tui/`:
+For source development, start the built `bin/sosd` separately, then from
+`integrations/tui/`:
 
 ```sh
 uv sync
@@ -170,8 +171,10 @@ and closes connections without pong within 30 seconds. Responses are automatic,
 even during `$EDITOR`. It inherits its launcher's environment; a key change
 requires restarting it. Close all integrations and relaunch `sos`. Simultaneous
 starts are serialized by a lock. Logs are in `$XDG_STATE_HOME/sos/sosd.log` or
-`~/.local/state/sos/sosd.log`. For `uv run tui`, build `build-tui` first to provide
-the package's development copy of `sosd`.
+`~/.local/state/sos/sosd.log`. Source `uv run tui` connects to an already-running
+daemon. The standalone `tui/dist/sos/sos` distribution includes the matching
+`sosd` for automatic startup; packaging also copies it into the ignored
+`src/sos_tui/bin/` directory.
 
 ### Observe open sessions
 
@@ -770,7 +773,10 @@ specified in [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 Share `build/tui/dist/sos-<OS>-<architecture>.tar.gz`. Recipient extracts the full
 directory and runs `./sos/sos`, keeping `_internal/` beside the launcher. Python,
-TUI packages and daemon are bundled; no uv environment/project checkout required.
+TUI packages, the native `sos web` launcher/relay and daemon are bundled; no
+Python/uv/Node installation or project checkout is required. Plain `sos` does not
+require Docker. `sos web` requires a local Docker engine and serves browser assets
+from the release's pinned GHCR image; development builds require `--image NAME`.
 The archive targets its build OS/architecture with compatible system versions;
 build separately for macOS/Linux and each architecture.
 

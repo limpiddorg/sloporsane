@@ -1,5 +1,6 @@
 #!/bin/bash
 # SOS_UPDATE_PROTOCOL=1
+# SOS_WEB_UPDATE_PROTOCOL=1
 # The backend replaces only these Base64 placeholders. Never evaluate shell input.
 set -euo pipefail
 version_base64='@@VERSION_BASE64@@'
@@ -29,12 +30,18 @@ elif command -v sha256sum >/dev/null; then
 else
     fail "shasum or sha256sum is required."
 fi
-# --yes is used only after the TUI's explicit global-shutdown confirmation.
+# --yes is used after the application's explicit global-shutdown confirmation.
 confirmed=no
 expected_version=
+web=no
+status_directory=
 while [[ "$#" -gt 0 ]]; do
     case "$1" in
         --yes) confirmed=yes; shift ;;
+        --web) web=yes; shift ;;
+        --status-directory)
+            [[ "$#" -ge 2 && "$2" == /* && -d "$2" ]] || fail "Invalid update status directory."
+            status_directory=$2; shift 2 ;;
         --expected-version)
             [[ "$#" -ge 2 ]] || fail "Missing expected version."
             expected_version=$2; shift 2 ;;
@@ -82,6 +89,7 @@ link=
 cleanup() {
     if [[ -n "$link" ]]; then rm -f "$link"; fi
     if [[ -n "$work" ]]; then rm -rf "$work"; fi
+    rm -f "$lock/activating"
     rmdir "$lock"
 }
 trap cleanup EXIT
@@ -115,6 +123,28 @@ if [[ ! -f "$destination/.complete" ]]; then
 fi
 [[ -x "$destination/sos/sos" ]] || fail "Installed launcher is missing."
 [[ ! -d "$bin_dir/sos" || -L "$bin_dir/sos" ]] || fail "Cannot replace a directory: $bin_dir/sos"
+phase() {
+    if [[ -n "$status_directory" ]]; then
+        printf '%s\n' "$1" > "$status_directory/phase.tmp"
+        mv "$status_directory/phase.tmp" "$status_directory/phase"
+    fi
+}
+native="$destination/sos/_internal/sos_web/bin/sos-web-native"
+if [[ "$web" == yes ]]; then
+    [[ -x "$native" ]] || fail "Archive has no native web helper."
+    packaged_version=$(< "$destination/sos/_internal/sos_tui/VERSION")
+    [[ "${packaged_version#v}" == "${version#v}" ]] || fail "Archive version differs from the confirmed release."
+    image=$(< "$destination/sos/_internal/sos_web/WEB_IMAGE")
+    [[ "$image" =~ ^ghcr\.io/[a-z0-9._-]+/sos-web@sha256:[a-f0-9]{64}$ ]] || fail "Archive has no pinned release image."
+    phase pulling-image
+    "$native" prepare-image --image "$image" || fail "Cannot prepare the release web image. Current SOS instances were not stopped."
+fi
+phase stopping
+# Block old launchers from starting a daemon between shutdown and activation.
+touch "$lock/activating"
+if [[ -x "$native" ]]; then
+    "$native" shutdown-web || fail "Cannot stop an active SOS web launcher safely."
+fi
 # Stop only exact SOS process names owned by this user, never other users' sessions.
 # Downloads and extraction have succeeded before any running process is stopped.
 pids=()
@@ -147,6 +177,7 @@ if [[ "${#pids[@]}" -gt 0 ]]; then
     done
     [[ "$running" == no ]] || fail "SOS is still running. Close it manually and retry; the current launcher was not replaced."
 fi
+phase installing
 link=$(mktemp "$bin_dir/.sos.XXXXXX")
 rm "$link"
 ln -s "$destination/sos/sos" "$link"

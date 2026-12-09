@@ -110,7 +110,7 @@ TEST_F(TurnFilesTest, BashCheckpointsSuccessFailureTimeoutAndCancellation) {
         EXPECT_FALSE(stored.after.empty());
         EXPECT_NE(stored.after, old);
         EXPECT_FALSE(stored.complete);
-        EXPECT_TRUE(stored.edits.empty()); // Bash is not journaled as an editing tool.
+        EXPECT_TRUE(stored.edits.empty()); // No fallback files were previously journaled.
         TurnFiles::navigate(store, false);
         EXPECT_FALSE(fs::exists(workspace / "bash-file"));
     }
@@ -136,6 +136,45 @@ TEST_F(TurnFilesTest, FailedMutationCapturesPartialGitStateAndFinishRefreshesCur
     TurnFiles::navigate(store, false);
     EXPECT_FALSE(fs::exists(workspace / "partial"));
     EXPECT_FALSE(fs::exists(workspace / "late"));
+}
+
+TEST_F(TurnFilesTest, BashChmodBetweenExternalWritesPreservesDiffAndUndoRedo) {
+    gitInit();
+    const auto path = root / "cc";
+    write(path, "before\n");
+    fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
+    TurnFiles files(store);
+    begin(files);
+    const auto ctx = context(files);
+    WriteTool{}.execute({{"filePath", path.string()}, {"content", "first\n"}}, ctx);
+    const auto result = BashTool{}.execute({{"command", "chmod 700 ../cc"}, {"mainCommand", "chmod"}}, ctx);
+    ASSERT_EQ(result.metadata["exit"], 0);
+    WriteTool{}.execute({{"filePath", path.string()}, {"content", "second\n"}}, ctx);
+    files.finish();
+    const auto diffs = files.diffs(*SessionJournal(store).navigationTurn(false));
+    ASSERT_EQ(diffs.size(), 1);
+    EXPECT_EQ(diffs.front().before, "before\n");
+    EXPECT_EQ(diffs.front().after, "second\n");
+    TurnFiles::navigate(store, false);
+    EXPECT_EQ(read(path), "before\n");
+    EXPECT_EQ(fs::status(path).permissions(), fs::perms::owner_read | fs::perms::owner_write);
+    TurnFiles::navigate(store, true);
+    EXPECT_EQ(read(path), "second\n");
+    EXPECT_EQ(fs::status(path).permissions(), fs::perms::owner_all);
+}
+
+TEST_F(TurnFilesTest, BashDoesNotAbsorbPriorExternalPermissionChanges) {
+    TurnFiles files(store);
+    begin(files);
+    const auto ctx = context(files);
+    WriteTool{}.execute({{"filePath", "a"}, {"content", "first\n"}}, ctx);
+    fs::permissions(workspace / "a", fs::perms::owner_exec, fs::perm_options::add);
+    BashTool{}.execute({{"command", "true"}, {"mainCommand", "true"}}, ctx);
+    WriteTool{}.execute({{"filePath", "a"}, {"content", "second\n"}}, ctx);
+    files.finish();
+    EXPECT_THROW(files.diffs(*SessionJournal(store).navigationTurn(false)), std::runtime_error);
+    EXPECT_THROW(TurnFiles::navigate(store, false), std::runtime_error);
+    EXPECT_EQ(read("a"), "second\n");
 }
 
 TEST_F(TurnFilesTest, FailedCheckpointDoesNotLeaveAStaleCurrentUsableForUndo) {

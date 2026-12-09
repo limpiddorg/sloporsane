@@ -175,10 +175,13 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   change `+`/`-` signs or green/red code backgrounds. Two spaces after the sign
   belong to the code background, not the gutter; align context and continuations too.
 - Above the diff, show its explanation by default in a small panel with a divider.
-  `E` hides/restores it only when chat is closed; show `E Toggle explanation` to the
+  In the TUI, `E` hides/restores it only when chat is closed; show `E Toggle explanation` to the
   right of the filepath on the same line, not in bottom help. Preserve the choice
   during navigation; omit the panel on plans and step summaries. Old diffs without
   text explicitly indicate that no explanation is available.
+- In the web interface, always show the start of the diff explanation on one line.
+  A labelled chevron button expands/collapses the full text. Do not offer a hide
+  action, an `E` shortcut or its hint. Keep the preview visible during navigation.
 - During Implement execution, `edit`, `write` and `apply_patch` require a nonempty
   explanation captured with the mutation, without another tool or model call.
   The model may reuse suitable text for similar edits. After review, rewrite a
@@ -245,11 +248,21 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - Cumulative duration and aggregate throughput appear only below menu titles,
   not in content. Throughput = output tokens / model-call time; absent if the
   provider supplies no tokens. Statistics muted, or TITLE yellow on blue selection.
+- In the web Implement overview, consecutive activity-only records within each
+  substep or technical validation form one expandable Activity row. Its count and
+  kind indicators combine the entries; its inline throughput uses summed measured
+  output tokens divided by summed model-call time, excluding incomplete measurements.
+  Preserve chronological details, messages, compaction and substep boundaries,
+  original history and lazy summary identities. Menu-wide statistics stay unchanged.
 - Active step in MISC: line below title with `[completed/total]`, the first two
   current-substep words, `...` and spinner. Validated steps Algae, future steps
   muted, built/unvalidated steps white. Validation green only in menu/Human
   validation recap. Construction Validate/Cancel use DEPTH; chat Cancel uses Sane,
   with black centered Sane label outside generation.
+- In the web interface, the enabled Validate step action on a built, eligible step
+  shares Implement's rotating Sane-green border highlight. It signals the pending
+  human action, not approval. Disabled actions have no glow; reduced motion keeps
+  the highlight static. Validation eligibility and explicit confirmation are unchanged.
 
 ## Changes tree
 
@@ -349,6 +362,10 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   button at the content bottom, even offscreen, without requiring automatic scroll.
   Selected, it is DEPTH blue; Enter returns to Discussion, closes Implement and
   freezes the archive.
+- In the web interface, this action is labelled Finish implementation and sits
+  below the conclusion text with the shared rotating Sane-green aura. It is absent
+  before all steps are built and human-validated, and in historical views. Disable
+  it while closing; a failure keeps the conclusion available for an explicit retry.
 
 ## Workspaces and isolation
 

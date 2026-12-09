@@ -1,5 +1,7 @@
 **
 !CMakeLists.txt
+!cmake
+!cmake/boost.cmake
 !src
 !src/**
 !deployment

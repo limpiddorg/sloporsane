@@ -1,0 +1,5 @@
+.message-footer { text-align: right; padding-top: var(--space-2); }
+.conversation-record { padding-bottom: var(--space-3); }
+.user-message { background: var(--color-surface); }
+.conversation-message .rich-content { padding-top: var(--space-2); }
+.plan-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-5); margin-bottom: var(--space-3); }

@@ -72,8 +72,30 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.type == "implementation.validate" || request.type == "implementation.unvalidate" || request.type == "implementation.review" ||
         request.type == "implementation.review.cancel" || request.type == "implementation.rework" ||
         request.type == "implementation.rework.reject" || request.type == "implementation.history" || request.type == "implementation.directory" ||
-        request.type == "implementation.revision.open" || request.type == "implementation.revision.review") {
+        request.type == "implementation.revision.open" || request.type == "implementation.revision.review" ||
+        request.type == "implementation.version" || request.type == "implementation.diff") {
         json.at("sessionId").get_to(request.sessionId);
+        if (request.type == "implementation.version" || request.type == "implementation.diff") {
+            if (!json.at("revision").is_number_integer() || json.at("revision") < 0)
+                throw std::invalid_argument("Invalid historical revision");
+        }
+        if (request.type == "implementation.diff") {
+            for (const auto key : {"step", "substep", "generation", "boundary"})
+                if (!json.at(key).is_number_integer() || json.at(key) < 0)
+                    throw std::invalid_argument("Invalid historical diff selection");
+            request.stepIndex = json.at("step"); request.substepIndex = json.at("substep");
+            request.detailGeneration = json.at("generation"); request.detailBoundary = json.at("boundary");
+            request.reviewPath = json.at("path").get<std::string>();
+            if (request.reviewPath.size() > 4096) throw std::invalid_argument("Historical path is too long");
+            request.chunkedDiff = json.value("chunked", false);
+            if (json.contains("field")) {
+                request.diffField = json.at("field").get<std::string>();
+                if (!request.chunkedDiff || (request.diffField != "patch" && request.diffField != "before" && request.diffField != "after") ||
+                    !json.at("offset").is_number_integer() || json.at("offset") < 0)
+                    throw std::invalid_argument("Invalid historical diff fragment");
+                request.diffOffset = json.at("offset").get<std::size_t>();
+            }
+        }
         if (request.type == "implementation.directory") {
             if (!json.at("step").is_number_integer() || json.at("step") < 0 || json.at("step") > 30)
                 throw std::invalid_argument("Invalid repository step");
@@ -148,6 +170,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     } else if (request.type == "integration.configure" || request.type == "mode.set") {
         request.mode = parseExecutionMode(json.at("mode").get<std::string>());
         if (request.type == "integration.configure") {
+            request.implementationSummaries = json.value("implementationSummaries", false);
             json.at("workspace").get_to(request.workspace);
             request.terminalSessionId = json.value("terminalSessionId", "");
             if (request.terminalSessionId.size() > 256)

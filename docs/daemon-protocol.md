@@ -4,7 +4,11 @@ Local transport: Unix stream socket, one JSON object per line (JSONL).
 The opt-in [remote listener](remote-daemon.md) uses WebSocket with one JSON
 object per text message, authenticated at the HTTP upgrade. The daemon sends
 `{"type":"daemon.ready","protocolVersion":7}` on connection. This does not create
-a session. Incoming frames are limited to 16 MiB. Malformed requests close the
+a session. While an update activation marker exists
+(`$XDG_DATA_HOME/sos/app/.install.lock/activating`), sosd instead answers each new
+connection with `{"type":"daemon.unavailable","error":"..."}` and closes it; existing
+connections are unaffected. A sosd started during activation exits with code 75
+before listening. Clients report either case and never treat that socket as stale. Incoming frames are limited to 16 MiB. Malformed requests close the
 connection; valid requests that fail return `request.failed` with an error string.
 On WebSocket connections, `daemon.ready.info.workspace` is the daemon's launch
 workspace. Remote `session.new` returns to this workspace, and a first message
@@ -221,6 +225,30 @@ structural fields emitted by the writer.
 State replies/events are `implementation.updated`, with `implementation` null before
 execution or an object containing `plan`, `steps`, `pace`, `status`, `error`,
 `work_step`, `work_substep`, `review_step`, `review_substep`, and `review_branch`.
+
+The web bridge opts into `implementationSummaries: true` in `integration.configure`.
+This changes only its wire projection, not storage or the default Textual contract.
+For this integration, state/progress and restoration omit all item snapshots and
+replace file bodies with descriptors (`path`, `lazy: true`, `hunk_count`, `added`,
+`removed`). Whole-step diffs are descriptors too, never duplicate file bodies.
+`implementation.history` with `all: true` returns an `implementations` catalog of
+`revision` and `lazy: true`, rather than serializing every archived workspace.
+`implementation.version { sessionId, revision }` loads one preserved version with
+light file descriptors. `implementation.diff` takes `sessionId`, `revision`, `step`,
+`substep`, `path`, and the displayed step's `generation` and `progress_boundary`
+(sent as `boundary`); small details return a `diff` with its patch and historical
+before/after text. With `chunked: true`, details above 1 MiB of text return `diff`
+metadata and `sizes` (UTF-8 byte lengths of `patch`, `before`, and `after`). Read
+these fields sequentially with the same selection plus `field` and byte `offset`,
+starting at zero. Each `fragment` echoes `field` and `offset` with up to 1 MiB of
+UTF-8 `data`, ending at a character boundary. Only complete details are displayed.
+Chunked details are capped at 64 MiB total text. The final JSON envelope, including
+escaping and the newline, must fit the unchanged frame limit; otherwise the read
+returns `request.failed` instead of closing the connection. Successful replies
+retain their request type, request ID and session ID. Missing versions/files or
+mismatched generation/boundary fail explicitly. Reads work in frozen archives
+and never fall back to the current checkout or replay construction.
+
 Each step has `substeps`, `whole`, `validation`, `repository_root`, and
 `repository_tree` (the original baseline tree ID, empty before capture). State
 publication does not enumerate repository paths. Textual requests the root's direct
