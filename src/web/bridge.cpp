@@ -99,7 +99,7 @@ net::awaitable<void> BrowserIntegration::start() {
     auto ready = co_await receive();
     if (ready.value("type", "") != "daemon.ready" || ready.value("protocolVersion", 0) != 7)
         throw std::runtime_error("Unsupported daemon handshake: expected protocol 7");
-    send({{"type", "integration.configure"}, {"requestId", "bridge:configure"}, {"workspace", config.workspace}, {"mode", "sane"}});
+    send({{"type", "integration.configure"}, {"requestId", "bridge:configure"}, {"workspace", config.workspace}, {"mode", "sane"}, {"implementationSummaries", true}});
     auto configured = co_await receive();
     if (configured.value("type", "") != "integration.configured") throw std::runtime_error("Cannot configure workspace");
     info = decodeInfo(configured.value("info", Json::object()));
@@ -263,8 +263,6 @@ void BrowserIntegration::restore() {
     if (!session) return;
     restoreRequest = "bridge:restore:" + std::to_string(++restores);
     send({{"type", "session.history"}, {"requestId", restoreRequest}, {"sessionId", session->id}, {"direction", "latest"}});
-    if (info.implementationView)
-        send({{"type", "implementation.state"}, {"requestId", "bridge:state"}, {"sessionId", session->id}});
 }
 void BrowserIntegration::detach(const std::shared_ptr<Browser>& sink) {
     if (browser == sink) { browser->stop(); browser.reset(); }

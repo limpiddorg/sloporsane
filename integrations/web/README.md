@@ -188,7 +188,12 @@ establish full feature parity or visual acceptance.
 
 ## Updates
 
-Stable packaged launches check the same release backend as Textual in the background.
+Web update offers are disabled, including stable packaged launches. The release
+gate remains closed until the public installer serves `SOS_WEB_UPDATE_PROTOCOL=1`
+and a real shipped-bundle upgrade has been verified. This does not disable Textual
+updates. The following describes the implemented but gated web update flow.
+
+When enabled, stable packaged launches check the same release backend as Textual.
 Development builds and explicit `--image` overrides do not check for releases.
 The host package version is authoritative. `Review update` opens a confirmation
 with `Not now` initially focused, warning that SOS instances and running work will

@@ -56,7 +56,24 @@
   let historyKey = '';
   const reviewToggleId = $props.id();
   const directories = new Map<string, DirectoryView>();
-  let current = $derived(version < 0 ? live.implementation : live.versions[version]);
+  let versionDetails = $state<Record<string, Payload>>({});
+  let detailRetry = $state(0), versionError = $state(''), diffError = $state('');
+  const diffCache = new Map<string, Payload>();
+  let loadedDiff = $state<{ key: string; value: Payload } | null>(null);
+  let readsReady = $derived(live.connected && !live.restoring);
+  let versionKey = $derived(version >= 0 && live.versions[version]?.lazy ? `${live.session?.id}/${live.versions[version].revision}` : '');
+  let current = $derived(version < 0 ? live.implementation : versionKey ? versionDetails[versionKey] : live.versions[version]);
+  $effect(() => {
+    const key = versionKey; detailRetry;
+    if (!key || !readsReady || untrack(() => !!versionDetails[key])) return;
+    let active = true;
+    versionError = '';
+    const fields = untrack(() => ({ sessionId: live.session?.id, revision: live.versions[version].revision }));
+    void connection.request('implementation.version', fields).then(result => {
+      if (active) versionDetails = { ...versionDetails, [key]: result.implementation };
+    }).catch(error => { if (active) versionError = String(error); });
+    return () => { active = false; };
+  });
   let activeStarted = $state(0);
   $effect(() => {
     const step = current?.steps?.[current.work_step];
@@ -75,7 +92,26 @@
   let built = $derived(current?.steps?.[selected]);
   let changes = $derived(liveChanges(built, selected, selectedPart));
   let definition = $derived(current?.plan?.steps?.[selected]);
-  let diff = $derived(built?.substeps?.[diffSelection.substep]?.diffs?.[diffSelection.diff]);
+   let descriptor = $derived(built?.substeps?.[diffSelection.substep]?.diffs?.[diffSelection.diff]);
+   let diffKey = $derived(panel === 'diff' && descriptor?.lazy ?
+     `${live.session?.id}/${current?.revision}/${selected}/${built?.generation}/${built?.progress_boundary}/${diffSelection.substep}/${descriptor.path}` : '');
+   let diff = $derived(descriptor?.lazy && loadedDiff?.key === diffKey ? loadedDiff.value : descriptor);
+   $effect(() => {
+     const key = diffKey; detailRetry;
+     if (!key || !readsReady) return;
+     diffError = '';
+     const cached = diffCache.get(key);
+     if (cached) { loadedDiff = { key, value: cached }; return; }
+     let active = true;
+     const fields = untrack(() => ({ sessionId: live.session?.id, revision: current?.revision, step: selected,
+       substep: diffSelection.substep, path: descriptor.path, generation: built.generation, boundary: built.progress_boundary }));
+     void connection.request('implementation.diff', fields).then(result => {
+       if (!active) return;
+       if (diffCache.size >= 8) diffCache.delete(diffCache.keys().next().value!);
+       diffCache.set(key, result.diff); loadedDiff = { key, value: result.diff };
+     }).catch(error => { if (active) diffError = String(error); });
+     return () => { active = false; };
+   });
   let diffOptions = $derived((built?.substeps ?? []).flatMap((part: Payload, substep: number) =>
     (part.diffs ?? []).map((item: Payload, index: number) => ({ value: `${substep}/${index}`, label: `${substep + 1}. ${item.path}` }))));
   let eligible = $derived(!archived && !!built?.whole.complete && selected === current?.steps.findIndex((step: Payload) => !step.whole.reviewed));
@@ -92,7 +128,7 @@
       [...step.substeps.map((part: Payload, partIndex: number) => ({ step: index, part: partIndex, unnecessary: part.unnecessary })),
         { step: index, part: step.substeps.length }].filter(row => !row.unnecessary) : [])]));
   let zones = $derived<{ substep: number; index: number; hunk: number }[]>((built?.substeps ?? []).flatMap((part: Payload, substep: number) =>
-    (part.diffs ?? []).flatMap((file: Payload, index: number) => Array.from({ length: Math.max(1, (file.patch?.match(/^@@/gm) ?? []).length) },
+    (part.diffs ?? []).flatMap((file: Payload, index: number) => Array.from({ length: Math.max(1, file.hunk_count ?? (file.patch?.match(/^@@/gm) ?? []).length) },
       (_, hunk) => ({ substep, index, hunk })))));
   let chatKeyAvailable = $derived(!focused || focused === document.body || focused === root || focused.id === 'live-review-draft' ||
     (!!root?.contains(focused) && !focused.closest('input, select, [role="tablist"], [aria-haspopup], .version-controls')));
@@ -311,7 +347,8 @@
       }
       return;
     }
-    if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && chatKeyAvailable) {
+    if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && chatKeyAvailable &&
+        canReview && (ready || reviewVisible) && ['step', 'diff'].includes(panel)) {
       event.preventDefault(); void toggleReview();
     } else if (['ArrowUp', 'ArrowDown'].includes(event.key) && !event.shiftKey) {
       if (typing && !event.ctrlKey) return;
@@ -390,7 +427,10 @@
               onchange={value => { const [substep, index] = value.split('/').map(Number); inspect(substep, index); }} />
             {#if canReview}<Button variant="ghost" id={reviewToggleId} disabled={!ready} aria-expanded={reviewOpen} onclick={toggleReview}>Discuss changes</Button>{/if}
           </header>
-          {#if diff}
+          {#if diff?.lazy}
+            {#if diffError}<p role="alert">{diffError}</p><Button onclick={() => detailRetry++}>Retry historical diff</Button>
+            {:else}<p role="status">Loading historical diff…</p>{/if}
+          {:else if diff}
             {#key `${version}/${selected}/${diffSelection.substep}/${diffSelection.diff}`}<LiveDiff {diff} bind:view={diffView} {positions} positionKey={`${live.session?.id}/${current.revision}/${version}/${selected}/${diffSelection.substep}/${diffSelection.diff}`} />{/key}
           {:else}<p class="secondary">This diff is no longer available in the displayed version. Return to the step overview.</p>{/if}
         </div>
@@ -430,6 +470,11 @@
     </div>
   </div>
 </section>
+{:else if versionKey}
+  <section class="stack"><Button onclick={() => selectVersion(-1)}>Current version</Button>
+    {#if versionError}<p role="alert">{versionError}</p><Button onclick={() => detailRetry++}>Retry version</Button>
+    {:else}<p role="status">Loading historical version…</p>{/if}
+  </section>
 {/if}
 
 {#snippet reviewPanel()}

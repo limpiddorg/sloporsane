@@ -161,8 +161,8 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
         co_await reply(stream, http::status::bad_request, "A browser identity and WebSocket upgrade are required."); co_return;
     }
     const auto identity = target.substr(PREFIX.size());
+    std::erase_if(clients, [](const auto& entry) { return entry.second->closed; });
     auto found = clients.find(identity);
-    if (found != clients.end() && found->second->closed) { clients.erase(found); found = clients.end(); }
     if (found != clients.end() && found->second->occupied) {
         co_await reply(stream, http::status::conflict, "This browser integration is already open."); co_return;
     }

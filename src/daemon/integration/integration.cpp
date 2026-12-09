@@ -361,7 +361,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         if (implementationRun && implementationRun->exists() && !session->isExecuting() && implementationRun->next()) {
             implementationRun->stop("Implementation cancelled");
             co_await sendReply({{"type", "implementation.updated"}, {"sessionId", session->getInfo().id},
-                {"implementation", implementationRun->view()}});
+                {"implementation", implementationRun->view(implementationSummaries())}});
         }
         co_return json{{"type", request.cancelApplied ? "execution.cancel_requested" : "execution.cancel_ignored"},
             {"requestId", request.requestId}};
@@ -425,6 +425,7 @@ nlohmann::json Integration::handlePermissions(const IntegrationRequest& request)
         else if (!session || !session->isExecuting()) permissions->setMode(request.mode);
         selectedMode = request.mode;
         terminalSessionId = request.terminalSessionId;
+        if (peer) peer->implementationSummaries = request.implementationSummaries;
         return {{"type", "integration.configured"}, {"requestId", request.requestId},
             {"mode", executionModeName(permissions->mode())}, {"workspace", permissions->root().string()}};
     }
@@ -617,7 +618,7 @@ asio::awaitable<void> Integration::resumeLive(const Reattach& item) {
         nlohmann::json live{{"executing", session->isExecuting()},
             {"permission", pendingPermission}, {"question", pendingQuestion}};
         if (implementationRun && runSessionId == session->getInfo().id && implementationRun->exists())
-            live["implementation"] = implementationRun->view();
+            live["implementation"] = implementationRun->view(implementationSummaries());
         co_await sendHistory(item.request, {}, {}, std::move(live));
         if (peer == source) (discussion ? discussion : session)->recordTerminalOpen(terminalSessionId);
     } catch (...) { if (peer == source) disconnectPeer(); }
@@ -1065,7 +1066,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentEvent& 
             }
             implementationRun->recordActivity(activity);
             if (!activity.empty()) co_await sendReply({{"type", "implementation.updated"},
-                {"sessionId", session->getInfo().id}, {"implementation", implementationRun->view()}});
+                {"sessionId", session->getInfo().id}, {"implementation", implementationRun->view(implementationSummaries())}});
         }
         reply = {{"type", eventName(event.type)}, {"sessionId", session->getInfo().id},
             {"messages", event.messages}, {"error", event.error}};

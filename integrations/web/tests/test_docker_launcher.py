@@ -27,11 +27,16 @@ if sys.argv[1] == 'info':
     print('test-engine')
 elif sys.argv[1:3] == ['image', 'inspect']:
     print('sha256:' + 'a' * 64)
-elif sys.argv[1] == 'run':
+elif sys.argv[1] == 'create':
+    Path(os.environ['RUN_READY']).with_name('creating').write_text(str(os.getpid()))
+    while 'CREATE_WAIT' in os.environ and not Path(os.environ['CREATE_WAIT']).exists():
+        time.sleep(.02)
+    container.write_text(sys.argv[sys.argv.index('--name') + 1])
+elif sys.argv[1] == 'start':
     Path(os.environ['RUN_READY']).write_text(str(os.getpid()))
     if 'RUN_EXIT' in os.environ:
         sys.exit(int(os.environ['RUN_EXIT']))
-    container.write_text(sys.argv[sys.argv.index('--name') + 1])
+    assert sys.argv[-1] == container.read_text()
     if 'CLIENT_EXIT' in os.environ:
         sys.exit(int(os.environ['CLIENT_EXIT']))
     while True:
@@ -40,7 +45,10 @@ elif sys.argv[1] == 'stop':
     if 'STOP_FAIL' in os.environ or not container.exists():
         sys.exit(1)
     assert sys.argv[-1] == container.read_text()
-    container.unlink()
+elif sys.argv[1] == 'rm':
+    if 'REMOVE_FAIL' in os.environ:
+        sys.exit(1)
+    container.unlink(missing_ok=True)
 elif sys.argv[1:3] == ['container', 'ls']:
     if 'LIST_FAIL' in os.environ:
         sys.exit(1)
@@ -56,7 +64,7 @@ else:
                         COMMAND_LOG=str(self.commands), RUN_READY=str(self.directory / 'running'))
         self.env.pop('DOCKER_CONTEXT', None)
 
-    def start_launcher(self, log):
+    def start_launcher(self, log, ready='running'):
         process = subprocess.Popen([str(native_binary()), 'launch', '--image', 'sos-web:test',
                                     '--workspace', str(self.directory), '--socket', str(self.directory / 's.sock')],
                                    env=self.env, stdout=log, stderr=log)
@@ -66,7 +74,7 @@ else:
                 process.wait(timeout=15)
         self.addCleanup(stop)
         deadline = time.monotonic() + 10
-        while not (self.directory / 'running').exists():
+        while not (self.directory / ready).exists():
             self.assertIsNone(process.poll(), (self.directory / 'launcher.log').read_text())
             self.assertLess(time.monotonic(), deadline)
             time.sleep(.02)
@@ -76,7 +84,7 @@ else:
         with (self.directory / 'launcher.log').open('w') as log:
             process = self.start_launcher(log)
             commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
-            run = next(command for command in commands if command[0] == 'run')
+            run = next(command for command in commands if command[0] == 'create')
             self.assertEqual(run.count('--mount'), 1)
             self.assertEqual(run[run.index('--publish') + 1], '127.0.0.1:8000:8000')
             self.assertEqual(run[run.index('--pull') + 1], 'never')
@@ -96,7 +104,8 @@ else:
             commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
             stop = next(command for command in commands if command[0] == 'stop')
             self.assertEqual(stop[-1], run[run.index('--name') + 1])
-            self.assertEqual(sum(command[0] == 'run' for command in commands), 1)
+            self.assertEqual(sum(command[0] == 'create' for command in commands), 1)
+            self.assertEqual(sum(command[0] == 'start' for command in commands), 1)
 
     def test_closing_the_terminal_stops_the_container(self):
         with (self.directory / 'launcher.log').open('w') as log:
@@ -104,7 +113,7 @@ else:
             process.send_signal(signal.SIGHUP)
             self.assertEqual(process.wait(timeout=15), 0, (self.directory / 'launcher.log').read_text())
         commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
-        run = next(command for command in commands if command[0] == 'run')
+        run = next(command for command in commands if command[0] == 'create')
         self.assertIn(['stop', '--time', '3', run[run.index('--name') + 1]], commands)
         self.assertEqual(list((self.directory / 'state/sos/web').iterdir()), [])
 
@@ -135,7 +144,7 @@ else:
         self.assertFalse((self.directory / 'container').exists())
         self.assertEqual(list((self.directory / 'state/sos/web').iterdir()), [])
         commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
-        run = next(command for command in commands if command[0] == 'run')
+        run = next(command for command in commands if command[0] == 'create')
         self.assertIn(['stop', '--time', '3', run[run.index('--name') + 1]], commands)
 
     def test_failed_stop_preserves_registration_and_blocks_updates(self):
@@ -175,3 +184,58 @@ else:
         self.assertIn('local Docker engine', result.stderr)
         self.assertFalse(self.commands.exists())
         self.assertFalse((self.directory / 'state').exists())
+
+    def test_shutdown_during_creation_waits_for_engine_then_removes_without_starting(self):
+        gate = self.directory / 'finish-create'
+        self.env['CREATE_WAIT'] = str(gate)
+        with (self.directory / 'launcher.log').open('w') as log:
+            process = self.start_launcher(log, ready='creating')
+            launch = next((self.directory / 'state/sos/web').iterdir())
+            metadata = json.loads((launch / 'owner.json').read_text())
+            self.assertTrue(metadata['container'].startswith('sos-web-'))
+            with subprocess.Popen([str(native_binary()), 'shutdown-web'], env=self.env, stdout=log, stderr=log) as shutdown:
+                try:
+                    # The stop is acknowledged by the real control server, but cannot
+                    # complete while the engine is still processing creation.
+                    time.sleep(.3)
+                    self.assertIsNone(shutdown.poll())
+                    self.assertIsNone(process.poll())
+                    self.assertTrue((launch / 'owner.json').exists())
+                finally:
+                    gate.touch()
+                self.assertEqual(shutdown.wait(timeout=15), 0)
+            self.assertEqual(process.wait(timeout=15), 0)
+        commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
+        self.assertFalse(any(command[0] == 'start' for command in commands))
+        self.assertTrue(any(command[0] == 'rm' for command in commands))
+        self.assertFalse((self.directory / 'container').exists())
+        self.assertFalse(launch.exists())
+
+    def test_successful_stop_without_confirmed_removal_blocks_updates(self):
+        result = subprocess.run([str(native_binary()), 'launch', '--image', 'sos-web:test', '--workspace', str(self.directory)],
+                                env=dict(self.env, CLIENT_EXIT='0', REMOVE_FAIL='1'), capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((self.directory / 'container').exists())
+        launch = next((self.directory / 'state/sos/web').iterdir())
+        self.assertTrue((launch / 'owner.json').exists())
+        self.assertTrue((launch / 'shutdown-failed').exists())
+
+    def test_dead_create_client_cannot_prove_that_creation_will_not_finish_later(self):
+        self.env['CREATE_WAIT'] = str(self.directory / 'never-create')
+        with (self.directory / 'launcher.log').open('w') as log:
+            process = self.start_launcher(log, ready='creating')
+            os.kill(int((self.directory / 'creating').read_text()), signal.SIGKILL)
+            self.assertNotEqual(process.wait(timeout=15), 0)
+        self.assertFalse((self.directory / 'container').exists())
+        launch = next((self.directory / 'state/sos/web').iterdir())
+        self.assertTrue((launch / 'owner.json').exists())
+        shutdown = subprocess.run([str(native_binary()), 'shutdown-web'], env=self.env, capture_output=True, timeout=10)
+        self.assertNotEqual(shutdown.returncode, 0)
+
+    def test_dead_launcher_registration_does_not_authorize_an_update(self):
+        launch = self.directory / 'state/sos/web/launch-stale'
+        launch.mkdir(parents=True)
+        (launch / 'owner.json').write_text(json.dumps({'pid': 2147483647, 'controlPort': 12345, 'container': 'sos-web-stale'}))
+        result = subprocess.run([str(native_binary()), 'shutdown-web'], env=self.env, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((launch / 'owner.json').exists())

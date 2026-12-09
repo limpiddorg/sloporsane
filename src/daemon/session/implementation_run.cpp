@@ -7,12 +7,47 @@
 
 using Json = nlohmann::json;
 
-void to_json(Json& json, const ImplementationItem& item) {
-    json = {{"complete", item.complete}, {"reviewed", item.reviewed}, {"explanation", item.explanation}, {"diffs", item.diffs},
+namespace {
+Json itemView(const ImplementationItem& item, bool light) {
+    Json json = {{"complete", item.complete}, {"reviewed", item.reviewed}, {"explanation", item.explanation},
         {"started", item.started}, {"announced", item.announced}, {"finalized", item.finalized}, {"unnecessary", item.unnecessary}, {"activity", item.activity}};
-    if (item.snapshot) json["snapshot"] = *item.snapshot;
+    if (!light) {
+        json["diffs"] = item.diffs;
+        if (item.snapshot) json["snapshot"] = *item.snapshot;
+    } else {
+        json["diffs"] = Json::array();
+        for (const auto& diff : item.diffs) {
+            bool added = false, removed = false;
+            std::size_t hunks = 0;
+            std::string_view patch = diff.patch;
+            while (!patch.empty()) {
+                const auto end = patch.find('\n');
+                const auto line = patch.substr(0, end);
+                added |= (line.starts_with('+') && !line.starts_with("+++")) || line.starts_with("new file mode");
+                removed |= (line.starts_with('-') && !line.starts_with("---")) || line.starts_with("deleted file mode");
+                hunks += line.starts_with("@@");
+                if (end == std::string_view::npos) break;
+                patch.remove_prefix(end + 1);
+            }
+            json["diffs"].push_back({{"path", diff.path}, {"lazy", true}, {"hunk_count", hunks},
+                {"added", added || (!diff.patch.empty() && !removed)}, {"removed", removed || (!diff.patch.empty() && !added)}});
+        }
+    }
     if (item.durationMs) json["duration_ms"] = *item.durationMs;
     if (item.modelStatistics) json["model_statistics"] = *item.modelStatistics;
+    return json;
+}
+Json stepView(const ImplementationStepState& step, bool light) {
+    if (!light) return step;
+    Json parts = Json::array();
+    for (const auto& part : step.substeps) parts.push_back(itemView(part, true));
+    return {{"substeps", parts}, {"whole", itemView(step.whole, true)}, {"validation", itemView(step.validation, true)},
+        {"generation", step.generation}, {"identity", step.identity}, {"display_revision", step.displayRevision},
+        {"progress_boundary", step.progressBoundary}, {"conclusion", step.conclusion}, {"review_branch", step.reviewBranch}};
+}
+}
+void to_json(Json& json, const ImplementationItem& item) {
+    json = itemView(item, false);
 }
 void from_json(const Json& json, ImplementationItem& item) {
     json.at("complete").get_to(item.complete);
@@ -77,15 +112,22 @@ ImplementationRun::ImplementationRun(const std::filesystem::path& directory)
         throw std::runtime_error("Invalid implementation cursors");
     if (workStep < steps.size()) applyBoundaries(std::numeric_limits<std::int64_t>::max());
 }
-Json ImplementationRun::data() const {
+Json ImplementationRun::data(bool light) const {
     if (!plan) return nullptr;
-    return {{"version", 7}, {"checkout_pending", checkoutPending}, {"plan", *plan}, {"steps", steps}, {"status", status}, {"error", error}, {"pace", pace},
-        {"revision", revision}, {"proposed_rework", proposedRework}, {"accepted_rework", acceptedRework}, {"revision_history", revisionHistory},
-        {"proposed_revision", proposedRevision ? Json(*proposedRevision) : Json(nullptr)}, {"revision_rollback", revisionRollback ? Json(*revisionRollback) : Json(nullptr)},
-        {"revision_sources", revisionSources}, {"revision_archive", revisionArchive},
+    Json value = {{"version", 7}, {"checkout_pending", checkoutPending}, {"plan", *plan}, {"status", status}, {"error", error}, {"pace", pace},
+        {"revision", revision}, {"proposed_rework", proposedRework}, {"accepted_rework", acceptedRework},
+        {"proposed_revision", proposedRevision ? Json(*proposedRevision) : Json(nullptr)},
         {"revision_planning", revisionPlanning}, {"revision_branch", revisionBranch}, {"plan_versions", planVersions},
         {"work_step", workStep}, {"work_substep", workSubstep}, {"review_step", reviewStep}, {"review_substep", reviewSubstep},
         {"review_branch", reviewBranch}, {"active_turn", activeTurn}, {"boundary_cursor", boundaryCursor}, {"activity_substep", activitySubstep}};
+    value["steps"] = Json::array();
+    for (const auto& step : steps) value["steps"].push_back(stepView(step, light));
+    if (!light) {
+        value["revision_history"] = revisionHistory;
+        value["revision_sources"] = revisionSources; value["revision_archive"] = revisionArchive;
+        value["revision_rollback"] = revisionRollback ? Json(*revisionRollback) : Json(nullptr);
+    }
+    return value;
 }
 void ImplementationRun::save() {
     SessionDatabase::Statement write(db, "INSERT INTO implementation_state(id,payload) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload");
@@ -450,8 +492,8 @@ std::string ImplementationRun::resumeProgress() const {
     if (lastProgress != evidence.rend()) progress["last_boundary"] = lastProgress->progress;
     return "Preserved construction progress (do not restart completed work; remain in validation if validating is true):\n" + progress.dump();
 }
-Json ImplementationRun::view() const {
-    auto value = data();
+Json ImplementationRun::view(bool light) const {
+    auto value = data(light);
     if (value.is_null()) return value;
     value["conclusion"] = !steps.empty() && std::all_of(steps.begin(), steps.end(), [](const auto& step) { return step.whole.complete; })
         ? steps.back().conclusion : "";
@@ -466,7 +508,10 @@ Json ImplementationRun::view() const {
     value["version_request"] = acceptedRework;
     value["accepted_plan_markdown"] = plan->markdown();
     for (std::size_t i = 0; i < planVersions.size(); ++i) value["plan_versions"][i]["markdown"] = planVersions[i].plan.markdown();
-    value["history_count"] = history().size();
+    std::size_t historyCount = 0;
+    for (const auto& archive : revisionArchive) for (const auto& step : archive.steps)
+        historyCount += step.whole.complete;
+    value["history_count"] = historyCount;
     value["proposed_plan_markdown"] = proposedRevision && proposedRevision->plan ? proposedRevision->plan->markdown() : "";
     if (status != "revising" && workStep < steps.size())
         value["work_substep"] = steps[workStep].validation.started ? steps[workStep].substeps.size() : activitySubstep;
@@ -484,13 +529,16 @@ Json ImplementationRun::view() const {
         step["repository_root"] = steps[i].substeps[0].snapshot ? steps[i].substeps[0].snapshot->root : "";
         step["repository_tree"] = steps[i].substeps[0].snapshot ? steps[i].substeps[0].snapshot->before : "";
         step["revising"] = revisionSources.contains(i) && !steps[i].whole.complete;
-        step["history_count"] = history(i).size();
+        std::size_t stepHistoryCount = 0;
+        for (const auto& archive : revisionArchive) for (const auto& previous : archive.steps)
+            stepHistoryCount += previous.identity == steps[i].identity && previous.whole.complete;
+        step["history_count"] = stepHistoryCount;
         step["correction_request"] = "";
         for (const auto& archive : revisionArchive)
             if (archive.revision == steps[i].displayRevision) step["correction_request"] = archive.request;
         step["previous_versions"] = Json::array();
         step["construction_history"] = Json::array();
-        for (const auto& archive : revisionArchive) for (std::size_t j = 0; j < archive.steps.size(); ++j) {
+        if (!light) for (const auto& archive : revisionArchive) for (std::size_t j = 0; j < archive.steps.size(); ++j) {
             const auto& previous = archive.steps[j];
             if (previous.identity == steps[i].identity && previous.whole.complete) {
                 Json parts = Json::array();
@@ -517,10 +565,14 @@ Json ImplementationRun::view() const {
     }
     return value;
 }
-Json ImplementationRun::versions() const {
+Json ImplementationRun::versions(bool light) const {
     Json result = Json::array();
     std::string request;
     for (const auto& archive : revisionArchive) {
+        if (light) {
+            result.push_back({{"revision", archive.revision}, {"lazy", true}});
+            continue;
+        }
         Json value{{"status", "archived"}, {"pace", pace}, {"plan", archive.plan}, {"steps", archive.steps},
             {"work_step", archive.steps.size()}, {"work_substep", 0}, {"review_step", archive.reworkedStep},
             {"review_substep", 0}, {"error", ""}, {"revision", archive.revision},
@@ -543,6 +595,42 @@ Json ImplementationRun::versions() const {
         request = archive.request;
     }
     return result;
+}
+Json ImplementationRun::version(std::uint64_t wanted) const {
+    if (wanted == revision) return view(true);
+    std::string request;
+    for (const auto& archive : revisionArchive) {
+        if (archive.revision == wanted) {
+            Json value{{"status", "archived"}, {"pace", pace}, {"plan", archive.plan}, {"steps", Json::array()},
+                {"revision", archive.revision}, {"accepted_plan_markdown", archive.plan.markdown()}, {"version_request", request}};
+            for (const auto& step : archive.steps) {
+                auto rendered = stepView(step, true);
+                rendered["correction_request"] = "";
+                for (const auto& previous : revisionArchive)
+                    if (previous.revision == step.displayRevision) rendered["correction_request"] = previous.request;
+                const auto& snapshot = step.substeps.front().snapshot;
+                rendered["repository_root"] = snapshot ? snapshot->root : "";
+                rendered["repository_tree"] = snapshot ? snapshot->before : "";
+                value["steps"].push_back(std::move(rendered));
+            }
+            value["conclusion"] = !archive.steps.empty() && std::all_of(archive.steps.begin(), archive.steps.end(),
+                [](const auto& step) { return step.whole.complete; }) ? archive.steps.back().conclusion : "";
+            return value;
+        }
+        request = archive.request;
+    }
+    throw std::invalid_argument("Implementation version is unavailable");
+}
+Json ImplementationRun::diff(std::uint64_t wanted, std::size_t step, std::size_t substep,
+    const std::string& path, std::uint64_t generation, std::int64_t boundary) const {
+    const auto* source = wanted == revision ? &steps : nullptr;
+    for (const auto& archive : revisionArchive) if (archive.revision == wanted) source = &archive.steps;
+    if (!source || step >= source->size()) throw std::invalid_argument("Implementation version is unavailable");
+    const auto& state = source->at(step);
+    if (state.generation != generation || state.progressBoundary != boundary || substep >= state.substeps.size())
+        throw std::invalid_argument("Historical diff changed; reopen the current selection");
+    for (const auto& diff : state.substeps[substep].diffs) if (diff.path == path) return diff;
+    throw std::invalid_argument("Historical diff is unavailable");
 }
 TurnSnapshot ImplementationRun::repositoryBaseline(std::size_t step, const std::string& tree) const {
     if (tree.empty()) throw std::invalid_argument("Repository baseline changed or is unavailable");

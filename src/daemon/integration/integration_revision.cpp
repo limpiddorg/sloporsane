@@ -17,7 +17,7 @@ asio::awaitable<void> Integration::acceptImplementationRevision(const Integratio
     }
     const auto rollback = run.prepareRevision(request.revision);
     const auto first = run.reviewIndex();
-    co_await sendReply({{"type", "implementation.updated"}, {"sessionId", request.sessionId}, {"implementation", run.view()}});
+    co_await sendReply({{"type", "implementation.updated"}, {"sessionId", request.sessionId}, {"implementation", run.view(implementationSummaries())}});
     auto job = std::async(std::launch::async, [directory = session->storageDirectory(), first, token = request.revision, rollback] {
         ImplementationWorktree checkout(directory);
         if (!checkout.exists()) throw std::runtime_error("Revision requires the isolated execution checkout");
@@ -35,7 +35,7 @@ asio::awaitable<void> Integration::acceptImplementationRevision(const Integratio
         run.saveReviewConstruction(first, *construction);
     }
     run.commitRevision(request.revision);
-    co_await sendReply({{"type", "implementation.updated"}, {"sessionId", request.sessionId}, {"implementation", run.view()}});
+    co_await sendReply({{"type", "implementation.updated"}, {"sessionId", request.sessionId}, {"implementation", run.view(implementationSummaries())}});
     implementationStopping = false;
     events->push(ImplementationNext{});
 }

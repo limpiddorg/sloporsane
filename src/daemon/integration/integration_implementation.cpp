@@ -48,6 +48,15 @@ ImplementationRun& Integration::ensureImplementationRun() {
 asio::awaitable<nlohmann::json> Integration::handleImplementation(const IntegrationRequest& request) {
     if (!session || request.sessionId != session->getInfo().id) throw std::logic_error("Implementation session is not attached");
     auto& run = ensureImplementationRun();
+    if (request.type == "implementation.version") {
+        co_return nlohmann::json{{"type", request.type}, {"requestId", request.requestId}, {"sessionId", request.sessionId},
+            {"implementation", run.version(request.revision)}};
+    }
+    if (request.type == "implementation.diff") {
+        co_return nlohmann::json{{"type", request.type}, {"requestId", request.requestId}, {"sessionId", request.sessionId},
+            {"diff", run.diff(request.revision, request.stepIndex, request.substepIndex, request.reviewPath,
+                request.detailGeneration, request.detailBoundary)}};
+    }
     if (request.type == "implementation.directory") {
         // Snapshot queries are read-only and remain available in frozen archives.
         const auto snapshot = run.repositoryBaseline(request.stepIndex, request.repositoryTree);
@@ -63,8 +72,8 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
     }
     if (request.type == "implementation.history") {
         auto response = nlohmann::json{{"type", "implementation.history"}, {"requestId", request.requestId},
-            {"sessionId", request.sessionId}, {"step", request.stepIndex}, {"versions", run.history(request.historyAll ? std::nullopt : std::optional(request.stepIndex))}};
-        if (request.historyAll) response["implementations"] = run.versions();
+            {"sessionId", request.sessionId}, {"step", request.stepIndex}, {"versions", implementationSummaries() ? nlohmann::json::array() : run.history(request.historyAll ? std::nullopt : std::optional(request.stepIndex))}};
+        if (request.historyAll) response["implementations"] = run.versions(implementationSummaries());
         co_return response;
     }
     if (request.type == "implementation.state") {
@@ -124,7 +133,7 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
             run.review(request.stepIndex, request.substepIndex, request.type == "implementation.validate");
             // Publish the confirmed import before queuing any next-step preparation.
             co_await sendReply({{"type", "implementation.updated"}, {"requestId", request.requestId},
-                {"sessionId", request.sessionId}, {"implementation", run.view()}});
+                {"sessionId", request.sessionId}, {"implementation", run.view(implementationSummaries())}});
             if (!session->isExecuting() && run.next()) events->push(ImplementationNext{});
             co_return nullptr;
         } else if (request.type == "implementation.review") {
@@ -146,7 +155,7 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
         }
     }
     co_return nlohmann::json{{"type", "implementation.updated"}, {"requestId", request.requestId},
-        {"sessionId", request.sessionId}, {"implementation", run.view()}};
+        {"sessionId", request.sessionId}, {"implementation", run.view(implementationSummaries())}};
 }
 
 void Integration::acceptImplementationPlan(const std::string& pace) {
@@ -172,7 +181,7 @@ asio::awaitable<nlohmann::json> Integration::autoPlan(const IntegrationRequest& 
     if (session->implementationPlanReady()) {
         acceptImplementationPlan(request.implementationPace);
         co_return nlohmann::json{{"type", "implementation.updated"}, {"requestId", request.requestId},
-            {"sessionId", request.sessionId}, {"implementation", ensureImplementationRun().view()}};
+            {"sessionId", request.sessionId}, {"implementation", ensureImplementationRun().view(implementationSummaries())}};
     }
     auto planning = request;
     planning.type = "message.send";
@@ -197,7 +206,7 @@ asio::awaitable<void> Integration::finishAutoPlan(const AgentEvent& event) {
         if (event.type == AgentEventType::EXECUTION_COMPLETED && session->implementationPlanReady() && !closing && !implementationStopping) {
             acceptImplementationPlan(pace);
             co_await sendReply({{"type", "implementation.updated"}, {"sessionId", session->getInfo().id},
-                {"implementation", ensureImplementationRun().view()}});
+                {"implementation", ensureImplementationRun().view(implementationSummaries())}});
             co_return;
         }
         session->setAutoPlan(pace, event.error.empty() ? "Auto plan interrupted or no finalized plan was produced. Retry when ready." : event.error);
@@ -245,7 +254,7 @@ asio::awaitable<nlohmann::json> Integration::startImplementationStep() {
         permissions->setImplementationPhase(ImplementationPhase::PLANNING);
         run.stop(error.what());
     }
-    co_return nlohmann::json{{"type", "implementation.updated"}, {"sessionId", session->getInfo().id}, {"implementation", run.view()}};
+    co_return nlohmann::json{{"type", "implementation.updated"}, {"sessionId", session->getInfo().id}, {"implementation", run.view(implementationSummaries())}};
 }
 
 void Integration::configureImplementationEvidence(const ImplementationRun& run) {
@@ -307,6 +316,6 @@ asio::awaitable<void> Integration::finishImplementationStep(const AgentEvent& ev
             co_await awaitFuture(seal); seal.get();
         }
     } catch (const std::exception& error) { run.stop(std::string("Cannot finalize implementation diff: ") + error.what()); }
-    co_await sendReply({{"type", "implementation.updated"}, {"sessionId", session->getInfo().id}, {"implementation", run.view()}});
+    co_await sendReply({{"type", "implementation.updated"}, {"sessionId", session->getInfo().id}, {"implementation", run.view(implementationSummaries())}});
     if (completed && run.next() && !closing) events->push(ImplementationNext{});
 }

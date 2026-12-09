@@ -123,7 +123,7 @@ bool shutdownWebLaunchers() {
         const auto metadata = readConfig(owner);
         const auto pid = metadata.at("pid").get<int>();
         if (pid <= 1) return false;
-        if (kill(pid, 0) != 0 && errno == ESRCH) continue;
+        if (kill(pid, 0) != 0 && errno == ESRCH) return false;
         // Never signal a stored PID: authenticate its launch instead, avoiding PID reuse.
         try {
             ssl::context tls(ssl::context::tls_client);

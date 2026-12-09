@@ -406,16 +406,7 @@
     else if (['worktree', 'undo', 'redo'].includes(name)) {
       if (working || !ready) { error = `Wait for the current operation to finish before using /${name}.`; return false; }
       if (name === 'worktree') worktreesOpen = true;
-      else {
-        if (!live.session) { error = 'Start a conversation before using undo/redo.'; return false; }
-        const previousDraft = draft, previousAttachments = attachments;
-        const result = await request(`session.${name}`);
-        if (!result) return false;
-        if (draft === previousDraft) draft = name === 'undo' ? result.draft.text : '';
-        if (attachments === previousAttachments) attachments = name === 'undo' ? result.draft.attachments : [];
-        mode = live.session?.mode ?? mode;
-        preview = []; previewLoaded = false;
-      }
+      else return navigateTurn(name as 'undo' | 'redo');
     }
     return true;
   }
@@ -433,10 +424,18 @@
     return { label: recommended ? match![1].trimEnd() : label, recommended };
   }
   async function navigateTurn(direction: 'undo' | 'redo') {
-    if (!canNavigateTurn) return;
-    if ((draft || attachments.length) && !await confirmAction('Replace the current draft and attachments by navigating this turn?')) return;
-    if (!canNavigateTurn) return;
-    await localCommand(direction);
+    if (!canNavigateTurn) return false;
+    if ((attachments.length || (draft && draft.trim() !== `/${direction}`)) &&
+        !await confirmAction('Replace the current draft and attachments by navigating this turn?')) return false;
+    if (!canNavigateTurn) return false;
+    const previousDraft = draft, previousAttachments = attachments;
+    const result = await request(`session.${direction}`);
+    if (!result) return false;
+    if (draft === previousDraft) draft = direction === 'undo' ? result.draft.text : '';
+    if (attachments === previousAttachments) attachments = direction === 'undo' ? result.draft.attachments : [];
+    mode = live.session?.mode ?? mode;
+    preview = []; previewLoaded = false;
+    return true;
   }
   function composerKey(event: KeyboardEvent) {
     if (event.repeat && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); return; }

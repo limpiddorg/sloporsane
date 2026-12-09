@@ -22,6 +22,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.reject_reply = False
         self.hold_reply = False
         self.implementation = None
+        self.diff_details = {}
+        self.version_details = {}
         self.history_records = []
         self.history_ready = asyncio.Event()
         self.history_ready.set()
@@ -78,7 +80,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 elif kind == 'btw.list':
                     await self.emit({'type': 'btw.listed', 'requestId': request_id, 'branches': []}, writer)
                 elif kind == 'implementation.history':
-                    await self.emit({'type': 'implementation.history', 'requestId': request_id, 'implementations': []}, writer)
+                    await self.emit({'type': 'implementation.history', 'requestId': request_id,
+                        'implementations': [{'revision': revision, 'lazy': True} for revision in self.version_details]}, writer)
+                elif kind == 'implementation.diff':
+                    await self.emit({'type': kind, 'requestId': request_id, 'diff': self.diff_details[request['path']]}, writer)
+                elif kind == 'implementation.version':
+                    await self.emit({'type': kind, 'requestId': request_id, 'implementation': self.version_details[request['revision']]}, writer)
                 elif kind in ('implementation.state', 'implementation.review.cancel'):
                     await self.emit({'type': 'implementation.updated', 'requestId': request_id, 'implementation': self.implementation}, writer)
                 elif kind == 'implementation.review':
@@ -469,6 +476,136 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((reply['permissionId'], reply['decision']), ('construction-approval', 'yes'))
         await expect(attention).to_have_count(0)
         await expect(draft).to_have_value('Keep this next question.')
+
+    async def test_large_lazy_diff_renders_hunk_context_and_does_not_reload_on_progress(self):
+        await self.open_review()
+        await self.page.get_by_role('button', name='Close review', exact=True).click()
+        lines = [f'const line{index} = {index};' for index in range(50000)]
+        before = '\n'.join(lines)
+        lines[24999] = 'const changed = true;'
+        self.diff_details['large.ts'] = {'path': 'large.ts', 'before': before, 'after': '\n'.join(lines),
+            'patch': '@@ -25000 +25000 @@\n-const line24999 = 24999;\n+const changed = true;\n'}
+        step = self.implementation['steps'][0]
+        step.update(generation=0, progress_boundary=0, substeps=[{'complete': True, 'reviewed': False, 'diffs': [
+            {'path': 'large.ts', 'lazy': True, 'hunk_count': 1, 'added': True, 'removed': True}]}])
+        self.implementation['plan']['steps'][0]['substeps'] = [{'title': 'Change one line'}]
+        await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
+        self.assertFalse(any(item['type'] == 'implementation.diff' for item in self.requests))
+        await self.page.evaluate('''() => {
+            window.syntaxRequests = 0;
+            const send = Worker.prototype.postMessage;
+            Worker.prototype.postMessage = function(...args) { window.syntaxRequests++; return send.apply(this, args); };
+        }''')
+        await self.page.get_by_role('button', name='large.ts', exact=True).click()
+        await expect(self.page.get_by_role('region', name='Historical diff')).to_be_visible()
+        await self.page.get_by_role('tab', name='Side by side', exact=True).click()
+        await expect(self.page.locator('.split-code-line')).to_have_count(14)
+        await expect(self.page.locator('.split-code .hljs-keyword').first).to_be_visible()
+        requests = await self.page.evaluate('window.syntaxRequests')
+        self.implementation['plan']['steps'][0]['title'] = 'Progress received'
+        await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
+        await expect(self.page.get_by_role('button', name='1. Progress received', exact=True)).to_be_visible()
+        self.assertEqual(await self.page.evaluate('window.syntaxRequests'), requests)
+        self.assertEqual(sum(item['type'] == 'implementation.diff' for item in self.requests), 1)
+        # Also exercise a fresh diff object from a full protocol-7 projection.
+        step['substeps'][0]['diffs'] = [self.diff_details['large.ts']]
+        self.implementation['plan']['steps'][0]['title'] = 'Equal historical contents'
+        await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
+        await expect(self.page.get_by_role('button', name='1. Equal historical contents', exact=True)).to_be_visible()
+        self.assertEqual(await self.page.evaluate('window.syntaxRequests'), requests)
+        await self.page.get_by_role('tab', name='Unified', exact=True).click()
+        await expect(self.page.locator('.ds-code-line .hljs-keyword').first).to_be_visible()
+        requests = await self.page.evaluate('window.syntaxRequests')
+        self.implementation['plan']['steps'][0]['title'] = 'Equal patch contents'
+        await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
+        await expect(self.page.get_by_role('button', name='1. Equal patch contents', exact=True)).to_be_visible()
+        self.assertEqual(await self.page.evaluate('window.syntaxRequests'), requests)
+        await self.page.get_by_role('tab', name='Side by side', exact=True).click()
+        await self.page.get_by_role('button', name='Full historical files', exact=True).click()
+        await expect(self.page.locator('.split-code-line')).to_have_count(0)
+        self.assertEqual(await self.page.get_by_label('Before', exact=True).text_content(), before)
+        self.assertEqual(await self.page.get_by_label('After', exact=True).text_content(), '\n'.join(lines))
+        self.assertLess(await self.page.locator('body *').count(), 1000)
+        await self.page.reload()
+        await expect(self.page.get_by_role('button', name='Toggle review', exact=True)).to_be_enabled()
+        self.assertEqual(sum(item['type'] == 'implementation.state' for item in self.requests), 1)
+
+    async def test_tab_keeps_native_focus_navigation_when_review_cannot_open(self):
+        await self.open_review()
+        await self.page.get_by_role('button', name='Close review', exact=True).click()
+        self.implementation['steps'][0]['whole']['reviewed'] = True
+        self.implementation['review_step'] = 1
+        await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
+        await expect(self.page.get_by_role('button', name='Toggle review', exact=True)).to_have_count(0)
+        await self.page.locator('.live-step-menu button').last.focus()
+        previous = await self.page.evaluate('document.activeElement.textContent')
+        await self.page.keyboard.press('Tab')
+        self.assertNotEqual(await self.page.evaluate('document.activeElement.textContent'), previous)
+        await expect(self.page.get_by_role('region', name='Step review', exact=True)).to_have_count(0)
+
+    async def test_historical_version_loads_only_when_opened_and_remains_read_only(self):
+        self.version_details[0] = {'revision': 0, 'status': 'archived', 'accepted_plan_markdown': 'Preserved version plan',
+            'plan': {'steps': [{'title': 'Original step', 'objective': 'Read preserved work.', 'substeps': []}]},
+            'steps': [{'whole': {'complete': True, 'reviewed': False}, 'substeps': []}]}
+        await self.open_review()
+        await self.page.get_by_role('button', name='Close review', exact=True).click()
+        await expect(self.page.get_by_role('button', name='Version', exact=True)).to_be_enabled()
+        self.assertFalse(any(item['type'] == 'implementation.version' for item in self.requests))
+        await self.page.get_by_role('button', name='Version', exact=True).click()
+        await self.page.get_by_role('option', name='Version 1 · read-only', exact=True).click()
+        await expect(self.page.get_by_text('Preserved version plan', exact=True)).to_be_visible()
+        self.assertEqual(sum(item['type'] == 'implementation.version' for item in self.requests), 1)
+        await self.page.get_by_role('button', name='1. Original step', exact=True).click()
+        await expect(self.page.get_by_role('button', name='Toggle review', exact=True)).to_have_count(0)
+        await expect(self.page.get_by_role('button', name='Validate step', exact=True)).to_have_count(0)
+
+    async def test_failed_history_preserves_complete_view_draft_and_attachment(self):
+        self.history_records = [{'id': 'preserved', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Last complete history'}]}]
+        await self.emit({'type': 'execution.completed'})
+        await expect(self.page.get_by_text('Last complete history', exact=True)).to_be_visible()
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Unsent recovery draft')
+        await self.page.get_by_label('Choose attachments', exact=True).set_input_files(
+            {'name': 'keep.txt', 'mimeType': 'text/plain', 'buffer': b'Keep this attachment'})
+        for purpose in ('preview', 'page'):
+            identity = 'failed-' + purpose
+            start = {'type': 'session.attach_started', 'requestId': identity, 'sessionId': 'b' * 32,
+                'session': {'id': 'b' * 32}, 'purpose': purpose, 'messageCount': 1,
+                'page': {'first': '', 'last': '', 'hasOlder': False, 'hasNewer': False}}
+            await self.emit(start)
+            await self.emit({'type': 'session.history_chunk', 'requestId': identity, 'sessionId': 'b' * 32,
+                'messageIndex': 0, 'partIndex': 0, 'last': False, 'data': '{'})
+            await self.emit({'type': 'request.failed', 'requestId': identity, 'error': 'History read failed'})
+            await expect(self.page.get_by_text('Last complete history', exact=True)).to_be_visible()
+            await expect(draft).to_have_value('Unsent recovery draft')
+            await expect(self.page.get_by_role('button', name='Remove keep.txt', exact=True)).to_be_visible()
+            if purpose == 'preview':
+                await expect(self.page.get_by_role('button', name='Send', exact=True)).to_be_enabled()
+            else:
+                await expect(self.page.get_by_role('button', name='Reconnect', exact=True)).to_be_visible()
+                await expect(self.page.get_by_role('button', name='Send', exact=True)).to_be_disabled()
+        self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
+
+    async def test_undo_redo_buttons_and_commands_confirm_before_discarding_attachments(self):
+        await self.emit({'type': 'execution.completed'})
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await expect(draft).to_be_enabled()
+        await self.page.get_by_label('Choose attachments', exact=True).set_input_files(
+            {'name': 'keep.txt', 'mimeType': 'text/plain', 'buffer': b'Keep this attachment'})
+        for direction in ('undo', 'redo'):
+            for command in (False, True):
+                await draft.fill('/' + direction if command else 'Keep my draft')
+                if command:
+                    await draft.press('Escape')
+                    await draft.press('Enter')
+                else:
+                    await self.page.get_by_role('button', name=('Undo last turn' if direction == 'undo' else 'Redo last turn'), exact=True).click()
+                dialog = self.page.get_by_role('dialog', name='Confirm action', exact=True)
+                await expect(dialog).to_contain_text('draft and attachments')
+                await dialog.get_by_role('button', name='Cancel', exact=True).click()
+                await expect(draft).to_have_value('/' + direction if command else 'Keep my draft')
+                await expect(self.page.get_by_role('button', name='Remove keep.txt', exact=True)).to_be_visible()
+        self.assertFalse(any(item['type'] in ('session.undo', 'session.redo') for item in self.requests))
 
     async def test_validate_step_glow_follows_completion_and_motion_preferences(self):
         await self.open_review()

@@ -4,7 +4,9 @@
   import { colorize } from '../colorize';
   let { code, label = 'Code', diff = false, path = '', snapshots }: { code: string; label?: string; diff?: boolean; path?: string; snapshots?: { before: string; after: string } } = $props();
   let colors = $state<string[]>([]);
-  $effect(() => { colors = []; if (path) return colorize(code, path, lines => colors = lines, snapshots); });
+  let before = $derived(snapshots?.before), after = $derived(snapshots?.after);
+  $effect(() => { colors = []; if (path) return colorize(code, path, lines => colors = lines,
+    before !== undefined && after !== undefined ? { before, after } : undefined); });
   let feedback = $state('');
   async function copy() { try { await navigator.clipboard.writeText(code); feedback = 'Copied'; } catch { feedback = 'Copy unavailable. Select the code to copy it.'; } }
   $effect(() => { code; feedback = ''; });

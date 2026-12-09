@@ -25,8 +25,8 @@ export function liveChanges(built: Payload | undefined, step: number, substep = 
     finals.add(parent);
     while (parent) { ancestors.add(parent); parent = parent.includes('/') ? parent.slice(0, parent.lastIndexOf('/')) : ''; }
     const patch = diff.patch ?? '';
-    const added = /^\+(?!\+\+)/m.test(patch) || patch.includes('new file mode');
-    const removed = /^-(?!--)/m.test(patch) || patch.includes('deleted file mode');
+    const added = diff.added ?? (/^\+(?!\+\+)/m.test(patch) || patch.includes('new file mode'));
+    const removed = diff.removed ?? (/^-(?!--)/m.test(patch) || patch.includes('deleted file mode'));
     return { path, added: added || (!!patch && !removed), removed: removed || (!!patch && !added), target: targets.get(path) ?? null };
   });
   return { snapshot: built?.repository_tree || null, files, ancestors: [...ancestors],

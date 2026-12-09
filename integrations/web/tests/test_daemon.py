@@ -488,6 +488,20 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                     pass
         self.assertFalse(self.writers)
 
+    async def test_closed_integrations_are_purged_before_applying_the_tab_limit(self):
+        for _ in range(34):
+            socket = await self.connect(str(uuid.uuid4()))
+            await self.until(socket, 'daemon.ready')
+            # A daemon-side close leaves a closed entry under a different tab ID.
+            self.writers[-1].close()
+            await self.writers[-1].wait_closed()
+            event = await socket.receive(timeout=3)
+            self.assertIn(event.type, (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR))
+            await socket.close()
+        socket = await self.connect(str(uuid.uuid4()))
+        await self.until(socket, 'daemon.ready')
+        await socket.close()
+
     async def test_deep_json_is_rejected_without_losing_the_connection(self):
         socket = await self.connect()
         await self.until(socket, 'daemon.ready')

@@ -77,3 +77,15 @@ test('the one-line description retains Markdown text without rendering markup', 
   assert.equal(plainMarkdown('## Summary\n\nKeep **order** and `limits`.\n\n- [Details](https://example.com)\n- Second line'), 'Summary Keep order and limits. Details Second line');
   assert.equal(plainMarkdown('<script>alert(1)</script>\n\n```js\na < b\n```'), '<script>alert(1)</script> a < b');
 });
+
+test('50,000-line snapshots expose bounded hunk context without losing historical line numbers', () => {
+  const before = Array.from({ length: 50000 }, (_, index) => `line ${index}`);
+  const after = [...before]; after[24999] = 'changed';
+  const result = splitDiff(before.join('\n'), after.join('\n'), '@@ -25000 +25000 @@\n-line 24999\n+changed\n', true);
+  assert.equal(result.aligned, true);
+  assert.equal(result.rows.length, 7);
+  assert.equal(result.rows[0].before.number, 24997);
+  assert.equal(result.rows[3].after.changed, true);
+  assert.equal(result.rows.at(-1).after.number, 25003);
+  assert.deepEqual(splitDiff(before.join('\n'), after.join('\n'), 'invalid', true), { aligned: false, rows: [] });
+});

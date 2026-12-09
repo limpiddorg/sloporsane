@@ -27,7 +27,7 @@ launcher. Python does not remain as a web server or supervisor. Plain `sos` does
 not require Docker and its startup/connection behavior is unchanged.
 
 The native code is isolated under `src/web/`, using Boost.Asio/Beast, OpenSSL and
-the existing JSON library. It does not link the agent runtime or modify `sosd`.
+the existing JSON library. It does not link the agent runtime.
 `launch.cpp` owns one uniquely named container and its temporary credentials.
 `server.cpp` serves `/` and `/assets/`, accepts `/sos?client=UUID`, and proxies
 the bounded `/host/update` control endpoint.
@@ -99,9 +99,12 @@ connections lacking this launch's client certificate cannot reach the Unix socke
 The browser port is published only on `127.0.0.1`. The container is read-only,
 uses the invoking user's UID/GID, drops capabilities and has no Docker socket.
 Stopping the launcher stops only its own container; closing its terminal (SIGHUP)
-stops it like Ctrl+C. An exited Docker CLI does not prove that its container stopped:
-the launcher still requests an engine-side stop. If that fails, only a successful
-exact-name container listing proving absence permits cleanup. Otherwise credentials
+stops it like Ctrl+C. Creation and attached startup are separate Docker operations.
+The launch records its unique container name before creation. A stop during creation
+waits for its acknowledged completion and removes the container without starting it.
+An exited Docker CLI does not prove that its container stopped: the launcher still
+requests engine-side stop/removal. Only a successful exact-name container listing
+proving absence after confirmed creation permits cleanup. Otherwise credentials
 and registration remain with `shutdown-failed`, blocking updates until manual cleanup.
 A launcher killed with SIGKILL or crashing cannot clean up:
 remove its `sos-web-*` container with `docker stop` before updating. Docker remains responsible
@@ -123,7 +126,12 @@ Markdown HTML remains disabled and remote images are not fetched.
 ## Browser state
 
 `frontend/src/lib/daemon.ts` validates correlated history fragments and complete
-transfers before replacing visible history. Incomplete transfers fail explicitly;
+transfers before replacing visible history. Fragments stay private until completion;
+they do not notify UI subscribers. A failed or expired transfer is removed by request
+ID, preserving the last complete history and drafts. Secondary read failures do not
+block input; a failed blocking history requires explicit reconnect. Transfers have
+a two-minute deadline in addition to the shorter connection-restoration deadline.
+Incomplete transfers fail explicitly;
 mutations reject on disconnection and are never automatically retried.
 The connection notice reports the WebSocket close code. Rejected background reads
 cannot overwrite that diagnosis or introduce stale errors after reconnection.
@@ -164,6 +172,11 @@ Conversation,
 Activity, Implement and diff components retain their existing responsibilities.
 Construction, read-only review and explicit human import remain distinct.
 Historical views use daemon snapshots with no checkout fallback.
+The bridge opts into lightweight implementation projections at configuration time.
+Progress carries descriptors, not duplicated patch/snapshot contents. The browser
+loads a selected archived version and individual diff only when opened, keeps a
+bounded diff cache, and ignores late replies for another selection. Only the browser
+requests `implementation.state` after reconnect history, not the bridge as well.
 
 Tab identity and update-return metadata live in sessionStorage. Drafts and attachment bytes remain in
 page memory: leaving or reloading a connected tab asks for native confirmation. Ordinary socket disconnection does not.
@@ -177,8 +190,16 @@ Historical syntax runs in a short-lived worker with whole-document lexical state
 size/time bounds and a plain-text fallback. `highlight.js` escapes source before
 producing markup; source HTML is never trusted. It reads no current-checkout files
 and makes no network requests. Highlighting changes colors, not line geometry.
+Replacing a diff object with equal path/content does not restart the worker. Large
+side-by-side files initially render hunks and context, with full preserved plain text
+available explicitly instead of hundreds of thousands of line/gutter elements.
 
 ## Host updates
+
+Public web update offers remain disabled behind `WEB_UPDATES_VERIFIED` until the
+public installer serves protocol 1 and a real release-to-release upgrade is verified.
+The transport and handoff below remain covered by isolated tests, not offered as a
+validated public update path.
 
 `host_control.cpp` belongs to the native launcher, not to the daemon or its
 conversation protocol. It uses a separate ephemeral port with the same per-launch

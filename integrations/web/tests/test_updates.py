@@ -22,7 +22,7 @@ class WebUpdatesTest(unittest.TestCase):
             updates.check(dict(self.config, version='dev'))
             opener.assert_not_called()
         self.assertEqual(json.loads((self.folder / 'offer.json').read_text())['available'], '')
-        with patch.object(updates, 'latest_update', return_value='1.0.1'):
+        with patch.object(updates, 'WEB_UPDATES_VERIFIED', True), patch.object(updates, 'latest_update', return_value='1.0.1'):
             updates.check(self.config)
         offer = json.loads((self.folder / 'offer.json').read_text())
         self.assertEqual(offer['available'], 'v1.0.1')
@@ -30,7 +30,7 @@ class WebUpdatesTest(unittest.TestCase):
 
     def test_install_uses_fixed_url_and_host_owned_arguments(self):
         (self.folder / 'offer.json').write_text(json.dumps({'available': 'v1.0.1'}))
-        with patch.object(updates.os, 'execve') as execute, patch.dict(os.environ, LD_LIBRARY_PATH='/old', LD_LIBRARY_PATH_ORIG='/system'):
+        with patch.object(updates, 'WEB_UPDATES_VERIFIED', True), patch.object(updates.os, 'execve') as execute, patch.dict(os.environ, LD_LIBRARY_PATH='/old', LD_LIBRARY_PATH_ORIG='/system'):
             updates.install(self.config)
         binary, args, environment = execute.call_args.args
         self.assertEqual(binary, '/bin/bash')
@@ -40,6 +40,16 @@ class WebUpdatesTest(unittest.TestCase):
         (self.folder / 'offer.json').write_text(json.dumps({'available': 'v0.9.9'}))
         with self.assertRaises(ValueError):
             updates.install(self.config)
+
+    def test_unverified_release_never_discovers_or_offers_an_update_even_with_a_stale_offer(self):
+        (self.folder / 'offer.json').write_text(json.dumps({'available': 'v1.0.1', 'offerId': 'stale'}))
+        with patch.object(updates, 'latest_update') as discover, patch.object(updates.os, 'execve') as execute:
+            updates.check(self.config)
+            discover.assert_not_called()
+            self.assertEqual(json.loads((self.folder / 'offer.json').read_text())['available'], '')
+            with self.assertRaisesRegex(ValueError, 'not enabled'):
+                updates.install(self.config)
+            execute.assert_not_called()
 
     def test_successful_handoff_and_failed_or_legacy_installer(self):
         for status, legacy in [(0, False), (7, False), (1, True)]:

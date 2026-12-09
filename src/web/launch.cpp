@@ -86,7 +86,8 @@ CommandResult command(const std::vector<std::string>& arguments, std::chrono::se
 bool stopContainer(const std::string& name) {
     // The Docker client may exit while its container is still running. Only the
     // engine can confirm shutdown; a failed query is not evidence of absence.
-    if (command({"docker", "stop", "--time", "3", name}, 10s).status == 0) return true;
+    if (command({"docker", "stop", "--time", "3", name}, 10s).status == 0)
+        (void)command({"docker", "rm", name}, 5s); // A created but never started container is not auto-removed.
     const auto remaining = command({"docker", "container", "ls", "--all", "--filter", "name=^/" + name + "$",
         "--format", "{{.ID}}"}, 5s);
     return remaining.status == 0 && remaining.output.empty();
@@ -146,14 +147,15 @@ int launch(const LaunchConfig& config) {
         if (!output) throw std::runtime_error("Cannot write private update configuration");
         if (config.updateState.empty()) spawnProcess({config.updateHelper.string(), "_web-update", "check", (updateState / "config.json").string()}, -1, true);
     }
-    HostControl control(io, CONTAINER_REACHABLE_BIND, directory.path / "host", updateState, config.updateHelper, config.version, [&] { io.stop(); });
+    bool creating = true, stopping = false;
+    auto stop = [&] { stopping = true; if (!creating) io.stop(); };
+    HostControl control(io, CONTAINER_REACHABLE_BIND, directory.path / "host", updateState, config.updateHelper, config.version, stop);
     // Linux containers reach the host through the bridge gateway, not host loopback.
     // Both listeners require this launch's client certificate before any operation.
     Relay relay(io, {directory.path / "host", socket, config.daemon, CONTAINER_REACHABLE_BIND});
     const auto origin = "http://127.0.0.1:" + std::to_string(config.port);
     const Json settings{{"credentials", "/run/sos-web"}, {"assets", "/app/assets"}, {"origin", origin},
         {"workspace", workspace.string()}, {"relayHost", "host.docker.internal"}, {"relayPort", relay.port()}, {"controlPort", control.port()}};
-    { std::ofstream owner(directory.path / "owner.json"); owner << Json{{"pid", getpid()}, {"controlPort", control.port()}}.dump(); }
     {
         std::ofstream output(directory.path / "client/config.json");
         output << settings.dump();
@@ -162,7 +164,7 @@ int launch(const LaunchConfig& config) {
     const auto mount = (directory.path / "client").string();
     if (mount.find(',') != std::string::npos) throw std::runtime_error("The web state directory cannot contain commas");
     const auto name = "sos-web-" + directory.path.filename().string();
-    std::vector<std::string> arguments{"docker", "run", "--rm", "--init", "--pull", "never", "--name", name,
+    std::vector<std::string> arguments{"docker", "create", "--rm", "--init", "--pull", "never", "--name", name,
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "64",
         "--user", std::to_string(getuid()) + ":" + std::to_string(getgid()),
         "--publish", "127.0.0.1:" + std::to_string(config.port) + ":8000",
@@ -174,10 +176,21 @@ int launch(const LaunchConfig& config) {
     // Closing the terminal (SIGHUP) must stop the container like Ctrl+C: the setsid docker client survives it.
     net::signal_set signals(io, SIGINT, SIGTERM, SIGCHLD);
     signals.add(SIGHUP);
+    {
+        std::ofstream owner(directory.path / "owner.json");
+        owner << Json{{"pid", getpid()}, {"controlPort", control.port()}, {"container", name}}.dump();
+        owner.close();
+        if (!owner) throw std::runtime_error("Cannot register web launch");
+    }
     // Registration precedes this check: shutdown either sees this launch, or the
     // activation marker prevents it from creating a container after enumeration.
     if (updateActivating()) throw std::runtime_error(updateActivatingMessage());
-    const auto dockerClient = spawnProcess(arguments);
+    // Keep registration on an uncertain creation outcome, including abrupt launcher death.
+    directory.retained = true;
+    auto dockerClient = spawnProcess(arguments);
+    bool creationConfirmed = false;
+    net::steady_timer creationDeadline(io, 30s);
+    creationDeadline.async_wait([&](boost::system::error_code error) { if (!error && creating) { stopping = true; io.stop(); } });
     int exitCode = 0;
     bool clientExited = false;
     std::function<void()> observe;
@@ -189,10 +202,20 @@ int launch(const LaunchConfig& config) {
                 pid_t child;
                 while ((child = waitpid(-1, &status, WNOHANG)) > 0) {
                     control.childExited(child, status);
-                    if (child == dockerClient) { clientExited = true; exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 1; io.stop(); }
+                    if (child == dockerClient) {
+                        clientExited = true; exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+                        if (creating) {
+                            creating = false; creationDeadline.cancel();
+                            creationConfirmed = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+                            if (creationConfirmed && !stopping) {
+                                dockerClient = spawnProcess({"docker", "start", "--attach", name});
+                                clientExited = false;
+                            } else io.stop();
+                        } else io.stop();
+                    }
                 }
                 if (!io.stopped()) observe();
-            } else io.stop();
+            } else { stop(); if (!io.stopped()) observe(); }
         });
     };
     observe();
@@ -202,7 +225,9 @@ int launch(const LaunchConfig& config) {
     io.run();
     // Only the uniquely named container belongs to this launch. Never stop sosd or a TUI.
     bool stopped = false;
-    try { stopped = stopContainer(name); } catch (...) {}
+    // A creation request may outlive its CLI. Absence is meaningful only after
+    // creation completed; otherwise preserve the registration and block updates.
+    try { if (creationConfirmed) stopped = stopContainer(name); } catch (...) {}
     if (!stopped) {
         directory.retained = true;
         std::ofstream(directory.path / "shutdown-failed") << name << '\n';
@@ -213,6 +238,7 @@ int launch(const LaunchConfig& config) {
         kill(-dockerClient, SIGTERM);
         while (waitpid(dockerClient, nullptr, 0) < 0 && errno == EINTR) {}
     }
+    directory.retained = !stopped;
     return exitCode;
 }
 void prepareWebImage(const std::string& reference) { (void)dockerImage(reference); }

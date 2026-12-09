@@ -197,6 +197,22 @@ structural fields emitted by the writer.
 State replies/events are `implementation.updated`, with `implementation` null before
 execution or an object containing `plan`, `steps`, `pace`, `status`, `error`,
 `work_step`, `work_substep`, `review_step`, `review_substep`, and `review_branch`.
+
+The web bridge opts into `implementationSummaries: true` in `integration.configure`.
+This changes only its wire projection, not storage or the default Textual contract.
+For this integration, state/progress and restoration omit all item snapshots and
+replace file bodies with descriptors (`path`, `lazy: true`, `hunk_count`, `added`,
+`removed`). Whole-step diffs are descriptors too, never duplicate file bodies.
+`implementation.history` with `all: true` returns an `implementations` catalog of
+`revision` and `lazy: true`, rather than serializing every archived workspace.
+`implementation.version { sessionId, revision }` loads one preserved version with
+light file descriptors. `implementation.diff` takes `sessionId`, `revision`, `step`,
+`substep`, `path`, and the displayed step's `generation` and `progress_boundary`
+(sent as `boundary`); it returns one `diff` with its patch and historical before/after
+text. Both replies retain their request type, request ID and session ID. Missing
+versions/files or mismatched generation/boundary fail explicitly. Reads work in
+frozen archives and never fall back to the current checkout or replay construction.
+
 Each step has `substeps`, `whole`, `validation`, `repository_root`, and
 `repository_tree` (the original baseline tree ID, empty before capture). State
 publication does not enumerate repository paths. Textual requests the root's direct

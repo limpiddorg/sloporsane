@@ -25,6 +25,10 @@ class HostControlTest(test_docker_launcher.DockerLauncherTest):
     test_failed_stop_preserves_registration_and_blocks_updates = None
     test_failed_engine_query_is_not_treated_as_an_absent_container = None
     test_successful_client_exit_still_requires_container_shutdown = None
+    test_shutdown_during_creation_waits_for_engine_then_removes_without_starting = None
+    test_successful_stop_without_confirmed_removal_blocks_updates = None
+    test_dead_launcher_registration_does_not_authorize_an_update = None
+    test_dead_create_client_cannot_prove_that_creation_will_not_finish_later = None
 
     def setUp(self):
         super().setUp()

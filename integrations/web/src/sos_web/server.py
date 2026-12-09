@@ -47,8 +47,11 @@ def main(argv=None):
                '--socket', str(Path(args.socket).absolute()), '--workspace', str(workspace),
                 '--daemon', str(BUNDLED_DAEMON.resolve())]
     from sos_tui.updates import VERSION, stable_version
+    from sos_web.updates import WEB_UPDATES_VERIFIED
     if getattr(sys, 'frozen', False) and stable_version(VERSION) is not None and not args.image:
-        command.extend(['--update-helper', sys.executable, '--version', 'v' + VERSION.removeprefix('v')])
-        if args.update_state:
+        command.extend(['--version', 'v' + VERSION.removeprefix('v')])
+        if WEB_UPDATES_VERIFIED:
+            command.extend(['--update-helper', sys.executable])
+        if args.update_state and WEB_UPDATES_VERIFIED:
             command.extend(['--update-state', str(args.update_state.resolve(strict=True))])
     os.execv(str(binary), command)

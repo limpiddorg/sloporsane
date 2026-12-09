@@ -173,12 +173,20 @@ async def smoke(executable, *, native_only=False, image=None):
                 if native:
                     await native.cleanup()
                 elif process:
+                    launches = list((work / 'state/sos/web').glob('launch-*'))
                     process.terminate()
                     try:
                         process.wait(timeout=15)
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait(timeout=5)
+                    assert process.returncode == 0, (artifacts / 'server.log').read_text()
+                    for launch in launches:
+                        name = 'sos-web-' + launch.name
+                        remaining = subprocess.run([docker, 'container', 'ls', '--all', '--filter', 'name=^/' + name + '$',
+                            '--format', '{{.ID}}'], env=env, capture_output=True, text=True, timeout=10)
+                        assert remaining.returncode == 0 and not remaining.stdout.strip(), remaining.stderr
+                        assert not launch.exists(), 'Packaged shutdown must confirm removal before deleting registration'
 
 
 if __name__ == '__main__':

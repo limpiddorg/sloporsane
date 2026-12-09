@@ -7,6 +7,9 @@ import uuid
 
 from sos_tui.updates import INSTALL_URL, latest_update, stable_version
 
+# Release gate: enable only after the public installer serves protocol 1 and a
+# real upgrade of the shipped web bundle has passed end to end on supported hosts.
+WEB_UPDATES_VERIFIED = False
 
 def clean_environment():
     environment = dict(os.environ)
@@ -20,7 +23,7 @@ def clean_environment():
 
 
 def check(config):
-    version = latest_update(config['version'])
+    version = latest_update(config['version']) if WEB_UPDATES_VERIFIED else None
     state = Path(config['state'])
     temporary = state / 'offer.tmp'
     temporary.write_text(json.dumps({'available': 'v' + version.removeprefix('v') if version else '', 'offerId': uuid.uuid4().hex if version else ''}))
@@ -55,6 +58,8 @@ exec "$launcher" web --port "$port" --socket "$socket" --workspace "$workspace" 
 
 
 def install(config):
+    if not WEB_UPDATES_VERIFIED:
+        raise ValueError('Web updates are not enabled for this release')
     offer = json.loads((Path(config['state']) / 'offer.json').read_text())
     version = offer.get('available')
     if stable_version(version) is None or stable_version(config['version']) is None or stable_version(version) <= stable_version(config['version']):

@@ -1,6 +1,6 @@
 // Terminating protocol checks, compiled only into build-ai/.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, afterEach } from 'node:test';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,7 +13,10 @@ const header = { requestId: 'r', sessionId: 's', messageCount: 1, session: { id:
   purpose: 'page', page: { first: 'm', last: 'm', hasOlder: false, hasNewer: false } };
 const record = { id: 'm', role: 'user', content: [{ type: 'text', text: 'héllo' }] };
 const chunk = { ...header, type: 'session.history_chunk', messageIndex: 0, partIndex: 0, last: true, data: JSON.stringify(record) };
+const connections = [];
+afterEach(() => { for (const connection of connections.splice(0)) connection.close(); });
 class Connection extends DaemonConnection {
+  constructor(changed) { super(changed); connections.push(this); }
   requests = [];
   request(type, fields) { this.requests.push({ type, fields }); return Promise.resolve({}); }
 }
@@ -84,6 +87,51 @@ test('older history is not overwritten by unsolicited live messages', () => {
   connection.receive({ type: 'provider.message_arrived', messages: [record] });
   assert.deepEqual(connection.state.messages, [record]);
 });
+
+test('123 history fragments publish only the completed history, not staging data', () => {
+  let notifications = 0;
+  const connection = new Connection(() => notifications++), events = [];
+  connection.subscribe(event => events.push(event.type));
+  connection.receive({ ...header, type: 'session.attach_started' });
+  const before = notifications, serialized = JSON.stringify({ ...record, content: [{ type: 'text', text: 'x'.repeat(500) }] });
+  for (let partIndex = 0; partIndex < 123; partIndex++) {
+    connection.receive({ ...chunk, partIndex, last: partIndex === 122,
+      data: serialized.slice(Math.floor(partIndex * serialized.length / 123), Math.floor((partIndex + 1) * serialized.length / 123)) });
+  }
+  assert.equal(notifications, before);
+  assert.ok(!events.includes('session.history_chunk'));
+  connection.receive({ ...header, type: 'session.attached' });
+  assert.equal(notifications, before + 1);
+});
+
+for (const timeout of [false, true]) for (const blocking of [false, true]) {
+  test(`history ${timeout ? 'timeout' : 'failure'} cleans its transfer and ${blocking ? 'requires explicit reconnect' : 'keeps secondary reads nonblocking'}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { connection, sent } = navigationConnection(t);
+    const request = connection.history('latest', '', blocking ? 'other' : 's');
+    const start = { ...header, requestId: sent.at(-1).requestId, sessionId: blocking ? 'other' : 's' };
+    connection.receive({ ...start, type: 'session.attach_started' });
+    connection.receive({ ...chunk, ...start, type: 'session.history_chunk', data: '{', last: false });
+    const rejected = assert.rejects(request);
+    if (timeout) t.mock.timers.tick(120000);
+    else connection.receive({ type: 'request.failed', requestId: start.requestId, error: 'History unavailable' });
+    await rejected;
+    assert.equal(connection.transfers.size, 0);
+    assert.equal(connection.transferTimers.size, 0);
+    assert.deepEqual(connection.state.messages, [record]);
+    assert.equal(connection.state.connected, !blocking);
+    assert.equal(connection.state.restoring, false);
+    assert.equal(connection.state.reconnecting, false);
+    if (blocking) assert.match(connection.state.error, /Reconnect/);
+    else {
+      connection.receive({ ...chunk, requestId: start.requestId });
+      connection.receive({ ...start, type: 'session.attached' });
+      const send = connection.request('message.send', { text: 'Draft retained by its owner' });
+      connection.receive({ type: 'message.accepted', requestId: sent.at(-1).requestId });
+      await send;
+    }
+  });
+}
 
 test('new session clears pending approvals, histories and construction state', () => {
   const connection = new Connection(() => {});

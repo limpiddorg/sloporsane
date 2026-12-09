@@ -60,6 +60,9 @@ export class DaemonConnection {
   state = emptyState();
   private socket: WebSocket | null = null;
   private transfers = new Map<string, HistoryTransfer>();
+  private transferTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private discardedTransfers = new Set<string>();
+  private blockingHistory = '';
   private pending = new Map<string, { type: string; questionId?: string; resolve: (value: Payload) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private sequence = 0;
   private epoch = '';
@@ -101,7 +104,10 @@ export class DaemonConnection {
       const socket = this.socket; this.socket = null;
       socket.onclose = socket.onmessage = null; socket.close();
     }
-    this.rejectPending(); this.transfers.clear(); this.restoreRequest = ''; this.restoringConnection = false;
+    this.rejectPending(); this.transfers.clear();
+    for (const timer of this.transferTimers.values()) clearTimeout(timer);
+    this.transferTimers.clear(); this.discardedTransfers.clear(); this.blockingHistory = '';
+    this.restoreRequest = ''; this.restoringConnection = false;
   }
   private deadline(milliseconds: number) {
     clearTimeout(this.attemptTimer);
@@ -192,6 +198,7 @@ export class DaemonConnection {
     return new Promise<Payload>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
+        this.failHistory(requestId, 'History transfer timed out.');
         // Navigation may already have changed files. Never leave a stale usable
         // history after an incomplete transfer, and never retry the mutation.
         if (navigation) { state.connected = false; this.socket?.close(); this.publish(); }
@@ -220,6 +227,23 @@ export class DaemonConnection {
     this.pending.delete(event.requestId); clearTimeout(pending.timer);
     if (event.type === 'request.failed') pending.reject(new Error(event.error || 'Daemon rejected the request.'));
     else pending.resolve(event);
+  }
+  private finishHistory(requestId: string) {
+    this.transfers.delete(requestId);
+    clearTimeout(this.transferTimers.get(requestId)); this.transferTimers.delete(requestId);
+    if (this.blockingHistory === requestId) this.blockingHistory = '';
+  }
+  private failHistory(requestId: string, message: string) {
+    const blocking = requestId === this.blockingHistory || requestId === this.restoreRequest ||
+      (this.transfers.has(requestId) && requestId === this.navigationRequest);
+    const known = this.transfers.has(requestId);
+    this.finishHistory(requestId);
+    if (known) {
+      this.discardedTransfers.add(requestId);
+      if (this.discardedTransfers.size > 64) this.discardedTransfers.delete(this.discardedTransfers.values().next().value!);
+    }
+    if (blocking) this.disconnected(`${message} Reconnect to restore history before making changes.`, false);
+    else if (known) { this.state.error = message; this.publish(); }
   }
   private background(type: string, fields: Payload = {}) {
     const state = this.state;
@@ -282,6 +306,10 @@ export class DaemonConnection {
       if (event.purpose === 'navigation' && (type !== 'session.attach_started' || event.requestId !== this.navigationRequest ||
           event.sessionId !== this.state.session?.id)) throw new Error('Unexpected undo/redo history transfer.');
       this.transfers.set(event.requestId, new HistoryTransfer(event));
+      this.transferTimers.set(event.requestId, setTimeout(() => {
+        this.settle({ type: 'request.failed', requestId: event.requestId, error: 'History transfer timed out.' });
+        this.failHistory(event.requestId, 'History transfer timed out.');
+      }, 120000));
       if (this.restoringConnection && type === 'session.attach_started' && event.sessionId === this.state.session?.id &&
           event.requestId.startsWith('bridge:restore:')) {
         this.restoreRequest = event.requestId; this.deadline(30000);
@@ -289,16 +317,31 @@ export class DaemonConnection {
       // Refreshing the displayed conversation keeps input available; only a missing or different history blocks it.
       const replacing = event.sessionId !== this.state.session?.id || !this.state.messages.length;
       if (type === 'session.attach_started' && (event.purpose ?? 'page') === 'page' && replacing &&
-          !(this.state.info.implementation_view && event.sessionId === this.state.info.discussion_id)) this.state.restoring = true;
+          !(this.state.info.implementation_view && event.sessionId === this.state.info.discussion_id)) {
+        this.state.restoring = true; this.blockingHistory = event.requestId;
+      }
     } else if (type === 'session.history_chunk' || type === 'btw.chunk') {
+      if (this.discardedTransfers.has(event.requestId)) return;
       const transfer = this.transfers.get(event.requestId);
       if (!transfer) throw new Error('Unknown history transfer.');
-      transfer.append(event);
+      try { transfer.append(event); }
+      catch (error) {
+        this.settle({ type: 'request.failed', requestId: event.requestId, error: String(error) });
+        this.failHistory(event.requestId, String(error));
+      }
+      // Fragments are private staging data, not a new visible history.
+      return;
     } else if (type === 'session.attached' || type === 'btw.finished') {
+      if (this.discardedTransfers.delete(event.requestId)) return;
       const transfer = this.transfers.get(event.requestId);
       if (!transfer) throw new Error('Unknown history completion.');
-      const records = transfer.finish(event);
-      this.transfers.delete(event.requestId);
+      let records: RecordMessage[];
+      try { records = transfer.finish(event); }
+      catch (error) {
+        this.settle({ type: 'request.failed', requestId: event.requestId, error: String(error) });
+        this.failHistory(event.requestId, String(error)); return;
+      }
+      this.finishHistory(event.requestId);
       event = { ...event, records, header: transfer.header };
       if (type === 'btw.finished') {
         const branch = transfer.header.branch;
@@ -393,6 +436,9 @@ export class DaemonConnection {
     else if (type === 'implementation.history') this.state.versions = event.implementations ?? [];
     else if (type === 'request.failed') {
       this.state.error = event.error || 'Request failed.';
+      if (this.transfers.has(event.requestId)) {
+        this.settle(event); this.failHistory(event.requestId, this.state.error); return;
+      }
       if (typeof event.requestId === 'string' && event.requestId.startsWith('bridge:restore:')) {
         this.disconnected(`History could not be restored: ${this.state.error} Reconnect to retry.`, false);
         return;
