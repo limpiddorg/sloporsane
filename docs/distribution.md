@@ -34,6 +34,11 @@ package using version/architecture tags. A versioned multiarchitecture manifest
 joins them. `scripts/bind_web_image.py` binds the tested host archives to that
 manifest's digest before checksums are generated. It only changes
 `sos/_internal/sos_web/WEB_IMAGE`; the tested native binaries remain unchanged.
+The binding step explicitly selects Python 3.12 through uv. Manual runs require
+`tarfile.data_filter` (available in CPython 3.11.4+ and security backports); the
+script refuses to open an archive if that capability is missing, never falling
+back to unfiltered extraction. This is a release-tool prerequisite, not a change
+to the application's Python minimum or standalone installation requirements.
 No floating `latest` tag is selected at runtime. Existing version tags are not
 intentionally overwritten; partial publication may require manual cleanup before
 retrying a failed release. Only image publication jobs receive `packages: write`.

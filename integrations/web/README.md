@@ -69,7 +69,7 @@ For source development and checks:
 export UV_CACHE_DIR="$PWD/build-ai/uv-cache"
 export UV_PROJECT_ENVIRONMENT="$PWD/build-ai/web-venv"
 export PYTHONDONTWRITEBYTECODE=1
-uv sync --project integrations/web --locked --group browser
+uv sync --project integrations/web --locked --group test
 node integrations/web/frontend/tasks.mjs install
 node integrations/web/frontend/tasks.mjs check
 node integrations/web/frontend/tasks.mjs build
@@ -256,21 +256,39 @@ packaged Docker smoke uses the real image, launcher and daemon with only Docker
 on PATH. `--native-only` verifies packaged native binaries without Docker and must
 not be reported as a successful container test.
 
+The optional `test` dependency group adds the HTTP client/server used by native
+transport tests, without Playwright or Chromium. Default unittest discovery runs
+these non-browser checks. The `browser` group includes `test` and adds Playwright;
+its `browser_test_*.py` cases and end-to-end scripts run explicitly. CI runs both
+sets, so separating them does not skip browser coverage.
+
+The gallery exports raw snapshots from `tests/preview/fixtures.py` and renders
+them with production Svelte components. It has no separate Python server,
+navigation protocol, Markdown renderer or mirrored implementation rules to test.
+
+Native and unit checks (no browser installation):
+
 ```sh
+export UV_CACHE_DIR="$PWD/build-ai/uv-cache"
+export UV_PROJECT_ENVIRONMENT="$PWD/build-ai/web-venv"
+export PYTHONDONTWRITEBYTECODE=1
+uv sync --project integrations/web --locked --group test
 node integrations/web/frontend/tasks.mjs install
 node integrations/web/frontend/tasks.mjs check
 node integrations/web/frontend/tasks.mjs build
-node integrations/web/tests/live_protocol.mjs
-node integrations/web/tests/attachments.mjs
-node integrations/web/tests/split_diff.mjs
-node integrations/web/tests/commands.mjs
-node integrations/web/tests/parity.mjs
-node integrations/web/tests/context_usage.mjs
-node integrations/web/tests/native_tree.mjs
+node --test integrations/web/tests/*.mjs
+cmake --build build-ai --target sosd session-fixture sos-web-native --parallel 4
 build-ai/web-venv/bin/python -B -m unittest discover -s integrations/web/tests -v
+```
+
+Browser checks (optional locally, required in CI):
+
+```sh
+uv sync --project integrations/web --locked --group browser
 export PLAYWRIGHT_BROWSERS_PATH="$PWD/build-ai/playwright"
 build-ai/web-venv/bin/python -m playwright install chromium
 cmake --build build-ai --target sosd session-fixture build-tui --parallel 4
+build-ai/web-venv/bin/python -B -m unittest discover -s integrations/web/tests -p 'browser_test_*.py' -v
 build-ai/web-venv/bin/python -B integrations/web/tests/browser_live.py
 build-ai/web-venv/bin/python -B integrations/web/tests/browser_design_system.py
 build-ai/web-venv/bin/python -B integrations/web/tests/browser_smoke.py --native-only
@@ -296,6 +314,10 @@ validation. Screenshots are in `build-ai/web-live-smoke/` and
 `build-ai/web-packaged-smoke/`.
 
 The CI build action runs these checks before publishing its archive artifact.
+Release image binding separately requires `tarfile.data_filter` (CPython 3.11.4+
+or a security backport); the release workflow selects Python 3.12 explicitly.
+This tooling requirement does not raise the application's Python minimum or add
+a Python installation requirement for users of the standalone distribution.
 Local checks do not establish remote CI success. Real external OAuth completion,
 other browsers and OS notification delivery are not covered by the local smoke.
 See [DESIGN.md](DESIGN.md) for the presentation boundaries.

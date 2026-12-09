@@ -1,8 +1,8 @@
-"""Fixture integrity survives retirement of the terminal-host wrappers."""
+"""Gallery snapshot integrity, without a second implementation of UI behavior."""
 
 import unittest
-from preview.presentation_diff import change_zones
 from preview.fixtures import sample_sessions
+from preview.gallery import examples
 
 
 class FixtureTest(unittest.TestCase):
@@ -10,12 +10,14 @@ class FixtureTest(unittest.TestCase):
         samples = sample_sessions()
         self.assertEqual([session.status for session in samples[:4]], ["Idle", "Running", "Running", "Needs attention"])
         implementation = samples[1].implementation
-        zones = change_zones(implementation["steps"][0]["whole"]["diffs"])
-        self.assertEqual(len(zones), 3)
-        self.assertTrue(all(zone.explanation for zone in zones))
-        self.assertTrue(any("def matches" in text for _, text, _ in zones[0].rows))
-        history = samples[0].history()
-        history["messages"].clear()
+        diffs = implementation["steps"][0]["whole"]["diffs"]
+        self.assertEqual(len(diffs), 2)
+        self.assertTrue(all(diff["hunk_explanations"] for diff in diffs))
+        self.assertIn("def matches", diffs[0]["after"])
+        gallery = examples()
+        self.assertEqual([item['id'] for item in gallery], [sample.id for sample in samples])
+        self.assertEqual(gallery[1]['implementation'], implementation)
+        gallery[0]["messages"].clear()
         self.assertTrue(samples[0].messages)
 
     def test_long_slop_history_and_sane_stages_are_independent_samples(self):
@@ -38,9 +40,9 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(corrections.implementation["version_count"], len(corrections.versions) + 1)
         self.assertIn("max(0, limit)", corrections.implementation["steps"][0]["substeps"][0]["diffs"][0]["after"])
         self.assertNotIn("max(0, limit)", corrections.versions[0]["steps"][0]["substeps"][0]["diffs"][0]["after"])
-        zones = change_zones(corrections.implementation["steps"][0]["substeps"][0]["diffs"])
-        self.assertEqual(len(zones), 2)
-        self.assertIn("Clamp negative limits", zones[1].explanation)
+        diff = corrections.implementation["steps"][0]["substeps"][0]["diffs"][0]
+        self.assertEqual(len(diff["hunk_explanations"]), 2)
+        self.assertIn("Clamp negative limits", diff["hunk_explanations"][1])
         self.assertEqual(samples["sane-interrupted"].implementation["status"], "interrupted")
         self.assertEqual(samples["sane-interrupted"].implementation["error"], "")
         self.assertTrue(all(step["whole"]["reviewed"] for step in samples["sane-completed"].implementation["steps"]))

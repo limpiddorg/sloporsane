@@ -1,4 +1,4 @@
-"""Leaving the production page asks natively, then releases its daemon integration."""
+"""Opt-in Playwright checks of native unload confirmation and integration release."""
 
 import asyncio
 import json

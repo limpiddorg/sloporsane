@@ -1,4 +1,8 @@
-"""Bind tested host archives to one immutable, tested multiarchitecture web image."""
+"""Bind tested host archives to one immutable, tested multiarchitecture web image.
+
+Requires tarfile's data filter (backported to CPython 3.11.4); never extract
+without it. Release CI selects Python 3.12 independently of the app's minimum.
+"""
 
 import argparse
 from pathlib import Path
@@ -10,6 +14,8 @@ import tempfile
 def bind(image: str, archive: Path) -> None:
     if not re.fullmatch(r'ghcr\.io/[a-z0-9._/-]+@sha256:[a-f0-9]{64}', image):
         raise ValueError('Expected an immutable GHCR image digest')
+    if not hasattr(tarfile, 'data_filter'):
+        raise RuntimeError('Safe archive extraction requires tarfile.data_filter (CPython 3.11.4+). Update Python before binding a release.')
     with tempfile.TemporaryDirectory(prefix='web-binding-', dir=archive.parent) as directory:
         root = Path(directory)
         with tarfile.open(archive, 'r:gz') as source:
@@ -31,5 +37,8 @@ if __name__ == '__main__':
     parser.add_argument('image')
     parser.add_argument('archives', type=Path, nargs='+')
     args = parser.parse_args()
-    for archive in args.archives:
-        bind(args.image, archive)
+    try:
+        for archive in args.archives:
+            bind(args.image, archive)
+    except RuntimeError as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')

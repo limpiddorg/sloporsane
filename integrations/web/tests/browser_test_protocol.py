@@ -1,4 +1,4 @@
-"""Production browser and native bridge against protocol-7 input, approval and review events."""
+"""Opt-in Playwright tests of production input, approvals, review and reconnection."""
 
 import asyncio
 import json

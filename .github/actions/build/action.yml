@@ -66,15 +66,13 @@ runs:
       run: |
         build-ai/tui-venv/bin/python integrations/tui/run_tests.py -j "$SOS_BUILD_JOBS"
         build-ai/tui-venv/bin/python -B scripts/test_installer.py build-ai/installer-tests
-    - name: Set up browser checks
+    - name: Set up web tests without a browser
       shell: bash
       env:
         UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/build-ai/web-venv
         UV_CACHE_DIR: ${{ github.workspace }}/build-ai/uv-cache
-        PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/build-ai/playwright
       run: |
-        uv sync --project integrations/web --locked --group browser --python 3.12
-        build-ai/web-venv/bin/python -m playwright install --with-deps chromium
+        uv sync --project integrations/web --locked --group test --python 3.12
     - name: Build and smoke-test standalone archive
       shell: bash
       run: |
@@ -88,9 +86,6 @@ runs:
         node integrations/web/frontend/tasks.mjs build
         node --test integrations/web/tests/*.mjs
         build-ai/web-venv/bin/python -B -m unittest discover -s integrations/web/tests
-        build-ai/web-venv/bin/python -B integrations/web/tests/browser_live.py
-        build-ai/web-venv/bin/python -B integrations/web/tests/browser_design_system.py
-        build-ai/web-venv/bin/python -B integrations/web/tests/browser_smoke.py --native-only
         archive=(build-ai/tui/dist/sos-*.tar.gz)
         test "${#archive[@]}" -eq 1
         test -f "${archive[0]}"
@@ -99,7 +94,18 @@ runs:
         cp "${archive[0]}" "build-ai/release/sos-${PLATFORM}.tar.gz"
       env:
         PLATFORM: ${{ inputs.platform }}
+    - name: Browser checks
+      shell: bash
+      env:
+        UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/build-ai/web-venv
         PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/build-ai/playwright
+      run: |
+        uv sync --project integrations/web --locked --group browser --python 3.12
+        build-ai/web-venv/bin/python -m playwright install --with-deps chromium
+        build-ai/web-venv/bin/python -B -m unittest discover -s integrations/web/tests -p 'browser_test_*.py'
+        build-ai/web-venv/bin/python -B integrations/web/tests/browser_live.py
+        build-ai/web-venv/bin/python -B integrations/web/tests/browser_design_system.py
+        build-ai/web-venv/bin/python -B integrations/web/tests/browser_smoke.py --native-only
     - name: Test the actual Docker application
       if: runner.os == 'Linux'
       shell: bash

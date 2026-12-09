@@ -4,8 +4,6 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from difflib import unified_diff
 
-from .view_state import SessionView
-
 
 def message(id, role, text):
     return {"id": id, "role": role, "content": [{"type": "text", "text": text}]}
@@ -30,7 +28,6 @@ class SessionFixture:
     implementation_plan: dict | None = None
     review: list[dict] = field(default_factory=list)
     versions: list[dict] = field(default_factory=list)
-    view: SessionView = field(default_factory=SessionView)
 
     @property
     def branch_id(self):
@@ -48,11 +45,6 @@ class SessionFixture:
                 "implementation_execution": self.implementation is not None,
                 "implementation_plan": self.implementation_plan,
                 "implementation_plan_ready": bool(self.implementation or self.implementation_plan)}
-
-    def history(self):
-        # History widgets may cache details in their records. Do not mutate the fixtures.
-        return {"session": {"id": self.id, "mode": self.mode},
-                "page": {"hasOlder": False, "hasNewer": False}, "messages": deepcopy(self.messages)}
 
 
 def implementation_sample():
@@ -169,8 +161,7 @@ def long_slop_session():
         ("responsiveness", "Now let's compare the heavy screens before optimizing anything.",
          "Measure session selection, scrolling, resizing, and typing rather than only initial startup."),
     ]
-    session = SessionFixture("slop-long", "Slop · Long conversation", mode="slop",
-                             view=SessionView(draft="Let's make the long conversation more responsive.\nKeep the shared TUI behavior."))
+    session = SessionFixture("slop-long", "Slop · Long conversation", mode="slop")
     for turn in range(1, 41):
         topic, request, answer = topics[(turn - 1) % len(topics)]
         prefix = f"slop-{turn}"
@@ -228,18 +219,17 @@ def sane_stages(overview, building):
             "### Substeps\n- Normalize whitespace and case.\n- Bound the returned result list.\n\n"
             "### Validation\nCheck empty input, stable ordering, and zero or negative limits.\n\n"
             "## 2. Check input cases\n\nAdd focused examples without replacing the existing matching strategy.\n\n"
-            "### Validation\nRun the focused search tests and inspect the resulting diff."),
-        view=SessionView(tab="implement", draft="Should a negative limit return an empty list?"))
+            "### Validation\nRun the focused search tests and inspect the resulting diff."))
     planning.messages = [message("sane-planning-user", "user", "Break the objective into small implementation steps."),
         message("sane-planning-answer", "assistant", "The proposed plan is on the right. Discuss it here before starting construction. "
                 "The Implement action is disabled in this preview.")]
 
-    def stage(id, title, status, state, view):
+    def stage(id, title, status, state):
         return SessionFixture(id, title, status,
             messages=[message(id + "-user", "user", "Implement the agreed search behavior in understandable steps."),
                       message(id + "-answer", "assistant", f"This snapshot shows **{title}**. Open Implement to inspect it; no task is executing.")],
             objective=deepcopy(overview.objective), implementation=state,
-            directories=deepcopy(building.directories), view=view)
+            directories=deepcopy(building.directories))
 
     validation_state = implementation_sample()
     validation_state.update(work_step=0, work_substep=2)
@@ -250,16 +240,13 @@ def sane_stages(overview, building):
         "activity": [message("validation-reasoning", "assistant", "Checking whitespace, result order, and the requested limit."),
             {"role": "assistant", "content": [{"type": "tool_call", "callId": "sample-validation", "toolName": "bash",
                 "arguments": {"command": "python -m unittest tests.test_search", "mainCommand": "python"}}]}]}
-    validation = stage("sane-validation", "Sane · Validation", "Running", validation_state,
-                       SessionView(tab="implement", selection=(0, -1)))
+    validation = stage("sane-validation", "Sane · Validation", "Running", validation_state)
 
     review_state = implementation_sample()
     review_state.update(status="waiting", pace="step_by_step", revision=1)
     for part in [review_state["steps"][1]["whole"], *review_state["steps"][1]["substeps"]]:
         part.update(started=False, activity=[])
-    review = stage("sane-review", "Sane · Human review", "Needs attention", review_state,
-                   SessionView(tab="implement", selection=(0, 0), expanded={0}, chat_open=True,
-                               review_draft="Explain the limit behavior before I validate this step."))
+    review = stage("sane-review", "Sane · Human review", "Needs attention", review_state)
     review.review = [message("review-user", "user", "What happens when the limit is negative?"),
         message("review-answer", "assistant", "Python slices would drop trailing results instead of returning none. "
                 "I propose clamping the limit to zero. The original result order and whitespace normalization stay unchanged.")]
@@ -281,8 +268,7 @@ def sane_stages(overview, building):
             diff["patch"] = "".join(unified_diff(original.splitlines(True), diff["after"].splitlines(True),
                                                fromfile="a/src/search.py", tofile="b/src/search.py", n=2))
             diff["hunk_explanations"][1] = "Clamp negative limits to zero while preserving result order."
-    corrections = stage("sane-corrections", "Sane · Corrections", "Needs attention", corrected_state,
-                        SessionView(tab="implement", selection=(0, 0), expanded={0}, diff_index=2))
+    corrections = stage("sane-corrections", "Sane · Corrections", "Needs attention", corrected_state)
     corrections.versions = [dict(deepcopy(review_state), proposed_rework="", status="waiting")]
     corrections.directories['src'].extend([
         {'name': name, 'directory': False} for name in ('config.py', 'formatting.py', 'ranking.py', 'result.py', 'types.py')])
@@ -292,8 +278,7 @@ def sane_stages(overview, building):
 
     interrupted_state = implementation_sample()
     interrupted_state.update(status="interrupted")
-    interrupted = stage("sane-interrupted", "Sane · Interrupted", "Needs attention", interrupted_state,
-                        SessionView(tab="implement", selection=(1, -1)))
+    interrupted = stage("sane-interrupted", "Sane · Interrupted", "Needs attention", interrupted_state)
 
     completed_state = deepcopy(corrected_state)
     completed_state.update(status="completed", work_step=2, review_step=2, version_count=1,
@@ -313,6 +298,5 @@ def sane_stages(overview, building):
         step["validation"] = {"started": True, "complete": True, "activity": [], "duration_ms": 1000}
     for part in [completed_state["steps"][1]["whole"], *completed_state["steps"][1]["substeps"]]:
         part.update(diffs=[case_diff], explanation="A negative limit returns no results.", duration_ms=18000)
-    completed = stage("sane-completed", "Sane · Completed", "Idle", completed_state,
-                      SessionView(tab="implement", conclusion_visible=True))
+    completed = stage("sane-completed", "Sane · Completed", "Idle", completed_state)
     return [discussion, planning, validation, review, corrections, interrupted, completed]
