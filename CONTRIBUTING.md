@@ -262,14 +262,16 @@ old key or generating content: `/api/v1/key` for OpenRouter, `/v1/models` for
 OpenAI. The bounded, cancelable authenticated JSON GET is shared with
 `ModelCatalog` in `providers/provider_http.hpp/.cpp`.
 
-Textual custom providers are named OpenAI-compatible Chat Completions instances:
-`provider.create` discovers `/models` before saving global configuration
-(`custom_providers` in `config.json`) and the optional key separately in
-`auth.json`. Generated `custom-…` IDs are stable; names are used for display.
-`ChatCompletionsProvider` adapts internal Responses items to Chat messages and
-normalizes replies to retain the existing transformers, journal and tool loop,
-without sending a Responses request to the custom server. Capabilities remain
-unknown, with no OpenAI-family filter or imposed reasoning parameter.
+Textual custom providers are named OpenAI-compatible instances. In `/connect`,
+choose `Chat Completions (/chat/completions)` or `Responses (/responses)`.
+Enter the base URL including the API prefix (e.g. `http://localhost:1234/v1`),
+not the generation endpoint. `provider.create` discovers `/models` before
+saving the definition and API type in `config.json.custom_providers`, and the
+optional key separately in `auth.json`. Old definitions default to Chat
+Completions. Generated `custom-…` IDs are stable; names are used for display.
+`CustomProvider` uses the existing Responses format internally and adapts it
+to Chat messages and back only for Chat Completions instances. Capabilities
+remain unknown, with no OpenAI-family filter or imposed reasoning parameter.
 `/model` discovers their models and allows setting the context budget.
 `provider.delete` preserves sessions and rejects deletion of the current provider
 until another has been selected. See

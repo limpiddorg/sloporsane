@@ -5,14 +5,18 @@
 #include "provider_selection.hpp"
 #include "../permissions/permission_manager.hpp"
 #include "../permissions/permission_verifier.hpp"
-#include <agent-runtime/providers/provider.hpp>
+#include <agent-runtime/providers/custom_provider.hpp>
 #include <agent-runtime/providers/provider_auth.hpp>
 #include <agent-runtime/providers/model_catalog.hpp>
 #include <agent-runtime/providers/api_key_validator.hpp>
 
+std::optional<CustomProviderApiType> readCustomProviderApiType(const nlohmann::json& definition);
+const char* customProviderApiTypeName(CustomProviderApiType type);
+
 struct CustomProviderDefinition {
     std::string name;
     std::string baseUrl;
+    CustomProviderApiType apiType;
 };
 
 struct ProviderDescriptor {
@@ -23,6 +27,7 @@ struct ProviderDescriptor {
     std::string name;
     bool custom = false;
     std::string baseUrl;
+    CustomProviderApiType apiType = CustomProviderApiType::CHAT_COMPLETIONS;
 };
 void to_json(nlohmann::json& json, const ProviderDescriptor& provider);
 
@@ -75,7 +80,8 @@ public:
     std::string firstCompatibleModel(const std::string& provider, core::CancellationCheck cancelled) const;
     ConnectedModels listModels(core::CancellationCheck cancelled) const;
     std::vector<ProviderDescriptor> list(const ProviderSelection& selection) const;
-    std::string addCustom(const std::string& name, const std::string& baseUrl, const std::string& key);
+    std::string addCustom(const std::string& name, const std::string& baseUrl, const std::string& key,
+        CustomProviderApiType apiType);
     void deleteCustom(const std::string& id);
     static void validateCustomName(const std::string& name);
     void saveApiKey(const std::string& provider, const std::string& key);

@@ -1,7 +1,6 @@
 #include "provider_connection.hpp"
 #include "../transport/await_future.hpp"
 #include <map>
-#include <agent-runtime/providers/chat_completions_provider.hpp>
 
 void from_json(const nlohmann::json& json, ProviderRequest& request) {
     static const std::map<std::string, ProviderCommand> COMMANDS{
@@ -25,6 +24,7 @@ void from_json(const nlohmann::json& json, ProviderRequest& request) {
             request.name = json.at("name").get<std::string>();
             request.baseUrl = json.at("base_url").get<std::string>();
             request.key = json.value("key", "");
+            request.apiType = readCustomProviderApiType(json);
             break;
         case ProviderCommand::DELETE_CUSTOM: break;
         case ProviderCommand::SELECT: request.model = json.value("model", ""); break;
@@ -135,7 +135,9 @@ asio::awaitable<nlohmann::json> ProviderConnection::handle(const ProviderRequest
 }
 
 nlohmann::json ProviderConnection::listProviders() const {
-    return {{"type", "provider.listed"}, {"providers", providers->list(selection())}};
+    return {{"type", "provider.listed"}, {"providers", providers->list(selection())},
+        {"custom_provider_api_types", {customProviderApiTypeName(CustomProviderApiType::CHAT_COMPLETIONS),
+                                      customProviderApiTypeName(CustomProviderApiType::RESPONSES)}}};
 }
 
 asio::awaitable<nlohmann::json> ProviderConnection::listModels() {
@@ -154,16 +156,17 @@ asio::awaitable<nlohmann::json> ProviderConnection::listModels() {
 
 asio::awaitable<nlohmann::json> ProviderConnection::createCustom(const ProviderRequest& request) {
     requireNoPendingAuthentication();
+    if (!request.apiType) throw std::invalid_argument("API type must be chat_completions or responses");
     ProviderConnections::validateCustomName(request.name);
-    ChatCompletionsProvider::normalizeBaseUrl(request.baseUrl);
+    CustomProvider::normalizeBaseUrl(request.baseUrl);
     if (!cancellation) cancellation = std::make_shared<std::atomic<bool>>(false);
     auto checking = std::async(std::launch::async, [url = request.baseUrl, key = request.key, cancel = cancellation] {
-        return ChatCompletionsProvider::discoverModels(url, key, [cancel] { return cancel->load(); });
+        return CustomProvider::discoverModels(url, key, [cancel] { return cancel->load(); });
     });
     co_await awaitFuture(checking);
     checking.get();
     core::checkCancellation([cancel = cancellation] { return cancel->load(); });
-    const auto id = providers->addCustom(request.name, request.baseUrl, request.key);
+    const auto id = providers->addCustom(request.name, request.baseUrl, request.key, *request.apiType);
     cancellation.reset();
     auto result = listProviders();
     result["created_provider"] = id;
