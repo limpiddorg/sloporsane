@@ -122,12 +122,18 @@ async def smoke(image):
                         async with client.get(origin, timeout=ClientTimeout(total=2)) as response:
                             if response.status == 200:
                                 assert 'Content-Security-Policy' in response.headers
+                                launch_id = response.headers['X-SOS-Web-Launch']
+                                assert launch_id.startswith('sos-web-launch-')
                                 break
                     except (OSError, ClientConnectionError, TimeoutError):
                         pass
                     await asyncio.sleep(.1)
                 else:
                     raise AssertionError('Docker web startup timed out: ' + log_path.read_text())
+                async with asyncio.timeout(5):
+                    while f'SOS Web is ready at {origin}/' not in log_path.read_text():
+                        assert process.returncode is None, log_path.read_text()
+                        await asyncio.sleep(.05)
                 assert not writers, 'Serving assets must not create a daemon integration'
                 async with client.post(origin + '/host/update', json={'type': 'update.status'}, headers={'Origin': origin}) as response:
                     assert response.status == 200
@@ -169,6 +175,7 @@ async def smoke(image):
                 print('Docker image smoke passed: real container, static assets, mutual TLS, Unix protocol, reload, live burst and detached heartbeats.')
                 launch = next((work / 'state/sos/web').glob('launch-*'))
                 container_name = 'sos-web-' + launch.name
+                assert container_name == launch_id
                 # Kill only the attached CLI after HTTP readiness, not the launcher or container.
                 children = await asyncio.create_subprocess_exec('pgrep', '-P', str(process.pid), stdout=asyncio.subprocess.PIPE)
                 stdout, _ = await children.communicate()

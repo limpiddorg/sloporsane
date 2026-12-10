@@ -143,6 +143,7 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
         }
         http::response<http::file_body> response(http::status::ok, 11);
         headers(response);
+        if (target == "/" && !config.launchId.empty()) response.set(LAUNCH_HEADER, config.launchId);
         response.set(http::field::content_type, mime(path));
         boost::system::error_code error;
         response.body().open(path.c_str(), beast::file_mode::scan, error);

@@ -46,6 +46,51 @@ constexpr const char* CONTAINER_REACHABLE_BIND = "0.0.0.0";
 // Docker Desktop and OrbStack forward host.docker.internal to host loopback.
 constexpr const char* CONTAINER_REACHABLE_BIND = "127.0.0.1";
 #endif
+constexpr unsigned FIRST_WEB_PORT = 8000, LAST_WEB_PORT = 8099;
+
+Tcp::endpoint loopback(unsigned short port) { return {net::ip::address_v4::loopback(), port}; }
+
+bool portOccupied(unsigned short port) {
+    net::io_context io;
+    Tcp::acceptor probe(io, Tcp::v4());
+    probe.set_option(Tcp::acceptor::reuse_address(true));
+    boost::system::error_code error;
+    probe.bind(loopback(port), error);
+    if (!error) probe.listen(1, error);
+    if (error == net::error::address_in_use) return true;
+    if (error) throw boost::system::system_error(error, "Cannot check browser port " + std::to_string(port));
+    return false;
+}
+
+net::awaitable<bool> waitForWeb(unsigned short port, std::string host, std::string launchId) {
+    const auto executor = co_await net::this_coro::executor;
+    const auto deadline = std::chrono::steady_clock::now() + 15s;
+    net::steady_timer retry(executor);
+    http::request<http::empty_body> request(http::verb::get, "/", 11);
+    request.set(http::field::host, host);
+    request.keep_alive(false);
+    do {
+        try {
+            beast::tcp_stream stream(executor);
+            stream.expires_after(500ms);
+            co_await stream.async_connect(loopback(port), net::use_awaitable);
+            co_await http::async_write(stream, request, net::use_awaitable);
+            beast::flat_static_buffer<4096> buffer;
+            http::response_parser<http::empty_body> response;
+            response.header_limit(buffer.max_size());
+            co_await http::async_read_header(stream, buffer, response, net::use_awaitable);
+            if (response.get().result() == http::status::ok && response.get()[LAUNCH_HEADER] == launchId) co_return true;
+        } catch (const boost::system::system_error&) {
+            // Docker's loopback forwarding may come up after the attached client.
+        }
+        retry.expires_after(100ms);
+        co_await retry.async_wait(net::use_awaitable);
+    } while (std::chrono::steady_clock::now() < deadline);
+    co_return false;
+}
+
+void browserOpenFailed() { std::cerr << "Could not open the browser. Open the URL above manually.\n"; }
+
 struct CommandResult { int status; std::string output; };
 CommandResult command(const std::vector<std::string>& arguments, std::chrono::seconds timeout = 30s) {
     int descriptors[2];
@@ -127,13 +172,12 @@ std::string dockerImage(const std::string& reference) {
         throw std::runtime_error("Cannot resolve the SOS web image; start Docker Desktop, OrbStack or Docker Engine");
     return found.output;
 }
-}
-int launch(const LaunchConfig& config) {
+// No value means another listener claimed the port and this attempt was cleaned up.
+std::optional<int> launchOnPort(const LaunchConfig& config, unsigned short port, const std::string& image) {
     if (updateActivating()) throw std::runtime_error(updateActivatingMessage());
     const auto workspace = std::filesystem::canonical(config.workspace);
     if (!std::filesystem::is_directory(workspace)) throw std::invalid_argument("Workspace must be a directory");
     const auto socket = std::filesystem::absolute(config.socket).string();
-    const auto image = dockerImage(config.image);
     LaunchDirectory directory;
     createCredentials(directory.path);
     net::io_context io;
@@ -142,7 +186,7 @@ int launch(const LaunchConfig& config) {
         std::filesystem::create_directories(updateState);
         std::filesystem::permissions(updateState, std::filesystem::perms::owner_all);
         std::ofstream output(updateState / "config.json");
-        output << Json{{"version", config.version}, {"workspace", workspace.string()}, {"socket", socket}, {"port", config.port}, {"state", updateState.string()}}.dump();
+        output << Json{{"version", config.version}, {"workspace", workspace.string()}, {"socket", socket}, {"port", port}, {"state", updateState.string()}}.dump();
         output.close();
         if (!output) throw std::runtime_error("Cannot write private update configuration");
         if (config.updateState.empty()) spawnProcess({config.updateHelper.string(), "_web-update", "check", (updateState / "config.json").string()}, -1, true);
@@ -153,9 +197,12 @@ int launch(const LaunchConfig& config) {
     // Linux containers reach the host through the bridge gateway, not host loopback.
     // Both listeners require this launch's client certificate before any operation.
     Relay relay(io, {directory.path / "host", socket, config.daemon, CONTAINER_REACHABLE_BIND});
-    const auto origin = "http://127.0.0.1:" + std::to_string(config.port);
+    const auto host = "127.0.0.1:" + std::to_string(port);
+    const auto origin = "http://" + host;
+    const auto name = "sos-web-" + directory.path.filename().string();
     const Json settings{{"credentials", "/run/sos-web"}, {"assets", "/app/assets"}, {"origin", origin},
-        {"workspace", workspace.string()}, {"relayHost", "host.docker.internal"}, {"relayPort", relay.port()}, {"controlPort", control.port()}};
+        {"launchId", name}, {"workspace", workspace.string()}, {"relayHost", "host.docker.internal"},
+        {"relayPort", relay.port()}, {"controlPort", control.port()}};
     {
         std::ofstream output(directory.path / "client/config.json");
         output << settings.dump();
@@ -163,11 +210,10 @@ int launch(const LaunchConfig& config) {
     }
     const auto mount = (directory.path / "client").string();
     if (mount.find(',') != std::string::npos) throw std::runtime_error("The web state directory cannot contain commas");
-    const auto name = "sos-web-" + directory.path.filename().string();
     std::vector<std::string> arguments{"docker", "create", "--rm", "--init", "--pull", "never", "--name", name,
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "64",
         "--user", std::to_string(getuid()) + ":" + std::to_string(getgid()),
-        "--publish", "127.0.0.1:" + std::to_string(config.port) + ":8000",
+        "--publish", host + ":8000",
         "--mount", "type=bind,src=" + mount + ",dst=/run/sos-web,readonly"};
 #ifdef __linux__
     arguments.insert(arguments.end(), {"--add-host", "host.docker.internal:host-gateway"});
@@ -192,7 +238,24 @@ int launch(const LaunchConfig& config) {
     net::steady_timer creationDeadline(io, 30s);
     creationDeadline.async_wait([&](boost::system::error_code error) { if (!error && creating) { stopping = true; io.stop(); } });
     int exitCode = 0;
-    bool clientExited = false;
+    bool clientExited = false, ready = false;
+    pid_t browser = -1;
+    auto checkReady = [&] {
+        net::co_spawn(io, waitForWeb(port, host, name), [&](std::exception_ptr error, bool served) {
+            if (stopping || clientExited) return;
+            if (error || !served) { exitCode = 1; io.stop(); return; }
+            ready = true;
+            std::cout << "SOS Web is ready at " << origin << "/\nPress Ctrl+C to stop the web container and host relay.\n" << std::flush;
+            if (!config.openBrowser) return;
+            try {
+#ifdef __APPLE__
+                browser = spawnProcess({"open", origin + "/"});
+#else
+                browser = spawnProcess({"xdg-open", origin + "/"});
+#endif
+            } catch (...) { browserOpenFailed(); }
+        });
+    };
     std::function<void()> observe;
     observe = [&] {
         signals.async_wait([&](boost::system::error_code error, int signal) {
@@ -202,6 +265,10 @@ int launch(const LaunchConfig& config) {
                 pid_t child;
                 while ((child = waitpid(-1, &status, WNOHANG)) > 0) {
                     control.childExited(child, status);
+                    if (child == browser) {
+                        browser = -1;
+                        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) browserOpenFailed();
+                    }
                     if (child == dockerClient) {
                         clientExited = true; exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
                         if (creating) {
@@ -210,6 +277,7 @@ int launch(const LaunchConfig& config) {
                             if (creationConfirmed && !stopping) {
                                 dockerClient = spawnProcess({"docker", "start", "--attach", name});
                                 clientExited = false;
+                                checkReady();
                             } else io.stop();
                         } else io.stop();
                     }
@@ -221,7 +289,6 @@ int launch(const LaunchConfig& config) {
     observe();
     net::co_spawn(io, relay.run(), [&](std::exception_ptr error) { if (error) { exitCode = 1; io.stop(); } });
     net::co_spawn(io, control.run(), [&](std::exception_ptr error) { if (error) { exitCode = 1; io.stop(); } });
-    std::cout << "Starting SOS web at " << origin << "\nPress Ctrl+C to stop the web container and host relay.\n" << std::flush;
     io.run();
     // Only the uniquely named container belongs to this launch. Never stop sosd or a TUI.
     bool stopped = false;
@@ -239,7 +306,27 @@ int launch(const LaunchConfig& config) {
         while (waitpid(dockerClient, nullptr, 0) < 0 && errno == EINTR) {}
     }
     directory.retained = !stopped;
+    if (!ready && !stopping) {
+        // A Docker VM can start the container even when another host process owns the port.
+        if (stopped && portOccupied(port)) return std::nullopt;
+        std::cerr << "SOS Web did not become ready on port " << port << ".\n";
+        if (exitCode == 0) exitCode = 1;
+    }
     return exitCode;
+}
+}
+int launch(const LaunchConfig& config) {
+    if (updateActivating()) throw std::runtime_error(updateActivatingMessage());
+    std::string image;
+    for (unsigned port = config.port.value_or(FIRST_WEB_PORT); port <= config.port.value_or(LAST_WEB_PORT); ++port) {
+        if (!portOccupied(port)) {
+            if (image.empty()) image = dockerImage(config.image);
+            if (const auto result = launchOnPort(config, port, image)) return *result;
+        }
+        if (config.port)
+            throw std::runtime_error("Port " + std::to_string(port) + " is already in use. Choose another --port or omit it.");
+    }
+    throw std::runtime_error("No available port from 8000 to 8099. Choose another --port.");
 }
 void prepareWebImage(const std::string& reference) { (void)dockerImage(reference); }
 }

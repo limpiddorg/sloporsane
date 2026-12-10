@@ -40,6 +40,20 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(command[10], '--daemon')
             self.assertTrue(command[11].endswith('/sos_tui/bin/sosd'))
 
+    def test_browser_opens_only_for_interactive_launches_without_opt_out(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build-ai') as temporary:
+            binary = Path(temporary) / 'native'
+            binary.touch(mode=0o700)
+            for stdin, stdout, extra, opens in ((True, True, [], True), (False, True, [], False),
+                                                (True, False, [], False), (True, True, ['--no-open'], False),
+                                                (True, True, ['--update-state', temporary], False)):
+                with patch.dict(os.environ, SOS_WEB_NATIVE=str(binary)), patch('os.execv') as execute, \
+                     patch('sys.stdin.isatty', return_value=stdin), patch('sys.stdout.isatty', return_value=stdout):
+                    main(['--image', 'sos-web:test', *extra])
+                command = execute.call_args.args[1]
+                self.assertEqual('--open-browser' in command, opens)
+                self.assertNotIn('--port', command)
+
     def test_missing_release_image_is_explicit_not_a_floating_latest(self):
         with patch('sos_web.server.IMAGE_FILE', ROOT / 'build-ai/nonexistent-image-reference'), patch('sys.stderr'):
             with self.assertRaises(SystemExit):
