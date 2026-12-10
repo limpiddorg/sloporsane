@@ -60,7 +60,9 @@ class MobileDaemonTest {
                     }
                 } catch (_: TimeoutCancellationException) {
                     val s = current()
-                    fail("$phase timed out: work=${s.work}, historyBusy=${s.historyBusy}, run=${s.implementation.str("status")}, error=${s.implementation.str("error")}")
+                    fail("$phase timed out: work=${s.work}, historyBusy=${s.historyBusy}, run=${s.implementation.str("status")}, " +
+                        "error=${s.implementation.str("error")}, step=${s.implementation.int("work_step")}, " +
+                        "permission=${s.permission.str("tool")}, completed=${s.implementation.items("steps").map { it.obj("whole").flag("complete") }}")
                 }
                 suspend fun turn(prompt: String) {
                     controller.editDraft(prompt)
@@ -148,7 +150,9 @@ class MobileDaemonTest {
                     controller.setMode("slop").join()
                     controller.editDraft("Exercise queued draft")
                     controller.submit()
-                    val queuedSession = await("permission before queuing") { it.permission.isNotEmpty() }.sessionId
+                    val waitingToRun = await("permission before queuing") { it.permission.isNotEmpty() }
+                    val queuedSession = waitingToRun.sessionId
+                    val queuedPermission = waitingToRun.permission.str("permissionId")
                     controller.editDraft("Unsent queued follow-up")
                     controller.submit()
                     assertEquals("Unsent queued follow-up", current().queued?.text)
@@ -159,8 +163,12 @@ class MobileDaemonTest {
                     assertEquals("Unsent queued follow-up", current().draft.text)
                     assertNull(current().queued)
                     assertFalse(Files.exists(root.resolve("workspace/queued-fixture.txt")))
-                    yield()
-                    controller.ask("session.list")
+                    assertEquals(queuedPermission, current().permission.str("permissionId"))
+                    assertTrue(current().busy)
+                    controller.cancel().join()
+                    val stopped = withTimeout(12_000) { controller.state.first { !it.busy } }
+                    assertEquals("Execution cancelled", stopped.failure)
+                    controller.clearError()
                     controller.freshSession()
 
                     for (pace in listOf("step_by_step", "everything")) {

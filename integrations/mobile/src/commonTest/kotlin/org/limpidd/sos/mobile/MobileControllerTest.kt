@@ -12,6 +12,42 @@ import kotlin.test.*
 
 class MobileControllerTest {
     @Test
+    fun savingModelAndContextKeepsTheConversationAndDraft() = runTest {
+        withController { controller, (wire) ->
+            val message = connectSession(controller, wire)
+            controller.editDraft("Unsent draft")
+            val target = controller.state.value
+            val model = obj("provider" to "custom-fixture", "model" to "fixture-model", "max_context" to 128_000)
+            val update = obj("provider" to "custom-fixture", "model" to "fixture-model", "context_limit" to 75_321, "reasoning" to "high")
+            val saving = async { controller.selectModel(target, model, 75_321L) }
+            runCurrent()
+            val request = wire.take("model.select")
+            assertEquals("custom-fixture", request.str("provider"))
+            assertEquals("fixture-model", request.str("model"))
+            assertEquals(75_321L, request.long("context_limit"))
+            assertFalse(saving.isCompleted)
+            wire.reply(request, "model.selected", "info" to update)
+            assertEquals("model.selected", saving.await().kind)
+            with(controller.state.value) {
+                assertEquals("s1", sessionId)
+                assertEquals(listOf(message), records)
+                assertEquals("Unsent draft", draft.text)
+                assertEquals(75_321L, info.long("context_limit"))
+                assertEquals("high", info.str("reasoning"))
+            }
+
+            val clearing = async { controller.selectModel(controller.state.value, model, null) }
+            runCurrent()
+            val reset = wire.take("model.select")
+            assertFalse("context_limit" in reset)
+            wire.reply(reset, "model.selected", "info" to obj("context_limit" to null))
+            clearing.await()
+            assertNull(controller.state.value.info.long("context_limit"))
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun reattachesToLivePermissionWithoutResubmittingOrLosingDrafts() = runTest {
         withController(connectionCount = 2) { controller, (first, second) ->
             val sent = firstMessage(controller, first)

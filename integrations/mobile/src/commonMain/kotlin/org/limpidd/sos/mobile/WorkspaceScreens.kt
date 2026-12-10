@@ -1,13 +1,19 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.painterResource
+import org.limpidd.sos.mobile.resources.Res
+import org.limpidd.sos.mobile.resources.logomark_white
 
 @Composable
 internal fun ConnectionsScreen(state: MobileState, controller: MobileController, home: () -> Unit) {
@@ -17,11 +23,12 @@ internal fun ConnectionsScreen(state: MobileState, controller: MobileController,
         controller.connect(name, url, token) { editing = null; home() }
     }
     ScreenColumn {
-        Section("Daemon connections", "The daemon stores your sessions and runs tools on its host. This app does not start a local daemon.")
+        Muted("The daemon stores your sessions and runs tools on its host. This app does not start a local daemon.")
         if (state.connecting) {
             Progress(state.connectionLabel)
             TextButton(onClick = controller::cancelConnect) { Text("Cancel connection") }
         }
+        if (state.endpoints.saved.isEmpty()) Muted("No daemons saved yet.")
         for (endpoint in state.endpoints.saved.sortedBy { it.name.lowercase() }) key(endpoint.url) {
             val active = state.connected && state.endpoint == endpoint.url
             Panel {
@@ -46,7 +53,7 @@ internal fun ConnectionsScreen(state: MobileState, controller: MobileController,
             Column(Modifier.heightIn(max = 410.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Field("Connection name", name, { name = it })
                 // The URL is the credential identity; a different server is a different profile.
-                if (existing) Muted(endpoint.url) else Field("wss://host/sos", url, { url = it })
+                if (existing) Muted(endpoint.url) else Field("Daemon URL", url, { url = it })
                 Field(if (existing) "New token (optional)" else "Daemon token", token, { token = it }, secret = true)
                 Muted("The token is stored separately from the connection profile after a successful handshake.")
                 if (state.connecting) Progress("Connecting…")
@@ -66,65 +73,53 @@ internal fun ConnectionsScreen(state: MobileState, controller: MobileController,
 }
 
 @Composable
-internal fun SessionsScreen(state: MobileState, controller: MobileController, fresh: () -> Unit, home: () -> Unit) {
+internal fun ConversationsDrawer(open: Boolean, state: MobileState, controller: MobileController,
+                                 daemon: () -> Unit, fresh: () -> Unit, select: (Record) -> Unit) {
     val listing = remember(state.endpoint) { LoadState<Record>() }
-    val attach = remember { LoadState<Unit>() }
     val scope = rememberCoroutineScope()
-    var filter by remember { mutableStateOf("") }
-    var selection by remember(state.endpoint) { mutableStateOf<Record?>(null) }
     suspend fun refresh() = listing.run { controller.ask("session.list") }
-    LaunchedEffect(state.endpoint, state.connected, state.historyBusy) { if (state.connected && !state.historyBusy) refresh() }
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Section("Resume a session", "Preview the last user request without opening the session.")
-        FlowActions {
-            Button(onClick = fresh, enabled = state.connected && !state.busy && !state.constructing && !state.archive && !state.historyBusy) { Text("New session") }
-            TextButton(onClick = { scope.launch { refresh() } }, enabled = state.connected && !state.historyBusy && !listing.busy) { Text("Refresh") }
+    LaunchedEffect(open, state.endpoint, state.connected) { if (open && state.connected) refresh() }
+    val canStartNew = !state.busy && !state.historyBusy && if (state.connected) {
+        state.canCompose || state.unavailableSession.isNotEmpty()
+    } else state.sessionId.isEmpty() && state.unavailableSession.isEmpty()
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            Image(painterResource(Res.drawable.logomark_white), contentDescription = "SOS", modifier = Modifier.size(52.dp, 24.dp))
+            TextButton(onClick = daemon, shape = CompactShape) { Text("Daemon") }
         }
-        Field("Search title or workspace", filter, { filter = it })
-        if (listing.busy || state.historyBusy) Progress(if (state.historyBusy) "Opening session…" else "Loading sessions…")
-        Failure(listing.error)
-        Failure(attach.error)
-        val sessions = listing.value?.items("sessions").orEmpty().filter { item ->
-            listOf(item.str("title"), item.str("workspace"), item.str("id")).any { it.contains(filter.trim(), ignoreCase = true) }
+        val name = state.endpoints.saved.firstOrNull { it.url == state.endpoint }?.name
+        if (state.connected && name != null) Muted(name, Modifier.padding(horizontal = 12.dp))
+        TextButton(onClick = fresh, modifier = Modifier.fillMaxWidth(), enabled = canStartNew, shape = CompactShape) {
+            Text("New", Modifier.weight(1f))
         }
-        if (listing.value != null && sessions.isEmpty()) Muted("No matching sessions.")
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(sessions, key = { it.str("id") }) { item ->
-                Panel {
-                    Section(item.str("title").ifBlank { "Untitled conversation" }, item.str("workspace"))
-                    AgentContext(item)
-                    FlowActions {
-                        if (item.str("id") in listOf(state.sessionId, state.discussionId)) Muted("Current session")
-                        TextButton(onClick = { selection = item }, enabled = state.connected && !state.historyBusy) { Text("Preview") }
-                    }
+        if (open) Failure(state.failure, controller::clearError)
+        if (state.historyBusy) Progress("Opening conversation…")
+        else if (listing.busy) Progress("Loading conversations…")
+        if (state.connected && listing.error.isNotEmpty()) {
+            Failure(listing.error)
+            TextButton(onClick = { scope.launch { refresh() } }, enabled = !listing.busy) { Text("Retry") }
+        }
+        val sessions = remember(listing.value) {
+            listing.value?.items("sessions").orEmpty().sortedByDescending { it.long("updatedAt") ?: it.long("createdAt") ?: 0L }
+        }
+        Muted("Recents", Modifier.padding(start = 12.dp, top = 8.dp))
+        when {
+            !state.connected -> Muted("Connect a daemon to see conversations.")
+            listing.value != null && sessions.isEmpty() -> Muted("No conversations yet.")
+            else -> LazyColumn(Modifier.weight(1f)) {
+                items(sessions, key = { it.str("id") }) { item ->
+                    NavigationDrawerItem(
+                        label = { Text(item.str("title").ifBlank { "Untitled conversation" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        selected = item.str("id") in listOf(state.sessionId, state.discussionId),
+                        onClick = { if (!state.historyBusy) select(item) },
+                         modifier = Modifier.height(44.dp), shape = CompactShape,
+                         colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = SelectedSurface,
+                            selectedTextColor = MaterialTheme.colorScheme.onSurface),
+                    )
                 }
             }
         }
-    }
-    selection?.let { item ->
-        val id = item.str("id")
-        val preview = remember(id) { LoadState<Record>() }
-        LaunchedEffect(id, state.connected) {
-            if (state.connected) preview.run {
-                controller.ask("session.preview", "sessionId" to id).also { require(it.str("sessionId") == id) { "Unexpected session preview." } }
-            }
-        }
-        AlertDialog(onDismissRequest = { if (!attach.busy) selection = null }, title = { Text(item.str("title").ifBlank { "Session preview" }) }, text = {
-            Column(Modifier.heightIn(max = 410.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Muted(item.str("workspace"))
-                if (preview.busy) Progress("Loading request…")
-                preview.value?.let { Markdown(it.str("text").ifBlank { "No user request yet." }) }
-                Failure(preview.error)
-                Failure(attach.error)
-                if (state.busy && state.discussionId != id) Muted("Switching sessions may stop work in this conversation.")
-                if (attach.busy) Progress("Opening session…")
-            }
-        }, confirmButton = {
-            Button(onClick = {
-                if (id == state.discussionId || id == state.sessionId) home()
-                else controller.task { attach.run { controller.attach(id); home() } }
-            }, enabled = state.connected && !state.historyBusy && !attach.busy) { Text("Open session") }
-        }, dismissButton = { TextButton(onClick = { selection = null }, enabled = !attach.busy) { Text("Back") } })
     }
 }
 

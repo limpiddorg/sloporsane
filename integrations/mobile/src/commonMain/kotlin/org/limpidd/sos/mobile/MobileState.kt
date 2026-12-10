@@ -129,7 +129,7 @@ internal data class MobileState(
     val latest get() = !page.flag("hasNewer")
 }
 
-internal val nativeCommands = setOf("/daemon", "/new", "/resume", "/connect", "/model", "/permissions", "/mcps", "/worktree", "/btw", "/recap", "/compact", "/undo", "/redo")
+internal val nativeCommands = setOf("/daemon", "/new", "/resume", "/connect", "/model", "/permissions", "/mcps", "/worktree", "/btw", "/recap", "/compact", "/undo", "/redo", "/about")
 
 internal fun skillChain(text: String, catalog: List<Record>): List<Record> {
     val leading = leadingSkills(text, catalog)

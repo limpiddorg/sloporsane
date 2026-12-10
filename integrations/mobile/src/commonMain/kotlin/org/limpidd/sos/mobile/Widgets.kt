@@ -24,19 +24,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,26 +53,33 @@ import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.parser.MarkdownParser
 
 internal val Sand = Color(0xFFE9C46A)
-internal val Mint = Color(0xFF81D8B1)
-internal val Rose = Color(0xFFFF839A)
+internal val Mint = Color(0xFF8AD4A1)
+internal val Rose = Color(0xFFEBA4BB)
 internal val Sky = Color(0xFF9BC8FF)
 internal val Coral = Color(0xFFF4A38A)
 internal val Lagoon = Color(0xFF81D8D0)
-internal val Slate = Color(0xFF242D35)
-internal val Ink = Color(0xFF101619)
+internal val Slate = Color(0xFF242A31)
+internal val Ink = Color(0xFF101215)
+internal val SaneModeColor = Color(0xFF05B07D)
+internal val SlopModeColor = Color(0xFFF51D53)
+internal val WorkspaceBottom = Color(0xFF222626)
+internal val Control = Color(0xFF303A48)
+internal val CompactShape = RoundedCornerShape(10.dp)
+internal val SelectedSurface = Color(0xFF343A41)
 
 internal val SosColors = darkColorScheme(
-    primary = Mint, onPrimary = Color(0xFF08251C), primaryContainer = Color(0xFF16352D), onPrimaryContainer = Mint,
+    primary = Color(0xFFE6EDF3), onPrimary = Ink, primaryContainer = Slate, onPrimaryContainer = Color(0xFFE6EDF3),
     secondary = Sky, secondaryContainer = Color(0xFF233952), onSecondaryContainer = Sky,
-    tertiary = Sand, background = Color(0xFF161C20), surface = Color(0xFF161C20), surfaceVariant = Slate,
-    onSurface = Color(0xFFE6EDF3), onSurfaceVariant = Color(0xFFB4C0CA), error = Rose,
+    tertiary = Sand, background = Color(0xFF181B1B), surface = Color(0xFF181B1B), surfaceVariant = Slate,
+    surfaceContainer = Slate, surfaceContainerHigh = Slate, surfaceContainerHighest = Control,
+    onSurface = Color(0xFFE6EDF3), onSurfaceVariant = Color(0xFFB2BFCC), error = Rose,
     errorContainer = Color(0xFF421F2C), onErrorContainer = Color(0xFFFFD8E0), outline = Color(0xFF8595A5),
 )
 
 @Composable
 internal fun Panel(modifier: Modifier = Modifier, color: Color = Slate, content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = color) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    Surface(modifier.fillMaxWidth(), shape = CompactShape, color = color) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 }
 
@@ -80,6 +92,42 @@ internal fun Section(title: String, subtitle: String = "") {
 @Composable
 internal fun Muted(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+internal fun LeadingEllipsisText(text: String, modifier: Modifier = Modifier, style: TextStyle = LocalTextStyle.current,
+                                 color: Color = Color.Unspecified) {
+    // Compose's Skia backend renders StartEllipsis as EndEllipsis in this version.
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+        val width = constraints.maxWidth
+        val visible = remember(text, width, style, measurer) {
+            val singleLine = text.replace('\n', ' ').replace('\r', ' ')
+            leadingEllipsis(singleLine) { candidate ->
+                !measurer.measure(candidate, style = style, softWrap = false, maxLines = 1,
+                    constraints = Constraints(maxWidth = width)).hasVisualOverflow
+            }
+        }
+        Text(visible, Modifier.clearAndSetSemantics { this.text = AnnotatedString(text) },
+            color = color, style = style, maxLines = 1, softWrap = false)
+    }
+}
+
+internal fun leadingEllipsis(text: String, fits: (String) -> Boolean): String {
+    if (fits(text) || text.isEmpty()) return text
+
+    fun suffix(start: Int): String {
+        val boundary = if (start < text.length && text[start].isLowSurrogate()) start + 1 else start
+        return "…" + text.substring(boundary)
+    }
+
+    var low = 1
+    var high = text.length
+    while (low < high) {
+        val mid = low + (high - low) / 2
+        if (fits(suffix(mid))) high = mid else low = mid + 1
+    }
+    return suffix(low)
 }
 
 @Composable
@@ -114,7 +162,7 @@ internal fun Folding(title: String, caption: String = "", enabled: Boolean = tru
                 Text(title, color = color, style = MaterialTheme.typography.bodyMedium)
                 if (caption.isNotBlank()) Muted(caption)
             }
-            if (enabled) Text(if (expanded) "−" else "+", color = color, fontSize = 20.sp)
+            if (enabled) Chevron(color, if (expanded) 180f else 0f)
         }
         if (expanded) Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
