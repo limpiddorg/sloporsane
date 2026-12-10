@@ -23,7 +23,8 @@ def port_number(value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Run the SOS web container with the shared local sosd. Requires a local Docker engine.')
-    parser.add_argument('--port', type=port_number, default=8000, help='Loopback browser port (default: 8000)')
+    parser.add_argument('--port', type=port_number, help='Require this loopback port (default: first available from 8000 to 8099)')
+    parser.add_argument('--no-open', action='store_true', help='Do not open the browser automatically')
     parser.add_argument('--socket', default='/tmp/sosd.sock', help='Shared sosd Unix socket on the host')
     parser.add_argument('--workspace', type=Path, default=Path.cwd(), help='Host launch workspace')
     parser.add_argument('--image', help='Explicit image override for development; releases use their pinned GHCR digest')
@@ -43,9 +44,13 @@ def main(argv=None):
             raise ValueError('Workspace must be a directory.')
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    command = [str(binary), 'launch', '--image', image, '--port', str(args.port),
-               '--socket', str(Path(args.socket).absolute()), '--workspace', str(workspace),
-                '--daemon', str(BUNDLED_DAEMON.resolve())]
+    command = [str(binary), 'launch', '--image', image]
+    if args.port is not None:
+        command.extend(['--port', str(args.port)])
+    command.extend(['--socket', str(Path(args.socket).absolute()), '--workspace', str(workspace),
+                    '--daemon', str(BUNDLED_DAEMON.resolve())])
+    if not args.no_open and not args.update_state and sys.stdin.isatty() and sys.stdout.isatty():
+        command.extend(['--open-browser', 'true'])
     from sos_tui.updates import VERSION, stable_version
     from sos_web.updates import WEB_UPDATES_VERIFIED
     if getattr(sys, 'frozen', False) and stable_version(VERSION) is not None and not args.image:

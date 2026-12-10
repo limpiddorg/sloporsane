@@ -24,8 +24,9 @@ Available for **macOS 15+ (Apple Silicon)** and **Linux x86_64 (glibc 2.39+)**.
 
 Then run `sos` and use `/connect` to set up your model provider.
 
-For the local browser interface, start your local Docker engine, run `sos web`
-from your project and open http://127.0.0.1:8000/. One GHCR image serves the webapp;
+For the local browser interface, start your local Docker engine and run `sos web`
+from your project. SOS prints the ready URL and opens it in interactive terminals
+unless you pass `--no-open`. One GHCR image serves the web app;
 a native host relay reaches the same Unix daemon, sessions and credentials as the
 terminal interface. Plain `sos` does not require Docker. See
 [the web integration](integrations/web/README.md) for launch and development options.

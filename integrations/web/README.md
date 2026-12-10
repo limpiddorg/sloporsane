@@ -15,11 +15,16 @@ development gallery, outside the installed package.
 From the project you want to work on:
 
 ```sh
-sos web --port 8000
+sos web
 ```
 
-Open **http://127.0.0.1:8000/**. Plain `sos` still launches the Textual interface
-without requiring Docker. `sos web` requires a running local Docker engine
+SOS starts at the first available loopback port from 8000 to 8099. An explicit
+`--port PORT` requires that exact port and fails if it is in use. Once its own
+web app is responding, SOS prints the URL and opens the default browser from
+an interactive terminal. Use `--no-open` to open the printed URL yourself.
+
+Plain `sos` still launches the Textual interface without requiring Docker.
+`sos web` requires a running local Docker engine
 (Docker Desktop, OrbStack or Docker Engine), and starts one container from
 `ghcr.io/limpiddorg/sos-web`, pinned to the release's multiarchitecture digest.
 The image contains the Svelte assets and a native C++ server/proxy, not Python,

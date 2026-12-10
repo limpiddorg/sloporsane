@@ -27,6 +27,7 @@ constexpr std::size_t MAX_QUEUE_BYTES = 32 * 1024 * 1024;
 constexpr std::size_t MAX_BROWSER_QUEUE_FRAMES = 1024;
 constexpr std::size_t MAX_INTEGRATIONS = 32;
 constexpr auto IO_TIMEOUT = 5s;
+constexpr std::string_view LAUNCH_HEADER = "X-SOS-Web-Launch";
 constexpr int MAX_JSON_DEPTH = 128;
 
 inline void close(Tls& stream) {

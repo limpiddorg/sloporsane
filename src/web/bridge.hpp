@@ -18,6 +18,7 @@ struct WebConfig {
     unsigned short controlPort = 0;
     // A page unload may be a reload: keep its integration briefly for the same tab.
     std::chrono::milliseconds unloadGrace = 10s;
+    std::string launchId = {};
 };
 // Typed projections of the protocol fields owned by the bridge. The remaining
 // daemon document is retained verbatim for forwarding, never used as local state.

@@ -1,9 +1,11 @@
 """Unit-test Docker orchestration with a command recorder, not a container substitute."""
 
+import errno
 import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -66,7 +68,7 @@ else:
 
     def start_launcher(self, log, ready='running'):
         process = subprocess.Popen([str(native_binary()), 'launch', '--image', 'sos-web:test',
-                                    '--workspace', str(self.directory), '--socket', str(self.directory / 's.sock')],
+                                     '--workspace', str(self.directory), '--socket', str(self.directory / 's.sock')],
                                    env=self.env, stdout=log, stderr=log)
         def stop():
             if process.poll() is None:
@@ -86,7 +88,6 @@ else:
             commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
             run = next(command for command in commands if command[0] == 'create')
             self.assertEqual(run.count('--mount'), 1)
-            self.assertEqual(run[run.index('--publish') + 1], '127.0.0.1:8000:8000')
             self.assertEqual(run[run.index('--pull') + 1], 'never')
             self.assertIn('--read-only', run)
             self.assertIn('no-new-privileges', run)
@@ -96,7 +97,9 @@ else:
             self.assertEqual(set(path.name for path in credentials.iterdir()), {'cert.pem', 'key.pem', 'ca.pem', 'config.json'})
             self.assertEqual((credentials / 'key.pem').stat().st_mode & 0o777, 0o600)
             self.assertEqual(credentials.stat().st_mode & 0o777, 0o700)
-            self.assertEqual(json.loads((credentials / 'config.json').read_text())['workspace'], str(self.directory))
+            config = json.loads((credentials / 'config.json').read_text())
+            self.assertEqual(config['workspace'], str(self.directory))
+            self.assertEqual(run[run.index('--publish') + 1], config['origin'].removeprefix('http://') + ':8000')
             self.assertFalse((self.directory / 's.sock').exists(), 'No authenticated client has asked for a daemon yet')
             process.terminate()
             self.assertEqual(process.wait(timeout=15), 0)
@@ -106,6 +109,26 @@ else:
             self.assertEqual(stop[-1], run[run.index('--name') + 1])
             self.assertEqual(sum(command[0] == 'create' for command in commands), 1)
             self.assertEqual(sum(command[0] == 'start' for command in commands), 1)
+
+    def test_busy_port_is_rejected_if_explicit_and_skipped_by_default(self):
+        with socket.socket() as occupied, (self.directory / 'launcher.log').open('w') as log:
+            try:
+                occupied.bind(('127.0.0.1', 8000))
+                occupied.listen()
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+            result = subprocess.run([str(native_binary()), 'launch', '--image', 'sos-web:test', '--port', '8000'],
+                                    env=self.env, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Port 8000 is already in use', result.stderr)
+            self.assertFalse(self.commands.exists())
+            process = self.start_launcher(log)
+            launch = next((self.directory / 'state/sos/web').glob('launch-*'))
+            port = int(json.loads((launch / 'client/config.json').read_text())['origin'].rsplit(':', 1)[1])
+            self.assertIn(port, range(8001, 8100))
+            process.terminate()
+            self.assertEqual(process.wait(timeout=15), 0)
 
     def test_closing_the_terminal_stops_the_container(self):
         with (self.directory / 'launcher.log').open('w') as log:
@@ -163,7 +186,8 @@ else:
     def test_successful_client_exit_still_requires_container_shutdown(self):
         result = subprocess.run([str(native_binary()), 'launch', '--image', 'sos-web:test', '--workspace', str(self.directory)],
                                 env=dict(self.env, CLIENT_EXIT='0'), capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('SOS Web did not become ready', result.stderr)
         self.assertFalse((self.directory / 'container').exists())
         self.assertEqual(list((self.directory / 'state/sos/web').iterdir()), [])
         self.assertTrue(any(json.loads(line)[0] == 'stop' for line in self.commands.read_text().splitlines()))

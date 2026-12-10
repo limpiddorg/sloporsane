@@ -59,7 +59,8 @@ int main(int argc, char** argv) {
         config.socket = take(arguments, "--socket", "/tmp/sosd.sock");
         config.daemon = take(arguments, "--daemon");
         config.workspace = take(arguments, "--workspace", std::filesystem::current_path().string());
-        config.port = port(take(arguments, "--port", "8000"));
+        if (arguments.contains("--port")) config.port = port(take(arguments, "--port"));
+        config.openBrowser = take(arguments, "--open-browser") == "true";
         config.updateHelper = take(arguments, "--update-helper");
         config.updateState = take(arguments, "--update-state");
         config.version = take(arguments, "--version", "dev");
@@ -89,6 +90,7 @@ int main(int argc, char** argv) {
         config.port = port(std::to_string(settings.value("port", 8000)));
         config.controlPort = port(std::to_string(settings.value("controlPort", 0)), true);
         config.unloadGrace = std::chrono::milliseconds(settings.value("unloadGraceMs", 10000));
+        config.launchId = settings.value("launchId", "");
         server = std::make_unique<WebServer>(io, std::move(config));
         net::co_spawn(io, server->run(), [&](std::exception_ptr error) {
             if (error && !stopping) { exitCode = 1; io.stop(); }

@@ -18,6 +18,7 @@ import test_docker_launcher
 class HostControlTest(test_docker_launcher.DockerLauncherTest):
     # Inherit the same isolated command recorder, not its unrelated test cases.
     test_one_private_container_and_cleanup_without_touching_shared_daemon = None
+    test_busy_port_is_rejected_if_explicit_and_skipped_by_default = None
     test_remote_docker_is_rejected_before_provisioning_or_startup = None
     test_failed_container_start_does_not_block_later_updates = None
     test_closing_the_terminal_stops_the_container = None
