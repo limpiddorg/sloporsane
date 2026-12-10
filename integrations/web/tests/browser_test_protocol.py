@@ -48,6 +48,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.page.goto(self.native.public_url)
         await expect(self.page.get_by_label('Discussion draft', exact=True)).to_be_enabled()
         await self.emit({'type': 'session.created', 'session': self.session})
+        await expect(self.page).to_have_title('[Running] Bash prompt test · SOS')
 
     async def asyncTearDown(self):
         self.assertEqual(self.errors, [])
@@ -546,7 +547,6 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='Remove planning.txt', exact=True)).to_be_visible()
 
     async def test_first_message_acknowledgement_keeps_subsequent_typing(self):
-        await expect(self.page).to_have_title('Bash prompt test · SOS')
         await self.emit({'type': 'session.reset', 'info': {}})
         await expect(self.page).to_have_title('New session · SOS')
         draft = self.page.get_by_label('Discussion draft', exact=True)
