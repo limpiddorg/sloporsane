@@ -3,14 +3,28 @@
 #include <agent-runtime/providers/openai_provider.hpp>
 #include <agent-runtime/providers/openrouter_provider.hpp>
 #include <agent-runtime/providers/openai_oauth.hpp>
-#include <agent-runtime/providers/chat_completions_provider.hpp>
 #include <openssl/rand.h>
+
+const char* customProviderApiTypeName(CustomProviderApiType type) {
+    return type == CustomProviderApiType::RESPONSES ? "responses" : "chat_completions";
+}
+
+std::optional<CustomProviderApiType> readCustomProviderApiType(const nlohmann::json& definition) {
+    const auto type = definition.find("api_type");
+    if (type == definition.end()) return CustomProviderApiType::CHAT_COMPLETIONS;
+    for (const auto api : {CustomProviderApiType::CHAT_COMPLETIONS, CustomProviderApiType::RESPONSES})
+        if (*type == customProviderApiTypeName(api)) return api;
+    return std::nullopt;
+}
 
 void to_json(nlohmann::json& json, const ProviderDescriptor& provider) {
     json = {{"id", provider.id}, {"connected", provider.connected}, {"model", provider.model}};
     json["name"] = provider.name.empty() ? provider.id : provider.name;
     json["custom"] = provider.custom;
-    if (provider.custom) json["base_url"] = provider.baseUrl;
+    if (provider.custom) {
+        json["base_url"] = provider.baseUrl;
+        json["api_type"] = customProviderApiTypeName(provider.apiType);
+    }
     json["auth_method"] = provider.method ? nlohmann::json(authMethodName(*provider.method)) : nlohmann::json(nullptr);
 }
 
@@ -178,7 +192,7 @@ std::unique_ptr<Provider> ProviderConnections::create(const std::string& provide
     validateProviderId(provider);
     if (provider.starts_with("custom-")) {
         const auto definition = customDefinition(provider);
-        return std::make_unique<ChatCompletionsProvider>(definition.baseUrl, customKey(provider), definition.name);
+        return std::make_unique<CustomProvider>(definition.baseUrl, customKey(provider), definition.name, definition.apiType);
     }
     if (provider == "openai") return std::make_unique<OpenAIProvider>(std::make_shared<OpenAIProviderAuth>(auth));
     return std::make_unique<OpenRouterProvider>(std::make_shared<OpenRouterProviderAuth>(auth));
@@ -203,7 +217,7 @@ void ProviderConnections::requireAuth(const std::string& provider) const {
 
 std::string ProviderConnections::firstCompatibleModel(const std::string& provider, core::CancellationCheck cancelled) const {
     if (provider.starts_with("custom-"))
-        return ChatCompletionsProvider::discoverModels(customDefinition(provider).baseUrl, customKey(provider), cancelled).front().id;
+        return CustomProvider::discoverModels(customDefinition(provider).baseUrl, customKey(provider), cancelled).front().id;
     const auto authorization = authorize(provider, cancelled);
     return catalog.firstCompatibleModel(provider, authorization, std::move(cancelled));
 }
@@ -237,7 +251,7 @@ ConnectedModels ProviderConnections::listModels(core::CancellationCheck cancelle
         if (!provider.custom) continue;
         core::checkCancellation(cancelled);
         try {
-            for (const auto& model : ChatCompletionsProvider::discoverModels(provider.baseUrl, customKey(provider.id), cancelled))
+            for (const auto& model : CustomProvider::discoverModels(provider.baseUrl, customKey(provider.id), cancelled))
                 result.models.push_back({provider.id, model.id, AuthMethod::API_KEY, {}, model.imageInput, provider.name});
         } catch (const core::Cancelled&) { throw; }
         catch (const std::exception& error) { result.errors.push_back({provider.name, error.what()}); }
@@ -260,7 +274,7 @@ std::vector<ProviderDescriptor> ProviderConnections::list(const ProviderSelectio
         if (!id.starts_with("custom-")) throw std::runtime_error("Invalid custom provider ID");
         const auto custom = parseCustomDefinition(definition);
         result.push_back({id, true, selection.provider == id ? selection.model : "", AuthMethod::API_KEY,
-            custom.name, true, custom.baseUrl});
+            custom.name, true, custom.baseUrl, custom.apiType});
     }
     std::sort(result.begin() + 2, result.end(), [](const auto& a, const auto& b) {
         return a.name < b.name;
@@ -277,8 +291,10 @@ CustomProviderDefinition ProviderConnections::customDefinition(const std::string
 }
 
 CustomProviderDefinition ProviderConnections::parseCustomDefinition(const nlohmann::json& definition) {
+    const auto apiType = readCustomProviderApiType(definition);
+    if (!apiType) throw std::invalid_argument("Invalid API type in custom provider configuration");
     CustomProviderDefinition result{definition.at("name").get<std::string>(),
-        ChatCompletionsProvider::normalizeBaseUrl(definition.at("base_url").get<std::string>())};
+        CustomProvider::normalizeBaseUrl(definition.at("base_url").get<std::string>()), *apiType};
     validateCustomName(result.name);
     return result;
 }
@@ -293,9 +309,10 @@ void ProviderConnections::validateCustomName(const std::string& name) {
         throw std::invalid_argument("Enter a provider name of at most 80 bytes without control characters");
 }
 
-std::string ProviderConnections::addCustom(const std::string& name, const std::string& baseUrl, const std::string& key) {
+std::string ProviderConnections::addCustom(const std::string& name, const std::string& baseUrl, const std::string& key,
+    CustomProviderApiType apiType) {
     validateCustomName(name);
-    const auto url = ChatCompletionsProvider::normalizeBaseUrl(baseUrl);
+    const auto url = CustomProvider::normalizeBaseUrl(baseUrl);
     auto data = readPrivateJson(config);
     for (const auto& provider : list(selection()))
         if (provider.name == name || provider.id == name || name == "OpenAI" || name == "OpenRouter")
@@ -306,7 +323,7 @@ std::string ProviderConnections::addCustom(const std::string& name, const std::s
     constexpr char HEX[] = "0123456789abcdef";
     for (auto byte : bytes) { id += HEX[byte >> 4]; id += HEX[byte & 15]; }
     if (!key.empty()) saveApiKey(id, key);
-    data["custom_providers"][id] = {{"name", name}, {"base_url", url}};
+    data["custom_providers"][id] = {{"name", name}, {"base_url", url}, {"api_type", customProviderApiTypeName(apiType)}};
     try { writePrivateJson(config, data); }
     catch (...) { if (!key.empty()) auth->remove(id); throw; }
     return id;

@@ -777,8 +777,8 @@ socket is owner-only (`0600`). These requests remain available during execution.
 
 | Request | Fields | Response |
 | --- | --- | --- |
-| `provider.list` | `requestId` | `provider.listed`, with `providers`: IDs, connection availability, `auth_method`, `model`, `name`, `custom`, and custom `base_url`; no secrets |
-| `provider.create` | `requestId`, `name`, `base_url`, optional `key` | `provider.listed`, with updated `providers` and `created_provider` |
+| `provider.list` | `requestId` | `provider.listed`, with `custom_provider_api_types` and `providers`: IDs, connection availability, `auth_method`, `model`, `name`, `custom`, and custom `base_url` and `api_type`; no secrets |
+| `provider.create` | `requestId`, `name`, `base_url`, optional `api_type` and `key` | `provider.listed`, with updated `providers` and `created_provider` |
 | `provider.delete` | `requestId`, custom `provider` ID | `provider.listed`, with updated `providers` |
 | `auth.api` | `requestId`, `provider` (`openai` or `openrouter`), `key` | `auth.saved` |
 | `auth.start` | `requestId`, `provider: openai`, `method: browser` or `device` | `auth.started`, with `authId`, `url`, `instructions` |
@@ -835,7 +835,11 @@ can return only hidden internal models, despite successful OAuth authentication.
 
 ### Custom providers
 
-`provider.create` configures a named OpenAI-compatible Chat Completions instance.
+`provider.create` configures a named OpenAI-compatible instance with `api_type`
+`chat_completions` or `responses`. An omitted type defaults to `chat_completions`;
+unsupported values are rejected before discovery. `provider.listed` advertises
+the available values in `custom_provider_api_types`. Textual disables Responses
+if the daemon does not advertise support for it.
 The HTTP(S) `base_url` includes the API prefix (usually `/v1`); URLs containing
 credentials, query strings, fragments, or a full generation/catalog endpoint are
 rejected. The optional key uses Bearer authentication; absent keys send no
@@ -845,9 +849,10 @@ array with at least one valid model ID. Failure, `auth.cancel`, and disconnectio
 before completion do not save the candidate. Catalog discovery is not an inference
 or a verification of tool/image support.
 
-Creation generates an immutable `custom-…` instance ID, saves `name` and `base_url`
-under `config.json.custom_providers`, and stores a nonempty key under that ID only
-in `auth.json`. Names must be unique among the configured providers. Creation
+Creation generates an immutable `custom-…` instance ID, saves `name`, `base_url`,
+and `api_type` under `config.json.custom_providers`, and stores a nonempty key
+under that ID only in `auth.json`. Definitions without `api_type` still use Chat
+Completions. Names must be unique among the configured providers. Creation
 returns the list with the new ID and does not change the selected provider or
 conversation. Lists keep built-ins first, then custom instances sorted by name.
 For custom instances, `connected` means configured, not a live network connection;
@@ -859,13 +864,16 @@ for their display name. Model IDs are not filtered by OpenAI family names and ar
 deduplicated within each instance. Context and image capabilities remain unknown;
 the existing context-budget input provides an explicit effective limit.
 
-Custom generation sends classic `messages`, `model`, optional `tools`, and
+Chat Completions generation sends classic `messages`, `model`, optional `tools`, and
 `stream: false` to `POST {base_url}/chat/completions`, without Responses-specific
-or reasoning parameters. The runtime adapter converts portable Responses items
-and normalized completions internally, so the existing tool loop, journals, titles,
-compaction, and provider switching share the existing conversation representation.
-Opaque Responses reasoning is not sent to custom endpoints. Truncated or filtered
-completions are rejected before partial text/tool calls enter the conversation.
+or reasoning parameters. The runtime adapter converts portable Responses items to
+Chat messages, omits opaque Responses reasoning, and normalizes the completion.
+Truncated or filtered completions are rejected before partial text/tool calls enter
+the conversation. Responses generation sends native `input`, `model`, optional
+`tools`, `stream: false`, and `store: false` to `POST {base_url}/responses` and
+expects a completed Responses object. It does not impose reasoning effort or
+request encrypted reasoning. Both API types share the existing conversation
+representation for the tool loop, journals, titles, compaction, and provider switching.
 
 `provider.delete` removes only a custom definition and its credentials. It refuses
 the currently selected instance: select another provider first. It never deletes

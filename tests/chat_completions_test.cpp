@@ -1,4 +1,4 @@
-#include <agent-runtime/providers/chat_completions_provider.hpp>
+#include <agent-runtime/providers/custom_provider.hpp>
 #include <agent-runtime/providers/generation_retry.hpp>
 #include <agent-runtime/conversation/transformers/openai/openai_responses_api_message_provider_transformer.hpp>
 #include <agent-runtime/tools/fs/read.hpp>
@@ -18,7 +18,7 @@ TEST(ChatCompletionsTest, ConvertsConversationAndMultipleCallsWithoutResponsesOp
         {{"type", "function_call_output"}, {"call_id", "a"}, {"output", "file a"}},
         {{"type", "function_call_output"}, {"call_id", "b"}, {"output", "file b"}}
     });
-    const auto request = ChatCompletionsProvider::prepareRequest(input, "local-model", {ReadTool{}.getDefinition()});
+    const auto request = CustomProvider::prepareChatRequest(input, "local-model", {ReadTool{}.getDefinition()});
     ASSERT_EQ(request["messages"].size(), 5);
     EXPECT_EQ(request["messages"][2]["tool_calls"].size(), 2);
     EXPECT_EQ(request["messages"][3], (Json{{"role", "tool"}, {"tool_call_id", "a"}, {"content", "file a"}}));
@@ -30,7 +30,7 @@ TEST(ChatCompletionsTest, ConvertsConversationAndMultipleCallsWithoutResponsesOp
 }
 
 TEST(ChatCompletionsTest, ConvertsImagesAndToolAttachments) {
-    const auto request = ChatCompletionsProvider::prepareRequest(Json::array({
+    const auto request = CustomProvider::prepareChatRequest(Json::array({
         {{"role", "user"}, {"content", Json::array({{{"type", "input_image"}, {"image_url", "data:image/png;base64,AA"}}})}},
         {{"type", "function_call_output"}, {"call_id", "a"}, {"output", Json::array({
             {{"type", "input_text"}, {"text", "image"}}, {{"type", "input_image"}, {"image_url", "https://example.test/image.png"}}})}},
@@ -46,13 +46,13 @@ TEST(ChatCompletionsTest, ConvertsImagesAndToolAttachments) {
 
 TEST(ChatCompletionsTest, NormalizesTextToolsAndUsageAndReplaysThem) {
     const auto response = Json::parse(R"({"id":"chat-1","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"Looking","tool_calls":[{"id":"call-1","type":"function","function":{"name":"read","arguments":"{\"filePath\":\"README.md\"}"}}]}}],"usage":{"prompt_tokens":42,"completion_tokens":10}})");
-    const auto normalized = ChatCompletionsProvider::normalizeResponse(response);
+    const auto normalized = CustomProvider::normalizeChatResponse(response);
     OpenAiResponsesApiMessageProviderTransformer transformer;
     const auto message = transformer.fromProviderFormat(normalized);
     ASSERT_EQ(message.content.size(), 2);
-    const auto replay = ChatCompletionsProvider::prepareRequest(transformer.toProviderFormat(message), "model", {});
+    const auto replay = CustomProvider::prepareChatRequest(transformer.toProviderFormat(message), "model", {});
     EXPECT_EQ(replay["messages"][0]["tool_calls"][0]["id"], "call-1");
-    ChatCompletionsProvider provider("http://localhost:1234/v1", "", "Local");
+    CustomProvider provider("http://localhost:1234/v1", "", "Local", CustomProviderApiType::CHAT_COMPLETIONS);
     EXPECT_EQ(provider.getUsedContext(normalized), 52);
     EXPECT_EQ(provider.getOutputTokens(normalized), 10);
     EXPECT_FALSE(provider.getContextLimit("model"));
@@ -61,12 +61,12 @@ TEST(ChatCompletionsTest, NormalizesTextToolsAndUsageAndReplaysThem) {
 }
 
 TEST(ChatCompletionsTest, RejectsPartialAndMalformedCompletions) {
-    EXPECT_THROW(ChatCompletionsProvider::normalizeResponse(Json::object()), RetryableGenerationError);
-    EXPECT_THROW(ChatCompletionsProvider::normalizeResponse({{"choices", Json::array()}}), RetryableGenerationError);
+    EXPECT_THROW(CustomProvider::normalizeChatResponse(Json::object()), RetryableGenerationError);
+    EXPECT_THROW(CustomProvider::normalizeChatResponse({{"choices", Json::array()}}), RetryableGenerationError);
     for (const auto reason : {"length", "content_filter", ""})
-        EXPECT_THROW(ChatCompletionsProvider::normalizeResponse({{"choices", Json::array({{{"finish_reason", reason},
+        EXPECT_THROW(CustomProvider::normalizeChatResponse({{"choices", Json::array({{{"finish_reason", reason},
             {"message", {{"content", "Partial"}}}}})}}), std::runtime_error);
-    EXPECT_THROW(ChatCompletionsProvider::normalizeResponse({{"choices", Json::array({{{"finish_reason", "stop"},
+    EXPECT_THROW(CustomProvider::normalizeChatResponse({{"choices", Json::array({{{"finish_reason", "stop"},
         {"message", {{"content", nullptr}}}}})}}), std::runtime_error);
 }
 
@@ -84,7 +84,7 @@ TEST(ChatCompletionsTest, RetriesMalformedOutputAndUnknownApiFailures) {
     for (const auto& failure : failures) {
         int calls = 0;
         const auto response = generateWithRetry([&] {
-            return ChatCompletionsProvider::normalizeResponse(++calls == 1 ? failure : success);
+            return CustomProvider::normalizeChatResponse(++calls == 1 ? failure : success);
         }, {}, {}, [](auto) { FAIL() << "First retry should be immediate"; });
         EXPECT_EQ(calls, 2);
         EXPECT_EQ(response["output"][0]["content"][0]["text"], "OK");
@@ -100,17 +100,17 @@ TEST(ChatCompletionsTest, DoesNotRetryQuotaOrCompletionLimits) {
         int calls = 0;
         EXPECT_THROW(generateWithRetry([&] {
             ++calls;
-            return ChatCompletionsProvider::normalizeResponse(failure);
+            return CustomProvider::normalizeChatResponse(failure);
         }, {}, [](auto) { FAIL() << "Permanent error retried"; }), std::runtime_error);
         EXPECT_EQ(calls, 1);
     }
 }
 
 TEST(ChatCompletionsTest, ValidatesBaseUrlWithoutSendingSecretsInUrl) {
-    EXPECT_EQ(ChatCompletionsProvider::normalizeBaseUrl("http://localhost:1234/v1/"), "http://localhost:1234/v1");
-    EXPECT_EQ(ChatCompletionsProvider::normalizeBaseUrl("https://server.test/api"), "https://server.test/api");
+    EXPECT_EQ(CustomProvider::normalizeBaseUrl("http://localhost:1234/v1/"), "http://localhost:1234/v1");
+    EXPECT_EQ(CustomProvider::normalizeBaseUrl("https://server.test/api"), "https://server.test/api");
     for (const auto url : {"", "ftp://server", "https://", "https:///v1", "https://user:secret@server/v1", "https://server/v1?key=secret",
         "https://server/v1/chat/completions", "https://server/v1/models", "https://server/v1/responses", "http://host\nHeader"})
-        EXPECT_THROW(ChatCompletionsProvider::normalizeBaseUrl(url), std::invalid_argument);
+        EXPECT_THROW(CustomProvider::normalizeBaseUrl(url), std::invalid_argument);
 }
 }

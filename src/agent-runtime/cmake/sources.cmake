@@ -11,8 +11,8 @@ set(AGENT_RUNTIME_SOURCES
     tools/common/view_image.cpp
     tools/common/rerun_approved_action.hpp
     tools/common/rerun_approved_action.cpp
-    providers/chat_completions_provider.hpp
-    providers/chat_completions_provider.cpp
+    providers/custom_provider.hpp
+    providers/custom_provider.cpp
     providers/model_info.hpp
     providers/image_support.hpp
     providers/image_support.cpp

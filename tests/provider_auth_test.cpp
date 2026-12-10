@@ -1,4 +1,4 @@
-#include <agent-runtime/providers/chat_completions_provider.hpp>
+#include <agent-runtime/providers/custom_provider.hpp>
 #include <agent-runtime/providers/openai_oauth.hpp>
 #include <agent-runtime/providers/generation_retry.hpp>
 #include <agent-runtime/providers/openai_provider.hpp>
@@ -1513,14 +1513,18 @@ TEST(CustomProviderTest, CreatesNamedInstancesDiscoversModelsAndPersistsSeparate
     ASSERT_TRUE(id.starts_with("custom-"));
     EXPECT_EQ(created["providers"].size(), 3);
     EXPECT_EQ(created["providers"][2]["name"], "Local server");
+    EXPECT_EQ(created["providers"][2]["api_type"], "chat_completions");
     EXPECT_EQ(created.dump().find("fake-key"), std::string::npos);
     EXPECT_EQ(providers->selection().provider, "openrouter"); // Creation is not selection.
-    const auto second = providers->addCustom("Another server", server.url + "/v1", "");
+    const auto second = providers->addCustom("Another server", server.url + "/v1", "", CustomProviderApiType::RESPONSES);
     EXPECT_NE(second, id);
-    EXPECT_THROW(providers->addCustom("Local server", server.url, ""), std::invalid_argument);
+    EXPECT_THROW(providers->addCustom("Local server", server.url, "", CustomProviderApiType::CHAT_COMPLETIONS), std::invalid_argument);
     EXPECT_FALSE(auth->contains(second));
     EXPECT_EQ(auth->get(id).key, "fake-key");
-    EXPECT_EQ(readPrivateJson(temp.directory / "config.json").dump().find("fake-key"), std::string::npos);
+    const auto config = readPrivateJson(temp.directory / "config.json");
+    EXPECT_EQ(config.dump().find("fake-key"), std::string::npos);
+    EXPECT_EQ(config["custom_providers"][id]["api_type"], "chat_completions");
+    EXPECT_EQ(config["custom_providers"][second]["api_type"], "responses");
     EXPECT_EQ(handle({{"type", "provider.select"}, {"provider", id}})["type"], "provider.selected");
     EXPECT_EQ(providers->selection().model, "llama");
     const auto models = handle({{"type", "model.list"}});
@@ -1583,10 +1587,10 @@ TEST(CustomProviderTest, DiscoveryErrorsAndCancellationNeverSaveCandidates) {
 TEST(CustomProviderTest, SendsClassicChatWithToolsAndOptionalBearerOnly) {
     const auto reply = R"({"id":"chat-1","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hello"}}],"usage":{"prompt_tokens":12,"completion_tokens":3}})";
     AuthHttpServer server({reply, reply});
-    ChatCompletionsProvider anonymous(server.url + "/v1", "", "Local");
+    CustomProvider anonymous(server.url + "/v1", "", "Local", CustomProviderApiType::CHAT_COMPLETIONS);
     const auto input = Json::array({{{"role", "user"}, {"content", "Hello"}}});
     EXPECT_EQ(anonymous.generate(input, "llama")["output"][0]["content"][0]["text"], "Hello");
-    ChatCompletionsProvider authenticated(server.url + "/v1", "fake-key", "Remote");
+    CustomProvider authenticated(server.url + "/v1", "fake-key", "Remote", CustomProviderApiType::CHAT_COMPLETIONS);
     EXPECT_EQ(authenticated.generate(input, "qwen", {{"read", "Read file", Json::object()}}, "high")["usage"]["input_tokens"], 12);
     const auto requests = server.worker.get();
     ASSERT_EQ(requests.size(), 2);

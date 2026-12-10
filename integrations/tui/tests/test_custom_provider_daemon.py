@@ -1,4 +1,4 @@
-"""Real daemon + local Chat Completions server, with isolated XDG storage."""
+"""Real daemon + local OpenAI-compatible server, with isolated XDG storage."""
 
 import asyncio
 import json
@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from textual.widgets import OptionList
+from textual.widgets import Input, OptionList
 
 from sos_tui.client import DaemonClient
 from sos_tui.app import SosApp
@@ -72,21 +72,9 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
             if header.startswith("GET /v1/models "):
                 response = {"data": [{"id": "local-model"}]}
             elif header.startswith("POST /v1/chat/completions "):
-                messages = body["messages"]
-                title = "Generate a short session title" in str(messages[0].get("content"))
-                if title:
-                    message, reason = {"role": "assistant", "content": "Local test"}, "stop"
-                elif not body.get("tools"):
-                    message, reason = {"role": "assistant", "content": "Summary of the local file inspection."}, "stop"
-                elif any(m["role"] == "tool" for m in messages):
-                    message, reason = {"role": "assistant", "content": "Read the local file successfully."}, "stop"
-                else:
-                    message, reason = {"role": "assistant", "content": None, "tool_calls": [
-                        {"id": "call-read", "type": "function", "function": {"name": "read",
-                         "arguments": json.dumps({"filePath": str(self.root / "sample.txt")})}}
-                    ]}, "tool_calls"
-                response = {"id": f"chat-{len(self.requests)}", "choices": [{"message": message, "finish_reason": reason}],
-                            "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+                response = self.generation_reply(body, responses=False)
+            elif header.startswith("POST /v1/responses "):
+                response = self.generation_reply(body, responses=True)
             else:
                 response = {"error": "Unexpected endpoint"}
             data = json.dumps(response).encode()
@@ -95,6 +83,30 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         finally:
             writer.close()
             await writer.wait_closed()
+
+    def generation_reply(self, body, *, responses):
+        items = body["input" if responses else "messages"]
+        if "Generate a short session title" in str(items[0].get("content")):
+            text = "Local test"
+        elif not body.get("tools"):
+            text = "Summary of the local file inspection."
+        elif any(item.get("type") == "function_call_output" or item.get("role") == "tool" for item in items):
+            text = "Read the local file successfully."
+        else:
+            text = None
+        function = {"name": "read", "arguments": json.dumps({"filePath": str(self.root / "sample.txt")})}
+        sequence = len(self.requests)
+        if responses:
+            item = ({"type": "message", "id": f"msg-{sequence}", "role": "assistant",
+                     "content": [{"type": "output_text", "text": text}]} if text else
+                    {"type": "function_call", "id": f"fc-{sequence}", "call_id": "call-read", **function})
+            return {"id": f"resp-{sequence}", "status": "completed", "output": [item],
+                    "usage": {"input_tokens": 100, "output_tokens": 20}}
+        message = {"role": "assistant", "content": text}
+        if not text:
+            message["tool_calls"] = [{"id": "call-read", "type": "function", "function": function}]
+        return {"id": f"chat-{sequence}", "choices": [{"message": message, "finish_reason": "stop" if text else "tool_calls"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
 
     async def receive_until(self, predicate):
         events = []
@@ -114,14 +126,27 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         return reply
 
     async def test_tool_loop_compaction_restart_resume_and_delete(self):
-        created = await self.command({"type": "provider.create", "name": "Local test", "base_url": self.base_url, "key": "fake-key"})
+        await self.exercise_provider()
+
+    async def test_responses_tool_loop_compaction_restart_resume_and_delete(self):
+        await self.exercise_provider("responses")
+
+    async def exercise_provider(self, api_type=None):
+        payload = {"type": "provider.create", "name": "Local test", "base_url": self.base_url, "key": "fake-key"}
+        if api_type is not None:
+            payload["api_type"] = api_type
+        created = await self.command(payload)
         provider = created["created_provider"]
+        expected_type = api_type or "chat_completions"
+        self.assertEqual(next(row["api_type"] for row in created["providers"] if row["id"] == provider), expected_type)
+        config_path = self.root / "config/sos/config.json"
+        self.assertEqual(json.loads(config_path.read_text())["custom_providers"][provider]["api_type"], expected_type)
         selected = await self.command({"type": "provider.select", "provider": provider})
         self.assertEqual(selected["info"]["provider"], provider)
         await self.command({"type": "model.list"})
         await self.command({"type": "model.select", "provider": provider, "model": "local-model", "context_limit": 65536})
         await self.client.send({"type": "message.send", "requestId": "turn", "text": "Read sample.txt", "workspace": str(self.root), "mode": "sane"})
-        completed, events = await self.receive_until(lambda event: event["type"] == "execution.completed")
+        _, events = await self.receive_until(lambda event: event["type"] == "execution.completed")
         serialized = json.dumps(events)
         self.assertIn("A local tool result", serialized)
         self.assertIn("Read the local file successfully", serialized)
@@ -132,9 +157,16 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         await self.receive_until(lambda event: event["type"] == "compaction.completed")
         await self.client.close()
         await asyncio.wait_for(self.processes[-1].wait(), 5)
+        if api_type is None:
+            # A definition saved before api_type was introduced still generates with Chat Completions.
+            legacy = json.loads(config_path.read_text())
+            del legacy["custom_providers"][provider]["api_type"]
+            config_path.write_text(json.dumps(legacy))
         await self.start_daemon()
         self.assertEqual(self.client.info["provider"], provider)
         self.assertEqual(self.client.info["context_limit"], 65536)
+        listed = await self.command({"type": "provider.list"})
+        self.assertEqual(next(row["api_type"] for row in listed["providers"] if row["id"] == provider), expected_type)
         await self.command({"type": "session.attach", "sessionId": session})
         await self.client.send({"type": "message.send", "requestId": "resume-turn", "text": "Continue", "workspace": str(self.root), "mode": "sane"})
         await self.receive_until(lambda event: event["type"] == "execution.completed")
@@ -145,29 +177,44 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(provider, [item["id"] for item in deleted["providers"]])
         self.assertNotIn(provider, json.loads((self.root / "data/sos/auth.json").read_text()))
         self.assertTrue((self.root / "sessions" / session / "session.sqlite").is_file())
-        generations = [body for _, body in self.requests if body]
-        self.assertTrue(any(any(message["role"] == "tool" for message in body["messages"]) for body in generations))
-        self.assertTrue(all(not any(field in body for field in ("input", "reasoning", "store")) for body in generations))
-        self.assertTrue(all("/responses " not in header for header, _ in self.requests))
+        generations = [(header, body) for header, body in self.requests if header.startswith("POST ")]
+        endpoint = "responses" if api_type == "responses" else "chat/completions"
+        self.assertTrue(generations)
+        self.assertTrue(all(header.startswith(f"POST /v1/{endpoint} ") for header, _ in generations))
+        self.assertTrue(all("Authorization: Bearer fake-key\r\n" in header for header, _ in generations))
+        bodies = [body for _, body in generations]
+        if api_type == "responses":
+            self.assertTrue(any(item.get("type") == "function_call_output" and "A local tool result" in item["output"]
+                                for body in bodies for item in body["input"]))
+            self.assertTrue(any(tool["type"] == "function" and tool["name"] == "read"
+                                for body in bodies for tool in body.get("tools", [])))
+            self.assertTrue(all(body["stream"] is False and body["store"] is False for body in bodies))
+            self.assertTrue(all(not any(field in body for field in ("messages", "reasoning", "include")) for body in bodies))
+        else:
+            self.assertTrue(any(message["role"] == "tool" for body in bodies for message in body["messages"]))
+            self.assertTrue(all(not any(field in body for field in ("input", "reasoning", "store")) for body in bodies))
 
     async def test_invalid_custom_fields_keep_connection_open_for_retry(self):
-        for name, url, error in (
-            ("Local test", "localhost:11434/v1", "HTTP(S) base URL"),
-            ("", self.base_url, "name"),
+        for fields, error in (
+            ({"base_url": "localhost:11434/v1"}, "HTTP(S) base URL"),
+            ({"name": ""}, "name"),
+            ({"api_type": "unsupported"}, "API type"),
+            ({"api_type": None}, "API type"),
         ):
-            await self.client.send({"type": "provider.create", "requestId": "invalid",
-                                    "name": name, "base_url": url})
+            await self.client.send({"type": "provider.create", "requestId": "invalid", "name": "Local test",
+                                    "base_url": self.base_url, **fields})
             reply = await asyncio.wait_for(self.client.receive(), 10)
             self.assertEqual(reply["type"], "request.failed")
             self.assertEqual(reply["requestId"], "invalid")
             self.assertIn(error, reply["error"])
             listed = await self.command({"type": "provider.list"})
             self.assertEqual(listed["type"], "provider.listed")
+            self.assertFalse(any(row["custom"] for row in listed["providers"]))
+        self.assertEqual(self.requests, [])
         created = await self.command({"type": "provider.create", "name": "Local test", "base_url": self.base_url})
         self.assertIn("created_provider", created)
 
     async def test_tui_connect_closes_dialog_and_restores_composer(self):
-        created = await self.command({"type": "provider.create", "name": "Local test", "base_url": self.base_url})
         app = SosApp()
         app.client = self.client
         with patch.object(app, "listen"):
@@ -179,7 +226,16 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 screen = app.connect_screen
                 options = screen.query_one("#connect-providers", OptionList)
-                options.highlighted = list(screen.providers).index(created["created_provider"])
+                options.highlighted = options.option_count - 1
+                await pilot.press("enter")
+                screen.query_one("#connect-name", Input).value = "Local test"
+                screen.query_one("#connect-url", Input).value = self.base_url
+                await pilot.press("tab", "tab", "down", "enter", "enter")
+                created = await asyncio.wait_for(self.client.receive(), 10)
+                app.handle_event(created)
+                await pilot.pause()
+                self.assertEqual(screen.providers[created["created_provider"]]["api_type"], "responses")
+                self.assertEqual(screen.highlighted_provider(), created["created_provider"])
                 await pilot.press("enter", "enter")
                 app.handle_event(await asyncio.wait_for(self.client.receive(), 10))
                 await pilot.pause()

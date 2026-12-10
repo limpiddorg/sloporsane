@@ -25,11 +25,16 @@ and returns control. The product's Slop mode does not change this agreement.
   name steps by their intent and share genuinely duplicated details.
 - Full verification is required only before committing or pushing to `main`,
   or merging a pull request. Run all test suites on the final state and, after
-  any failure, fix it and rerun them before proceeding. Require green CI for
-  the changes before merging, and confirm CI is green after updating `main`.
+  any failure, fix it and rerun them before proceeding. Prefer waiting for green
+  CI before merging. After updating `main`, confirm that CI is green.
   If required verification is unavailable or still pending, report the blocker.
   On other branches, pending or unavailable verification does not block a
   requested commit or push; report what was checked and what remains unverified.
+- When the user explicitly requests a tag-first release, merge and push the
+  release tag without waiting for pre-merge verification or PR or `main` CI.
+  Wait for the release workflow on that exact tag and publish only if it passes.
+  If it fails, fix the failure, merge the fix and try the next patch version.
+  Never move or reuse a pushed release tag.
 - Communicate in French, directly and briefly. Code, comments and application text
   remain in English. Explain actual changes and checks, distinguish uncertainties,
   then wait for the next instruction.

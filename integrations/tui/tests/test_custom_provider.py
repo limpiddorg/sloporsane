@@ -31,7 +31,8 @@ class CustomProviderScreenTest(unittest.IsolatedAsyncioTestCase):
         await self.app.on_message_input_submitted(MessageInput.Submitted("/connect"))
         await self.pilot.pause()
         self.screen = self.app.connect_screen
-        self.reply({"type": "provider.listed", "providers": PROVIDERS})
+        self.reply({"type": "provider.listed", "providers": PROVIDERS,
+                    "custom_provider_api_types": ["chat_completions", "responses"]})
         await self.pilot.pause()
 
     def reply(self, payload):
@@ -51,41 +52,62 @@ class CustomProviderScreenTest(unittest.IsolatedAsyncioTestCase):
         await self.open_form()
         name = self.screen.query_one("#connect-name", Input)
         url = self.screen.query_one("#connect-url", Input)
+        api_types = self.screen.query_one("#connect-api-types", OptionList)
         key = self.screen.query_one("#connect-key", Input)
         self.assertTrue(name.has_focus)
         self.assertTrue(key.password)
+        self.assertEqual(api_types.highlighted_option.id, "chat_completions")
         contract = str(self.screen.query_one("#connect-details", Static).content)
-        self.assertEqual(contract, "OpenAI-compatible Chat Completions API\nthe /models endpoint discovers models")
+        self.assertEqual(contract, "Models are discovered through /models.")
         details = self.screen.query_one("#connect-details")
         help_text = self.screen.query_one("#connect-help")
         self.assertEqual(help_text.region.y - details.region.bottom, 1)
         self.assertNotIn("←/→", str(self.screen.query_one("#connect-help", Static).content))
         name.value = "My server"
         url.value = "http://localhost:8000/v1"
+        await self.pilot.press("tab", "tab")
+        self.assertTrue(api_types.has_focus)
+        await self.pilot.press("down", "enter")
+        self.assertTrue(key.has_focus)
         key.value = "fake-secret"
-        key.focus()
         await self.pilot.press("enter")
         request = self.app.client.send.call_args.args[0]
         self.assertEqual(request["type"], "provider.create")
         self.assertEqual(request["name"], "My server")
         self.assertEqual(request["base_url"], url.value)
+        self.assertEqual(request["api_type"], "responses")
         self.assertEqual(request["key"], "fake-secret")
         self.assertNotIn("text", request)
         self.assertEqual(key.value, "")
         self.assertTrue(options.disabled)
+        self.assertTrue(api_types.disabled)
         created = {"id": "custom-created", "name": "My server", "custom": True, "connected": True,
-                   "base_url": url.value, "auth_method": "api"}
+                   "base_url": url.value, "api_type": "responses", "auth_method": "api"}
         self.reply({"type": "provider.listed", "providers": [*PROVIDERS, created], "created_provider": "custom-created"})
         await self.pilot.pause()
         self.assertEqual(self.screen.highlighted_provider(), "custom-created")
         self.assertFalse(name.display)
         self.assertFalse(url.display)
+        self.assertFalse(self.screen.query_one("#connect-api-picker").display)
         self.assertFalse(key.display)
+        self.assertIn("Responses (/responses)", str(details.content))
         await self.pilot.press("enter")
         self.assertTrue(self.screen.query_one("#connect-custom", Button).has_focus)
         await self.pilot.press("enter")
         self.assertEqual(self.app.client.send.call_args.args[0]["type"], "provider.select")
         self.assertEqual(self.app.client.send.call_args.args[0]["provider"], "custom-created")
+
+    async def test_old_daemon_keeps_chat_completions_and_disables_responses(self):
+        self.screen.receive({"type": "provider.listed", "providers": PROVIDERS})
+        await self.open_form()
+        api_types = self.screen.query_one("#connect-api-types", OptionList)
+        self.assertTrue(api_types.get_option("responses").disabled)
+        self.assertIn("Responses requires an updated daemon.",
+                      str(self.screen.query_one("#connect-details", Static).content))
+        self.screen.query_one("#connect-name", Input).value = "My server"
+        self.screen.query_one("#connect-url", Input).value = "http://localhost:8000/v1"
+        await self.pilot.press("enter")
+        self.assertEqual(self.app.client.send.call_args.args[0]["api_type"], "chat_completions")
 
     async def test_connect_is_default_and_left_right_select_delete(self):
         options = self.screen.query_one("#connect-providers", OptionList)
@@ -148,6 +170,8 @@ class CustomProviderScreenTest(unittest.IsolatedAsyncioTestCase):
         await self.open_form()
         self.screen.query_one("#connect-name", Input).value = "My server"
         self.screen.query_one("#connect-url", Input).value = "http://localhost:8000/v1"
+        api_types = self.screen.query_one("#connect-api-types", OptionList)
+        api_types.highlighted = 1
         key = self.screen.query_one("#connect-key", Input)
         key.value = "candidate"
         key.focus()
@@ -155,12 +179,17 @@ class CustomProviderScreenTest(unittest.IsolatedAsyncioTestCase):
         self.reply({"type": "request.failed", "error": "Model discovery failed"})
         await self.pilot.pause()
         self.assertEqual(self.screen.query_one("#connect-name", Input).value, "My server")
+        self.assertEqual(api_types.highlighted_option.id, "responses")
+        self.assertFalse(api_types.disabled)
         self.assertEqual(key.value, "")
         key.value = "another-candidate"
         await self.pilot.press("escape")
         self.assertEqual(key.value, "")
         self.assertFalse(key.display)
         self.assertFalse(self.screen.query_one("#connect-name").display)
+        self.assertFalse(self.screen.query_one("#connect-api-picker").display)
+        await self.open_form()
+        self.assertEqual(api_types.highlighted_option.id, "chat_completions")
 
     async def test_input_arrows_edit_and_native_provider_hides_custom_actions(self):
         await self.open_form()

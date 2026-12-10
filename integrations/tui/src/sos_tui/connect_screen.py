@@ -16,6 +16,7 @@ from .dialog_screen import DialogScreen, dialog_row
 
 class ConnectScreen(DialogScreen):
     CUSTOM_OPTION = "__new_custom_provider__"
+    CUSTOM_API_LABELS = {"chat_completions": "Chat Completions (/chat/completions)", "responses": "Responses (/responses)"}
 
     BINDINGS = [("escape", "close", "Close"), ("left", "navigate_left", "Previous"),
                 ("right", "navigate_right", "Next")]
@@ -25,7 +26,7 @@ class ConnectScreen(DialogScreen):
         border: none; padding: 0 1; background: $input-background; }
     #connect-provider-picker { margin: 1 0; }
     #connect-method-picker { margin-bottom: 1; }
-    #connect-providers, #connect-methods { height: auto; max-height: 9; }
+    #connect-providers, #connect-methods, #connect-api-types { height: auto; max-height: 9; }
     #connect-remote-auth-note { display: none; }
     #connect-details { max-height: 8; overflow-y: auto;
         scrollbar-size: 1 1; scrollbar-color: $muted; scrollbar-background: $background; }
@@ -52,6 +53,7 @@ class ConnectScreen(DialogScreen):
         super().__init__()
         self.remote = remote
         self.providers: dict[str, dict[str, Any]] = {}
+        self.custom_api_types = ["chat_completions"]
         self.provider = ""
         self.method = ""
         self.auth_id = ""
@@ -79,6 +81,10 @@ class ConnectScreen(DialogScreen):
             yield Input(id="connect-name", placeholder="My provider")
             yield Static("Base URL", id="connect-url-label", classes="popup-section")
             yield Input(id="connect-url", placeholder="http://localhost:1234/v1")
+            with Vertical(id="connect-api-picker", classes="popup-picker"):
+                yield Static("API type", classes="popup-columns")
+                yield Rule(line_style="solid", classes="popup-separator")
+                yield OptionList(id="connect-api-types", classes="popup-list")
             yield Static("API key", id="connect-key-label", classes="popup-section")
             yield Input(id="connect-key", placeholder="API key", password=True)
             with Horizontal(id="connect-actions"):
@@ -94,7 +100,7 @@ class ConnectScreen(DialogScreen):
         for selector in ("#connect-methods", "#connect-method-picker", "#connect-key", "#connect-key-label", "#connect-browser"):
             self.query_one(selector).display = False
         for selector in ("#connect-name", "#connect-name-label", "#connect-url", "#connect-url-label",
-                         "#connect-custom", "#connect-delete"):
+                         "#connect-api-picker", "#connect-custom", "#connect-delete"):
             self.query_one(selector).display = False
         self.request({"type": "provider.list"})
 
@@ -102,8 +108,8 @@ class ConnectScreen(DialogScreen):
         if self.finished:
             return
         self.pending = True
-        self.query_one("#connect-providers", OptionList).disabled = True
-        self.query_one("#connect-methods", OptionList).disabled = True
+        for options in self.query(OptionList):
+            options.disabled = True
         for button in self.query("#connect-actions Button"):
             button.disabled = not (button.id == "connect-browser" and payload["type"] == "auth.poll"
                                    and self.auth_id and self.url)
@@ -115,6 +121,8 @@ class ConnectScreen(DialogScreen):
             return
         if event.option_list.id == "connect-providers":
             self.choose_provider(str(event.option.id))
+        elif event.option_list.id == "connect-api-types":
+            self.query_one("#connect-key", Input).focus()
         else:
             if self.method_unavailable(event.option_id):
                 return
@@ -310,6 +318,7 @@ class ConnectScreen(DialogScreen):
             self.fail(event["error"])
         elif kind == "provider.listed":
             self.providers = {item["id"]: item for item in event["providers"]}
+            self.custom_api_types = event.get("custom_provider_api_types", ["chat_completions"])
             self.provider = self.method = ""
             self.hide_custom_fields()
             for selector in ("#connect-methods", "#connect-method-picker", "#connect-key",
@@ -347,8 +356,8 @@ class ConnectScreen(DialogScreen):
         self.returning = False
         self.pending = False
         self.set_details(Text(error))
-        self.query_one("#connect-providers", OptionList).disabled = False
-        self.query_one("#connect-methods", OptionList).disabled = False
+        for options in self.query(OptionList):
+            options.disabled = False
         for button in self.query("#connect-actions Button"):
             button.disabled = False
 
@@ -380,8 +389,8 @@ class ConnectScreen(DialogScreen):
     def show_providers(self) -> None:
         self.pending = False
         self.set_details("Select a provider.")
-        self.query_one("#connect-providers", OptionList).disabled = False
-        self.query_one("#connect-methods", OptionList).disabled = False
+        for options in self.query(OptionList):
+            options.disabled = False
         self.query_one("#connect-providers", OptionList).focus()
         for button in self.query("#connect-actions Button"):
             button.disabled = False
@@ -417,11 +426,12 @@ class ConnectScreen(DialogScreen):
         if visible:
             self.query_one("#connect-custom", Button).add_class("selected-action")
             self.query_one("#connect-delete", Button).remove_class("selected-action")
-            self.set_details(item["base_url"])
+            api_label = self.CUSTOM_API_LABELS.get(item.get("api_type"))
+            self.set_details(f"{item['base_url']}\nAPI type: {api_label}" if api_label else item["base_url"])
 
     def hide_custom_fields(self) -> None:
         for selector in ("#connect-name", "#connect-name-label", "#connect-url", "#connect-url-label",
-                         "#connect-custom", "#connect-delete"):
+                         "#connect-api-picker", "#connect-custom", "#connect-delete"):
             self.query_one(selector).display = False
         self.query_one("#connect-name", Input).value = ""
         self.query_one("#connect-url", Input).value = ""
@@ -439,13 +449,20 @@ class ConnectScreen(DialogScreen):
                          "#connect-custom", "#connect-delete"):
             self.query_one(selector).display = False
         for selector in ("#connect-name", "#connect-name-label", "#connect-url", "#connect-url-label",
-                         "#connect-key", "#connect-key-label"):
+                         "#connect-api-picker", "#connect-key", "#connect-key-label"):
             self.query_one(selector).display = True
+        api_types = self.query_one("#connect-api-types", OptionList)
+        api_types.clear_options().add_options([
+            Option(label, id=api_type, disabled=api_type not in self.custom_api_types)
+            for api_type, label in self.CUSTOM_API_LABELS.items()
+        ])
+        api_types.highlighted = 0
         self.query_one("#connect-key-label", Static).update("API key (optional)")
         self.query_one("#connect-key", Input).value = ""
-        self.set_details(
-            "OpenAI-compatible Chat Completions API\n"
-            "the /models endpoint discovers models")
+        details = "Models are discovered through /models."
+        if "responses" not in self.custom_api_types:
+            details += "\nResponses requires an updated daemon."
+        self.set_details(details)
         self.update_help()
         self.query_one("#connect-name", Input).focus()
 
@@ -457,11 +474,15 @@ class ConnectScreen(DialogScreen):
         if not name or not url:
             self.fail("Enter a provider name and base URL. Tab moves between fields; Enter saves.")
             return
+        api_type = self.query_one("#connect-api-types", OptionList).highlighted_option
+        if api_type is None or api_type.disabled:
+            self.fail("Choose a supported API type.")
+            return
         key = self.query_one("#connect-key", Input)
         value = key.value.strip()
         key.value = ""
         self.set_details("Discovering models…")
-        self.request({"type": "provider.create", "name": name, "base_url": url, "key": value})
+        self.request({"type": "provider.create", "name": name, "base_url": url, "api_type": api_type.id, "key": value})
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
         if isinstance(event.widget, Button):

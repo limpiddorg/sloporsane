@@ -1,5 +1,7 @@
-#include "chat_completions_provider.hpp"
+#include "custom_provider.hpp"
 #include "generation_retry.hpp"
+#include "provider_http.hpp"
+#include "responses_request.hpp"
 #include <atomic>
 #include <set>
 #include <limits>
@@ -22,7 +24,7 @@ Json chatContent(const Json& content) {
 }
 }
 
-std::string ChatCompletionsProvider::normalizeBaseUrl(std::string url) {
+std::string CustomProvider::normalizeBaseUrl(std::string url) {
     while (!url.empty() && url.back() == '/') url.pop_back();
     const auto start = url.starts_with("https://") ? 8U : url.starts_with("http://") ? 7U : 0U;
     if (!start || url.size() <= start || url.size() > 2048 ||
@@ -32,12 +34,12 @@ std::string ChatCompletionsProvider::normalizeBaseUrl(std::string url) {
     return url;
 }
 
-ChatCompletionsProvider::ChatCompletionsProvider(std::string baseUrl, std::string key, std::string name)
-    : baseUrl(normalizeBaseUrl(std::move(baseUrl))), key(std::move(key)), name(std::move(name)) {
+CustomProvider::CustomProvider(std::string baseUrl, std::string key, std::string name, CustomProviderApiType apiType)
+    : baseUrl(normalizeBaseUrl(std::move(baseUrl))), key(std::move(key)), name(std::move(name)), apiType(apiType) {
     if (!this->key.empty()) validateApiKeyFormat(this->key);
 }
 
-Json ChatCompletionsProvider::prepareRequest(const Json& input, const std::string& model,
+Json CustomProvider::prepareChatRequest(const Json& input, const std::string& model,
     const std::vector<ToolDefinition>& tools) {
     if (!input.is_array() || model.empty()) throw std::invalid_argument("Expected a model and conversation items");
     auto messages = Json::array();
@@ -86,7 +88,7 @@ Json ChatCompletionsProvider::prepareRequest(const Json& input, const std::strin
     return request;
 }
 
-Json ChatCompletionsProvider::normalizeResponse(const Json& response) try {
+Json CustomProvider::normalizeChatResponse(const Json& response) try {
     if (response.is_object() && response.contains("error") && !response.at("error").is_null()) {
         const auto detail = "Custom provider " + describeApiError(response.at("error"));
         if (retryableApiError(response.at("error"))) throw RetryableGenerationError(detail, true);
@@ -131,14 +133,22 @@ Json ChatCompletionsProvider::normalizeResponse(const Json& response) try {
     throw RetryableGenerationError("Custom provider returned a malformed Chat Completions response");
 }
 
-Json ChatCompletionsProvider::generate(const Json& input, const std::string& model,
+Json CustomProvider::generate(const Json& input, const std::string& model,
     const std::vector<ToolDefinition>& tools, const std::string&) {
+    if (apiType == CustomProviderApiType::RESPONSES) {
+        if (!input.is_array() || model.empty()) throw std::invalid_argument("Expected a model and Responses input items");
+        const auto text = postProviderResponse(baseUrl + "/responses", key, {{"Content-Type", "application/json"}},
+            ResponsesRequest{model, input, tools, std::nullopt}, cancellationCheck, name);
+        auto response = Json::parse(text, nullptr, false);
+        checkGenerationResponse(response, name);
+        return response;
+    }
     const auto text = postProviderResponse(baseUrl + "/chat/completions", key, {{"Content-Type", "application/json"}},
-        prepareRequest(input, model, tools), cancellationCheck, name);
-    return normalizeResponse(Json::parse(text, nullptr, false));
+        prepareChatRequest(input, model, tools), cancellationCheck, name);
+    return normalizeChatResponse(Json::parse(text, nullptr, false));
 }
 
-std::optional<std::uint64_t> ChatCompletionsProvider::getUsedContext(const Json& response) const {
+std::optional<std::uint64_t> CustomProvider::getUsedContext(const Json& response) const {
     const auto usage = response.find("usage");
     if (usage == response.end() || !usage->is_object()) return {};
     const auto input = usage->find("input_tokens"), output = usage->find("output_tokens");
@@ -149,7 +159,7 @@ std::optional<std::uint64_t> ChatCompletionsProvider::getUsedContext(const Json&
     return a + b;
 }
 
-std::vector<ModelInfo> ChatCompletionsProvider::discoverModels(const std::string& baseUrl, const std::string& key,
+std::vector<ModelInfo> CustomProvider::discoverModels(const std::string& baseUrl, const std::string& key,
     core::CancellationCheck cancelled) {
     if (!key.empty()) validateApiKeyFormat(key);
     const auto catalog = getProviderJson(normalizeBaseUrl(baseUrl) + "/models", {.bearer = key}, cancelled, "Custom model discovery");

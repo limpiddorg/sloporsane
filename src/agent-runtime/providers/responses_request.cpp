@@ -1,12 +1,13 @@
 #include "responses_request.hpp"
 
 void to_json(nlohmann::json& json, const ResponsesRequest& request) {
-    json = {{"model", request.model}, {"input", request.input}, {"stream", false}, {"store", false},
-            {"include", {"reasoning.encrypted_content"}},
-            {"reasoning", {{"effort", request.reasoningEffort}, {"summary", "auto"}}}};
-    if (request.reasoningEffort == "none") {
-        json["reasoning"].erase("summary");
-        json.erase("include");
+    json = {{"model", request.model}, {"input", request.input}, {"stream", false}, {"store", false}};
+    if (request.reasoningEffort) {
+        json["reasoning"] = {{"effort", *request.reasoningEffort}};
+        if (*request.reasoningEffort != "none") {
+            json["reasoning"]["summary"] = "auto";
+            json["include"] = {"reasoning.encrypted_content"};
+        }
     }
     if (!request.tools.empty()) {
         json["tools"] = nlohmann::json::array();

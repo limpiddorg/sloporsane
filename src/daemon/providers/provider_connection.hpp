@@ -17,6 +17,7 @@ struct ProviderRequest {
     std::string name;
     std::string baseUrl;
     std::optional<std::uint64_t> contextLimit;
+    std::optional<CustomProviderApiType> apiType;
 };
 void from_json(const nlohmann::json& json, ProviderRequest& request);
 
