@@ -139,6 +139,7 @@ void Integration::close() {
     incomingAttachment.reset();
     attachment.reset();
     if (preparingCancellation) preparingCancellation->store(true);
+    if (checkoutCancellation) checkoutCancellation->store(true);
     if (btwPreparationCancellation) btwPreparationCancellation->store(true);
     if (summaryCancellation) summaryCancellation->store(true);
     cancelClientOperations();
@@ -190,6 +191,7 @@ void Integration::prepareRequest(IntegrationRequest& request) {
     if (session && !session->getInfo().autoPlanPace.empty()) implementationStopping = true;
     if (implementationRun && implementationRun->exists()) {
         implementationStopping = true;
+        if (checkoutCancellation) checkoutCancellation->store(true);
         if (request.type == "execution.cancel" && implementationRun->next()) request.cancelApplied = true;
     }
     if (summaryCancellation) {
@@ -695,6 +697,7 @@ asio::awaitable<nlohmann::json> Integration::switchImplementation(const Integrat
     auto target = parent;
     if (request.type == "implementation.close") {
         const auto& run = ensureImplementationRun();
+        registry.requireCheckoutIdle(session->getInfo().id);
         if (viewingArchive || !run.fullyReviewed())
             throw std::logic_error("Validate all implementation steps before closing");
         auto cleanup = std::async(std::launch::async, [directory = session->storageDirectory()] {
@@ -1011,11 +1014,12 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         providers->permissionVerifier(permissions->root().string(), request.text), providers->permissionConfidence());
     permissions->setManualActions(session->manualActions());
     preparingCancellation = std::make_shared<std::atomic<bool>>(false);
-    co_await session->prepareTurn();
+    const auto mode = selectedMode.value_or(permissions->mode());
+    co_await session->prepareTurn(mode);
     if (closing) { consumePreparationCancellation(); co_return nullptr; }
     if (consumePreparationCancellation()) co_return cancelledReply(request, session->getInfo(), startedAt);
-    permissions->setMode(selectedMode.value_or(permissions->mode()));
-    session->sendMessage(request.text, permissions->mode(), startedAt, request.images, std::move(loadedSkills),
+    permissions->setMode(mode);
+    session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
         request.saneRequest, request.implementationRequest);
     co_return nlohmann::json{{"type", created ? "session.created" : "message.accepted"},
         {"requestId", request.requestId}, {"session", session->getInfo()}};

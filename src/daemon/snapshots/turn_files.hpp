@@ -9,7 +9,8 @@
 // Owned by a session, used on one worker at a time. No runtime dependency on this type.
 class TurnFiles {
 public:
-    explicit TurnFiles(std::filesystem::path directory);
+    enum class Policy { HistoryOnly, ExplicitFiles, GitSnapshot };
+    explicit TurnFiles(std::filesystem::path directory, Policy policy = Policy::GitSnapshot);
     TurnSnapshot prepare(const std::filesystem::path& workspace, const std::filesystem::path& authorizedRoot);
     std::int64_t begin(TurnSnapshot snapshot);
     void mutate(const std::vector<std::filesystem::path>& paths, const std::function<void()>& action,
@@ -28,6 +29,7 @@ private:
     std::string fileBytes(const SnapshotFileState& state) const;
     void restoreFile(const std::filesystem::path& path, const SnapshotFileState& state) const;
     std::filesystem::path directory, blobs;
+    Policy policy;
     TurnSnapshot turn;
     std::unique_ptr<GitSnapshot> git;
 };

@@ -55,10 +55,12 @@ std::map<fs::path, SnapshotEdit> collapse(const std::vector<SnapshotEdit>& edits
 }
 }
 
-TurnFiles::TurnFiles(fs::path directory) : directory(std::move(directory)), blobs(this->directory / "undo-blobs") {}
+TurnFiles::TurnFiles(fs::path directory, Policy policy)
+    : directory(std::move(directory)), blobs(this->directory / "undo-blobs"), policy(policy) {}
 
 TurnSnapshot TurnFiles::prepare(const fs::path& workspace, const fs::path& authorizedRoot) {
     TurnSnapshot snapshot;
+    if (policy != Policy::GitSnapshot) return snapshot;
     if (const auto root = GitSnapshot::discover(workspace)) {
         if (!authorizedRoot.empty() && !within(*root, fs::canonical(authorizedRoot)))
             throw std::runtime_error("Git snapshot root is outside the authorized workspace. Start SOS at the repository root: " + root->string());
@@ -94,6 +96,10 @@ SnapshotFileState TurnFiles::captureFile(const fs::path& path) const {
 
 void TurnFiles::mutate(const std::vector<fs::path>& paths, const std::function<void()>& action,
     const std::function<void(const TurnSnapshot&)>& captured) {
+    if (policy == Policy::HistoryOnly || (policy == Policy::ExplicitFiles && paths.empty())) {
+        action(); // Bash has no explicit paths and is not part of Discussion file undo.
+        return;
+    }
     const auto first = turn.edits.size();
     std::set<fs::path> actual;
     for (auto path : paths) {
@@ -124,6 +130,12 @@ void TurnFiles::mutate(const std::vector<fs::path>& paths, const std::function<v
         turn.edits[i].after = captureFile(turn.edits[i].path);
         turn.edits[i].complete = true;
     }
+    if (policy == Policy::ExplicitFiles) {
+        auto firstNew = turn.edits.begin() + first;
+        turn.edits.erase(std::remove_if(firstNew, turn.edits.end(), [](const auto& edit) {
+            return edit.complete && edit.before == edit.after;
+        }), turn.edits.end());
+    }
     checkpoint(); // Includes partial outcomes, even when the action threw.
     if (captured) {
         auto verified = turn;
@@ -144,6 +156,7 @@ void TurnFiles::finish() {
 }
 
 void TurnFiles::switchWorkspace(const fs::path& workspace, const fs::path& root) {
+    if (policy != Policy::GitSnapshot) return;
     // The agent worker waits for this operation, so no tool can mutate concurrently.
     TurnFiles next(directory);
     auto prepared = next.prepare(workspace, root);

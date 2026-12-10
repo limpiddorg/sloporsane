@@ -500,6 +500,7 @@ Json ImplementationRun::view(bool light) const {
     value.erase("revision_history");
     for (const auto key : {"revision_archive", "revision_sources", "revision_rollback"}) value.erase(key);
     value["preparing"] = status == "revising" || (status == "running" && activeTurn == 0);
+    value["preparing_workspace"] = status == "running" && checkoutPending;
     if (status == "revising") {
         value["work_step"] = reviewStep;
         value["work_substep"] = 0;
