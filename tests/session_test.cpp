@@ -4688,6 +4688,51 @@ TEST_F(SessionTest, AutomaticCompactionDuringToolLoopPersistsCheckpointAndContin
     });
 }
 
+TEST_F(SessionTest, AutomaticCompactionSummarizesHugeToolOutputAndContinuesTheFirstTurn) {
+    class LargeOutputTool final : public Tool {
+    public:
+        explicit LargeOutputTool(int& calls) : calls(calls) {}
+        ToolDefinition getDefinition() const override { return {"large_output", "Return a large result", json::object()}; }
+        ToolResult execute(const json&, const ToolContext&) const override {
+            ++calls;
+            return {"Large output", "TOOL_START " + std::string(80000, 'x') + " TOOL_END"};
+        }
+    private:
+        int& calls;
+    };
+    int calls = 0;
+    provider->contextLimit = 32768;
+    provider->respond = [](const json& input, std::size_t call) {
+        if (call == 1) return json{{"id", "tool_response"}, {"status", "completed"},
+            {"output", json::array({{{"type", "function_call"}, {"id", "tool_item"}, {"call_id", "call"},
+                {"name", "large_output"}, {"arguments", "{}"}}})}};
+        const auto wire = input.dump();
+        if (call == 2) {
+            EXPECT_NE(wire.find("[Active request:"), std::string::npos);
+            EXPECT_NE(wire.find("TOOL_START"), std::string::npos);
+            EXPECT_EQ(wire.find("TOOL_END"), std::string::npos);
+            return reply("summary", "The tool finished; use its result to answer the current request.");
+        }
+        EXPECT_NE(wire.find("First request"), std::string::npos);
+        EXPECT_NE(wire.find("The tool finished"), std::string::npos);
+        EXPECT_EQ(wire.find("function_call"), std::string::npos);
+        return reply("answer", "Done");
+    };
+    SessionRegistry registry(directory, [&](const SessionInfo& info) {
+        ToolRegistry tools;
+        tools.add(std::make_unique<LargeOutputTool>(calls));
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), info.model, std::move(tools), ToolContext{}, info.reasoning);
+    });
+    auto session = registry.create(info());
+    std::vector<AgentEventType> events;
+    turn(*session, "First request", events, ExecutionMode::SLOP);
+    EXPECT_EQ(events.back(), AgentEventType::EXECUTION_COMPLETED);
+    EXPECT_EQ(std::count(events.begin(), events.end(), AgentEventType::COMPACTION_COMPLETED), 1);
+    EXPECT_EQ(provider->inputs.size(), 3);
+    EXPECT_EQ(calls, 1);
+    EXPECT_NE(json(session->getMessages()).dump().find("TOOL_END"), std::string::npos);
+}
+
 TEST_F(SessionTest, AutomaticCompactionBeforeUserRequestUsesMeasuredUsageAndKeepsPendingRequest) {
     provider->contextLimit = 32768;
     provider->usedContext = 16000; // Below the threshold until the new user message is counted.
@@ -4791,16 +4836,45 @@ TEST_F(SessionTest, AutomaticCompactionReducesOversizedSummaryAndResumesWithPres
     EXPECT_LE(std::get<TextContent>(checkpoint->content.front()).text.size(), 4096);
 }
 
-TEST_F(SessionTest, AutomaticCompactionRejectsOversizedRetainedTurnWithoutActivatingCheckpoint) {
+TEST_F(SessionTest, AutomaticCompactionCropsOversizedRequestWithoutChangingItsHistoryOrRestoringTheFullText) {
+    provider->contextLimit = 32768;
+    SessionRegistry registry(directory, factory());
+    auto session = registry.create(info());
+    const auto id = session->getInfo().id;
+    std::vector<AgentEventType> events;
+    const auto pending = "Request start " + std::string(40000, 'x') + " OMITTED_MIDDLE " + std::string(40000, 'y') + " Request end";
+    turn(*session, pending, events, ExecutionMode::SLOP);
+    EXPECT_EQ(events.back(), AgentEventType::EXECUTION_COMPLETED);
+    EXPECT_EQ(std::count(events.begin(), events.end(), AgentEventType::COMPACTION_COMPLETED), 1);
+    ASSERT_EQ(provider->inputs.size(), 2);
+    const auto cropped = provider->inputs.back().dump();
+    EXPECT_NE(cropped.find("Request start"), std::string::npos);
+    EXPECT_NE(cropped.find("Request end"), std::string::npos);
+    EXPECT_NE(cropped.find("Middle of request omitted"), std::string::npos);
+    EXPECT_EQ(cropped.find("OMITTED_MIDDLE"), std::string::npos);
+    EXPECT_NE(json(session->getMessages()).dump().find(pending), std::string::npos);
+    session.reset();
+    auto resumed = registry.load(id);
+    EXPECT_NE(json(resumed->getMessages()).dump().find(pending), std::string::npos);
+    EXPECT_EQ(resumed->activeConversation().getProviderFormat().dump().find("OMITTED_MIDDLE"), std::string::npos);
+    EXPECT_NE(resumed->activeConversation().getProviderFormat().dump().find("Middle of request omitted"), std::string::npos);
+}
+
+TEST_F(SessionTest, AutomaticCompactionRejectsOversizedMandatoryContextWithoutActivatingCheckpoint) {
     provider->contextLimit = 32768;
     provider->usedContext = 17000;
     SessionRegistry registry(directory, factory());
     auto session = registry.create(info());
+    const auto id = session->getInfo().id;
     std::vector<AgentEventType> events;
     turn(*session, "Earlier request", events);
+    session->record({AgentEventType::HARNESS_MESSAGE_ARRIVED,
+        {Message{"project_instructions_extra_1", MessageRole::SYSTEM, {TextContent{std::string(80000, 'x')}}}}, {}, {}});
     const json before = session->getMessages();
+    session.reset();
+    session = registry.load(id);
     events.clear();
-    const auto pending = "Pending request " + std::string(80000, 'x');
+    const auto pending = "Pending request";
     turn(*session, pending, events);
     EXPECT_EQ(events.back(), AgentEventType::EXECUTION_FAILED);
     EXPECT_EQ(std::count(events.begin(), events.end(), AgentEventType::COMPACTION_STARTED), 1);

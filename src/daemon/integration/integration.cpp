@@ -1073,7 +1073,7 @@ asio::awaitable<std::optional<CompactionResult>> Integration::generateCompaction
                 provider->setCancellationCheck(check);
                 const auto limit = limitOverride ? limitOverride : provider->getContextLimit(info.model);
                 auto result = CompactionService{}.compact(conversation, *provider, info, summaryId, check,
-                    CompactionService::recentBudget(limit), false, [publish](std::size_t attempt) { publish(attempt); });
+                     CompactionService::recentBudget(limit), [publish](std::size_t attempt) { publish(attempt); });
                 publish(std::nullopt);
                 return result;
             } catch (...) {
