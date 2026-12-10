@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
@@ -16,7 +17,8 @@ import kotlinx.serialization.json.*
 import kotlin.math.roundToInt
 
 internal sealed interface TimelineRow { val key: String }
-internal data class MessageRow(override val key: String, val text: String, val record: Record, val lastPart: Boolean = true) : TimelineRow
+internal data class MessageRow(override val key: String, val text: String, val record: Record, val lastPart: Boolean = true,
+                               val mode: String = "") : TimelineRow
 internal data class ActivityRow(override val key: String, val summary: Record = emptyRecord, val items: List<Record> = emptyList(),
                                 val imported: Boolean = false) : TimelineRow
 
@@ -24,6 +26,7 @@ internal data class ActivityRow(override val key: String, val summary: Record = 
 internal fun project(records: List<Record>): List<TimelineRow> {
     val rows = mutableListOf<TimelineRow>()
     var group = -1
+    var mode = ""
     val calls = mutableMapOf<String, Pair<Int, Int>>()
     val textKeys = mutableSetOf<String>()
     val lastTextRecord = records.withIndex().filter { it.value.str("role") == "assistant" && it.value.text().isNotBlank() }
@@ -50,8 +53,9 @@ internal fun project(records: List<Record>): List<TimelineRow> {
             "system" -> if (id.startsWith("compaction-status-") || id.startsWith("review-integrated-")) {
                 rows += MessageRow(id, record.text(), record); group = -1
             }
-            "user" -> {
-                rows += MessageRow(id, record.text(), record); group = -1
+                "user" -> {
+                mode = record.obj("metadata").str("mode")
+                rows += MessageRow(id, record.text(), record, mode = mode); group = -1
                 if (records.getOrNull(index + 1)?.str("role") != "activity") activity("$id/activity/0")
             }
             else -> {
@@ -69,7 +73,8 @@ internal fun project(records: List<Record>): List<TimelineRow> {
                             val base = "$id:${record.int("textPart") ?: partIndex}"
                             // Older daemons omit textPart on each projected fragment.
                             val key = if (textKeys.add(base)) base else "$base:fragment-$index"
-                            rows += MessageRow(key, part.str("text"), record, partIndex == lastText && lastTextRecord[record.str("id")] == index)
+                            rows += MessageRow(key, part.str("text"), record,
+                                partIndex == lastText && lastTextRecord[record.str("id")] == index, mode)
                             group = -1
                         }
                         "reasoning" -> if (part.str("text").isNotBlank()) add(groupId, obj("kind" to "reasoning", "text" to part.str("text")))
@@ -113,9 +118,8 @@ internal fun MessageCard(row: MessageRow, objective: @Composable () -> Unit = {}
         row.key.startsWith("review-integrated-") -> Muted("Previous review incorporated")
         record.str("role") == "user" -> {
             val metadata = record.obj("metadata")
-            val slop = metadata.str("mode") == "slop"
-            Panel(color = if (slop) Color(0xFF3A2530) else Color(0xFF1E3733)) {
-                Text(if (slop) "YOU · SLOP" else "YOU · SANE", color = if (slop) Rose else Mint, style = MaterialTheme.typography.labelSmall)
+            Panel {
+                MessageAuthor("You", row.mode)
                 if (row.text.isNotEmpty()) SelectionContainer {
                     val skills = metadata.words("invoked_skills")
                     Text(buildAnnotatedString {
@@ -137,13 +141,14 @@ internal fun MessageCard(row: MessageRow, objective: @Composable () -> Unit = {}
                                 else -> append(line)
                             }
                         }
-                    })
+                    }, style = MaterialTheme.typography.bodyLarge)
                 }
                 record.items("images").forEach { image -> ImageEvidence(image) }
             }
         }
         else -> Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             if (record["implementation_plan"] is JsonObject) Muted("Implementation plan")
+            else MessageAuthor("Assistant", row.mode)
             Markdown(row.text)
             if (row.lastPart) {
                 val metadata = record.obj("metadata")
@@ -153,6 +158,14 @@ internal fun MessageCard(row: MessageRow, objective: @Composable () -> Unit = {}
                 objective()
             }
         }
+    }
+}
+
+@Composable
+private fun MessageAuthor(name: String, mode: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        ModeGlyph(mode)
+        Muted(name)
     }
 }
 

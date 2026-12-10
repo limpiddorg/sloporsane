@@ -16,12 +16,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
+import org.jetbrains.skia.impl.use
 import platform.Foundation.NSData
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.create
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationWillResignActiveNotification
+import platform.UIKit.UIAccessibilityIsReduceMotionEnabled
+import platform.UIKit.UIAccessibilityReduceMotionStatusDidChangeNotification
 import platform.UIKit.UIImage
 import platform.UIKit.UIViewController
 import platform.posix.memcpy
@@ -126,5 +129,13 @@ fun mainViewController(host: IosHost): UIViewController = ComposeUIViewControlle
         val inactive = center.addObserverForName(UIApplicationWillResignActiveNotification, null, NSOperationQueue.mainQueue) { controller.foreground(false) }
         onDispose { center.removeObserver(active); center.removeObserver(inactive); controller.close() }
     }
-    CompositionLocalProvider(LocalIosHost provides host) { MobileApp(controller) }
+    var reduceMotion by remember { mutableStateOf(UIAccessibilityIsReduceMotionEnabled()) }
+    DisposableEffect(Unit) {
+        val center = NSNotificationCenter.defaultCenter
+        val observer = center.addObserverForName(UIAccessibilityReduceMotionStatusDidChangeNotification, null, NSOperationQueue.mainQueue) {
+            reduceMotion = UIAccessibilityIsReduceMotionEnabled()
+        }
+        onDispose { center.removeObserver(observer) }
+    }
+    CompositionLocalProvider(LocalIosHost provides host, LocalReducedMotion provides reduceMotion) { MobileApp(controller) }
 }

@@ -9,6 +9,8 @@ plugins {
 
 providers.gradleProperty("sosBuildDir").orNull?.let { layout.buildDirectory.set(file(it)) }
 
+compose.resources { packageOfResClass = "org.limpidd.sos.mobile.resources" }
+
 kotlin {
     androidTarget { compilerOptions.jvmTarget.set(JvmTarget.JVM_17) }
     if (System.getProperty("os.name").startsWith("Mac")) {
@@ -18,9 +20,13 @@ kotlin {
                 isStatic = true
             }
         }
+        sourceSets.iosMain.dependencies {
+            implementation("io.ktor:ktor-client-darwin:3.1.3")
+        }
     }
     sourceSets {
         commonMain.dependencies {
+            implementation(compose.components.resources)
             implementation(compose.foundation)
             implementation(compose.material3)
             implementation(compose.runtime)
@@ -33,9 +39,6 @@ kotlin {
         androidMain.dependencies {
             implementation("androidx.activity:activity-compose:1.10.1")
             implementation("io.ktor:ktor-client-okhttp:3.1.3")
-        }
-        findByName("iosMain")?.dependencies {
-            implementation("io.ktor:ktor-client-darwin:3.1.3")
         }
         commonTest.dependencies {
             implementation(kotlin("test"))

@@ -2,20 +2,27 @@
 
 package org.limpidd.sos.mobile
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
 
 internal enum class Screen(val title: String) {
-    HOME("Discussion"), CONNECTIONS("Daemons"), SESSIONS("Sessions"), ACTIONS("Actions"),
+    HOME("Discussion"), CONNECTIONS("Daemon connections"),
     PROVIDERS("Providers"), MODELS("Model & reasoning"), PERMISSIONS("Permissions"), MCPS("MCP servers"),
     WORKTREES("Worktrees"), SKILLS("Skills"), BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),
 }
@@ -30,13 +37,35 @@ internal fun MobileApp(controller: MobileController) {
     var insertSkill by remember { mutableStateOf("") }
     var locate by remember { mutableStateOf<Pair<String, String>?>(null) }
     val saveableScreenState = rememberSaveableStateHolder()
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val drawerVisible = drawer.currentValue != DrawerValue.Closed || drawer.targetValue != DrawerValue.Closed
+    fun closeDrawer() { scope.launch { drawer.close() } }
+    fun openDrawer() { focus.clearFocus(); scope.launch { drawer.open() } }
     fun go(page: Screen) { controller.clearError(); screen = page }
     fun home() { go(Screen.HOME) }
+    fun openDaemon() { closeDrawer(); go(Screen.CONNECTIONS) }
     fun openNew() {
-        if (state.busy) controller.error("Wait for the current work or stop it before starting a new session.")
-        else confirm = ActionConfirmation("New conversation?", "The current session stays in the session list.", "Start new") {
-            controller.task { controller.freshSession(); home() }
+        if (!state.connected && state.sessionId.isEmpty() && state.unavailableSession.isEmpty()) closeDrawer()
+        else controller.task { controller.freshSession(); closeDrawer() }
+    }
+    fun openSession(session: Record) {
+        val id = session.str("id")
+        if (id == state.discussionId || id == state.sessionId) {
+            closeDrawer()
+            return
         }
+        val endpoint = state.endpoint
+        val attach: () -> Unit = {
+            controller.task {
+                require(controller.state.value.endpoint == endpoint) { "The daemon connection changed. Choose a session again." }
+                controller.attach(id)
+                closeDrawer()
+            }
+        }
+        if (state.busy) confirm = ActionConfirmation("Switch conversations?", "Queued messages stay as a draft. Switching does not explicitly stop the current turn.", "Switch", attach)
+        else attach()
     }
     fun turnNavigation(redo: Boolean) {
         val name = if (redo) "Redo" else "Undo"
@@ -52,14 +81,15 @@ internal fun MobileApp(controller: MobileController) {
         if (state.draft.images.isNotEmpty()) { controller.error("Remove the attachments before running a command, or use Actions to keep the draft."); return true }
         controller.editDraft("")
         when (first) {
-            "/daemon" -> go(Screen.CONNECTIONS)
+            "/daemon" -> openDaemon()
             "/new" -> openNew()
-            "/resume" -> go(Screen.SESSIONS)
+            "/resume" -> openDrawer()
             "/connect" -> go(Screen.PROVIDERS)
             "/model" -> go(Screen.MODELS)
             "/permissions" -> go(Screen.PERMISSIONS)
             "/mcps" -> go(Screen.MCPS)
             "/worktree" -> go(Screen.WORKTREES)
+            "/about" -> go(Screen.ABOUT)
             "/btw" -> {
                 val input = trimmed.removePrefix(first).trimStart()
                 sideId = input.substringBefore(' ').takeIf { id -> state.threads[id]?.branch?.flag("review") == false }.orEmpty()
@@ -72,68 +102,89 @@ internal fun MobileApp(controller: MobileController) {
         return true
     }
 
-    MaterialTheme(colorScheme = SosColors) {
+    SosTheme {
         LaunchedEffect(screen) { if (screen != Screen.BTW) { sideId = ""; sideText = "" } }
-        PlatformBack(screen != Screen.HOME) { home() }
-        LaunchedEffect(screen) { controller.discussionVisible(screen == Screen.HOME) }
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets.safeDrawing,
-            topBar = {
-                TopAppBar(
-                    title = {
-                        if (screen == Screen.HOME) Column {
-                            Text("SOS", color = Mint, fontWeight = FontWeight.Black, style = MaterialTheme.typography.titleLarge)
-                            val label = state.endpoints.saved.firstOrNull { it.url == state.endpoint }?.name ?: "Mobile workspace"
-                            Muted(label)
-                        } else Text(screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    },
-                    navigationIcon = { if (screen != Screen.HOME) TextButton(onClick = ::home) { Text("Back") } },
-                    actions = {
-                        if (screen == Screen.HOME) {
-                            TextButton(onClick = { go(if (state.connected) Screen.SESSIONS else Screen.CONNECTIONS) }) { Text(if (state.connected) "Sessions" else "Daemons") }
-                            FilledTonalButton(onClick = { go(Screen.ACTIONS) }, modifier = Modifier.padding(end = 10.dp)) { Text("Actions") }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Ink),
-                )
-            },
-        ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-                if (state.failure.isNotEmpty()) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { Failure(state.failure, controller::clearError) }
-                if (state.notice.isNotEmpty()) Box(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) { Muted(state.notice) }
-                if (state.connecting && screen != Screen.CONNECTIONS) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { Progress(state.connectionLabel) }
-                    TextButton(onClick = controller::cancelConnect) { Text("Stop retrying") }
+        PlatformBack(screen != Screen.HOME || drawerVisible) { if (drawerVisible) closeDrawer() else home() }
+        LaunchedEffect(screen, drawerVisible) {
+            controller.discussionVisible(screen == Screen.HOME && !drawerVisible)
+        }
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            gesturesEnabled = screen == Screen.HOME && drawerVisible,
+            drawerContent = {
+                ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.background, drawerShape = SosShapes.extraSmall) {
+                    ConversationsDrawer(drawer.targetValue == DrawerValue.Open, state, controller, ::openDaemon, ::openNew, ::openSession)
                 }
-                if ((state.permission.isNotEmpty() || state.question.isNotEmpty()) && !state.historyBusy) HumanRequests(state, controller)
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    when (screen) {
-                        Screen.HOME -> when {
-                            state.endpoint.isEmpty() && !state.connected -> Welcome(state) { go(Screen.CONNECTIONS) }
-                            state.implementationView && state.constructing -> saveableScreenState.SaveableStateProvider("implement:${state.endpoint}:${state.sessionId}") {
-                                ImplementationScreen(state, controller, onParent = { go(Screen.PARENT) }, onSettings = ::go)
-                            }
-                            else -> saveableScreenState.SaveableStateProvider("discussion:${state.endpoint}:${state.sessionId}") {
-                                DiscussionScreen(state, controller, ::invoke, onParent = { go(Screen.PARENT) }, onSide = { id -> sideId = id; go(Screen.BTW) },
-                                    onPickSkills = { go(Screen.SKILLS) }, onConnect = { go(Screen.CONNECTIONS) }, onSessions = { go(Screen.SESSIONS) }, incomingSkill = insertSkill,
-                                    consumeSkill = { insertSkill = "" }, locate = locate, consumeLocate = { locate = null })
-                            }
+            },
+            scrimColor = Color.Black.copy(alpha = 0.55f),
+        ) {
+            val background = MaterialTheme.colorScheme.background
+            val discussion = screen == Screen.HOME && !(state.implementationView && state.constructing)
+            Scaffold(
+                containerColor = if (discussion) WorkspaceBottom else background,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                topBar = {
+                    val conversationTitle = state.session.str("title").ifBlank {
+                        when {
+                            state.unavailableSession.isNotEmpty() -> "Conversation not attached"
+                            state.implementationView -> "Implementation planning"
+                            state.sessionId.isNotEmpty() -> "Untitled conversation"
+                            else -> ""
                         }
-                        Screen.CONNECTIONS -> ConnectionsScreen(state, controller, ::home)
-                        Screen.SESSIONS -> SessionsScreen(state, controller, ::openNew, ::home)
-                        Screen.ACTIONS -> ActionsScreen(state, controller, ::go, ::openNew, ::turnNavigation)
-                        Screen.PROVIDERS -> ProvidersScreen(state, controller, ::home)
-                        Screen.MODELS -> ModelsScreen(state, controller, ::home)
-                        Screen.PERMISSIONS -> PoliciesScreen(state, controller, ::home)
-                        Screen.MCPS -> McpsScreen(state, controller)
-                        Screen.WORKTREES -> WorktreesScreen(state, controller)
-                        Screen.SKILLS -> SkillsScreen(state) { insertSkill = it; home() }
-                        Screen.BTW -> SideConversationScreen(state, controller, sideId, sideText) { anchor, pageAnchor ->
-                            locate = anchor to pageAnchor; home()
+                    }
+                    TopAppBar(
+                        title = {
+                            if (screen != Screen.HOME) Text(screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        navigationIcon = {
+                            if (screen != Screen.HOME) TextButton(onClick = ::home) { Text("Back") }
+                            else if (conversationTitle.isEmpty()) ConversationMenu(::openDrawer)
+                            else Row(Modifier.fillMaxWidth(0.6f), verticalAlignment = Alignment.CenterVertically) {
+                                LeadingEllipsisText(conversationTitle, Modifier.weight(1f, fill = false),
+                                    style = MaterialTheme.typography.labelLarge)
+                                ConversationMenu(::openDrawer)
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    )
+                },
+            ) { padding ->
+                Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().background(background)) {
+                    if (state.failure.isNotEmpty() && !drawerVisible) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { Failure(state.failure, controller::clearError) }
+                    if (state.notice.isNotEmpty()) Box(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) { Muted(state.notice) }
+                    if (state.connecting && screen != Screen.CONNECTIONS) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { Progress(state.connectionLabel) }
+                        TextButton(onClick = controller::cancelConnect) { Text("Stop retrying") }
+                    }
+                    if ((state.permission.isNotEmpty() || state.question.isNotEmpty()) && !state.historyBusy) HumanRequests(state, controller)
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        when (screen) {
+                            Screen.HOME -> if (state.implementationView && state.constructing) {
+                                saveableScreenState.SaveableStateProvider("implement:${state.endpoint}:${state.sessionId}") {
+                                    ImplementationScreen(state, controller, onParent = { go(Screen.PARENT) }, onSettings = ::go)
+                                }
+                            } else {
+                                saveableScreenState.SaveableStateProvider("discussion:${state.endpoint}:${state.sessionId}") {
+                                    DiscussionScreen(state, controller, ::invoke, onParent = { go(Screen.PARENT) }, onSide = { id -> sideId = id; go(Screen.BTW) },
+                                        onPickSkills = { go(Screen.SKILLS) }, onConnect = ::openDaemon, onSessions = ::openDrawer, incomingSkill = insertSkill,
+                                        consumeSkill = { insertSkill = "" }, locate = locate, consumeLocate = { locate = null },
+                                        animateWaves = !drawerVisible)
+                                }
+                            }
+                            Screen.CONNECTIONS -> ConnectionsScreen(state, controller, ::home)
+                            Screen.PROVIDERS -> ProvidersScreen(state, controller, ::home)
+                            Screen.MODELS -> ModelsScreen(state, controller, ::home)
+                            Screen.PERMISSIONS -> PoliciesScreen(state, controller, ::home)
+                            Screen.MCPS -> McpsScreen(state, controller)
+                            Screen.WORKTREES -> WorktreesScreen(state, controller)
+                            Screen.SKILLS -> SkillsScreen(state) { insertSkill = it; home() }
+                            Screen.BTW -> SideConversationScreen(state, controller, sideId, sideText) { anchor, pageAnchor ->
+                                locate = anchor to pageAnchor; home()
+                            }
+                            Screen.PARENT -> ParentScreen(state, controller, ::home)
+                            Screen.ABOUT -> AboutScreen()
                         }
-                        Screen.PARENT -> ParentScreen(state, controller, ::home)
-                        Screen.ABOUT -> AboutScreen()
                     }
                 }
             }
@@ -145,53 +196,12 @@ internal fun MobileApp(controller: MobileController) {
 internal data class ActionConfirmation(val title: String, val body: String, val accept: String, val run: () -> Unit)
 
 @Composable
-private fun Welcome(state: MobileState, open: () -> Unit) {
-    ScreenColumn {
-        Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(22.dp)) {
-            Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("YOUR WORKSPACE, ON THE GO", style = MaterialTheme.typography.labelLarge, color = Mint)
-                Text("AI code,\nhuman steering", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                Text("Start a conversation, review changes, and decide what runs. Your files and execution stay on your daemon.")
-                Button(onClick = open) { Text(if (state.endpoints.saved.isEmpty()) "Connect a daemon" else "Choose a daemon") }
-            }
-        }
-        Panel { Section("Sane", "Plan changes, inspect the work, and validate it step by step.") }
-        Panel { Section("Slop", "Delegate directly, with the permissions you choose.") }
-    }
-}
-
-@Composable
-private fun ActionsScreen(state: MobileState, controller: MobileController, go: (Screen) -> Unit, fresh: () -> Unit,
-                          navigateTurn: (Boolean) -> Unit) {
-    ScreenColumn {
-        Section("Workspace", "Commands are available as touch actions. Slash commands also work from the composer.")
-        Panel {
-            FlowActions {
-                OutlinedButton(onClick = { go(Screen.CONNECTIONS) }) { Text("Daemons") }
-                OutlinedButton(onClick = { go(Screen.SESSIONS) }, enabled = state.connected) { Text("Resume session") }
-                OutlinedButton(onClick = fresh, enabled = state.connected && !state.constructing && !state.archive) { Text("New session") }
-                OutlinedButton(onClick = { go(Screen.WORKTREES) }, enabled = state.connected && !state.implementationView) { Text("Worktrees") }
-                OutlinedButton(onClick = { go(Screen.SKILLS) }, enabled = state.connected) { Text("Skills") }
-            }
-        }
-        Section("Conversation")
-        Panel {
-            FlowActions {
-                val idleSession = state.canCompose && !state.busy && state.sessionId.isNotBlank()
-                OutlinedButton(onClick = { go(Screen.BTW) }, enabled = state.canCompose && state.sessionId.isNotBlank()) { Text("Side conversations") }
-                OutlinedButton(onClick = { controller.summarize(true); go(Screen.HOME) }, enabled = idleSession) { Text("Recap") }
-                OutlinedButton(onClick = { controller.summarize(false); go(Screen.HOME) }, enabled = idleSession) { Text("Compact") }
-                OutlinedButton(onClick = { navigateTurn(false) }, enabled = idleSession) { Text("Undo turn") }
-                OutlinedButton(onClick = { navigateTurn(true) }, enabled = idleSession) { Text("Redo turn") }
-                if (state.implementationView) OutlinedButton(onClick = { go(Screen.PARENT) }) { Text("Discussion preview") }
-            }
-        }
-        Section("Settings")
-        Panel {
-            FlowActions {
-                for (page in listOf(Screen.PROVIDERS, Screen.MODELS, Screen.PERMISSIONS, Screen.MCPS, Screen.ABOUT)) {
-                    OutlinedButton(onClick = { go(page) }, enabled = state.connected || page == Screen.ABOUT) { Text(page.title) }
-                }
+private fun ConversationMenu(open: () -> Unit) {
+    val color = LocalContentColor.current
+    IconButton(onClick = open, modifier = Modifier.semantics { contentDescription = "Open conversations" }) {
+        Canvas(Modifier.size(20.dp)) {
+            for (height in listOf(5.dp, 10.dp, 15.dp)) {
+                drawLine(color, Offset(3.dp.toPx(), height.toPx()), Offset(17.dp.toPx(), height.toPx()), 1.5.dp.toPx(), StrokeCap.Round)
             }
         }
     }

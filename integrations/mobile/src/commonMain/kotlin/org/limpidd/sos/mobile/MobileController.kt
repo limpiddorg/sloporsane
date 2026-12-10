@@ -270,6 +270,17 @@ internal class MobileController(
         } finally { replies.remove(id) }
     }
 
+    suspend fun selectModel(target: MobileState, model: Record, tokens: Long?): Record {
+        require(s.sessionReady && !s.archive && s.endpoint == target.endpoint && s.sessionId == target.sessionId) {
+            "This conversation is no longer available for model changes."
+        }
+        val fields = mutableListOf<Pair<String, Any?>>("provider" to model.str("provider"), "model" to model.str("model"))
+        if (tokens != null) fields += "context_limit" to tokens
+        return ask("model.select", *fields.toTypedArray()).also {
+            check(it.kind == "model.selected") { "Unexpected model selection response." }
+        }
+    }
+
     private suspend fun history(
         kind: String, id: String, vararg fields: Pair<String, Any?>, purpose: String = "page",
         group: String = "", item: Int? = null, pageChange: Boolean = false, install: ((HistoryPage) -> Unit)? = null,

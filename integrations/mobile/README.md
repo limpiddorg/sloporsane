@@ -5,6 +5,11 @@ bundle or start `sosd`. Sessions, tools, worktrees, provider credentials, and
 implementation snapshots belong to the daemon host. See the [parity checklist](PARITY.md)
 for differences from the Textual integration and the checks still needed.
 
+Discussion follows the [web design system](../web/DESIGN_SYSTEM.md) in native
+Compose. DM Sans and the SOS wordmark are bundled locally. The decorative ASCII
+sea uses the web wave equations, runs only behind the composer at up to 12 FPS,
+and holds its current frame in the background or with reduced motion enabled.
+
 ## Build Android
 
 Use JDK 17 and the Android SDK Command-line Tools. Set `JAVA_HOME`, add its
@@ -33,7 +38,7 @@ protocol, controller, and diff tests on the JVM and exercises a local WebSocket
 upgrade with the Android HTTP engine. It does not launch the app. With a device or
 an accelerated emulator connected, run the same Gradle command with
 `connectedDebugAndroidTest` in place of `testDebugUnitTest assembleDebug`. These
-tests launch the app and check the connection form, diff scrolling, hunk review
+tests launch the app and check the empty chat, conversation drawer, connection form, diff scrolling, hunk review
 navigation and Keystore storage. The debug APK is for development, not distribution.
 
 ## Build iOS
@@ -59,22 +64,30 @@ interop.
 1. Run a daemon from the same source revision with remote mode enabled. Follow
    the [remote deployment guide](../../docs/remote-daemon.md) to expose `/sos`
    through TLS. Use a certificate trusted by the device for the exact hostname.
-2. In the app, open **Daemons** and choose **Add remote daemon**. Enter a name, the
-   `wss://host/sos` URL and the provisioned 64-character bearer token in the masked
-   field. Never put a real token in a URL, log, or test fixture. Android encrypts
-   the token with a Keystore key; iOS stores it in Keychain. Profile names and URLs
-   are stored separately. On iOS, allow local network access if connecting to a
-   daemon on your LAN; TLS verification still applies.
-3. Set up a provider from **Actions**, using device authorization or an API key,
+2. The app opens on an empty chat. Tap the menu in the upper-left corner, then
+   **Daemon** to see saved connections. To add one, tap **Add remote daemon**
+   below the list and enter a name, the `wss://host/sos` URL, and the provisioned
+   64-character bearer token in the masked field. Never put a real token in a
+   URL, log, or test fixture. Android encrypts the token with a Keystore key;
+   iOS stores it in Keychain. Profile names and URLs are stored separately.
+   On iOS, allow local network access if connecting to a daemon on your LAN;
+   TLS verification still applies.
+3. Set up a provider with `/connect` in the composer, using device authorization or an API key,
    or reuse one already configured on the daemon. OpenAI and MCP browser OAuth
    require a local integration on the daemon host.
-4. Open **Sessions** to resume a conversation, or send a message to start one in
-   the daemon's configured workspace. Try this first in a disposable workspace
+4. Open the menu and tap a conversation to resume it, or tap **New** to return to an empty chat.
+   A new session starts only when you send a message in the daemon's configured workspace.
+   Try this first in a disposable workspace
    with **Ask before** selected. In Slop, request a harmless write, disconnect
    while approval is pending, then reconnect. Verify that only the original
    turn appears, the same permission is pending, and the file is unchanged until
    you explicitly approve it. Do not retry an unconfirmed send before checking
    the daemon's history. On a fresh app launch, select the session again.
+
+Tap the model summary in the composer to open **Model & context**. Tap the model
+name to search the catalogue. Adjust **Context budget** with the slider or enter
+the exact token count. If the provider doesn't advertise a maximum, use the field
+instead. **Save** applies the changes without sending the draft.
 
 An unsent draft and its attachments are kept in memory for their original session.
 Switching away and back restores any queued message as a draft, not as a send.
