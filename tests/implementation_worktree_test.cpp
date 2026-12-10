@@ -5,6 +5,7 @@
 #include <agent-runtime/common/path_resolution.hpp>
 #include <agent-runtime/core/process.hpp>
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <chrono>
@@ -659,7 +660,7 @@ TEST_F(ImplementationWorktreeTest, MixedTreeClonesNestedRepositoriesAndWorktrees
     EXPECT_FALSE(GitSnapshot::archive(checkout).diffs({first.before}, {first.after}).empty());
 }
 
-TEST_F(ImplementationWorktreeTest, ResumePartialPreparationAllowsSlowCleanupAndBaselineHashing) {
+TEST_F(ImplementationWorktreeTest, ResumePartialPreparationSharesBudgetAcrossCleanupAndBaseline) {
     makePlainDirectory();
     const auto fifo = repo / "unsupported";
     ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
@@ -689,23 +690,85 @@ TEST_F(ImplementationWorktreeTest, ResumePartialPreparationAllowsSlowCleanupAndB
     fs::permissions(tools / "git", fs::perms(0755));
     setenv("PATH", (tools.string() + ":" + oldPath).c_str(), 1);
 
-    // Observe the actual process options rather than sleeping beyond the generic
-    // timeout twice. Still execute real Git, including both intercepted paths.
     unsigned commands = 0;
+    bool preparing = true;
+    auto remaining = std::chrono::milliseconds(60000);
     ImplementationWorktree reopened(session, [&](const std::vector<std::string>& args,
             const fs::path& cwd, const core::ProcessOptions& options) {
         ++commands;
-        EXPECT_EQ(options.timeout, std::chrono::minutes(10));
-        EXPECT_GT(options.timeout, core::ProcessOptions{}.timeout);
+        if (preparing) {
+            EXPECT_LE(options.timeout, remaining);
+            EXPECT_GT(options.timeout, std::chrono::milliseconds::zero());
+            remaining = options.timeout;
+        } else EXPECT_EQ(options.timeout, std::chrono::minutes(10));
         return core::runProcess("/usr/bin/env", args, cwd, {}, {}, options);
     });
-    const auto checkout = reopened.start(repo, "slow-resume");
+    const auto checkout = reopened.start(repo, "slow-resume", {PreparationDeadline::Clock::now() + std::chrono::seconds(60), {}});
     EXPECT_GT(commands, 0u);
+    EXPECT_LT(remaining, std::chrono::seconds(60));
     EXPECT_TRUE(fs::exists(tools / "cleanup"));
     EXPECT_TRUE(fs::exists(tools / "hashing"));
     EXPECT_EQ(read(checkout / "new-source-file"), "current source");
     EXPECT_EQ(ImplementationWorktree(session).executionDirectory(), checkout);
     EXPECT_FALSE(fs::exists(repo / ".git"));
+    preparing = false;
     reopened.close();
+}
+
+TEST_F(ImplementationWorktreeTest, DeadlineStopsEnumerationAndBaselineGitWithoutPublishingCheckout) {
+    const auto executable = core::runProcess("which", {"git"}, directory).output;
+    ASSERT_FALSE(executable.empty());
+    const auto gitPath = executable.substr(0, executable.find('\n'));
+    const std::string oldPath = std::getenv("PATH");
+    struct RestorePath {
+        std::string value;
+        ~RestorePath() { setenv("PATH", value.c_str(), 1); }
+    } restore{oldPath};
+    const auto tools = directory / "tools";
+    const auto entered = tools / "entered", finished = tools / "late";
+    for (const auto& [id, phase] : {std::pair{"enumeration", "ls-files --cached --others"},
+                                  std::pair{"baseline", "hash-object -w --no-filters --stdin-paths"}}) {
+        SCOPED_TRACE(id);
+        const auto attempt = session / id;
+        fs::create_directory(attempt);
+        const auto beforeHead = git({"rev-parse", "HEAD"});
+        const auto beforeIndex = read(repo / ".git/index");
+        fs::remove(entered);
+        write(tools / "git", "#!/bin/sh\ncase \"$*\" in\n  *'" + std::string(phase) + "'*)\n"
+            "    touch '" + entered.string() + "'; sleep 15; touch '" + finished.string() + "';;\nesac\n"
+            "exec '" + gitPath + "' \"$@\"\n");
+        fs::permissions(tools / "git", fs::perms(0755));
+        setenv("PATH", (tools.string() + ":" + oldPath).c_str(), 1);
+        EXPECT_THROW(ImplementationWorktree(attempt).start(repo, id,
+            {PreparationDeadline::Clock::now() + std::chrono::seconds(5), {}}), PreparationTimedOut);
+        EXPECT_TRUE(fs::exists(entered));
+        EXPECT_FALSE(fs::exists(finished));
+        EXPECT_THROW(ImplementationWorktree(attempt).executionDirectory(), std::runtime_error);
+
+        setenv("PATH", oldPath.c_str(), 1);
+        ImplementationWorktree retry(attempt);
+        const auto checkout = retry.start(repo, id, {PreparationDeadline::Clock::now() + std::chrono::seconds(60), {}});
+        EXPECT_EQ(read(checkout / "file"), read(repo / "file"));
+        EXPECT_EQ(git({"rev-parse", "HEAD"}), beforeHead);
+        EXPECT_EQ(read(repo / ".git/index"), beforeIndex);
+        retry.close();
+    }
+}
+
+TEST_F(ImplementationWorktreeTest, InterruptedPreparationDoesNotReplaceNewUnregisteredBranch) {
+    ImplementationWorktree work(session, [](const auto& args, const auto& cwd, const auto& options) {
+        if (std::find(args.begin(), args.end(), "read-tree") != args.end())
+            return core::ProcessResult{1, {}, "injected private index failure", false};
+        return core::runProcess("/usr/bin/env", args, cwd, {}, {}, options);
+    });
+    EXPECT_THROW(work.start(repo, "interrupted"), std::runtime_error);
+    ASSERT_FALSE(work.executionRoot().empty());
+    git({"worktree", "remove", "--force", work.executionRoot().string()});
+    git({"branch", "-D", "sos/interrupted"});
+    git({"branch", "sos/interrupted"});
+    const auto ref = git({"rev-parse", "refs/heads/sos/interrupted"});
+    EXPECT_THROW(ImplementationWorktree(session).start(repo, "interrupted"), std::runtime_error);
+    EXPECT_EQ(git({"rev-parse", "refs/heads/sos/interrupted"}), ref);
+    EXPECT_FALSE(fs::exists(work.executionRoot()));
 }
 }

@@ -179,23 +179,46 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_preparation_interruption_stops_spinner_and_exposes_continue(self):
         value = state()
-        value.update(status="running", work_step=0)
+        value.update(status="running", work_step=0, preparing_workspace=True)
         value["steps"][0].update(preparing=True)
         value["steps"][0]["whole"]["complete"] = False
         value["steps"][0]["substeps"][0].update(complete=False, diffs=[])
         self.workspace.selection = (0, -1)
-        self.workspace.apply_state(value)
+        self.app.handle_event({"type": "implementation.updated", "sessionId": "branch", "implementation": value})
         await self.pilot.pause()
         view = self.workspace.query_one(ImplementationStepView)
         self.assertTrue(view.preparation.display)
+        self.assertIn("Preparing workspace", view.preparation.content.plain)
+        self.assertIn("Preparing workspace", self.workspace.step_prompt(0).plain)
         self.assertEqual(view.progress_value, (0, 1))
         self.assertIsNone(view.active)
-        value.update(status="interrupted", error="Checkout unavailable")
+        value["preparing_workspace"] = False
+        self.app.handle_event({"type": "implementation.updated", "sessionId": "branch", "implementation": value})
+        await self.pilot.pause()
+        self.assertIn("Preparing implementation", view.preparation.content.plain)
+        self.assertNotIn("Preparing workspace", self.workspace.step_prompt(0).plain)
         value["steps"][0]["preparing"] = False
-        self.workspace.apply_state(value)
+        self.app.handle_event({"type": "implementation.updated", "sessionId": "branch", "implementation": value})
+        await self.pilot.pause()
+        self.assertFalse(view.preparation.display)
+        self.assertIsNotNone(view.active)
+
+        value.update(preparing_workspace=True)
+        value["steps"][0]["preparing"] = True
+        self.app.handle_event({"type": "implementation.updated", "sessionId": "branch", "implementation": value})
+        await self.pilot.pause()
+        self.assertIn("Preparing workspace", view.preparation.content.plain)
+        error = ("Implement could not start: preparing the workspace took longer than 60 seconds. "
+                 "Try excluding generated files or choosing a smaller workspace.")
+        value.update(status="interrupted", error=error, preparing_workspace=False)
+        value["steps"][0]["preparing"] = False
+        self.app.handle_event({"type": "implementation.updated", "sessionId": "branch", "implementation": value})
         await self.pilot.pause()
         self.assertFalse(view.preparation.display)
         self.assertFalse(self.app.busy)
+        status = self.workspace.query_one("#implementation-status", Static)
+        self.assertTrue(status.display)
+        self.assertEqual(str(status.content), error)
         self.assertEqual(str(view.action.label), "Continue")
         self.assertTrue(view.action.display)
         self.assertEqual(self.workspace.selection, (0, -1))

@@ -12,6 +12,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -23,14 +24,21 @@ namespace fs = std::filesystem;
 
 class StorageLock {
 public:
-    explicit StorageLock(const fs::path& directory) {
+    explicit StorageLock(const fs::path& directory, const PreparationDeadline& deadline = {}) {
+        deadline.check();
         fs::create_directories(directory);
         fd = ::open((directory / "lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (fd < 0) throw std::runtime_error("Cannot open snapshot lock");
-        while (flock(fd, LOCK_EX) != 0) {
-            if (errno == EINTR) continue;
+        try {
+            while (flock(fd, LOCK_EX | (deadline.active() ? LOCK_NB : 0)) != 0) {
+                if (errno == EINTR) { deadline.check(); continue; }
+                if (!deadline.active() || errno != EWOULDBLOCK) throw std::runtime_error("Cannot acquire snapshot lock");
+                std::this_thread::sleep_for(deadline.timeout(std::chrono::milliseconds(10)));
+            }
+            deadline.check();
+        } catch (...) {
             ::close(fd);
-            throw std::runtime_error("Cannot acquire snapshot lock");
+            throw;
         }
     }
     ~StorageLock() { flock(fd, LOCK_UN); ::close(fd); }
@@ -110,8 +118,8 @@ private:
     }
 
 public:
-    explicit SnapshotIndex(const fs::path& storage)
-        : lock(storage), reservation(storage, lock), directory(createDirectory(storage)),
+    explicit SnapshotIndex(const fs::path& storage, const PreparationDeadline& deadline = {})
+        : lock(storage, deadline), reservation(storage, lock), directory(createDirectory(storage)),
           file(directory / "index"), input(directory / "input") {}
     ~SnapshotIndex() {
         // Never reuse another operation's scratch files: its Git child could
@@ -146,7 +154,7 @@ std::string line(std::string text) {
 // Source queries retain global ignore configuration. Private storage uses no global config.
 core::ProcessResult runGit(const fs::path& cwd, const std::vector<std::string>& arguments,
                            bool isolated = false, const core::ProcessOptions& options = {},
-                           const std::optional<fs::path>& indexFile = {}) {
+                           const std::optional<fs::path>& indexFile = {}, const PreparationDeadline& deadline = {}) {
     std::vector<std::string> args;
     for (auto variable = environ; *variable; ++variable) {
         const std::string entry(*variable);
@@ -164,7 +172,10 @@ core::ProcessResult runGit(const fs::path& cwd, const std::vector<std::string>& 
     auto budget = options;
     if (std::find(arguments.begin(), arguments.end(), "hash-object") != arguments.end())
         budget.timeout = std::chrono::minutes(10); // Batch hashing reads the entire eligible tree.
-    auto result = core::runProcess("/usr/bin/env", args, cwd, {}, {}, budget);
+    budget.timeout = deadline.timeout(budget.timeout);
+    auto result = core::runProcess("/usr/bin/env", args, cwd,
+        deadline.active() ? std::function<void()>([&] { deadline.check(); }) : std::function<void()>{}, {}, budget);
+    deadline.check();
     if (result.timedOut || result.stopped) {
         const auto command = std::find_if(arguments.begin(), arguments.end(), [](const auto& arg) { return !arg.starts_with("-"); });
         throw std::runtime_error("Snapshot Git " + (command == arguments.end() ? std::string("command") : *command) +
@@ -178,10 +189,11 @@ std::string success(core::ProcessResult result) {
     return result.output;
 }
 
-std::vector<std::string> records(const std::string& text) {
+std::vector<std::string> records(const std::string& text, const PreparationDeadline& deadline = {}) {
     std::vector<std::string> result;
     std::size_t offset = 0;
     while (offset < text.size()) {
+        deadline.check();
         const auto end = text.find('\0', offset);
         if (end == std::string::npos) throw std::runtime_error("Incomplete Git path listing");
         result.push_back(text.substr(offset, end - offset));
@@ -195,8 +207,8 @@ bool internalData(const fs::path& path) {
     return false;
 }
 
-bool privateWorkspace(const fs::path& directory) {
-    const auto result = runGit(directory, {"config", "--local", "--bool", "sos.privateWorkspace"});
+bool privateWorkspace(const fs::path& directory, const PreparationDeadline& deadline) {
+    const auto result = runGit(directory, {"config", "--local", "--bool", "sos.privateWorkspace"}, false, {}, {}, deadline);
     if (result.exitCode == 1) return false;
     return line(success(result)) == "true";
 }
@@ -232,15 +244,17 @@ std::string quotePath(const std::string& path) {
 }
 }
 
-std::optional<fs::path> GitSnapshot::discover(const fs::path& directory) {
+std::optional<fs::path> GitSnapshot::discover(const fs::path& directory, const PreparationDeadline& deadline) {
+    deadline.check();
     const auto location = fs::canonical(directory);
     auto parent = location;
     while (!fs::exists(parent / ".git")) {
+        deadline.check();
         if (parent == parent.root_path()) return std::nullopt;
         parent = parent.parent_path();
     }
     // Bare repositories and ordinary non-repository directories have no worktree.
-    const auto result = runGit(location, {"rev-parse", "--show-toplevel"});
+    const auto result = runGit(location, {"rev-parse", "--show-toplevel"}, false, {}, {}, deadline);
     if (result.exitCode == 128 && (result.error.starts_with("fatal: not a git repository") ||
                                  result.error.starts_with("fatal: this operation must be run in a work tree")))
         return std::nullopt;
@@ -249,17 +263,17 @@ std::optional<fs::path> GitSnapshot::discover(const fs::path& directory) {
     return fs::canonical(root);
 }
 
-GitSnapshot::GitSnapshot(const fs::path& directory) {
-    const auto found = discover(directory);
+GitSnapshot::GitSnapshot(const fs::path& directory, PreparationDeadline deadline) : deadline(deadline) {
+    const auto found = discover(directory, deadline);
     if (!found) throw std::invalid_argument("Snapshots require a Git worktree");
     worktree = *found;
-    excludeInternalData = privateWorkspace(worktree);
+    excludeInternalData = privateWorkspace(worktree, deadline);
     storage = fs::weakly_canonical(PathResolution::snapshotsDirectory() / digest(worktree.string()));
     excludeInternalData = excludeInternalData || fs::exists(storage / "exclude-internal-data");
     const auto relative = storage.lexically_relative(worktree);
     if (!relative.empty() && *relative.begin() != "..")
         throw std::invalid_argument("Snapshot storage must be outside the captured worktree");
-    const StorageLock lock(storage);
+    const StorageLock lock(storage, deadline);
     initialize();
 }
 
@@ -269,14 +283,14 @@ std::string GitSnapshot::git(const std::vector<std::string>& arguments, const st
     args.insert(args.end(), arguments.begin(), arguments.end());
     core::ProcessOptions options;
     options.inputFile = input;
-    return success(runGit(storage, args, true, options, indexFile));
+    return success(runGit(storage, args, true, options, indexFile, deadline));
 }
 
-GitSnapshot::GitSnapshot(const fs::path& directory, const fs::path& objectStorage) {
-    const auto found = discover(directory);
+GitSnapshot::GitSnapshot(const fs::path& directory, const fs::path& objectStorage, PreparationDeadline deadline) : deadline(deadline) {
+    const auto found = discover(directory, deadline);
     if (!found) throw std::invalid_argument("Snapshots require a Git worktree");
     worktree = *found;
-    excludeInternalData = privateWorkspace(worktree);
+    excludeInternalData = privateWorkspace(worktree, deadline);
     storage = fs::canonical(objectStorage);
     excludeInternalData = excludeInternalData || fs::exists(storage / "exclude-internal-data");
     const auto relative = storage.lexically_relative(worktree);
@@ -285,16 +299,20 @@ GitSnapshot::GitSnapshot(const fs::path& directory, const fs::path& objectStorag
     if (!fs::exists(storage / "repo.git/HEAD")) throw std::runtime_error("Snapshot archive is missing");
 }
 
-GitSnapshot GitSnapshot::archive(const fs::path& formerRoot) {
+GitSnapshot GitSnapshot::archive(const fs::path& formerRoot, PreparationDeadline deadline) {
+    deadline.check();
     GitSnapshot result;
+    result.deadline = deadline;
     result.worktree = formerRoot.lexically_normal();
     result.storage = fs::weakly_canonical(PathResolution::snapshotsDirectory() / digest(result.worktree.string()));
     if (!fs::exists(result.storage / "repo.git/HEAD")) throw std::runtime_error("Snapshot archive is missing");
     return result;
 }
 
-GitSnapshot GitSnapshot::directory(const fs::path& directory, const fs::path& objectStorage) {
+GitSnapshot GitSnapshot::directory(const fs::path& directory, const fs::path& objectStorage, PreparationDeadline deadline) {
+    deadline.check();
     GitSnapshot result;
+    result.deadline = deadline;
     result.worktree = fs::canonical(directory);
     result.storage = fs::canonical(objectStorage);
     const auto relative = result.storage.lexically_relative(result.worktree);
@@ -393,7 +411,7 @@ std::pair<GitSnapshotId, GitSnapshotId> GitSnapshot::contributionTrees(const Git
 void GitSnapshot::initialize() const {
     fs::permissions(storage, fs::perms::owner_all);
     if (!fs::exists(storage / "repo.git/HEAD"))
-        success(runGit(storage, {"init", "--bare", "--template=", "--object-format=sha1", (storage / "repo.git").string()}, true));
+        success(runGit(storage, {"init", "--bare", "--template=", "--object-format=sha1", (storage / "repo.git").string()}, true, {}, {}, deadline));
 }
 
 bool GitSnapshot::ignored(const fs::path& relative) const {
@@ -452,26 +470,30 @@ std::vector<std::string> GitSnapshot::eligiblePaths() const {
     if (directoryOnly) {
         return directoryPaths();
     }
-    const auto candidates = records(success(runGit(worktree, {"ls-files", "--cached", "--others", "--exclude-standard", "-z"})));
+    const auto candidates = records(success(runGit(worktree, {"ls-files", "--cached", "--others", "--exclude-standard", "-z"}, false, {}, {}, deadline)), deadline);
     const std::set<std::string> unique(candidates.begin(), candidates.end());
     std::string ignoreInput;
-    for (const auto& name : unique) ignoreInput += "./" + name + '\0';
+    for (const auto& name : unique) {
+        deadline.check();
+        ignoreInput += "./" + name + '\0';
+    }
     const auto input = storage / "input";
     writeBytes(input, ignoreInput);
     core::ProcessOptions options;
     options.inputFile = input;
-    const auto ignoreResult = runGit(worktree, {"check-ignore", "--no-index", "-z", "--stdin"}, false, options);
+    const auto ignoreResult = runGit(worktree, {"check-ignore", "--no-index", "-z", "--stdin"}, false, options, {}, deadline);
     if (ignoreResult.exitCode != 1) success(ignoreResult);
-    const auto excluded = records(ignoreResult.output);
+    const auto excluded = records(ignoreResult.output, deadline);
     const std::set<std::string> ignoredPaths(excluded.begin(), excluded.end());
     std::vector<std::string> paths;
     for (const auto& name : unique) {
+        deadline.check();
         if (ignoredPaths.contains("./" + name) || (excludeInternalData && internalData(name))) continue;
         if (fs::is_directory(fs::symlink_status(worktree / name))) {
             // A gitlink is a directory by design; a tracked file replaced by a
             // directory remains unsupported. Do not turn a failed checkpoint
             // into a successful snapshot of an incompatible file-type transition.
-            const auto index = records(success(runGit(worktree, {"--literal-pathspecs", "ls-files", "--stage", "-z", "--", name})));
+            const auto index = records(success(runGit(worktree, {"--literal-pathspecs", "ls-files", "--stage", "-z", "--", name}, false, {}, {}, deadline)), deadline);
             for (const auto& entry : index) {
                 const auto tab = entry.find('\t');
                 if (tab != std::string::npos && entry.substr(tab + 1) == name && !entry.starts_with("160000 "))
@@ -493,7 +515,9 @@ std::vector<std::string> GitSnapshot::directoryPaths(const fs::path& relative) c
         std::vector<std::string> candidates;
         std::string ignoreInput;
         for (const auto& directory : pending) {
+            deadline.check();
             for (const auto& entry : fs::directory_iterator(worktree / directory)) {
+                deadline.check();
                 const auto path = directory / entry.path().filename();
                 if (entry.path().filename() == ".git" || internalData(path)) continue;
                 candidates.push_back(path.generic_string());
@@ -504,6 +528,7 @@ std::vector<std::string> GitSnapshot::directoryPaths(const fs::path& relative) c
         if (candidates.empty()) continue;
         const auto ignoredPaths = excludedDirectoryPaths(ignoreInput);
         for (const auto& path : candidates) {
+            deadline.check();
             if (ignoredPaths.contains("./" + path)) continue;
             if (fs::is_directory(fs::symlink_status(worktree / path))) pending.emplace_back(path);
             else result.push_back(path);
@@ -523,15 +548,16 @@ std::set<std::string> GitSnapshot::excludedDirectoryPaths(const std::string& can
     // and prune ignored directories before visiting their (potentially huge) contents.
     auto args = privateArgs(storage);
     args.insert(args.end(), {"--work-tree=" + worktree.string(), "check-ignore", "--no-index", "-z", "--stdin"});
-    const auto ignored = runGit(worktree, args, false, options);
+    const auto ignored = runGit(worktree, args, false, options, {}, deadline);
     if (ignored.exitCode != 1) success(ignored);
-    const auto excluded = records(ignored.output);
+    const auto excluded = records(ignored.output, deadline);
     return {excluded.begin(), excluded.end()};
 }
 
 void GitSnapshot::copyTo(const fs::path& destination) const {
-    const StorageLock lock(storage);
+    const StorageLock lock(storage, deadline);
     for (const auto& name : eligiblePaths()) {
+        deadline.check();
         const fs::path path(name);
         if (internalData(path)) continue;
         if (!safeParents(path)) throw std::runtime_error("Unsafe private copy parent: " + name);
@@ -540,6 +566,7 @@ void GitSnapshot::copyTo(const fs::path& destination) const {
         fs::create_directories((destination / path).parent_path());
         copyPrivateFile(worktree / path, destination / path);
     }
+    deadline.check();
 }
 void GitSnapshot::exportTo(const GitSnapshotId& snapshot, const fs::path& destination, const std::function<void()>& check) const {
     fs::create_directories(destination);
@@ -566,7 +593,7 @@ void GitSnapshot::exportTo(const GitSnapshotId& snapshot, const fs::path& destin
 }
 
 void GitSnapshot::excludeInternalFiles() {
-    const StorageLock lock(storage);
+    const StorageLock lock(storage, deadline);
     writeBytes(storage / "exclude-internal-data", "implementation\n");
     excludeInternalData = true;
 }
@@ -576,6 +603,7 @@ void GitSnapshot::stageFiles(const std::vector<std::string>& paths, const fs::pa
     std::string hashInput;
     fs::create_directories(storage / "links");
     for (const auto& name : paths) {
+        deadline.check();
         const fs::path path(name);
         validatePath(path);
         if (!safeParents(path)) throw std::runtime_error("Unsafe snapshot parent: " + name);
@@ -598,6 +626,7 @@ void GitSnapshot::stageFiles(const std::vector<std::string>& paths, const fs::pa
     std::istringstream hashes(git({"hash-object", "-w", "--no-filters", "--stdin-paths"}, input));
     std::string index;
     for (const auto& [mode, name] : entries) {
+        deadline.check();
         std::string blob;
         if (!std::getline(hashes, blob) || !objectId(blob)) throw std::runtime_error("Invalid snapshot blob listing");
         index += mode + " " + blob + '\t' + name + '\0';
@@ -607,7 +636,7 @@ void GitSnapshot::stageFiles(const std::vector<std::string>& paths, const fs::pa
 }
 
 GitSnapshotId GitSnapshot::capture() const {
-    const SnapshotIndex staging(storage);
+    const SnapshotIndex staging(storage, deadline);
     git({"read-tree", "--empty"}, {}, staging.file);
     stageFiles(eligiblePaths(), staging.input, staging.file);
     const auto tree = line(git({"write-tree"}, {}, staging.file));

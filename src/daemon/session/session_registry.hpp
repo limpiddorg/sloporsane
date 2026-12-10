@@ -2,16 +2,26 @@
 #define SOS_SESSION_REGISTRY_HPP
 
 #include "session.hpp"
+#include <atomic>
 #include <map>
 #include <set>
 
 class Integration;
 
+struct CheckoutPreparationSettings {
+    std::chrono::milliseconds timeout{60000};
+    std::function<std::filesystem::path(const std::filesystem::path&, const std::filesystem::path&,
+        const std::string&, const PreparationDeadline&)> prepare;
+};
+
 // Owned by the daemon and used on its io_context thread. Active sessions are weak references.
 class SessionRegistry {
 public:
     struct Attachment { std::string family; };
-    SessionRegistry(std::filesystem::path directory, SessionAgentFactory factory);
+    SessionRegistry(std::filesystem::path directory, SessionAgentFactory factory, CheckoutPreparationSettings checkout = {});
+    const CheckoutPreparationSettings& checkoutSettings() const { return checkout; }
+    void requireCheckoutIdle(const std::string& id) const;
+    std::shared_ptr<std::atomic<bool>> claimCheckoutPreparation(const std::string& id);
     std::shared_ptr<Session> create(SessionInfo info);
     std::shared_ptr<Session> createImplementation(Session& discussion, const std::string& objectiveId = {});
     void freezeImplementation(Session& discussion, Session& implementation);
@@ -42,6 +52,8 @@ private:
         core::CancellationCheck cancelled = {}) const;
     std::filesystem::path directory;
     SessionAgentFactory factory;
+    CheckoutPreparationSettings checkout;
+    std::map<std::string, std::weak_ptr<std::atomic<bool>>> checkoutPreparations;
     std::map<std::string, std::weak_ptr<Session>> active;
     std::map<const Integration*, std::shared_ptr<Integration>> executions;
     std::map<std::string, std::weak_ptr<const Attachment>> attachments;
