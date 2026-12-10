@@ -451,14 +451,13 @@ std::optional<Conversation> Session::compactBeforeGeneration(const CompactionCon
     emit({AgentEventType::COMPACTION_STARTED, {}, {}});
     try {
         CompactionService service;
-        auto result = service.compact(context.conversation, provider, info, id, cancelled,
-            CompactionService::recentBudget(context.model.contextLimit), true, [&emit](std::size_t attempt) {
+        auto result = service.compactAutomatically(context, provider, info, id, cancelled, [&emit](std::size_t attempt) {
                 AgentEvent event{AgentEventType::COMPACTION_PROGRESS, {}, {}};
                 event.compactionAttempt = attempt;
                 emit(std::move(event));
             });
         if (service.needCompaction({result.conversation, context.model, context.tools}))
-            throw std::runtime_error("Context still exceeds the compaction threshold; shorten the current request or tool results");
+            throw std::runtime_error("Context still exceeds the compaction threshold after summarizing the current turn; use a larger context budget or start a new session");
         core::checkCancellation(cancelled);
         auto persisted = std::make_shared<std::promise<void>>();
         auto saved = persisted->get_future();

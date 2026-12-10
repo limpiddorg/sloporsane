@@ -1229,16 +1229,19 @@ Other state-changing requests received during compaction are rejected, except
 `mode.set`; changing the runtime mode still does not announce a new session mode.
 
 The summary message's `compaction` object has `retained_message_ids` (ordered IDs
-from earlier history) and `mode` (the last session mode). Its ordinary `metadata`
+from earlier history), `mode` (the last session mode), and an optional
+`cropped_requests` object mapping retained user IDs to their compacted model-facing
+text (replacing the message text and bypassing its images on replay). Its ordinary `metadata`
 contains the summarizer's model, reasoning and duration. The full history is not
 deleted: `session.attach` returns all original messages, all checkpoints and later
 messages, in chronological order. Clients render a checkpoint as an inspectable
 compaction summary, not as a normal answer belonging to the preceding user turn.
 
 Model context is rebuilt as initial system instructions, a synthetic user message
-(`The earlier conversation was compacted.\nSummarize what we did so far.`), the
-assistant summary, retained recent messages and a system reminder of the session
-mode, followed by later messages. The synthetic user/reminder are not additional
+introducing the summary, the assistant summary, retained recent messages and a
+system reminder of the session mode, followed by later messages. The synthetic
+user message asks the model to continue from existing progress without replaying
+completed actions. The synthetic user/reminder are not additional
 chat history entries. Retained display messages keep their IDs and metadata;
 provider-dependent reasoning/item metadata is stripped from their wire replay.
 On success context usage resets to unknown until the next normal generation.

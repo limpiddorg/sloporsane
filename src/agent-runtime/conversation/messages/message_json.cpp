@@ -58,6 +58,7 @@ void to_json(nlohmann::json& json, const Message& message) {
         if (message.role != MessageRole::ASSISTANT) throw std::invalid_argument("Compaction requires an assistant summary");
         json["compaction"] = {{"retained_message_ids", message.compaction->retainedMessageIds}, {"mode", message.compaction->mode}};
         if (!message.compaction->imageReferences.empty()) json["compaction"]["image_references"] = message.compaction->imageReferences;
+        if (!message.compaction->croppedRequests.empty()) json["compaction"]["cropped_requests"] = message.compaction->croppedRequests;
     }
     if (message.userMetadata) {
         if (message.role != MessageRole::USER || message.metadata)
@@ -153,6 +154,7 @@ void from_json(const nlohmann::json& json, Message& message) {
         if (mode != "sane" && mode != "slop") throw std::invalid_argument("Invalid compaction mode");
         result.compaction = CompactionMetadata{checkpoint.at("retained_message_ids").get<std::vector<std::string>>(), mode};
         result.compaction->imageReferences = checkpoint.value("image_references", std::vector<Image>{});
+        result.compaction->croppedRequests = checkpoint.value("cropped_requests", std::map<std::string, std::string>{});
     }
     if (json.contains("metadata") && !json.at("metadata").is_null()) {
         if (result.role == MessageRole::USER) {
