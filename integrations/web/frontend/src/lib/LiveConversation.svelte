@@ -3,23 +3,22 @@
   import SafeContent from './SafeContent.svelte';
   import LiveActivity from './LiveActivity.svelte';
   import Disclosure from './ui/Disclosure.svelte';
-  import ActivityIndicators from './ui/ActivityIndicators.svelte';
   import AgentStatus from './ui/AgentStatus.svelte';
   import Icon from './ui/Icon.svelte';
-  import ToolDetails from './LiveToolDetails.svelte';
   import RetryStatus from './RetryStatus.svelte';
   import ModeGlyph from './ModeGlyph.svelte';
   import { statistics } from './statistics';
-  import { activityKinds, activityRows, visibleActivity } from './activity';
+  import { activityEntries, activityRows } from './activity';
   import { appear } from './ui/motion';
   import { renderMarkdown, textContent } from './markdown';
   import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
   import type { Mode } from './protocol';
   let { records, info = {}, connection, sessionId, readonly = false, animate = false, generating = false, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {} }: {
+    permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {} }: {
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; readonly?: boolean;
     onobjective?: (id: string, branch: string, auto: boolean) => void;
     animate?: boolean; generating?: boolean; bundleActivities?: boolean;
+    permissions?: Record<string, Payload[]>;
     threads?: Record<string, SideThread>; expandedThreads?: string[]; onbtw?: (id: string) => void;
     turnActions?: boolean; turnActionsEnabled?: boolean; onundo?: (id: string) => void; onfork?: (id: string) => void;
   } = $props();
@@ -75,24 +74,11 @@
             {/if}
           </article>
         {/if}
-        {@const activity = visibleActivity(record.content)}
-        {@const rate = row.bundled ? statistics(undefined, record.model_call) : ''}
-        {#if activity.length}<Disclosure class="live-activity">
-          {#snippet title()}Activity · {activity.length}{#if rate}{' · '}<span class="statistics">{rate}</span>{/if}{/snippet}
-          {#snippet indicators()}<ActivityIndicators kinds={activityKinds(activity.map(part => ({ ...part, kind: part.type, result: results.get(part.callId) })))} />{/snippet}
-          {#each activity as part}
-            {#if part.type === 'reasoning'}<Disclosure class="activity-reasoning" title="Reasoning"><SafeContent html={renderMarkdown(part.text ?? '')} /></Disclosure>
-            {:else}
-              {@const result = results.get(part.callId)}
-              <Disclosure class={result?.isError ? 'activity-error' : part.toolName === 'read' ? 'activity-read-tool' : part.toolName === 'skill' ? 'activity-skill' : 'activity-tool'} title={`${part.toolName} · ${part.arguments?.mainCommand ?? part.arguments?.pattern ?? part.arguments?.filePath ?? ''} · ${result ? result.isError ? 'Error' : 'Complete' : 'Requested'}`}>
-                <ToolDetails tool={part.toolName} args={part.arguments} {result} />
-              </Disclosure>
-            {/if}
-          {/each}
-        </Disclosure>{/if}
+        {@const activity = activityEntries(record.content, results, permissions)}
+        {#if activity.length}<LiveActivity {record} {connection} {sessionId} {readonly} inline={activity} measured={row.bundled} />{/if}
         {#if record.model_call && !row.bundled}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}
-          <Disclosure class="live-objective" title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
+          <Disclosure class={turn.updated ? 'live-objective updated' : 'live-objective'} title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
             {#if plan.objective_stack}<p class="secondary">{plan.objective_stack}</p>{/if}
             <SafeContent html={renderMarkdown(textContent(plan))} />
             {#if !readonly}

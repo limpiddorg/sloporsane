@@ -205,7 +205,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 results.append({'id': f'result-{call_id}', 'role': 'tool', 'content': [
                     {'type': 'tool_result', 'callId': call_id, 'isError': tool == 'bash',
                      'output': 'cargo check failed' if tool == 'bash' else f'{tool} preserved result',
-                     'metadata': {'exit': 1 if tool == 'bash' else 0}}]})
+                      'metadata': {'exit': 1, 'permissions': [{'decision': 'ai_accepted', 'confidence': 1}]} if tool == 'bash' else {}}]})
             batch = [{'id': f'call-{index}', 'role': 'assistant', 'content': content,
                       'model_call': {'output_tokens': tokens, 'duration_ms': milliseconds}}] + results
             batches.append(batch)
@@ -241,11 +241,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(headers).to_have_attribute('aria-expanded', 'true')
         await expect(first.get_by_text('Reasoning for call 1', exact=True)).to_be_visible()
         await expect(first.locator('.conversation-record > p.statistics')).to_have_count(0)
-        labels = await first.locator('.live-activity .ds-disclosure-body > .ds-disclosure > .ds-disclosure-toggle').all_text_contents()
-        self.assertEqual([label.split(' · ')[0] for label in labels], ['Reasoning', 'read', 'grep', 'Reasoning', 'bash', 'Reasoning', 'write', 'Reasoning'])
-        await first.get_by_role('button', name='read · src/read.rs · Complete', exact=True).click()
-        await expect(first.get_by_text('read preserved result', exact=True)).to_be_visible()
-        await first.get_by_role('button', name='bash · cargo · Error', exact=True).click()
+        labels = await first.locator('.live-activity .ds-disclosure-body > .ds-disclosure > .ds-disclosure-toggle, .activity-read').all_text_contents()
+        self.assertEqual([label.split()[0] for label in labels], ['Reasoning', 'read', 'grep', 'Reasoning', 'bash', 'Reasoning', 'write', 'Reasoning'])
+        await expect(first.locator('.activity-read')).to_have_text('read · src/read.rs')
+        await first.get_by_role('button', name='bash • AI 100% • Completed • cargo · Exit code 1', exact=True).click()
         await expect(first.get_by_text('cargo check failed', exact=True)).to_be_visible()
         await expect(page.locator('.live-step-menu .statistics').first).to_have_text('2m 0s · 30.0 tokens/s')
         code_font = await page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--font-code').trim()")
@@ -350,6 +349,40 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name=f'Choose workspace: {target}', exact=True)).to_be_enabled()
         await expect(draft).to_have_value('Keep this draft')
         self.assertEqual([item['path'] for item in self.requests if item['type'] == 'worktree.switch'], [target])
+
+    async def test_tool_titles_use_live_permissions_and_lazy_history_metadata(self):
+        call = {'type': 'tool_call', 'toolName': 'bash', 'callId': 'shell', 'arguments': {'mainCommand': 'python'}}
+        await self.emit({'type': 'provider.message_arrived', 'messages': [{'id': 'shell-call', 'role': 'assistant', 'content': [call]}]})
+        await self.emit({'type': 'permission.resolved', 'permissionId': 'ai', 'callId': 'shell', 'decision': 'ai_accepted', 'confidence': 1})
+        page = self.page
+        await page.get_by_role('button', name='Activity · 1', exact=True).click()
+        await expect(page.get_by_role('button', name='bash • AI 100% • Pending • python', exact=True)).to_be_visible()
+
+        group = {'id': 'archived-shell', 'role': 'activity', 'content': [], 'count': 2, 'kinds': ['tools', 'refused']}
+        assistant = [{'id': id, 'role': 'assistant', 'content': [{'type': 'text', 'text': id}]} for id in ('updated-turn', 'carried-turn')]
+        info = {'objective_plans': [{'id': 'plan', 'content': [{'type': 'text', 'text': 'Original objective'}]}],
+                'objective_plan_turns': [{'message_id': record['id'], 'objective_id': 'plan', 'updated': index == 0}
+                                         for index, record in enumerate(assistant)]}
+        await self.send_history('parity-history', self.session, [group, *assistant], info=info)
+        updated = page.get_by_role('button', name='Objective plan · updated', exact=True)
+        carried = page.get_by_role('button', name='Objective plan', exact=True)
+        await expect(updated).to_be_visible()
+        self.assertNotEqual(await updated.evaluate('node => getComputedStyle(node).color'),
+                            await carried.evaluate('node => getComputedStyle(node).color'))
+        self.assertFalse(any(item['type'] == 'session.activities' for item in self.requests))
+
+        await page.get_by_role('button', name='Activity · 2', exact=True).click()
+        request = await self.next_request('session.activities')
+        saved = {'kind': 'tool', 'toolName': 'bash', 'arguments': {'mainCommand': 'python'},
+                 'result': {'isError': False, 'metadata': {'exit': 0, 'permissions': [{'decision': 'always'}]}}}
+        refused = {'kind': 'tool', 'toolName': 'write', 'arguments': {'filePath': 'draft.txt'},
+                   'result': {'isError': True, 'metadata': {'refused_message_id': 'refused', 'manually_approved': True,
+                                                            'permissions': [{'decision': 'ai_refused', 'confidence': 0.125}]}}}
+        await self.send_history(request['requestId'], self.session, [dict(group, activities=[saved, refused])], purpose='activities')
+        await expect(page.get_by_role('button', name='bash • Human • Completed • python · Exit code 0', exact=True)).to_be_visible()
+        await expect(page.get_by_role('button', name='write • Confidence 12.5% -> Manually approved', exact=True)).to_be_visible()
+        await expect(page.get_by_role('button', name='write • AI 12.5% • Failed · draft.txt', exact=True)).to_be_visible()
+        self.assertFalse(any(item['type'] == 'session.activity_detail' for item in self.requests))
 
     async def test_timing_and_rate_indicators_use_code_font_without_changing_labels(self):
         page = self.page
@@ -547,6 +580,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_review_approval_does_not_take_focus_or_block_read_only_send(self):
         review = await self.open_review()
+        await self.page.get_by_role('button', name='Review step for validation', exact=True).click()
         draft = review.get_by_label('Review draft', exact=True)
         await draft.fill('Explain this result without running corrections.')
         await self.emit({'type': 'permission.requested', 'permissionId': 'construction-approval', 'tool': 'write',
@@ -787,13 +821,32 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_substep_review_during_response_and_advance_only_after_confirmed_import(self):
         review = await self.open_review()
-        self.implementation['plan']['steps'][0]['substeps'] = [{'title': 'First part'}]
-        self.implementation['steps'][0]['substeps'] = [{'complete': True, 'reviewed': False, 'diffs': []}]
+        self.implementation['plan']['steps'][0]['substeps'] = [{'title': 'First part'}, {'title': 'Second part'}]
+        self.implementation['steps'][0]['substeps'] = [
+            {'complete': True, 'reviewed': False, 'diffs': [{'path': 'first.txt', 'patch': '@@ -1 +1 @@\n-a\n+b'}],
+             'explanation': 'First recap entry.'},
+            {'complete': True, 'reviewed': False, 'diffs': [{'path': 'second.txt', 'patch': '@@ -1 +1 @@\n-c\n+d'}],
+             'explanation': 'Second recap entry.'},
+        ]
+        self.implementation['steps'][0]['validation'] = {'started': True}
         self.implementation['plan']['steps'].append({'title': 'Next step', 'objective': 'Next summary', 'substeps': []})
         self.implementation['steps'].append({'whole': {'complete': False, 'reviewed': False}, 'substeps': []})
         await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
         await self.review_history(1, status='running')
+        step = self.page.get_by_role('button', name='1. Inspect the result', exact=True)
+        await step.click()
+        await self.page.get_by_role('button', name='Human validation', exact=True).click()
+        recap = self.page.locator('.human-validation-recap')
+        await expect(recap.get_by_text('First recap entry.', exact=True)).to_be_visible()
+        await expect(recap.get_by_text('Second recap entry.', exact=True)).to_be_visible()
+        await expect(self.page.get_by_text('Read the preserved changes.', exact=True)).to_have_count(0)
+        await expect(self.page.get_by_role('heading', name='Validating the step')).to_have_count(0)
         await expect(self.page.get_by_role('button', name='Validate step', exact=True)).to_be_disabled()
+        await self.page.get_by_role('button', name='First part', exact=True).click()
+        patch = self.page.get_by_label('Historical patch', exact=True)
+        await expect(patch).to_contain_text('+b')
+        await patch.press('ArrowRight')
+        await expect(patch).to_contain_text('+b')
         mark = self.page.get_by_role('button', name='Mark reviewed', exact=True)
         await expect(mark).to_be_enabled()
         await mark.click()
@@ -804,15 +857,15 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(review.get_by_role('button', name='Cancel review response')).to_be_enabled()
         await self.review_history(2)
         await self.page.get_by_role('button', name='Close review', exact=True).click()
-        step = self.page.get_by_role('button', name='1. Inspect the result', exact=True)
-        await step.click()
+        await self.page.get_by_role('button', name='Step overview', exact=True).click()
+        await expect(self.page.get_by_role('heading', name='Validating the step')).to_be_visible()
         await expect(step).to_have_attribute('aria-expanded', 'true')
         await self.page.get_by_role('button', name='Human validation', exact=True).click()
         for success in (False, True):
             await self.page.get_by_role('button', name='Validate step', exact=True).click()
             await self.page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
             request = await self.next_request('implementation.validate')
-            self.assertEqual(request['substep'], 1)
+            self.assertEqual(request['substep'], 2)
             await expect(step).to_have_attribute('aria-expanded', 'true')
             await expect(self.page.get_by_role('button', name='Human validation', exact=True)).to_have_attribute('aria-pressed', 'true')
             if not success:
@@ -824,6 +877,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 self.implementation['steps'][0]['whole']['reviewed'] = True
                 await self.emit({'type': 'implementation.updated', 'requestId': request['requestId'], 'implementation': self.implementation})
         await expect(step).to_have_attribute('aria-expanded', 'false')
+        await expect(step).to_have_attribute('data-state', 'reviewed')
+        await expect(step.locator('span').last).to_have_css('color', 'rgb(138, 212, 161)')
         next_step = self.page.get_by_role('button', name='2. Next step', exact=True)
         await expect(next_step).to_have_attribute('aria-pressed', 'true')
         await expect(next_step).to_be_focused()
@@ -854,7 +909,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             const send = Worker.prototype.postMessage;
             Worker.prototype.postMessage = function(...args) { window.syntaxRequests++; return send.apply(this, args); };
         }''')
-        await self.page.get_by_role('button', name='large.ts', exact=True).click()
+        await self.page.get_by_role('button', name='1. Inspect the result', exact=True).click()
+        await self.page.get_by_role('button', name='Change one line', exact=True).click()
         await expect(self.page.get_by_role('region', name='Historical diff')).to_be_visible()
         await self.page.get_by_role('tab', name='Side by side', exact=True).click()
         await expect(self.page.locator('.split-code-line')).to_have_count(14)
@@ -899,7 +955,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.held_diffs.add('a.txt')
         self.diff_details['b.txt'] = {'path': 'b.txt', 'patch': '@@ -1 +1 @@\n-old B\n+new B\n'}
         await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
-        await page.get_by_role('button', name='b.txt', exact=True).click()
+        await page.get_by_role('region', name='Historical Changes').locator('[data-path="b.txt"]').click()
         await self.next_request('implementation.diff')
         patch = page.get_by_label('Historical patch', exact=True)
         await expect(patch).to_contain_text('new B')
@@ -1034,6 +1090,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(button).to_have_count(0)
         await expect(page.locator('.implement-glow')).to_have_count(0)
         await update(True)
+        await page.get_by_role('button', name='Review step for validation', exact=True).click()
         await expect(button).to_be_enabled()
         await expect(glow).to_be_visible()
         await expect(glow).to_have_attribute('aria-hidden', 'true')

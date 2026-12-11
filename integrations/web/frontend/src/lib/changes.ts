@@ -13,10 +13,13 @@ export function relativeDirectory(path: string) {
 export function liveChanges(built: Payload | undefined, step: number, substep = -1): ChangesView {
   const parts: Payload[] = built?.substeps ?? [];
   const targets = new Map<string, { step: number; substep: number; diff: number }>();
-  parts.forEach((part, partIndex) => (part.diffs ?? []).forEach((diff: Payload, index: number) => {
-    const path = repositoryPath(diff.path, built?.repository_root);
-    if (!targets.has(path) || partIndex === substep) targets.set(path, { step, substep: partIndex, diff: index });
-  }));
+  parts.forEach((part, partIndex) => {
+    if (!built?.whole?.complete || !part.complete || part.unnecessary) return;
+    (part.diffs ?? []).forEach((diff: Payload, index: number) => {
+      const path = repositoryPath(diff.path, built?.repository_root);
+      if (!targets.has(path) || partIndex === substep) targets.set(path, { step, substep: partIndex, diff: index });
+    });
+  });
   const diffs: Payload[] = parts[substep]?.diffs ?? built?.whole?.diffs ?? parts.flatMap(part => part.diffs ?? []);
   const ancestors = new Set<string>(), finals = new Set<string>();
   const files = diffs.map(diff => {

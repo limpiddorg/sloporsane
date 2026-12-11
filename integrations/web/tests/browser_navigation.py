@@ -95,7 +95,7 @@ async def check_turn_navigation(page, project, provider, sent):
     original = target.read_text()
     await expect(undo).to_be_enabled()
     await expect(redo).to_have_count(0)
-    await expect(page.get_by_label('Session workspace', exact=True)).to_have_text(str(project))
+    await expect(page.get_by_role('button', name=f'Choose workspace: {project}', exact=True)).to_have_text(str(project))
     await draft.fill('Keep this navigation draft')
     before = sum(item['type'] == 'session.undo' for item in sent)
     await undo.click()

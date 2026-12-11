@@ -14,6 +14,7 @@ export interface LiveState {
   sessionActivity: Record<string, SessionActivity>;
   outgoing: RecordMessage | null;
   page: Page; permission: Payload | null; question: Payload | null;
+  activityPermissions: Record<string, Payload[]>;
   summary: Payload | null; retry: Payload | null; threads: Record<string, SideThread>;
   startedAt: number;
   providerAuth: Payload | null; mcpAuth: Payload | null;
@@ -23,7 +24,7 @@ export function emptyState(): LiveState {
   return { connected: false, restoring: false, navigating: false, running: false, error: '', info: {}, session: null,
     connecting: false, reconnecting: false, sessionLost: false,
     sessions: [], sessionActivity: {}, messages: [], outgoing: null, page: { first: '', last: '', hasOlder: false, hasNewer: false },
-    permission: null, question: null, summary: null, retry: null, threads: {}, startedAt: 0, providerAuth: null, mcpAuth: null,
+    permission: null, activityPermissions: {}, question: null, summary: null, retry: null, threads: {}, startedAt: 0, providerAuth: null, mcpAuth: null,
     implementation: null, versions: [], review: null, revisionReview: null, reviewPending: false };
 }
 
@@ -333,6 +334,7 @@ export class DaemonConnection {
         this.state.providerAuth = this.state.mcpAuth = null;
       } else {
         if (this.state.session?.id !== event.session?.id) {
+          this.state.activityPermissions = {};
           this.state.threads = {}; this.state.versions = [];
           this.state.review = this.state.revisionReview = null;
         }
@@ -417,6 +419,7 @@ export class DaemonConnection {
         this.state.messages = records; this.state.page = transfer.header.page;
         this.state.restoring = !!this.blockingHistory || this.restoringConnection || this.state.sessionLost;
         if (changed) {
+          this.state.activityPermissions = {};
           if (this.pending.get(event.requestId)?.type === 'session.fork') this.background('session.list');
           this.state.threads = {};
           this.background('btw.list', { sessionId: event.sessionId });
@@ -479,6 +482,10 @@ export class DaemonConnection {
     } else if (type === 'permission.requested') this.state.permission = event;
     else if (type === 'permission.dismissed' || type === 'permission.resolved') {
       if (this.state.permission?.permissionId === event.permissionId) this.state.permission = null;
+      if (type === 'permission.resolved' && event.callId && event.decision) {
+        const trace = this.state.activityPermissions[event.callId] ?? [];
+        this.state.activityPermissions = { ...this.state.activityPermissions, [event.callId]: [...trace, event] };
+      }
     } else if (type === 'question.requested' || type === 'bash_prompt.requested') this.state.question = event;
     else if (['question.dismissed', 'question.answered', 'bash_prompt.answered'].includes(type)) {
       if (event.questionId && this.state.question?.questionId === event.questionId) this.state.question = null;
@@ -506,6 +513,7 @@ export class DaemonConnection {
     }
     if (['execution.completed', 'execution.cancelled', 'execution.failed'].includes(type)) {
       this.state.running = false; this.state.permission = this.state.question = this.state.retry = null;
+      this.state.activityPermissions = {};
       this.state.outgoing = null;
       this.background('session.list');
       if (event.error) this.state.error = event.error;
