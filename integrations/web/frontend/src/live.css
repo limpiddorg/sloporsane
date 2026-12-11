@@ -34,7 +34,9 @@
 .chat-composer { padding: var(--space-4); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm); background: var(--color-surface); }
 .chat-composer:focus-within { border-color: var(--border-strong); }
 .composer-location { display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-3) var(--space-2); min-width: 0; }
-.chat-workspace { flex: 1; min-width: 0; margin: 0; color: var(--color-text-secondary); font-family: var(--font-code); font-size: var(--text-metadata); line-height: var(--leading-metadata); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-workspace { min-width: 0; max-width: 100%; margin-inline-end: auto; padding: 0; border: 0; background: none; text-align: start; color: var(--color-text-secondary); font-family: var(--font-code); font-size: var(--text-metadata); line-height: var(--leading-metadata); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-workspace:enabled { cursor: pointer; }
+.chat-workspace:enabled:hover, .chat-workspace:focus-visible { text-decoration: underline; }
 .message-turn-actions { display: flex; flex: none; gap: var(--space-1); }
 .message-turn-actions .icon-control, .composer-location .redo-turn { flex: none; width: var(--control-height-compact); height: var(--control-height-compact); min-height: var(--control-height-compact); color: var(--color-text-secondary); }
 .chat-context-usage { color: var(--color-text-secondary); opacity: 0.6; font-size: var(--text-metadata); line-height: var(--leading-metadata); white-space: nowrap; text-align: center; }

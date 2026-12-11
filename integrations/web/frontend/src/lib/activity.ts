@@ -19,8 +19,21 @@ export function activityRows(records: RecordMessage[], bundle = false) {
     run = [];
   }
   for (const record of records) {
-    // Implement stores raw messages per substep. Keep text, compaction and
-    // lazy history summaries as boundaries, with their original identities.
+    // Keep live reply text between its surrounding activity runs, as in history.
+    if (bundle && record.liveReply) {
+      const textIndices = record.content.flatMap((part, index) => part.type === 'text' && part.text?.trim() ? [index] : []);
+      const firstText = textIndices[0], afterText = textIndices.at(-1)! + 1;
+      const leading = record.content.slice(0, firstText), trailing = record.content.slice(afterText);
+      const hasLeading = visibleActivity(leading).length > 0, hasTrailing = visibleActivity(trailing).length > 0;
+      if (hasLeading || hasTrailing) {
+        if (hasLeading) run.push({ ...record, id: `${record.id}/before-reply`, content: leading });
+        flush();
+        rows.push({ record: { ...record, content: record.content.slice(firstText, afterText), model_call: hasLeading ? undefined : record.model_call }, bundled: false });
+        if (hasTrailing) run.push({ id: `${record.id}/after-reply`, role: 'assistant', content: trailing });
+        continue;
+      }
+    }
+    // Keep text, compaction and lazy history summaries as boundaries.
     const activityOnly = bundle && ['assistant', 'tool'].includes(record.role) && !record.compaction && !record.recap &&
       !record.id.startsWith('compaction-status-') && !record.images?.length && !record.metadata?.model &&
       record.content.every(part => ['reasoning', 'tool_call', 'tool_result'].includes(part.type) || (part.type === 'text' && !part.text?.trim()));

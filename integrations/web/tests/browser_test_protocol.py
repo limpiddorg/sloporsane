@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -27,6 +28,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.refuse_history = False
         self.version_details = {}
         self.history_records = []
+        self.worktrees = []
         self.histories = {}
         self.history_ready = asyncio.Event()
         self.history_ready.set()
@@ -85,7 +87,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 elif kind == 'mode.set':
                     await self.emit({'type': 'mode.updated', 'requestId': request_id, 'mode': request['mode']}, writer)
                 elif kind == 'worktree.list':
-                    await self.emit({'type': 'worktree.listed', 'requestId': request_id, 'worktrees': []}, writer)
+                    await self.emit({'type': 'worktree.listed', 'requestId': request_id, 'worktrees': self.worktrees}, writer)
+                elif kind == 'worktree.switch':
+                    await self.emit({'type': 'worktree.switched', 'requestId': request_id,
+                                     'info': {'workspace': request['path']}}, writer)
                 elif kind == 'implementation.history':
                     await self.emit({'type': 'implementation.history', 'requestId': request_id,
                         'implementations': [{'revision': revision, 'lazy': True} for revision in self.version_details]}, writer)
@@ -272,21 +277,79 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(first.get_by_text('Preserved compaction summary.', exact=True)).to_be_visible()
         await expect(first.get_by_text('The complete explanation stays outside Activity.', exact=True)).to_be_visible()
 
-    async def test_slop_chat_keeps_individual_activity_and_lazy_summary_identity(self):
+    async def test_slop_chat_stacks_live_activity_without_merging_lazy_summaries(self):
         records = [
             {'id': 'user', 'role': 'user', 'metadata': {'mode': 'slop'}, 'content': [{'type': 'text', 'text': 'Build it'}]},
             {'id': 'a', 'role': 'assistant', 'content': [{'type': 'reasoning', 'text': 'First call'}],
              'model_call': {'output_tokens': 20, 'duration_ms': 1000}},
             {'id': 'b', 'role': 'assistant', 'content': [{'type': 'reasoning', 'text': 'Second call'}],
              'model_call': {'output_tokens': 80, 'duration_ms': 1000}},
-            {'id': 'lazy-summary', 'role': 'activity', 'content': [], 'count': 2, 'kinds': ['read']},
         ]
-        await self.emit({'type': 'provider.message_arrived', 'messages': records})
+        await self.emit({'type': 'provider.message_arrived', 'messages': records[:2]})
         conversation = self.page.locator('.discussion-column .conversation').first
-        await expect(conversation.locator('.live-activity')).to_have_count(3)
-        await expect(conversation.locator('.statistics')).to_have_text(['20.0 tokens/s', '80.0 tokens/s'])
+        activity = conversation.get_by_role('button', name='Activity · 1 · 20.0 tokens/s', exact=True)
+        await activity.click()
+        await self.emit({'type': 'provider.message_arrived', 'messages': records[2:] + [
+            {'id': 'reply', 'role': 'assistant', 'content': [
+                {'type': 'reasoning', 'text': 'Before the reply'}, {'type': 'text', 'text': 'Done.'}]},
+            {'id': 'lazy-summary', 'role': 'activity', 'content': [], 'count': 2, 'kinds': ['read']},
+        ]})
+        await expect(conversation.locator('.live-activity')).to_have_count(2)
+        await expect(conversation.get_by_role('button', name='Activity · 3 · 50.0 tokens/s', exact=True)).to_have_attribute('aria-expanded', 'true')
+        await expect(conversation.get_by_role('button', name='Reasoning', exact=True)).to_have_count(3)
+        await expect(conversation.locator('[data-message-id="reply"]').get_by_text('Done.', exact=True)).to_be_visible()
         await expect(conversation.locator('[data-message-id="lazy-summary"]')).to_have_count(1)
         self.assertFalse(any(item['type'] in ('session.activities', 'session.activity_detail') for item in self.requests))
+
+    async def test_live_reply_sweeps_in_but_history_and_reduced_motion_do_not(self):
+        page = self.page
+        await page.evaluate("document.documentElement.style.setProperty('--message-enter-duration', '10s')")
+        reply = {'id': 'live-reply', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Live reply'}],
+                 'metadata': {'model': 'Example model', 'reasoning': 'medium'}}
+        saved = {'id': 'saved-reply', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Saved reply'}]}
+        # A terminal event can carry the reply, even though it also clears the running flag.
+        self.history_records = [reply, saved]
+        self.history_ready.clear()
+        try:
+            await self.emit({'type': 'execution.completed', 'messages': [reply]})
+            article = page.locator('[data-message-id="live-reply"] article')
+            await expect(article).to_have_css('mask-image', re.compile('linear-gradient'))
+            frames = await article.evaluate('node => node.getAnimations().flatMap(animation => animation.effect.getKeyframes().map(frame => frame.maskImage)).filter(Boolean)')
+            self.assertTrue(all('to right' in frame for frame in frames))
+            self.assertAlmostEqual(float(re.findall(r'-?[\d.]+(?=%)', frames[0])[0]), -20, delta=.05)
+            self.assertAlmostEqual(float(re.findall(r'-?[\d.]+(?=%)', frames[-1])[-1]), 120, delta=.05)
+            await article.evaluate('node => node.getAnimations().forEach(animation => animation.finish())')
+        finally:
+            self.history_ready.set()
+        await expect(page.locator('[data-message-id="saved-reply"] article')).to_have_css('mask-image', 'none')
+        await page.emulate_media(reduced_motion='reduce')
+        await self.emit({'type': 'provider.message_arrived', 'messages': [{**reply, 'id': 'no-motion'}]})
+        await expect(page.locator('[data-message-id="no-motion"] article')).to_have_css('mask-image', 'none')
+
+    async def test_composer_workspace_opens_picker_and_selects_a_worktree(self):
+        page = self.page
+        root, target = '/projects/main', '/projects/worktree'
+        self.worktrees = [{'path': root, 'current': True}, {'path': target}]
+        await self.emit({'type': 'execution.completed', 'info': {'workspace': root}})
+        workspace = page.get_by_role('button', name=f'Choose workspace: {root}', exact=True)
+        dialog = page.get_by_role('dialog', name='Worktrees', exact=True)
+        select = dialog.get_by_role('button', name='Select', exact=True)
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Keep this draft')
+        await workspace.press('Enter')
+        await expect(select).to_be_disabled()
+        await dialog.get_by_role('button', name='Close', exact=True).click()
+        await expect(workspace).to_be_focused()
+        mode = page.get_by_role('switch', name='Slop mode', exact=True)
+        await mode.click()
+        await expect(mode).to_be_checked()
+        await workspace.click()
+        await dialog.get_by_label('Worktrees', exact=True).select_option(target)
+        await select.click()
+        await expect(dialog).to_have_count(0)
+        await expect(page.get_by_role('button', name=f'Choose workspace: {target}', exact=True)).to_be_enabled()
+        await expect(draft).to_have_value('Keep this draft')
+        self.assertEqual([item['path'] for item in self.requests if item['type'] == 'worktree.switch'], [target])
 
     async def test_timing_and_rate_indicators_use_code_font_without_changing_labels(self):
         page = self.page

@@ -138,6 +138,7 @@
   let page = $derived(frozenDiscussion ? previewPage : live.page);
   let home = $derived(!live.session && !implementing && !displayMessages.length);
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
+  let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   let canNavigateTurn = $derived(ready && !working && !implementing && !!live.session && !readingFiles && !composer.queued &&
     !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
   let waiting = $derived.by(() => {
@@ -717,7 +718,7 @@
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
             <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
-               animate={live.running && !frozenDiscussion} {generating}
+                bundleActivities={!frozenDiscussion} {generating}
               sessionId={frozenDiscussion ? live.info.discussion_id : live.session?.id ?? ''}
                readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective}
                turnActions={!implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
@@ -739,7 +740,9 @@
               <WorkspaceWaves />
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 <form class="chat-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
-                  <div class="composer-location"><p class="chat-workspace" aria-label="Session workspace" title={live.info.workspace || live.session?.workspace || ''}>{live.info.workspace || live.session?.workspace || 'Workspace unavailable'}</p>
+                   <div class="composer-location">
+                     <button type="button" class="chat-workspace" aria-label={`Choose workspace: ${workspace || 'Workspace unavailable'}`} aria-haspopup="dialog"
+                       title={workspace} disabled={!ready || working || implementing || !workspace} onclick={() => worktreesOpen = true}>{workspace || 'Workspace unavailable'}</button>
                      {#if live.session && !implementing && live.info.can_redo}
                        <button type="button" class="icon-control redo-turn" aria-label="Redo last turn" title="Restore the next undone turn without replaying tools" disabled={!canNavigateTurn} onclick={() => navigateTurn('redo')}><Icon name="redo" size="sm" /></button>
                      {/if}

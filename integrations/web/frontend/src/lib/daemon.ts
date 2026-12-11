@@ -2,7 +2,7 @@
 // Dynamic payloads (tool arguments, runtime metadata) remain opaque JSON at this boundary.
 import { restoredDraft } from './attachments';
 export type Payload = Record<string, any>;
-export interface RecordMessage extends Payload { id: string; role: string; content: Payload[] }
+export interface RecordMessage extends Payload { id: string; role: string; content: Payload[]; liveReply?: boolean }
 export interface Page { first: string; last: string; hasOlder: boolean; hasNewer: boolean }
 export interface ReviewThread { records: RecordMessage[]; step: number | null; status: string; error: string }
 export interface SideThread { branch: Payload; records: RecordMessage[]; retry?: Payload }
@@ -518,7 +518,12 @@ export class DaemonConnection {
         this.state.outgoing = null; this.state.running = true;
       }
       const messages = new Map(this.state.messages.map(item => [item.id, item]));
-      for (const record of event.messages) if (record.role !== 'system') messages.set(record.id, record);
+      for (const record of event.messages) {
+        if (record.role === 'system') continue;
+        const liveReply = record.role === 'assistant' && !record.compaction && !record.recap && !record.turn_outcome &&
+          record.content.some((part: Payload) => part.type === 'text' && part.text?.trim());
+        messages.set(record.id, liveReply ? { ...record, liveReply } : record);
+      }
       this.state.messages = [...messages.values()].slice(-40);
     }
     if (!['session.attach_started', 'session.history_chunk', 'btw.started', 'btw.chunk', 'execution.preparing'].includes(type)) this.settle(event);
