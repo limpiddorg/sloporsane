@@ -10,6 +10,7 @@ export interface LiveState {
   connected: boolean; restoring: boolean; navigating: boolean; running: boolean; error: string;
   connecting: boolean; reconnecting: boolean; sessionLost: boolean;
   info: Payload; session: Payload | null; sessions: Payload[]; messages: RecordMessage[];
+  outgoing: RecordMessage | null;
   page: Page; permission: Payload | null; question: Payload | null;
   summary: Payload | null; retry: Payload | null; threads: Record<string, SideThread>;
   startedAt: number;
@@ -19,7 +20,7 @@ export interface LiveState {
 export function emptyState(): LiveState {
   return { connected: false, restoring: false, navigating: false, running: false, error: '', info: {}, session: null,
     connecting: false, reconnecting: false, sessionLost: false,
-    sessions: [], messages: [], page: { first: '', last: '', hasOlder: false, hasNewer: false },
+    sessions: [], messages: [], outgoing: null, page: { first: '', last: '', hasOlder: false, hasNewer: false },
     permission: null, question: null, summary: null, retry: null, threads: {}, startedAt: 0, providerAuth: null, mcpAuth: null,
     implementation: null, versions: [], review: null, revisionReview: null, reviewPending: false };
 }
@@ -105,6 +106,7 @@ export class DaemonConnection {
       socket.onclose = socket.onmessage = null; socket.close();
     }
     this.rejectPending(); this.transfers.clear();
+    this.state.outgoing = null;
     for (const timer of this.transferTimers.values()) clearTimeout(timer);
     this.transferTimers.clear(); this.discardedTransfers.clear(); this.blockingHistory = '';
     this.restoreRequest = ''; this.restoringConnection = false;
@@ -190,10 +192,11 @@ export class DaemonConnection {
     const navigation = type === 'session.undo' || type === 'session.redo';
     if (navigation && (state.navigating || state.running || state.restoring || !state.session))
       return Promise.reject(new Error('Undo/redo requires an idle, attached conversation.'));
+    const sending = type === 'message.send';
+    if (sending && state.outgoing) return Promise.reject(new Error('Wait for the current message to be accepted.'));
     const requestId = `${this.epoch}:${++this.sequence}`;
     if (blockingHistory) this.blockingHistory = requestId;
     if (review) { this.reviewRequest = requestId; state.reviewPending = true; this.publish(); }
-    if (type === 'message.send') { this.executionRequest = requestId; state.startedAt = Date.now(); }
     if (type === 'mcp.oauth_start') state.mcpAuth = { name: fields.name, identity: fields.identity };
     if (navigation) { this.navigationRequest = requestId; state.navigating = true; this.publish(); }
     return new Promise<Payload>((resolve, reject) => {
@@ -208,7 +211,19 @@ export class DaemonConnection {
       // Retain only the prompt identity for acknowledgement, never its entered values.
       const questionId = ['question.reply', 'question.reject', 'bash_prompt.reply', 'bash_prompt.reject'].includes(type) ? fields.questionId : undefined;
       this.pending.set(requestId, { type, questionId, resolve, reject, timer });
-      this.socket!.send(JSON.stringify({ ...fields, type, requestId }));
+      try { this.socket!.send(JSON.stringify({ ...fields, type, requestId })); }
+      catch (error) { this.pending.delete(requestId); clearTimeout(timer); reject(error); return; }
+      if (sending) {
+        this.executionRequest = requestId; state.startedAt = Date.now();
+        state.outgoing = { id: `outgoing:${requestId}`, role: 'user', metadata: { mode: fields.mode },
+          content: [{ type: 'text', text: fields.text }], images: fields.images?.map(({ name, mime }: Payload) => ({ name, mime })) };
+        this.publish();
+      }
+    }).catch(error => {
+      if (sending && this.state === state && state.outgoing?.id === `outgoing:${requestId}`) {
+        state.outgoing = null; this.publish();
+      }
+      throw error;
     }).finally(() => {
       // A component may unmount while awaiting acknowledgement. Keep the guard
       // with the connection, and never clear a newer session's pending request.
@@ -435,7 +450,7 @@ export class DaemonConnection {
       const { connected, info, sessions, providerAuth, mcpAuth } = this.state;
       this.state = { ...emptyState(), connected, info, sessions, providerAuth, mcpAuth };
     } else if (type === 'message.accepted' || type === 'execution.preparing') {
-      if (!this.state.running) this.state.startedAt = Date.now();
+      if (!this.state.running && !this.state.outgoing) this.state.startedAt = Date.now();
       this.state.running = true; this.state.retry = null;
     } else if (type === 'btw.retry' && this.state.threads[event.branchId]) {
       this.state.threads = { ...this.state.threads, [event.branchId]: { ...this.state.threads[event.branchId], retry: { ...event.retry, until: Date.now() + (event.retry?.seconds ?? 0) * 1000 } } };
@@ -479,17 +494,22 @@ export class DaemonConnection {
         this.disconnected(`History could not be restored: ${this.state.error} Reconnect to retry.`, false);
         return;
       }
-      if (event.requestId === this.executionRequest) this.state.running = false;
+      if (event.requestId === this.executionRequest) { this.state.running = false; this.state.outgoing = null; }
       if (event.requestId === this.state.summary?.requestId) this.state.summary = null;
     }
     if (['execution.completed', 'execution.cancelled', 'execution.failed'].includes(type)) {
       this.state.running = false; this.state.permission = this.state.question = this.state.retry = null;
+      this.state.outgoing = null;
       this.background('session.list');
       if (event.error) this.state.error = event.error;
       if (this.state.session && !this.state.page.hasNewer && !this.state.restoring)
         this.background('session.history', { sessionId: this.state.session.id, direction: 'latest' });
     }
+    // The main conversation emits the saved user record separately from the send acknowledgement.
     if (Array.isArray(event.messages) && !this.state.page.hasNewer && !this.state.info.implementation_execution) {
+      if (this.state.outgoing && type === 'harness.message_arrived' && event.messages.some(record => record.role === 'user')) {
+        this.state.outgoing = null; this.state.running = true;
+      }
       const messages = new Map(this.state.messages.map(item => [item.id, item]));
       for (const record of event.messages) if (record.role !== 'system') messages.set(record.id, record);
       this.state.messages = [...messages.values()].slice(-40);

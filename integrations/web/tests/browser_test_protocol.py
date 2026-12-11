@@ -554,12 +554,46 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             {'name': 'first.txt', 'mimeType': 'text/plain', 'buffer': b'First attachment'})
         await draft.press('Enter')
         request = await self.next_request('message.send')
+        sent = self.page.locator('.conversation .user-message').filter(has_text='First message')
+        generating = self.page.get_by_label('Assistant generating', exact=True)
+        await expect(draft).to_have_value('')
+        await expect(sent).to_contain_text('First attachment')
+        await expect(generating).to_be_visible()
         await draft.fill('Typed while awaiting acknowledgement')
-        await self.emit({'type': 'session.created', 'requestId': request['requestId'], 'session': {'id': 'c' * 32}})
+        self.session = {'id': 'c' * 32}
+        await self.emit({'type': 'session.created', 'requestId': request['requestId'], 'session': self.session})
+        await expect(sent).to_have_count(1)
+        await expect(generating).to_be_visible()
+        record = {'id': 'saved-user', 'role': 'user', 'content': [{'type': 'text', 'text': request['text']}]}
+        await self.emit({'type': 'harness.message_arrived', 'messages': [record]})
+        await expect(self.page.locator('[data-message-id="saved-user"]')).to_be_visible()
+        await expect(sent).to_have_count(1)
+        await expect(generating).to_be_visible()
+        reply = {'id': 'saved-reply', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'First answer'}]}
+        self.history_records = [record, reply]
+        await self.emit({'type': 'execution.completed', 'messages': [reply]})
+        await expect(generating).to_have_count(0)
+        await expect(self.page.get_by_text('First answer', exact=True)).to_be_visible()
         await expect(draft).to_have_value('Typed while awaiting acknowledgement')
         await expect(self.page.get_by_role('button', name='Remove first.txt', exact=True)).to_have_count(0)
         self.assertIn('First attachment', request['text'])
         self.assertEqual(sum(item['type'] == 'message.send' for item in self.requests), 1)
+
+    async def test_rejected_send_removes_preview_and_restores_draft(self):
+        await self.emit({'type': 'execution.completed'})
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Rejected message')
+        await draft.press('Enter')
+        request = await self.next_request('message.send')
+        sent = self.page.locator('.conversation .user-message').filter(has_text='Rejected message')
+        generating = self.page.get_by_label('Assistant generating', exact=True)
+        await expect(sent).to_be_visible()
+        await expect(generating).to_be_visible()
+        await draft.fill('Keep this too')
+        await self.emit({'type': 'request.failed', 'requestId': request['requestId'], 'error': 'Send rejected'})
+        await expect(sent).to_have_count(0)
+        await expect(generating).to_have_count(0)
+        await expect(draft).to_have_value('Rejected message\nKeep this too')
 
     async def test_first_worktree_history_rejection_before_header_offers_reconnect(self):
         page = self.page

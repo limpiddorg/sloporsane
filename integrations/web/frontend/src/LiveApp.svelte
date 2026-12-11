@@ -129,10 +129,10 @@
   let frozenDiscussion = $derived(implementing && tab === 'discussion');
   let archived = $derived(!!live.info.implementation_archive);
   let complete = $derived(live.implementation?.status === 'completed' && live.implementation.steps.every((step: Payload) => step.whole.reviewed));
-  let displayMessages = $derived(frozenDiscussion ? preview : live.messages);
+  let displayMessages = $derived(frozenDiscussion ? preview : live.outgoing && !live.page.hasNewer ? [...live.messages, live.outgoing] : live.messages);
   let page = $derived(frozenDiscussion ? previewPage : live.page);
   let home = $derived(!live.session && !implementing && !displayMessages.length);
-  let working = $derived(live.running || !!live.summary);
+  let working = $derived(!!live.outgoing || live.running || !!live.summary);
   let canNavigateTurn = $derived(ready && !working && !implementing && !!live.session && !readingFiles && !composer.queued &&
     !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
   let waiting = $derived.by(() => {
@@ -143,6 +143,8 @@
     const parts = records.flatMap(record => record.content ?? []), completed = new Set(parts.filter(part => part.type === 'tool_result').map(part => part.callId));
     return parts.filter(part => part.type === 'tool_call' && part.toolName === 'wait' && !completed.has(part.callId));
   });
+  let generating = $derived(!frozenDiscussion && !archived && !page.hasNewer && live.connected && !live.restoring &&
+    (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question && !waiting.length);
   let canSend = $derived(ready && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
@@ -298,9 +300,11 @@
       } catch (failure) { error = String(failure); }
       return;
     }
-    if (await submitMessage(text, submitted, source.literal)) {
-      if (source.text === text) { source.text = ''; source.literal = false; }
-      if (source.attachments === submitted) source.attachments = [];
+    const literal = source.literal;
+    source.text = ''; source.attachments = []; source.literal = false;
+    if (!await submitMessage(text, submitted, literal)) {
+      source.text = [text, source.text].filter(Boolean).join('\n');
+      source.attachments = [...submitted, ...source.attachments]; source.literal ||= literal;
     }
   }
   async function submitMessage(text: string, submitted: Attachment[], literal = false) {
@@ -690,7 +694,7 @@
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
             <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
-              animate={live.running && !frozenDiscussion}
+               animate={live.running && !frozenDiscussion} {generating}
               sessionId={frozenDiscussion ? live.info.discussion_id : live.session?.id ?? ''}
               readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective} />
           </ReadingPane>{/if}
@@ -699,11 +703,11 @@
             <div class="composer-host chat-composer-host">
               <div class="composer-notices">{@render status()}
               {#if composer.queued}<div aria-label="Pending message"><StatusBox><Disclosure title="Pending message"><p class="plain-message">{composer.queued.text}</p><p>{composer.queued.attachments.length} attachments</p></Disclosure>{#snippet actions()}<Button variant="ghost" onclick={restoreQueued}>Restore pending draft</Button>{/snippet}</StatusBox></div>{/if}
-               {#if working && !live.permission && !live.question}<StatusBox inline={!live.summary && !live.retry && !waiting.length} title={live.summary ? live.summary.kind === 'recap' ? 'Conversation Recap' : 'Compaction' : undefined}>
+                {#if working && !live.permission && !live.question && (!generating || live.running)}<StatusBox inline={!live.summary && !live.retry && !waiting.length} title={live.summary ? live.summary.kind === 'recap' ? 'Conversation Recap' : 'Compaction' : undefined}>
                 {#if live.summary}<span>Working{live.summary.attempt > 1 ? ` · ${live.summary.attempt} / ${live.summary.limit}` : ''}…</span>
                 {:else if live.retry}<RetryStatus retry={live.retry} />
                 {:else if waiting.length}{#each waiting as item}<WaitStatus status={item.arguments?.status || 'Waiting for external operation'} />{/each}
-                {:else}<AgentStatus active={!live.permission && !live.question} label={live.permission ? 'Waiting for permission' : live.question ? 'Waiting for your answer' : 'Working'} />{/if}
+                 {:else if !generating}<AgentStatus active label="Working" />{/if}
                  {#if live.running}<div class="execution-meta"><span title={[live.info.execution_model || live.info.model, live.info.execution_reasoning || live.info.reasoning].filter(Boolean).join(' · ')}>{[live.info.execution_model || live.info.model, live.info.execution_reasoning || live.info.reasoning].filter(Boolean).join(' · ')}</span><ExecutionTiming startedAt={live.startedAt} /></div>{/if}
               </StatusBox>{/if}</div>
               <div class="composer-input-region">

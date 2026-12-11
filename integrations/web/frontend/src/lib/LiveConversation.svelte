@@ -4,6 +4,7 @@
   import LiveActivity from './LiveActivity.svelte';
   import Disclosure from './ui/Disclosure.svelte';
   import ActivityIndicators from './ui/ActivityIndicators.svelte';
+  import AgentStatus from './ui/AgentStatus.svelte';
   import ToolDetails from './LiveToolDetails.svelte';
   import RetryStatus from './RetryStatus.svelte';
   import ModeGlyph from './ModeGlyph.svelte';
@@ -13,10 +14,10 @@
   import { renderMarkdown, textContent } from './markdown';
   import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
   import type { Mode } from './protocol';
-  let { records, info = {}, connection, sessionId, readonly = false, animate = false, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {} }: {
+  let { records, info = {}, connection, sessionId, readonly = false, animate = false, generating = false, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {} }: {
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; readonly?: boolean;
     onobjective?: (id: string, branch: string, auto: boolean) => void;
-    animate?: boolean; bundleActivities?: boolean;
+    animate?: boolean; generating?: boolean; bundleActivities?: boolean;
     threads?: Record<string, SideThread>; expandedThreads?: string[]; onbtw?: (id: string) => void;
   } = $props();
   let rows = $derived(activityRows(records, bundleActivities));
@@ -108,7 +109,13 @@
         </div>
       {/each}
     </div>
-  {:else}{#if !readonly}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
+  {:else}{#if !readonly && !generating}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
+  {#if generating}
+    <article class="conversation-message" aria-label="Assistant generating">
+      <strong>Assistant</strong>
+      <AgentStatus active label="Generating…" />
+    </article>
+  {/if}
 </div>
 <style>
   .btw-nested { margin-inline-start: var(--space-6); }
