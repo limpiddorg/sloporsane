@@ -61,6 +61,51 @@ bool SessionJournal::navigationPending() const {
     return query.step();
 }
 
+bool SessionJournal::canRedo() const {
+    Statement query(db, "SELECT 1 FROM undo_turns WHERE undone=1 LIMIT 1");
+    return query.step();
+}
+
+std::size_t SessionJournal::undoStart(const std::string& anchor) const {
+    Statement user(db, "SELECT position FROM messages WHERE id=? AND role=?");
+    user.bind(1, anchor);
+    user.bind(2, static_cast<std::int64_t>(MessageRole::USER));
+    if (!user.step()) throw std::invalid_argument("Undo target is not an active user message");
+    Statement boundary(db, "SELECT json_extract(body,'$.start') FROM undo_turns WHERE undone=0 "
+        "AND json_extract(body,'$.start')<=? ORDER BY id DESC LIMIT 1");
+    boundary.bind(1, user.integer(0));
+    if (boundary.step()) {
+        Statement first(db, "SELECT id FROM messages WHERE position>=? AND role=? ORDER BY position LIMIT 1");
+        first.bind(1, boundary.integer(0));
+        first.bind(2, static_cast<std::int64_t>(MessageRole::USER));
+        if (first.step() && first.text(0) == anchor) return static_cast<std::size_t>(boundary.integer(0));
+    }
+    throw std::runtime_error("No undo snapshot is available for this turn");
+}
+
+std::vector<Message> SessionJournal::forkHistory(const std::string& anchor) const {
+    Statement user(db, "SELECT position FROM messages WHERE id=? AND role=?");
+    user.bind(1, anchor);
+    user.bind(2, static_cast<std::int64_t>(MessageRole::USER));
+    if (!user.step()) throw std::invalid_argument("Fork target is not an active user message");
+    Statement next(db, "SELECT id,position FROM messages WHERE position>? AND role=? ORDER BY position LIMIT 1");
+    next.bind(1, user.integer(0));
+    next.bind(2, static_cast<std::int64_t>(MessageRole::USER));
+    auto end = count();
+    if (next.step()) {
+        end = static_cast<std::size_t>(next.integer(1));
+        // A tracked turn can begin with harness messages before the user record.
+        try { end = undoStart(next.text(0)); }
+        catch (const std::runtime_error&) { /* Older history can have no snapshot. */ }
+    }
+    auto read = reader();
+    std::vector<Message> result;
+    for (std::size_t i = 0; i < end; ++i) result.push_back(read(i));
+    while (!result.empty() && (result.back().recap || result.back().compaction || result.back().displayOnly()) &&
+           !result.back().turnOutcome) result.pop_back();
+    return result;
+}
+
 TurnSnapshot SessionJournal::beginTurn(TurnSnapshot turn) {
     if (navigationPending()) throw std::runtime_error("Finish the pending /undo or /redo before sending a message");
     SessionDatabase::Transaction transaction(db);

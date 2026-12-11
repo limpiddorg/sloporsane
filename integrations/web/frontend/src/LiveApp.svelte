@@ -431,7 +431,7 @@
     else if (['worktree', 'undo', 'redo'].includes(name)) {
       if (working || !ready) { error = `Wait for the current operation to finish before using /${name}.`; return false; }
       if (name === 'worktree') worktreesOpen = true;
-      else return navigateTurn(name as 'undo' | 'redo', true);
+      else return navigateTurn(name as 'undo' | 'redo', undefined, true);
     }
     return true;
   }
@@ -448,13 +448,16 @@
     const recommended = !!match?.[1].trim();
     return { label: recommended ? match![1].trimEnd() : label, recommended };
   }
-  async function navigateTurn(direction: 'undo' | 'redo', typedCommand = false) {
+  async function navigateTurn(direction: 'undo' | 'redo', anchor?: string, typedCommand = false) {
     if (!canNavigateTurn) return false;
-    if ((composer.attachments.length || (composer.text && !(typedCommand && !composer.literal && composer.text.trim() === `/${direction}`))) &&
-        !await confirmAction('Replace the current draft and attachments by navigating this turn?')) return false;
-    if (!canNavigateTurn) return false;
+    const sessionId = live.session?.id;
+    const replaceDraft = composer.attachments.length || (composer.text && !(typedCommand && !composer.literal && composer.text.trim() === `/${direction}`));
+    const confirmation = anchor ? 'Undo this turn and all later turns, including supported file changes?' :
+      replaceDraft ? 'Replace the current draft and attachments by navigating this turn?' : '';
+    if (confirmation && !await confirmAction(confirmation + (anchor && replaceDraft ? ' This also replaces your current draft and attachments.' : ''))) return false;
+    if (!canNavigateTurn || live.session?.id !== sessionId) return false;
     const source = composer, previousDraft = source.text, previousAttachments = source.attachments;
-    const result = await request(`session.${direction}`);
+    const result = await request(`session.${direction}`, anchor ? { sessionId, anchor } : {});
     if (!result) return false;
     if (source.text === previousDraft) {
       source.text = direction === 'undo' ? result.draft.text : '';
@@ -463,7 +466,16 @@
     if (source.attachments === previousAttachments) source.attachments = direction === 'undo' ? result.draft.attachments : [];
     mode = live.session?.mode ?? mode;
     preview = []; previewLoaded = false;
+    if (result.navigationWarning) error = result.navigationWarning;
     return true;
+  }
+  async function forkTurn(anchor: string) {
+    if (!canNavigateTurn) return;
+    if (await request('session.fork', { sessionId: live.session?.id, anchor })) {
+      sidebarOpen = false;
+      preview = []; previewLoaded = false;
+      tab = 'discussion';
+    }
   }
   function composerKey(event: KeyboardEvent) {
     if (event.repeat && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); return; }
@@ -696,7 +708,9 @@
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
                animate={live.running && !frozenDiscussion} {generating}
               sessionId={frozenDiscussion ? live.info.discussion_id : live.session?.id ?? ''}
-              readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective} />
+               readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective}
+               turnActions={!implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
+               onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
           </ReadingPane>{/if}
           {#if Object.keys(live.threads).length && !frozenDiscussion}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
           {#if !frozenDiscussion && !archived}
@@ -715,10 +729,9 @@
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 <form class="chat-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
                   <div class="composer-location"><p class="chat-workspace" aria-label="Session workspace" title={live.info.workspace || live.session?.workspace || ''}>{live.info.workspace || live.session?.workspace || 'Workspace unavailable'}</p>
-                    {#if live.session && !implementing}<div class="turn-navigation" role="group" aria-label="Turn navigation">
-                      <button type="button" class="icon-control" aria-label="Undo last turn" title="Undo last turn and supported file changes" disabled={!canNavigateTurn} onclick={() => navigateTurn('undo')}><Icon name="undo" size="sm" /></button>
-                      <button type="button" class="icon-control" aria-label="Redo last turn" title="Redo last turn and supported file changes without replaying tools" disabled={!canNavigateTurn} onclick={() => navigateTurn('redo')}><Icon name="redo" size="sm" /></button>
-                    </div>{/if}
+                     {#if live.session && !implementing && live.info.can_redo}
+                       <button type="button" class="icon-control redo-turn" aria-label="Redo last turn" title="Restore the next undone turn without replaying tools" disabled={!canNavigateTurn} onclick={() => navigateTurn('redo')}><Icon name="redo" size="sm" /></button>
+                     {/if}
                   </div>
                   <CommandSuggestions bind:this={suggestions} bind:value={composer.text} bind:open={suggestionsOpen} info={live.info} target="live-draft" literal={composer.literal}
                     quotes={displayMessages.filter(item => ['user', 'assistant'].includes(item.role)).map(textContent).filter(Boolean)} />

@@ -195,8 +195,9 @@ private:
     bool viewingArchive = false;
     bool implementationSummaries() const { return peer && peer->implementationSummaries; }
     asio::awaitable<void> sendHistory(const IntegrationRequest& request, const std::optional<Message>& draft = {},
-        std::shared_ptr<Session> source = {}, nlohmann::json live = nullptr);
+        std::shared_ptr<Session> source = {}, nlohmann::json live = nullptr, const std::string& navigationWarning = {});
     asio::awaitable<nlohmann::json> navigateSession(const IntegrationRequest& request);
+    asio::awaitable<nlohmann::json> forkSession(const IntegrationRequest& request);
     asio::awaitable<void> sendHistoryFrame(nlohmann::json frame);
     asio::awaitable<nlohmann::json> nextReasoningEffort(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> sendMessage(const IntegrationRequest& request);

@@ -46,6 +46,9 @@ public:
     void saveTurn(const TurnSnapshot& turn);
     std::optional<TurnSnapshot> navigationTurn(bool redo) const;
     bool navigationPending() const;
+    bool canRedo() const;
+    std::size_t undoStart(const std::string& anchor) const;
+    std::vector<Message> forkHistory(const std::string& anchor) const;
     void navigate(const TurnSnapshot& turn, const SessionInfo& info);
     void reload() { display.clear(); displayLoaded = false; }
 

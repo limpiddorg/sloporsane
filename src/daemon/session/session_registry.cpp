@@ -118,6 +118,40 @@ std::shared_ptr<Session> SessionRegistry::load(const std::string& id, std::optio
     return session;
 }
 
+std::shared_ptr<Session> SessionRegistry::createFork(Session& source, const std::string& anchor) {
+    const auto& original = source.getInfo();
+    if (source.isExecuting() || !original.discussionId.empty() || !original.activeImplementationId.empty())
+        throw std::logic_error("Forking requires an idle Discussion without an active implementation");
+    source.save();
+    SessionJournal journal(source.storageDirectory());
+    if (journal.navigationPending()) throw std::logic_error("Finish the pending /undo or /redo before forking");
+    auto snapshot = journal.forkHistory(anchor);
+    const auto user = std::find_if(snapshot.begin(), snapshot.end(), [&](const auto& message) { return message.id == anchor; });
+    SessionInfo info;
+    info.title = "Fork: " + original.title;
+    info.workspace = original.workspace;
+    info.configurationWorkspace = original.configurationWorkspace;
+    info.executionWorkspace = original.executionWorkspace;
+    info.provider = original.provider;
+    info.model = original.model;
+    info.reasoning = original.reasoning;
+    info.contextLimit = original.contextLimit;
+    info.mode = user != snapshot.end() && user->userMetadata ? parseExecutionMode(user->userMetadata->mode) : original.mode;
+
+    // Historical tool results stay visible; approval state and replay instructions do not travel.
+    std::set<std::string> approvals;
+    std::erase_if(snapshot, [&](const auto& message) {
+        const bool remove = message.manualApproval || (message.role == MessageRole::SYSTEM &&
+            (message.id.starts_with("approval_report_") || message.id.starts_with("approved_actions_")));
+        if (remove) approvals.insert(message.id);
+        return remove;
+    });
+    for (auto& message : snapshot) if (message.compaction)
+        std::erase_if(message.compaction->retainedMessageIds, [&](const auto& id) { return approvals.contains(id); });
+    info.providerContextStart = snapshot.size();
+    return createJournal(std::move(info), std::move(snapshot));
+}
+
 std::shared_ptr<Session> SessionRegistry::createImplementation(Session& discussion, const std::string& objectiveId) {
     if (discussion.isExecuting() || !discussion.getInfo().discussionId.empty() ||
         !discussion.getInfo().activeImplementationId.empty())
@@ -126,7 +160,7 @@ std::shared_ptr<Session> SessionRegistry::createImplementation(Session& discussi
         throw std::logic_error("Discussion belongs to another registry");
     auto snapshot = implementationSnapshot(discussion, objectiveId);
     const auto info = implementationInfo(discussion.getInfo(), snapshot);
-    auto branch = createImplementationJournal(info, std::move(snapshot.messages));
+    auto branch = createJournal(info, std::move(snapshot.messages));
     try { discussion.linkImplementation(branch->getInfo().id); }
     catch (...) {
         const auto path = branch->storageDirectory();
@@ -138,18 +172,19 @@ std::shared_ptr<Session> SessionRegistry::createImplementation(Session& discussi
     return branch;
 }
 
-std::shared_ptr<Session> SessionRegistry::createImplementationJournal(SessionInfo info, std::vector<Message> snapshot) {
+std::shared_ptr<Session> SessionRegistry::createJournal(SessionInfo info, std::vector<Message> snapshot) {
     info.createdAt = info.updatedAt = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     fs::path path;
     do { info.id = newId(); path = directory / info.id; } while (!fs::create_directory(path));
     try {
         auto journal = std::make_shared<SessionJournal>(path);
-        snapshot.push_back(Message{"implementation_context_" + info.id, MessageRole::SYSTEM, {TextContent{
+        if (!info.discussionId.empty()) snapshot.push_back(Message{"implementation_context_" + info.id, MessageRole::SYSTEM, {TextContent{
             "Continue the preceding conversation in its implementation-planning phase. The Objective Plan above is accepted. "
             "Discuss how to build it; do not modify files. Sane mode is fixed. This is a continuation, not a new task. "
             "Only new exchanges appear in the Implement tab; the preceding context remains available to you."}}});
         journal->save(snapshot, info);
+        if (info.discussionId.empty()) journal->publishInfo();
         auto implementation = std::make_shared<Session>(info, path, factory, std::move(journal));
         active[info.id] = implementation;
         return implementation;

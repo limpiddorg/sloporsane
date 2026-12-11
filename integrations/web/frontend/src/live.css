@@ -30,8 +30,8 @@
 .chat-composer:focus-within { border-color: var(--border-strong); }
 .composer-location { display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-3) var(--space-2); min-width: 0; }
 .chat-workspace { flex: 1; min-width: 0; margin: 0; color: var(--color-text-secondary); font-family: var(--font-code); font-size: var(--text-metadata); line-height: var(--leading-metadata); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.turn-navigation { display: flex; flex: none; gap: var(--space-1); }
-.turn-navigation .icon-control { width: var(--control-height-compact); height: var(--control-height-compact); min-height: var(--control-height-compact); color: var(--color-text-secondary); }
+.message-turn-actions { display: flex; flex: none; gap: var(--space-1); }
+.message-turn-actions .icon-control, .composer-location .redo-turn { flex: none; width: var(--control-height-compact); height: var(--control-height-compact); min-height: var(--control-height-compact); color: var(--color-text-secondary); }
 .chat-context-usage { color: var(--color-text-secondary); opacity: 0.6; font-size: var(--text-metadata); line-height: var(--leading-metadata); white-space: nowrap; text-align: center; }
 .chat-composer textarea { display: block; width: 100%; min-height: var(--composer-min-height); max-height: var(--composer-max-height); resize: none; field-sizing: content; color: var(--color-text-primary); background: transparent; padding: var(--space-2) var(--space-3); border: 0; outline: none; font-size: var(--text-conversation); line-height: var(--leading-conversation); }
 .chat-composer textarea::placeholder { color: var(--color-text-secondary); }

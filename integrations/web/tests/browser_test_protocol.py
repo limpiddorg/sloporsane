@@ -628,10 +628,13 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_undo_restores_slash_text_without_arming_redo(self):
         page = self.page
+        record = {'id': 'undo-draft', 'role': 'user', 'content': [{'type': 'text', 'text': '/redo'}]}
+        self.history_records = [record]
         await self.emit({'type': 'execution.completed'})
-        undo = page.get_by_role('button', name='Undo last turn', exact=True)
+        undo = page.get_by_role('button', name='Undo this turn', exact=True)
         redo = page.get_by_role('button', name='Redo last turn', exact=True)
         draft = page.get_by_label('Discussion draft', exact=True)
+        await expect(redo).to_have_count(0)
         await expect(undo).to_be_enabled()
         await draft.evaluate('''node => {
             const data = new DataTransfer(); data.setData('text/plain', '/redo');
@@ -644,12 +647,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'message.accepted', 'requestId': first['requestId']})
         await self.emit({'type': 'execution.completed'})
         await undo.click()
+        confirm = page.get_by_role('dialog', name='Confirm action')
+        await expect(confirm).to_contain_text('Undo this turn and all later turns')
+        await confirm.get_by_role('button', name='Continue', exact=True).click()
         request = await self.next_request('session.undo')
-        record = {'id': 'undo-draft', 'role': 'user', 'content': [{'type': 'text', 'text': '/redo'}]}
-        await self.send_history(request['requestId'], self.session, [record], purpose='navigation')
+        self.assertEqual((request['sessionId'], request['anchor']), (self.session['id'], record['id']))
+        await self.send_history(request['requestId'], self.session, [record], purpose='navigation', info={'can_redo': True})
         await expect(draft).to_have_value('/redo')
         await redo.click()
-        confirm = page.get_by_role('dialog', name='Confirm action')
         await expect(confirm).to_contain_text('Replace the current draft')
         await confirm.get_by_role('button', name='Cancel', exact=True).click()
         await draft.press('Enter')
@@ -900,7 +905,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
     async def test_undo_redo_buttons_and_commands_confirm_before_discarding_attachments(self):
-        await self.emit({'type': 'execution.completed'})
+        self.history_records = [
+            {'id': 'kept-turn', 'role': 'user', 'content': [{'type': 'text', 'text': 'A retained turn'}]}
+        ]
+        await self.emit({'type': 'execution.completed', 'info': {'can_redo': True}})
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await expect(draft).to_be_enabled()
         await self.page.get_by_label('Choose attachments', exact=True).set_input_files(
@@ -912,7 +920,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                     await draft.press('Escape')
                     await draft.press('Enter')
                 else:
-                    await self.page.get_by_role('button', name=('Undo last turn' if direction == 'undo' else 'Redo last turn'), exact=True).click()
+                    await self.page.get_by_role('button', name=('Undo this turn' if direction == 'undo' else 'Redo last turn'), exact=True).click()
                 dialog = self.page.get_by_role('dialog', name='Confirm action', exact=True)
                 await expect(dialog).to_contain_text('draft and attachments')
                 await dialog.get_by_role('button', name='Cancel', exact=True).click()

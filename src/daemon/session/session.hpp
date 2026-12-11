@@ -93,6 +93,9 @@ public:
     asio::awaitable<void> finishExecution();
     asio::awaitable<void> prepareTurn();
     asio::awaitable<Message> navigate(bool redo);
+    struct Navigation { Message draft; std::string warning; };
+    asio::awaitable<Navigation> navigate(bool redo, const std::string& anchor);
+    bool canRedo() const;
 
 private:
     void captureSubmittedPlans(const std::vector<Message>& messages);

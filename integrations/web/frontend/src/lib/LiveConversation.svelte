@@ -5,6 +5,7 @@
   import Disclosure from './ui/Disclosure.svelte';
   import ActivityIndicators from './ui/ActivityIndicators.svelte';
   import AgentStatus from './ui/AgentStatus.svelte';
+  import Icon from './ui/Icon.svelte';
   import ToolDetails from './LiveToolDetails.svelte';
   import RetryStatus from './RetryStatus.svelte';
   import ModeGlyph from './ModeGlyph.svelte';
@@ -14,11 +15,13 @@
   import { renderMarkdown, textContent } from './markdown';
   import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
   import type { Mode } from './protocol';
-  let { records, info = {}, connection, sessionId, readonly = false, animate = false, generating = false, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {} }: {
+  let { records, info = {}, connection, sessionId, readonly = false, animate = false, generating = false, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
+    turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {} }: {
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; readonly?: boolean;
     onobjective?: (id: string, branch: string, auto: boolean) => void;
     animate?: boolean; generating?: boolean; bundleActivities?: boolean;
     threads?: Record<string, SideThread>; expandedThreads?: string[]; onbtw?: (id: string) => void;
+    turnActions?: boolean; turnActionsEnabled?: boolean; onundo?: (id: string) => void; onfork?: (id: string) => void;
   } = $props();
   let rows = $derived(activityRows(records, bundleActivities));
   // Assistant replies inherit the mode recorded on the user message that started their turn.
@@ -45,13 +48,20 @@
         {#if record.count !== 0 || record.activities?.length}<LiveActivity {record} {connection} {sessionId} {readonly} />{/if}
       {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
         {#if textContent(record) || record.images?.length}
-          <article class="conversation-message" class:user-message={record.role === 'user'} in:appear={{ enabled: animate }}>
+          {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('outgoing:')}
+          <article class="conversation-message" class:user-message={record.role === 'user'} class:has-turn-actions={showActions} in:appear={{ enabled: animate }}>
             <strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}You
               {:else if record.recap}Conversation Recap
               {:else if record.compaction}Compaction
               {:else}{#if modes.has(record.id)}<ModeGlyph mode={modes.get(record.id)!} />{/if}Assistant{/if}
             </strong>
+            {#if showActions}
+              <div class="message-turn-actions" role="group" aria-label="Turn actions">
+                <button type="button" class="icon-control" aria-label="Undo this turn" title="Undo this turn and all later turns" disabled={!turnActionsEnabled} onclick={() => onundo(record.id)}><Icon name="undo" size="sm" /></button>
+                <button type="button" class="icon-control" aria-label="Fork from this turn" title="Fork this conversation through the reply" disabled={!turnActionsEnabled} onclick={() => onfork(record.id)}><Icon name="branch" size="sm" /></button>
+              </div>
+            {/if}
             {#if textContent(record)}
               {#if record.role === 'user'}<p class="plain-message">{textContent(record)}</p>
               {:else}<SafeContent html={renderMarkdown(textContent(record))} />{/if}
@@ -119,4 +129,6 @@
 </div>
 <style>
   .btw-nested { margin-inline-start: var(--space-6); }
+  .has-turn-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .has-turn-actions > p, .has-turn-actions > ul { grid-column: 1 / -1; }
 </style>

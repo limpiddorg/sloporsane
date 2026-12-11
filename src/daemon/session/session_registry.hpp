@@ -13,6 +13,7 @@ public:
     struct Attachment { std::string family; };
     SessionRegistry(std::filesystem::path directory, SessionAgentFactory factory);
     std::shared_ptr<Session> create(SessionInfo info);
+    std::shared_ptr<Session> createFork(Session& source, const std::string& anchor);
     std::shared_ptr<Session> createImplementation(Session& discussion, const std::string& objectiveId = {});
     void freezeImplementation(Session& discussion, Session& implementation);
     std::string resumeTarget(const Session& discussion) const;
@@ -37,7 +38,7 @@ public:
     std::string lastUserMessage(const std::string& id, core::CancellationCheck cancelled = {}) const;
 
 private:
-    std::shared_ptr<Session> createImplementationJournal(SessionInfo info, std::vector<Message> snapshot);
+    std::shared_ptr<Session> createJournal(SessionInfo info, std::vector<Message> snapshot);
     std::shared_ptr<Session> readSession(const std::string& id, std::optional<ProviderSelection> selection,
         core::CancellationCheck cancelled = {}) const;
     std::filesystem::path directory;

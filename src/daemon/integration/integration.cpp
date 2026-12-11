@@ -90,6 +90,7 @@ nlohmann::json Integration::runtimeInfo() const {
     const auto generation = session && session->isExecuting() ? std::optional{session->executionGeneration()} : std::nullopt;
     result["execution_model"] = generation ? nlohmann::json(generation->model) : nlohmann::json(nullptr);
     result["last_history_is_recap"] = session && session->lastHistoryIsRecap();
+    result["can_redo"] = session && !session->isExecuting() && session->canRedo();
     result["objective_plan_ready"] = session && session->objectivePlanReady();
     const auto objectiveSource = discussion ? discussion : session;
     result["objective_plans"] = objectiveSource ? nlohmann::json(objectiveSource->objectivePlans()) : nlohmann::json::array();
@@ -348,6 +349,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         co_return co_await switchImplementation(request);
     if (request.type.starts_with("implementation.")) co_return co_await handleImplementation(request);
     if (request.type == "session.attach") co_return co_await attachSession(request);
+    if (request.type == "session.fork") co_return co_await forkSession(request);
     if (request.type == "session.history" || request.type == "session.activities" || request.type == "session.activity_detail") {
         auto source = session && session->getInfo().id == request.sessionId ? session :
             discussion && discussion->getInfo().id == request.sessionId ? discussion : nullptr;
@@ -731,17 +733,37 @@ asio::awaitable<nlohmann::json> Integration::navigateSession(const IntegrationRe
     requireIdleSession();
     if (!session) throw std::logic_error("Start a conversation before using /undo or /redo");
     if (!btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before using /undo or /redo");
-    const auto draft = co_await session->navigate(request.type == "session.redo");
+    if (!request.anchor.empty() && (session->getInfo().id != request.sessionId || !session->getInfo().discussionId.empty() ||
+        !session->getInfo().activeImplementationId.empty())) throw std::invalid_argument("Undo target Discussion is not active");
+    const auto result = co_await session->navigate(request.type == "session.redo", request.anchor);
     permissions->setMode(session->getInfo().mode);
     selectedMode = session->getInfo().mode;
     permissions->setManualActions(session->manualActions());
-    try { co_await sendHistory(request, draft); }
+    try { co_await sendHistory(request, result.draft, {}, nullptr, result.warning); }
     catch (...) { disconnectPeer(); throw; }
     co_return nullptr;
 }
 
+asio::awaitable<nlohmann::json> Integration::forkSession(const IntegrationRequest& request) {
+    requireIdleSession();
+    if (!session || session->getInfo().id != request.sessionId) throw std::invalid_argument("Fork target Discussion is not attached");
+    if (!btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before forking");
+    auto fork = registry.createFork(*session, request.anchor);
+    const auto id = fork->getInfo().id;
+    auto lease = registry.claimAttachment(id);
+    detachSession();
+    session = std::move(fork);
+    attachment = std::move(lease);
+    try {
+        co_await prepareAttachment(id, peer && peer->isRemote(), {});
+        permissions->setManualActions(session->manualActions());
+        co_await sendAttachedHistory(request, false);
+    } catch (...) { disconnectPeer(); throw; }
+    co_return nullptr;
+}
+
 asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request, const std::optional<Message>& draft,
-    std::shared_ptr<Session> source, nlohmann::json live) {
+    std::shared_ptr<Session> source, nlohmann::json live, const std::string& navigationWarning) {
     if (!source) source = session;
     auto& history = source->history();
     const bool detail = request.type == "session.activity_detail";
@@ -781,6 +803,7 @@ asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request
     }
     nlohmann::json completed{{"type", "session.attached"}, {"requestId", request.requestId},
         {"sessionId", source->getInfo().id}, {"messageCount", count}, {"info", runtimeInfo()}};
+    if (!navigationWarning.empty()) completed["navigationWarning"] = navigationWarning;
     if (!live.is_null()) {
         if (source->isExecuting()) live["elapsed_ms"] = source->executionGeneration().durationMs;
         completed["live"] = std::move(live);

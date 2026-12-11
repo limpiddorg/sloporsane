@@ -885,18 +885,37 @@ asio::awaitable<void> Session::prepareTurn() {
 }
 
 asio::awaitable<Message> Session::navigate(bool redo) {
+    co_return (co_await navigate(redo, std::string{})).draft;
+}
+
+bool Session::canRedo() const { return journal->canRedo(); }
+
+asio::awaitable<Session::Navigation> Session::navigate(bool redo, const std::string& anchor) {
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
     if (executing) throw std::logic_error("Wait for the current execution before using /undo or /redo");
     save();
-    const auto selected = journal->navigationTurn(redo);
-    if (!selected) throw std::runtime_error(redo ? "Nothing to redo" : "No undo snapshot is available for this turn");
-    Message draft;
-    const auto messages = redo || !selected->operation.empty() ? selected->messages : journal->readFrom(selected->start);
-    for (const auto& message : messages)
-        if (message.role == MessageRole::USER) { draft = message; break; }
-    auto job = std::async(std::launch::async, [path = directory, redo] { TurnFiles::navigate(path, redo); });
+    auto job = std::async(std::launch::async, [path = directory, redo, anchor] {
+        if (anchor.empty()) return Navigation{TurnFiles::navigate(path, redo), {}};
+        SessionJournal store(path);
+        const auto target = store.undoStart(anchor);
+        Navigation result;
+        std::size_t undone = 0;
+        try {
+            while (true) {
+                const auto next = store.navigationTurn(false);
+                if (!next || next->start < target) throw std::runtime_error("Undo target boundary is no longer available");
+                result.draft = TurnFiles::navigate(path, false);
+                ++undone;
+                if (next->start == target) return result;
+            }
+        } catch (const std::exception& error) {
+            if (!undone) throw;
+            result.warning = "Undo stopped after " + std::to_string(undone) + " turn(s): " + error.what();
+            return result;
+        }
+    });
     co_await awaitFuture(job);
-    job.get();
+    auto result = job.get();
     journal->reload();
     state.info = journal->info().value();
     pending.clear();
@@ -907,5 +926,5 @@ asio::awaitable<Message> Session::navigate(bool redo) {
         state.discussionAgent->setFileMutationHandler({});
     }
     publishInfo();
-    co_return draft;
+    co_return result;
 }

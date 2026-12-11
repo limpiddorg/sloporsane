@@ -205,7 +205,7 @@ export class DaemonConnection {
         this.failHistory(requestId, 'History transfer timed out.');
         // Navigation may already have changed files. Never leave a stale usable
         // history after an incomplete transfer, and never retry the mutation.
-        if (navigation) { state.connected = false; this.socket?.close(); this.publish(); }
+        if (navigation || type === 'session.fork') { state.connected = false; this.socket?.close(); this.publish(); }
         reject(new Error('No acknowledgement. Inspect the session before retrying; the request may have been accepted.'));
       }, 120000);
       // Retain only the prompt identity for acknowledgement, never its entered values.
@@ -415,6 +415,7 @@ export class DaemonConnection {
         this.state.messages = records; this.state.page = transfer.header.page;
         this.state.restoring = !!this.blockingHistory || this.restoringConnection || this.state.sessionLost;
         if (changed) {
+          if (this.pending.get(event.requestId)?.type === 'session.fork') this.background('session.list');
           this.state.threads = {};
           this.background('btw.list', { sessionId: event.sessionId });
           this.state.versions = []; this.state.review = this.state.revisionReview = null; this.state.implementation = null;

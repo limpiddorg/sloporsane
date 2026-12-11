@@ -538,6 +538,21 @@ Git versus editing-tool coverage, conflict policy, pending-navigation recovery
 and limits after abrupt crashes. Current model, reasoning and context-limit
 preferences are not rolled back.
 
+Web turn actions may send `session.undo` with `sessionId` and `anchor` (a user
+message ID in the attached Discussion). The daemon undoes turns from newest to
+oldest, including the target, and returns the last successfully undone draft.
+If a later operation in the cascade fails, earlier successful undos remain in
+effect; the completion frame carries `navigationWarning` with the failure.
+`info.can_redo` reports whether there is an archived turn to restore. Redo still
+restores one turn at a time, in chronological order.
+
+`session.fork` with `sessionId` and `anchor` creates and attaches an independent
+Discussion, using the normal `page` transfer. It copies the active history up
+through the selected user turn and its reply, including recorded activity and
+images, but not permission grants, side conversations, or undo snapshots. The
+fork uses the existing workspace without modifying its files or starting a model
+turn.
+
 ## SOS skills
 
 The catalog merges workspace `.sos/skills/` and user `$XDG_CONFIG_HOME/sos/skills/`

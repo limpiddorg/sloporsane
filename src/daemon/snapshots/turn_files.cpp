@@ -303,7 +303,7 @@ TurnSnapshot TurnFiles::prepareContribution(const TurnSnapshot& original, const 
     return intent;
 }
 
-void TurnFiles::navigate(const fs::path& directory, bool redo) {
+Message TurnFiles::navigate(const fs::path& directory, bool redo) {
     SessionJournal store(directory);
     auto selected = store.navigationTurn(redo);
     if (!selected) throw std::runtime_error(redo ? "Nothing to redo" : "No undo snapshot is available for this turn");
@@ -324,6 +324,11 @@ void TurnFiles::navigate(const fs::path& directory, bool redo) {
         if (users != 1) throw std::runtime_error("The last turn has no complete undo boundary");
         turn.messages = active;
     }
+    const auto user = std::find_if(turn.messages.begin(), turn.messages.end(), [](const auto& message) {
+        return message.role == MessageRole::USER && !message.recap;
+    });
+    if (user == turn.messages.end()) throw std::runtime_error("No recorded user turn to navigate");
+    auto draft = *user;
     TurnFiles files(directory);
     const auto edits = collapse(turn.edits);
     std::unique_ptr<GitSnapshot> git;
@@ -365,4 +370,5 @@ void TurnFiles::navigate(const fs::path& directory, bool redo) {
     info.providerContextStart = redo ? turn.start + turn.messages.size() : turn.start;
     info.updatedAt = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     store.navigate(turn, info);
+    return draft;
 }
