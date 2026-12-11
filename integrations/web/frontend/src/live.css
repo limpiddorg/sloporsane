@@ -1,6 +1,9 @@
 .live-shell .session-sidebar { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-6) var(--space-4) var(--space-4); overflow: hidden; background: var(--color-background); }
 .sidebar-brand { display: flex; align-items: center; justify-content: space-between; padding: var(--space-2) var(--space-3) var(--space-7); }
 .sidebar-brand img { width: var(--brand-wordmark-width); height: auto; display: block; }
+.sidebar-brand.with-portal-status { padding-bottom: 0; }
+.sidebar-portal-status { display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-3) var(--space-3); color: var(--color-text-secondary); font-size: var(--text-description); font-weight: var(--font-weight-medium); line-height: var(--leading-control); }
+.sidebar-portal-status.portal-connected .ds-icon { color: var(--color-success); }
 .live-shell .sidebar-action { justify-content: flex-start; background: transparent; border-color: transparent; font-weight: var(--font-weight-regular); }
 .recents-heading { color: var(--color-text-secondary); font-size: var(--text-description); font-weight: var(--font-weight-regular); padding: var(--space-7) var(--space-3) var(--space-3); }
 .live-shell .recent-sessions { padding: 0; min-height: 0; overflow-x: hidden; }
@@ -266,6 +269,8 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
   .live-shell .session-sidebar.is-collapsed { width: var(--sidebar-collapsed-width); padding-inline: var(--space-2); transition-duration: calc(var(--sidebar-collapse-duration) * var(--sidebar-enabled) * var(--effective-motion)); }
   .is-collapsed .sidebar-brand { padding-inline: 0; justify-content: center; }
   .is-collapsed .sidebar-brand img, .is-collapsed .sidebar-label { display: none; }
+  .is-collapsed .sidebar-portal-status { justify-content: center; padding-inline: 0; }
+  .is-collapsed .portal-status-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .is-collapsed .recents-heading, .is-collapsed .recent-sessions { display: none; }
   .is-collapsed .settings-toggle { margin-top: auto; }
   .live-shell .is-collapsed .sidebar-action { align-self: center; flex: none; justify-content: center; width: var(--control-height); height: var(--control-height); padding: var(--space-2); }

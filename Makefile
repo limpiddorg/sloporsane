@@ -1,15 +1,19 @@
-.PHONY: help daemon chart up down sos
+.PHONY: help daemon chart up down sos web
 
 help:
 	@printf '%s\n' \
 		'Available commands:' \
+		'  make web up       Build and start the web app with the shared local daemon.' \
+		'  make web down     Stop the web app started by Make.' \
 		'  make help         List project commands.' \
 		'  make daemon up    Start the Docker Compose daemon and show its connection details.' \
 		'  make daemon down  Stop Docker Compose without deleting its data.' \
 		'  make daemon sos   Open the SOS TUI with the Docker Compose certificate.' \
+		'  make daemon web   Start the local web app with trust for the Docker Compose daemon.' \
 		'  make chart up     Install the chart in a local kind test cluster.' \
 		'  make chart down   Delete the local kind test cluster and its data.' \
-		'  make chart sos    Open the SOS TUI with the local chart certificate.'
+		'  make chart sos    Open the SOS TUI with the local chart certificate.' \
+		'  make chart web    Start the local web app with trust for the kind chart daemons.'
 
 ifeq ($(words $(filter daemon chart,$(MAKECMDGOALS))),2)
 $(error Choose either daemon or chart)
@@ -17,11 +21,14 @@ endif
 
 daemon chart:
 	@:
-ifeq ($(filter up down sos,$(MAKECMDGOALS)),)
+ifeq ($(filter up down sos web,$(MAKECMDGOALS)),)
 daemon chart: help
 endif
 
 ifneq ($(filter chart,$(MAKECMDGOALS)),)
+web:
+	python3 integrations/web/dev.py up chart
+
 up:
 	PATH="$$PATH:$(CURDIR)/build-ai/k8s/bin" bash deployment/k8s/local/up.sh
 
@@ -36,6 +43,9 @@ sos:
 	fi; \
 	SSL_CERT_FILE="$$cert" exec sos
 else ifneq ($(filter daemon,$(MAKECMDGOALS)),)
+web:
+	python3 integrations/web/dev.py up daemon
+
 up:
 	@set -eu; cd dev; \
 	mkdir -p "$${SOS_DEV_WORKSPACES:-./workspaces}"; \
@@ -81,10 +91,19 @@ sos:
 		printf 'Cannot read the dev TLS certificate at %s. Run make daemon up first.\n' "$$cert" >&2; exit 1; \
 	fi; \
 	SSL_CERT_FILE="$$cert" exec sos
+else ifneq ($(filter web,$(MAKECMDGOALS)),)
+ifeq ($(filter up down,$(MAKECMDGOALS)),)
+web: help
+else
+web:
+	@:
 endif
 
-ifneq ($(filter up down sos,$(MAKECMDGOALS)),)
-ifeq ($(filter daemon chart,$(MAKECMDGOALS)),)
-$(error Use make daemon up/down/sos or make chart up/down/sos)
-endif
+up:
+	python3 integrations/web/dev.py up local
+
+down:
+	python3 integrations/web/dev.py down
+else ifneq ($(filter up down sos,$(MAKECMDGOALS)),)
+$(error Use make web up/down, make daemon up/down/sos/web or make chart up/down/sos/web)
 endif

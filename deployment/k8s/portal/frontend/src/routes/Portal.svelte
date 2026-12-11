@@ -53,6 +53,7 @@
     Error: 'The daemon could not become ready. Refresh to check again.'
   };
   let dashboard = $state(null);
+  let openWebAfterLogin = $state(false);
   let loaded = $state(false);
   let busy = $state('');
   let error = $state('');
@@ -144,6 +145,7 @@
   }
 
   async function loadPortal() {
+    openWebAfterLogin = new URLSearchParams(location.search).get('open') === 'webapp';
     await updateDashboard();
     methods = await (await check(await fetch('/api/auth'))).json();
   }
@@ -157,6 +159,7 @@
         });
         if (response.status === 401) throw new Error('Incorrect username or password.');
         await check(response);
+        if (openWebAfterLogin) { location.assign('/webapp/'); return; }
         await updateDashboard();
       } finally {
         password = '';
@@ -295,6 +298,7 @@
         <a href="/" data-sveltekit-reload={isTerminal || undefined} aria-current={isHome ? 'page' : undefined}>Overview</a>
         <a href="/connection-keys" data-sveltekit-reload={isTerminal || undefined} aria-current={section === 'keys' ? 'page' : undefined}>Connection</a>
         {#if dashboard.terminal_enabled}<a href="/terminal" data-sveltekit-reload aria-current={isTerminal ? 'page' : undefined}>Terminal</a>{/if}
+        {#if dashboard.webapp_enabled}<a href="/webapp/" target="_blank" rel="noopener"><span aria-hidden="true">↳</span> Open webapp</a>{/if}
       </nav>
       <nav class="sidebar-tools" aria-label="Help and settings">
         <details bind:this={helpMenu} onpointerenter={openMenu} onpointerleave={closeMenu}>
@@ -332,7 +336,7 @@
       {/if}
       {#if methods.sso}
         {#if methods.password}<p class="sign-in-divider">or</p>{/if}
-        <a class="button" href="/login" data-sveltekit-reload>Continue with SSO <span aria-hidden="true">↗</span></a>
+        <a class="button" href={openWebAfterLogin ? '/login?open=webapp' : '/login'} data-sveltekit-reload>Continue with SSO <span aria-hidden="true">↗</span></a>
       {/if}
     </section>
   {:else if !dashboard}

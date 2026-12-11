@@ -33,6 +33,23 @@ def main():
                 '-keyout', str(key), '-out', str(cert), stderr=subprocess.DEVNULL)
     apply_secret('sos-test-tls', 'tls', '--key', str(key), '--cert', str(cert))
 
+    web_tls = state / 'web-tls'
+    web_tls.mkdir(exist_ok=True)
+    for ca in ('workers-ca', 'portal-ca'):
+        if not (web_tls / f'{ca}.pem').exists():
+            command('openssl', 'req', '-new', '-x509', '-nodes', '-newkey', 'rsa:2048', '-days', '365',
+                    '-subj', f'/CN=SOS test {ca}', '-addext', 'basicConstraints=critical,CA:TRUE',
+                    '-keyout', str(web_tls / f'{ca}-key.pem'), '-out', str(web_tls / f'{ca}.pem'), stderr=subprocess.DEVNULL)
+    if not (web_tls / 'portal.crt').exists():
+        (web_tls / 'client.ext').write_text('basicConstraints=critical,CA:FALSE\nextendedKeyUsage=clientAuth\n')
+        command('openssl', 'req', '-new', '-nodes', '-newkey', 'rsa:2048', '-subj', '/CN=SOS test portal',
+                '-keyout', str(web_tls / 'portal.key'), '-out', str(web_tls / 'portal.csr'), stderr=subprocess.DEVNULL)
+        command('openssl', 'x509', '-req', '-in', str(web_tls / 'portal.csr'), '-CA', str(web_tls / 'portal-ca.pem'),
+                '-CAkey', str(web_tls / 'portal-ca-key.pem'), '-CAcreateserial', '-days', '365',
+                '-extfile', str(web_tls / 'client.ext'), '-out', str(web_tls / 'portal.crt'), stderr=subprocess.DEVNULL)
+    apply_secret('sos-test-web-tls', 'generic', *(f'--from-file={web_tls / name}' for name in
+                 ('workers-ca.pem', 'workers-ca-key.pem', 'portal-ca.pem', 'portal.crt', 'portal.key')))
+
     credentials = state / 'credentials.json'
     if not credentials.exists():
         credentials.write_text(json.dumps({key: secrets.token_urlsafe(32) for key in ('session', 'alice', 'bob', 'excluded')}))

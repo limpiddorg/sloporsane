@@ -1,4 +1,5 @@
 import hmac
+from html import escape
 import json
 import logging
 import os
@@ -9,7 +10,9 @@ from threading import BoundedSemaphore
 import time
 from typing import Annotated, Literal
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
+from anyio import from_thread
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from authlib.integrations.starlette_client import OAuth, OAuthError
@@ -27,6 +30,7 @@ from starlette.requests import HTTPConnection
 
 from terminal import TerminalSessions
 from workloads import Worker, WorkerError, Workloads
+from webapp import ASSETS, ManagedWeb
 
 
 LOGGER = logging.getLogger(__name__)
@@ -61,6 +65,7 @@ class Dashboard(BaseModel):
     volume: Literal['Present', 'Deleting', 'Missing']
     reset_pending: bool
     terminal_enabled: bool
+    webapp_enabled: bool
 
 
 class IssuedToken(BaseModel):
@@ -121,6 +126,8 @@ def create_app(settings=None, workloads=None):
     manager = workloads if workloads is not None else Workloads.in_cluster(settings)
     terminal_enabled = settings.get('TERMINAL_ENABLED') == 'true'
     terminals = TerminalSessions() if terminal_enabled else None
+    managed_web = ManagedWeb() if settings.get('WEB_IMAGE') else None
+    portal_authority = urlsplit(portal_url).netloc
     identity = None
     if issuer:
         ca_bundle = settings.get('REQUESTS_CA_BUNDLE')
@@ -133,15 +140,23 @@ def create_app(settings=None, workloads=None):
 
     def sign_in(request, method, subject, account):
         request.session.clear()
+        expiry = int(time.time()) + SESSION_AGE
         request.session.update(method=method, subject=subject, email=account, csrf=secrets.token_urlsafe(32),
-                               expires_at=int(time.time()) + SESSION_AGE)
+                               expires_at=expiry)
+        if managed_web:
+            try:
+                request.session['sid'] = managed_web.sign_in(expiry)
+            except OverflowError:
+                raise HTTPException(503, 'Sign-in is busy. Try again shortly.') from None
 
     @app.middleware('http')
     async def protect(request, call_next):
         response = await call_next(request)
         # The prerendered page carries SvelteKit's script hashes in its CSP meta tag.
         policy = "frame-ancestors 'none'"
-        if request.url.path not in ('/', '/connection-keys', '/settings/profile', '/terminal') or response.status_code != 200:
+        if request.url.path == '/webapp/' and response.status_code == 200:
+            policy += "; default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; form-action 'self'; base-uri 'none'"
+        elif request.url.path not in ('/', '/connection-keys', '/settings/profile', '/terminal') or response.status_code != 200:
             policy += "; default-src 'none'; form-action 'self'; base-uri 'none'"
         response.headers.update({'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
                                  'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': policy})
@@ -172,7 +187,11 @@ def create_app(settings=None, workloads=None):
     async def login(request: Request):
         if identity is None:
             raise HTTPException(404, 'SSO is not configured.')
+        if managed_web:
+            await managed_web.revoke(request.session.get('sid'))
         request.session.clear()
+        if managed_web and request.query_params.get('open') == 'webapp':
+            request.session['open_webapp'] = True
         try:
             return await identity.authorize_redirect(request, f'{portal_url}/oidc/callback')
         except httpx.HTTPError:
@@ -194,8 +213,9 @@ def create_app(settings=None, workloads=None):
                 or not isinstance(email, str) or email.casefold() not in allowed
                 or not isinstance(subject, str) or not subject):
             raise HTTPException(403, 'This account is not authorized to use SOS.')
+        open_webapp = request.session.get('open_webapp') is True
         sign_in(request, 'oidc', subject, email.casefold())
-        return RedirectResponse('/', status_code=303)
+        return RedirectResponse('/webapp/' if open_webapp else '/', status_code=303)
 
     @app.get('/api/auth')
     def auth_methods() -> dict[str, bool]:
@@ -221,7 +241,13 @@ def create_app(settings=None, workloads=None):
             password_slots.release()
         if not verified or not digest:
             raise HTTPException(401, 'Incorrect username or password.')
-        sign_in(request, 'password', name, name)
+        def finish_login():
+            sign_in(request, 'password', name, name)
+        if managed_web:
+            from_thread.run(managed_web.revoke, request.session.get('sid'))
+            from_thread.run_sync(finish_login)
+        else:
+            finish_login()
         return Response(status_code=204)
 
     def authenticated_worker(request: HTTPConnection, cookie: str | None) -> Worker:
@@ -231,7 +257,8 @@ def create_app(settings=None, workloads=None):
         native = method == 'password' and account in accounts and subject == account
         external = method in ('oidc', None) and identity is not None and account in allowed
         if (not cookie or not (native or external) or not subject or not session.get('csrf')
-                or session.get('expires_at', 0) <= time.time()):
+                or session.get('expires_at', 0) <= time.time()
+                or (managed_web is not None and not managed_web.valid(session.get('sid')))):
             session.clear()
             raise HTTPException(401, 'Sign in to continue.')
         return manager.worker(NATIVE_ISSUER if native else issuer, subject)
@@ -272,13 +299,62 @@ def create_app(settings=None, workloads=None):
             return
         await terminals.open(socket, worker, socket.session['expires_at'])
 
+    def web_worker(connection):
+        if not managed_web or connection.headers.getlist('host') != [portal_authority]:
+            raise HTTPException(404, 'Web app unavailable.')
+        return authenticated_worker(connection, connection.cookies.get(SESSION_COOKIE))
+
+    @app.get('/webapp/', include_in_schema=False)
+    def web_home(request: Request):
+        try:
+            worker = web_worker(request)
+        except HTTPException as error:
+            if error.status_code != 401:
+                raise
+            return RedirectResponse('/?open=webapp', status_code=303)
+        status = worker.web_status()
+        if status != 'Ready':
+            return HTMLResponse(f'<h1>Web app unavailable</h1><p>{escape(status)}</p><a href="/">Back to Overview</a>', status_code=503)
+        document = (ASSETS / 'index.html').read_text(encoding='utf-8')
+        binding = managed_web.binding(request.session['sid'])
+        return HTMLResponse(document.replace('</head>',
+            f'<meta name="sos-managed" content="{binding}"></head>', 1))
+
+    @app.get('/assets/{name}', include_in_schema=False)
+    def web_asset(name: str, request: Request):
+        web_worker(request)
+        if not name or not all(c.isascii() and (c.isalnum() or c in '-_.') for c in name) or name in ('.', '..'):
+            raise HTTPException(404, 'Asset not found.')
+        asset = ASSETS / 'assets' / name
+        if not asset.is_file() or asset.is_symlink():
+            raise HTTPException(404, 'Asset not found.')
+        return FileResponse(asset)
+
+    @app.websocket('/webapp/ws')
+    async def web_socket(socket: WebSocket):
+        try:
+            worker = web_worker(socket)
+            if socket.headers.getlist('origin') != [portal_url]:
+                raise ValueError
+            key = socket.session['sid']
+            fields = socket.query_params.multi_items()
+            if len(fields) != 2 or set(socket.query_params) != {'client', 'view'}:
+                raise ValueError
+            tab = socket.query_params['client']
+            if str(UUID(tab)) != tab or not hmac.compare_digest(socket.query_params['view'].encode(), managed_web.binding(key).encode()):
+                raise ValueError
+        except (HTTPException, ValueError):
+            await socket.close(code=1008)
+            return
+        await managed_web.open(socket, key, tab, worker)
+
     @app.get('/api/daemon', response_model=Dashboard,
              responses={401: {'model': ErrorResponse}, 503: {'model': ErrorResponse}})
     def dashboard(request: Request, worker: Annotated[Worker, Depends(current_worker)]):
         worker.ensure()
         return {'account': request.session['email'], 'csrf': request.session['csrf'],
                 'endpoint': worker.endpoint, 'worker_name': worker.name, **worker.details(),
-                'tokens': worker.tokens(), 'terminal_enabled': terminal_enabled}
+                'tokens': worker.tokens(), 'terminal_enabled': terminal_enabled, 'webapp_enabled': managed_web is not None}
 
     @app.post('/actions/{action}', status_code=204, response_class=Response,
               responses={201: {'model': IssuedToken, 'description': 'Token created. Copy it now.'},
@@ -297,6 +373,8 @@ def create_app(settings=None, workloads=None):
         if not hmac.compare_digest(form.get('csrf', '').encode(), request.session['csrf'].encode()):
             raise HTTPException(403, 'Invalid CSRF token. Refresh the portal and try again.')
         if action == 'logout':
+            if managed_web:
+                from_thread.run(managed_web.revoke, request.session['sid'])
             request.session.clear()
         elif action in ('start', 'stop'):
             worker.scale(action == 'start')

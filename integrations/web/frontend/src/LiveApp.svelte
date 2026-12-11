@@ -71,6 +71,15 @@
   let identity = '';
   let displayedSession = '';
   let reloadConfirmed = false;
+  const managedView = document.querySelector<HTMLMetaElement>('meta[name="sos-managed"]')?.content;
+  let portalStatus = $derived(live.connected ? 'Connected to portal' :
+    live.connecting || live.reconnecting ? 'Connecting to portal…' : 'Portal disconnected');
+  let switchingDaemon = false;
+  let remoteDaemon = $state(false);
+  let daemonDialog: HTMLDialogElement;
+  let daemonMode = $state('local');
+  let daemonUrl = $state(''), daemonToken = $state(''), daemonNotice = $state('');
+  let daemonConnecting = $state(false);
   let error = $state('');
   let busy = $state(false);
   let queuedReady = $state(false), dispatching = false;
@@ -171,10 +180,12 @@
     return [composer, ...composerDrafts.values()].some(item => item.text || item.attachments.length || item.queued) ||
       Object.values(reviewDrafts).some(Boolean) || Object.values(btwDrafts).some(Boolean);
   }
-  function start() { error = ''; connection.connect(identity); }
+  function start() { error = ''; connection.connect(identity, remoteDaemon); }
   onMount(() => {
-    identity = sessionStorage.getItem('sos.web.client') || crypto.randomUUID();
-    sessionStorage.setItem('sos.web.client', identity);
+    const storageKey = managedView ? `sos.web.managed.${managedView}` : 'sos.web.client';
+    identity = sessionStorage.getItem(storageKey) || crypto.randomUUID();
+    sessionStorage.setItem(storageKey, identity);
+    remoteDaemon = !managedView && sessionStorage.getItem('sos.web.remote') === '1';
     start();
     updates.resume(); void updates.poll();
     const unsubscribe = connection.subscribe(event => {
@@ -244,7 +255,7 @@
     if (!reloadConfirmed && (live.connected || hasDrafts())) { event.preventDefault(); event.returnValue = ''; }
   }
   // pagehide follows only a confirmed unload; a reload of this tab resumes within the server grace period.
-  function pageHide() { connection.releaseOnUnload(); }
+  function pageHide() { if (switchingDaemon) connection.close(); else connection.releaseOnUnload(); }
   function pageShow(event: PageTransitionEvent) { if (event.persisted) start(); }
   $effect(() => { document.title = `${live.running ? '[Running] ' : ''}${live.session?.title ?? 'New session'} · SOS`; });
   $effect(() => {
@@ -405,8 +416,38 @@
     settingsPage(auth ? 'connections' : 'general');
     settings = true; settingsDialog.showModal();
   }
+  function openDaemonDialog() {
+    daemonMode = remoteDaemon ? 'remote' : 'local'; daemonUrl = daemonToken = daemonNotice = '';
+    daemonDialog.showModal();
+  }
+  async function switchDaemon(event: SubmitEvent) {
+    event.preventDefault();
+    if (daemonConnecting) return;
+    if (working || implementing || busy) { daemonNotice = 'Finish the current operation before switching daemons.'; return; }
+    if (hasDrafts() && !await confirmAction('Switch daemons and discard unsent drafts and attachments?')) return;
+    daemonConnecting = true; daemonNotice = '';
+    const remote = daemonMode === 'remote';
+    const body = JSON.stringify({ client: identity, mode: daemonMode,
+      ...(remote ? { url: daemonUrl.trim(), token: daemonToken } : {}) });
+    daemonToken = '';
+    try {
+      const response = await fetch('/host/daemon', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+        signal: AbortSignal.timeout(30000) });
+      if (!response.ok) { daemonNotice = await response.text(); return; }
+      if (remote) sessionStorage.setItem('sos.web.remote', '1');
+      else sessionStorage.removeItem('sos.web.remote');
+      sessionStorage.removeItem(RESUME_KEY);
+      switchingDaemon = reloadConfirmed = true;
+      location.reload();
+    } catch { daemonNotice = 'The daemon switch could not be confirmed. Select a daemon to reconnect.'; }
+    finally { daemonConnecting = false; }
+  }
   async function localCommand(name: string, input = '') {
-    if (name === 'connect' || name === 'model') {
+    if (name === 'daemon') {
+      if (managedView) { error = 'This web app is connected to your portal daemon.'; return false; }
+      if (working || implementing) { error = 'Finish the current operation before switching daemons.'; return false; }
+      openDaemonDialog();
+    } else if (name === 'connect' || name === 'model') {
       feature = name;
     } else if (['permissions', 'mcps', 'resume'].includes(name)) feature = name;
     else if (name === 'btw') {
@@ -516,9 +557,24 @@
 <svelte:window onkeydown={keydown} onbeforeunload={beforeUnload} onpagehide={pageHide} onpageshow={pageShow} onfocusin={event => focused = event.target as HTMLElement} />
 <main class="native-shell live-shell">
   <ConfirmDialog />
+  <dialog bind:this={daemonDialog} use:modal class="ds-modal" aria-label="Daemon connection"
+    onclose={() => daemonToken = ''} oncancel={event => { if (daemonConnecting) event.preventDefault(); }}>
+    <form class="daemon-form" onsubmit={switchDaemon}>
+      <h2>Daemon connection</h2>
+      <label>Connection <select bind:value={daemonMode} disabled={daemonConnecting}>
+        <option value="local">Local</option><option value="remote">Remote</option>
+      </select></label>
+      {#if daemonMode === 'remote'}
+        <label>WebSocket URL <input type="url" placeholder="wss://daemon.example.com/sos" maxlength="270" bind:value={daemonUrl} required disabled={daemonConnecting} /></label>
+        <label>Bearer token <input type="password" autocomplete="off" maxlength="256" bind:value={daemonToken} required disabled={daemonConnecting} /></label>
+      {/if}
+      {#if daemonNotice}<p role="alert">{daemonNotice}</p>{/if}
+      <Button type="submit" disabled={daemonConnecting}>{daemonConnecting ? 'Connecting…' : 'Connect'}</Button>
+    </form>
+  </dialog>
   {#if feature === 'permissions'}<PermissionsDialog {connection} info={live.info} onclose={() => feature = ''} />
   {:else if feature === 'mcps'}<McpsDialog {connection} initialAuth={live.mcpAuth} onclose={() => feature = ''} />
-  {:else if feature === 'connect'}<ProvidersDialog {connection} initialAuth={live.providerAuth} onclose={() => feature = ''} onselected={() => { mode = 'sane'; tab = 'discussion'; preview = []; }} />
+  {:else if feature === 'connect'}<ProvidersDialog {connection} managed={!!managedView} initialAuth={live.providerAuth} onclose={() => feature = ''} onselected={() => { mode = 'sane'; tab = 'discussion'; preview = []; }} />
   {:else if feature === 'model'}<ModelsDialog {connection} info={live.info} onclose={() => feature = ''} />
   {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
   {:else if feature === 'btw'}<BtwDialog {connection} {live} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
@@ -653,7 +709,12 @@
     </div></div>
   </dialog>
   <Sidebar collapsed={sidebarCollapsed} open={sidebarOpen} id="session-sidebar">
-    <h1 class="sidebar-brand"><img src={wordmark} alt="SOS" /><button class="icon-control desktop-sidebar-toggle" type="button" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!sidebarCollapsed} onclick={() => sidebarCollapsed = !sidebarCollapsed}><Icon name="menu" /></button><button class="icon-control mobile-sidebar-close" type="button" aria-label="Close sessions" onclick={() => sidebarOpen = false}><Icon name="close" /></button></h1>
+    <h1 class="sidebar-brand" class:with-portal-status={managedView}><img src={wordmark} alt="SOS" /><button class="icon-control desktop-sidebar-toggle" type="button" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!sidebarCollapsed} onclick={() => sidebarCollapsed = !sidebarCollapsed}><Icon name="menu" /></button><button class="icon-control mobile-sidebar-close" type="button" aria-label="Close sessions" onclick={() => sidebarOpen = false}><Icon name="close" /></button></h1>
+    {#if managedView}
+      <div class="sidebar-portal-status" class:portal-connected={live.connected} role="status" title={portalStatus}>
+        <Icon name="link" size="sm" /><span class="portal-status-label">{portalStatus}</span>
+      </div>
+    {/if}
     <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!ready || readingFiles} onclick={() => navigate(null)}>
       <Icon name="newChat" />
       <span class="sidebar-label">New chat</span>
@@ -800,7 +861,7 @@
      <StatusBox title={live.reconnecting ? 'Reconnecting…' : live.connecting ? 'Connecting to SOS…' : 'Connection to SOS'}>
        {#if live.reconnecting}<span title={live.error}>Your conversation and drafts are kept. No actions are replayed.</span>
        {:else if !live.connecting}{live.error || 'Disconnected from SOS.'}{/if}
-       {#snippet actions()}<Button disabled={live.connecting} onclick={start}>{live.reconnecting ? 'Retry now' : 'Reconnect'}</Button>{/snippet}
+        {#snippet actions()}<Button disabled={live.connecting} onclick={start}>{live.reconnecting ? 'Retry now' : 'Reconnect'}</Button>{#if !managedView}<Button onclick={openDaemonDialog}>Select daemon</Button>{:else}<a href="/webapp/">Verify portal session</a>{/if}{/snippet}
      </StatusBox>
    {:else if live.sessionLost}<StatusBox title="Session needs resuming">The server no longer has this session attached. Resume it to inspect accepted work. Nothing will be replayed.
      {#snippet actions()}<Button disabled={busy || updateBlocked} onclick={() => request('session.attach', { sessionId: live.session?.id })}>Resume session</Button>{/snippet}</StatusBox>
@@ -811,6 +872,7 @@
   {#if !settings && (error || (live.connected && live.error))}<StatusBox error title={error || live.error} />{/if}
 {/snippet}
 <style>
+  .daemon-form, .daemon-form label { display: grid; gap: var(--space-2); }
   .web-version { position: absolute; top: var(--space-3); right: var(--space-4); color: var(--color-text-secondary); font-size: var(--text-control); pointer-events: none; }
    .composer-notices { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); margin-bottom: var(--space-2); }
   .composer-notices:not(:has(:global(*))) { display: none; }

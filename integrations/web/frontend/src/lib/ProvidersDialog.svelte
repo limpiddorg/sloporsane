@@ -5,7 +5,7 @@
   import { authorizationUrl } from './authorization';
   import { confirmAction } from './ui/confirmation.svelte';
   import type { DaemonConnection, Payload } from './daemon';
-  let { connection, onclose, onselected, initialAuth = null }: { connection: DaemonConnection; onclose: () => void; onselected: () => void; initialAuth?: Payload | null } = $props();
+  let { connection, onclose, onselected, initialAuth = null, managed = false }: { connection: DaemonConnection; onclose: () => void; onselected: () => void; initialAuth?: Payload | null; managed?: boolean } = $props();
   let providers = $state<Payload[]>([]), selected = $state('openai'), busy = $state(false), error = $state('');
   let key = $state(''), name = $state(''), endpoint = $state(''), creating = $state(false), auth = $state<Payload | null>(untrack(() => initialAuth));
   let epoch = 0, disposed = false;
@@ -73,7 +73,7 @@
     {#if item && !item.custom && !auth}
       <label>API key<input type="password" autocomplete="off" bind:value={key} disabled={busy} /></label>
       <div class="actions"><Button disabled={busy || !key} onclick={() => authenticate('api')}>Connect API key</Button>
-        {#if selected === 'openai'}<Button disabled={busy} onclick={() => authenticate('browser')}>Connect in browser</Button><Button disabled={busy} onclick={() => authenticate('device')}>Connect with device code</Button>{/if}</div>
+        {#if selected === 'openai'}{#if !managed}<Button disabled={busy} onclick={() => authenticate('browser')}>Connect in browser</Button>{/if}<Button disabled={busy} onclick={() => authenticate('device')}>Connect with device code</Button>{/if}</div>
     {/if}
     {#if auth}<p>{auth.instructions}</p>{#if url}<a href={url} target="_blank" rel="noopener noreferrer">Open authorization page</a>{:else}<p role="alert">Invalid authorization URL.</p>{/if}<p role="status">Waiting for authorization…</p>{/if}
   {/if}

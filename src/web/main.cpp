@@ -64,6 +64,7 @@ int main(int argc, char** argv) {
         config.updateHelper = take(arguments, "--update-helper");
         config.updateState = take(arguments, "--update-state");
         config.version = take(arguments, "--version", "dev");
+        config.devConfig = take(arguments, "--dev-config");
         finished(arguments);
         try {
             const auto result = launch(config);
@@ -74,16 +75,21 @@ int main(int argc, char** argv) {
             throw;
         }
     }
-    if (command != "serve" && command != "relay") throw std::invalid_argument("Unknown native web command");
+    if (command != "serve" && command != "relay" && command != "serve-managed") throw std::invalid_argument("Unknown native web command");
+    const auto managed = take(arguments, "--socket");
     const auto filename = take(arguments, "--config");
     finished(arguments);
-    auto settings = readConfig(filename);
+    if (command == "serve-managed" && (managed.empty() || !filename.empty())) throw std::invalid_argument("Managed web requires a Unix socket");
+    if (command != "serve-managed" && !managed.empty()) throw std::invalid_argument("Unexpected managed socket");
+    auto settings = command == "serve-managed" ? Json{{"credentials", ""}, {"assets", "/app/assets"},
+        {"origin", "http://127.0.0.1:8000"}, {"workspace", "/data/workspace"}, {"relayHost", ""},
+        {"relayPort", 1}, {"bind", "127.0.0.1"}} : readConfig(filename);
     net::io_context io;
     int exitCode = 0;
     bool stopping = false;
     std::unique_ptr<WebServer> server;
     std::unique_ptr<Relay> relay;
-    if (command == "serve") {
+    if (command != "relay") {
         WebConfig config{settings.at("credentials"), settings.at("assets"), settings.at("origin"),
             settings.at("workspace"), settings.at("relayHost"), port(std::to_string(settings.at("relayPort").get<int>()))};
         config.bind = settings.value("bind", "0.0.0.0");
@@ -91,6 +97,12 @@ int main(int argc, char** argv) {
         config.controlPort = port(std::to_string(settings.value("controlPort", 0)), true);
         config.unloadGrace = std::chrono::milliseconds(settings.value("unloadGraceMs", 10000));
         config.launchId = settings.value("launchId", "");
+        config.managedSocket = managed;
+        if (settings.contains("devRemote")) {
+            const auto& route = settings.at("devRemote");
+            config.devRemote = DevRemoteRoute{route.at("host"), route.at("port"), route.at("connectHost"),
+                route.at("connectPort"), route.at("certificate")};
+        }
         server = std::make_unique<WebServer>(io, std::move(config));
         net::co_spawn(io, server->run(), [&](std::exception_ptr error) {
             if (error && !stopping) { exitCode = 1; io.stop(); }

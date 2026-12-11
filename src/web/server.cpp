@@ -3,6 +3,7 @@
 #include "host_control.hpp"
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 
 namespace sos::web {
 namespace {
@@ -32,6 +33,24 @@ bool identityValid(std::string_view identity) {
         else if (!((identity[i] >= 'a' && identity[i] <= 'f') || (identity[i] >= '0' && identity[i] <= '9'))) return false;
     }
     return true;
+}
+RemoteDaemon parseRemote(const Json& request) {
+    const auto url = request.at("url").get<std::string>();
+    auto token = request.at("token").get<std::string>();
+    if (!url.starts_with("wss://") || !url.ends_with("/sos") || url.size() > 270 ||
+        token.empty() || token.size() > 256 || !std::all_of(token.begin(), token.end(), [](unsigned char ch) {
+            return ch >= 33 && ch <= 126;
+        })) throw std::invalid_argument("Invalid remote daemon target");
+    const auto authority = url.substr(6, url.size() - 10);
+    const auto separator = authority.find(':');
+    const auto host = authority.substr(0, separator);
+    const auto port = separator == std::string::npos ? std::string("443") : authority.substr(separator + 1);
+    unsigned short portNumber = 0;
+    const auto parsed = std::from_chars(port.data(), port.data() + port.size(), portNumber);
+    if (host.empty() || host.size() > 253 || host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.") != std::string::npos ||
+        parsed.ec != std::errc{} || parsed.ptr != port.data() + port.size() || portNumber == 0)
+        throw std::invalid_argument("Invalid remote daemon authority");
+    return {host, port, std::move(token)};
 }
 std::filesystem::path assetPath(const std::filesystem::path& root, std::string_view target) {
     if (target == "/") target = "/index.html";
@@ -64,7 +83,11 @@ WebServer::WebServer(net::io_context& io, WebConfig config)
     : io(io), config(std::move(config)), acceptor(io) {
     if (!this->config.origin.starts_with("http://127.0.0.1:") || this->config.workspace.empty())
         throw std::invalid_argument("An explicit loopback origin and host workspace are required");
-    configureTls(tls, this->config.credentials, false);
+    if (this->config.managedSocket.empty()) configureTls(tls, this->config.credentials, false);
+    if (this->config.devRemote) {
+        devTls.load_verify_file(this->config.devRemote->certificate.string());
+        devTls.set_verify_mode(ssl::verify_peer);
+    }
     const Tcp::endpoint endpoint(net::ip::make_address(this->config.bind), this->config.port);
     acceptor.open(endpoint.protocol());
     acceptor.set_option(Tcp::acceptor::reuse_address(true));
@@ -79,7 +102,10 @@ void WebServer::releaseAfterUnload(const std::string& identity, const std::share
         if (error || !integration || integration->occupied) return;
         integration->release();
         const auto found = clients.find(identity);
-        if (found != clients.end() && found->second == integration) clients.erase(found);
+        if (found != clients.end() && found->second == integration) {
+            clients.erase(found);
+            remoteTargets.erase(identity);
+        }
     });
 }
 void WebServer::shutdown() {
@@ -95,6 +121,61 @@ net::awaitable<void> WebServer::run() {
         net::co_spawn(io, handle(std::move(socket)), [this](std::exception_ptr) { --active; });
     }
 }
+ssl::context& WebServer::daemonTls(const std::optional<RemoteDaemon>& target) {
+    if (!target) return tls;
+    if (config.devRemote && config.devRemote->matches(*target)) return devTls;
+    if (!remoteTrustReady) {
+        remoteTls.set_default_verify_paths();
+        remoteTls.set_verify_mode(ssl::verify_peer);
+        remoteTrustReady = true;
+    }
+    return remoteTls;
+}
+net::awaitable<void> WebServer::switchDaemon(beast::tcp_stream& stream, const http::request<http::string_body>& request) {
+    if (request.method() != http::verb::post || request.count(http::field::origin) != 1 ||
+        request[http::field::origin] != config.origin || request[http::field::content_type] != "application/json") {
+        co_await reply(stream, http::status::forbidden, "Same-origin JSON POST required."); co_return;
+    }
+    std::string identity;
+    std::optional<RemoteDaemon> target;
+    bool valid = false;
+    try {
+        const auto value = parseMessage(request.body());
+        identity = value.at("client").get<std::string>();
+        const auto mode = value.at("mode").get<std::string>();
+        if (mode == "remote" && value.size() == 4) target = parseRemote(value);
+        valid = identityValid(identity) && (target || (mode == "local" && value.size() == 2));
+    } catch (...) {}
+    if (!valid) { co_await reply(stream, http::status::bad_request, "Use a wss://host[:port]/sos URL and a valid bearer token."); co_return; }
+    if (switching.contains(identity) || (target && !remoteTargets.contains(identity) &&
+        remoteTargets.size() + switching.size() >= MAX_INTEGRATIONS)) {
+        co_await reply(stream, http::status::conflict, "Another switch is pending or too many remote tabs are open."); co_return;
+    }
+    std::erase_if(clients, [](const auto& entry) { return entry.second->closed; });
+    if (!clients.contains(identity) && clients.size() >= MAX_INTEGRATIONS) {
+        co_await reply(stream, http::status::service_unavailable, "Release an existing browser integration first."); co_return;
+    }
+    switching.insert(identity);
+    std::shared_ptr<BrowserIntegration> next;
+    bool connected = false;
+    try {
+        next = std::make_shared<BrowserIntegration>(io, daemonTls(target), config, target);
+        co_await next->start();
+        connected = acceptor.is_open() && !next->closed;
+    } catch (const boost::system::system_error& error) {
+        std::cerr << "[sos-web] Daemon connection failed: " << error.code().message() << '\n';
+    } catch (...) {}
+    switching.erase(identity);
+    if (!connected) {
+        if (next) next->stop();
+        co_await reply(stream, http::status::bad_gateway, "Cannot connect to sosd protocol 7. Check the URL, certificate and token."); co_return;
+    }
+    if (const auto old = clients.find(identity); old != clients.end()) old->second->release();
+    clients[identity] = std::move(next);
+    if (target) remoteTargets.insert_or_assign(identity, std::move(*target));
+    else remoteTargets.erase(identity);
+    co_await reply(stream, http::status::ok, "Daemon connected.");
+}
 net::awaitable<void> WebServer::handle(Tcp::socket socket) {
     beast::tcp_stream stream(std::move(socket));
     stream.expires_after(IO_TIMEOUT);
@@ -107,6 +188,17 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
     if (request.count(http::field::host) != 1 || request[http::field::host] != config.origin.substr(7)) {
         co_await reply(stream, http::status::forbidden, "The advertised loopback host is required."); co_return;
     }
+    if (!config.managedSocket.empty() && request.target() == "/managed/release") {
+        if (request.method() != http::verb::post || !identityValid(request.body())) {
+            co_await reply(stream, http::status::bad_request, "Invalid integration identity."); co_return;
+        }
+        if (const auto found = clients.find(request.body()); found != clients.end()) {
+            found->second->release();
+            clients.erase(found);
+        }
+        co_await reply(stream, http::status::no_content, ""); co_return;
+    }
+    if (request.target() == "/host/daemon" && config.managedSocket.empty()) { co_await switchDaemon(stream, request); co_return; }
     if (request.target() == "/host/update") {
         if (request.method() != http::verb::post || request.count(http::field::origin) != 1 || request[http::field::origin] != config.origin ||
             request[http::field::content_type] != "application/json") {
@@ -157,11 +249,17 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
         co_await reply(stream, http::status::forbidden, "A same-origin browser is required."); co_return;
     }
     constexpr std::string_view PREFIX = "/sos?client=";
-    if (!target.starts_with(PREFIX) || !identityValid(std::string_view(target).substr(PREFIX.size())) ||
+    const bool expectRemote = target.ends_with("&remote=1");
+    const auto clientId = std::string_view(target).substr(PREFIX.size(), expectRemote ? 36 : std::string_view::npos);
+    if (!target.starts_with(PREFIX) || !identityValid(clientId) ||
+        (expectRemote && target.size() != PREFIX.size() + 36 + std::string_view("&remote=1").size()) ||
         !ws::is_upgrade(request) || data.size() != 0) {
         co_await reply(stream, http::status::bad_request, "A browser identity and WebSocket upgrade are required."); co_return;
     }
-    const auto identity = target.substr(PREFIX.size());
+    const std::string identity(clientId);
+    if (switching.contains(identity)) {
+        co_await reply(stream, http::status::conflict, "A daemon switch is pending."); co_return;
+    }
     std::erase_if(clients, [](const auto& entry) { return entry.second->closed; });
     auto found = clients.find(identity);
     if (found != clients.end() && found->second->occupied) {
@@ -171,7 +269,12 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
     if (starting && clients.size() >= MAX_INTEGRATIONS) {
         co_await reply(stream, http::status::service_unavailable, "Release an existing browser integration before opening another."); co_return;
     }
-    auto integration = starting ? std::make_shared<BrowserIntegration>(io, tls, config) : found->second;
+    const auto remote = remoteTargets.find(identity);
+    if (expectRemote != (remote != remoteTargets.end())) {
+        co_await reply(stream, http::status::conflict, "Select a daemon again to reconnect."); co_return;
+    }
+    const auto targetDaemon = remote == remoteTargets.end() ? std::nullopt : std::optional(remote->second);
+    auto integration = starting ? std::make_shared<BrowserIntegration>(io, daemonTls(targetDaemon), config, targetDaemon) : found->second;
     clients[identity] = integration;
     integration->occupied = true;
     // The same tab returned within the unload grace period: this was a reload.
@@ -179,10 +282,14 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
     bool failed = false;
     if (starting) {
         try { co_await integration->start(); }
-        catch (...) { integration->stop(); integration->occupied = false; clients.erase(identity); failed = true; }
+        catch (...) {
+            integration->stop(); integration->occupied = false; failed = true;
+            if (const auto current = clients.find(identity); current != clients.end() && current->second == integration)
+                clients.erase(current);
+        }
     }
     if (failed) {
-        co_await reply(stream, http::status::service_unavailable, "Cannot connect to sosd protocol 7 through the host relay."); co_return;
+        co_await reply(stream, http::status::service_unavailable, "Cannot connect to sosd protocol 7."); co_return;
     }
     stream.expires_never();
     auto browser = std::make_shared<Browser>(stream.release_socket());
@@ -196,7 +303,13 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
                 value = parseMessage(text);
                 if (value.is_object() && value.value("type", "") == "integration.close") {
                     if (value.size() == 2 && value.value("reason", "") == "unload") releaseAfterUnload(identity, integration);
-                    else if (value.size() == 1) { integration->release(); clients.erase(identity); }
+                    else if (value.size() == 1) {
+                        integration->release();
+                        if (const auto current = clients.find(identity); current != clients.end() && current->second == integration) {
+                            clients.erase(current);
+                            remoteTargets.erase(identity);
+                        }
+                    }
                     else throw std::invalid_argument("Invalid integration release");
                     break;
                 }
@@ -213,5 +326,9 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
         browser->stop(error.code().message());
     } catch (...) { browser->stop("Invalid browser frame or request"); }
     integration->detach(browser);
+    if (!config.managedSocket.empty() && !integration->closed && !integration->pendingRelease) {
+        if (const auto found = clients.find(identity); found != clients.end() && found->second == integration)
+            releaseAfterUnload(identity, integration);
+    }
 }
 }

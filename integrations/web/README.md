@@ -1,7 +1,8 @@
 # SOS web integration
 
-The browser application connects to the **shared local `sosd`**, without running
-Textual or a terminal subprocess. Send, permissions, construction, review and human
+The browser application starts connected to the **shared local `sosd`**, without running
+Textual or a terminal subprocess. `/daemon` can switch an idle tab to a remote daemon.
+Send, permissions, construction, review and human
 validation have real effects. The daemon owns modes, permissions, execution phases,
 session persistence and historical snapshots.
 
@@ -48,6 +49,29 @@ an authenticated ephemeral network listener reachable from Docker, not a public
 web endpoint. See [NATIVE.md](NATIVE.md) for credential and lifetime boundaries.
 
 ## Build and visual testing
+
+From the repository root, with the native build prerequisites and a local Docker
+engine:
+
+| Command | What it starts |
+| --- | --- |
+| `make web up` | Build and start the web app with the shared local daemon. |
+| `make daemon web` | Same local app, with trust and routing for the running Compose test daemon (`make daemon up`). |
+| `make chart web` | Same local app, with trust and routing for daemons in the running kind test cluster (`make chart up`). |
+| `make web down` | Stop the web app started by any of these commands, without stopping a shared daemon or either remote stack. |
+
+Open the printed loopback URL. A new tab starts in Local in all three cases.
+To test Remote, use `/daemon` and enter the Compose URL and token printed by
+`make daemon up`, or the exact worker URL and token issued by the chart portal.
+The container uses the test stack's Docker network while preserving the original
+TLS server name. Only the public test certificate is copied into the container's
+read-only launch mount, and it is trusted only for the corresponding test endpoint.
+No browser trust change is needed for the web app itself. Stop the app before
+launching it with a different trust configuration. Set `SOS_WEB_PORT` to choose
+an exact web port, or `SOS_WEB_SOCKET` for a separate local daemon socket.
+Logs are in `build-ai/web-dev/launcher.log`.
+
+### Manual build
 
 The complete distribution is built through CMake. Prerequisites are documented in
 [CONTRIBUTING.md](../../CONTRIBUTING.md); packaging additionally needs uv,
@@ -184,8 +208,13 @@ Advertised skills support leading chains of up to six invocations with shared ra
 input. Completion works at the cursor without replacing surrounding prose. Skill
 metadata, literal argument hints, argument descriptions, scripts, references and
 assets are inspectable without executing them. Native names remain reserved.
-`>` suggests quotations from the loaded conversation. `/daemon` is deliberately
-unavailable: the web launch selects its local shared daemon.
+`>` suggests quotations from the loaded conversation. In idle Discussion, `/daemon`
+selects Local or Remote. For Remote, enter the `wss://host[:port]/sos` endpoint and
+the bearer token in the masked field. The web server validates the certificate and
+hostname and connects before replacing the tab's integration. The token stays in
+server memory, not browser storage. This selector does not persist named profiles.
+The remote daemon controls its workspace and owns its sessions. Other tabs keep
+their existing daemon.
 
 Attachments are limited to eight files, 80 kB total uploaded text, and 5 MiB per
 image/10 MiB total images. The final message including document labels must fit
@@ -254,8 +283,8 @@ or server shutdown, with a limit of 32 retained integrations.
 Origin and Host are checked before WebSocket upgrade or daemon connection. CSP
 disallows model HTML scripts, external scripts, framing and evaluation; links are
 HTTP(S)-only and remote Markdown images are not fetched. All assets are local.
-Portal/OIDC, Kubernetes relays and remote bearer-token handling are outside this
-package. [NATIVE.md](NATIVE.md) documents transport and history bounds.
+The web server connects to the configured remote daemon; portal/OIDC and Kubernetes
+relays are outside this package. [NATIVE.md](NATIVE.md) documents transport and history bounds.
 
 ## Verification
 

@@ -75,6 +75,7 @@ data:
       fastcgi_temp_path /tmp/fastcgi;
       uwsgi_temp_path /tmp/uwsgi;
       scgi_temp_path /tmp/scgi;
+      include /etc/nginx/conf.d/sos-web*.conf;
       server {
         listen 8080;
         location = /sos {
@@ -86,6 +87,24 @@ data:
         }
         location / { return 404; }
       }
+    }
+  managed-web.conf: |
+    server {
+      listen 8444 ssl;
+      ssl_protocols TLSv1.2 TLSv1.3;
+      ssl_certificate /run/sos-worker-tls/tls.crt;
+      ssl_certificate_key /run/sos-worker-tls/tls.key;
+      ssl_client_certificate /run/sos-worker-tls/portal-ca.pem;
+      ssl_verify_client on;
+      location ~ ^/(sos|managed/release)$ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host 127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 75s;
+      }
+      location / { return 404; }
     }
   gateway.conf: |
     pid /tmp/nginx.pid;
@@ -123,6 +142,8 @@ kind: Deployment
 metadata:
   name: {{ $name }}-portal
 spec:
+  replicas: 1
+  strategy: {type: Recreate}
   selector:
     matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: portal}
   template:
@@ -133,6 +154,17 @@ spec:
       enableServiceLinks: false
       securityContext:
         {{- include "sos.podSecurity" . | nindent 8 }}
+      {{- if .Values.webapp.enabled }}
+      initContainers:
+        - name: web-assets
+          image: {{ .Values.images.web | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy | quote }}
+          command: [/bin/cp, -r, /app/assets/., /var/run/sos-web-assets/]
+          securityContext:
+            {{- include "sos.sandbox" . | nindent 12 }}
+          volumeMounts:
+            - {name: web-assets, mountPath: /var/run/sos-web-assets}
+      {{- end }}
       containers:
         - name: portal
           image: {{ .Values.images.portal | quote }}
@@ -147,6 +179,10 @@ spec:
               httpHeaders: [{name: Host, value: {{ $host | quote }}}]
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            {{- if .Values.webapp.enabled }}
+            - {name: web-assets, mountPath: /var/run/sos-web-assets, readOnly: true}
+            - {name: web-tls, mountPath: /etc/sos-web-tls, readOnly: true}
+            {{- end }}
             {{- if .Values.identity.localAccountsSecret }}
             - {name: local-accounts, mountPath: /etc/sos-accounts, readOnly: true}
             {{- end }}
@@ -157,6 +193,10 @@ spec:
             - {name: RELEASE_NAME, value: {{ .Release.Name | quote }}}
             - {name: POD_NAMESPACE, value: {{ .Release.Namespace | quote }}}
             - {name: PORTAL_URL, value: {{ printf "https://%s%s" $host (ternary "" (printf ":%v" .Values.publicPort) (eq (int .Values.publicPort) 443)) | quote }}}
+            - {name: CLUSTER_DOMAIN, value: {{ .Values.clusterDomain | quote }}}
+            {{- if .Values.webapp.enabled }}
+            - {name: WEB_IMAGE, value: {{ .Values.images.web | quote }}}
+            {{- end }}
             - {name: DAEMON_DOMAIN, value: {{ $domain | quote }}}
             - {name: PUBLIC_PORT, value: {{ .Values.publicPort | quote }}}
             - {name: DAEMON_IMAGE, value: {{ .Values.images.daemon | quote }}}
@@ -187,6 +227,10 @@ spec:
             {{- end }}
       volumes:
         - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+        {{- if .Values.webapp.enabled }}
+        - {name: web-assets, emptyDir: {sizeLimit: 32Mi}}
+        - {name: web-tls, secret: {secretName: {{ required "webapp.tlsSecret is required" .Values.webapp.tlsSecret | quote }}, defaultMode: 288}}
+        {{- end }}
         {{- if .Values.identity.localAccountsSecret }}
         - {name: local-accounts, secret: {secretName: {{ .Values.identity.localAccountsSecret | quote }}}}
         {{- end }}

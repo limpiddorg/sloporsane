@@ -12,8 +12,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py terminal.py workloads.py ./
+COPY app.py terminal.py workloads.py webapp.py ./
 COPY --from=frontend /frontend/build/ frontend/build/
 USER 10001:10001
 EXPOSE 8080
-CMD ["uvicorn", "app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8080", "--workers", "2", "--ws-max-size", "65536", "--ws-max-queue", "8", "--no-access-log"]
+CMD ["uvicorn", "app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--ws-max-size", "16777216", "--ws-max-queue", "4", "--no-access-log"]

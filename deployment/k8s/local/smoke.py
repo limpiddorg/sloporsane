@@ -295,6 +295,8 @@ def main():
     finally:
         alice.action(alice_page, 'revoke', token_id=timed_id)
     print('TLS, token isolation and session resume passed', flush=True)
+    check_managed_web(alice, bob, session_id)
+    alice_page = alice.dashboard()
     print('A previously accepted timed token is rejected after expiry', flush=True)
 
     marker = f'/data/workspace/test-marker-{session_id}'
@@ -342,6 +344,113 @@ def main():
     bob.action(bob_page, 'revoke', token_id=bob_token_id)
     asyncio.run(connect(alice_endpoint, alice_token, expected=False))
     print('Revocation blocks new connections', flush=True)
+
+
+def check_managed_web(alice, bob, session_id):
+    import re
+    import uuid
+
+    def rejected(operation, code):
+        try:
+            operation()
+        except HTTPError as error:
+            assert error.code == code, error.code
+        else:
+            raise AssertionError(f'Expected HTTP {code}')
+
+    assert Browser().get(PORTAL + '/webapp/')[0].endswith('/?open=webapp')
+    rejected(lambda: Browser().get(PORTAL + '/assets/not-authorized.js'), 401)
+    root = PORTAL.replace('https:', 'wss:') + '/webapp/ws'
+
+    def prepare(browser):
+        page = browser.dashboard()
+        name = worker_name(page['endpoint'])
+        if 'web' not in kubectl('get', 'deployment', name, '-o', 'jsonpath={.spec.template.spec.containers[*].name}').split():
+            claim = kubectl('get', 'pvc', name, '-o', 'jsonpath={.metadata.uid}')
+            token_ids = {item['id'] for item in page['tokens']}
+            browser.action(page, 'stop')
+            page = status(browser, 'Stopped')
+            rejected(lambda: browser.get(PORTAL + '/webapp/'), 503)
+            browser.action(page, 'start')
+            page = status(browser, 'Ready')
+            assert claim == kubectl('get', 'pvc', name, '-o', 'jsonpath={.metadata.uid}')
+            assert token_ids == {item['id'] for item in page['tokens']}
+        html = browser.get(PORTAL + '/webapp/')[1]
+        assert 'name="sos-account"' not in html
+        binding = re.search(r'name="sos-managed" content="([0-9a-f]{64})"', html)[1]
+        asset = re.search(r'src="(/assets/[^"\s]+\.js)"', html)[1]
+        assert len(browser.get(PORTAL + asset)[1]) > 100
+        cookies = '; '.join(f'{item.name}={item.value}' for item in browser.cookies)
+        return binding, cookies
+
+    def connect_web(binding, cookies, *, client=None, origin=PORTAL, extra=''):
+        return websocket_connect(f'{root}?client={client or uuid.uuid4()}&view={binding}{extra}', origin=origin,
+                                 ssl=alice.context, proxy=None, additional_headers={'Cookie': cookies}, open_timeout=10)
+
+    def expect_denied(binding, cookies, **kwargs):
+        try:
+            with connect_web(binding, cookies, **kwargs):
+                raise AssertionError('Managed web accepted an unauthorized handshake')
+        except InvalidStatus as error:
+            assert error.response.status_code == 403
+
+    def sessions(stream):
+        stream.send('{"type":"session.list","requestId":"sessions"}')
+        while True:
+            value = json.loads(stream.recv(timeout=10))
+            if value.get('requestId') == 'sessions':
+                assert value['type'] == 'session.listed'
+                return {item['id'] for item in value['sessions']}
+
+    a_view, a_cookie = prepare(alice)
+    b_view, b_cookie = prepare(bob)
+    alice_worker = alice.dashboard()['worker_name']
+    bob_worker = bob.dashboard()['worker_name']
+    # Even from a reachable pod, the private port requires the portal client
+    # certificate and its server certificate must identify the selected worker.
+    probe = '''
+import socket, ssl, sys
+host, other = sys.argv[1:]
+root = '/etc/sos-web-tls/'
+context = ssl.create_default_context(cafile=root + 'workers-ca.pem')
+with socket.create_connection((host, 8444), timeout=5) as raw:
+    with context.wrap_socket(raw, server_hostname=host) as stream:
+        stream.sendall(b'GET /sos HTTP/1.1\\r\\nHost: local\\r\\nConnection: close\\r\\n\\r\\n')
+        assert b' 400 ' in stream.recv(1024), 'The upstream accepted a client without a certificate'
+context.load_cert_chain(root + 'portal.crt', root + 'portal.key')
+with socket.create_connection((host, 8444), timeout=5) as raw:
+    try:
+        with context.wrap_socket(raw, server_hostname=other):
+            raise AssertionError('The certificate matched a different worker')
+    except ssl.SSLCertVerificationError:
+        pass
+'''
+    kubectl('exec', 'deployment/sos-sos-portal', '-c', 'portal', '--', 'python', '-c', probe,
+            f'{alice_worker}-web.sos-deployment.svc.cluster.local', f'{bob_worker}-web.sos-deployment.svc.cluster.local')
+    expect_denied(a_view, b_cookie)
+    expect_denied(a_view, a_cookie, origin='https://other.invalid')
+    expect_denied(a_view, a_cookie, extra='&worker=other')
+    tab = uuid.uuid4()
+    with connect_web(a_view, a_cookie, client=tab) as before_reload:
+        assert json.loads(before_reload.recv(timeout=10))['type'] == 'daemon.ready'
+        before_reload.send('{"type":"integration.close","reason":"unload"}')
+    with connect_web(b_view, b_cookie) as other, connect_web(a_view, a_cookie, client=tab) as first:
+        assert json.loads(first.recv(timeout=10))['type'] == 'daemon.ready'
+        assert json.loads(other.recv(timeout=10))['type'] == 'daemon.ready'
+        assert session_id in sessions(first) and session_id not in sessions(other)
+        with connect_web(a_view, a_cookie) as second:
+            assert json.loads(second.recv(timeout=10))['type'] == 'daemon.ready'
+        alice.action(alice.dashboard(), 'logout')
+        try:
+            first.recv(timeout=10)
+        except ConnectionClosed as error:
+            assert error.rcvd and error.rcvd.code == 4401
+        else:
+            raise AssertionError('Logout did not close the live web integration')
+        assert session_id not in sessions(other)
+    expect_denied(a_view, a_cookie, client=tab)
+    alice.login('alice')
+    print('Managed web serves authenticated assets, isolates two users and revokes live and stale logins', flush=True)
 
 
 if __name__ == '__main__':

@@ -21,6 +21,7 @@ for key, local in [('portal', 'sos-remote-portal:dev'), ('daemon', 'default-sos-
     if values.count(old) != 1:
         raise SystemExit(f'Expected exactly one development default for images.{key}')
     values = values.replace(old, f'  {key}: ghcr.io/limpiddorg/sos-remote-{key}:{version}\n')
+values = values.replace('  web: sos-managed-web:dev\n', f'  web: ghcr.io/limpiddorg/sos-web:v{version}\n')
 path.write_text(values)
 PY
 helm lint --strict "$work/chart" -f "$root/deployment/k8s/values.example.yaml"

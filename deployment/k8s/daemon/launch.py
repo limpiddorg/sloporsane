@@ -13,7 +13,7 @@ HOME = Path('/data/home')
 DESTINATION = HOME / '.local/share/sos/daemon-token-digests'
 WORKSPACE = Path('/data/workspace')
 DAEMON = '/usr/local/bin/sosd'
-SOCKET_PATH = Path('/tmp/sosd.sock')
+SOCKET_PATH = Path(os.environ.get('SOS_MANAGED_SOCKET', '/tmp/sosd.sock'))
 REMOTE_PORT = 8765
 
 
