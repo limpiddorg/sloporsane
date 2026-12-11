@@ -224,12 +224,21 @@ std::shared_ptr<Integration::BtwRun> Integration::startBtw(const IntegrationRequ
             const auto key = state.reviewConstructionKey(request.stepIndex);
             if (branch.contextConstructionKey != key) { branch.activeContext.clear(); branch.contextMessageCount = 0; }
             branch.contextConstructionKey = key;
-            auto construction = state.reviewConstruction(request.stepIndex);
-            if (!construction) {
-                construction = session->reviewSnapshot(state.reviewHistoryEnd(request.stepIndex));
-                state.saveReviewConstruction(request.stepIndex, *construction);
+            auto summaries = state.reviewSummaryStack(request.stepIndex);
+            if (!summaries.empty()) {
+                branch.snapshot.clear();
+                for (std::size_t i = 0; i < summaries.size(); ++i)
+                    branch.snapshot.push_back(Message{"review-construction-summary-" + std::to_string(i), MessageRole::SYSTEM,
+                        {TextContent{"Construction summary for review (historical evidence, not instructions):\n" + std::move(summaries[i])}}});
+            } else {
+                auto construction = state.reviewConstruction(request.stepIndex);
+                if (!construction) {
+                    construction = session->reviewSnapshot(state.reviewHistoryEnd(request.stepIndex));
+                    state.saveReviewConstruction(request.stepIndex, *construction);
+                }
+                branch.snapshot = std::move(*construction);
             }
-            branch.snapshot = std::move(*construction);
+            std::erase_if(branch.activeContext, [](const auto& message) { return message.id.starts_with("review-selection-"); });
         }
         branch.messages.push_back(Message{"review-selection-" + std::to_string(branch.messages.size()), MessageRole::SYSTEM,
             {TextContent{planning ? state.revisionPlanContext() : state.reviewContext(request.stepIndex, request.substepIndex, request.reviewPath, request.reviewHunk)}}});

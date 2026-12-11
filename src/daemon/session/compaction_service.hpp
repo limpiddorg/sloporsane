@@ -9,6 +9,11 @@ struct CompactionResult {
     Message summary;
 };
 
+struct ReviewConstructionSummary {
+    std::vector<std::string> stack;
+    std::string contribution;
+};
+
 class CompactionService {
 public:
     static constexpr std::size_t DEFAULT_RECENT_TOKENS = 8000;
@@ -24,6 +29,9 @@ public:
     // Rebuild a checkpoint from the original messages referenced by its IDs.
     static Conversation restore(const std::vector<Message>& history, const Message& summary);
     static std::string summarizeReview(const std::vector<Message>& messages, Provider& provider,
+        const ProviderSelection& selection, core::CancellationCheck cancelled);
+    static ReviewConstructionSummary summarizeReviewConstruction(std::vector<std::string> previous,
+        const std::vector<Message>& messages, const std::string& superseded, Provider& provider,
         const ProviderSelection& selection, core::CancellationCheck cancelled);
 };
 

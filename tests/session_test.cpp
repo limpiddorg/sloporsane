@@ -2586,6 +2586,11 @@ TEST_F(SessionTest, ImplementationCheckoutFailureIsVisibleAndCanResumeWithoutUse
 
 TEST_F(SessionTest, ImplementationExecutesWholeStepInOneTurnThenWaitsForValidationOnWire) {
     prepareImplementationRepository();
+    auto summaryProvider = std::make_shared<ProviderState>();
+    summaryProvider->responseText = "Prepared construction context";
+    auto reviewProvider = std::make_shared<ProviderState>();
+    reviewProvider->responseText = "Review answer";
+    std::size_t firstSummaryCalls = 0;
     fs::remove_all(directory / ".git"); // The wire flow also supports a plain source directory.
     std::string branchId, discussionId, repositoryTree;
     {
@@ -2650,6 +2655,13 @@ TEST_F(SessionTest, ImplementationExecutesWholeStepInOneTurnThenWaitsForValidati
             }
         }
         EXPECT_EQ(provider->inputs.size(), 1);
+        firstSummaryCalls = summaryProvider->inputs.size();
+        EXPECT_GT(firstSummaryCalls, 0);
+        const auto firstSummaryInput = json(summaryProvider->inputs).dump();
+        EXPECT_NE(firstSummaryInput.find("Sane Implementation request"), std::string::npos);
+        EXPECT_NE(firstSummaryInput.find("Implementation plan request"), std::string::npos);
+        EXPECT_EQ(ImplementationRun(directory / "sessions" / branchId).reviewSummaryStack(0),
+            (std::vector<std::string>{"Prepared construction context\n"}));
         co_await client.send({{"type", "implementation.directory"}, {"requestId", "root-directory"},
             {"sessionId", branchId}, {"step", 0}, {"tree", repositoryTree}, {"path", ""}});
         for (;;) {
@@ -2663,6 +2675,27 @@ TEST_F(SessionTest, ImplementationExecutesWholeStepInOneTurnThenWaitsForValidati
             break;
         }
         EXPECT_EQ(provider->inputs.size(), 1);
+        for (unsigned substep = 0; substep < 2; ++substep) {
+            co_await client.send({{"type", "implementation.review"}, {"sessionId", branchId},
+                {"step", 0}, {"substep", substep}, {"text", "Review question " + std::to_string(substep)}});
+            bool done = false;
+            for (;;) {
+                const auto event = co_await receiveEvent(client);
+                if (event.at("type") == "btw.started" && event.at("branch").at("status") == "completed") done = true;
+                if (done && event.at("type") == "btw.finished") break;
+            }
+        }
+        EXPECT_EQ(reviewProvider->inputs.size(), 2);
+        if (!reviewProvider->inputs.empty()) {
+            const auto context = reviewProvider->inputs.back().dump();
+            EXPECT_NE(context.find("Prepared construction context"), std::string::npos);
+            EXPECT_EQ(context.find("Sane Implementation request"), std::string::npos);
+            EXPECT_NE(context.find("Review question 0"), std::string::npos);
+            const std::string marker = "Accepted plan JSON";
+            const auto plan = context.find(marker);
+            EXPECT_NE(plan, std::string::npos);
+            EXPECT_EQ(context.rfind(marker), plan);
+        }
         co_await client.send({{"type", "implementation.validate"}, {"requestId", "validate-before-preparation"},
             {"sessionId", branchId}, {"step", 0}, {"substep", 2}});
         for (;;) {
@@ -2687,6 +2720,15 @@ TEST_F(SessionTest, ImplementationExecutesWholeStepInOneTurnThenWaitsForValidati
             }
         }
         EXPECT_EQ(provider->inputs.size(), 2);
+        EXPECT_GT(summaryProvider->inputs.size(), firstSummaryCalls);
+        if (summaryProvider->inputs.size() > firstSummaryCalls) {
+            auto input = json::array();
+            for (std::size_t i = firstSummaryCalls; i < summaryProvider->inputs.size(); ++i)
+                input.push_back(summaryProvider->inputs[i]);
+            EXPECT_NE(input.dump().find("Prepared construction context"), std::string::npos);
+            EXPECT_EQ(input.dump().find("Sane Implementation request"), std::string::npos);
+        }
+        EXPECT_EQ(ImplementationRun(directory / "sessions" / branchId).reviewSummaryStack(1).size(), 2);
         // The plan conversation remains bounded before construction, including
         // after reconnecting to the frozen archive.
         co_await client.send({{"type", "session.history"}, {"sessionId", branchId}, {"direction", "latest"}});
@@ -2727,7 +2769,8 @@ TEST_F(SessionTest, ImplementationExecutesWholeStepInOneTurnThenWaitsForValidati
             break;
         }
         co_await client.send({{"type", "integration.close"}});
-    }, {}, {}, std::chrono::seconds(30));
+    }, {}, [summaryProvider](const SessionInfo&) { return std::make_unique<TestProvider>(summaryProvider); }, std::chrono::seconds(45),
+        std::chrono::milliseconds(100), {}, [reviewProvider](const ProviderSelection&) { return std::make_unique<TestProvider>(reviewProvider); });
     const auto archived = ImplementationRun(directory / "sessions" / branchId).view();
     EXPECT_EQ(archived["conclusion"], "The entire implementation is ready. Both steps were checked.");
     EXPECT_EQ(archived["steps"][1]["substeps"][0]["explanation"], "Checked");
