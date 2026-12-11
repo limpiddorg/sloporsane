@@ -181,6 +181,10 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.mode = parseExecutionMode(json.at("mode").get<std::string>());
         if (request.type == "integration.configure") {
             request.implementationSummaries = json.value("implementationSummaries", false);
+            request.integrationKind = json.value("kind", "unknown");
+            if (request.integrationKind.empty() || request.integrationKind.size() > 32 ||
+                request.integrationKind.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos)
+                throw std::invalid_argument("Invalid integration kind");
             json.at("workspace").get_to(request.workspace);
             request.terminalSessionId = json.value("terminalSessionId", "");
             if (request.terminalSessionId.size() > 256)

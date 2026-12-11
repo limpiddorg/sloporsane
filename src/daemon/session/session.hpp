@@ -27,7 +27,7 @@ public:
     void setExecutionWorkspace(const std::filesystem::path& workspace);
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
     asio::awaitable<void> switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
-    void recordTerminalOpen(const std::string& terminalSessionId, std::uint64_t openedAt = 0);
+    void recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt = 0);
     std::vector<Message> getMessages() const;
     std::vector<Message> getHistory() const;
     std::size_t messageCount() const;

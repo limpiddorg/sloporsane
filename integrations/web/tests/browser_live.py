@@ -208,7 +208,7 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
                     await expect(page.locator('.home-intro')).to_have_text('Build together, step by step.')
                     await expect(page.locator('.home-mark')).to_have_count(0)
-                    await expect(page.get_by_role('heading', name='Recents', exact=True)).to_be_visible()
+                    await expect(page.get_by_role('heading', name='Conversations', exact=True)).to_be_visible()
                     for label in ('Discussion', 'Older messages', 'Newer messages', 'Latest', 'Refresh sessions'):
                         await expect(page.get_by_role('button', name=label, exact=True)).to_have_count(0)
                     assert await page.locator('.recent-session').evaluate_all("rows => rows.every(row => getComputedStyle(row).whiteSpace === 'nowrap' && row.clientHeight < 48)")

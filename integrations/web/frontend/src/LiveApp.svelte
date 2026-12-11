@@ -11,6 +11,7 @@
   import ProvidersDialog from './lib/ProvidersDialog.svelte';
   import ModelsDialog from './lib/ModelsDialog.svelte';
   import ResumeDialog from './lib/ResumeDialog.svelte';
+  import { searchSessions } from './lib/session-search';
   import BtwDialog from './lib/BtwDialog.svelte';
   import BashPromptDialog from './lib/BashPromptDialog.svelte';
   import PermissionCard from './lib/PermissionCard.svelte';
@@ -100,6 +101,8 @@
   let credentialsOpen = $state(false);
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
+  let sessionQuery = $state('');
+  const sidebarSessions = $derived(searchSessions(live.sessions, sessionQuery));
   let settingsDialog: HTMLDialogElement;
   let provider = $state('openai');
   let modelProvider = $state('openai');
@@ -671,13 +674,24 @@
       <Icon name="newChat" />
       <span class="sidebar-label">New chat</span>
     </Button>
-    <h2 class="recents-heading" id="recents-heading">Recents</h2>
-    <Button variant="ghost" class="sidebar-action" aria-label="Resume session" title="Resume session" onclick={() => feature = 'resume'}><Icon name="resume" /><span class="sidebar-label">Resume session</span></Button>
+    <h2 class="recents-heading" id="recents-heading">Conversations</h2>
+    <input class="session-search" type="search" aria-label="Search conversations" placeholder="Search conversations" bind:value={sessionQuery} />
     <nav class="recent-sessions" aria-labelledby="recents-heading">
-      {#each live.sessions as session (session.id)}
-        <button class="recent-session" disabled={!ready || readingFiles} title={session.title}
-          aria-current={session.id === (live.info.discussion_id || live.session?.id) ? 'page' : undefined}
-          onclick={() => navigate(session.id)}>{session.title}</button>
+      {#each sidebarSessions as session (session.id)}
+        {@const current = session.id === (live.info.discussion_id || live.session?.id)}
+        {@const activity = live.sessionActivity[session.id]}
+        {@const openElsewhere = !current && !!activity?.openedBy}
+        {@const active = !!activity?.working || (current && working)}
+        {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', active ? 'Working' : ''].filter(Boolean).join(' · ')}
+        <button class="recent-session" class:open-elsewhere={openElsewhere}
+          disabled={!ready || readingFiles || openElsewhere} title={[session.title, status].filter(Boolean).join(' · ')}
+          aria-current={current ? 'page' : undefined}
+          onclick={() => current ? sidebarOpen = false : navigate(session.id)}>
+          <span class="recent-session-title">{session.title}</span>
+          {#if active}<span class="recent-session-working" role="img" aria-label="Working"></span>{/if}
+        </button>
+      {:else}
+        <p class="session-search-empty secondary">{sessionQuery.trim() ? 'No matching conversations' : 'No saved conversations'}</p>
       {/each}
     </nav>
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={openSettings}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>

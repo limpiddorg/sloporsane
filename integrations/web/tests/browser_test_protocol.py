@@ -155,6 +155,32 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     def replies(self):
         return [item for item in self.requests if item['type'] in ('bash_prompt.reply', 'bash_prompt.reject')]
 
+    async def test_sidebar_search_keeps_usage_order_and_distinguishes_ownership_from_work(self):
+        page = self.page
+        await expect(page.locator('.recent-session-title')).to_have_text([self.session['title']])
+        sessions = [
+            {'id': 'b' * 32, 'title': 'Fix settings', 'updatedAt': 30},
+            self.session,
+            {'id': 'c' * 32, 'title': 'Fix sidebar', 'updatedAt': 10, 'lastOpenedAt': 40},
+        ]
+        await self.emit({'type': 'session.listed', 'sessions': sessions, 'activity': {}})
+        titles = page.locator('.recent-session-title')
+        await expect(titles).to_have_text(['Fix sidebar', 'Fix settings', self.session['title']])
+        search = page.get_by_role('searchbox', name='Search conversations')
+        await search.fill('fx s')
+        await expect(titles).to_have_text(['Fix sidebar', 'Fix settings'])
+        row = page.locator('.recent-session').filter(has_text='Fix sidebar')
+        await self.emit({'type': 'sessions.changed', 'activity': {'c' * 32: {'openedBy': 'tui', 'working': True}}, 'catalogChanged': False})
+        await expect(row).to_be_disabled()
+        await expect(row.get_by_label('Working')).to_be_visible()
+        await self.emit({'type': 'sessions.changed', 'activity': {'c' * 32: {'openedBy': None, 'working': True}}, 'catalogChanged': False})
+        await expect(row).to_be_enabled()
+        await expect(row.get_by_label('Working')).to_be_visible()
+        await self.emit({'type': 'sessions.changed', 'activity': {}, 'catalogChanged': False})
+        await expect(row.get_by_label('Working')).to_have_count(0)
+        await search.clear()
+        await expect(titles).to_have_text(['Fix sidebar', 'Fix settings', self.session['title']])
+
     async def test_sane_activity_bundles_keep_details_boundaries_and_weighted_throughput(self):
         page = self.page
         records = []

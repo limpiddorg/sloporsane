@@ -6,10 +6,12 @@ export interface RecordMessage extends Payload { id: string; role: string; conte
 export interface Page { first: string; last: string; hasOlder: boolean; hasNewer: boolean }
 export interface ReviewThread { records: RecordMessage[]; step: number | null; status: string; error: string }
 export interface SideThread { branch: Payload; records: RecordMessage[]; retry?: Payload }
+export interface SessionActivity { openedBy: string | null; working: boolean }
 export interface LiveState {
   connected: boolean; restoring: boolean; navigating: boolean; running: boolean; error: string;
   connecting: boolean; reconnecting: boolean; sessionLost: boolean;
   info: Payload; session: Payload | null; sessions: Payload[]; messages: RecordMessage[];
+  sessionActivity: Record<string, SessionActivity>;
   outgoing: RecordMessage | null;
   page: Page; permission: Payload | null; question: Payload | null;
   summary: Payload | null; retry: Payload | null; threads: Record<string, SideThread>;
@@ -20,7 +22,7 @@ export interface LiveState {
 export function emptyState(): LiveState {
   return { connected: false, restoring: false, navigating: false, running: false, error: '', info: {}, session: null,
     connecting: false, reconnecting: false, sessionLost: false,
-    sessions: [], messages: [], outgoing: null, page: { first: '', last: '', hasOlder: false, hasNewer: false },
+    sessions: [], sessionActivity: {}, messages: [], outgoing: null, page: { first: '', last: '', hasOlder: false, hasNewer: false },
     permission: null, question: null, summary: null, retry: null, threads: {}, startedAt: 0, providerAuth: null, mcpAuth: null,
     implementation: null, versions: [], review: null, revisionReview: null, reviewPending: false };
 }
@@ -436,6 +438,10 @@ export class DaemonConnection {
       this.settle(event);
     } else if (type === 'session.listed') {
       this.state.sessions = event.sessions;
+      this.state.sessionActivity = event.activity ?? {};
+    } else if (type === 'sessions.changed') {
+      this.state.sessionActivity = event.activity;
+      if (event.catalogChanged) this.background('session.list');
     } else if (type === 'session.created') {
       this.state.session = event.session; this.state.running = true;
       this.background('session.list');
@@ -448,8 +454,8 @@ export class DaemonConnection {
       }
       this.background('session.list');
     } else if (type === 'session.reset' || type === 'provider.selected') {
-      const { connected, info, sessions, providerAuth, mcpAuth } = this.state;
-      this.state = { ...emptyState(), connected, info, sessions, providerAuth, mcpAuth };
+      const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth } = this.state;
+      this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth };
     } else if (type === 'message.accepted' || type === 'execution.preparing') {
       if (!this.state.running && !this.state.outgoing) this.state.startedAt = Date.now();
       this.state.running = true; this.state.retry = null;

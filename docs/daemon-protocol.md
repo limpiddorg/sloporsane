@@ -942,10 +942,13 @@ an idle session. The TUI waits for acknowledgement before closing the picker.
 Before using a saved session, the integration identifies its launch workspace:
 
 ```json
-{"type":"integration.configure","requestId":"configure","workspace":"/absolute/launch-directory","mode":"sane"}
+{"type":"integration.configure","requestId":"configure","workspace":"/absolute/launch-directory","mode":"sane","kind":"tui"}
 ```
 
 Response: `integration.configured`, with `mode` and canonical `workspace`.
+The optional `kind` identifies the integration (`tui`, `web`, or another name of
+1–32 lowercase ASCII letters, digits, hyphens or underscores). It defaults to
+`unknown` and does not grant authorization. `web` peers receive session events.
 The optional `terminalSessionId` string (maximum 256 bytes) is an opaque terminal
 identity resolved by the client, never from the shared daemon's environment.
 Omit it when no reliable identity is available. It is grouping metadata, not an
@@ -1357,6 +1360,9 @@ List metadata without loading agents:
 ```
 
 Response: `session.listed`, with `sessions`, ordered by `updatedAt` descending.
+`lastOpenedAt` (Unix milliseconds) records the most recent successful opening
+across integrations. The web sidebar sorts by the newer of `updatedAt` and
+`lastOpenedAt`, including when filtering its list.
 Each item may include `terminalLastOpenedAt` (Unix milliseconds) for the terminal
 configured on this connection. It is absent when that terminal has never opened
 the conversation. Listing and previewing do not count as openings. Successful
@@ -1365,6 +1371,19 @@ Each conversation persists up to 100 distinct terminal identities with their
 latest opening times in its SQLite metadata; the least recently opened is evicted.
 New conversations start with no terminal history; the persisted metadata requires
 the terminal history field. The full history is not included in the listing.
+
+`session.listed` also includes an `activity` object keyed by Discussion ID.
+Web integrations receive `sessions.changed` whenever its state changes, or
+when they should refresh the saved session list (`catalogChanged: true`):
+
+```json
+{"type":"sessions.changed","activity":{"32-character-hex-id":{"openedBy":null,"working":true}},"catalogChanged":false}
+```
+
+Each event carries the current snapshot, not a patch. An absent entry is idle
+and unattached. `openedBy` is the kind of integration holding the attachment
+(including while loading), or `null` if there is none. `working` is independent:
+a detached remote execution remains resumable while its work continues.
 
 The Textual picker places matching conversations first, ordered by
 `terminalLastOpenedAt`, under `Invoked from this terminal session`. Other
