@@ -1,4 +1,5 @@
 #include "integration.hpp"
+#include <iostream>
 #include "../session/implementation_changes.hpp"
 #include "../session/implementation_worktree.hpp"
 #include "../snapshots/git_snapshot.hpp"
@@ -353,11 +354,37 @@ asio::awaitable<void> Integration::finishImplementationStep(const AgentEvent& ev
         });
         co_await awaitFuture(job);
         auto diffs = job.get();
+        ReviewConstructionSummary reviewSummary;
+        if (completed && (providers || summaryProvider)) {
+            try {
+                auto previous = step ? run.reviewSummaryStack(step - 1) : std::vector<std::string>{};
+                auto prior = run.priorReviewContribution(step);
+                auto selection = providerConnection.selection();
+                auto info = session->getInfo();
+                info.provider = selection.provider; info.model = selection.model;
+                info.reasoning = selection.reasoning; info.contextLimit = selection.contextLimit;
+                auto source = previous.empty() && prior.empty() && !previousConstruction
+                    ? session->getMessages() : session->btwStore()->readFrom(snapshot.start);
+                if (previous.empty() && prior.empty() && previousConstruction)
+                    source.insert(source.begin(), previousConstruction->begin(), previousConstruction->end());
+                auto summary = std::async(std::launch::async,
+                    [previous = std::move(previous), source = std::move(source), prior = std::move(prior), selection,
+                        provider = summaryProvider ? summaryProvider(info) : providers->create(selection.provider)]() mutable {
+                        return CompactionService::summarizeReviewConstruction(std::move(previous), source, prior, *provider, selection, {});
+                    });
+                co_await awaitFuture(summary);
+                reviewSummary = summary.get();
+            } catch (const std::exception& error) {
+                // Preserve the completed build and allow legacy review context as a fallback.
+                std::cerr << "[sosd] Could not prepare review context: " << error.what() << '\n';
+            }
+        }
         const auto reason = implementationStopping && run.hasRevisionProposal() ? "Construction paused for the revision proposal" :
             implementationStopping ? "Execution cancelled or tool authorization refused" :
             !event.error.empty() ? event.error : "The model ended without confirming step completion";
         run.finish(snapshot, session->implementationCompletion().value_or(ImplementationCompletion{}), std::move(diffs), completed, reason);
         if (completed) {
+            run.saveReviewSummaries(step, reviewSummary.stack, reviewSummary.contribution);
             if (previousConstruction) {
                 // A correction must not inherit construction of successors that
                 // happened before the user returned to this step in Everything.

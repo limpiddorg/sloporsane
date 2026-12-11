@@ -139,6 +139,42 @@ TEST(CompactionTest, ReviewSummaryUsesOriginalExchangesAndNeverCompactionOrSelec
     EXPECT_EQ(input.find("CONSTRUCTION_SELECTION"), std::string::npos);
 }
 
+TEST(CompactionTest, ReviewConstructionAppendsOnlyTheNewContributionUntilTheStackExceedsFortyPercent) {
+    const ProviderSelection selection{"openai", "review-model", "high", 32768};
+    // Effective threshold: 32768 - 16384. Each 6552-byte entry is 1638 tokens.
+    const std::string full(6551, 'a');
+    const std::vector<Message> evidence{{"new", MessageRole::USER, {TextContent{"NEW_STEP_EVIDENCE"}}}};
+    SummaryProvider provider;
+    provider.answers = {full, "Merged current state"};
+    auto four = CompactionService::summarizeReviewConstruction({full, full, full}, evidence, {}, provider, selection, {});
+    ASSERT_EQ(four.stack.size(), 4);
+    ASSERT_EQ(provider.inputs.size(), 1);
+    EXPECT_NE(provider.input.dump().find("NEW_STEP_EVIDENCE"), std::string::npos);
+    EXPECT_NE(provider.input.dump().find("reference only"), std::string::npos);
+
+    provider.inputs.clear();
+    auto merged = CompactionService::summarizeReviewConstruction(four.stack, evidence, {}, provider, selection, {});
+    EXPECT_EQ(merged.stack, (std::vector<std::string>{"Merged current state\n"}));
+    EXPECT_EQ(merged.contribution, full + "\n");
+    ASSERT_EQ(provider.inputs.size(), 2);
+    EXPECT_NE(provider.input.dump().find("Merge all summaries"), std::string::npos);
+    EXPECT_EQ(provider.input.dump().find("NEW_STEP_EVIDENCE"), std::string::npos);
+}
+
+TEST(CompactionTest, ReviewConstructionBoundsAContributionAndTreatsItsPriorVersionAsEvidenceOnly) {
+    SummaryProvider provider;
+    provider.answers = {std::string(8000, 'x'), "Corrected evidence"};
+    const ProviderSelection selection{"openai", "review-model", "high", 32768};
+    const std::vector<Message> evidence{{"new", MessageRole::USER, {TextContent{"NEW_VALUE"}}}};
+    auto result = CompactionService::summarizeReviewConstruction({"Validated prefix"}, evidence, "OLD_VALUE", provider, selection, {});
+    EXPECT_EQ(result.stack, (std::vector<std::string>{"Validated prefix", "Corrected evidence\n"}));
+    ASSERT_EQ(provider.inputs.size(), 2);
+    EXPECT_NE(provider.inputs.front().dump().find("OLD_VALUE"), std::string::npos);
+    EXPECT_NE(provider.inputs.front().dump().find("6552 UTF-8 bytes"), std::string::npos);
+    EXPECT_NE(provider.inputs.front().dump().find("NEW_VALUE"), std::string::npos);
+    EXPECT_TRUE(provider.tools.empty());
+}
+
 TEST(CompactionTest, ReviewSummaryReducesOversizedHistoryInBoundedRequestsAndMergesIt) {
     SummaryProvider provider;
     std::vector<Message> messages;

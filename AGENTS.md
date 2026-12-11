@@ -23,13 +23,11 @@ and returns control. The product's Slop mode does not change this agreement.
   acting on a discovery that changes the expected behavior, approach or scope.
 - Inspect the relevant code before changing it. Keep orchestration short,
   name steps by their intent and share genuinely duplicated details.
-- Full verification is required only before committing or pushing to `main`,
-  or merging a pull request. Run all test suites on the final state and, after
-  any failure, fix it and rerun them before proceeding. Prefer waiting for green
-  CI before merging. After updating `main`, confirm that CI is green.
-  If required verification is unavailable or still pending, report the blocker.
-  On other branches, pending or unavailable verification does not block a
-  requested commit or push; report what was checked and what remains unverified.
+- Prefer full verification on the final state before committing or pushing to
+  `main` or merging a pull request. Prefer fixing failures, rerunning the affected
+  checks, and waiting for green CI before merging. If the user explicitly asks
+  to proceed without waiting or rerunning checks, report what was checked and
+  what remains unverified. After updating `main`, confirm the CI status.
 - When the user explicitly requests a tag-first release, merge and push the
   release tag without waiting for pre-merge verification or PR or `main` CI.
   Wait for the release workflow on that exact tag and publish only if it passes.

@@ -82,6 +82,7 @@ ImplementationRun::ImplementationRun(const std::filesystem::path& directory)
     : storageDirectory(directory), db(directory / "implementation.sqlite"), boundaries(directory) {
     db.execute("CREATE TABLE IF NOT EXISTS implementation_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)");
     db.execute("CREATE TABLE IF NOT EXISTS review_construction (identity TEXT NOT NULL, generation INTEGER NOT NULL, messages TEXT NOT NULL, PRIMARY KEY(identity,generation))");
+    db.execute("CREATE TABLE IF NOT EXISTS review_construction_summary (identity TEXT NOT NULL, generation INTEGER NOT NULL, stack TEXT NOT NULL, contribution TEXT NOT NULL, PRIMARY KEY(identity,generation))");
     SessionDatabase::Statement read(db, "SELECT payload FROM implementation_state WHERE id=1");
     if (!read.step()) return;
     const auto value = Json::parse(read.text(0));
@@ -158,6 +159,23 @@ std::optional<std::vector<Message>> ImplementationRun::reviewConstruction(std::s
     if (!latestGeneration) read.bind(2, static_cast<std::int64_t>(built.generation));
     if (!read.step()) return {};
     return Json::parse(read.text(0)).get<std::vector<Message>>();
+}
+void ImplementationRun::saveReviewSummaries(std::size_t step, const std::vector<std::string>& stack, const std::string& contribution) {
+    const auto& built = steps.at(step);
+    SessionDatabase::Statement write(db, "INSERT OR REPLACE INTO review_construction_summary VALUES(?,?,?,?)");
+    write.bind(1, built.identity); write.bind(2, static_cast<std::int64_t>(built.generation));
+    write.bind(3, Json(stack).dump()); write.bind(4, contribution); write.step();
+}
+std::vector<std::string> ImplementationRun::reviewSummaryStack(std::size_t step) {
+    const auto& built = steps.at(step);
+    SessionDatabase::Statement read(db, "SELECT stack FROM review_construction_summary WHERE identity=? AND generation=?");
+    read.bind(1, built.identity); read.bind(2, static_cast<std::int64_t>(built.generation));
+    return read.step() ? Json::parse(read.text(0)).get<std::vector<std::string>>() : std::vector<std::string>{};
+}
+std::string ImplementationRun::priorReviewContribution(std::size_t step) {
+    SessionDatabase::Statement read(db, "SELECT contribution FROM review_construction_summary WHERE identity=? ORDER BY generation DESC LIMIT 1");
+    read.bind(1, steps.at(step).identity);
+    return read.step() ? read.text(0) : std::string{};
 }
 TurnSnapshot ImplementationRun::reviewFiles(std::size_t step) const {
     const auto& built = steps.at(step);
@@ -686,7 +704,6 @@ std::string ImplementationRun::reviewContext(std::size_t step, std::size_t subst
         "\nInspected step " + std::to_string(step + 1) + ": " + plan->steps.at(step).title +
         "\nInspected item: " + (substep == steps[step].substeps.size() ? "Step summary" : plan->steps[step].substeps[substep].title) +
         selection + "\nExplanation:\n" + change.explanation + "\nExact preserved diffs (JSON evidence):\n" + Json(change.diffs).dump() +
-        "\nAccepted implementation plan:\n" + plan->markdown() +
         "\nAccepted plan JSON (copy the validated prefix exactly when revising):\n" + Json(*plan).dump() +
         "\nReview cursor (zero-based): " + std::to_string(reviewStep) + "; inspected step: " + std::to_string(step) +
         "\nAccepted step identities and substep counts: " + [&] { Json result = Json::array(); for (std::size_t i = 0; i < steps.size(); ++i) result.push_back({{"step", i}, {"identity", steps[i].identity}, {"substeps", steps[i].substeps.size()}}); return result.dump(); }() +

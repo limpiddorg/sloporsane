@@ -124,6 +124,9 @@ public:
     std::vector<std::string> previousReviewBranches(std::size_t step) const;
     void saveReviewConstruction(std::size_t step, const std::vector<Message>& messages);
     std::optional<std::vector<Message>> reviewConstruction(std::size_t step, bool latestGeneration = false);
+    void saveReviewSummaries(std::size_t step, const std::vector<std::string>& stack, const std::string& contribution);
+    std::vector<std::string> reviewSummaryStack(std::size_t step);
+    std::string priorReviewContribution(std::size_t step);
     TurnSnapshot reviewFiles(std::size_t step) const;
     std::optional<std::size_t> reviewHistoryEnd(std::size_t step) const;
     TurnSnapshot substepCombined(const TurnSnapshot& latest) const;

@@ -289,6 +289,8 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   explicitly reject other native commands. Skills do not change permissions.
 - Each step retains its conversation, construction context stopped at its end,
   and precise prior-review summaries. Each question includes the viewed file/hunk.
+  Keep only the latest full selection and exact accepted plan in the active context;
+  keep the original exchange history intact.
 - Composer remains editable during response; retain the next draft without starting
   another turn. When strictly empty and focused, left/right navigates diffs without
   closing review or moving focus; with text, preserve normal editing.
@@ -319,6 +321,15 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 
 ## Summaries and compaction
 
+- After technical validation, keep `Validating` until the review-only construction
+  summary is prepared. The first summary covers Discussion, planning and the first
+  step. Later summaries cover the new step using preceding summaries as reference.
+  Cap each contribution at 10% of the effective compaction threshold; when the
+  accumulated summaries exceed 40%, merge them into a single summary capped at
+  10%. Retain each step's prepared base and replace superseded contributions on
+  correction. Do not change construction context or show a review Compaction drawer
+  for preparation. If synthesis fails, keep the built step and use its preserved
+  construction context as a fallback.
 - Prepare review summaries at the next step's first message, then persist/reuse
   them. Normal generation, Activity and cancellation, without popup, validation or
   special announcement. Selected model, dedicated context, original exchanges
