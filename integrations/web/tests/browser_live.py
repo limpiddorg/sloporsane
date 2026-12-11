@@ -394,8 +394,9 @@ async def smoke(packaged=False, docker_image=None):
                         await expect(history).to_have_attribute('aria-busy', 'false')
                     await history.evaluate('node => { node.scrollTop = node.scrollHeight; }')
                     await expect(page.get_by_text('Saved message 48', exact=True)).to_be_visible()
+                    await page.get_by_role('button', name='Add to conversation', exact=True).click()
                     async with page.expect_file_chooser() as picker:
-                        await page.get_by_role('button', name='Add attachments', exact=True).click()
+                        await page.get_by_role('menuitem', name='Add files', exact=True).click()
                     await (await picker.value).set_files([{'name': 'notes.md', 'mimeType': 'text/markdown', 'buffer': b'Attachment content, sent only on submit.'}])
                     await expect(page.get_by_role('button', name='Remove notes.md', exact=True)).to_be_visible()
                     assert not any(item['type'] == 'message.send' for item in sent)

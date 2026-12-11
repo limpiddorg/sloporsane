@@ -1738,7 +1738,24 @@ as `workspace` in `session.reset`). It does not inherit the old conversation, cr
 a worktree, or return to the primary checkout. A saved session resumes in its own
 last workspace; a missing directory fails explicitly without falling back elsewhere.
 
-### Select the next reasoning level
+### List and set reasoning levels
+
+```json
+{"type":"reasoning.list","requestId":"levels-1"}
+{"type":"reasoning.set","requestId":"level-1","provider":"openai","model":"gpt-5.4","reasoning":"high"}
+```
+
+`reasoning.listed` returns `provider`, `model` and `levels` in increasing order.
+`info.reasoning_levels` is null until capabilities are cached, or an empty array
+when no selectable levels are known. The daemon loads provider capabilities on a
+cache miss and keeps them in memory and under `$XDG_CACHE_HOME/sos/` across restarts.
+`reasoning.set` uses only the cache, rejects stale model selections and unsupported
+values, and replies with `reasoning.updated` and the selected `info.reasoning`.
+The selection is saved with the conversation, not as a global default. With no
+session yet, it applies to the next conversation created in the integration.
+During a run it applies to subsequent turns without changing `info.execution_reasoning`.
+
+### Legacy: select the next reasoning level
 
 ```json
 {"type":"reasoning.next","requestId":"thinking-1"}

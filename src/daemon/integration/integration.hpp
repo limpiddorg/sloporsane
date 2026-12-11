@@ -58,6 +58,7 @@ struct IntegrationRequest {
     std::string workspace;
     std::string terminalSessionId;
     std::string model = daemon_config::DEFAULT_MODEL;
+    std::string reasoningProvider;
     std::optional<std::string> reasoning;
     ExecutionMode mode = ExecutionMode::SANE;
     std::optional<ExecutionMode> messageMode;
@@ -200,6 +201,9 @@ private:
     asio::awaitable<nlohmann::json> forkSession(const IntegrationRequest& request);
     asio::awaitable<void> sendHistoryFrame(nlohmann::json frame);
     asio::awaitable<nlohmann::json> nextReasoningEffort(const IntegrationRequest& request);
+    asio::awaitable<nlohmann::json> listReasoningLevels(const IntegrationRequest& request);
+    nlohmann::json setReasoningLevel(const IntegrationRequest& request);
+    std::optional<std::vector<std::string>> cachedReasoningLevels(const ProviderSelection& selection) const;
     asio::awaitable<nlohmann::json> sendMessage(const IntegrationRequest& request);
     std::vector<Session::LoadedSkill> loadSkills(const IntegrationRequest& request) const;
     asio::awaitable<void> checkImageInput(bool hasNewImages);
@@ -232,6 +236,7 @@ private:
     SessionRegistry& registry;
     SessionTitleGenerator titleGenerator;
     ReasoningEffortsLoader reasoningEffortsLoader;
+    std::map<std::string, std::vector<std::string>> reasoningLevels;
     std::shared_ptr<Session> session;
     std::string terminalSessionId;
     std::shared_ptr<AsyncQueue<Event>> events;

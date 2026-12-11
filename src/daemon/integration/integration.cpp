@@ -85,6 +85,8 @@ nlohmann::json Integration::runtimeInfo() const {
     result["permission_check_version"] = 1;
     result["permission_model"] = providers ? providers->permissionModelInfo() : nlohmann::json(nullptr);
     result["reasoning"] = selected.reasoning;
+    const auto levels = cachedReasoningLevels(selected);
+    result["reasoning_levels"] = levels ? nlohmann::json(*levels) : nlohmann::json(nullptr);
     result["context_limit"] = selected.contextLimit ? nlohmann::json(*selected.contextLimit) : nlohmann::json(nullptr);
     if (selected.contextLimit) result["total_context"] = *selected.contextLimit;
     const auto generation = session && session->isExecuting() ? std::optional{session->executionGeneration()} : std::nullopt;
@@ -365,6 +367,8 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         co_return co_await navigateSession(request);
     }
     if (request.type == "reasoning.next") co_return co_await nextReasoningEffort(request);
+    if (request.type == "reasoning.list") co_return co_await listReasoningLevels(request);
+    if (request.type == "reasoning.set") co_return setReasoningLevel(request);
     if (request.type == "session.list")
         co_return json{{"type", "session.listed"}, {"requestId", request.requestId}, {"sessions", listSessions()}};
     if (request.type == "session.preview") {
@@ -820,6 +824,44 @@ asio::awaitable<void> Integration::sendHistoryFrame(nlohmann::json frame) {
     if (frame.dump().size() + 1 > limit)
         throw std::invalid_argument("History frame exceeds the size limit");
     co_await destination->send(std::move(frame));
+}
+
+std::optional<std::vector<std::string>> Integration::cachedReasoningLevels(const ProviderSelection& selection) const {
+    if (providers) return providers->cachedReasoningLevels(selection);
+    if (const auto found = reasoningLevels.find(selection.model); found != reasoningLevels.end()) return found->second;
+    return std::nullopt;
+}
+
+asio::awaitable<nlohmann::json> Integration::listReasoningLevels(const IntegrationRequest& request) {
+    const auto selected = providerConnection.selection();
+    auto levels = cachedReasoningLevels(selected);
+    if (!levels && !selected.model.empty() && (providers || reasoningEffortsLoader)) {
+        auto loading = std::async(std::launch::async, [load = reasoningEffortsLoader, connections = providers, selected] {
+            return connections ? connections->loadReasoningLevels(selected) : load(selected.model);
+        });
+        co_await awaitFuture(loading);
+        levels = loading.get();
+        if (!providers) reasoningLevels[selected.model] = *levels;
+    }
+    if (closing) co_return nullptr;
+    co_return nlohmann::json{{"type", "reasoning.listed"}, {"requestId", request.requestId},
+        {"provider", selected.provider}, {"model", selected.model},
+        {"levels", levels.value_or(std::vector<std::string>{})}};
+}
+
+nlohmann::json Integration::setReasoningLevel(const IntegrationRequest& request) {
+    auto selection = providerConnection.selection();
+    if (selection.model != request.model || selection.provider != request.reasoningProvider)
+        throw std::invalid_argument("The selected model changed. Choose a reasoning level again.");
+    const auto levels = cachedReasoningLevels(selection);
+    if (!request.reasoning || !levels || std::find(levels->begin(), levels->end(), *request.reasoning) == levels->end())
+        throw std::invalid_argument("Reasoning level is unavailable for this model");
+    if (selection.reasoning != *request.reasoning) {
+        selection.reasoning = *request.reasoning;
+        if (session) session->setReasoningEffort(selection.reasoning);
+        providerConnection.restoreSelection(std::move(selection));
+    }
+    return {{"type", "reasoning.updated"}, {"requestId", request.requestId}};
 }
 
 asio::awaitable<nlohmann::json> Integration::nextReasoningEffort(const IntegrationRequest& request) {

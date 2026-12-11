@@ -207,7 +207,11 @@ export class ScreenConnection extends DaemonConnection {
       { provider: 'custom-preview', provider_name: 'Local development', model: 'local-search-model', max_context: 65536 },
     ], errors: this.current === 'models-error' ? [{ provider: 'OpenRouter', error: 'Synthetic catalog timeout. Other providers remain available.' }] : [] };
     if (type === 'model.select') { this.state.info = { ...this.state.info, model: fields.model }; this.show(); return { type: 'model.selected' }; }
-    if (type === 'reasoning.next') { this.state.info = { ...this.state.info, reasoning: this.state.info.reasoning === 'medium' ? 'high' : 'medium' }; this.show(); return { type: 'reasoning.updated' }; }
+    if (type === 'reasoning.list') {
+      const levels = ['low', 'medium', 'high'];
+      this.state.info = { ...this.state.info, reasoning_levels: levels }; this.show(); return { type: 'reasoning.listed', levels };
+    }
+    if (type === 'reasoning.set') { this.state.info = { ...this.state.info, reasoning: fields.reasoning }; this.show(); return { type: 'reasoning.updated' }; }
     if (type === 'mode.set') { if (this.state.session) this.state.session = { ...this.state.session, mode: fields.mode }; this.show(); return { type: 'mode.updated', mode: fields.mode }; }
     throw new Error('Preview only. No action was executed; no credentials or messages were sent.');
   }

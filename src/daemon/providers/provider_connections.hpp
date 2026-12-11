@@ -74,6 +74,8 @@ public:
         std::optional<PermissionVerifierConfig> model = {}, const std::string& key = "");
     PermissionManager::Verifier permissionVerifier(const std::string& workspace, const std::string& context) const;
     std::unique_ptr<Provider> create(const std::string& provider) const;
+    std::optional<std::vector<std::string>> cachedReasoningLevels(const ProviderSelection& selection) const;
+    std::vector<std::string> loadReasoningLevels(const ProviderSelection& selection);
     bool hasAuth(const std::string& provider) const;
     std::optional<AuthMethod> activeAuthMethod(const std::string& provider) const;
     void requireAuth(const std::string& provider) const;
@@ -101,6 +103,9 @@ private:
     ModelCatalog catalog;
     ApiKeyValidator keyValidator;
     mutable std::recursive_mutex permissionMutex;
+    std::filesystem::path reasoningCache;
+    mutable std::mutex reasoningMutex;
+    std::map<std::string, std::vector<std::string>> reasoningLevels;
 };
 
 #endif // SOS_PROVIDER_CONNECTIONS_HPP

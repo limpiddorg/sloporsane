@@ -675,7 +675,29 @@ TEST(ProviderAuthTest, ResolvesXdgPathsAndRejectsRelativeOverrides) {
     EXPECT_EQ(PathResolution::skillsDirectory(), "/tmp/sos-home/.config/sos/skills");
     EXPECT_EQ(PathResolution::sessionsDirectory(), "/tmp/sos-home/.local/state/sos/sessions");
     EXPECT_EQ(PathResolution::cacheDirectory(), "/tmp/sos-cache/sos");
+    EXPECT_EQ(PathResolution::reasoningCacheFile(), "/tmp/sos-cache/sos/reasoning-levels.json");
     EXPECT_EQ(PathResolution::binDirectory(), "/tmp/sos-home/.local/bin");
+}
+
+TEST(ProviderAuthTest, RestoresReasoningCapabilitiesFromDiskByModel) {
+    TempAuth temp;
+    Environment config("XDG_CONFIG_HOME", temp.directory.string()), cache("XDG_CACHE_HOME", temp.directory.string());
+    auto store = std::make_shared<AuthStore>(temp.directory / "auth.json");
+    store->set("openai", ProviderCredential{.key = "fake-openai-key"});
+    const ProviderSelection model{"openai", "gpt-5.4", "low", {}};
+    ProviderConnections original(store);
+    EXPECT_FALSE(original.cachedReasoningLevels(model));
+    const auto levels = original.loadReasoningLevels(model);
+    ASSERT_FALSE(levels.empty());
+    EXPECT_EQ(original.cachedReasoningLevels(model), levels);
+
+    ProviderConnections restarted(store);
+    EXPECT_EQ(restarted.cachedReasoningLevels(model), levels);
+    EXPECT_FALSE(restarted.cachedReasoningLevels(ProviderSelection{"openai", "gpt-5.4-pro", "low", {}}));
+    const auto persisted = Json::parse(std::ifstream(PathResolution::reasoningCacheFile()));
+    EXPECT_EQ(persisted.size(), 1u);
+    EXPECT_EQ(persisted.begin().value(), levels);
+    EXPECT_EQ(persisted.dump().find("fake-openai-key"), std::string::npos);
 }
 
 TEST(ProviderAuthTest, PersistsBothProvidersOwnerOnlyWithoutPuttingKeysInConfig) {

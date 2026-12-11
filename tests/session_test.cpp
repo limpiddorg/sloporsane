@@ -5718,7 +5718,7 @@ TEST_F(SessionTest, PreviewReadsLatestUserRequestWithoutLoadingOrChangingHistory
     EXPECT_THROW(registry.lastUserMessage("../other"), std::invalid_argument);
 }
 
-TEST_F(SessionTest, CyclesReasoningBeforeCreationAndPersistsSelectionForFollowingTurns) {
+TEST_F(SessionTest, SetsCachedReasoningBeforeCreationAndPersistsSelectionForFollowingTurns) {
     asio::io_context io;
     SessionRegistry registry(directory / "sessions", factory());
     ServerSocket server(io, directory / "server.sock");
@@ -5730,26 +5730,42 @@ TEST_F(SessionTest, CyclesReasoningBeforeCreationAndPersistsSelectionForFollowin
     std::string id;
     std::string selected = daemon_config::DEFAULT_REASONING_EFFORT;
     bool unavailable = false;
+    std::atomic<int> loads{0};
     auto run = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
         integration = std::make_shared<Integration>(io, co_await server.accept(), registry,
             [](const std::string&, const std::string&, core::CancellationCheck) { return "Reasoning selection"; },
             [&](const std::string& model) {
+                ++loads;
                 EXPECT_EQ(model, daemon_config::DEFAULT_MODEL);
                 return unavailable ? std::vector<std::string>{} : std::vector<std::string>{"none", "low", "high"};
             });
         co_await integration->run();
     }, asio::use_future);
     auto interaction = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
-        co_await client.receive();
-        for (int step = 0; step < 3; ++step) {
-            co_await client.send({{"type", "reasoning.next"}, {"requestId", "cycle"}});
+        const auto ready = co_await client.receive();
+        const auto provider = ready->at("info").at("provider");
+        co_await client.send({{"type", "reasoning.list"}});
+        const auto listed = co_await client.receive();
+        EXPECT_EQ(listed->at("type"), "reasoning.listed");
+        EXPECT_EQ(listed->at("levels"), nlohmann::json::array({"none", "low", "high"}));
+        const auto setRequest = [&](const std::string& level, const std::string& model = daemon_config::DEFAULT_MODEL) {
+            return nlohmann::json{{"type", "reasoning.set"}, {"requestId", "set"},
+                {"provider", provider}, {"model", model}, {"reasoning", level}};
+        };
+        for (const std::string level : {"none", "high", "low"}) {
+            co_await client.send(setRequest(level));
             const auto updated = co_await client.receive();
-            selected = selected == "none" ? "low" : selected == "low" ? "high" : "none";
+            selected = level;
             EXPECT_EQ(updated->at("type"), "reasoning.updated");
-            EXPECT_EQ(updated->at("requestId"), "cycle");
+            EXPECT_EQ(updated->at("requestId"), "set");
             EXPECT_EQ(updated->at("info").at("reasoning"), selected);
             EXPECT_TRUE(registry.list().empty());
         }
+        co_await client.send(setRequest("unsupported"));
+        EXPECT_EQ((co_await client.receive())->at("type"), "request.failed");
+        co_await client.send(setRequest("high", "stale-model"));
+        EXPECT_EQ((co_await client.receive())->at("type"), "request.failed");
+        EXPECT_EQ(loads.load(), 1);
         co_await client.send({{"type", "message.send"}, {"text", "First"}, {"workspace", directory.string()}});
         const auto created = co_await client.receive();
         EXPECT_EQ(created->at("session").at("reasoning"), selected);
@@ -5761,10 +5777,11 @@ TEST_F(SessionTest, CyclesReasoningBeforeCreationAndPersistsSelectionForFollowin
                 break;
             }
         }
-        co_await client.send({{"type", "reasoning.next"}});
+        co_await client.send(setRequest("high"));
         const auto updated = co_await client.receive();
-        selected = selected == "none" ? "low" : selected == "low" ? "high" : "none";
+        selected = "high";
         EXPECT_EQ(updated->at("info").at("reasoning"), selected);
+        EXPECT_EQ(loads.load(), 1);
         unavailable = true;
         co_await client.send({{"type", "reasoning.next"}});
         const auto failed = co_await client.receive();

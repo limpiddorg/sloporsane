@@ -3,6 +3,8 @@
   import Button from './lib/Button.svelte';
   import WorkspaceWaves from './lib/WorkspaceWaves.svelte';
   import ModelPicker from './lib/ModelPicker.svelte';
+  import ReasoningPicker from './lib/ReasoningPicker.svelte';
+  import ComposerAddMenu from './lib/ComposerAddMenu.svelte';
   import WorktreeDialog from './lib/WorktreeDialog.svelte';
   import PermissionsDialog from './lib/PermissionsDialog.svelte';
   import McpsDialog from './lib/McpsDialog.svelte';
@@ -588,15 +590,10 @@
           </section>
         {:else if settingsSection === 'models'}
           <section class="settings-section" aria-labelledby="model-heading">
-            <header class="settings-section-heading"><h3 id="model-heading">Models</h3><p>Choose the model and reasoning for this conversation.</p></header>
+            <header class="settings-section-heading"><h3 id="model-heading">Models</h3><p>Choose the model for this conversation. Adjust reasoning next to the model in the composer.</p></header>
             <div class="settings-row">
               <div class="settings-copy"><h4>Current model</h4><p>{providerName}</p><span class="settings-value settings-model" title={live.info.model}>{live.info.model || 'No model selected'}</span></div>
               <Button disabled={!ready} onclick={() => { settingsDialog.close(); feature = 'model'; }}>Browse models<Icon name="chevronRight" size="sm" /></Button>
-            </div>
-            <div class="settings-row">
-              <div class="settings-copy"><h4>Reasoning</h4><p>Cycle through the levels supported by this model.</p></div>
-              <div class="settings-inline-actions"><span class="settings-value" aria-live="polite">{live.info.reasoning === 'none' ? 'No reasoning' : live.info.reasoning || 'Default'}</span>
-                <Button variant="ghost" disabled={!ready} onclick={() => request('reasoning.next')}>Next level</Button></div>
             </div>
             <Disclosure class="settings-disclosure" title="Enter a model ID manually">
               <form class="settings-form" onsubmit={event => { event.preventDefault(); void applyModel(); }}>
@@ -752,16 +749,16 @@
                   <div class="composer-toolbar-start">
                   <input bind:this={fileInput} type="file" accept={ACCEPT_ATTACHMENTS} multiple hidden aria-label="Choose attachments"
                     onchange={event => { void attachFiles(event.currentTarget.files); event.currentTarget.value = ''; }} />
-                  <button type="button" class="icon-control attach-control" aria-label="Add attachments" title="Add text documents or images"
-                    disabled={!ready || readingFiles} onclick={() => fileInput?.click()}>
-                    <Icon name="plus" size="lg" />
-                  </button>
+                  <ComposerAddMenu {ready} {readingFiles} onfiles={() => fileInput?.click()} onmcps={() => feature = 'mcps'} />
                   <ModePicker mode={implementing ? 'sane' : mode} disabled={!ready || live.running || implementing} onselect={changeMode} />
                   </div>
                   <span class="chat-context-usage statistics" aria-label="Context usage" title={`${contextUsage(live.info)} · Latest provider context / effective limit. Excludes later additions and unsent input. A dash means unavailable.`}>{contextUsage(live.info, true)}</span>
                   <div class="composer-toolbar-end">
                   <ModelPicker {connection} info={live.info} {ready} onsettings={openSettings}
                     onselect={async (provider, model) => !!await request('model.select', { provider, model })} />
+                  {#key JSON.stringify([live.session?.id, live.info.provider, live.info.model])}
+                    <ReasoningPicker {connection} info={live.info} {ready} />
+                  {/key}
                   {#if working}<button type="submit" class="icon-control" aria-label="Queue message" title="Queue message" disabled={!canSend}><Icon name="arrowUp" /></button><button type="button" class="icon-control send-control" aria-label="Cancel execution" title="Cancel execution" disabled={!ready} onclick={cancel}>
                      <Icon name="stop" size="sm" />
                   </button>{:else}<button type="submit" class="icon-control send-control" aria-label="Send" title="Send (Enter) · New line (Shift+Enter)" disabled={!canSend}>

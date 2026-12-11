@@ -34,8 +34,6 @@ async def check_settings(page, url, artifacts):
     await section('Models')
     await expect(dialog.locator('.settings-model')).to_have_text('Preview model')
     await expect(dialog.get_by_label('Model ID', exact=True)).to_have_count(0)
-    await dialog.get_by_role('button', name='Next level', exact=True).click()
-    await expect(dialog.get_by_text('high', exact=True)).to_be_visible()
     await dialog.get_by_role('button', name='Enter a model ID manually', exact=True).click()
     await expect(dialog.get_by_role('button', name='Select model', exact=True)).to_be_disabled()
     await dialog.get_by_label('Model ID', exact=True).fill('   ')
@@ -118,6 +116,18 @@ async def check_settings(page, url, artifacts):
     await page.keyboard.press('Escape')
 
     # Existing feature flows are still reachable; opening them never executes their actions.
+    await page.get_by_role('button', name='Set reasoning level', exact=True).click()
+    slider = page.get_by_role('slider')
+    await expect(slider).to_have_attribute('aria-valuetext', 'medium')
+    await slider.press('End')
+    await expect(slider).to_have_attribute('aria-valuetext', 'high')
+    await slider.press('Escape')
+    await expect(slider).not_to_be_visible()
+    await page.get_by_role('button', name='Add to conversation', exact=True).click()
+    await page.get_by_role('menuitem', name='MCP servers', exact=True).click()
+    await expect(page.get_by_role('dialog', name='MCP servers', exact=True)).to_be_visible()
+    await page.keyboard.press('Escape')
+
     for category, action, title in [('General', 'Permissions', 'Permissions'),
                                     ('Models', 'Browse models', 'Model catalog'),
                                     ('Connections', 'Manage providers', 'Connect provider'),

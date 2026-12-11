@@ -1,5 +1,6 @@
 #include "provider_connections.hpp"
 #include "../permissions/permission_verifier.hpp"
+#include "../mcp/json_file.hpp"
 #include <agent-runtime/providers/openai_provider.hpp>
 #include <agent-runtime/providers/openrouter_provider.hpp>
 #include <agent-runtime/providers/openai_oauth.hpp>
@@ -42,7 +43,42 @@ void to_json(nlohmann::json& json, const ModelCatalogError& error) {
 ProviderConnections::ProviderConnections(std::shared_ptr<AuthStore> auth, std::filesystem::path config,
     OAuthStarter oauthStarter, ModelCatalog catalog, ApiKeyValidator keyValidator)
     : auth(std::move(auth)), config(std::move(config)), oauthStarter(std::move(oauthStarter)),
-      catalog(std::move(catalog)), keyValidator(std::move(keyValidator)) {}
+      catalog(std::move(catalog)), keyValidator(std::move(keyValidator)) {
+    if (this->config != PathResolution::configFile()) return;
+    reasoningCache = PathResolution::reasoningCacheFile();
+    try { reasoningLevels = mcp::JsonFile(reasoningCache).read().get<decltype(reasoningLevels)>(); }
+    catch (const std::exception&) { /* A missing or unreadable cache does not prevent startup. */ }
+}
+
+static std::string reasoningCacheKey(const ProviderSelection& selection, std::optional<AuthMethod> method) {
+    return nlohmann::json::array({selection.provider, selection.model, method ? authMethodName(*method) : ""}).dump();
+}
+
+std::optional<std::vector<std::string>> ProviderConnections::cachedReasoningLevels(const ProviderSelection& selection) const {
+    const auto key = reasoningCacheKey(selection, activeAuthMethod(selection.provider));
+    std::lock_guard lock(reasoningMutex);
+    const auto entry = reasoningLevels.find(key);
+    if (entry == reasoningLevels.end()) return std::nullopt;
+    return entry->second;
+}
+
+std::vector<std::string> ProviderConnections::loadReasoningLevels(const ProviderSelection& selection) {
+    const auto key = reasoningCacheKey(selection, activeAuthMethod(selection.provider));
+    {
+        std::lock_guard lock(reasoningMutex);
+        if (const auto entry = reasoningLevels.find(key); entry != reasoningLevels.end()) return entry->second;
+    }
+    auto levels = create(selection.provider)->getReasoningEfforts(selection.model);
+    {
+        std::lock_guard lock(reasoningMutex);
+        reasoningLevels[key] = levels;
+    }
+    if (!reasoningCache.empty()) {
+        try { mcp::JsonFile(reasoningCache).update([&](auto& data) { data[key] = levels; }); }
+        catch (const std::exception&) { /* The in-memory cache remains usable. */ }
+    }
+    return levels;
+}
 
 ProviderSelection ProviderConnections::selection() const {
     const auto data = readPrivateJson(config);
