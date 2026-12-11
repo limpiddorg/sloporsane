@@ -39,7 +39,7 @@
 .chat-workspace:enabled:hover, .chat-workspace:focus-visible { text-decoration: underline; }
 .message-turn-actions { display: flex; flex: none; gap: var(--space-1); }
 .message-turn-actions .icon-control, .composer-location .redo-turn { flex: none; width: var(--control-height-compact); height: var(--control-height-compact); min-height: var(--control-height-compact); color: var(--color-text-secondary); }
-.chat-context-usage { color: var(--color-text-secondary); opacity: 0.6; font-size: var(--text-metadata); line-height: var(--leading-metadata); white-space: nowrap; text-align: center; }
+.chat-context-usage { color: var(--color-text-primary); font-size: var(--text-subsection); font-weight: var(--font-weight-semibold); line-height: var(--leading-subsection); white-space: nowrap; text-align: center; }
 .chat-composer textarea { display: block; width: 100%; min-height: var(--composer-min-height); max-height: var(--composer-max-height); resize: none; field-sizing: content; color: var(--color-text-primary); background: transparent; padding: var(--space-2) var(--space-3); border: 0; outline: none; font-size: var(--text-conversation); line-height: var(--leading-conversation); }
 .chat-composer textarea::placeholder { color: var(--color-text-secondary); }
 .chat-composer-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--space-3); min-width: 0; }
