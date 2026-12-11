@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "change_diff.hpp"
+#include "preparation_deadline.hpp"
 
 struct GitSnapshotId {
     std::string tree;
@@ -35,11 +36,11 @@ struct GitSnapshotEntry {
 // No permissions are granted by this component.
 class GitSnapshot {
 public:
-    static std::optional<std::filesystem::path> discover(const std::filesystem::path& directory);
-    explicit GitSnapshot(const std::filesystem::path& directory);
-    GitSnapshot(const std::filesystem::path& directory, const std::filesystem::path& objectStorage);
-    static GitSnapshot archive(const std::filesystem::path& formerRoot);
-    static GitSnapshot directory(const std::filesystem::path& directory, const std::filesystem::path& objectStorage);
+    static std::optional<std::filesystem::path> discover(const std::filesystem::path& directory, const PreparationDeadline& deadline = {});
+    explicit GitSnapshot(const std::filesystem::path& directory, PreparationDeadline deadline = {});
+    GitSnapshot(const std::filesystem::path& directory, const std::filesystem::path& objectStorage, PreparationDeadline deadline = {});
+    static GitSnapshot archive(const std::filesystem::path& formerRoot, PreparationDeadline deadline = {});
+    static GitSnapshot directory(const std::filesystem::path& directory, const std::filesystem::path& objectStorage, PreparationDeadline deadline = {});
     // Prepare and journal these trees before restore(..., true) for resumable import.
     std::pair<GitSnapshotId, GitSnapshotId> prepareImport(const GitSnapshotId& before, const GitSnapshotId& after) const;
     std::pair<GitSnapshotId, GitSnapshotId> contributionTrees(const GitSnapshotId& before, const GitSnapshotId& after,
@@ -68,6 +69,7 @@ private:
     using Files = std::map<std::filesystem::path, GitSnapshotFile>;
     std::filesystem::path worktree;
     std::filesystem::path storage;
+    PreparationDeadline deadline;
     bool directoryOnly = false;
     bool excludeInternalData = false;
     std::string git(const std::vector<std::string>& arguments, const std::optional<std::filesystem::path>& input = {},

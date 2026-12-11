@@ -4,18 +4,28 @@
 
 The daemon owns `snapshots/git_snapshot.hpp/.cpp` and `snapshots/turn_files.hpp/.cpp`.
 Textual `/undo` removes the last user turn, including AI responses, tool results,
-and checkpoints/recaps appended after that user message. It restores the affected
-files and returns the original user text and captured images to the composer.
+and checkpoints/recaps appended after that user message. It restores journaled
+file edits and returns the original user text and captured images to the composer.
 `/redo` restores the archived messages and file states, without executing the
 model or tools again. Multiple turns can be navigated; sending a new user message
 discards the redo branch. Model/reasoning/context-limit preferences are unchanged.
 
 Commands require an idle principal and no running BTW conversation. Gracefully
-cancelled and failed executions finalize their snapshots too. Old turns without
-snapshot records are refused, rather than removing messages without restoring files.
+cancelled and failed executions finalize their undo records too. Historical turns
+with Git snapshots still use those records. Old turns without undo records are
+refused, rather than removing messages without restoring files.
 
-Git snapshots are captured on workers before accepting a turn, after each editing
-tool or Bash execution, and once more after execution has drained. `before` stays
+Sane Discussion and read-only Implement planning record history without file
+checkpoints. Slop Discussion journals observed file changes from `write`, `edit`,
+and `apply_patch`, including allowed approved replays and partial tool outcomes.
+It captures only the tools' affected paths before and after each edit. Bash file
+effects are not restored. If Bash or another writer breaks edit continuity or
+changes an expected file state, navigation refuses the conflict without publishing
+file or history changes.
+
+In Implement execution, Git snapshots are captured on workers before accepting a
+turn, after each editing tool or Bash execution, and once more after execution has
+drained. `before` stays
 fixed; the persisted `after` field is the latest verified **current** state, even
 when the turn has not finished (`complete=false`). Initially both point to the
 same snapshot. Before an operation starts, `after` is cleared durably, so a crash
@@ -25,9 +35,9 @@ on failure, timeout and cancellation. Failed captures leave the state unverified
 
 The runtime has no snapshot implementation: an optional
 `FileMutationHandler` hook wraps `write`, `edit`, and `apply_patch`, after permission
-and revalidation, under the existing mutation mutex. The daemon uses it to save
+and revalidation, under the existing mutation mutex. In Implement the daemon uses it to save
 before/after file states for ignored files, files outside Git and non-Git workspaces.
-Partial tool failures are recorded with their observed outcome. Bash captures
+Partial tool failures are recorded with their observed outcome. In Implement, Bash captures
 before/after states only for fallback paths already journaled in the current turn,
 so interleaved command changes preserve continuity. Other fallback paths remain
 untracked by Bash; changes outside the hooks still cause continuity conflicts.
@@ -106,9 +116,10 @@ resuming restores it. Pull requests trigger no automatic switch or special warni
 These worktrees are durable user workspaces, not Implement's disposable checkouts
 or sandboxes; SOS does not remove them automatically.
 
-An undo turn crossing workspaces retains each root's before/after trees. All roots
-are conflict-checked before restoring files; paths are never rebased onto the
-new workspace. `/undo` and `/redo` restore file/history states, not Git branches,
+A Discussion turn crossing workspaces retains the original absolute paths of
+journaled edits. Historical snapshot-backed turns retain each root's before/after
+trees. Affected paths are conflict-checked before restoring files and never rebased
+onto the new workspace. `/undo` and `/redo` restore file/history states, not Git branches,
 commits, worktree creation or the active workspace selection. A failed switch
 can leave a newly created Git worktree available for inspection/retry; no user
 files are removed to clean it up. Implement still creates its own isolated checkout
@@ -116,6 +127,13 @@ and imports each human validation into the selected agent workspace, not the
 original source repository checkout.
 
 ## Isolated implementation
+
+Manual and Auto plan starts show `Preparing workspace` while SOS prepares the
+initial isolated checkout. Source discovery, checkout setup, copying and baseline
+capture share a single 60-second deadline. Planning and subsequent construction
+do not use that deadline. On timeout, Implement does not start the first step;
+the plan remains available, and preparation can be retried after the previous
+worker has stopped. There is no new workspace size or file-count quota.
 
 `ImplementationWorktree` creates a linked checkout under
 `$XDG_DATA_HOME/sos/worktrees/<implementation-id>/`, outside the user's workspace.

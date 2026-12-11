@@ -321,7 +321,7 @@ class ImplementationStepView(StableScroll):
         if self.display and self.preparing:
             self.frame += 1
             spinner = "|/-\\"[self.frame % 4]
-            self.preparation.update(Text(f"Preparing implementation... {spinner}", style=MISC_MD))
+            self.preparation.update(Text(f"{self.preparation_label}... {spinner}", style=MISC_MD))
         if self.active is not None and self.display and not self.active.compacting:
             self.frame += 1
             self.active.toggle.set_spinner(self.frame)
@@ -393,7 +393,8 @@ class ImplementationStepView(StableScroll):
                 len(part.get("activity", [])),)
         return (index, plan["title"], plan["objective"], tuple(p["title"] for p in plan["substeps"]),
                 tuple(segment["revision"] for segment in built.get("construction_history", [])),
-                built.get("display_revision", 0), built.get("preparing", False), running, can_resume, can_cancel,
+                built.get("display_revision", 0), built.get("preparing", False), built.get("preparing_workspace", False),
+                running, can_resume, can_cancel,
                 part_signature(built["whole"]), tuple(part_signature(p) for p in built["substeps"]),
                 part_signature(built.get("validation", {})))
 
@@ -406,6 +407,9 @@ class ImplementationStepView(StableScroll):
         self.overview.update(overview)
         self.active = None
         self.preparing = running and built.get("preparing", False)
+        self.preparation_label = "Preparing workspace" if built.get("preparing_workspace") else "Preparing implementation"
+        if self.preparing:
+            self.preparation.update(Text(f"{self.preparation_label}...", style=MISC_MD))
         self.preparation.display = self.preparing
         parts = built["substeps"]
         done, total = substep_progress(parts)

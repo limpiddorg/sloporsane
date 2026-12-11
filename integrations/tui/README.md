@@ -340,8 +340,9 @@ double Escape cancels. Failure/cancellation retains previous context. Manual
 
 When known model limits allow the safety reserve, the daemon also compacts
 automatically before a model call too close to the ceiling. The same drawer
-appears; the turn stays active and work resumes after summary, preserving the
-current turn and its tool calls/results. Escape also cancels this generation.
+appears; the turn stays active and work resumes after summary. Older exchanges
+within a long current turn may also be summarized, without changing the displayed
+history or replaying tools. Escape also cancels this generation.
 Drafts remain editable and are not sent automatically.
 
 ### Markdown and tools

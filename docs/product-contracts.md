@@ -343,6 +343,12 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   most three attempts per synthesis (initial call and two size corrections), keeping the
   shortest candidate. If still too long, truncate at a UTF-8 boundary with a warning;
   never discard original history or hide provider failures/cancellation.
+- Automatic compaction may summarize completed work within the active turn and
+  resume it without a new user message or replaying tools. Keep up to 5% of the
+  effective input window (floor: 2,000 tokens) from that turn, prioritizing the
+  user's request, then the newest whole tool batches. Cropping a request affects
+  model context only. Aim for 80% of the trigger threshold after compaction;
+  missing the target does not block continuation below the trigger threshold.
 - Display `Compaction` and its spinner without a counter on the initial call of each
   chunk or merge. Only size corrections show `2 / 3` or `3 / 3`, without a bullet or
   the word `Attempt`. Ordinary chunk/merge calls do not increase the retry counter.

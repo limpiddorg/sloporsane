@@ -72,9 +72,22 @@ SessionInfo implementationInfo(const SessionInfo& discussion, const Implementati
 }
 }
 
-SessionRegistry::SessionRegistry(fs::path directory, SessionAgentFactory factory)
-    : directory(fs::absolute(directory)), factory(std::move(factory)) {
+SessionRegistry::SessionRegistry(fs::path directory, SessionAgentFactory factory, CheckoutPreparationSettings checkout)
+    : directory(fs::absolute(directory)), factory(std::move(factory)), checkout(std::move(checkout)) {
     fs::create_directories(this->directory);
+}
+
+void SessionRegistry::requireCheckoutIdle(const std::string& id) const {
+    if (const auto found = checkoutPreparations.find(id); found != checkoutPreparations.end() && !found->second.expired())
+        throw std::logic_error("Workspace preparation is still stopping. Try again shortly.");
+}
+
+std::shared_ptr<std::atomic<bool>> SessionRegistry::claimCheckoutPreparation(const std::string& id) {
+    std::erase_if(checkoutPreparations, [](const auto& item) { return item.second.expired(); });
+    requireCheckoutIdle(id);
+    auto cancellation = std::make_shared<std::atomic<bool>>(false);
+    checkoutPreparations[id] = cancellation;
+    return cancellation;
 }
 
 std::shared_ptr<Session> SessionRegistry::create(SessionInfo info) {

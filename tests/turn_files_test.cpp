@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdlib>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -56,6 +57,69 @@ protected:
         return ctx;
     }
 };
+
+TEST_F(TurnFilesTest, ExplicitJournalRestoresOnlyChangedPathsAcrossWorkspaces) {
+    gitInit();
+    ASSERT_EQ(::mkfifo((workspace / "unsupported").c_str(), 0600), 0);
+    write("unchanged", "same");
+    write("deleted", "original\n");
+    const auto second = root / "second";
+    fs::create_directory(second);
+    ASSERT_EQ(core::runProcess("git", {"init", "--template="}, second).exitCode, 0);
+    ASSERT_EQ(::mkfifo((second / "unsupported").c_str(), 0600), 0);
+    TurnFiles files(store, TurnFiles::Policy::ExplicitFiles);
+    begin(files);
+    const auto ctx = context(files);
+    WriteTool{}.execute({{"filePath", "unchanged"}, {"content", "same"}}, ctx);
+    EXPECT_TRUE(SessionJournal(store).navigationTurn(false)->edits.empty());
+    ApplyPatchTool{}.execute({{"patchText", "*** Begin Patch\n*** Delete File: deleted\n*** Add File: added\n+new\n*** End Patch"}}, ctx);
+    files.switchWorkspace(second, second);
+    EXPECT_THROW(files.mutate({second / "added"}, [&] {
+        const auto pending = SessionJournal(store).navigationTurn(false);
+        EXPECT_FALSE(pending->edits.back().complete);
+        fs_tools::writeText(second / "added", "partial");
+        throw std::runtime_error("partial edit");
+    }), std::runtime_error);
+    BashTool{}.execute({{"command", "printf keep > bash-only; printf conflict > added"}, {"mainCommand", "printf"}}, ctx);
+    files.finish();
+    const auto stored = SessionJournal(store).navigationTurn(false);
+    ASSERT_TRUE(stored);
+    EXPECT_TRUE(stored->root.empty());
+    EXPECT_TRUE(stored->workspaces.empty());
+    EXPECT_EQ(stored->edits.size(), 3u);
+    EXPECT_THROW(TurnFiles::navigate(store, false), std::runtime_error);
+    EXPECT_EQ(SessionJournal(store).count(), 2);
+    EXPECT_EQ(read("added"), "conflict");
+    EXPECT_FALSE(fs::exists(workspace / "deleted"));
+    EXPECT_EQ(fs_tools::readText(second / "added"), "partial");
+
+    write("added", "new\n");
+    TurnFiles::navigate(store, false);
+    EXPECT_EQ(read("deleted"), "original\n");
+    EXPECT_FALSE(fs::exists(workspace / "added"));
+    EXPECT_FALSE(fs::exists(second / "added"));
+    EXPECT_EQ(read("bash-only"), "keep");
+    TurnFiles::navigate(store, true);
+    EXPECT_FALSE(fs::exists(workspace / "deleted"));
+    EXPECT_EQ(read("added"), "new\n");
+    EXPECT_EQ(fs_tools::readText(second / "added"), "partial");
+    EXPECT_EQ(read("bash-only"), "keep");
+}
+
+TEST_F(TurnFilesTest, ExplicitJournalKeepsBashOnlyTurnsNavigableWithoutRestoringFiles) {
+    gitInit();
+    TurnFiles files(store, TurnFiles::Policy::ExplicitFiles);
+    begin(files);
+    BashTool{}.execute({{"command", "printf keep > bash-only"}, {"mainCommand", "printf"}}, context(files));
+    files.finish();
+    EXPECT_TRUE(SessionJournal(store).navigationTurn(false)->edits.empty());
+    TurnFiles::navigate(store, false);
+    EXPECT_EQ(SessionJournal(store).count(), 1);
+    EXPECT_EQ(read("bash-only"), "keep");
+    TurnFiles::navigate(store, true);
+    EXPECT_EQ(SessionJournal(store).count(), 2);
+    EXPECT_EQ(read("bash-only"), "keep");
+}
 
 TEST_F(TurnFilesTest, GitCurrentIsPersistedAfterEachEditingToolWithoutFinishingTurn) {
     gitInit();

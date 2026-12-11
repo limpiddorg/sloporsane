@@ -11,6 +11,11 @@
 #include <span>
 
 namespace {
+TurnFiles::Policy undoPolicy(ExecutionMode mode, ImplementationPhase phase) {
+    if (phase == ImplementationPhase::EXECUTION) return TurnFiles::Policy::GitSnapshot;
+    return mode == ExecutionMode::SLOP ? TurnFiles::Policy::ExplicitFiles : TurnFiles::Policy::HistoryOnly;
+}
+
 std::uint64_t now() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
@@ -451,14 +456,13 @@ std::optional<Conversation> Session::compactBeforeGeneration(const CompactionCon
     emit({AgentEventType::COMPACTION_STARTED, {}, {}});
     try {
         CompactionService service;
-        auto result = service.compact(context.conversation, provider, info, id, cancelled,
-            CompactionService::recentBudget(context.model.contextLimit), true, [&emit](std::size_t attempt) {
+        auto result = service.compactAutomatically(context, provider, info, id, cancelled, [&emit](std::size_t attempt) {
                 AgentEvent event{AgentEventType::COMPACTION_PROGRESS, {}, {}};
                 event.compactionAttempt = attempt;
                 emit(std::move(event));
             });
         if (service.needCompaction({result.conversation, context.model, context.tools}))
-            throw std::runtime_error("Context still exceeds the compaction threshold; shorten the current request or tool results");
+            throw std::runtime_error("Context still exceeds the compaction threshold after summarizing the current turn; use a larger context budget or start a new session");
         core::checkCancellation(cancelled);
         auto persisted = std::make_shared<std::promise<void>>();
         auto saved = persisted->get_future();
@@ -640,7 +644,7 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
     constructionTurn = phase == ImplementationPhase::EXECUTION;
     completedImplementation.reset();
     if (!preparedTurn) {
-        turnFiles = std::make_shared<TurnFiles>(directory);
+        turnFiles = std::make_shared<TurnFiles>(directory, undoPolicy(mode, phase));
         preparedTurn = turnFiles->prepare(state.info.executionDirectory(), permissionRoot);
     }
     preparedTurn->start = messageCount();
@@ -872,11 +876,16 @@ asio::awaitable<void> Session::finishExecution() {
     if (agentReady()) state.discussionAgent->setContextPreparation({});
 }
 
-asio::awaitable<void> Session::prepareTurn() {
+asio::awaitable<void> Session::prepareTurn(ExecutionMode mode, ImplementationPhase phase) {
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
     if (executing) throw std::logic_error("Wait for execution before preparing a turn");
     if (journal->navigationPending()) throw std::runtime_error("Finish the pending /undo or /redo first");
-    turnFiles = std::make_shared<TurnFiles>(directory);
+    const auto policy = undoPolicy(mode, phase);
+    turnFiles = std::make_shared<TurnFiles>(directory, policy);
+    if (policy != TurnFiles::Policy::GitSnapshot) {
+        preparedTurn = turnFiles->prepare(state.info.executionDirectory(), permissionRoot);
+        co_return;
+    }
     auto job = std::async(std::launch::async, [files = turnFiles, workspace = state.info.executionDirectory(), root = permissionRoot] {
         return files->prepare(workspace, root);
     });

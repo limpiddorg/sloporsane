@@ -382,8 +382,9 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(history).to_have_attribute('aria-busy', 'false')
                     for target in ('Saved message 10', 'Saved message 0'):
                         await history.focus()
-                        # Home scrolls asynchronously. PageUp during that motion can
-                        # cancel it before reaching the boundary that loads the page.
+                        # Exercise the keyboard boundary even when Chromium defers
+                        # or skips the native scroll animation after a page swap.
+                        await history.evaluate('node => { node.scrollTop = 0; }')
                         await history.press('Home')
                         await expect(page.get_by_text(target, exact=True)).to_be_attached()
                         await expect(history).to_have_attribute('aria-busy', 'false')

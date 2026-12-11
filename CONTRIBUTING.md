@@ -363,7 +363,7 @@ The summary is an assistant message carrying a `compaction` checkpoint with the
 retained recent message IDs and session mode. The synthetic user request before
 this summary exists only in the active context.
 
-Selection preserves complete turns, without separating tool calls from their
+Manual selection preserves complete turns, without separating tool calls from their
 results. The recent budget is estimated at one token per four JSON bytes, using
 25% of the model's context limit capped at 30,000 tokens, with no floor, or 8,000
 if the limit is unknown. At least the oldest turn is summarized. Tool results
@@ -411,15 +411,23 @@ Only a successfully fetched catalog without a declaration results in an unknown
 capability. Codex-specific thresholds do not replace our reserve policy.
 OpenAI API-key access still has no known limit, without inventing model capabilities.
 
-If needed, the session summarizes using the current turn's provider, without
-tools, and always preserves the last complete turn, even beyond the retention
-budget. Additions are already saved locally but have not yet been sent to the
-model. After the checkpoint is saved on the Asio thread, the worker activates
-the new context and resumes the flow without a synthetic "Continue" message.
-It does not recursively compact the summarizer. If no earlier history can be
-summarized, generation fails, or the new context still exceeds the estimated
-threshold, the turn fails without activating the summary. This version does not
-automatically recover from context errors returned by the provider.
+Automatic compaction retains up to 5% of the effective input window from the current
+turn, with a 2,000-token floor, independently of the summary's budget. Keep the
+request first, then whole assistant responses and their tool results from newest
+to oldest, stopping at the first batch that does not fit. If the request itself
+does not fit, prefer its text to attached images; if needed, keep the start and end
+with an omission marker. This projection affects only model context. Omitted
+exchanges, including completed work on the first turn, can feed the summary.
+Selection of older whole turns aims for at most 80% of the trigger threshold,
+including required context, tool definitions and a summary allowance. This is a
+target, not a second rejection threshold.
+
+The session summarizes using the current turn's provider, without tools. After
+the checkpoint is saved on the Asio thread, the worker resumes the same turn
+without an extra user message or replaying tools. It does not recursively compact
+the summarizer. If summarization fails or the new context still exceeds the
+trigger threshold, the turn fails without activating the summary. This version
+does not automatically recover from context errors returned by the provider.
 
 Saving the checkpoint precedes activation. Failure and cancellation delete no
 messages and activate no partial summary. Cancellation and connection closure

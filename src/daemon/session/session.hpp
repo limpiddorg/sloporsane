@@ -91,7 +91,7 @@ public:
     nlohmann::json manualApprovalStates() const;
     std::vector<nlohmann::json> manualActions() const;
     asio::awaitable<void> finishExecution();
-    asio::awaitable<void> prepareTurn();
+    asio::awaitable<void> prepareTurn(ExecutionMode mode, ImplementationPhase phase = ImplementationPhase::PLANNING);
     asio::awaitable<Message> navigate(bool redo);
 
 private:

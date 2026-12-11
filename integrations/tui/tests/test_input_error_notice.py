@@ -64,8 +64,9 @@ class InputErrorNoticeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_position_requests_are_coalesced_and_hidden_notice_does_no_work(self):
         await self.app.show_input_error("Startup warning")
-        await self.pilot.pause()
         notice = self.app.screen.query_one(InputErrorNotice)
+        notice.hide_timer.stop()
+        await wait_until(self.pilot, lambda: not notice.reposition_pending, "initial notice reposition to finish")
         with patch.object(notice, "call_after_refresh", return_value=True) as schedule:
             for _ in range(10):
                 notice.schedule_reposition()

@@ -91,12 +91,12 @@ TEST(CompactionTest, ProgressCountsCorrectionsAndResetsPerCompaction) {
         EXPECT_EQ(provider.inputs.size() + 1, attempt);
         attempts.push_back(attempt);
     };
-    CompactionService{}.compact(history(), provider, SessionInfo{}, "checkpoint", {}, 30000, false, progress);
+    CompactionService{}.compact(history(), provider, SessionInfo{}, "checkpoint", {}, 30000, progress);
     EXPECT_EQ(attempts, (std::vector<std::size_t>{1, 2}));
     attempts.clear();
     provider.inputs.clear();
     provider.answers = {"Short summary"};
-    CompactionService{}.compact(history(), provider, SessionInfo{}, "next", {}, 30000, false, progress);
+    CompactionService{}.compact(history(), provider, SessionInfo{}, "next", {}, 30000, progress);
     EXPECT_EQ(attempts, (std::vector<std::size_t>{1}));
 }
 
@@ -304,7 +304,7 @@ TEST(CompactionTest, OrdinaryCompactionChunksLargeInputsAndLimitsEachSynthesisTo
     SummaryProvider provider;
     provider.answers = {std::string(9000, 'x')}; // Never cooperates with any reduction request.
     std::vector<std::size_t> attempts;
-    auto result = CompactionService{}.compact(conversation, provider, SessionInfo{}, "checkpoint", {}, 0, false,
+    auto result = CompactionService{}.compact(conversation, provider, SessionInfo{}, "checkpoint", {}, 0,
         [&](std::size_t attempt) { attempts.push_back(attempt); });
     const auto& text = std::get<TextContent>(result.summary.content.front()).text;
     EXPECT_LE(text.size(), 2000 * 4);
@@ -329,7 +329,7 @@ TEST(CompactionTest, NaturalChunkAndMergeCallsAlwaysReportFirstAttempt) {
     conversation.append(Message{"large", MessageRole::USER, {TextContent{std::string(250000, 'a')}}});
     SummaryProvider provider;
     std::vector<std::size_t> attempts;
-    CompactionService{}.compact(conversation, provider, SessionInfo{}, "checkpoint", {}, 0, false,
+    CompactionService{}.compact(conversation, provider, SessionInfo{}, "checkpoint", {}, 0,
         [&](std::size_t attempt) { attempts.push_back(attempt); });
     ASSERT_GT(attempts.size(), 1);
     EXPECT_EQ(attempts.size(), provider.inputs.size());
@@ -389,14 +389,14 @@ TEST(CompactionTest, ExecutionPhaseSurvivesCompactionBeforeTheCurrentRequestAndR
     conversation.append(phase);
     conversation.append({"current", MessageRole::USER, {TextContent{"Build and validate this step"}}});
     SummaryProvider provider;
-    auto result = CompactionService{}.compact(conversation, provider, SessionInfo{}, "checkpoint", {}, 0, true);
+    auto result = CompactionService{}.compactAutomatically({conversation, {"model", 32768}}, provider, SessionInfo{}, "checkpoint", {});
     EXPECT_EQ(result.conversation.getMessages().back().id, phase.id);
     EXPECT_EQ(result.summary.compaction->retainedMessageIds, (std::vector<std::string>{phase.id, "current"}));
     auto restored = CompactionService::restore(conversation.getMessages(), result.summary);
     EXPECT_EQ(json(restored.getMessages().back()), json(phase));
     EXPECT_NE(std::get<TextContent>(restored.getMessages()[restored.getMessages().size() - 2].content[0]).text.find("Current execution mode: sane"), std::string::npos);
     restored.append({"next", MessageRole::USER, {TextContent{"Continue validation"}}});
-    const auto repeated = CompactionService{}.compact(restored, provider, SessionInfo{}, "again", {}, 0, true);
+    const auto repeated = CompactionService{}.compactAutomatically({restored, {"model", 32768}}, provider, SessionInfo{}, "again", {});
     EXPECT_EQ(json(repeated.conversation.getMessages().back()), json(phase));
 }
 
@@ -412,13 +412,13 @@ TEST(CompactionTest, LatestReviewOrPlanningPhaseOverridesHistoricalExecutionAfte
         conversation.append(phase);
         conversation.append({"question", MessageRole::USER, {TextContent{"Inspect the result"}}});
         SummaryProvider provider;
-        auto result = CompactionService{}.compact(conversation, provider, SessionInfo{}, "checkpoint", {}, 0, true);
+        auto result = CompactionService{}.compactAutomatically({conversation, {"model", 32768}}, provider, SessionInfo{}, "checkpoint", {});
         EXPECT_EQ(json(result.conversation.getMessages().back()), json(phase));
         for (const auto& message : result.conversation.getMessages()) EXPECT_NE(message.id, "implementation_phase_build_1");
         result.conversation.append({"implementation_phase_plan_3", MessageRole::SYSTEM,
             {TextContent{prompts::implementationPhaseAnnouncement(ImplementationPhase::PLANNING)}}});
         result.conversation.append({"plan", MessageRole::USER, {TextContent{"Discuss the plan"}}});
-        result = CompactionService{}.compact(result.conversation, provider, SessionInfo{}, "next", {}, 0, true);
+        result = CompactionService{}.compactAutomatically({result.conversation, {"model", 32768}}, provider, SessionInfo{}, "next", {});
         EXPECT_EQ(result.conversation.getMessages().back().id, "implementation_phase_plan_3");
     }
 }
@@ -473,16 +473,51 @@ TEST(CompactionTest, LocalEstimateIncludesSystemToolsAndIgnoresDisplayMetadata) 
     EXPECT_GE(CompactionService::estimateTokens({conversation, model}), base + 1000);
 }
 
-TEST(CompactionTest, AutomaticCompactionPreservesCurrentTurnEvenWithZeroRetentionBudget) {
+TEST(CompactionTest, AutomaticCompactionPreservesCurrentTurnWhenItFits) {
     SummaryProvider provider;
-    auto result = CompactionService{}.compact(history(), provider, SessionInfo{}, "auto", {}, 0, true);
+    auto conversation = history();
+    auto result = CompactionService{}.compactAutomatically({conversation, {"model", 32768}}, provider, SessionInfo{}, "auto", {});
     EXPECT_EQ(result.summary.compaction->retainedMessageIds, (std::vector<std::string>{"e", "f", "g", "h"}));
     EXPECT_EQ(provider.input.dump().find("Recent request"), std::string::npos);
     EXPECT_NE(result.conversation.getProviderFormat().dump().find("recent_call"), std::string::npos);
-    Conversation first(ProviderFormat::OPENAI_RESPONSES);
-    first.append(Message{"s", MessageRole::SYSTEM, {TextContent{"System"}}});
-    first.append(Message{"u", MessageRole::USER, {TextContent{"Only turn"}}});
-    EXPECT_THROW(CompactionService{}.compact(first, provider, SessionInfo{}, "auto", {}, 0, true), std::runtime_error);
+}
+
+TEST(CompactionTest, AutomaticCompactionKeepsOnlyTheNewestWholeToolBatchesThatFit) {
+    Conversation conversation(ProviderFormat::OPENAI_RESPONSES);
+    conversation.append({"system", MessageRole::SYSTEM, {TextContent{"Harness"}}});
+    conversation.append({"user", MessageRole::USER, {TextContent{"Current request"}}});
+    const auto addBatch = [&](const std::string& id, const std::string& output) {
+        conversation.append({id, MessageRole::ASSISTANT, {
+            ToolCallContent{id + "1", "read", json::object()}, ToolCallContent{id + "2", "read", json::object()}}});
+        conversation.append({id + "1", MessageRole::TOOL, {ToolResultContent{id + "1", output, false}}});
+        conversation.append({id + "2", MessageRole::TOOL, {ToolResultContent{id + "2", "small", false}}});
+    };
+    addBatch("older", "Older batch");
+    addBatch("large", "Oversized batch " + std::string(12000, 'x'));
+    addBatch("newest", "Newest batch " + std::string(7300, 'y'));
+    SummaryProvider provider;
+    const ModelInfo model{"model", 200000, 32768};
+    const auto result = CompactionService{}.compactAutomatically({conversation, model}, provider, SessionInfo{}, "auto", {});
+    EXPECT_EQ(result.summary.compaction->retainedMessageIds, (std::vector<std::string>{"user", "newest", "newest1", "newest2"}));
+    const auto transcript = provider.input.dump();
+    EXPECT_NE(transcript.find("[Active request:"), std::string::npos);
+    EXPECT_NE(transcript.find("Older batch"), std::string::npos);
+    EXPECT_NE(transcript.find("Oversized batch"), std::string::npos);
+    EXPECT_EQ(transcript.find("Newest batch"), std::string::npos);
+}
+
+TEST(CompactionTest, AutomaticCompactionReservesRoomBelowTheTriggerWhenSelectingOlderTurns) {
+    Conversation conversation(ProviderFormat::OPENAI_RESPONSES);
+    conversation.append({"system", MessageRole::SYSTEM, {TextContent{"Harness"}}});
+    conversation.append({"oldest", MessageRole::USER, {TextContent{"Oldest turn"}}});
+    conversation.append({"recent", MessageRole::USER, {TextContent{std::string(18000, 'x')}}});
+    conversation.append({"current", MessageRole::USER, {TextContent{"Current request"}}});
+    const ModelInfo model{"model", 32768};
+    const std::vector<ToolDefinition> tools{{"read", std::string(36000, 'd'), json::object()}};
+    SummaryProvider provider;
+    const auto result = CompactionService{}.compactAutomatically({conversation, model, tools}, provider, SessionInfo{}, "auto", {});
+    EXPECT_EQ(result.summary.compaction->retainedMessageIds, (std::vector<std::string>{"current"}));
+    EXPECT_LT(CompactionService::estimateTokens({result.conversation, model, tools}), 13107);
 }
 
 TEST(CompactionTest, SummarizesOnlyTheHeadWithoutToolsAndKeepsCompleteRecentTurns) {

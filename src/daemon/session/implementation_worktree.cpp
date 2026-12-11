@@ -26,12 +26,15 @@ ImplementationWorktree::ImplementationWorktree(const fs::path& directory, GitPro
     branch = state.at("branch"); head = state.at("head");
     privateRepository = state.at("private_repository").get<std::string>();
     ready = state.at("ready"); closed = state.at("closed");
+    pendingBaseline = state.value("pending_baseline", "");
+    recoveryTip = state.value("recovery_tip", "");
 }
 
 void ImplementationWorktree::save() {
     const auto value = Json{{"version", 1}, {"root", root.string()}, {"workspace", workspace.string()},
         {"worktree", worktree.string()}, {"private_repository", privateRepository.string()},
-        {"branch", branch}, {"head", head}, {"ready", ready}, {"closed", closed}}.dump();
+        {"branch", branch}, {"head", head}, {"ready", ready}, {"closed", closed},
+        {"pending_baseline", pendingBaseline}, {"recovery_tip", recoveryTip}}.dump();
     SessionDatabase::Statement write(db, "INSERT INTO checkout(id,payload) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload");
     write.bind(1, value); write.step();
 }
@@ -52,13 +55,16 @@ std::string ImplementationWorktree::git(const fs::path& cwd, const std::vector<s
     core::ProcessOptions options;
     // Large checkout cleanup and object transfers can exceed the generic timeout.
     options.timeout = std::chrono::minutes(10);
+    options.timeout = preparation.timeout(options.timeout);
     const auto directory = usePrivateRepository ? privateRepository.parent_path() : cwd;
     const auto result = runGitProcess ? runGitProcess(args, directory, options) :
-        core::runProcess("/usr/bin/env", args, directory, {}, {}, options);
+        core::runProcess("/usr/bin/env", args, directory,
+            preparation.active() ? std::function<void()>([this] { preparation.check(); }) : std::function<void()>{}, {}, options);
+    preparation.check();
     if ((result.exitCode != 0 && result.exitCode != allowedExitCode) || result.stopped || result.timedOut) {
         auto operation = arguments.empty() ? std::string("unknown") : arguments.front();
         if (operation == "worktree" && arguments.size() > 1) operation += " " + arguments[1];
-        const auto reason = result.timedOut ? "timed out after 600 seconds" : result.stopped ? "stopped" :
+        const auto reason = result.timedOut ? "timed out after " + std::to_string(options.timeout.count()) + " ms" : result.stopped ? "stopped" :
             "exited with code " + std::to_string(result.exitCode);
         throw std::runtime_error("Implementation Git " + operation + " " + reason +
             (result.error.empty() ? "" : ": " + result.error));
@@ -74,19 +80,31 @@ fs::path ImplementationWorktree::executionDirectory() const {
     return fs::canonical(worktree / workspace.lexically_relative(root));
 }
 
-fs::path ImplementationWorktree::start(const fs::path& original, const std::string& id) {
-    if (ready) return executionDirectory();
+fs::path ImplementationWorktree::start(const fs::path& original, const std::string& id, PreparationDeadline deadline) {
+    preparation = std::move(deadline);
+    struct ResetPreparation {
+        PreparationDeadline& value;
+        ~ResetPreparation() { value = {}; }
+    } reset{preparation};
+    preparation.check();
+    if (ready) {
+        const auto directory = executionDirectory();
+        preparation.check();
+        return directory;
+    }
     if (closed) throw std::logic_error("Implementation checkout is archived");
     if (root.empty()) initialize(original, id);
     save(); // Creation intent survives an interrupted worktree add.
     populate();
-    return executionDirectory();
+    const auto directory = executionDirectory();
+    preparation.check();
+    return directory;
 }
 
 void ImplementationWorktree::initialize(const fs::path& original, const std::string& id) {
     if (id.empty() || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != std::string::npos)
         throw std::invalid_argument("Invalid implementation identity");
-    const auto found = GitSnapshot::discover(original);
+    const auto found = GitSnapshot::discover(original, preparation);
     const auto originalRoot = found.value_or(fs::canonical(original));
     const auto revision = found ? git(*found, {"rev-parse", "--verify", "--quiet", "HEAD^{commit}"}, 1) : "";
     if (found && git(*found, {"rev-parse", "--show-object-format"}) != "sha1")
@@ -94,7 +112,8 @@ void ImplementationWorktree::initialize(const fs::path& original, const std::str
     const auto checkout = fs::weakly_canonical(PathResolution::worktreesDirectory() / id);
     const auto relative = checkout.lexically_relative(originalRoot);
     if (!relative.empty() && *relative.begin() != "..") throw std::runtime_error("Implementation storage must be outside the user repository");
-    if (fs::exists(checkout)) throw std::runtime_error("Implementation checkout path already exists; refusing to replace it");
+    if (fs::exists(fs::symlink_status(checkout)))
+        throw std::runtime_error("Implementation checkout path already exists; refusing to replace it");
     const auto name = "sos/" + id;
     if (found && !git(*found, {"for-each-ref", "--format=%(refname)", "refs/heads/" + name}).empty())
         throw std::runtime_error("Implementation branch already exists; refusing to replace it");
@@ -111,13 +130,44 @@ void ImplementationWorktree::initialize(const fs::path& original, const std::str
 
 bool ImplementationWorktree::registered() const {
     const auto listing = git(root, {"worktree", "list", "--porcelain"});
+    bool matchingPath = false;
     for (const auto& record : worktreeListingFields(listing)) {
-        if (record.starts_with("worktree ") && fs::path(record.substr(9)) == worktree) return true;
+        if (record.starts_with("worktree ")) {
+            if (matchingPath) break;
+            matchingPath = fs::path(record.substr(9)) == worktree;
+        } else if (matchingPath && record == "branch refs/heads/" + branch) return true;
     }
+    if (matchingPath) throw std::runtime_error("Implementation checkout registration no longer matches its branch");
     return false;
 }
 
+void ImplementationWorktree::recoverPreparation() {
+    const auto ref = "refs/heads/" + branch;
+    const auto tip = git(root, {"rev-parse", "--verify", "--quiet", ref}, 1);
+    const auto status = fs::symlink_status(worktree);
+    if (registered()) {
+        if ((fs::exists(status) && (!fs::is_directory(status) || fs::canonical(worktree) != worktree)) ||
+            tip.empty() || (tip != head && tip != pendingBaseline))
+            throw std::runtime_error("Implementation checkout ownership cannot be verified; refusing to replace it");
+        // Record the exact owned ref before removing its worktree. A retry can
+        // finish the ref deletion even if removal completed just before timeout.
+        recoveryTip = tip;
+        save();
+        git(root, {"worktree", "remove", "--force", worktree.string()});
+    } else if (fs::exists(status)) {
+        throw std::runtime_error("Unregistered implementation checkout path already exists; refusing to replace it");
+    }
+    if (!tip.empty()) {
+        if (tip != recoveryTip) throw std::runtime_error("Implementation branch ownership cannot be verified; refusing to replace it");
+        git(root, {"update-ref", "-d", ref, tip});
+    }
+    pendingBaseline.clear();
+    recoveryTip.clear();
+    save();
+}
+
 void ImplementationWorktree::populate() {
+    preparation.check();
     fs::create_directories(worktree.parent_path());
     fs::permissions(worktree.parent_path(), fs::perms::owner_all);
     if (!privateRepository.empty()) initializePrivateRepository();
@@ -127,24 +177,28 @@ void ImplementationWorktree::populate() {
         head = git(root, {"commit-tree", tree, "-m", "Empty implementation baseline"});
         save();
     }
-    if (registered()) git(root, {"worktree", "remove", "--force", worktree.string()});
-    // Only our recorded ref is touched, never the user's branch or index.
-    git(root, {"update-ref", "-d", "refs/heads/" + branch});
+    recoverPreparation();
     git(root, {"worktree", "add", "--no-checkout", "-b", branch, worktree.string(), head});
     fs::permissions(worktree, fs::perms::owner_all);
-    GitSnapshot execution(worktree);
+    GitSnapshot execution(worktree, preparation);
     execution.excludeInternalFiles();
-    auto source = privateRepository.empty() ? GitSnapshot(root, execution.storageDirectory()) :
-        GitSnapshot::directory(root, execution.storageDirectory());
+    auto source = privateRepository.empty() ? GitSnapshot(root, execution.storageDirectory(), preparation) :
+        GitSnapshot::directory(root, execution.storageDirectory(), preparation);
     source.copyTo(worktree);
     // Baseline the private copy, not the potentially changing source workspace.
     const auto initial = execution.capture();
-    const auto baseline = commit(initial.tree, head, "Initial workspace state");
+    const auto baseline = createCommit(initial.tree, head, "Initial workspace state");
     git(worktree, {"read-tree", baseline}); // Private worktree index only; no checkout filters/hooks.
-    head = baseline; ready = true; save();
+    pendingBaseline = baseline;
+    save();
+    git(root, {"update-ref", "refs/heads/" + branch, baseline, head});
+    git(root, {"update-ref", "refs/sos/" + branch.substr(4) + "/history", baseline});
+    preparation.check();
+    head = baseline; pendingBaseline.clear(); ready = true; save();
 }
 
 void ImplementationWorktree::initializePrivateRepository() {
+    preparation.check();
     fs::create_directories(privateRepository.parent_path());
     fs::permissions(privateRepository.parent_path(), fs::perms::owner_all);
     if (!fs::exists(privateRepository / "HEAD"))
@@ -162,15 +216,20 @@ void ImplementationWorktree::initializePrivateRepository() {
     excludes << ".sos/\n";
     excludes.close();
     if (!excludes) throw std::runtime_error("Cannot write private implementation exclusions");
+    preparation.check();
 }
 
-std::string ImplementationWorktree::commit(const std::string& tree, const std::string& parent, const std::string& label) {
-    const auto archive = GitSnapshot::archive(worktree);
+std::string ImplementationWorktree::createCommit(const std::string& tree, const std::string& parent, const std::string& label) {
+    const auto archive = GitSnapshot::archive(worktree, preparation);
     // Transfer raw snapshot objects without FETCH_HEAD or a user-index operation.
     git(root, {"fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules",
         (archive.storageDirectory() / "repo.git").string(),
         "refs/snapshots/" + tree + ":refs/sos/" + branch.substr(4) + "/trees/" + tree});
-    const auto revision = git(root, {"commit-tree", tree, "-p", parent, "-m", label});
+    return git(root, {"commit-tree", tree, "-p", parent, "-m", label});
+}
+
+std::string ImplementationWorktree::commit(const std::string& tree, const std::string& parent, const std::string& label) {
+    const auto revision = createCommit(tree, parent, label);
     git(root, {"update-ref", "refs/heads/" + branch, revision});
     git(root, {"update-ref", "refs/sos/" + branch.substr(4) + "/history", revision});
     return revision;
@@ -239,7 +298,11 @@ void ImplementationWorktree::import(std::size_t step, const TurnSnapshot& snapsh
 
 void ImplementationWorktree::close() {
     if (!exists() || closed) return;
-    if (registered()) git(root, {"worktree", "remove", "--force", worktree.string()});
-    git(root, {"update-ref", "-d", "refs/heads/" + branch});
+    if (!ready) {
+        if (privateRepository.empty() || fs::exists(privateRepository / "HEAD")) recoverPreparation();
+    } else {
+        if (registered()) git(root, {"worktree", "remove", "--force", worktree.string()});
+        git(root, {"update-ref", "-d", "refs/heads/" + branch});
+    }
     closed = true; save(); // Snapshot objects and refs/sos history remain pinned.
 }

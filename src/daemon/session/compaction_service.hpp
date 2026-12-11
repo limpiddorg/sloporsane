@@ -24,7 +24,9 @@ public:
     static std::optional<std::uint64_t> triggerBudget(const ModelInfo& model);
     CompactionResult compact(const Conversation& conversation, Provider& provider, const SessionInfo& info,
         const std::string& summaryId, core::CancellationCheck cancelled = {}, std::size_t recentTokenBudget = DEFAULT_RECENT_TOKENS,
-        bool preserveCurrentTurn = false, std::function<void(std::size_t)> progress = {}) const;
+        std::function<void(std::size_t)> progress = {}) const;
+    CompactionResult compactAutomatically(const CompactionContext& context, Provider& provider, const SessionInfo& info,
+        const std::string& summaryId, core::CancellationCheck cancelled, std::function<void(std::size_t)> progress = {}) const;
     static std::size_t recentBudget(std::optional<std::uint64_t> contextLimit);
     // Rebuild a checkpoint from the original messages referenced by its IDs.
     static Conversation restore(const std::vector<Message>& history, const Message& summary);
@@ -33,6 +35,10 @@ public:
     static ReviewConstructionSummary summarizeReviewConstruction(std::vector<std::string> previous,
         const std::vector<Message>& messages, const std::string& superseded, Provider& provider,
         const ProviderSelection& selection, core::CancellationCheck cancelled);
+private:
+    CompactionResult compact(const Conversation& conversation, Provider& provider, const SessionInfo& info,
+        const std::string& summaryId, core::CancellationCheck cancelled, std::size_t recentTokenBudget,
+        const std::function<void(std::size_t)>& progress, const CompactionContext* automatic) const;
 };
 
 #endif // SOS_COMPACTION_SERVICE_HPP

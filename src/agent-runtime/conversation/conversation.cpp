@@ -64,6 +64,7 @@ void Conversation::rebuildProviderContext(std::size_t portableBefore) {
         for (auto& item : messageTransformer->toProviderFormat(message)) rebuilt.push_back(std::move(item));
     }
     providerFormat = std::move(rebuilt);
+    portableCount = portableBefore;
 }
 
 void Conversation::setLastGenerationMetadata(GenerationMetadata metadata) {
