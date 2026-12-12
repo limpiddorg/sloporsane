@@ -2,47 +2,53 @@ import type { Payload, RecordMessage } from './daemon';
 import { aggregateModelCalls } from './statistics';
 
 const internal = new Set(['report_implementation_progress', 'complete_implementation_step', 'submit_objective_plan', 'patch_objective_plan', 'submit_implementation_plan']);
-export const shellTools = new Set(['bash', 'wait', 'bash_prompt']);
+export const shellTools = ['bash', 'wait', 'bash_prompt'];
 
-export function scorePercent(score: unknown) {
-  return typeof score === 'number' && score >= 0 && score <= 1 ? `${Number((score * 100).toPrecision(12))}%` : '';
+export function score(value: unknown) {
+  return typeof value === 'number' && value >= 0 && value <= 1 ? `${Number((value * 100).toPrecision(12))}%` : '';
 }
 
-export function permissionLabels(records: Payload[]) {
-  const labels = new Map<string, { text: string; tone: 'sane' | 'slop' }>();
+export function permissionSegments(records: Payload[] = []) {
+  const segments = new Map<string, { label: string; tone: string }>();
   for (const { decision, confidence } of records) {
     const ai = decision === 'ai_accepted' || decision === 'ai_refused';
+    const refused = decision === 'no' || decision === 'ai_refused';
     if (!ai && !['yes', 'no', 'always', 'manually_approved'].includes(decision)) continue;
-    const score = scorePercent(confidence);
-    const text = ai ? `AI${score ? ` ${score}` : ''}` : `${decision === 'no' ? 'Human Refused' : 'Human'}${score ? ` (AI ${score})` : ''}`;
-    const tone = ['no', 'ai_refused'].includes(decision) ? 'slop' : 'sane';
-    labels.set(`${tone}:${text}`, { text, tone });
+    const percentage = score(confidence);
+    const label = ai ? `AI${percentage ? ` ${percentage}` : ''}` :
+      `${decision === 'no' ? 'Human Refused' : 'Human'}${percentage ? ` (AI ${percentage})` : ''}`;
+    const tone = refused ? 'refused' : 'accepted';
+    segments.set(`${tone}/${label}`, { label, tone });
   }
-  return [...labels.values()];
+  return [...segments.values()];
 }
 
-export function toolActivity(item: Payload, trace: Payload[] = []) {
-  const metadata = item.result?.metadata ?? {};
-  const replay = metadata.approved_action;
-  const manual = trace.find(entry => entry.decision === 'manually_approved');
-  const tool = replay?.tool ?? (item.toolName === 'rerun_approved_action' ? manual?.tool : undefined) ?? item.toolName ?? 'Tool';
-  const args = replay?.arguments ?? (item.toolName === 'rerun_approved_action' ? manual?.details?.arguments : undefined) ?? item.arguments ?? {};
-  const context = trace.find(entry => entry.details?.server && entry.details?.mcp_tool)?.details;
-  const server = metadata.mcp_server ?? context?.server;
-  const mcpTool = metadata.mcp_tool ?? context?.mcp_tool;
-  const name = server && mcpTool ? `mcp • ${server} • ${mcpTool}` : tool.startsWith('mcp_') ? 'mcp' : tool;
-  const skill = tool === 'skill' ? args.name || item.user_skill : '';
-  const shell = shellTools.has(tool);
+export function toolName(tool: string, metadata: Payload = {}) {
+  return typeof metadata.mcp_server === 'string' && typeof metadata.mcp_tool === 'string' ?
+    `mcp • ${metadata.mcp_server} • ${metadata.mcp_tool}` : tool.startsWith('mcp_') ? 'mcp' : tool;
+}
+
+export function toolStatus(tool: string, result?: Payload) {
+  const metadata = result?.metadata ?? {};
+  const shell = shellTools.includes(tool);
   const exit = shell && Number.isInteger(metadata.exit) && !metadata.timedOut && !metadata.cancelled ? metadata.exit : null;
-  const status = !item.result ? 'Pending' : metadata.cancelled ? metadata.started ? 'Cancelled' : 'Not run' :
-    (item.result.isError && exit === null) || (shell && metadata.timedOut) ? 'Failed' : 'Completed';
-  const files = Array.isArray(metadata.files) ? metadata.files : [];
-  const file = files.length === 1 ? files[0] : null;
-  const path = tool === 'read' ? args.filePath : ['write', 'edit', 'apply_patch'].includes(tool)
-    ? file?.newPath ?? file?.oldPath ?? file?.filePath ?? file?.filepath ?? file?.path ?? metadata.filepath ?? args.filePath : '';
-  const pattern = ['grep', 'glob'].includes(tool) ? args.pattern : '';
-  const hint = String((shell ? args.mainCommand : pattern || path) ?? '').replace(/[\r\n]/g, ' ').trim();
-  return { tool, args, name, skill, exit, status, hint, pattern, shell, permissions: permissionLabels(metadata.permissions ?? trace) };
+  const status = !result ? 'Pending' : metadata.cancelled ? metadata.started ? 'Cancelled' : 'Not run' :
+    (result.isError && exit === null) || (shell && metadata.timedOut) ? 'Failed' : 'Completed';
+  return { status, exit };
+}
+
+export function activityEntries(content: Payload[], results: Map<string, Payload>, permissions: Record<string, Payload[]>) {
+  return visibleActivity(content).map(part => {
+    if (part.type === 'reasoning') return { ...part, kind: 'reasoning' };
+    const result = results.get(part.callId);
+    const trace = permissions[part.callId];
+    const replay = result?.metadata?.approved_action;
+    const liveReplay = trace?.find(event => part.toolName === 'rerun_approved_action' && event.decision === 'manually_approved');
+    return { ...part, kind: 'tool', result, permissions: result?.metadata?.permissions ?? trace,
+      toolName: replay?.tool ?? liveReplay?.tool ?? part.toolName,
+      arguments: replay?.arguments ?? liveReplay?.details?.arguments ?? part.arguments,
+      identity: trace?.find(event => typeof event.details?.server === 'string')?.details };
+  });
 }
 
 export function visibleActivity(content: Payload[]) {
@@ -61,8 +67,21 @@ export function activityRows(records: RecordMessage[], bundle = false) {
     run = [];
   }
   for (const record of records) {
-    // Implement stores raw messages per substep. Keep text, compaction and
-    // lazy history summaries as boundaries, with their original identities.
+    // Keep live reply text between its surrounding activity runs, as in history.
+    if (bundle && record.liveReply) {
+      const textIndices = record.content.flatMap((part, index) => part.type === 'text' && part.text?.trim() ? [index] : []);
+      const firstText = textIndices[0], afterText = textIndices.at(-1)! + 1;
+      const leading = record.content.slice(0, firstText), trailing = record.content.slice(afterText);
+      const hasLeading = visibleActivity(leading).length > 0, hasTrailing = visibleActivity(trailing).length > 0;
+      if (hasLeading || hasTrailing) {
+        if (hasLeading) run.push({ ...record, id: `${record.id}/before-reply`, content: leading });
+        flush();
+        rows.push({ record: { ...record, content: record.content.slice(firstText, afterText), model_call: hasLeading ? undefined : record.model_call }, bundled: false });
+        if (hasTrailing) run.push({ id: `${record.id}/after-reply`, role: 'assistant', content: trailing });
+        continue;
+      }
+    }
+    // Keep text, compaction and lazy history summaries as boundaries.
     const activityOnly = bundle && ['assistant', 'tool'].includes(record.role) && !record.compaction && !record.recap &&
       !record.id.startsWith('compaction-status-') && !record.images?.length && !record.metadata?.model &&
       record.content.every(part => ['reasoning', 'tool_call', 'tool_result'].includes(part.type) || (part.type === 'text' && !part.text?.trim()));
@@ -78,10 +97,11 @@ export function activityKinds(entries: Payload[], summary: string[] = []) {
   const kinds = new Set(summary);
   for (const entry of entries) {
     if (entry.kind === 'reasoning') kinds.add('reasoning');
+    else if (entry.toolName === 'read') kinds.add('read');
     else if (entry.toolName === 'skill' || entry.user_skill || entry.skill_script) kinds.add('skill');
-    else if ((entry.result?.metadata?.approved_action?.tool ?? entry.toolName) === 'read') kinds.add('read');
     else kinds.add('tools');
-    if (entry.result?.metadata?.refused_message_id || entry.result?.metadata?.permissions?.some((permission: Payload) => permission.decision === 'ai_refused')) kinds.add('refused');
+    if (entry.result?.metadata?.refused_message_id ||
+        (entry.result?.metadata?.permissions ?? entry.permissions)?.some((permission: Payload) => permission.decision === 'ai_refused')) kinds.add('refused');
   }
   return [...kinds];
 }

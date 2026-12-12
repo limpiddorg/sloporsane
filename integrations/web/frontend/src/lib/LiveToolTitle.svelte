@@ -1,26 +1,33 @@
 <script lang="ts">
-  import { toolActivity } from './activity';
+  import { permissionSegments, shellTools, toolName, toolStatus } from './activity';
   import type { Payload } from './daemon';
-  let { item, trace = [] }: { item: Payload; trace?: Payload[] } = $props();
-  let view = $derived(toolActivity(item, trace));
+  let { item }: { item: Payload } = $props();
+  let tool = $derived(item.toolName ?? 'tool');
+  let args = $derived(item.arguments ?? {});
+  let metadata = $derived(item.result?.metadata ?? {});
+  let name = $derived(toolName(tool, { mcp_server: item.identity?.server, mcp_tool: item.identity?.mcp_tool, ...metadata }));
+  let permissions = $derived(permissionSegments(item.permissions ?? metadata.permissions));
+  let skill = $derived(tool === 'skill' ? args.name || item.user_skill : '');
+  let outcome = $derived(toolStatus(tool, item.result));
+  let label = $derived(String(shellTools.includes(tool) ? args.mainCommand ?? '' :
+    ['grep', 'glob'].includes(tool) ? args.pattern ?? '' : metadata.filepath ?? args.filePath ??
+    (metadata.files?.length === 1 ? metadata.files[0].filePath : '')).replace(/[\r\n]/g, ' ').trim());
 </script>
 
 <span class="tool-title">
-  <span class:activity-read-label={view.tool === 'read'}>{view.skill ? `${view.name} · ${view.skill}` : view.name}</span>
-  {#each view.permissions as permission}
-    <span class={permission.tone}> • {permission.text}</span>
-  {/each}
-  {#if view.tool !== 'read' || view.status === 'Failed'}
-    <span class:sane={view.status === 'Completed'} class:slop={view.status === 'Failed'}>{view.permissions.length && view.tool !== 'read' ? ' • ' : ' · '}{view.status}</span>
+  <span>{skill ? `${name} · ${skill}` : name}</span>
+  {#each permissions as { label, tone }}<span> • <span class={tone}>{label}</span></span>{/each}
+  {#if tool !== 'read' || item.result?.isError}
+    {@const status = tool === 'read' ? 'Failed' : outcome.status}
+    <span>{permissions.length ? ' • ' : ' · '}<span class:accepted={status === 'Completed'} class:refused={status === 'Failed'}>{status}</span></span>
   {/if}
-  {#if view.hint}<span class="tool-hint" title={view.hint}>{view.shell || view.pattern ? ' • ' : ' · '}{view.hint}</span>{/if}
-  {#if view.exit !== null}<span class:sane={view.exit === 0} class:slop={view.exit !== 0}> · Exit code {view.exit}</span>{/if}
+  {#if label}<span class="tool-label" title={label}>{['read', 'write', 'edit', 'apply_patch'].includes(tool) ? ' · ' : ' • '}{label}</span>{/if}
+  {#if outcome.exit !== null}<span> · <span class:accepted={outcome.exit === 0} class:refused={outcome.exit !== 0}>Exit code {outcome.exit}</span></span>{/if}
 </span>
 
 <style>
-  .tool-title { display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; font-weight: normal; color: var(--color-text-primary); }
-  .tool-title > span { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
-  .tool-title > .tool-hint { color: var(--color-text-secondary); flex: 0 1 auto; max-width: 100%; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
-  .tool-title > .sane { color: var(--color-success); }
-  .tool-title > .slop { color: var(--color-error); }
+  .tool-title { display: flex; min-width: 0; white-space: pre; }
+  .tool-label { color: var(--color-text-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .accepted { color: var(--color-sane-text); }
+  .refused { color: var(--color-refused); }
 </style>

@@ -200,8 +200,8 @@ async def smoke():
                         assert all(left['right'] <= right['left'] for left, right in zip(boxes, boxes[1:])), boxes
                         composer = await touch.locator('.chat-composer').bounding_box()
                         assert abs(boxes[2]['x'] + boxes[2]['width'] / 2 - composer['x'] - composer['width'] / 2) < 1
-                        for label in ('Undo last turn', 'Redo last turn'):
-                            control = touch.get_by_role('button', name=label, exact=True)
+                        for label in ('Undo this turn', 'Fork from this turn'):
+                            control = touch.get_by_role('button', name=label, exact=True).first
                             bounds = await control.bounding_box()
                             assert bounds['width'] >= 44 and bounds['height'] >= 44, bounds
                             if scene == 'retry':
@@ -209,7 +209,7 @@ async def smoke():
                         await touch.screenshot(path=str(ARTIFACTS / f'composer-{scene}-touch-{width}.png'))
                 await touch.goto(url + '/__screens?screen=activity')
                 await touch.get_by_role('button', name='Activity · 6', exact=True).tap()
-                assert (await touch.locator('.activity-read-tool > button').bounding_box())['height'] >= 44
+                assert (await touch.locator('.activity-read').bounding_box())['height'] >= 44
                 await touch.close()
                 assert not errors, errors
                 await browser.close()

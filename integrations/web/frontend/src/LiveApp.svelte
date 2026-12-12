@@ -11,6 +11,7 @@
   import ProvidersDialog from './lib/ProvidersDialog.svelte';
   import ModelsDialog from './lib/ModelsDialog.svelte';
   import ResumeDialog from './lib/ResumeDialog.svelte';
+  import { searchSessions } from './lib/session-search';
   import BtwDialog from './lib/BtwDialog.svelte';
   import BashPromptDialog from './lib/BashPromptDialog.svelte';
   import PermissionCard from './lib/PermissionCard.svelte';
@@ -96,6 +97,8 @@
   let worktreesOpen = $state(false);
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
+  let sessionQuery = $state('');
+  const sidebarSessions = $derived(searchSessions(live.sessions, sessionQuery));
   let settingsDialog: HTMLDialogElement;
   let readingFiles = $state(false);
   let fileInput = $state<HTMLInputElement>();
@@ -118,6 +121,7 @@
   let page = $derived(frozenDiscussion ? previewPage : live.page);
   let home = $derived(!live.session && !implementing && !displayMessages.length);
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
+  let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   let canNavigateTurn = $derived(ready && !working && !implementing && !!live.session && !readingFiles && !composer.queued &&
     !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
   let waiting = $derived.by(() => {
@@ -568,13 +572,24 @@
       <Icon name="newChat" />
       <span class="sidebar-label">New chat</span>
     </Button>
-    <h2 class="recents-heading" id="recents-heading">Recents</h2>
-    <Button variant="ghost" class="sidebar-action" aria-label="Resume session" title="Resume session" onclick={() => feature = 'resume'}><Icon name="resume" /><span class="sidebar-label">Resume session</span></Button>
+    <h2 class="recents-heading" id="recents-heading">Conversations</h2>
+    <input class="session-search" type="search" aria-label="Search conversations" placeholder="Search conversations" bind:value={sessionQuery} />
     <nav class="recent-sessions" aria-labelledby="recents-heading">
-      {#each live.sessions as session (session.id)}
-        <button class="recent-session" disabled={!ready || readingFiles} title={session.title}
-          aria-current={session.id === (live.info.discussion_id || live.session?.id) ? 'page' : undefined}
-          onclick={() => navigate(session.id)}>{session.title}</button>
+      {#each sidebarSessions as session (session.id)}
+        {@const current = session.id === (live.info.discussion_id || live.session?.id)}
+        {@const activity = live.sessionActivity[session.id]}
+        {@const openElsewhere = !current && !!activity?.openedBy}
+        {@const active = !!activity?.working || (current && working)}
+        {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', active ? 'Working' : ''].filter(Boolean).join(' · ')}
+        <button class="recent-session" class:open-elsewhere={openElsewhere}
+          disabled={!ready || readingFiles || openElsewhere} title={[session.title, status].filter(Boolean).join(' · ')}
+          aria-current={current ? 'page' : undefined}
+          onclick={() => current ? sidebarOpen = false : navigate(session.id)}>
+          <span class="recent-session-title">{session.title}</span>
+          {#if active}<span class="recent-session-working" role="img" aria-label="Working"></span>{/if}
+        </button>
+      {:else}
+        <p class="session-search-empty secondary">{sessionQuery.trim() ? 'No matching conversations' : 'No saved conversations'}</p>
       {/each}
     </nav>
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => openSettings()}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>
@@ -598,9 +613,10 @@
           {#if home}<div class="home-intro" aria-live="polite"><p>{mode === 'sane' ? 'Build together, step by step.' : 'Describe it. Let SOS build.'}</p></div>
           {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions} followLatest={!page.hasNewer}
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
-             <LiveConversation records={displayMessages} info={live.info} {connection} traces={frozenDiscussion ? undefined : live.permissionTraces} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
+             <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
+               permissions={frozenDiscussion ? {} : live.activityPermissions}
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
-               animate={live.running && !frozenDiscussion} {generating}
+                bundleActivities={!frozenDiscussion} {generating}
               sessionId={frozenDiscussion ? live.info.discussion_id : live.session?.id ?? ''}
                readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective}
                turnActions={!implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
@@ -622,7 +638,9 @@
               <WorkspaceWaves />
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 <form class="chat-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
-                  <div class="composer-location"><p class="chat-workspace" aria-label="Session workspace" title={live.info.workspace || live.session?.workspace || ''}>{live.info.workspace || live.session?.workspace || 'Workspace unavailable'}</p>
+                   <div class="composer-location">
+                     <button type="button" class="chat-workspace" aria-label={`Choose workspace: ${workspace || 'Workspace unavailable'}`} aria-haspopup="dialog"
+                       title={workspace} disabled={!ready || working || implementing || !workspace} onclick={() => worktreesOpen = true}>{workspace || 'Workspace unavailable'}</button>
                      {#if live.session && !implementing && live.info.can_redo}
                        <button type="button" class="icon-control redo-turn" aria-label="Redo last turn" title="Restore the next undone turn without replaying tools" disabled={!canNavigateTurn} onclick={() => navigateTurn('redo')}><Icon name="redo" size="sm" /></button>
                      {/if}

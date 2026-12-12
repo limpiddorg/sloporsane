@@ -2,17 +2,19 @@
 // Dynamic payloads (tool arguments, runtime metadata) remain opaque JSON at this boundary.
 import { restoredDraft } from './attachments';
 export type Payload = Record<string, any>;
-export interface RecordMessage extends Payload { id: string; role: string; content: Payload[] }
+export interface RecordMessage extends Payload { id: string; role: string; content: Payload[]; liveReply?: boolean }
 export interface Page { first: string; last: string; hasOlder: boolean; hasNewer: boolean }
 export interface ReviewThread { records: RecordMessage[]; step: number | null; status: string; error: string }
 export interface SideThread { branch: Payload; records: RecordMessage[]; retry?: Payload }
+export interface SessionActivity { openedBy: string | null; working: boolean }
 export interface LiveState {
   connected: boolean; restoring: boolean; navigating: boolean; running: boolean; error: string;
   connecting: boolean; reconnecting: boolean; sessionLost: boolean;
   info: Payload; session: Payload | null; sessions: Payload[]; messages: RecordMessage[];
+  sessionActivity: Record<string, SessionActivity>;
   outgoing: RecordMessage | null;
   page: Page; permission: Payload | null; question: Payload | null;
-  permissionTraces: Map<string, Payload[]>;
+  activityPermissions: Record<string, Payload[]>;
   summary: Payload | null; retry: Payload | null; threads: Record<string, SideThread>;
   startedAt: number;
   providerAuth: Payload | null; mcpAuth: Payload | null;
@@ -21,8 +23,8 @@ export interface LiveState {
 export function emptyState(): LiveState {
   return { connected: false, restoring: false, navigating: false, running: false, error: '', info: {}, session: null,
     connecting: false, reconnecting: false, sessionLost: false,
-    sessions: [], messages: [], outgoing: null, page: { first: '', last: '', hasOlder: false, hasNewer: false },
-    permission: null, question: null, permissionTraces: new Map(), summary: null, retry: null, threads: {}, startedAt: 0, providerAuth: null, mcpAuth: null,
+    sessions: [], sessionActivity: {}, messages: [], outgoing: null, page: { first: '', last: '', hasOlder: false, hasNewer: false },
+    permission: null, activityPermissions: {}, question: null, summary: null, retry: null, threads: {}, startedAt: 0, providerAuth: null, mcpAuth: null,
     implementation: null, versions: [], review: null, revisionReview: null, reviewPending: false };
 }
 
@@ -332,6 +334,7 @@ export class DaemonConnection {
         this.state.providerAuth = this.state.mcpAuth = null;
       } else {
         if (this.state.session?.id !== event.session?.id) {
+          this.state.activityPermissions = {};
           this.state.threads = {}; this.state.versions = [];
           this.state.review = this.state.revisionReview = null;
         }
@@ -416,6 +419,7 @@ export class DaemonConnection {
         this.state.messages = records; this.state.page = transfer.header.page;
         this.state.restoring = !!this.blockingHistory || this.restoringConnection || this.state.sessionLost;
         if (changed) {
+          this.state.activityPermissions = {};
           if (this.pending.get(event.requestId)?.type === 'session.fork') this.background('session.list');
           this.state.threads = {};
           this.background('btw.list', { sessionId: event.sessionId });
@@ -437,6 +441,10 @@ export class DaemonConnection {
       this.settle(event);
     } else if (type === 'session.listed') {
       this.state.sessions = event.sessions;
+      this.state.sessionActivity = event.activity ?? {};
+    } else if (type === 'sessions.changed') {
+      this.state.sessionActivity = event.activity;
+      if (event.catalogChanged) this.background('session.list');
     } else if (type === 'session.created') {
       this.state.session = event.session; this.state.running = true;
       this.background('session.list');
@@ -449,8 +457,8 @@ export class DaemonConnection {
       }
       this.background('session.list');
     } else if (type === 'session.reset' || type === 'provider.selected') {
-      const { connected, info, sessions, providerAuth, mcpAuth } = this.state;
-      this.state = { ...emptyState(), connected, info, sessions, providerAuth, mcpAuth };
+      const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth } = this.state;
+      this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth };
     } else if (type === 'message.accepted' || type === 'execution.preparing') {
       if (!this.state.running && !this.state.outgoing) this.state.startedAt = Date.now();
       this.state.running = true; this.state.retry = null;
@@ -474,10 +482,9 @@ export class DaemonConnection {
     } else if (type === 'permission.requested') this.state.permission = event;
     else if (type === 'permission.dismissed' || type === 'permission.resolved') {
       if (this.state.permission?.permissionId === event.permissionId) this.state.permission = null;
-      if (type === 'permission.resolved' && event.callId && event.decision && event.sessionId === this.state.session?.id) {
-        const traces = new Map(this.state.permissionTraces);
-        traces.set(event.callId, [...(traces.get(event.callId) ?? []), event]);
-        this.state.permissionTraces = traces;
+      if (type === 'permission.resolved' && event.callId && event.decision) {
+        const trace = this.state.activityPermissions[event.callId] ?? [];
+        this.state.activityPermissions = { ...this.state.activityPermissions, [event.callId]: [...trace, event] };
       }
     } else if (type === 'question.requested' || type === 'bash_prompt.requested') this.state.question = event;
     else if (['question.dismissed', 'question.answered', 'bash_prompt.answered'].includes(type)) {
@@ -506,7 +513,7 @@ export class DaemonConnection {
     }
     if (['execution.completed', 'execution.cancelled', 'execution.failed'].includes(type)) {
       this.state.running = false; this.state.permission = this.state.question = this.state.retry = null;
-      this.state.permissionTraces = new Map();
+      this.state.activityPermissions = {};
       this.state.outgoing = null;
       this.background('session.list');
       if (event.error) this.state.error = event.error;
@@ -519,7 +526,12 @@ export class DaemonConnection {
         this.state.outgoing = null; this.state.running = true;
       }
       const messages = new Map(this.state.messages.map(item => [item.id, item]));
-      for (const record of event.messages) if (record.role !== 'system') messages.set(record.id, record);
+      for (const record of event.messages) {
+        if (record.role === 'system') continue;
+        const liveReply = record.role === 'assistant' && !record.compaction && !record.recap && !record.turn_outcome &&
+          record.content.some((part: Payload) => part.type === 'text' && part.text?.trim());
+        messages.set(record.id, liveReply ? { ...record, liveReply } : record);
+      }
       this.state.messages = [...messages.values()].slice(-40);
     }
     if (!['session.attach_started', 'session.history_chunk', 'btw.started', 'btw.chunk', 'execution.preparing'].includes(type)) this.settle(event);

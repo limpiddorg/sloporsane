@@ -53,8 +53,9 @@ async def check_layout(page, url, artifacts):
     await status.locator('.execution-meta > span').first.evaluate("node => node.textContent = 'provider/very-long-execution-model-name-with-extra-detail · high'")
     for width in (1440, 390):
         await page.set_viewport_size({'width': width, 'height': 900})
-        boxes = await status.evaluate('''node => [node.querySelector('.ds-agent'), node.querySelector('.execution-meta > span'), node.querySelector('.statistics')]
+        boxes = await status.evaluate('''node => [...node.querySelectorAll('.ds-agent, .execution-meta > span')]
             .map(item => item.getBoundingClientRect().toJSON())''')
+        assert len(boxes) >= 2, boxes
         assert max(box['y'] + box['height'] / 2 for box in boxes) - min(box['y'] + box['height'] / 2 for box in boxes) < 1, boxes
         assert all(box['left'] >= 0 and box['right'] <= width for box in boxes), boxes
         await expect(page.get_by_role('button', name='Cancel execution').locator('.ds-icon')).to_have_css('width', '14px')

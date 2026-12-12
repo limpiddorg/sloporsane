@@ -8,16 +8,17 @@
   import RetryStatus from './RetryStatus.svelte';
   import ModeGlyph from './ModeGlyph.svelte';
   import { statistics } from './statistics';
-  import { activityRows, visibleActivity } from './activity';
+  import { activityEntries, activityRows } from './activity';
   import { appear } from './ui/motion';
   import { renderMarkdown, textContent } from './markdown';
   import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
   import type { Mode } from './protocol';
-  let { records, info = {}, connection, sessionId, traces, readonly = false, animate = false, generating = false, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {} }: {
-    records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; readonly?: boolean; traces?: Map<string, Payload[]>;
+  let { records, info = {}, connection, sessionId, readonly = false, animate = false, generating = false, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
+    permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {} }: {
+    records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; readonly?: boolean;
     onobjective?: (id: string, branch: string, auto: boolean) => void;
     animate?: boolean; generating?: boolean; bundleActivities?: boolean;
+    permissions?: Record<string, Payload[]>;
     threads?: Record<string, SideThread>; expandedThreads?: string[]; onbtw?: (id: string) => void;
     turnActions?: boolean; turnActionsEnabled?: boolean; onundo?: (id: string) => void; onfork?: (id: string) => void;
   } = $props();
@@ -47,7 +48,7 @@
       {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
         {#if textContent(record) || record.images?.length}
           {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('outgoing:')}
-          <article class="conversation-message" class:user-message={record.role === 'user'} class:has-turn-actions={showActions} in:appear={{ enabled: animate }}>
+           <article class="conversation-message" class:user-message={record.role === 'user'} class:has-turn-actions={showActions} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
             <strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}You
               {:else if record.recap}Conversation Recap
@@ -73,12 +74,11 @@
             {/if}
           </article>
         {/if}
-        {@const activity = visibleActivity(record.content)}
-         {#if activity.length}<LiveActivity record={row.bundled ? record : { ...record, model_call: undefined }} {connection} {sessionId} {readonly} {traces}
-           raw={activity.map(part => ({ ...part, kind: part.type, user_skill: record.user_skill, result: results.get(part.callId) }))} />{/if}
+        {@const activity = activityEntries(record.content, results, permissions)}
+        {#if activity.length}<LiveActivity {record} {connection} {sessionId} {readonly} inline={activity} measured={row.bundled} />{/if}
         {#if record.model_call && !row.bundled}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}
-          <Disclosure class="live-objective" title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
+          <Disclosure class={turn.updated ? 'live-objective updated' : 'live-objective'} title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
             {#if plan.objective_stack}<p class="secondary">{plan.objective_stack}</p>{/if}
             <SafeContent html={renderMarkdown(textContent(plan))} />
             {#if !readonly}

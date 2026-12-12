@@ -40,7 +40,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     json = info.context;
     json.update({{"version", 1}, {"id", info.id}, {"title", info.title}, {"workspace", info.workspace.string()},
         {"model", info.model}, {"reasoning", info.reasoning}, {"mode", executionModeName(info.mode)},
-        {"createdAt", info.createdAt}, {"updatedAt", info.updatedAt}, {"provider", info.provider},
+        {"createdAt", info.createdAt}, {"updatedAt", info.updatedAt}, {"lastOpenedAt", info.lastOpenedAt}, {"provider", info.provider},
         {"provider_context_start", info.providerContextStart}, {"terminalOpenings", info.terminalOpenings}});
     json.update({{"discussion_id", info.discussionId}, {"objective_id", info.objectiveId},
         {"inherited_messages", info.inheritedMessages}, {"frozen", info.frozen},
@@ -68,6 +68,9 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     json.at("provider").get_to(info.provider);
     json.at("provider_context_start").get_to(info.providerContextStart);
     json.at("terminalOpenings").get_to(info.terminalOpenings);
+    info.lastOpenedAt = json.value("lastOpenedAt", std::uint64_t{0});
+    for (const auto& opening : info.terminalOpenings)
+        info.lastOpenedAt = std::max(info.lastOpenedAt, opening.lastOpenedAt);
     json.at("discussion_id").get_to(info.discussionId);
     json.at("objective_id").get_to(info.objectiveId);
     json.at("inherited_messages").get_to(info.inheritedMessages);
@@ -152,19 +155,26 @@ asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& work
     // The running worktree tool adopts its context on the worker; the UI is idle.
     if (!executing && agentReady()) state.discussionAgent->switchWorkspace(workspace, root);
 }
-void Session::recordTerminalOpen(const std::string& terminalSessionId, std::uint64_t openedAt) {
-    if (terminalSessionId.empty()) return;
+void Session::recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt) {
+    if (!openedAt) openedAt = now();
+    const auto previousOpenedAt = std::exchange(state.info.lastOpenedAt, std::max(state.info.lastOpenedAt, openedAt));
     constexpr std::size_t MAX_TERMINALS = 100;
     const auto previous = state.info.terminalOpenings;
     auto& openings = state.info.terminalOpenings;
-    std::erase_if(openings, [&](const auto& opening) { return opening.terminalSessionId == terminalSessionId; });
-    openings.push_back({terminalSessionId, openedAt ? openedAt : now()});
-    std::stable_sort(openings.begin(), openings.end(), [](const auto& a, const auto& b) {
-        return a.lastOpenedAt > b.lastOpenedAt;
-    });
-    if (openings.size() > MAX_TERMINALS) openings.resize(MAX_TERMINALS);
+    if (!terminalSessionId.empty()) {
+        std::erase_if(openings, [&](const auto& opening) { return opening.terminalSessionId == terminalSessionId; });
+        openings.push_back({terminalSessionId, openedAt});
+        std::stable_sort(openings.begin(), openings.end(), [](const auto& a, const auto& b) {
+            return a.lastOpenedAt > b.lastOpenedAt;
+        });
+        if (openings.size() > MAX_TERMINALS) openings.resize(MAX_TERMINALS);
+    }
     try { save(); }
-    catch (...) { state.info.terminalOpenings = previous; throw; }
+    catch (...) {
+        state.info.lastOpenedAt = previousOpenedAt;
+        state.info.terminalOpenings = previous;
+        throw;
+    }
 }
 std::vector<Message> Session::getMessages() const { return journal->readAll(); }
 std::vector<Message> Session::reviewSnapshot(std::optional<std::size_t> end) const { return loadConversation({}, end).getMessages(); }

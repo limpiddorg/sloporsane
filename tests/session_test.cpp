@@ -459,15 +459,27 @@ TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
         for (auto* peer : {&local, &remote}) {
             co_await receiveEvent(*peer);
             if (peer == &remote) continue;
-            co_await peer->send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
+            co_await peer->send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}, {"kind", "web"}});
             EXPECT_EQ((co_await receiveEvent(*peer)).at("type"), "integration.configured");
         }
+        const auto activityEvent = [&](const std::string& sessionId, json openedBy, bool working) -> asio::awaitable<void> {
+            for (;;) {
+                const auto event = co_await receiveEvent(local);
+                if (event.at("type") != "sessions.changed") continue;
+                const auto& activity = event.at("activity");
+                if (!activity.contains(sessionId)) continue;
+                const auto& status = activity.at(sessionId);
+                if (status.at("openedBy") == openedBy && status.at("working") == working) co_return;
+            }
+        };
         co_await local.send({{"type", "session.attach"}, {"sessionId", id}});
         EXPECT_EQ((co_await receiveEvent(local)).at("type"), "session.attached");
+        co_await activityEvent(id, "web", false);
         co_await remote.send({{"type", "session.attach"}, {"sessionId", id}});
         EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "request.failed");
         co_await remote.send({{"type", "session.attach"}, {"sessionId", other}});
         EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "session.attached");
+        co_await activityEvent(other, "unknown", false);
         co_await remote.send({{"type", "mode.set"}, {"mode", "slop"}});
         co_await receiveEvent(remote);
         co_await remote.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Write only after reattachment"}});
@@ -479,8 +491,15 @@ TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
                 ADD_FAILURE() << event.dump(); co_return;
             }
         }
+        co_await activityEvent(other, "unknown", true);
         co_await remote.send({{"type", "integration.close"}});
         while (co_await remote.receive()) {}
+        co_await activityEvent(other, nullptr, true);
+        co_await local.send({{"type", "session.list"}});
+        auto listed = co_await receiveEvent(local);
+        EXPECT_EQ(listed.at("type"), "session.listed");
+        EXPECT_EQ(listed.at("activity").at(other).at("openedBy"), nullptr);
+        EXPECT_TRUE(listed.at("activity").at(other).at("working"));
         EXPECT_FALSE(fs::exists(target));
         co_await local.send({{"type", "session.attach"}, {"sessionId", other}});
         auto restored = co_await receiveEvent(local);
@@ -497,7 +516,7 @@ TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
         EXPECT_EQ(messages.at(3).at("activities").at(0).at("kind"), "reasoning");
         co_await local.send({{"type", "permission.reply"}, {"requestId", "allow"}, {"permissionId", permission}, {"decision", "yes"}});
         co_await local.send({{"type", "permission.reply"}, {"requestId", "duplicate"}, {"permissionId", permission}, {"decision", "yes"}});
-        bool done = false, refused = false;
+        bool done = false, refused = false, idle = false;
         unsigned resolved = 0;
         while (!done || !refused) {
             const auto event = co_await receiveEvent(local);
@@ -508,9 +527,14 @@ TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
                 refused = true;
             }
             if (event.at("type") == "execution.completed") done = true;
+            if (event.at("type") == "sessions.changed") {
+                const auto& activity = event.at("activity");
+                idle = activity.contains(other) && activity.at(other).at("openedBy") == "web" && !activity.at(other).at("working").get<bool>();
+            }
         }
         EXPECT_EQ(resolved, 1u);
         EXPECT_EQ(fs_tools::readText(target), "Approved once\n");
+        if (!idle) co_await activityEvent(other, "web", false);
         co_await local.send({{"type", "integration.close"}});
     }, asio::use_future);
     io.run_for(std::chrono::seconds(3));
@@ -996,10 +1020,10 @@ TEST_F(SessionTest, TerminalOpeningsPersistAndDoNotChangeActivity) {
         auto session = registry.create(info());
         id = session->getInfo().id;
         updatedAt = session->getInfo().updatedAt;
-        session->recordTerminalOpen("terminal-a", 10);
-        session->recordTerminalOpen("terminal-b", 20);
-        session->recordTerminalOpen("terminal-a", 30);
-        session->recordTerminalOpen("");
+        session->recordOpen("terminal-a", 10);
+        session->recordOpen("terminal-b", 20);
+        session->recordOpen("terminal-a", 30);
+        session->recordOpen("", 40);
         ASSERT_EQ(session->getInfo().terminalOpenings.size(), 2);
         EXPECT_EQ(session->getInfo().updatedAt, updatedAt);
     }
@@ -1009,8 +1033,12 @@ TEST_F(SessionTest, TerminalOpeningsPersistAndDoNotChangeActivity) {
     EXPECT_EQ(loaded->getInfo().terminalOpenings[0].terminalSessionId, "terminal-a");
     EXPECT_EQ(loaded->getInfo().terminalOpenings[0].lastOpenedAt, 30);
     EXPECT_EQ(loaded->getInfo().updatedAt, updatedAt);
+    EXPECT_EQ(loaded->getInfo().lastOpenedAt, 40u);
     EXPECT_EQ(restarted.list()[0].terminalOpenings.size(), 2);
+    EXPECT_EQ(restarted.list()[0].lastOpenedAt, 40u);
     auto incomplete = json(loaded->getInfo());
+    incomplete.erase("lastOpenedAt");
+    EXPECT_EQ(incomplete.get<SessionInfo>().lastOpenedAt, 30u);
     incomplete.erase("terminalOpenings");
     EXPECT_THROW(incomplete.get<SessionInfo>(), json::out_of_range);
 }
@@ -1018,9 +1046,9 @@ TEST_F(SessionTest, TerminalOpeningsPersistAndDoNotChangeActivity) {
 TEST_F(SessionTest, TerminalOpeningsEvictLeastRecentlyOpenedAtOneHundred) {
     SessionRegistry registry(directory / "sessions", factory());
     auto session = registry.create(info());
-    for (int i = 1; i <= 100; ++i) session->recordTerminalOpen("terminal-" + std::to_string(i), i);
-    session->recordTerminalOpen("terminal-1", 101);
-    session->recordTerminalOpen("terminal-new", 102);
+    for (int i = 1; i <= 100; ++i) session->recordOpen("terminal-" + std::to_string(i), i);
+    session->recordOpen("terminal-1", 101);
+    session->recordOpen("terminal-new", 102);
     const auto& openings = session->getInfo().terminalOpenings;
     ASSERT_EQ(openings.size(), 100);
     EXPECT_EQ(openings.front().terminalSessionId, "terminal-new");

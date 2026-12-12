@@ -1784,7 +1784,7 @@ class SosApp(App[None]):
         if remote:
             return {}
         configuration = {"type": "integration.configure", "requestId": "configure",
-                         "workspace": self.launch_workspace, "mode": mode}
+                         "workspace": self.launch_workspace, "mode": mode, "kind": "tui"}
         if self.terminal_identity is not None:
             configuration["terminalSessionId"] = self.terminal_identity.key
         await client.send(configuration)

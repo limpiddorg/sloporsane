@@ -333,7 +333,10 @@ void SessionRegistry::retainExecution(std::shared_ptr<Integration> context) {
     executions.emplace(key, std::move(context));
 }
 
-void SessionRegistry::releaseExecution(const Integration* context) { executions.erase(context); }
+void SessionRegistry::releaseExecution(const Integration* context) {
+    executions.erase(context);
+    publishSessionActivity();
+}
 
 void SessionRegistry::closeExecutions() {
     for (const auto& [key, context] : executions) context->close();
@@ -346,7 +349,7 @@ std::shared_ptr<Integration> SessionRegistry::detachedExecution(const std::strin
 }
 
 std::shared_ptr<const SessionRegistry::Attachment> SessionRegistry::claimAttachment(const std::string& sessionId,
-    const std::shared_ptr<const Attachment>& current) {
+    const std::shared_ptr<const Attachment>& current, const std::string& integrationKind) {
     const auto info = inspect(sessionId);
     const auto& family = info.discussionId.empty() ? info.id : info.discussionId;
     std::erase_if(attachments, [](const auto& value) { return value.second.expired(); });
@@ -355,9 +358,35 @@ std::shared_ptr<const SessionRegistry::Attachment> SessionRegistry::claimAttachm
         if (existing == current) return existing;
         throw std::logic_error("Session is already attached to an integration");
     }
-    auto lease = std::make_shared<const Attachment>(Attachment{family});
+    auto lease = std::make_shared<const Attachment>(Attachment{family, integrationKind});
     slot = lease;
+    publishSessionActivity();
     return lease;
+}
+
+std::map<std::string, SessionRegistry::SessionActivity> SessionRegistry::collectSessionActivity() const {
+    std::map<std::string, SessionActivity> result;
+    for (const auto& [id, slot] : attachments)
+        if (const auto attachment = slot.lock()) result[id].openedBy = attachment->integrationKind;
+    for (const auto& [key, context] : executions)
+        if (auto id = context->workingSessionFamily(); !id.empty()) result[id].working = true;
+    return result;
+}
+
+nlohmann::json SessionRegistry::sessionActivity() const {
+    auto result = nlohmann::json::object();
+    for (const auto& [id, status] : collectSessionActivity()) {
+        result[id] = {{"openedBy", status.openedBy.empty() ? nlohmann::json(nullptr) : nlohmann::json(status.openedBy)},
+            {"working", status.working}};
+    }
+    return result;
+}
+
+void SessionRegistry::publishSessionActivity(bool catalogChanged) {
+    auto activity = collectSessionActivity();
+    if (!catalogChanged && activity == publishedActivity) return;
+    publishedActivity = std::move(activity);
+    for (const auto& [key, context] : executions) context->notifySessionsChanged(catalogChanged);
 }
 
 std::string SessionRegistry::lastUserMessage(const std::string& id, core::CancellationCheck cancelled) const {

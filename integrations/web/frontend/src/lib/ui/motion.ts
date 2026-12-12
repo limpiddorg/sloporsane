@@ -48,7 +48,7 @@ export function reveal(node: HTMLElement, options: { direction?: Direction } = {
       return `opacity:${from + (to - from) * t};transform-origin:${options.direction ? origins[direction] : token(node, 'reveal-transform-origin')};transform:translate(${x}px,${y}px) scale(${a + (b - a) * t});clip-path:inset(${inset});`;
     } };
 }
-export function appear(node: HTMLElement, options: { kind?: string; enabled?: boolean; index?: number } = {}, transition: { direction: 'in' | 'out' } = { direction: 'in' }): TransitionConfig {
+export function appear(node: HTMLElement, options: { kind?: string; enabled?: boolean; index?: number; sweep?: boolean } = {}, transition: { direction: 'in' | 'out' } = { direction: 'in' }): TransitionConfig {
   const kind = options.kind ?? 'message', entering = transition.direction === 'in';
   const prefix = kind === 'status' ? 'status-transition' : `${kind}-${entering ? 'enter' : 'exit'}`;
   const from = opacity(node, kind === 'message' || kind === 'tooltip' || kind === 'status' ? `${kind}-enter-opacity` : `${kind}-start-opacity`);
@@ -58,7 +58,13 @@ export function appear(node: HTMLElement, options: { kind?: string; enabled?: bo
   return { duration: options.enabled === false ? 0 : duration(node, `${prefix}-duration`, kind),
     delay: enabled(node, kind) ? delay * numeric(node, 'motion-duration-multiplier', 1) : 0,
     easing: ease(token(node, `${prefix}-ease`)),
-    css: t => `opacity:${from + (1 - from) * t};transform:translateY(${offset * (1 - t)}px) scale(${startScale + (1 - startScale) * t});` };
+    css: t => {
+      if (options.sweep) {
+        const edge = 120 * t;
+        return `mask-image:linear-gradient(to right,#000 ${edge - 20}%,transparent ${edge}%);`;
+      }
+      return `opacity:${from + (1 - from) * t};transform:translateY(${offset * (1 - t)}px) scale(${startScale + (1 - startScale) * t});`;
+    } };
 }
 export function collapse(node: HTMLElement, _: unknown = {}, transition: { direction: 'in' | 'out' } = { direction: 'in' }): TransitionConfig {
   const height = node.scrollHeight;

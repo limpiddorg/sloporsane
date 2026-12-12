@@ -41,6 +41,7 @@ struct IntegrationRequest {
     bool revisionProvided = false;
     bool historyAll = false;
     bool implementationSummaries = false;
+    std::string integrationKind = "unknown";
     std::uint64_t detailGeneration = 0;
     std::int64_t detailBoundary = 0;
     bool chunkedDiff = false;
@@ -100,9 +101,12 @@ public:
     ~Integration();
     void close();
     bool isDetachedFamily(const std::string& family) const;
+    std::string workingSessionFamily() const;
+    void notifySessionsChanged(bool catalogChanged);
 
 private:
     struct Disconnected {};
+    struct SessionsChanged {};
     struct Reattach { std::weak_ptr<IntegrationPeer> source; IntegrationRequest request; bool live; };
     struct Ping {};
     struct McpRestored { std::vector<std::string> errors; bool hasServers = false; };
@@ -123,7 +127,7 @@ private:
         nlohmann::json arguments;
         std::shared_ptr<std::promise<nlohmann::json>> result;
     };
-    using Event = std::variant<IntegrationRequest, AgentEvent, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach>;
+    using Event = std::variant<IntegrationRequest, AgentEvent, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach>;
     asio::awaitable<nlohmann::json> handleWorkspace(const WorkspaceRequest& request);
     asio::awaitable<nlohmann::json> autoPlan(const IntegrationRequest& request);
     asio::awaitable<void> finishAutoPlan(const AgentEvent& event);
@@ -229,6 +233,8 @@ private:
     std::shared_ptr<IntegrationPeer> peer;
     std::shared_ptr<IntegrationPeer> incomingPeer;
     std::shared_ptr<const SessionRegistry::Attachment> attachment;
+    bool sessionsChangedQueued = false;
+    bool sessionCatalogChanged = false;
     std::shared_ptr<const SessionRegistry::Attachment> incomingAttachment;
     bool reattaching = false;
     nlohmann::json pendingPermission = nullptr, pendingQuestion = nullptr;
