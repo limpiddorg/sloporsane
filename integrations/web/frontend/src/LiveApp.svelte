@@ -570,7 +570,8 @@
     {/key}
   {/if}
   <dialog bind:this={settingsDialog} use:modal class="settings-dialog" aria-labelledby="settings-title"
-    onclose={() => { settings = false; }}
+    onbeforetoggle={event => { if (event.newState === 'closed') settings = false; }}
+    onclose={() => { if (!settingsDialog.open) settings = false; }}
     onclick={event => {
       if (event.target !== settingsDialog) return;
       const box = settingsDialog.getBoundingClientRect();
