@@ -303,6 +303,6 @@ async def check_parity(page, project, provider, provider_port, sent):
     await expect(draft).to_have_value('')
     await command(page, 'permissions')
     await expect(permissions).to_be_visible()
-    await permissions.get_by_role('button', name='Close', exact=True).click()
+    await permissions.get_by_role('button', name='Close settings', exact=True).click()
     provider.parity = False
     print('Parity journeys passed', flush=True)
