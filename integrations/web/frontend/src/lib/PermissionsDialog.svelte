@@ -2,9 +2,10 @@
   import { untrack } from 'svelte';
   import FeatureDialog from './FeatureDialog.svelte';
   import Button from './Button.svelte';
+  import Icon from './ui/Icon.svelte';
   import { appear } from './ui/motion';
   import type { DaemonConnection, Payload } from './daemon';
-  let { connection, info, onclose }: { connection: DaemonConnection; info: Payload; onclose: () => void } = $props();
+  let { connection, info, onclose, inline = false }: { connection: DaemonConnection; info: Payload; onclose: () => void; inline?: boolean } = $props();
   const initial = untrack(() => info);
   let mode = $state(initial.permission_mode ?? 'ask');
   let confidence = $state<number | undefined>(initial.permission_confidence ?? 80);
@@ -41,10 +42,14 @@
     finally { busy = false; }
   }
 </script>
-<FeatureDialog title="Permissions" {busy} anchored onclose={close}>
+{#snippet content()}
   <fieldset class="policies" aria-label="Permission policy" disabled={busy}>
-    {#each [{ id: 'ask', label: 'Ask before' }, { id: 'auto', label: 'AI Check' }, { id: 'danger', label: 'Danger' }] as policy}
-      <label class="policy {policy.id}" class:selected={mode === policy.id}><input type="radio" name="permission-policy" value={policy.id} bind:group={mode} /><span>{policy.label}</span></label>
+    {#each [{ id: 'ask', label: 'Ask before', description: 'Approve actions yourself.' }, { id: 'auto', label: 'AI Check', description: 'Check actions with a decision model.' }, { id: 'danger', label: 'Danger', description: 'Skip approval prompts.' }] as policy}
+      <label class="policy {policy.id}" class:selected={mode === policy.id}>
+        <input type="radio" name="permission-policy" value={policy.id} bind:group={mode} aria-label={policy.label} />
+        <span class="policy-name">{policy.label}<span class="policy-mark" aria-hidden="true">{#if mode === policy.id}<Icon name="check" size="sm" />{/if}</span></span>
+        <small>{policy.description}</small>
+      </label>
     {/each}
   </fieldset>
   {#if error}<p role="alert">{error}</p>{/if}
@@ -61,8 +66,16 @@
    {:else if mode === 'danger'}<p role="alert">No permission checks. Actions can delete files. Prefer AI Check if unsure. Sane restrictions still apply.</p>
   {:else}<p>You will be asked before commands with side effects.</p>{/if}
   </div>{/key}
-  {#snippet actions()}<Button disabled={busy || (mode === 'auto' && !supported)} onclick={() => save()}>Save</Button>{/snippet}
-</FeatureDialog>
+{/snippet}
+{#snippet saveAction()}<Button disabled={busy || (mode === 'auto' && !supported)} onclick={() => save()}>Save</Button>{/snippet}
+{#if inline}
+  <section class="permissions-panel" aria-label="Permissions">{@render content()}<div>{@render saveAction()}</div></section>
+{:else}
+  <FeatureDialog title="Permissions" {busy} anchored onclose={close}>
+    {@render content()}
+    {#snippet actions()}{@render saveAction()}{/snippet}
+  </FeatureDialog>
+{/if}
 {#if editing}
   <FeatureDialog title="Change decision model" onclose={() => { candidateKey = ''; editing = false; }} onescape={() => { candidateKey = ''; if (fields) fields = false; else editing = false; }}>
     {#if modelError}<p role="alert">{modelError}</p>{/if}
@@ -80,8 +93,14 @@
 {/if}
 <style>
   .policies { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); border: 0; padding: 0; margin: 0; }
-  .policies .policy { display: flex; justify-content: center; align-items: center; gap: var(--space-2); min-height: var(--touch-target); padding: var(--space-3) var(--space-2); border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--color-control); cursor: pointer; color: var(--policy-color); transition: background-color calc(var(--button-hover-duration) * var(--effective-motion)) var(--button-interaction-ease), border-color calc(var(--focus-transition-duration) * var(--effective-motion)) var(--focus-transition-ease); }
-  .policy-details { display: grid; gap: var(--space-4); }
+  .permissions-panel { display: grid; gap: var(--space-5); }
+  .policies .policy { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); padding: var(--space-4); border: var(--border-width) solid var(--border-subtle); border-radius: var(--radius-md); background: var(--color-background); cursor: pointer; color: var(--policy-color); }
+  .policy:not(.selected):hover { background: var(--color-hover); }
+  .policy-name { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); font-weight: var(--font-weight-medium); }
+  .policy-mark { display: grid; place-items: center; width: 1.15rem; aspect-ratio: 1; border-radius: 50%; border: var(--border-width) solid currentColor; flex: none; }
+  .policy small { color: var(--color-text-secondary); font-size: var(--text-description); }
+  .policy-details { display: grid; gap: var(--space-4); background: var(--color-background); border-radius: var(--radius-md); padding: var(--space-4); }
+  .policy-details p { margin: 0; }
   .ask { --policy-color: var(--color-attention); } .auto { --policy-color: var(--color-success); } .danger { --policy-color: var(--color-error); }
   .policy.selected { border-color: var(--policy-color); background: color-mix(in srgb, var(--policy-color) 10%, var(--color-surface)); }
   .policy input { position: absolute; opacity: 0; width: 1px; }
@@ -91,4 +110,5 @@
   .threshold output { color: var(--color-success); font-size: var(--text-section); font-variant-numeric: tabular-nums; text-align: right; }
   .threshold > span:last-child { text-align: right; }
   .model-row { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); }
+  @media (max-width: 600px) { .policies { grid-template-columns: 1fr; gap: var(--space-2); } }
 </style>

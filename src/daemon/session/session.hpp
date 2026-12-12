@@ -27,7 +27,7 @@ public:
     void setExecutionWorkspace(const std::filesystem::path& workspace);
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
     asio::awaitable<void> switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
-    void recordTerminalOpen(const std::string& terminalSessionId, std::uint64_t openedAt = 0);
+    void recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt = 0);
     std::vector<Message> getMessages() const;
     std::vector<Message> getHistory() const;
     std::size_t messageCount() const;
@@ -93,6 +93,9 @@ public:
     asio::awaitable<void> finishExecution();
     asio::awaitable<void> prepareTurn(ExecutionMode mode, ImplementationPhase phase = ImplementationPhase::PLANNING);
     asio::awaitable<Message> navigate(bool redo);
+    struct Navigation { Message draft; std::string warning; };
+    asio::awaitable<Navigation> navigate(bool redo, const std::string& anchor);
+    bool canRedo() const;
 
 private:
     void captureSubmittedPlans(const std::vector<Message>& messages);

@@ -292,6 +292,7 @@ class SosApp(App[None]):
         self.retry_status: dict[str, Any] | None = None
         self.activity_clock: tuple[str, float, dict[str, Any]] | None = None
         self.runtime_info: dict[str, Any] = {}
+        self.reasoning_request: str | None = None
         self.request_started_at: float | None = None
         self.cancel_deadline: float | None = None
         self.cancel_timer: Timer | None = None
@@ -754,12 +755,26 @@ class SosApp(App[None]):
 
     async def action_next_reasoning(self) -> None:
         if (not self.connected or self.connect_screen is not None or self.model_screen is not None
-                or self.permissions_screen is not None or self.mcps_screen is not None):
+                or self.permissions_screen is not None or self.mcps_screen is not None or self.reasoning_request):
+            return
+        info = self.runtime_info
+        levels = info.get("reasoning_levels")
+        if levels == [] or not info.get("model"):
+            self.show_input_error("No reasoning levels are available for this model.")
             return
         self.request_number += 1
+        request_id = str(self.request_number)
+        self.reasoning_request = request_id
+        payload = {"type": "reasoning.list", "requestId": request_id}
+        if levels:
+            current = info.get("reasoning")
+            next_index = (levels.index(current) + 1) % len(levels) if current in levels else 0
+            payload.update(type="reasoning.set", provider=info.get("provider", ""),
+                           model=info["model"], reasoning=levels[next_index])
         try:
-            await self.client.send({"type": "reasoning.next", "requestId": str(self.request_number)})
+            await self.client.send(payload)
         except (OSError, ValueError) as error:
+            self.reasoning_request = None
             self.append_chat("Reasoning update failed", str(error), f"bold {SLOP_COLOR}")
 
     async def action_edit_external(self) -> None:
@@ -1435,6 +1450,16 @@ class SosApp(App[None]):
 
     def handle_daemon_event(self, event: dict[str, Any]) -> None:
         self.update_agent_info(event.get("info", {}))
+        if self.reasoning_request and self.reasoning_request == event.get("requestId"):
+            self.reasoning_request = None
+            if event["type"] == "reasoning.listed":
+                if not event.get("levels"):
+                    self.show_input_error("No reasoning levels are available for this model.")
+                elif all(event.get(key) == self.runtime_info.get(key) for key in ("provider", "model")):
+                    self.call_later(self.action_next_reasoning)
+            elif event["type"] == "request.failed":
+                self.show_input_error(event.get("error", "Reasoning update failed."))
+            return
         if self.query_one(ImplementationWorkspace).receive(event):
             return
         if self.btw.receive(event):
@@ -1759,7 +1784,7 @@ class SosApp(App[None]):
         if remote:
             return {}
         configuration = {"type": "integration.configure", "requestId": "configure",
-                         "workspace": self.launch_workspace, "mode": mode}
+                         "workspace": self.launch_workspace, "mode": mode, "kind": "tui"}
         if self.terminal_identity is not None:
             configuration["terminalSessionId"] = self.terminal_identity.key
         await client.send(configuration)
@@ -1920,6 +1945,7 @@ class SosApp(App[None]):
                 self.update_workspace_path()
             self.update_agent_info(client.info)
             self.update_agent_info(configured)
+            self.reasoning_request = None
             self.connected = True
             self.starting = False
             self.set_status("Connected")

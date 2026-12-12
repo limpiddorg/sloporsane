@@ -47,6 +47,10 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
                 throw std::invalid_argument("Planning requests require Sane mode");
             request.messageMode = ExecutionMode::SANE;
         }
+    } else if (request.type == "reasoning.set") {
+        request.reasoningProvider = json.value("provider", "");
+        request.model = json.value("model", "");
+        request.reasoning = json.value("reasoning", "");
     } else if (request.type == "message.check") {
         request.hasImages = json.value("has_images", false);
     } else if (request.type == "bash_prompt.reply" || request.type == "bash_prompt.reject") {
@@ -151,6 +155,12 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         }
     } else if (request.type == "session.attach" || request.type == "session.preview") {
         json.at("sessionId").get_to(request.sessionId);
+    } else if (request.type == "session.fork" || request.type == "session.undo") {
+        request.anchor = json.value("anchor", "");
+        if (request.type == "session.fork" || json.contains("anchor")) {
+            json.at("sessionId").get_to(request.sessionId);
+            if (request.anchor.empty() || request.sessionId.empty()) throw std::invalid_argument("Expected a session and user message anchor");
+        }
     } else if (request.type == "session.history" || request.type == "session.activities" || request.type == "session.activity_detail") {
         json.at("sessionId").get_to(request.sessionId);
         request.direction = json.value("direction", "latest");
@@ -171,6 +181,10 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.mode = parseExecutionMode(json.at("mode").get<std::string>());
         if (request.type == "integration.configure") {
             request.implementationSummaries = json.value("implementationSummaries", false);
+            request.integrationKind = json.value("kind", "unknown");
+            if (request.integrationKind.empty() || request.integrationKind.size() > 32 ||
+                request.integrationKind.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos)
+                throw std::invalid_argument("Invalid integration kind");
             json.at("workspace").get_to(request.workspace);
             request.terminalSessionId = json.value("terminalSessionId", "");
             if (request.terminalSessionId.size() > 256)
@@ -202,8 +216,9 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("permissionId").get_to(request.permissionId);
         request.decision = parsePermissionDecision(json.at("decision").get<std::string>());
     } else if (request.type != "session.list" && request.type != "session.new" && request.type != "session.compact" && request.type != "session.recap" &&
-               request.type != "session.undo" && request.type != "session.redo" &&
-               request.type != "execution.cancel" && request.type != "reasoning.next" && request.type != "integration.close") {
+                request.type != "session.redo" &&
+               request.type != "execution.cancel" && request.type != "reasoning.next" && request.type != "reasoning.list" &&
+               request.type != "integration.close") {
         throw std::invalid_argument("Unknown request type: " + request.type);
     }
 }

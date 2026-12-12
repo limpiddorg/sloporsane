@@ -18,6 +18,7 @@ std::filesystem::path PathResolution::dataDirectory() { return xdgDirectory("XDG
 std::filesystem::path PathResolution::stateDirectory() { return xdgDirectory("XDG_STATE_HOME", ".local/state"); }
 std::filesystem::path PathResolution::configDirectory() { return xdgDirectory("XDG_CONFIG_HOME", ".config"); }
 std::filesystem::path PathResolution::cacheDirectory() { return xdgDirectory("XDG_CACHE_HOME", ".cache"); }
+std::filesystem::path PathResolution::reasoningCacheFile() { return cacheDirectory() / "reasoning-levels.json"; }
 std::filesystem::path PathResolution::binDirectory() { return home() / ".local/bin"; }
 std::filesystem::path PathResolution::authFile() { return dataDirectory() / "auth.json"; }
 std::filesystem::path PathResolution::daemonTokenFile() { return dataDirectory() / "daemon-token-digests"; }

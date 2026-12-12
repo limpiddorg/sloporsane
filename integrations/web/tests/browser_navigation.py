@@ -76,7 +76,8 @@ async def check_turn_navigation(page, project, provider, sent):
     provider.navigation = True
     draft = page.get_by_label('Discussion draft', exact=True)
     toggle = page.get_by_role('switch', name='Slop mode', exact=True)
-    undo = page.get_by_role('button', name='Undo last turn', exact=True)
+    first = page.locator('.user-message').filter(has_text='Create a navigation fixture.')
+    undo = first.get_by_role('button', name='Undo this turn', exact=True)
     redo = page.get_by_role('button', name='Redo last turn', exact=True)
     confirmation = page.get_by_role('dialog', name='Confirm action', exact=True)
     await toggle.click()
@@ -85,17 +86,16 @@ async def check_turn_navigation(page, project, provider, sent):
     await draft.press('Enter')
     await expect(page.get_by_role('button', name='Allow once', exact=True)).to_be_enabled(timeout=15000)
     await expect(undo).to_be_disabled()
-    await expect(redo).to_be_disabled()
+    await expect(redo).to_have_count(0)
     await page.get_by_role('button', name='Allow once', exact=True).click()
     await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_be_visible(timeout=15000)
     await expect(page.get_by_role('button', name='Cancel execution', exact=True)).to_have_count(0)
     await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
     target = project / 'navigation.txt'
     original = target.read_text()
-    calls = provider.calls
     await expect(undo).to_be_enabled()
-    await expect(redo).to_be_enabled()
-    await expect(page.get_by_label('Session workspace', exact=True)).to_have_text(str(project))
+    await expect(redo).to_have_count(0)
+    await expect(page.get_by_role('button', name=f'Choose workspace: {project}', exact=True)).to_have_text(str(project))
     await draft.fill('Keep this navigation draft')
     before = sum(item['type'] == 'session.undo' for item in sent)
     await undo.click()
@@ -112,6 +112,20 @@ async def check_turn_navigation(page, project, provider, sent):
     assert target.read_text() == 'An unrelated human edit.\n'
     await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_be_visible()
     target.write_text(original)
+    await draft.fill('A later turn excluded from the fork.')
+    await draft.press('Enter')
+    await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_have_count(2)
+    await expect(undo).to_be_enabled()
+    calls = provider.calls
+    await first.get_by_role('button', name='Fork from this turn', exact=True).click()
+    fork = page.get_by_role('heading', name='Fork: Browser implementation', exact=True)
+    await expect(fork).to_be_visible()
+    await expect(page.get_by_text('A later turn excluded from the fork.', exact=True)).to_have_count(0)
+    await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_have_count(1)
+    assert target.read_text() == original
+    assert provider.calls == calls
+    await page.get_by_role('button', name='Browser implementation', exact=True).first.click()
+    await expect(page.get_by_text('A later turn excluded from the fork.', exact=True)).to_be_visible()
     await undo.click()
     await confirmation.get_by_role('button', name='Continue', exact=True).click()
     try:
@@ -124,14 +138,21 @@ async def check_turn_navigation(page, project, provider, sent):
     await redo.click()
     await confirmation.get_by_role('button', name='Continue', exact=True).click()
     await expect(draft).to_have_value('')
-    await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_be_visible()
+    await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_have_count(1)
     assert target.read_text() == original
+    await expect(redo).to_be_enabled()
+    await redo.click()
+    await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_have_count(2)
+    await expect(redo).to_have_count(0)
     assert provider.calls == calls, 'Undo/redo must never invoke the model or tools again'
     await page.reload()
-    await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_be_visible()
-    assert sum(item['type'] == 'session.redo' for item in sent) == 1
+    await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_have_count(2)
+    assert sum(item['type'] == 'session.redo' for item in sent) == 2
     assert provider.calls == calls
     await command(page, 'undo')
+    await expect(draft).to_have_value('A later turn excluded from the fork.')
+    await undo.click()
+    await confirmation.get_by_role('button', name='Continue', exact=True).click()
     await expect(draft).to_have_value('Create a navigation fixture.')
     assert not target.exists()
     await page.get_by_role('button', name='New chat', exact=True).click()

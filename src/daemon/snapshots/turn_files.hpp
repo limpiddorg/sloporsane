@@ -20,7 +20,7 @@ public:
     TurnSnapshot boundary() const;
     std::vector<ImplementationDiff> diffs(const TurnSnapshot& snapshot) const;
     std::vector<ImplementationDiff> inspect(const std::optional<TurnSnapshot>& baseline = {}) const;
-    static void navigate(const std::filesystem::path& directory, bool redo);
+    static Message navigate(const std::filesystem::path& directory, bool redo);
     void restoreImplementation(const TurnSnapshot& snapshot, bool forward = false) const;
     TurnSnapshot prepareContribution(const TurnSnapshot& original, const std::vector<ImplementationDiff>& diffs) const;
 private:

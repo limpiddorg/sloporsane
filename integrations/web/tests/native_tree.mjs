@@ -29,8 +29,8 @@ const diffs = [
   { path: 'removed.txt', patch: 'deleted file mode 100644\n-old' },
   { path: 'binary.png', patch: 'Binary files differ' },
 ];
-const built = { repository_root: '/saved/project', repository_tree: 'historical-tree', whole: { diffs },
-  substeps: [{ diffs: [diffs[0]] }, { diffs }] };
+const built = { repository_root: '/saved/project', repository_tree: 'historical-tree', whole: { complete: true, diffs },
+  substeps: [{ complete: true, diffs: [diffs[0]] }, { complete: true, diffs }] };
 const live = liveChanges(built, 3);
 assert.equal(live.snapshot, 'historical-tree');
 assert.deepEqual(live.initial_directories, ['', 'src/engine/search', 'tests']);
@@ -43,6 +43,7 @@ assert.deepEqual(live.files[0].target, { step: 3, substep: 0, diff: 0 });
 assert.deepEqual(liveChanges(built, 3, 1).files[0].target, { step: 3, substep: 1, diff: 0 });
 assert.equal(liveChanges(built, 3, 0).files.length, 1);
 assert.deepEqual(liveChanges(built, 3, 2), live, 'Human validation uses the whole-step scope');
+assert.ok(liveChanges({ ...built, whole: { diffs, complete: false } }, 3).files.every(file => !file.target));
 const unavailable = liveChanges({ ...built, repository_tree: '' }, 3);
 assert.equal(unavailable.snapshot, null);
 assert.deepEqual(unavailable.initial_directories, []);

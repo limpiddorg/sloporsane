@@ -52,7 +52,8 @@ async def check_feature_screens(page, url, artifacts):
     async def check_policy_geometry(dialog):
         boxes = await dialog.locator('.policy').evaluate_all('nodes => nodes.map(n => n.getBoundingClientRect().toJSON())')
         assert all(box['height'] >= 44 for box in boxes), boxes
-        assert all(right['left'] - left['right'] >= 12 for left, right in zip(boxes, boxes[1:])), boxes
+        assert all(right['left'] - left['right'] >= 12 or right['top'] - left['bottom'] >= 4
+                   for left, right in zip(boxes, boxes[1:])), boxes
         await check_resize(dialog, 'input[value="ask"]', anchored=True)
         await expect(dialog.get_by_role('button', name='Save', exact=True)).to_be_visible()
         await check_resize(dialog, 'input[value="auto"]', anchored=True)
@@ -96,9 +97,9 @@ async def check_feature_screens(page, url, artifacts):
     await page.emulate_media(reduced_motion='no-preference')
 
     providers = await open_screen('providers', 'Connect provider')
-    await expect(providers.get_by_label('Provider', exact=True)).to_contain_text('Local development')
+    await expect(providers.get_by_role('button', name='Local development', exact=False)).to_be_visible()
     await expect(providers).to_have_css('transform', 'none')
-    await providers.get_by_role('button', name='Custom provider', exact=True).click()
+    await providers.get_by_role('button', name='Add custom provider', exact=True).click()
     await expect(providers.get_by_label('API key (optional)', exact=True)).to_have_attribute('type', 'password')
     await providers.get_by_label('Name', exact=True).fill('Preview custom provider')
     await providers.get_by_label('API base URL', exact=True).fill('http://127.0.0.1:8001/v1')

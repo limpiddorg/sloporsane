@@ -17,12 +17,13 @@ struct CheckoutPreparationSettings {
 // Owned by the daemon and used on its io_context thread. Active sessions are weak references.
 class SessionRegistry {
 public:
-    struct Attachment { std::string family; };
+    struct Attachment { std::string family; std::string integrationKind; };
     SessionRegistry(std::filesystem::path directory, SessionAgentFactory factory, CheckoutPreparationSettings checkout = {});
     const CheckoutPreparationSettings& checkoutSettings() const { return checkout; }
     void requireCheckoutIdle(const std::string& id) const;
     std::shared_ptr<std::atomic<bool>> claimCheckoutPreparation(const std::string& id);
     std::shared_ptr<Session> create(SessionInfo info);
+    std::shared_ptr<Session> createFork(Session& source, const std::string& anchor);
     std::shared_ptr<Session> createImplementation(Session& discussion, const std::string& objectiveId = {});
     void freezeImplementation(Session& discussion, Session& implementation);
     std::string resumeTarget(const Session& discussion) const;
@@ -37,7 +38,9 @@ public:
     void closeExecutions();
     std::shared_ptr<Integration> detachedExecution(const std::string& family, const Integration* exclude) const;
     std::shared_ptr<const Attachment> claimAttachment(const std::string& sessionId,
-        const std::shared_ptr<const Attachment>& current = {});
+        const std::shared_ptr<const Attachment>& current = {}, const std::string& integrationKind = "unknown");
+    nlohmann::json sessionActivity() const;
+    void publishSessionActivity(bool catalogChanged = false);
     void watchWorkspace(const void* owner, std::function<std::filesystem::path()> workspace);
     void unwatchWorkspace(const void* owner);
     std::vector<std::filesystem::path> openedWorkspaces() const;
@@ -47,7 +50,7 @@ public:
     std::string lastUserMessage(const std::string& id, core::CancellationCheck cancelled = {}) const;
 
 private:
-    std::shared_ptr<Session> createImplementationJournal(SessionInfo info, std::vector<Message> snapshot);
+    std::shared_ptr<Session> createJournal(SessionInfo info, std::vector<Message> snapshot);
     std::shared_ptr<Session> readSession(const std::string& id, std::optional<ProviderSelection> selection,
         core::CancellationCheck cancelled = {}) const;
     std::filesystem::path directory;
@@ -57,6 +60,13 @@ private:
     std::map<std::string, std::weak_ptr<Session>> active;
     std::map<const Integration*, std::shared_ptr<Integration>> executions;
     std::map<std::string, std::weak_ptr<const Attachment>> attachments;
+    struct SessionActivity {
+        std::string openedBy;
+        bool working = false;
+        bool operator==(const SessionActivity&) const = default;
+    };
+    std::map<std::string, SessionActivity> collectSessionActivity() const;
+    std::map<std::string, SessionActivity> publishedActivity;
     std::set<std::string> loading;
     std::map<const void*, std::function<std::filesystem::path()>> workspaceObservers;
     std::set<std::filesystem::path> deletingWorktrees;

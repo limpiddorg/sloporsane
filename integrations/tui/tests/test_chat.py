@@ -2246,16 +2246,23 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
         async with app.run_test() as pilot:
             await self.until(pilot, lambda: app.connected)
             with patch.object(app.client, "send", new_callable=AsyncMock) as send:
+                app.update_agent_info({"provider": "openai", "model": "openai/test-model", "reasoning": "medium",
+                                       "reasoning_levels": ["low", "medium", "high"]})
                 await pilot.press("ctrl+t")
-                self.assertEqual(send.call_args.args[0]["type"], "reasoning.next")
-                app.handle_event({"type": "reasoning.updated", "info": {"model": "openai/test-model", "reasoning": "high"}})
+                first = send.call_args.args[0]
+                self.assertEqual(first, {"type": "reasoning.set", "requestId": first["requestId"],
+                                         "provider": "openai", "model": "openai/test-model", "reasoning": "high"})
+                app.handle_event({"type": "reasoning.updated", "requestId": first["requestId"],
+                                  "info": {"model": "openai/test-model", "reasoning": "high"}})
                 self.assertEqual(app.query_one(AgentInfoBar).labels["reasoning-info"], " | high")
                 app.busy = True
                 app.display_message({"role": "user", "content": [{"type": "text", "text": "Work"}]})
                 await pilot.pause()
                 await pilot.press("ctrl+t")
                 self.assertEqual(send.await_count, 2)
-                app.handle_event({"type": "reasoning.updated", "info": {
+                second = send.call_args.args[0]
+                self.assertEqual(second["reasoning"], "low")
+                app.handle_event({"type": "reasoning.updated", "requestId": second["requestId"], "info": {
                     "model": "openai/test-model", "reasoning": "low", "execution_reasoning": "high"}})
                 self.assertEqual(app.query_one(AgentInfoBar).labels["reasoning-info"], " | low")
                 self.assertEqual(app.running_activity.toggle.reasoning, "high")

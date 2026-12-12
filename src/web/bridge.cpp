@@ -150,7 +150,8 @@ net::awaitable<void> BrowserIntegration::start() {
     auto ready = co_await receive();
     if (ready.value("type", "") != "daemon.ready" || ready.value("protocolVersion", 0) != 7)
         throw std::runtime_error("Unsupported daemon handshake: expected protocol 7");
-    send({{"type", "integration.configure"}, {"requestId", "bridge:configure"}, {"workspace", remote ? "" : config.workspace}, {"mode", "sane"}, {"implementationSummaries", true}});
+    send({{"type", "integration.configure"}, {"requestId", "bridge:configure"}, {"workspace", remote ? "" : config.workspace},
+        {"mode", "sane"}, {"kind", "web"}, {"implementationSummaries", true}});
     auto configured = co_await receive();
     if (configured.value("type", "") != "integration.configured") throw std::runtime_error("Cannot configure workspace");
     info = decodeInfo(configured.value("info", Json::object()));

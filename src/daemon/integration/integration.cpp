@@ -85,11 +85,14 @@ nlohmann::json Integration::runtimeInfo() const {
     result["permission_check_version"] = 1;
     result["permission_model"] = providers ? providers->permissionModelInfo() : nlohmann::json(nullptr);
     result["reasoning"] = selected.reasoning;
+    const auto levels = cachedReasoningLevels(selected);
+    result["reasoning_levels"] = levels ? nlohmann::json(*levels) : nlohmann::json(nullptr);
     result["context_limit"] = selected.contextLimit ? nlohmann::json(*selected.contextLimit) : nlohmann::json(nullptr);
     if (selected.contextLimit) result["total_context"] = *selected.contextLimit;
     const auto generation = session && session->isExecuting() ? std::optional{session->executionGeneration()} : std::nullopt;
     result["execution_model"] = generation ? nlohmann::json(generation->model) : nlohmann::json(nullptr);
     result["last_history_is_recap"] = session && session->lastHistoryIsRecap();
+    result["can_redo"] = session && !session->isExecuting() && session->canRedo();
     result["objective_plan_ready"] = session && session->objectivePlanReady();
     const auto objectiveSource = discussion ? discussion : session;
     result["objective_plans"] = objectiveSource ? nlohmann::json(objectiveSource->objectivePlans()) : nlohmann::json::array();
@@ -147,6 +150,7 @@ void Integration::close() {
     for (const auto& [key, run] : btwRuns) run->agent->cancel();
     permissions->close();
     questions->close();
+    registry.publishSessionActivity();
     events->push(Disconnected{});
 }
 
@@ -162,6 +166,7 @@ void Integration::disconnectPeer() {
     if (!peer) {
         if (auto old = std::exchange(incomingPeer, {})) old->close();
         incomingAttachment.reset();
+        registry.publishSessionActivity();
         return;
     }
     if (!peer->isRemote()) { close(); return; }
@@ -169,6 +174,7 @@ void Integration::disconnectPeer() {
     old->close();
     attachment.reset();
     cancelClientOperations();
+    registry.publishSessionActivity();
     events->push(Disconnected{});
 }
 
@@ -350,6 +356,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         co_return co_await switchImplementation(request);
     if (request.type.starts_with("implementation.")) co_return co_await handleImplementation(request);
     if (request.type == "session.attach") co_return co_await attachSession(request);
+    if (request.type == "session.fork") co_return co_await forkSession(request);
     if (request.type == "session.history" || request.type == "session.activities" || request.type == "session.activity_detail") {
         auto source = session && session->getInfo().id == request.sessionId ? session :
             discussion && discussion->getInfo().id == request.sessionId ? discussion : nullptr;
@@ -365,8 +372,11 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         co_return co_await navigateSession(request);
     }
     if (request.type == "reasoning.next") co_return co_await nextReasoningEffort(request);
+    if (request.type == "reasoning.list") co_return co_await listReasoningLevels(request);
+    if (request.type == "reasoning.set") co_return setReasoningLevel(request);
     if (request.type == "session.list")
-        co_return json{{"type", "session.listed"}, {"requestId", request.requestId}, {"sessions", listSessions()}};
+        co_return json{{"type", "session.listed"}, {"requestId", request.requestId}, {"sessions", listSessions()},
+            {"activity", registry.sessionActivity()}};
     if (request.type == "session.preview") {
         historyCancellation = std::make_shared<std::atomic<bool>>(false);
         const auto text = co_await registry.previewAsync(request.sessionId, [cancel = historyCancellation] { return cancel->load(); });
@@ -442,7 +452,10 @@ nlohmann::json Integration::handlePermissions(const IntegrationRequest& request)
         else if (!session || !session->isExecuting()) permissions->setMode(request.mode);
         selectedMode = request.mode;
         terminalSessionId = request.terminalSessionId;
-        if (peer) peer->implementationSummaries = request.implementationSummaries;
+        if (peer) {
+            peer->implementationSummaries = request.implementationSummaries;
+            peer->kind = request.integrationKind;
+        }
         return {{"type", "integration.configured"}, {"requestId", request.requestId},
             {"mode", executionModeName(permissions->mode())}, {"workspace", permissions->root().string()}};
     }
@@ -506,6 +519,7 @@ void Integration::detachSession() {
     implementationRun.reset();
     runSessionId.clear();
     implementationExecuting = implementationStopping = false;
+    registry.publishSessionActivity();
 }
 void Integration::resetConversationDefaults() {
     permissions->setMode(ExecutionMode::SANE);
@@ -544,7 +558,7 @@ nlohmann::json Integration::newSession(const IntegrationRequest& request) {
 asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequest& request) {
     const bool remote = peer && peer->isRemote();
     if (!remote && !permissions->isConfigured()) throw std::logic_error("Configure the integration workspace before attaching a session");
-    auto lease = registry.claimAttachment(request.sessionId, attachment);
+    auto lease = registry.claimAttachment(request.sessionId, attachment, peer ? peer->kind : "unknown");
     if (!remote) co_await stopExecution();
     if (!peer) co_return nullptr;
     const bool preserve = remote && session && (session->isExecuting() || !btwRuns.empty() ||
@@ -645,6 +659,7 @@ void Integration::handoffPeer(Integration& target, std::shared_ptr<const Session
     target.incomingAttachment = std::move(lease);
     target.terminalSessionId = terminalSessionId;
     target.events->push(Reattach{target.incomingPeer, request, live});
+    registry.publishSessionActivity();
 }
 
 asio::awaitable<void> Integration::sendAttachedHistory(const IntegrationRequest& request, bool restoreLive) {
@@ -656,12 +671,31 @@ asio::awaitable<void> Integration::sendAttachedHistory(const IntegrationRequest&
     }
     try { co_await sendHistory(request, {}, {}, std::move(live)); }
     catch (...) { disconnectPeer(); throw; } // A partial transfer must never leave a usable, stale client view.
-    if (peer) (discussion ? discussion : session)->recordTerminalOpen(terminalSessionId);
+    if (peer) {
+        (discussion ? discussion : session)->recordOpen(terminalSessionId);
+        registry.publishSessionActivity(true);
+    }
 }
 
 bool Integration::isDetachedFamily(const std::string& family) const {
     return !closing && !peer && !incomingPeer && session &&
         (session->getInfo().discussionId.empty() ? session->getInfo().id : session->getInfo().discussionId) == family;
+}
+
+std::string Integration::workingSessionFamily() const {
+    if (!session || !(session->isExecuting() || preparingCancellation || summaryCancellation ||
+                      btwPreparationCancellation || !btwRuns.empty() || implementationExecuting)) return {};
+    const auto& info = session->getInfo();
+    return info.discussionId.empty() ? info.id : info.discussionId;
+}
+
+void Integration::notifySessionsChanged(bool catalogChanged) {
+    const auto& destination = peer ? peer : incomingPeer;
+    if (!destination || destination->kind != "web") return;
+    sessionCatalogChanged |= catalogChanged;
+    if (sessionsChangedQueued) return;
+    sessionsChangedQueued = true;
+    events->push(SessionsChanged{});
 }
 
 asio::awaitable<void> Integration::restorePeer(const Reattach& item) {
@@ -734,17 +768,37 @@ asio::awaitable<nlohmann::json> Integration::navigateSession(const IntegrationRe
     requireIdleSession();
     if (!session) throw std::logic_error("Start a conversation before using /undo or /redo");
     if (!btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before using /undo or /redo");
-    const auto draft = co_await session->navigate(request.type == "session.redo");
+    if (!request.anchor.empty() && (session->getInfo().id != request.sessionId || !session->getInfo().discussionId.empty() ||
+        !session->getInfo().activeImplementationId.empty())) throw std::invalid_argument("Undo target Discussion is not active");
+    const auto result = co_await session->navigate(request.type == "session.redo", request.anchor);
     permissions->setMode(session->getInfo().mode);
     selectedMode = session->getInfo().mode;
     permissions->setManualActions(session->manualActions());
-    try { co_await sendHistory(request, draft); }
+    try { co_await sendHistory(request, result.draft, {}, nullptr, result.warning); }
     catch (...) { disconnectPeer(); throw; }
     co_return nullptr;
 }
 
+asio::awaitable<nlohmann::json> Integration::forkSession(const IntegrationRequest& request) {
+    requireIdleSession();
+    if (!session || session->getInfo().id != request.sessionId) throw std::invalid_argument("Fork target Discussion is not attached");
+    if (!btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before forking");
+    auto fork = registry.createFork(*session, request.anchor);
+    const auto id = fork->getInfo().id;
+    auto lease = registry.claimAttachment(id, {}, peer ? peer->kind : "unknown");
+    detachSession();
+    session = std::move(fork);
+    attachment = std::move(lease);
+    try {
+        co_await prepareAttachment(id, peer && peer->isRemote(), {});
+        permissions->setManualActions(session->manualActions());
+        co_await sendAttachedHistory(request, false);
+    } catch (...) { disconnectPeer(); throw; }
+    co_return nullptr;
+}
+
 asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request, const std::optional<Message>& draft,
-    std::shared_ptr<Session> source, nlohmann::json live) {
+    std::shared_ptr<Session> source, nlohmann::json live, const std::string& navigationWarning) {
     if (!source) source = session;
     auto& history = source->history();
     const bool detail = request.type == "session.activity_detail";
@@ -784,6 +838,7 @@ asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request
     }
     nlohmann::json completed{{"type", "session.attached"}, {"requestId", request.requestId},
         {"sessionId", source->getInfo().id}, {"messageCount", count}, {"info", runtimeInfo()}};
+    if (!navigationWarning.empty()) completed["navigationWarning"] = navigationWarning;
     if (!live.is_null()) {
         if (source->isExecuting()) live["elapsed_ms"] = source->executionGeneration().durationMs;
         completed["live"] = std::move(live);
@@ -800,6 +855,44 @@ asio::awaitable<void> Integration::sendHistoryFrame(nlohmann::json frame) {
     if (frame.dump().size() + 1 > limit)
         throw std::invalid_argument("History frame exceeds the size limit");
     co_await destination->send(std::move(frame));
+}
+
+std::optional<std::vector<std::string>> Integration::cachedReasoningLevels(const ProviderSelection& selection) const {
+    if (providers) return providers->cachedReasoningLevels(selection);
+    if (const auto found = reasoningLevels.find(selection.model); found != reasoningLevels.end()) return found->second;
+    return std::nullopt;
+}
+
+asio::awaitable<nlohmann::json> Integration::listReasoningLevels(const IntegrationRequest& request) {
+    const auto selected = providerConnection.selection();
+    auto levels = cachedReasoningLevels(selected);
+    if (!levels && !selected.model.empty() && (providers || reasoningEffortsLoader)) {
+        auto loading = std::async(std::launch::async, [load = reasoningEffortsLoader, connections = providers, selected] {
+            return connections ? connections->loadReasoningLevels(selected) : load(selected.model);
+        });
+        co_await awaitFuture(loading);
+        levels = loading.get();
+        if (!providers) reasoningLevels[selected.model] = *levels;
+    }
+    if (closing) co_return nullptr;
+    co_return nlohmann::json{{"type", "reasoning.listed"}, {"requestId", request.requestId},
+        {"provider", selected.provider}, {"model", selected.model},
+        {"levels", levels.value_or(std::vector<std::string>{})}};
+}
+
+nlohmann::json Integration::setReasoningLevel(const IntegrationRequest& request) {
+    auto selection = providerConnection.selection();
+    if (selection.model != request.model || selection.provider != request.reasoningProvider)
+        throw std::invalid_argument("The selected model changed. Choose a reasoning level again.");
+    const auto levels = cachedReasoningLevels(selection);
+    if (!request.reasoning || !levels || std::find(levels->begin(), levels->end(), *request.reasoning) == levels->end())
+        throw std::invalid_argument("Reasoning level is unavailable for this model");
+    if (selection.reasoning != *request.reasoning) {
+        selection.reasoning = *request.reasoning;
+        if (session) session->setReasoningEffort(selection.reasoning);
+        providerConnection.restoreSelection(std::move(selection));
+    }
+    return {{"type", "reasoning.updated"}, {"requestId", request.requestId}};
 }
 
 asio::awaitable<nlohmann::json> Integration::nextReasoningEffort(const IntegrationRequest& request) {
@@ -877,8 +970,8 @@ asio::awaitable<bool> Integration::createSession(SessionInfo info, const std::st
     if (!title) co_return false;
     info.title = *title;
     session = registry.create(std::move(info));
-    if (peer) attachment = registry.claimAttachment(session->getInfo().id);
-    session->recordTerminalOpen(terminalSessionId);
+    if (peer) attachment = registry.claimAttachment(session->getInfo().id, {}, peer->kind);
+    session->recordOpen(terminalSessionId);
     subscribe();
     co_return true;
 }
@@ -1194,9 +1287,18 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
         co_return nlohmann::json{{"type", "mcp.restored"}, {"errors", restored->errors}};
     }
     if (std::holds_alternative<Ping>(event)) co_return pingPending() ? peer->makePing() : nlohmann::json(nullptr);
+    if (std::holds_alternative<SessionsChanged>(event)) {
+        sessionsChangedQueued = false;
+        const bool catalogChanged = std::exchange(sessionCatalogChanged, false);
+        if (peer && peer->kind == "web")
+            co_return nlohmann::json{{"type", "sessions.changed"}, {"activity", registry.sessionActivity()},
+                {"catalogChanged", catalogChanged}};
+        co_return nullptr;
+    }
     if (auto* request = std::get_if<IntegrationRequest>(&event)) {
         if (!peer || request->remoteSource.lock() != peer) co_return nullptr;
         if (!request->preparedAtIngress) prepareRequest(*request);
+        registry.publishSessionActivity();
         co_return co_await handleRequest(*request);
     }
     if (const auto* permission = std::get_if<PermissionEvent>(&event)) {
@@ -1226,9 +1328,15 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
 }
 
 asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
+    if (!reply.is_null()) {
+        const auto type = reply.value("type", "");
+        if (type == "session.created" || type == "session.updated" || type == "worktree.switched" ||
+            type == "execution.completed" || type == "execution.failed" || type == "execution.cancelled")
+            registry.publishSessionActivity(true);
+    }
     auto destination = peer;
     if (reply.is_null() || !destination) co_return;
-    reply["info"] = runtimeInfo();
+    if (reply["type"] != "sessions.changed") reply["info"] = runtimeInfo();
     if (reply["type"] == "implementation.diff" || reply["type"] == "implementation.version") {
         // Check the final envelope, including JSON escaping and the Unix newline.
         // An unavailable detail is a read error, not a transport failure.
@@ -1265,7 +1373,9 @@ asio::awaitable<void> Integration::run() {
     }
     while (peer || incomingPeer || (session && session->isExecuting()) || !btwRuns.empty() || !events->empty()) {
         auto event = co_await events->receive();
-        co_await sendReply(co_await dispatch(event));
+        auto reply = co_await dispatch(event);
+        registry.publishSessionActivity();
+        co_await sendReply(std::move(reply));
     }
     saveSession();
     detachSession();

@@ -14,7 +14,7 @@ async function load(name) {
 const { highlightLines, highlightPatch } = await load('syntax');
 const { authorizationUrl } = await load('authorization');
 const { statistics, aggregateModelCalls } = await load('statistics');
-const { activityRows, visibleActivity, activityKinds } = await load('activity');
+const { activityRows, visibleActivity, activityKinds, toolStatus, permissionSegments } = await load('activity');
 const { RecapIdle } = await load('recap-idle');
 
 test('recap requires five continuous idle minutes and never retries a consumed period', () => {
@@ -52,6 +52,18 @@ function activityRecord(id, content, model_call) {
   return { id, role: 'assistant', content, ...(model_call ? { model_call } : {}) };
 }
 const reasoningRecord = id => activityRecord(id, [{ type: 'reasoning', text: `Thinking ${id}` }]);
+
+test('activity distinguishes process exits from failures and missing scores from zero', () => {
+  assert.equal(toolStatus('bash').status, 'Pending');
+  assert.deepEqual(toolStatus('bash', { isError: true, metadata: { exit: 2 } }), { status: 'Completed', exit: 2 });
+  for (const [metadata, status] of [[{ timedOut: true }, 'Failed'], [{ cancelled: true, started: true }, 'Cancelled'], [{ cancelled: true }, 'Not run']]) {
+    const stopped = toolStatus('bash', { isError: true, metadata: { ...metadata, exit: 1 } });
+    assert.equal(stopped.status, status);
+    assert.equal(stopped.exit, null);
+  }
+  assert.deepEqual(permissionSegments([{ decision: 'ai_refused' }, { decision: 'ai_refused' }, { decision: 'ai_refused', confidence: 0 }, { decision: 'no' }]),
+    [{ label: 'AI', tone: 'refused' }, { label: 'AI 0%', tone: 'refused' }, { label: 'Human Refused', tone: 'refused' }]);
+});
 
 test('Sane activity bundles retain ordered tools/results, count entries and leave source history untouched', () => {
   const records = [

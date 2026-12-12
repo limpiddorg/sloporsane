@@ -45,7 +45,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     json = info.context;
     json.update({{"version", 1}, {"id", info.id}, {"title", info.title}, {"workspace", info.workspace.string()},
         {"model", info.model}, {"reasoning", info.reasoning}, {"mode", executionModeName(info.mode)},
-        {"createdAt", info.createdAt}, {"updatedAt", info.updatedAt}, {"provider", info.provider},
+        {"createdAt", info.createdAt}, {"updatedAt", info.updatedAt}, {"lastOpenedAt", info.lastOpenedAt}, {"provider", info.provider},
         {"provider_context_start", info.providerContextStart}, {"terminalOpenings", info.terminalOpenings}});
     json.update({{"discussion_id", info.discussionId}, {"objective_id", info.objectiveId},
         {"inherited_messages", info.inheritedMessages}, {"frozen", info.frozen},
@@ -73,6 +73,9 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     json.at("provider").get_to(info.provider);
     json.at("provider_context_start").get_to(info.providerContextStart);
     json.at("terminalOpenings").get_to(info.terminalOpenings);
+    info.lastOpenedAt = json.value("lastOpenedAt", std::uint64_t{0});
+    for (const auto& opening : info.terminalOpenings)
+        info.lastOpenedAt = std::max(info.lastOpenedAt, opening.lastOpenedAt);
     json.at("discussion_id").get_to(info.discussionId);
     json.at("objective_id").get_to(info.objectiveId);
     json.at("inherited_messages").get_to(info.inheritedMessages);
@@ -157,19 +160,26 @@ asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& work
     // The running worktree tool adopts its context on the worker; the UI is idle.
     if (!executing && agentReady()) state.discussionAgent->switchWorkspace(workspace, root);
 }
-void Session::recordTerminalOpen(const std::string& terminalSessionId, std::uint64_t openedAt) {
-    if (terminalSessionId.empty()) return;
+void Session::recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt) {
+    if (!openedAt) openedAt = now();
+    const auto previousOpenedAt = std::exchange(state.info.lastOpenedAt, std::max(state.info.lastOpenedAt, openedAt));
     constexpr std::size_t MAX_TERMINALS = 100;
     const auto previous = state.info.terminalOpenings;
     auto& openings = state.info.terminalOpenings;
-    std::erase_if(openings, [&](const auto& opening) { return opening.terminalSessionId == terminalSessionId; });
-    openings.push_back({terminalSessionId, openedAt ? openedAt : now()});
-    std::stable_sort(openings.begin(), openings.end(), [](const auto& a, const auto& b) {
-        return a.lastOpenedAt > b.lastOpenedAt;
-    });
-    if (openings.size() > MAX_TERMINALS) openings.resize(MAX_TERMINALS);
+    if (!terminalSessionId.empty()) {
+        std::erase_if(openings, [&](const auto& opening) { return opening.terminalSessionId == terminalSessionId; });
+        openings.push_back({terminalSessionId, openedAt});
+        std::stable_sort(openings.begin(), openings.end(), [](const auto& a, const auto& b) {
+            return a.lastOpenedAt > b.lastOpenedAt;
+        });
+        if (openings.size() > MAX_TERMINALS) openings.resize(MAX_TERMINALS);
+    }
     try { save(); }
-    catch (...) { state.info.terminalOpenings = previous; throw; }
+    catch (...) {
+        state.info.lastOpenedAt = previousOpenedAt;
+        state.info.terminalOpenings = previous;
+        throw;
+    }
 }
 std::vector<Message> Session::getMessages() const { return journal->readAll(); }
 std::vector<Message> Session::reviewSnapshot(std::optional<std::size_t> end) const { return loadConversation({}, end).getMessages(); }
@@ -894,18 +904,37 @@ asio::awaitable<void> Session::prepareTurn(ExecutionMode mode, ImplementationPha
 }
 
 asio::awaitable<Message> Session::navigate(bool redo) {
+    co_return (co_await navigate(redo, std::string{})).draft;
+}
+
+bool Session::canRedo() const { return journal->canRedo(); }
+
+asio::awaitable<Session::Navigation> Session::navigate(bool redo, const std::string& anchor) {
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
     if (executing) throw std::logic_error("Wait for the current execution before using /undo or /redo");
     save();
-    const auto selected = journal->navigationTurn(redo);
-    if (!selected) throw std::runtime_error(redo ? "Nothing to redo" : "No undo snapshot is available for this turn");
-    Message draft;
-    const auto messages = redo || !selected->operation.empty() ? selected->messages : journal->readFrom(selected->start);
-    for (const auto& message : messages)
-        if (message.role == MessageRole::USER) { draft = message; break; }
-    auto job = std::async(std::launch::async, [path = directory, redo] { TurnFiles::navigate(path, redo); });
+    auto job = std::async(std::launch::async, [path = directory, redo, anchor] {
+        if (anchor.empty()) return Navigation{TurnFiles::navigate(path, redo), {}};
+        SessionJournal store(path);
+        const auto target = store.undoStart(anchor);
+        Navigation result;
+        std::size_t undone = 0;
+        try {
+            while (true) {
+                const auto next = store.navigationTurn(false);
+                if (!next || next->start < target) throw std::runtime_error("Undo target boundary is no longer available");
+                result.draft = TurnFiles::navigate(path, false);
+                ++undone;
+                if (next->start == target) return result;
+            }
+        } catch (const std::exception& error) {
+            if (!undone) throw;
+            result.warning = "Undo stopped after " + std::to_string(undone) + " turn(s): " + error.what();
+            return result;
+        }
+    });
     co_await awaitFuture(job);
-    job.get();
+    auto result = job.get();
     journal->reload();
     state.info = journal->info().value();
     pending.clear();
@@ -916,5 +945,5 @@ asio::awaitable<Message> Session::navigate(bool redo) {
         state.discussionAgent->setFileMutationHandler({});
     }
     publishInfo();
-    co_return draft;
+    co_return result;
 }

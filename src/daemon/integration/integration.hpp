@@ -41,6 +41,7 @@ struct IntegrationRequest {
     bool revisionProvided = false;
     bool historyAll = false;
     bool implementationSummaries = false;
+    std::string integrationKind = "unknown";
     std::uint64_t detailGeneration = 0;
     std::int64_t detailBoundary = 0;
     bool chunkedDiff = false;
@@ -58,6 +59,7 @@ struct IntegrationRequest {
     std::string workspace;
     std::string terminalSessionId;
     std::string model = daemon_config::DEFAULT_MODEL;
+    std::string reasoningProvider;
     std::optional<std::string> reasoning;
     ExecutionMode mode = ExecutionMode::SANE;
     std::optional<ExecutionMode> messageMode;
@@ -99,9 +101,12 @@ public:
     ~Integration();
     void close();
     bool isDetachedFamily(const std::string& family) const;
+    std::string workingSessionFamily() const;
+    void notifySessionsChanged(bool catalogChanged);
 
 private:
     struct Disconnected {};
+    struct SessionsChanged {};
     struct Reattach { std::weak_ptr<IntegrationPeer> source; IntegrationRequest request; bool live; };
     struct Ping {};
     struct McpRestored { std::vector<std::string> errors; bool hasServers = false; };
@@ -122,7 +127,7 @@ private:
         nlohmann::json arguments;
         std::shared_ptr<std::promise<nlohmann::json>> result;
     };
-    using Event = std::variant<IntegrationRequest, AgentEvent, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach>;
+    using Event = std::variant<IntegrationRequest, AgentEvent, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach>;
     asio::awaitable<nlohmann::json> handleWorkspace(const WorkspaceRequest& request);
     asio::awaitable<nlohmann::json> autoPlan(const IntegrationRequest& request);
     asio::awaitable<void> finishAutoPlan(const AgentEvent& event);
@@ -196,10 +201,14 @@ private:
     bool viewingArchive = false;
     bool implementationSummaries() const { return peer && peer->implementationSummaries; }
     asio::awaitable<void> sendHistory(const IntegrationRequest& request, const std::optional<Message>& draft = {},
-        std::shared_ptr<Session> source = {}, nlohmann::json live = nullptr);
+        std::shared_ptr<Session> source = {}, nlohmann::json live = nullptr, const std::string& navigationWarning = {});
     asio::awaitable<nlohmann::json> navigateSession(const IntegrationRequest& request);
+    asio::awaitable<nlohmann::json> forkSession(const IntegrationRequest& request);
     asio::awaitable<void> sendHistoryFrame(nlohmann::json frame);
     asio::awaitable<nlohmann::json> nextReasoningEffort(const IntegrationRequest& request);
+    asio::awaitable<nlohmann::json> listReasoningLevels(const IntegrationRequest& request);
+    nlohmann::json setReasoningLevel(const IntegrationRequest& request);
+    std::optional<std::vector<std::string>> cachedReasoningLevels(const ProviderSelection& selection) const;
     asio::awaitable<nlohmann::json> sendMessage(const IntegrationRequest& request);
     std::vector<Session::LoadedSkill> loadSkills(const IntegrationRequest& request) const;
     asio::awaitable<void> checkImageInput(bool hasNewImages);
@@ -225,6 +234,8 @@ private:
     std::shared_ptr<IntegrationPeer> peer;
     std::shared_ptr<IntegrationPeer> incomingPeer;
     std::shared_ptr<const SessionRegistry::Attachment> attachment;
+    bool sessionsChangedQueued = false;
+    bool sessionCatalogChanged = false;
     std::shared_ptr<const SessionRegistry::Attachment> incomingAttachment;
     bool reattaching = false;
     nlohmann::json pendingPermission = nullptr, pendingQuestion = nullptr;
@@ -232,6 +243,7 @@ private:
     SessionRegistry& registry;
     SessionTitleGenerator titleGenerator;
     ReasoningEffortsLoader reasoningEffortsLoader;
+    std::map<std::string, std::vector<std::string>> reasoningLevels;
     std::shared_ptr<Session> session;
     std::string terminalSessionId;
     std::shared_ptr<AsyncQueue<Event>> events;

@@ -25,7 +25,7 @@
   --color-code: color-mix(in srgb, var(--color-background) 72%, black);
   --color-link: var(--color-text-primary);
   --color-info: var(--palette-misc);
-  --color-success: var(--palette-algae);
+  --color-success: var(--color-sane-text);
   --color-attention: var(--palette-title);
   --color-tool: var(--palette-bold);
   --color-refused: var(--palette-mode-slop);
