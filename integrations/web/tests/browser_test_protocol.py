@@ -314,6 +314,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.emit({'type': 'execution.completed', 'messages': [reply]})
             article = page.locator('[data-message-id="live-reply"] article')
             await expect(article).to_have_css('mask-image', re.compile('linear-gradient'))
+            # Svelte installs a temporary start frame before scheduling the full transition.
+            await page.wait_for_function('''() => document.querySelector('[data-message-id="live-reply"] article')
+                ?.getAnimations().some(animation => animation.effect.getKeyframes().filter(frame => frame.maskImage).length > 2)''')
             frames = await article.evaluate('node => node.getAnimations().flatMap(animation => animation.effect.getKeyframes().map(frame => frame.maskImage)).filter(Boolean)')
             self.assertTrue(all('to right' in frame for frame in frames))
             self.assertAlmostEqual(float(re.findall(r'-?[\d.]+(?=%)', frames[0])[0]), -20, delta=.05)
@@ -878,11 +881,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await self.emit({'type': 'implementation.updated', 'requestId': request['requestId'], 'implementation': self.implementation})
         await expect(step).to_have_attribute('aria-expanded', 'false')
         await expect(step).to_have_attribute('data-state', 'reviewed')
-        sane = await page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--color-sane-text').trim()")
-        await expect(step.locator('span').last).to_have_css('color', await page.evaluate('''color => {
-            const probe = document.createElement('span'); probe.style.color = color; document.body.append(probe);
+        await expect(step.locator('span').last).to_have_css('color', await self.page.evaluate('''() => {
+            const probe = document.createElement('span'); probe.style.color = 'var(--color-sane-text)'; document.body.append(probe);
             const resolved = getComputedStyle(probe).color; probe.remove(); return resolved;
-        }''', sane))
+        }'''))
         next_step = self.page.get_by_role('button', name='2. Next step', exact=True)
         await expect(next_step).to_have_attribute('aria-pressed', 'true')
         await expect(next_step).to_be_focused()

@@ -254,6 +254,9 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 }
 .mobile-toolbar, .mobile-sidebar-close { display: none; }
 @media (pointer: coarse) { .live-activity .ds-disclosure-toggle, .live-activity .ds-code .control, .activity-read { min-height: var(--touch-target); } }
+@media (max-width: 380px) and (pointer: coarse) {
+  .composer-toolbar-end { grid-column: 1 / -1; }
+}
 @media (min-width: 701px) {
   .live-shell .session-sidebar { width: var(--sidebar-expanded-width); transition: width calc(var(--sidebar-expand-duration) * var(--sidebar-enabled) * var(--effective-motion)) var(--sidebar-transition-ease); }
   .sidebar-label, .recents-heading, .recent-sessions { transition: opacity calc(var(--sidebar-content-fade-duration) * var(--sidebar-enabled) * var(--effective-motion)) var(--sidebar-transition-ease); }

@@ -197,7 +197,8 @@ async def smoke():
                             node.querySelector('.chat-context-usage'), node.querySelector('.composer-model'),
                             ...node.querySelectorAll('.composer-toolbar-end > button')
                         ].map(control => control.getBoundingClientRect().toJSON())''')
-                        assert all(left['right'] <= right['left'] for left, right in zip(boxes, boxes[1:])), boxes
+                        assert all(left['right'] <= right['left'] or left['bottom'] <= right['top']
+                                   for left, right in zip(boxes, boxes[1:])), boxes
                         composer = await touch.locator('.chat-composer').bounding_box()
                         assert abs(boxes[2]['x'] + boxes[2]['width'] / 2 - composer['x'] - composer['width'] / 2) < 1
                         for label in ('Undo this turn', 'Fork from this turn'):
