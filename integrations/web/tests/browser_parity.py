@@ -192,13 +192,16 @@ async def check_parity(page, project, provider, provider_port, sent):
     await expect(toggle).to_be_checked()
     await expect(toggle).to_be_enabled()
     provider.parity_ready = asyncio.Event()
+    queue = page.get_by_role('button', name='Queue message', exact=True)
     await draft.fill('Hold the first parity response.')
     await draft.press('Enter')
     await expect(page.get_by_role('button', name='Cancel execution', exact=True)).to_be_visible(timeout=10000)
     await draft.fill('Queued one')
+    await expect(queue).to_be_enabled()
     await draft.press('Enter')
     await expect(page.get_by_label('Pending message', exact=True)).to_be_visible()
     await draft.fill('Queued two')
+    await expect(queue).to_be_enabled()
     await draft.press('Enter')
     provider.parity_ready.set()
     await expect(page.get_by_label('Pending message', exact=True)).to_have_count(0, timeout=10000)
@@ -216,6 +219,7 @@ async def check_parity(page, project, provider, provider_port, sent):
         raise AssertionError({'draft': await draft.input_value(), 'alerts': await page.get_by_role('alert').all_text_contents(),
                               'sent': [item.get('text') for item in sent if item['type'] == 'message.send'][-3:]}) from failure
     await draft.fill('Restore this pending message')
+    await expect(queue).to_be_enabled()
     await draft.press('Enter')
     provider.parity_error = True
     provider.parity_ready.set()
@@ -235,6 +239,7 @@ async def check_parity(page, project, provider, provider_port, sent):
     await draft.press('Enter')
     await expect(page.get_by_role('button', name='Cancel execution', exact=True)).to_be_visible()
     await draft.fill('Restore after cancellation')
+    await expect(queue).to_be_enabled()
     await draft.press('Enter')
     await expect(page.get_by_label('Pending message', exact=True)).to_be_visible()
     await page.get_by_role('button', name='Cancel execution', exact=True).click()

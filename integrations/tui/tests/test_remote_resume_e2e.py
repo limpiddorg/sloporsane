@@ -206,6 +206,8 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(drawer.toggle.started_at)
                 self.assertFalse(tool.result["isError"])
                 self.assertEqual(tool.result["metadata"]["permissions"][0]["id"], permission_id)
+                await self.until(lambda: any("Finished after reconnect" in reply._markdown
+                                            for reply in resumed.query(ResponseMarkdown)), "rendered reconnect reply")
                 self.assertIn("Finished after reconnect", resumed.query_one(ResponseMarkdown)._markdown)
                 self.assertEqual(self.target.read_text(), "approved once")
                 results = [part for message in self.journal_messages(session_id) for part in message["content"]
