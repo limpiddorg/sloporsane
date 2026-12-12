@@ -101,8 +101,8 @@ function snapshot(id: string): LiveState {
       { kind: 'tool', toolName: 'read', arguments: { filePath: '/preview/search/src/search.py' }, result: { isError: false } },
       { kind: 'tool', toolName: 'grep', arguments: { pattern: 'max_results', path: '/preview/search' }, result: { output: 'src/search.py:12: max_results = 100' } },
       { kind: 'tool', toolName: 'skill', arguments: { name: 'check-api' }, result: { output: 'Synthetic skill instructions. No permissions granted.' } },
-      { kind: 'tool', toolName: 'bash', arguments: { mainCommand: 'python', command: 'python -m unittest' }, result: { output: 'Synthetic test output\n' + 'test_search ... ok\n'.repeat(40) } },
-      { kind: 'tool', toolName: 'bash', arguments: { mainCommand: 'git', command: 'git status' }, result: { isError: true, output: 'Sample refusal. No command was executed.', metadata: { refused_message_id: 'preview-refusal' } } },
+      { kind: 'tool', toolName: 'bash', arguments: { mainCommand: 'python', command: 'python -m unittest' }, result: { output: 'Synthetic test output\n' + 'test_search ... ok\n'.repeat(40), metadata: { exit: 0, permissions: [{ decision: 'ai_accepted', confidence: 1 }] } } },
+      { kind: 'tool', toolName: 'bash', arguments: { mainCommand: 'git', command: 'git status' }, result: { isError: true, output: 'Sample refusal. No command was executed.', metadata: { refused_message_id: 'preview-refusal', permissions: [{ decision: 'ai_refused', confidence: 0.62 }] } } },
     ] }];
     state.info.objective_plan_turns = [];
   }
@@ -170,10 +170,13 @@ export class ScreenConnection extends DaemonConnection {
     }
     if (type === 'session.history') return { records: this.state.messages, header: { page: this.state.page } };
     if (type === 'session.preview') return { text: 'Bound search results without changing the existing ordering. Explain how empty queries are handled, then run the focused tests.' };
-    if (type === 'provider.list') return { providers };
-    if (type === 'auth.start') return { type: 'auth.started', ...authorization, authId: 'preview-auth' };
+    if (type === 'provider.list') return { providers, custom_provider_api_types: ['chat_completions', 'responses'] };
+    if (type === 'auth.start') {
+      const event = { type: 'auth.started', ...authorization, authId: 'preview-auth' };
+      this.state.providerAuth = event; this.show(); return event;
+    }
     if (type === 'auth.poll') return { type: 'auth.pending' };
-    if (type === 'auth.cancel') return { type: 'auth.cancelled' };
+    if (type === 'auth.cancel') { this.state.providerAuth = null; this.show(); return { type: 'auth.cancelled' }; }
     if (type === 'mcp.cancel') return { type: 'mcp.cancelled' };
     if (type === 'mcp.oauth_poll') return { type: 'mcp.oauth_pending' };
     if (type === 'mcp.oauth_start') return { type: 'mcp.oauth_started', ...authorization };

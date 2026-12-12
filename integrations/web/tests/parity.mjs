@@ -14,7 +14,7 @@ async function load(name) {
 const { highlightLines, highlightPatch } = await load('syntax');
 const { authorizationUrl } = await load('authorization');
 const { statistics, aggregateModelCalls } = await load('statistics');
-const { activityRows, visibleActivity, activityKinds } = await load('activity');
+const { activityRows, visibleActivity, activityKinds, toolActivity, permissionLabels } = await load('activity');
 const { RecapIdle } = await load('recap-idle');
 
 test('recap requires five continuous idle minutes and never retries a consumed period', () => {
@@ -52,6 +52,25 @@ function activityRecord(id, content, model_call) {
   return { id, role: 'assistant', content, ...(model_call ? { model_call } : {}) };
 }
 const reasoningRecord = id => activityRecord(id, [{ type: 'reasoning', text: `Thinking ${id}` }]);
+
+test('activity distinguishes process exits from failures and prefers saved permission traces', () => {
+  const command = { toolName: 'bash', arguments: { mainCommand: 'npm\ntest' } };
+  const trace = [{ decision: 'ai_accepted', confidence: 1 }];
+  assert.equal(toolActivity(command, trace).status, 'Pending');
+  assert.deepEqual(toolActivity(command, trace).permissions, [{ text: 'AI 100%', tone: 'sane' }]);
+  const view = toolActivity({ ...command, result: { isError: true, metadata: { exit: 2, permissions: [{ decision: 'yes' }] } } }, trace);
+  assert.equal(view.status, 'Completed');
+  assert.equal(view.hint, 'npm test');
+  assert.equal(view.exit, 2);
+  assert.deepEqual(view.permissions, [{ text: 'Human', tone: 'sane' }]);
+  for (const [metadata, status] of [[{ timedOut: true }, 'Failed'], [{ cancelled: true, started: true }, 'Cancelled'], [{ cancelled: true }, 'Not run']]) {
+    const stopped = toolActivity({ ...command, result: { isError: true, metadata: { ...metadata, exit: 1 } } });
+    assert.equal(stopped.status, status);
+    assert.equal(stopped.exit, null);
+  }
+  assert.deepEqual(permissionLabels([{ decision: 'ai_refused' }, { decision: 'ai_refused' }, { decision: 'ai_refused', confidence: 0 }, { decision: 'no' }]),
+    [{ text: 'AI', tone: 'slop' }, { text: 'AI 0%', tone: 'slop' }, { text: 'Human Refused', tone: 'slop' }]);
+});
 
 test('Sane activity bundles retain ordered tools/results, count entries and leave source history untouched', () => {
   const records = [

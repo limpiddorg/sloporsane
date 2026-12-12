@@ -481,7 +481,7 @@
         {#each built.substeps as part, index}
           <section class="live-substep">
             <h3 class:unnecessary={part.unnecessary}><span class="substep-number">{index + 1}.</span> {definition.substeps[index]?.title}</h3>
-             <LiveConversation records={part.activity ?? []} {connection} sessionId={live.session?.id} readonly bundleActivities animate={!archived && current.status === 'running' && current.work_step === selected && current.work_substep === index} />
+             <LiveConversation records={part.activity ?? []} {connection} traces={archived ? undefined : live.permissionTraces} sessionId={live.session?.id} readonly bundleActivities animate={!archived && current.status === 'running' && current.work_step === selected && current.work_substep === index} />
             {#if part.unnecessary}<p class="secondary">Previous changes make this substep unnecessary.</p>
             {:else if part.explanation}<SafeContent html={renderMarkdown(part.explanation)} />{/if}
             {#if eligible && !part.unnecessary}<Button variant="ghost" class="substep-review-action" disabled={!canMutate || !!current.proposed_rework} onclick={() => validate(index, !!part.reviewed)}>{part.reviewed ? 'Clear validation indicator' : 'Mark reviewed'}</Button>{/if}
@@ -492,7 +492,7 @@
         {/each}
         {#if built.validation?.started}
           <section class="live-substep technical-validation"><h3>Validating the step</h3>
-             <LiveConversation records={built.validation.activity ?? []} {connection} sessionId={live.session?.id} readonly bundleActivities animate={!archived && current.status === 'running' && current.work_step === selected && current.work_substep === built.substeps.length} />
+             <LiveConversation records={built.validation.activity ?? []} {connection} traces={archived ? undefined : live.permissionTraces} sessionId={live.session?.id} readonly bundleActivities animate={!archived && current.status === 'running' && current.work_step === selected && current.work_substep === built.substeps.length} />
           </section>
         {/if}
       {/if}

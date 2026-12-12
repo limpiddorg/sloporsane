@@ -93,7 +93,7 @@ async def check_parity(page, project, provider, provider_port, sent):
 
     print('Parity: permission drafts and atomic settings', flush=True)
     await command(page, 'permissions')
-    permissions = dialog('Permissions')
+    permissions = dialog('Settings')
     before = len([item for item in sent if item['type'] == 'permissions.select'])
     await permissions.get_by_role('radio', name='AI Check', exact=True).check()
     await permissions.get_by_role('button', name='Change model', exact=True).click()
@@ -109,20 +109,20 @@ async def check_parity(page, project, provider, provider_port, sent):
     await expect(model.get_by_label('API key', exact=True)).to_have_value('')
     await model.get_by_label('API key', exact=True).fill('temporary-not-saved')
     await model.get_by_role('button', name='Use model', exact=True).click()
-    await permissions.get_by_role('button', name='Close', exact=True).click()
+    await permissions.get_by_role('button', name='Close settings', exact=True).click()
     assert len([item for item in sent if item['type'] == 'permissions.select']) == before
     await command(page, 'permissions')
     await permissions.get_by_role('radio', name='AI Check', exact=True).check()
     await permissions.get_by_label('Minimum allow probability (%)').press('Home')
     await permissions.get_by_role('button', name='Save', exact=True).click()
-    await expect(permissions).to_have_count(0)
+    await expect(permissions).not_to_be_visible()
     saved = [item for item in sent if item['type'] == 'permissions.select'][-1]
     assert saved['confidence'] == 0 and saved['check_version'] == 1 and not saved['key']
     await command(page, 'permissions')
     await expect(permissions.get_by_label('Minimum allow probability (%)')).to_have_value('0')
     await permissions.get_by_role('radio', name='Ask before', exact=True).check()
     await permissions.get_by_role('button', name='Save', exact=True).click()
-    await expect(permissions).to_have_count(0)
+    await expect(permissions).not_to_be_visible()
 
     print('Parity: MCP trust, connect, disable without disconnect, disconnect', flush=True)
     config = project / '.sos' / 'mcps.json'
@@ -152,18 +152,18 @@ async def check_parity(page, project, provider, provider_port, sent):
 
     print('Parity: custom provider lifecycle and full searchable model catalog', flush=True)
     await command(page, 'connect')
-    accounts = dialog('Connect provider')
-    await expect(accounts.get_by_label('Provider', exact=True)).to_contain_text('Browser test')
-    await accounts.get_by_role('button', name='Custom provider', exact=True).click()
+    accounts = dialog('Settings')
+    await expect(accounts.get_by_role('button', name='Browser test', exact=False)).to_be_visible()
+    await accounts.get_by_role('button', name='Add custom provider', exact=True).click()
     await accounts.get_by_label('Name', exact=True).fill('Disposable browser provider')
     await accounts.get_by_label('API base URL', exact=True).fill(f'http://127.0.0.1:{provider_port}/v1')
     await accounts.get_by_role('button', name='Create provider', exact=True).click()
     await expect(accounts.get_by_role('button', name='Delete provider', exact=True)).to_be_enabled()
     await accounts.get_by_role('button', name='Delete provider', exact=True).click()
     await dialog('Confirm action').get_by_role('button', name='Continue', exact=True).click()
-    await expect(accounts.get_by_label('Provider', exact=True)).not_to_contain_text('Disposable browser provider')
-    await accounts.get_by_role('button', name='Close', exact=True).click()
-    await expect(accounts).to_have_count(0)
+    await expect(accounts.get_by_role('button', name='Disposable browser provider', exact=False)).to_have_count(0)
+    await accounts.get_by_role('button', name='Close settings', exact=True).click()
+    await expect(accounts).not_to_be_visible()
     provider.catalog = ['browser-test-model', 'browser-second-model', 'browser-third-model', 'browser-older-model']
     await command(page, 'model')
     catalog = dialog('Model catalog')

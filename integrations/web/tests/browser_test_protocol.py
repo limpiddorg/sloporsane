@@ -211,10 +211,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(first.get_by_text('Reasoning for call 1', exact=True)).to_be_visible()
         await expect(first.locator('.conversation-record > p.statistics')).to_have_count(0)
         labels = await first.locator('.live-activity .ds-disclosure-body > .ds-disclosure > .ds-disclosure-toggle').all_text_contents()
-        self.assertEqual([label.split(' · ')[0] for label in labels], ['Reasoning', 'read', 'grep', 'Reasoning', 'bash', 'Reasoning', 'write', 'Reasoning'])
-        await first.get_by_role('button', name='read · src/read.rs · Complete', exact=True).click()
+        self.assertEqual([label.split(' · ')[0].strip() for label in labels], ['Reasoning', 'read', 'grep', 'Reasoning', 'bash', 'Reasoning', 'write', 'Reasoning'])
+        await first.get_by_role('button', name='read · src/read.rs', exact=True).click()
         await expect(first.get_by_text('read preserved result', exact=True)).to_be_visible()
-        await first.get_by_role('button', name='bash · cargo · Error', exact=True).click()
+        await first.get_by_role('button', name='bash · Completed • cargo · Exit code 1', exact=True).click()
         await expect(first.get_by_text('cargo check failed', exact=True)).to_be_visible()
         await expect(page.locator('.live-step-menu .statistics').first).to_have_text('2m 0s · 30.0 tokens/s')
         code_font = await page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--font-code').trim()")
@@ -261,6 +261,21 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(conversation.locator('.statistics')).to_have_text(['20.0 tokens/s', '80.0 tokens/s'])
         await expect(conversation.locator('[data-message-id="lazy-summary"]')).to_have_count(1)
         self.assertFalse(any(item['type'] in ('session.activities', 'session.activity_detail') for item in self.requests))
+
+    async def test_live_activity_displays_permission_before_result(self):
+        page = self.page
+        await self.emit({'type': 'provider.message_arrived', 'messages': [
+            {'id': 'live-tool', 'role': 'assistant', 'content': [
+                {'type': 'tool_call', 'toolName': 'bash', 'callId': 'c1', 'arguments': {'mainCommand': 'npm'}}]}]})
+        await page.get_by_role('button', name='Activity · 1', exact=True).click()
+        await expect(page.get_by_role('button', name='bash · Pending • npm', exact=True)).to_be_visible()
+        await self.emit({'type': 'permission.resolved', 'sessionId': self.session['id'], 'callId': 'c1',
+                         'permissionId': 'p1', 'decision': 'ai_accepted', 'confidence': 1})
+        await expect(page.get_by_role('button', name='bash • AI 100% • Pending • npm', exact=True)).to_be_visible()
+        await self.emit({'type': 'tool.message_arrived', 'messages': [
+            {'id': 'live-result', 'role': 'tool', 'content': [{'type': 'tool_result', 'callId': 'c1', 'isError': False,
+              'output': 'done', 'metadata': {'exit': 0, 'permissions': [{'decision': 'ai_accepted', 'confidence': 1}]}}]}]})
+        await expect(page.get_by_role('button', name='bash • AI 100% • Completed • npm · Exit code 0', exact=True)).to_be_visible()
 
     async def test_timing_and_rate_indicators_use_code_font_without_changing_labels(self):
         page = self.page
@@ -347,10 +362,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.observe_browser_socket()
         page = self.page
         await page.clock.install()
-        await page.get_by_role('button', name='Settings', exact=True).click()
-        settings = page.get_by_role('dialog', name='Settings', exact=True)
-        await settings.get_by_role('button', name='Connections', exact=True).click()
-        await settings.get_by_role('button', name='Release connection').click()
+        await page.keyboard.press('Control+q')
         await page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
         await expect(page.get_by_role('button', name='Reconnect', exact=True)).to_be_enabled()
         await page.clock.run_for(60000)
