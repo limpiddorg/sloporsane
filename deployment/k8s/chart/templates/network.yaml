@@ -16,6 +16,12 @@ spec:
         - podSelector:
             matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: gateway}
       ports: [{port: 8080, protocol: TCP}]
+    {{- if .Values.webapp.enabled }}
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: portal}
+      ports: [{port: 8444, protocol: TCP}]
+    {{- end }}
   egress:
     - to:
         - namespaceSelector:

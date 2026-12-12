@@ -231,7 +231,7 @@ jobs:
           helm registry logout ghcr.io
           echo "version=$version" >> "$GITHUB_OUTPUT"
   kubernetes-verify:
-    needs: kubernetes-publish
+    needs: [kubernetes-publish, web-manifest]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

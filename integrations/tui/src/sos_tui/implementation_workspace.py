@@ -661,7 +661,8 @@ class ImplementationWorkspace(Vertical):
         prompt = Text(f'{arrow} {step+1}. {plan["title"]}', style=style)
         if active:
             substep = self.state["work_substep"]
-            title = ("Preparing implementation" if built.get("preparing") else
+            title = ("Preparing workspace" if self.state.get("preparing_workspace") else
+                     "Preparing implementation" if built.get("preparing") else
                      plan["substeps"][substep]["title"] if substep < len(plan["substeps"])
                      else "Validating step")
             prompt.append(f'\n  [{done}/{total}] {" ".join(title.split()[:2])}... {spinner}')
@@ -943,7 +944,9 @@ class ImplementationWorkspace(Vertical):
         timeline.display = bool(plan and u == -1)
         code.display = not timeline.display
         if timeline.display:
-            if (self.rework_preparing or self.state["status"] == "revising") and s == self.state["review_step"]:
+            if self.state.get("preparing_workspace") and s == self.state["work_step"]:
+                built = dict(built, preparing_workspace=True)
+            elif (self.rework_preparing or self.state["status"] == "revising") and s == self.state["review_step"]:
                 built = dict(built, preparing=True, pending_correction=self.state.get("proposed_rework", ""))
             self.pending_step_render = (s, plan, built,
                 (self.state["status"] == "running" and self.state["work_step"] == s)

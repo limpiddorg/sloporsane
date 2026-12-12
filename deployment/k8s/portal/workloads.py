@@ -3,6 +3,7 @@ import hashlib
 import json
 import secrets
 import time
+from webapp import issue_worker_certificate
 
 from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
@@ -62,7 +63,42 @@ class Worker:
                                                     'stringData': {'digests': '', 'tokens': '{}'}})
         self._create(core.create_namespaced_service, {'metadata': metadata, 'spec': {
             'selector': self.labels, 'ports': [{'port': 8080, 'targetPort': 'websocket'}]}})
+        if self.settings.get('WEB_IMAGE'):
+            self._ensure_web()
         self._create(apps.create_namespaced_deployment, self.deployment(metadata))
+
+    @property
+    def web_host(self):
+        return f'{self.name}-web.{self.namespace}.svc.{self.settings["CLUSTER_DOMAIN"]}'
+
+    def _ensure_web(self):
+        core = self.manager.core
+        metadata = {'name': f'{self.name}-web', 'labels': self.labels}
+        try:
+            existing = core.read_namespaced_secret(metadata['name'], self.namespace, _request_timeout=REQUEST_TIMEOUT)
+            if any((existing.metadata.labels or {}).get(key) != value for key, value in self.labels.items()):
+                raise WorkerError(status=409, reason='The web certificate is not owned by this daemon.')
+        except ApiException as error:
+            if error.status != 404:
+                raise
+            self._create(core.create_namespaced_secret, {'metadata': metadata, 'type': 'Opaque',
+                                                        'stringData': issue_worker_certificate(self.web_host)})
+        self._create(core.create_namespaced_service, {'metadata': metadata, 'spec': {'selector': self.labels,
+            'ports': [{'port': 8444, 'targetPort': 'managed-web'}]}})
+
+    def web_status(self):
+        try:
+            deployment = self._read_deployment()
+        except ApiException as error:
+            if error.status != 404:
+                raise
+            return 'Start your daemon from Overview first.'
+        status = self._status(deployment)
+        if status != 'Ready':
+            return f'Daemon status: {status}.'
+        if not any(item.name == 'web' for item in deployment.spec.template.spec.containers):
+            return 'Stop and start your daemon from Overview to enable the web app.'
+        return 'Ready'
 
     def _ensure_volume(self):
         claim = {'accessModes': ['ReadWriteOnce'], 'resources': {'requests': {'storage': self.settings['STORAGE_SIZE']}}}
@@ -95,7 +131,7 @@ class Worker:
                    'capabilities': {'drop': ['ALL']}}
         relay_mounts = [{'name': 'config', 'mountPath': '/etc/nginx/nginx.conf', 'subPath': 'relay.conf', 'readOnly': True},
                         {'name': 'relay-tmp', 'mountPath': '/tmp'}]
-        return {'metadata': metadata, 'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'},
+        deployment = {'metadata': metadata, 'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'},
             'selector': {'matchLabels': self.labels}, 'template': {'metadata': {'labels': self.labels}, 'spec': {
                 'automountServiceAccountToken': False, 'enableServiceLinks': False, 'terminationGracePeriodSeconds': 30,
                 'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001, 'runAsGroup': 10001, 'fsGroup': 10001,
@@ -119,6 +155,28 @@ class Worker:
                             {'name': 'tmp', 'emptyDir': {'sizeLimit': '256Mi'}},
                             {'name': 'relay-tmp', 'emptyDir': {'sizeLimit': '32Mi'}}],
             }}}}
+        if self.settings.get('WEB_IMAGE'):
+            self._configure_web(deployment['spec']['template']['spec'])
+        return deployment
+
+    def _configure_web(self, pod):
+        sandbox = {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL']}}
+        daemon, relay = pod['containers'][:2]
+        socket_mount = {'name': 'web-socket', 'mountPath': '/run/sos-daemon'}
+        daemon['env'] = [{'name': 'SOS_MANAGED_SOCKET', 'value': '/run/sos-daemon/sosd.sock'}]
+        daemon['volumeMounts'].append(socket_mount)
+        daemon['readinessProbe']['exec']['command'][-1] = '/run/sos-daemon/sosd.sock'
+        relay['volumeMounts'].extend([
+            {'name': 'config', 'mountPath': '/etc/nginx/conf.d/sos-web.conf', 'subPath': 'managed-web.conf', 'readOnly': True},
+            {'name': 'web-tls', 'mountPath': '/run/sos-worker-tls', 'readOnly': True}])
+        relay['ports'].append({'name': 'managed-web', 'containerPort': 8444})
+        pod['volumes'].extend([{'name': 'web-socket', 'emptyDir': {'sizeLimit': '1Mi'}},
+                               {'name': 'web-tls', 'secret': {'secretName': f'{self.name}-web', 'defaultMode': 0o440}}])
+        pod['containers'].append({'name': 'web', 'image': self.settings['WEB_IMAGE'],
+            'imagePullPolicy': self.settings['IMAGE_PULL_POLICY'], 'securityContext': sandbox,
+            'args': ['serve-managed', '--socket', '/run/sos-daemon/sosd.sock'],
+            'volumeMounts': [dict(socket_mount, readOnly=True)],
+            'resources': {'requests': {'cpu': '20m', 'memory': '32Mi'}, 'limits': {'cpu': '500m', 'memory': '256Mi'}}})
 
     def scale(self, running):
         deployment = self._read_deployment()
@@ -128,7 +186,13 @@ class Worker:
             volume = self._volume()
             if volume is None or volume.metadata.deletion_timestamp:
                 raise WorkerError(status=409, reason='Volume deletion is still in progress. Try again shortly.')
-        self._patch(deployment, spec={'replicas': int(running)})
+        spec = {'replicas': int(running)}
+        if running and self.settings.get('WEB_IMAGE') and self._status(deployment) == 'Stopped':
+            self._ensure_web()
+            template = self.deployment({'labels': self.labels})['spec']['template']
+            template['spec']['containers'][0]['image'] = next(c.image for c in deployment.spec.template.spec.containers if c.name == 'daemon')
+            spec['template'] = template
+        self._patch(deployment, spec=spec)
 
     def _read_deployment(self):
         return self.manager.apps.read_namespaced_deployment(self.name, self.namespace, _request_timeout=REQUEST_TIMEOUT)

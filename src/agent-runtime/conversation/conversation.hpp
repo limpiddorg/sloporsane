@@ -24,10 +24,12 @@ class Conversation {
   ProviderFormat getProvider() const;
   const std::vector<Message>& getMessages() const;
   const nlohmann::json& getProviderFormat() const;
+  std::size_t portableMessageCount() const { return portableCount; }
 
  private:
   ProviderFormat provider;
   std::vector<Message> messages;
+  std::size_t portableCount = 0;
   nlohmann::json providerFormat = nlohmann::json::array();
   std::unique_ptr<MessageProviderTransformer> messageTransformer;
 };

@@ -1,10 +1,12 @@
 #include "integration.hpp"
+#include <iostream>
 #include "../session/implementation_changes.hpp"
 #include "../session/implementation_worktree.hpp"
 #include "../snapshots/git_snapshot.hpp"
 #include "../transport/await_future.hpp"
 #include <asio/post.hpp>
 #include <algorithm>
+#include <thread>
 
 namespace {
 constexpr std::size_t DIFF_FRAGMENT_BYTES = 1024 * 1024;
@@ -37,15 +39,37 @@ nlohmann::json diffDetail(const ImplementationDiff& diff, const IntegrationReque
 }
 
 asio::awaitable<void> Integration::prepareImplementationCheckout() {
-    auto job = std::async(std::launch::async, [directory = session->storageDirectory(), info = session->getInfo(), authorized = executionPermissionRoot()] {
-        const auto root = GitSnapshot::discover(info.workspace).value_or(std::filesystem::canonical(info.workspace));
+    checkoutCancellation = registry.claimCheckoutPreparation(session->getInfo().id);
+    struct Release {
+        std::shared_ptr<std::atomic<bool>>& cancellation;
+        ~Release() { cancellation->store(true); cancellation.reset(); }
+    } release{checkoutCancellation};
+    const auto& settings = registry.checkoutSettings();
+    const PreparationDeadline deadline{PreparationDeadline::Clock::now() + settings.timeout,
+        [cancel = checkoutCancellation] { return cancel->load(); }};
+    // Unlike an async future, destroying this future never joins the worker.
+    // Its callable keeps the registry lease alive until filesystem work stops.
+    std::packaged_task<std::filesystem::path()> task([directory = session->storageDirectory(), info = session->getInfo(),
+            authorized = executionPermissionRoot(), deadline, prepare = settings.prepare] {
+        const auto root = GitSnapshot::discover(info.workspace, deadline).value_or(std::filesystem::canonical(info.workspace));
         const auto relative = root.lexically_relative(std::filesystem::canonical(authorized));
         if (relative.empty() || *relative.begin() == "..")
             throw std::runtime_error("Implementation source is outside the authorized workspace. Start SOS at the repository root or source directory.");
-        return ImplementationWorktree(directory).start(info.workspace, info.id);
+        deadline.check();
+        return prepare ? prepare(directory, info.workspace, info.id, deadline) :
+            ImplementationWorktree(directory).start(info.workspace, info.id, deadline);
     });
-    co_await awaitFuture(job);
-    session->setExecutionWorkspace(job.get());
+    auto job = task.get_future();
+    std::thread(std::move(task)).detach();
+    asio::steady_timer poll(io);
+    while (job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        poll.expires_at(std::min(deadline.expires, PreparationDeadline::Clock::now() + std::chrono::milliseconds(10)));
+        deadline.check();
+        co_await poll.async_wait(asio::use_awaitable);
+    }
+    deadline.check();
+    const auto workspace = job.get();
+    session->setExecutionWorkspace(workspace);
     subscribe();
 }
 
@@ -145,7 +169,9 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
             implementationStopping = false;
             if (!session->isExecuting() && run.next()) events->push(ImplementationNext{});
         } else if (request.type == "implementation.resume") {
-            requireIdleSession(); run.resume(); implementationStopping = false;
+            requireIdleSession();
+            registry.requireCheckoutIdle(request.sessionId);
+            run.resume(); implementationStopping = false;
             events->push(ImplementationNext{});
         } else if (request.type == "implementation.validate" || request.type == "implementation.unvalidate") {
             if ((request.revisionProvided || run.revisionVersion() != 0) &&
@@ -251,6 +277,8 @@ asio::awaitable<nlohmann::json> Integration::startImplementationStep() {
         if (run.needsCheckout()) {
             co_await prepareImplementationCheckout();
             run.checkoutPrepared();
+            co_await sendReply({{"type", "implementation.updated"}, {"sessionId", session->getInfo().id},
+                {"implementation", run.view(implementationSummaries())}});
         }
         if (closing || implementationStopping) throw core::Cancelled();
         if (!session->getInfo().executionWorkspace.empty())
@@ -272,7 +300,7 @@ asio::awaitable<nlohmann::json> Integration::startImplementationStep() {
             if (answer.decision == PermissionDecision::NO) throw core::Cancelled();
             return answer;
         }, executionPermissionRoot());
-        co_await session->prepareTurn();
+        co_await session->prepareTurn(ExecutionMode::SANE, ImplementationPhase::EXECUTION);
         if (closing || implementationStopping) throw core::Cancelled();
         implementationExecuting = true;
         configureImplementationEvidence(run);
@@ -326,11 +354,37 @@ asio::awaitable<void> Integration::finishImplementationStep(const AgentEvent& ev
         });
         co_await awaitFuture(job);
         auto diffs = job.get();
+        ReviewConstructionSummary reviewSummary;
+        if (completed && (providers || summaryProvider)) {
+            try {
+                auto previous = step ? run.reviewSummaryStack(step - 1) : std::vector<std::string>{};
+                auto prior = run.priorReviewContribution(step);
+                auto selection = providerConnection.selection();
+                auto info = session->getInfo();
+                info.provider = selection.provider; info.model = selection.model;
+                info.reasoning = selection.reasoning; info.contextLimit = selection.contextLimit;
+                auto source = previous.empty() && prior.empty() && !previousConstruction
+                    ? session->getMessages() : session->btwStore()->readFrom(snapshot.start);
+                if (previous.empty() && prior.empty() && previousConstruction)
+                    source.insert(source.begin(), previousConstruction->begin(), previousConstruction->end());
+                auto summary = std::async(std::launch::async,
+                    [previous = std::move(previous), source = std::move(source), prior = std::move(prior), selection,
+                        provider = summaryProvider ? summaryProvider(info) : providers->create(selection.provider)]() mutable {
+                        return CompactionService::summarizeReviewConstruction(std::move(previous), source, prior, *provider, selection, {});
+                    });
+                co_await awaitFuture(summary);
+                reviewSummary = summary.get();
+            } catch (const std::exception& error) {
+                // Preserve the completed build and allow legacy review context as a fallback.
+                std::cerr << "[sosd] Could not prepare review context: " << error.what() << '\n';
+            }
+        }
         const auto reason = implementationStopping && run.hasRevisionProposal() ? "Construction paused for the revision proposal" :
             implementationStopping ? "Execution cancelled or tool authorization refused" :
             !event.error.empty() ? event.error : "The model ended without confirming step completion";
         run.finish(snapshot, session->implementationCompletion().value_or(ImplementationCompletion{}), std::move(diffs), completed, reason);
         if (completed) {
+            run.saveReviewSummaries(step, reviewSummary.stack, reviewSummary.contribution);
             if (previousConstruction) {
                 // A correction must not inherit construction of successors that
                 // happened before the user returned to this step in Everything.

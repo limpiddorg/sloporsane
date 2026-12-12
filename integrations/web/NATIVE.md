@@ -14,6 +14,12 @@ Browser -> loopback published HTTP/WebSocket port -> Docker web container
 TUI ----------------------------------------------------> Unix socket -> sosd
 ```
 
+When a tab selects Remote with `/daemon`, the container instead connects to the
+daemon over WebSocket with a verified TLS certificate and an Authorization header.
+The same-origin daemon selection request is separate from conversations and is
+never replayed. Each tab keeps its target in server memory; browser storage only
+keeps a remote-mode marker so a lost remote target does not fall back to Local.
+
 Linux and macOS use the same path. The host relay is necessary across Docker's VM
 boundary on macOS; Linux deliberately uses it too rather than maintain another
 transport. Docker Desktop supplies `host.docker.internal`; the Linux launcher adds

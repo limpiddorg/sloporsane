@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 from pathlib import Path
 import ssl
@@ -10,6 +11,7 @@ import unittest
 import uuid
 
 from aiohttp import ClientSession, WSServerHandshakeError, WSMsgType
+from aiohttp import web
 from native_transport import NativeWebServer
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -107,6 +109,79 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                 await self.client.ws_connect('/sos?client=' + self.identity, headers=headers)
             self.assertEqual(error.exception.status, 403)
         self.assertFalse(self.writers)
+
+    async def test_switch_daemon_verifies_tls_and_auth_before_replacing_local_connection(self):
+        directory = Path(self.directory)
+        cert, key = directory / 'remote.pem', directory / 'remote-key.pem'
+        openssl = await asyncio.create_subprocess_exec(
+            'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+            '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
+            '-out', str(cert), '-keyout', str(key), stderr=asyncio.subprocess.DEVNULL)
+        self.assertEqual(await openssl.wait(), 0)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        token = 'a' * 64
+        remote_requests = []
+
+        async def upstream(request):
+            if request.headers.get('Authorization') != 'Bearer ' + token:
+                raise web.HTTPUnauthorized()
+            socket = web.WebSocketResponse()
+            await socket.prepare(request)
+            await socket.send_json({'type': 'daemon.ready', 'protocolVersion': 7})
+            async for message in socket:
+                value = message.json()
+                remote_requests.append(value)
+                if value['type'] == 'integration.configure':
+                    await socket.send_json({'type': 'integration.configured', 'workspace': '/remote/project'})
+                elif value['type'] == 'session.list':
+                    await socket.send_json({'type': 'session.listed', 'requestId': value['requestId'], 'sessions': []})
+                elif value['type'] == 'integration.close':
+                    break
+            return socket
+
+        app = web.Application()
+        app.router.add_get('/sos', upstream)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.TCPSite(runner, '127.0.0.1', 0, ssl_context=tls).start()
+        port = runner.addresses[0][1]
+        native = NativeWebServer(directory / 'remote-native', self.path, self.directory,
+                                 env=dict(os.environ, SSL_CERT_FILE=str(cert)))
+        self.addAsyncCleanup(native.cleanup)
+        await native.start()
+        async with ClientSession(base_url=native.public_url) as client:
+            headers = {'Origin': native.public_url}
+            path = '/sos?client=' + self.identity
+            async with client.ws_connect(path, headers=headers) as local:
+                await self.until(local, 'daemon.ready')
+                for host, secret, origin, status in (
+                    ('localhost', token, 'https://other.example', 403),
+                    ('127.0.0.1', token, native.public_url, 502),
+                    ('localhost', 'wrong', native.public_url, 502),
+                    ('localhost', token, native.public_url, 200),
+                ):
+                    async with client.post('/host/daemon', headers={'Origin': origin}, json={
+                        'client': self.identity, 'mode': 'remote', 'url': f'wss://{host}:{port}/sos', 'token': secret,
+                    }) as response:
+                        self.assertEqual(response.status, status, await response.text())
+                    if status != 200:
+                        await local.send_json({'type': 'session.list', 'requestId': 'keep-local'})
+                        await self.until(local, 'session.listed')
+            with self.assertRaises(WSServerHandshakeError) as error:
+                await client.ws_connect(path, headers=headers)
+            self.assertEqual(error.exception.status, 409)
+            async with client.ws_connect(path + '&remote=1', headers=headers) as remote:
+                ready = await self.until(remote, 'daemon.ready')
+                self.assertEqual(ready['info']['workspace'], '/remote/project')
+                await remote.send_json({'type': 'session.list', 'requestId': 'remote-list'})
+                self.assertEqual((await self.until(remote, 'session.listed'))['requestId'], 'remote-list')
+            async with client.post('/host/daemon', headers=headers, json={'client': self.identity, 'mode': 'local'}) as response:
+                self.assertEqual(response.status, 200, await response.text())
+            async with client.ws_connect(path, headers=headers) as local:
+                await self.until(local, 'daemon.ready')
+        self.assertEqual([request['type'] for request in remote_requests[:2]], ['integration.configure', 'session.list'])
 
     async def test_favicon_is_a_local_png_served_by_the_production_asset_route(self):
         async with self.client.get('/') as response:

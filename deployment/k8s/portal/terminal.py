@@ -31,11 +31,16 @@ async def forward_input(socket, stream):
             raise WebSocketDisconnect(event['code'])
         data = event.get('bytes')
         if data is not None:
+            if len(data) > 65536:
+                raise InvalidInput
             if data:
                 await stream.send(b'\x00' + data)
             continue
         try:
-            size = json.loads(event.get('text') or '')
+            text = event.get('text') or ''
+            if len(text) > 65536:
+                raise InvalidInput
+            size = json.loads(text)
             cols, rows = size['cols'], size['rows']
             if any(type(value) is not int or not 1 <= value <= 1000 for value in (cols, rows)):
                 raise ValueError

@@ -8,6 +8,7 @@
 #include "generation_metadata.hpp"
 #include "implementation_plan.hpp"
 #include "../../image.hpp"
+#include <map>
 #include <optional>
 
 #include <string>
@@ -41,6 +42,7 @@ struct CompactionMetadata {
     std::vector<std::string> retainedMessageIds;
     std::string mode;
     std::vector<Image> imageReferences;
+    std::map<std::string, std::string> croppedRequests;
 };
 
 struct ManualApprovalChange {

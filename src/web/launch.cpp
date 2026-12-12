@@ -200,9 +200,22 @@ std::optional<int> launchOnPort(const LaunchConfig& config, unsigned short port,
     const auto host = "127.0.0.1:" + std::to_string(port);
     const auto origin = "http://" + host;
     const auto name = "sos-web-" + directory.path.filename().string();
-    const Json settings{{"credentials", "/run/sos-web"}, {"assets", "/app/assets"}, {"origin", origin},
+    Json settings{{"credentials", "/run/sos-web"}, {"assets", "/app/assets"}, {"origin", origin},
         {"launchId", name}, {"workspace", workspace.string()}, {"relayHost", "host.docker.internal"},
         {"relayPort", relay.port()}, {"controlPort", control.port()}};
+    std::vector<std::string> devArguments;
+    if (!config.devConfig.empty()) {
+        const auto dev = readConfig(config.devConfig);
+        devArguments = {"--cidfile", dev.at("containerId").get<std::string>()};
+        if (dev.contains("remote")) {
+            auto route = dev.at("remote");
+            const auto cert = route.at("certificate").get<std::string>();
+            std::filesystem::copy_file(cert, directory.path / "client/dev-ca.pem");
+            route["certificate"] = "/run/sos-web/dev-ca.pem";
+            settings["devRemote"] = std::move(route);
+            devArguments.insert(devArguments.end(), {"--network", dev.at("network").get<std::string>()});
+        }
+    }
     {
         std::ofstream output(directory.path / "client/config.json");
         output << settings.dump();
@@ -218,6 +231,7 @@ std::optional<int> launchOnPort(const LaunchConfig& config, unsigned short port,
 #ifdef __linux__
     arguments.insert(arguments.end(), {"--add-host", "host.docker.internal:host-gateway"});
 #endif
+    arguments.insert(arguments.end(), devArguments.begin(), devArguments.end());
     arguments.insert(arguments.end(), {image, "serve", "--config", "/run/sos-web/config.json"});
     // Closing the terminal (SIGHUP) must stop the container like Ctrl+C: the setsid docker client survives it.
     net::signal_set signals(io, SIGINT, SIGTERM, SIGCHLD);

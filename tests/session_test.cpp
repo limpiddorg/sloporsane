@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <thread>
 #include <set>
+#include <sys/stat.h>
 #include <asio/steady_timer.hpp>
 #include <asio/use_awaitable.hpp>
 
@@ -256,9 +257,9 @@ protected:
         std::chrono::seconds timeout = std::chrono::seconds(2),
         std::chrono::milliseconds pongTimeout = std::chrono::milliseconds(100),
         std::shared_ptr<ProviderConnections> preferences = {}, Integration::BtwProviderFactory btw = {}, SessionAgentFactory customFactory = {},
-        bool remote = false, bool detachAfterReply = false) {
+        bool remote = false, bool detachAfterReply = false, CheckoutPreparationSettings checkout = {}) {
         // Coroutine destruction during io teardown still releases registry entries.
-        SessionRegistry registry(directory / "sessions", customFactory ? std::move(customFactory) : factory());
+        SessionRegistry registry(directory / "sessions", customFactory ? std::move(customFactory) : factory(), std::move(checkout));
         asio::io_context io;
         ServerSocket server(io, directory / "health.sock");
         server.listen();
@@ -938,6 +939,7 @@ TEST_F(SessionTest, WorkspaceToolMovesAcrossPlainFoldersRepositoriesAndWorktrees
         }
     }
     ASSERT_EQ(core::runProcess("git", {"-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", selected.string()}, first).exitCode, 0);
+    ASSERT_EQ(::mkfifo((second / "unsupported").c_str(), 0600), 0);
     std::ofstream(directory / "not-a-directory") << "file";
     fs::create_directories(directory / ".sos/skills/source-skill");
     std::ofstream(directory / ".sos/skills/source-skill/SKILL.md") <<
@@ -1010,6 +1012,11 @@ TEST_F(SessionTest, WorkspaceToolMovesAcrossPlainFoldersRepositoriesAndWorktrees
     EXPECT_EQ(restored->getInfo().workspace, fs::canonical(parent));
     EXPECT_EQ(restored->getInfo().configurationDirectory(), fs::canonical(directory));
     EXPECT_FALSE(fs::exists(parent / ".git"));
+    const auto turn = SessionJournal(restored->storageDirectory()).navigationTurn(false);
+    ASSERT_TRUE(turn);
+    EXPECT_TRUE(turn->root.empty());
+    EXPECT_TRUE(turn->workspaces.empty());
+    EXPECT_TRUE(turn->edits.empty());
 }
 
 TEST_F(SessionTest, TerminalOpeningsPersistAndDoNotChangeActivity) {
@@ -1482,6 +1489,7 @@ TEST_F(SessionTest, ImplementationPlanRequestReturnsFinalPlanOnTheWire) {
 
 TEST_F(SessionTest, AutoPlanAcceptsFinalPlanAndStartsChosenPaceWithoutAnotherRequest) {
     prepareImplementationRepository();
+    ASSERT_EQ(::mkfifo((directory / "unsupported").c_str(), 0600), 0);
     for (const std::string pace : {"step_by_step", "everything"}) {
         std::string branchId;
         {
@@ -1503,7 +1511,7 @@ TEST_F(SessionTest, AutoPlanAcceptsFinalPlanAndStartsChosenPaceWithoutAnotherReq
             co_await receiveEvent(client);
             co_await client.send({{"type", "session.attach"}, {"sessionId", branchId}}); co_await receiveEvent(client);
             co_await client.send({{"type", "implementation.auto_plan"}, {"sessionId", branchId}, {"pace", pace}, {"requestId", "auto"}});
-            bool planning = false, accepted = false;
+            bool planning = false, accepted = false, workspacePreparing = false;
             for (;;) {
                 const auto event = co_await receiveEvent(client);
                 EXPECT_NE(event.at("type"), "request.failed") << event.dump();
@@ -1514,13 +1522,18 @@ TEST_F(SessionTest, AutoPlanAcceptsFinalPlanAndStartsChosenPaceWithoutAnotherReq
                 EXPECT_FALSE(event.at("info").at("auto_plan_pending"));
                 EXPECT_TRUE(event.at("info").at("implementation_plan_ready"));
                 accepted = true;
+                workspacePreparing |= event.at("implementation").at("preparing_workspace").get<bool>();
                 if (event.at("implementation").at("status") == "interrupted") break;
             }
-            EXPECT_TRUE(planning); EXPECT_TRUE(accepted);
+            EXPECT_TRUE(planning); EXPECT_TRUE(accepted); EXPECT_TRUE(workspacePreparing);
             co_await client.send({{"type", "integration.close"}});
         }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
         SessionRegistry registry(directory / "sessions", factory());
         EXPECT_TRUE(registry.inspect(branchId).autoPlanPace.empty());
+        const auto turn = SessionJournal(registry.load(branchId)->storageDirectory()).navigationTurn(false);
+        ASSERT_TRUE(turn);
+        EXPECT_TRUE(turn->root.empty());
+        EXPECT_TRUE(turn->edits.empty());
     }
 }
 
@@ -2574,10 +2587,12 @@ TEST_F(SessionTest, ImplementationCheckoutFailureIsVisibleAndCanResumeWithoutUse
         const auto preparing = co_await receiveEvent(client);
         EXPECT_EQ(preparing.at("type"), "implementation.updated") << preparing.dump();
         EXPECT_TRUE(preparing.at("implementation").at("preparing"));
+        EXPECT_TRUE(preparing.at("implementation").at("preparing_workspace"));
         const auto failed = co_await receiveEvent(client);
         EXPECT_EQ(failed.at("type"), "implementation.updated");
         EXPECT_EQ(failed.at("implementation").at("status"), "interrupted");
         EXPECT_FALSE(failed.at("implementation").at("preparing"));
+        EXPECT_FALSE(failed.at("implementation").at("preparing_workspace"));
         EXPECT_TRUE(failed.at("implementation").at("checkout_pending"));
         EXPECT_NE(failed.at("implementation").at("error").get<std::string>().find("already exists"), std::string::npos);
         EXPECT_TRUE(provider->inputs.empty());
@@ -2598,8 +2613,18 @@ TEST_F(SessionTest, ImplementationCheckoutFailureIsVisibleAndCanResumeWithoutUse
         EXPECT_TRUE(provider->inputs.empty());
         co_await client.send({{"type", "implementation.state"}, {"sessionId", branchId}});
         EXPECT_EQ((co_await receiveEvent(client)).at("implementation").at("status"), "interrupted");
-        co_await client.send({{"type", "implementation.resume"}, {"sessionId", branchId}});
-        EXPECT_TRUE((co_await receiveEvent(client)).at("implementation").at("preparing"));
+        for (;;) {
+            co_await client.send({{"type", "implementation.resume"}, {"sessionId", branchId}});
+            const auto response = co_await receiveEvent(client);
+            if (response.at("type") != "request.failed") {
+                EXPECT_TRUE(response.at("implementation").at("preparing"));
+                break;
+            }
+            if (response.at("error").get<std::string>().find("still stopping") == std::string::npos)
+                throw std::runtime_error(response.dump());
+            asio::steady_timer timer(co_await asio::this_coro::executor, std::chrono::milliseconds(20));
+            co_await timer.async_wait(asio::use_awaitable);
+        }
         for (;;) {
             const auto event = co_await receiveEvent(client);
             if (event.at("type") == "implementation.updated" && event.at("implementation").at("status") == "interrupted") {
@@ -2609,11 +2634,96 @@ TEST_F(SessionTest, ImplementationCheckoutFailureIsVisibleAndCanResumeWithoutUse
         }
         EXPECT_FALSE(provider->inputs.empty());
         EXPECT_TRUE(fs::is_directory(collision));
-    }, {}, {}, std::chrono::seconds(15));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(15), std::chrono::seconds(2));
+}
+
+TEST_F(SessionTest, WorkspacePreparationTimeoutDoesNotWaitForWorkerOrAcceptLateSuccess) {
+    prepareImplementationRepository();
+    std::string branchId;
+    fs::path prepared;
+    {
+        SessionRegistry registry(directory / "sessions", factory());
+        auto discussion = registry.create(info());
+        Message objective{"objective", MessageRole::ASSISTANT, {TextContent{"Objective"}}};
+        objective.objectivePlan = true;
+        discussion->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, {objective}, {}, {}});
+        auto branch = registry.createImplementation(*discussion);
+        branchId = branch->getInfo().id;
+        Message plan{"plan", MessageRole::ASSISTANT, {TextContent{"Plan"}}};
+        plan.implementationPlan = implementationPlan().get<ImplementationPlan>();
+        Message planning{"planning", MessageRole::USER, {TextContent{"Implementation plan request"}}};
+        planning.userMetadata = UserMessageMetadata{"sane", false, true};
+        branch->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, {planning, plan}, {}, {}});
+        prepared = ImplementationWorktree(branch->storageDirectory()).start(directory, branchId);
+    }
+    struct Worker {
+        std::promise<void> release;
+        std::atomic<int> starts{0};
+        std::atomic<bool> cancelled{false};
+    };
+    auto worker = std::make_shared<Worker>();
+    CheckoutPreparationSettings settings{std::chrono::seconds(1),
+        [worker, gate = worker->release.get_future().share(), prepared](const auto&, const auto&, const auto&, const PreparationDeadline& deadline) {
+            if (++worker->starts == 1) {
+                gate.wait_for(std::chrono::seconds(8));
+                worker->cancelled = deadline.stopRequested();
+            }
+            return prepared;
+        }};
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "session.attach"}, {"sessionId", branchId}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "implementation.start"}, {"sessionId", branchId}, {"pace", "step_by_step"}});
+        EXPECT_TRUE((co_await receiveEvent(client)).at("implementation").at("preparing_workspace"));
+        const auto timedOut = (co_await receiveEvent(client)).at("implementation");
+        EXPECT_FALSE(timedOut.at("preparing_workspace"));
+        EXPECT_TRUE(timedOut.at("checkout_pending"));
+        EXPECT_EQ(timedOut.at("status"), "interrupted");
+        EXPECT_EQ(timedOut.at("error"), PreparationTimedOut{}.what());
+        EXPECT_EQ(worker->starts, 1);
+        EXPECT_FALSE(worker->cancelled);
+        EXPECT_TRUE(provider->inputs.empty());
+
+        co_await client.send({{"type", "implementation.resume"}, {"sessionId", branchId}});
+        const auto blocked = co_await receiveEvent(client);
+        EXPECT_EQ(blocked.at("type"), "request.failed");
+        EXPECT_NE(blocked.at("error").get<std::string>().find("still stopping"), std::string::npos);
+        worker->release.set_value();
+        for (;;) {
+            asio::steady_timer timer(co_await asio::this_coro::executor, std::chrono::milliseconds(20));
+            co_await timer.async_wait(asio::use_awaitable);
+            co_await client.send({{"type", "implementation.resume"}, {"sessionId", branchId}});
+            const auto response = co_await receiveEvent(client);
+            if (response.at("type") == "request.failed") continue;
+            EXPECT_TRUE(response.at("implementation").at("preparing_workspace"));
+            break;
+        }
+        EXPECT_TRUE(worker->cancelled);
+        EXPECT_TRUE(provider->inputs.empty());
+        const auto ready = (co_await receiveEvent(client)).at("implementation");
+        EXPECT_FALSE(ready.at("preparing_workspace"));
+        EXPECT_FALSE(ready.at("checkout_pending"));
+        EXPECT_EQ(worker->starts, 2);
+        for (;;) {
+            const auto event = co_await receiveEvent(client);
+            if (event.at("type") == "implementation.updated" && event.at("implementation").at("status") == "interrupted") break;
+        }
+        EXPECT_FALSE(provider->inputs.empty());
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::seconds(5), {}, {}, {}, false, false, std::move(settings));
 }
 
 TEST_F(SessionTest, ImplementationExecutesWholeStepInOneTurnThenWaitsForValidationOnWire) {
     prepareImplementationRepository();
+    auto summaryProvider = std::make_shared<ProviderState>();
+    summaryProvider->responseText = "Prepared construction context";
+    auto reviewProvider = std::make_shared<ProviderState>();
+    reviewProvider->responseText = "Review answer";
+    std::size_t firstSummaryCalls = 0;
     fs::remove_all(directory / ".git"); // The wire flow also supports a plain source directory.
     std::string branchId, discussionId, repositoryTree;
     {
@@ -2678,6 +2788,13 @@ TEST_F(SessionTest, ImplementationExecutesWholeStepInOneTurnThenWaitsForValidati
             }
         }
         EXPECT_EQ(provider->inputs.size(), 1);
+        firstSummaryCalls = summaryProvider->inputs.size();
+        EXPECT_GT(firstSummaryCalls, 0);
+        const auto firstSummaryInput = json(summaryProvider->inputs).dump();
+        EXPECT_NE(firstSummaryInput.find("Sane Implementation request"), std::string::npos);
+        EXPECT_NE(firstSummaryInput.find("Implementation plan request"), std::string::npos);
+        EXPECT_EQ(ImplementationRun(directory / "sessions" / branchId).reviewSummaryStack(0),
+            (std::vector<std::string>{"Prepared construction context\n"}));
         co_await client.send({{"type", "implementation.directory"}, {"requestId", "root-directory"},
             {"sessionId", branchId}, {"step", 0}, {"tree", repositoryTree}, {"path", ""}});
         for (;;) {
@@ -2691,6 +2808,27 @@ TEST_F(SessionTest, ImplementationExecutesWholeStepInOneTurnThenWaitsForValidati
             break;
         }
         EXPECT_EQ(provider->inputs.size(), 1);
+        for (unsigned substep = 0; substep < 2; ++substep) {
+            co_await client.send({{"type", "implementation.review"}, {"sessionId", branchId},
+                {"step", 0}, {"substep", substep}, {"text", "Review question " + std::to_string(substep)}});
+            bool done = false;
+            for (;;) {
+                const auto event = co_await receiveEvent(client);
+                if (event.at("type") == "btw.started" && event.at("branch").at("status") == "completed") done = true;
+                if (done && event.at("type") == "btw.finished") break;
+            }
+        }
+        EXPECT_EQ(reviewProvider->inputs.size(), 2);
+        if (!reviewProvider->inputs.empty()) {
+            const auto context = reviewProvider->inputs.back().dump();
+            EXPECT_NE(context.find("Prepared construction context"), std::string::npos);
+            EXPECT_EQ(context.find("Sane Implementation request"), std::string::npos);
+            EXPECT_NE(context.find("Review question 0"), std::string::npos);
+            const std::string marker = "Accepted plan JSON";
+            const auto plan = context.find(marker);
+            EXPECT_NE(plan, std::string::npos);
+            EXPECT_EQ(context.rfind(marker), plan);
+        }
         co_await client.send({{"type", "implementation.validate"}, {"requestId", "validate-before-preparation"},
             {"sessionId", branchId}, {"step", 0}, {"substep", 2}});
         for (;;) {
@@ -2715,6 +2853,15 @@ TEST_F(SessionTest, ImplementationExecutesWholeStepInOneTurnThenWaitsForValidati
             }
         }
         EXPECT_EQ(provider->inputs.size(), 2);
+        EXPECT_GT(summaryProvider->inputs.size(), firstSummaryCalls);
+        if (summaryProvider->inputs.size() > firstSummaryCalls) {
+            auto input = json::array();
+            for (std::size_t i = firstSummaryCalls; i < summaryProvider->inputs.size(); ++i)
+                input.push_back(summaryProvider->inputs[i]);
+            EXPECT_NE(input.dump().find("Prepared construction context"), std::string::npos);
+            EXPECT_EQ(input.dump().find("Sane Implementation request"), std::string::npos);
+        }
+        EXPECT_EQ(ImplementationRun(directory / "sessions" / branchId).reviewSummaryStack(1).size(), 2);
         // The plan conversation remains bounded before construction, including
         // after reconnecting to the frozen archive.
         co_await client.send({{"type", "session.history"}, {"sessionId", branchId}, {"direction", "latest"}});
@@ -2755,7 +2902,8 @@ TEST_F(SessionTest, ImplementationExecutesWholeStepInOneTurnThenWaitsForValidati
             break;
         }
         co_await client.send({{"type", "integration.close"}});
-    }, {}, {}, std::chrono::seconds(30));
+    }, {}, [summaryProvider](const SessionInfo&) { return std::make_unique<TestProvider>(summaryProvider); }, std::chrono::seconds(45),
+        std::chrono::milliseconds(100), {}, [reviewProvider](const ProviderSelection&) { return std::make_unique<TestProvider>(reviewProvider); });
     const auto archived = ImplementationRun(directory / "sessions" / branchId).view();
     EXPECT_EQ(archived["conclusion"], "The entire implementation is ready. Both steps were checked.");
     EXPECT_EQ(archived["steps"][1]["substeps"][0]["explanation"], "Checked");
@@ -3912,6 +4060,8 @@ TEST_F(SessionTest, FailedAndCancelledTurnsRemainUndoable) {
 }
 
 TEST_F(SessionTest, UndoAfterProviderFailureRestoresActualToolWrites) {
+    prepareImplementationRepository();
+    ASSERT_EQ(::mkfifo((directory / "unsupported").c_str(), 0600), 0);
     std::ofstream(directory / "edited") << "before";
     provider->respond = [](const auto&, std::size_t call) -> json {
         if (call == 1) return {{"id", "write"}, {"status", "completed"}, {"output", json::array({{
@@ -3932,6 +4082,10 @@ TEST_F(SessionTest, UndoAfterProviderFailureRestoresActualToolWrites) {
     const auto contents = [&] { std::ifstream file(directory / "edited"); return std::string(std::istreambuf_iterator<char>(file), {}); };
     EXPECT_EQ(contents(), "after");
     EXPECT_EQ(events.back(), AgentEventType::EXECUTION_FAILED);
+    const auto snapshot = SessionJournal(session->storageDirectory()).navigationTurn(false);
+    ASSERT_TRUE(snapshot);
+    EXPECT_TRUE(snapshot->root.empty());
+    ASSERT_EQ(snapshot->edits.size(), 1u);
     navigate(*session, false);
     EXPECT_EQ(contents(), "before");
     EXPECT_EQ(session->messageCount(), 1);
@@ -4716,6 +4870,51 @@ TEST_F(SessionTest, AutomaticCompactionDuringToolLoopPersistsCheckpointAndContin
     });
 }
 
+TEST_F(SessionTest, AutomaticCompactionSummarizesHugeToolOutputAndContinuesTheFirstTurn) {
+    class LargeOutputTool final : public Tool {
+    public:
+        explicit LargeOutputTool(int& calls) : calls(calls) {}
+        ToolDefinition getDefinition() const override { return {"large_output", "Return a large result", json::object()}; }
+        ToolResult execute(const json&, const ToolContext&) const override {
+            ++calls;
+            return {"Large output", "TOOL_START " + std::string(80000, 'x') + " TOOL_END"};
+        }
+    private:
+        int& calls;
+    };
+    int calls = 0;
+    provider->contextLimit = 32768;
+    provider->respond = [](const json& input, std::size_t call) {
+        if (call == 1) return json{{"id", "tool_response"}, {"status", "completed"},
+            {"output", json::array({{{"type", "function_call"}, {"id", "tool_item"}, {"call_id", "call"},
+                {"name", "large_output"}, {"arguments", "{}"}}})}};
+        const auto wire = input.dump();
+        if (call == 2) {
+            EXPECT_NE(wire.find("[Active request:"), std::string::npos);
+            EXPECT_NE(wire.find("TOOL_START"), std::string::npos);
+            EXPECT_EQ(wire.find("TOOL_END"), std::string::npos);
+            return reply("summary", "The tool finished; use its result to answer the current request.");
+        }
+        EXPECT_NE(wire.find("First request"), std::string::npos);
+        EXPECT_NE(wire.find("The tool finished"), std::string::npos);
+        EXPECT_EQ(wire.find("function_call"), std::string::npos);
+        return reply("answer", "Done");
+    };
+    SessionRegistry registry(directory, [&](const SessionInfo& info) {
+        ToolRegistry tools;
+        tools.add(std::make_unique<LargeOutputTool>(calls));
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), info.model, std::move(tools), ToolContext{}, info.reasoning);
+    });
+    auto session = registry.create(info());
+    std::vector<AgentEventType> events;
+    turn(*session, "First request", events, ExecutionMode::SLOP);
+    EXPECT_EQ(events.back(), AgentEventType::EXECUTION_COMPLETED);
+    EXPECT_EQ(std::count(events.begin(), events.end(), AgentEventType::COMPACTION_COMPLETED), 1);
+    EXPECT_EQ(provider->inputs.size(), 3);
+    EXPECT_EQ(calls, 1);
+    EXPECT_NE(json(session->getMessages()).dump().find("TOOL_END"), std::string::npos);
+}
+
 TEST_F(SessionTest, AutomaticCompactionBeforeUserRequestUsesMeasuredUsageAndKeepsPendingRequest) {
     provider->contextLimit = 32768;
     provider->usedContext = 16000; // Below the threshold until the new user message is counted.
@@ -4819,16 +5018,45 @@ TEST_F(SessionTest, AutomaticCompactionReducesOversizedSummaryAndResumesWithPres
     EXPECT_LE(std::get<TextContent>(checkpoint->content.front()).text.size(), 4096);
 }
 
-TEST_F(SessionTest, AutomaticCompactionRejectsOversizedRetainedTurnWithoutActivatingCheckpoint) {
+TEST_F(SessionTest, AutomaticCompactionCropsOversizedRequestWithoutChangingItsHistoryOrRestoringTheFullText) {
+    provider->contextLimit = 32768;
+    SessionRegistry registry(directory, factory());
+    auto session = registry.create(info());
+    const auto id = session->getInfo().id;
+    std::vector<AgentEventType> events;
+    const auto pending = "Request start " + std::string(40000, 'x') + " OMITTED_MIDDLE " + std::string(40000, 'y') + " Request end";
+    turn(*session, pending, events, ExecutionMode::SLOP);
+    EXPECT_EQ(events.back(), AgentEventType::EXECUTION_COMPLETED);
+    EXPECT_EQ(std::count(events.begin(), events.end(), AgentEventType::COMPACTION_COMPLETED), 1);
+    ASSERT_EQ(provider->inputs.size(), 2);
+    const auto cropped = provider->inputs.back().dump();
+    EXPECT_NE(cropped.find("Request start"), std::string::npos);
+    EXPECT_NE(cropped.find("Request end"), std::string::npos);
+    EXPECT_NE(cropped.find("Middle of request omitted"), std::string::npos);
+    EXPECT_EQ(cropped.find("OMITTED_MIDDLE"), std::string::npos);
+    EXPECT_NE(json(session->getMessages()).dump().find(pending), std::string::npos);
+    session.reset();
+    auto resumed = registry.load(id);
+    EXPECT_NE(json(resumed->getMessages()).dump().find(pending), std::string::npos);
+    EXPECT_EQ(resumed->activeConversation().getProviderFormat().dump().find("OMITTED_MIDDLE"), std::string::npos);
+    EXPECT_NE(resumed->activeConversation().getProviderFormat().dump().find("Middle of request omitted"), std::string::npos);
+}
+
+TEST_F(SessionTest, AutomaticCompactionRejectsOversizedMandatoryContextWithoutActivatingCheckpoint) {
     provider->contextLimit = 32768;
     provider->usedContext = 17000;
     SessionRegistry registry(directory, factory());
     auto session = registry.create(info());
+    const auto id = session->getInfo().id;
     std::vector<AgentEventType> events;
     turn(*session, "Earlier request", events);
+    session->record({AgentEventType::HARNESS_MESSAGE_ARRIVED,
+        {Message{"project_instructions_extra_1", MessageRole::SYSTEM, {TextContent{std::string(80000, 'x')}}}}, {}, {}});
     const json before = session->getMessages();
+    session.reset();
+    session = registry.load(id);
     events.clear();
-    const auto pending = "Pending request " + std::string(80000, 'x');
+    const auto pending = "Pending request";
     turn(*session, pending, events);
     EXPECT_EQ(events.back(), AgentEventType::EXECUTION_FAILED);
     EXPECT_EQ(std::count(events.begin(), events.end(), AgentEventType::COMPACTION_STARTED), 1);

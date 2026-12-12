@@ -24,7 +24,7 @@ RUN cmake -S . -B build-ai -G Ninja -DSOS_WEB_ONLY=ON -DCMAKE_BUILD_TYPE=Release
     && strip build-ai/bin/sos-web-native
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends libssl3 libstdc++6 \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=native /src/build-ai/bin/sos-web-native /usr/local/bin/sos-web-native
 COPY --from=frontend /src/build-ai/web-dist/ /app/assets/

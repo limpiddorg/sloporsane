@@ -57,6 +57,12 @@ the `sos-home` volume, which holds sessions, credentials, and daemon configurati
 Use `make daemon down` followed by `make daemon up` to rebuild and recreate the stack
 so nginx joins the new daemon container's network namespace.
 
+## Connect from the web app
+
+From the repository root, run `make daemon web` after `make daemon up`.
+Open the printed browser URL, then use `/daemon` to switch from Local to Remote
+with the same WebSocket URL and token. `make web down` stops only the web app.
+
 ## Connect from another machine
 
 On the Docker host, set `SOS_DEV_BIND` to the host's address on a trusted

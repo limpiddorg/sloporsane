@@ -12,8 +12,8 @@ COMMAND_DESCRIPTIONS = {
     "/permissions": "Review and manage the permissions that control tool actions.",
     "/recap": "Request a recap of the conversation to help you pick up where you left off.",
     "/resume": "Browse saved sessions and reopen a previous conversation.",
-    "/undo": "Undo the last user turn and restore its file changes. The original message returns to the composer.",
-    "/redo": "Restore a turn removed by /undo, including its messages and files, without rerunning tools. Sending a new message discards redo.",
+    "/undo": "Undo the last turn and restore journaled edits, not Bash file changes. The original message returns to the composer.",
+    "/redo": "Restore an undone turn and its journaled edits without rerunning tools or restoring Bash file changes. A new message discards redo.",
 }
 
 COMMANDS = tuple(sorted(COMMAND_DESCRIPTIONS))

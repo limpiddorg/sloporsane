@@ -7,9 +7,9 @@
   import { confirmAction } from './ui/confirmation.svelte';
   import type { DaemonConnection, Payload } from './daemon';
 
-  let { connection, onclose, onselected, initialAuth = null, currentProvider = '', inline = false }: {
+  let { connection, onclose, onselected, initialAuth = null, currentProvider = '', inline = false, managed = false }: {
     connection: DaemonConnection; onclose: () => void; onselected: () => void;
-    initialAuth?: Payload | null; currentProvider?: string; inline?: boolean;
+    initialAuth?: Payload | null; currentProvider?: string; inline?: boolean; managed?: boolean;
   } = $props();
   const apiTypes = { chat_completions: 'Chat Completions', responses: 'Responses' };
   const methods: Record<string, string> = { api: 'API key', browser: 'Browser sign-in', device: 'Device code' };
@@ -118,7 +118,7 @@
                 </div>{/if}
                 {#if provider.custom && currentProvider === provider.id}<p class="secondary">Select another provider before deleting this one.</p>{/if}
                 {#if !provider.custom}
-                  {#if provider.id === 'openai'}<div class="actions"><Button variant="ghost" disabled={busy} onclick={() => authenticate('browser')}>Connect in browser</Button><Button variant="ghost" disabled={busy} onclick={() => authenticate('device')}>Connect with device code</Button></div>{/if}
+                  {#if provider.id === 'openai'}<div class="actions">{#if !managed}<Button variant="ghost" disabled={busy} onclick={() => authenticate('browser')}>Connect in browser</Button>{/if}<Button variant="ghost" disabled={busy} onclick={() => authenticate('device')}>Connect with device code</Button></div>{/if}
                   <form class="provider-key" onsubmit={event => { event.preventDefault(); void authenticate('api'); }}>
                     <label>API key<input type="password" autocomplete="off" bind:value={key} disabled={busy} required /></label>
                     <Button type="submit" disabled={busy || !key}>Connect API key</Button>

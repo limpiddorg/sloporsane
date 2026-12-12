@@ -87,6 +87,37 @@ separate Helm repository or `helm repo add` is needed.
 
 ## Lifecycle and isolation
 
+### Managed web app
+
+Set `webapp.enabled: true` and `webapp.tlsSecret` to a Secret in the chart's
+namespace. The browser opens **Open webapp** below **Terminal** in a new tab at
+`/webapp/` on the portal origin. No Integration Key, worker DNS entry or separate
+browser certificate is required. The portal uses the signed-in account to select
+the worker. Logout and session expiry close the web integrations for that login;
+this can stop active web work, but does not revoke external Integration Keys.
+
+Use the matching release versions of `images.portal`, `images.web`, and the daemon
+images. For a worker created before managed web, choose a compatible daemon image
+if necessary, then stop and start the worker explicitly from Overview. This updates
+the worker template without deleting volumes, sessions or existing Integration Keys.
+Enabling the Helm setting does not restart existing worker deployments.
+
+Provide these Secret keys:
+
+| Key | Purpose |
+| --- | --- |
+| `workers-ca.pem`, `workers-ca-key.pem` | Dedicated CA and signing key used by the portal to issue a server certificate for each worker's private Service DNS name. |
+| `portal-ca.pem` | Separate dedicated trust root used by workers to authenticate the portal client. Do not issue other clients from this CA. |
+| `portal.crt`, `portal.key` | Portal client certificate (clientAuth) and private key. |
+
+Use an unencrypted PEM signing key in that Secret. Keep both CAs dedicated to a
+single release, manage expiry and rotation as deployment operations, and restrict
+access to these Secrets. The portal does not put internal credentials in the
+browser. Serve the portal and web app as one browser trust boundary; assets come
+from the chart's trusted web image, not from user worker pods. Managed web requires
+one portal process and one replica. Portal restarts invalidate logins when enabled.
+The local kind setup generates its own test-only certificates automatically.
+
 - The first authorized visit starts the daemon. A visit after explicit Stop
   does not start it again. Stop ends current connections and executions, but
   keeps the workspace, saved sessions and daemon settings on the volume. Closing
@@ -188,6 +219,13 @@ To connect SOS manually, add the hostname shown in the daemon endpoint to the
 same hosts file, also pointing to `127.0.0.1`. Start the TUI with
 `make chart sos` to load the local chart certificate, then use `/daemon → Remote`
 with the endpoint and a token issued by the portal.
+
+For the web client, run `make chart web` and use `/daemon` with the worker URL
+and token issued by the portal. The web server resolves the worker through kind's
+Docker network; no worker hostname entry or browser trust change is needed for
+the web client. If a freshly issued token is rejected, wait for the projected
+Secret to update and try again. The portal itself still needs the setup above.
+Run `make web down` to stop the web client without deleting the cluster.
 
 Run `make chart down` to delete the local test cluster and its data. It does not
 operate on a remote cluster or on the Docker Compose stack.

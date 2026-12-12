@@ -6,6 +6,21 @@
 #include <set>
 
 namespace sos::web {
+struct RemoteDaemon {
+    std::string host;
+    std::string port;
+    std::string token;
+};
+struct DevRemoteRoute {
+    std::string host;
+    std::string port;
+    std::string connectHost;
+    std::string connectPort;
+    std::filesystem::path certificate;
+    bool matches(const RemoteDaemon& remote) const {
+        return port == remote.port && (host.starts_with('.') ? remote.host.ends_with(host) : remote.host == host);
+    }
+};
 struct WebConfig {
     std::filesystem::path credentials;
     std::filesystem::path assets;
@@ -19,6 +34,8 @@ struct WebConfig {
     // A page unload may be a reload: keep its integration briefly for the same tab.
     std::chrono::milliseconds unloadGrace = 10s;
     std::string launchId = {};
+    std::optional<DevRemoteRoute> devRemote{};
+    std::filesystem::path managedSocket{};
 };
 // Typed projections of the protocol fields owned by the bridge. The remaining
 // daemon document is retained verbatim for forwarding, never used as local state.
@@ -74,7 +91,8 @@ private:
 };
 class BrowserIntegration : public std::enable_shared_from_this<BrowserIntegration> {
 public:
-    BrowserIntegration(net::io_context& io, ssl::context& tls, const WebConfig& config);
+    BrowserIntegration(net::io_context& io, ssl::context& tls, const WebConfig& config,
+        std::optional<RemoteDaemon> remote = {});
     net::awaitable<void> start();
     void attach(std::shared_ptr<Browser> browser);
     void detach(const std::shared_ptr<Browser>& browser);
@@ -92,8 +110,11 @@ private:
     bool obsoleteTransfer(const Json& event);
     void restore();
     Json live() const;
-    Tls daemon;
+    // The local relay uses the underlying TLS stream directly for JSONL.
+    ws::stream<Tls> daemon;
+    Unix::socket local;
     const WebConfig& config;
+    const std::optional<RemoteDaemon> remote;
     std::string buffer;
     std::deque<std::string> outgoing;
     std::size_t queuedBytes = 0;

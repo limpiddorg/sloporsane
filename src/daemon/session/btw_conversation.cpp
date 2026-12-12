@@ -163,7 +163,11 @@ std::unique_ptr<Agent> makeBtwAgent(const BtwConversation& branch, std::unique_p
         for (const auto& message : branch.activeContext) conversation.append(message);
     }
     for (std::size_t i = branch.activeContext.empty() ? branch.reviewSegmentStart : branch.contextMessageCount; i < branch.messages.size(); ++i)
-        if (!branch.messages[i].id.starts_with("compaction-status-") && !branch.messages[i].compaction)
+        if (!branch.messages[i].id.starts_with("compaction-status-") && !branch.messages[i].compaction &&
+            (!branch.review || branch.revisionPlanning || !branch.messages[i].id.starts_with("review-selection-") ||
+                std::none_of(branch.messages.begin() + i + 1, branch.messages.end(), [](const auto& later) {
+                    return later.id.starts_with("review-selection-");
+                })))
             conversation.append(branch.messages[i]);
     // Branches may use a different provider/model from the principal or last turn.
     conversation.rebuildProviderContext(conversation.getMessages().size());

@@ -15,6 +15,7 @@ struct LaunchConfig {
     std::filesystem::path updateHelper;
     std::filesystem::path updateState;
     std::string version = "dev";
+    std::filesystem::path devConfig;
 };
 pid_t spawnProcess(const std::vector<std::string>& arguments, int output = -1, bool daemon = false);
 int launch(const LaunchConfig& config);

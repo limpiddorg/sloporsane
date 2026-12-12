@@ -2,7 +2,7 @@ import type { Payload } from './daemon';
 
 // Native commands must never accidentally become ordinary model instructions.
 export const nativeCommands = ['worktree', 'mcps', 'btw', 'compact', 'connect', 'daemon', 'model', 'new', 'permissions', 'recap', 'resume', 'undo', 'redo'];
-export const localCommands = nativeCommands.filter(name => name !== 'daemon');
+export const localCommands = nativeCommands;
 export function commandSuggestions(text: string, info: Payload, review = false) {
   if (!/^\s*\/[^\s]*$/.test(text)) return [];
   const prefix = text.trim().slice(1);
@@ -22,7 +22,6 @@ export function parseCommand(text: string, info: Payload, review = false): { loc
   if (!first) return {};
   if (nativeCommands.includes(first)) {
     if (review && !['connect', 'model', 'permissions', 'mcps'].includes(first)) return { error: `/${first} is not available during review.` };
-    if (!localCommands.includes(first)) return { error: `/${first} is not available: the browser uses its launch-time local daemon.` };
     if (first === 'btw') return { local: first, input: text.trimStart().slice(first.length + 1).trim() };
     if (text.trim() !== `/${first}`) return { error: `/${first} does not accept arguments here.` };
     return { local: first };

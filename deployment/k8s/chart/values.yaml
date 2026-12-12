@@ -9,10 +9,15 @@ images:
   daemon: default-sos-remote-image:dev
   daemonOptions: []
   relay: nginxinc/nginx-unprivileged:1.28-alpine
+  web: sos-managed-web:dev
   pullPolicy: IfNotPresent
 
 terminal:
   enabled: false
+
+webapp:
+  enabled: false
+  tlsSecret: ""
 
 identity:
   issuer: ""

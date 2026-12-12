@@ -289,6 +289,8 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   explicitly reject other native commands. Skills do not change permissions.
 - Each step retains its conversation, construction context stopped at its end,
   and precise prior-review summaries. Each question includes the viewed file/hunk.
+  Keep only the latest full selection and exact accepted plan in the active context;
+  keep the original exchange history intact.
 - Composer remains editable during response; retain the next draft without starting
   another turn. When strictly empty and focused, left/right navigates diffs without
   closing review or moving focus; with text, preserve normal editing.
@@ -319,6 +321,15 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 
 ## Summaries and compaction
 
+- After technical validation, keep `Validating` until the review-only construction
+  summary is prepared. The first summary covers Discussion, planning and the first
+  step. Later summaries cover the new step using preceding summaries as reference.
+  Cap each contribution at 10% of the effective compaction threshold; when the
+  accumulated summaries exceed 40%, merge them into a single summary capped at
+  10%. Retain each step's prepared base and replace superseded contributions on
+  correction. Do not change construction context or show a review Compaction drawer
+  for preparation. If synthesis fails, keep the built step and use its preserved
+  construction context as a fallback.
 - Prepare review summaries at the next step's first message, then persist/reuse
   them. Normal generation, Activity and cancellation, without popup, validation or
   special announcement. Selected model, dedicated context, original exchanges
@@ -332,6 +343,12 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   most three attempts per synthesis (initial call and two size corrections), keeping the
   shortest candidate. If still too long, truncate at a UTF-8 boundary with a warning;
   never discard original history or hide provider failures/cancellation.
+- Automatic compaction may summarize completed work within the active turn and
+  resume it without a new user message or replaying tools. Keep up to 5% of the
+  effective input window (floor: 2,000 tokens) from that turn, prioritizing the
+  user's request, then the newest whole tool batches. Cropping a request affects
+  model context only. Aim for 80% of the trigger threshold after compaction;
+  missing the target does not block continuation below the trigger threshold.
 - Display `Compaction` and its spinner without a counter on the initial call of each
   chunk or merge. Only size corrections show `2 / 3` or `3 / 3`, without a bullet or
   the word `Attempt`. Ordinary chunk/merge calls do not increase the retry counter.

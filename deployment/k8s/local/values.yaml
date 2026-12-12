@@ -3,6 +3,9 @@ daemonDomain: workers.sos.test
 publicPort: 18443
 terminal:
   enabled: true
+webapp:
+  enabled: true
+  tlsSecret: sos-test-web-tls
 identity:
   existingSecret: sos-identity
   localAccountsSecret: sos-test-accounts

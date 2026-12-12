@@ -63,6 +63,7 @@ set(DAEMON_SESSION_SOURCES
     mcp/tool_result.hpp
     mcp/tool_result.cpp
     snapshots/git_snapshot.hpp
+    snapshots/preparation_deadline.hpp
     snapshots/change_diff.hpp
     snapshots/git_snapshot.cpp
     snapshots/private_copy.hpp

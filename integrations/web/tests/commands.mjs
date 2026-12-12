@@ -7,7 +7,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'));
 const output = resolve(root, 'build-ai/web-unit/commands.mjs');
 require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/commands.ts')], outfile: output, platform: 'node', format: 'esm', bundle: true });
-const { parseCommand, commandSuggestions, completionAt, nativeCommands, localCommands } = await import(pathToFileURL(output));
+const { parseCommand, commandSuggestions, completionAt } = await import(pathToFileURL(output));
 const info = { skills: [{ name: 'check-api' }, { name: 'check-ui' }, { name: 'new' }] };
 
 test('only implemented local commands and advertised non-native skills are suggested', () => {
@@ -16,16 +16,17 @@ test('only implemented local commands and advertised non-native skills are sugge
   assert.deepEqual(commandSuggestions('/new ', info), []);
   assert.deepEqual(commandSuggestions('/', info, true), ['check-api', 'check-ui', 'connect', 'mcps', 'model', 'permissions']);
 });
-test('unsupported native commands are never forwarded as model messages or skills', () => {
-  for (const command of nativeCommands.filter(name => !localCommands.includes(name))) {
-    assert.match(parseCommand(`/${command}`, info).error, /not available/);
-  }
+test('native commands are never forwarded as model messages or skills', () => {
   assert.deepEqual(parseCommand('/new', info), { local: 'new' });
   assert.match(parseCommand('/model invented-argument', info).error, /does not accept arguments/);
   assert.match(parseCommand('/unknown', info).error, /Unknown command/);
 });
-test('all local journeys except remote daemon selection are available, including BTW raw text', () => {
-  assert.deepEqual(nativeCommands.filter(name => !localCommands.includes(name)), ['daemon']);
+test('daemon selection is suggested and accepts no credentials in the composer', () => {
+  assert.deepEqual(commandSuggestions('/dae', { skills: [{ name: 'daemon' }] }), ['daemon']);
+  assert.deepEqual(parseCommand('/daemon', info), { local: 'daemon' });
+  assert.match(parseCommand('/daemon wss://daemon.example.com/sos', info).error, /does not accept arguments/);
+});
+test('BTW accepts raw text and provider dialogs work during review', () => {
   assert.deepEqual(parseCommand('/btw btw-2 Explain this', info), { local: 'btw', input: 'btw-2 Explain this' });
   for (const name of ['mcps', 'permissions']) assert.deepEqual(parseCommand(`/${name}`, info, true), { local: name });
 });

@@ -74,6 +74,7 @@ export class DaemonConnection {
   private reviewRequest = '';
   private navigationRequest = '';
   private identity = '';
+  private remote = false;
   private autoReconnect = false;
   private released = false;
   private failures = 0;
@@ -86,6 +87,7 @@ export class DaemonConnection {
   subscribe(listener: (event: Payload) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   constructor(private changed: (state: LiveState) => void) {}
   async hostUpdate(type: string, offerId?: string) {
+    if (document.querySelector('meta[name="sos-managed"]')) return { enabled: false, phase: 'idle' };
     const response = await fetch('/host/update', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type, ...(offerId ? { offerId } : {}) }), signal: AbortSignal.timeout(7000) });
     if (!response.ok) throw new Error('Host update control is unavailable.');
@@ -93,10 +95,10 @@ export class DaemonConnection {
   }
   private publish() { this.changed({ ...this.state }); }
   clearError() { this.state.error = ''; this.publish(); }
-  connect(identity: string) {
+  connect(identity: string, remote = false) {
     if (this.state.connecting && this.identity === identity) return;
     if (this.released || this.identity !== identity) { this.state = emptyState(); this.failures = 0; }
-    this.identity = identity; this.released = false; this.autoReconnect = true;
+    this.identity = identity; this.remote = remote; this.released = false; this.autoReconnect = true;
     this.open();
   }
   private clearTimers() {
@@ -127,7 +129,11 @@ export class DaemonConnection {
       reviewPending: false, error: '' };
     this.publish();
     let socket: WebSocket;
-    try { socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/sos?client=${this.identity}`); }
+    try {
+      const managed = typeof document === 'undefined' ? undefined : document.querySelector<HTMLMetaElement>('meta[name="sos-managed"]')?.content;
+      const path = managed ? `/webapp/ws?client=${this.identity}&view=${encodeURIComponent(managed)}` : `/sos?client=${this.identity}${this.remote ? '&remote=1' : ''}`;
+      socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${path}`);
+    }
     catch { this.disconnected('The browser could not open a connection to SOS.', false); return; }
     this.socket = socket; this.deadline(15000);
     socket.onmessage = event => {

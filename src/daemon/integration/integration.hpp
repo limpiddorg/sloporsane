@@ -195,6 +195,7 @@ private:
     std::unique_ptr<ImplementationRun> implementationRun;
     std::string runSessionId;
     bool implementationExecuting = false, implementationStopping = false;
+    std::shared_ptr<std::atomic<bool>> checkoutCancellation;
     std::shared_ptr<Session> discussion;
     std::shared_ptr<Session> implementation;
     bool viewingArchive = false;

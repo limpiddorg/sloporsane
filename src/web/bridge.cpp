@@ -76,13 +76,24 @@ net::awaitable<void> Browser::pump() {
     }
     writing = false;
 }
-BrowserIntegration::BrowserIntegration(net::io_context& io, ssl::context& tls, const WebConfig& config)
-    : daemon(io, tls), config(config) {}
+BrowserIntegration::BrowserIntegration(net::io_context& io, ssl::context& tls, const WebConfig& config,
+    std::optional<RemoteDaemon> remote) : daemon(io, tls), local(io), config(config), remote(std::move(remote)) {}
 net::awaitable<Json> BrowserIntegration::receive() {
     for (;;) {
-        const auto size = co_await net::async_read_until(daemon, net::dynamic_buffer(buffer, MAX_FRAME_BYTES), '\n', net::use_awaitable);
-        auto result = parseMessage(std::string_view(buffer).substr(0, size));
-        buffer.erase(0, size);
+        Json result;
+        if (remote) {
+            beast::flat_buffer data(MAX_FRAME_BYTES);
+            co_await daemon.async_read(data, net::use_awaitable);
+            if (!daemon.got_text()) throw std::runtime_error("Daemon JSON text required");
+            result = parseMessage(beast::buffers_to_string(data.data()));
+        } else {
+            std::size_t size;
+            if (config.managedSocket.empty())
+                size = co_await net::async_read_until(daemon.next_layer(), net::dynamic_buffer(buffer, MAX_FRAME_BYTES), '\n', net::use_awaitable);
+            else size = co_await net::async_read_until(local, net::dynamic_buffer(buffer, MAX_FRAME_BYTES), '\n', net::use_awaitable);
+            result = parseMessage(std::string_view(buffer).substr(0, size));
+            buffer.erase(0, size);
+        }
         if (!result.is_object() || !result.contains("type") || !result["type"].is_string())
             throw std::runtime_error("Invalid daemon message");
         if (result["type"] != "integration.ping") co_return result;
@@ -90,20 +101,67 @@ net::awaitable<Json> BrowserIntegration::receive() {
     }
 }
 net::awaitable<void> BrowserIntegration::start() {
-    Tcp::resolver resolver(daemon.get_executor());
-    const auto addresses = co_await resolver.async_resolve(config.relayHost, std::to_string(config.relayPort), net::use_awaitable);
+    auto resolver = std::make_shared<Tcp::resolver>(daemon.get_executor());
+    net::steady_timer handshakeDeadline(daemon.get_executor());
+    if (remote || !config.managedSocket.empty()) {
+        // Bound the whole startup, including DNS, independently of browser retries.
+        handshakeDeadline.expires_after(12s);
+        handshakeDeadline.async_wait([resolver, weak = weak_from_this()](boost::system::error_code error) {
+            if (error) return;
+            resolver->cancel();
+            if (auto self = weak.lock()) self->stop("Daemon configuration timed out");
+        });
+    }
+    if (!config.managedSocket.empty()) {
+        co_await local.async_connect(Unix::endpoint(config.managedSocket.string()), net::use_awaitable);
+    } else {
+    const auto* route = remote && config.devRemote && config.devRemote->matches(*remote) ? &*config.devRemote : nullptr;
+    // Docker routing can differ from the URL; SNI, hostname checks and Host still use the URL.
+    const std::string connectHost = route ? route->connectHost : remote ? remote->host : config.relayHost;
+    const std::string connectPort = route ? route->connectPort : remote ? remote->port : std::to_string(config.relayPort);
+    const auto addresses = co_await resolver->async_resolve(connectHost, connectPort, net::use_awaitable);
+    if (closed) throw std::runtime_error("Daemon connection closed during startup");
     beast::get_lowest_layer(daemon).expires_after(15s);
     co_await beast::get_lowest_layer(daemon).async_connect(addresses, net::use_awaitable);
-    if (!SSL_set_tlsext_host_name(daemon.native_handle(), "sos-web-relay")) throw std::runtime_error("Cannot set TLS identity");
-    co_await daemon.async_handshake(ssl::stream_base::client, net::use_awaitable);
+    auto& tls = daemon.next_layer();
+    const auto name = remote ? remote->host.c_str() : "sos-web-relay";
+    if (!SSL_set_tlsext_host_name(tls.native_handle(), name))
+        throw std::runtime_error("Cannot set TLS identity");
+    if (remote) tls.set_verify_callback(ssl::host_name_verification(remote->host));
+    co_await tls.async_handshake(ssl::stream_base::client, net::use_awaitable);
+    if (remote) {
+        beast::get_lowest_layer(daemon).expires_never();
+        daemon.set_option(ws::stream_base::timeout{IO_TIMEOUT, 45s, true});
+        daemon.read_message_max(MAX_FRAME_BYTES);
+        daemon.text(true);
+        daemon.set_option(ws::stream_base::decorator([this](ws::request_type& request) {
+            request.set(http::field::authorization, "Bearer " + remote->token);
+        }));
+        const auto authority = remote->host + ':' + remote->port;
+        ws::response_type response;
+        boost::system::error_code error;
+        co_await daemon.async_handshake(response, authority, "/sos", net::redirect_error(net::use_awaitable, error));
+        if (error) {
+            if (response.result_int() >= 400) std::cerr << "[sos-web] Remote daemon upgrade returned HTTP " << response.result_int() << '\n';
+            throw boost::system::system_error(error);
+        }
+    }
+    }
     auto ready = co_await receive();
     if (ready.value("type", "") != "daemon.ready" || ready.value("protocolVersion", 0) != 7)
         throw std::runtime_error("Unsupported daemon handshake: expected protocol 7");
-    send({{"type", "integration.configure"}, {"requestId", "bridge:configure"}, {"workspace", config.workspace},
+    send({{"type", "integration.configure"}, {"requestId", "bridge:configure"}, {"workspace", remote ? "" : config.workspace},
         {"mode", "sane"}, {"kind", "web"}, {"implementationSummaries", true}});
     auto configured = co_await receive();
     if (configured.value("type", "") != "integration.configured") throw std::runtime_error("Cannot configure workspace");
     info = decodeInfo(configured.value("info", Json::object()));
+    workspace = configured.value("workspace", remote ? "" : config.workspace);
+    if (remote) {
+        auto configuredInfo = Json::parse(info.serialized);
+        configuredInfo["workspace"] = workspace;
+        info.serialized = configuredInfo.dump();
+    }
+    handshakeDeadline.cancel();
     beast::get_lowest_layer(daemon).expires_never();
     net::co_spawn(daemon.get_executor(), listen(), [self = shared_from_this()](std::exception_ptr) { self->stop("Daemon stream ended or invalid event"); });
 }
@@ -221,7 +279,8 @@ net::awaitable<void> BrowserIntegration::listen() {
 }
 void BrowserIntegration::send(Json value) {
     if (closed) throw std::runtime_error("Daemon connection lost; request outcome unknown");
-    auto text = value.dump() + '\n';
+    auto text = value.dump();
+    if (!remote) text += '\n';
     if (text.size() > MAX_FRAME_BYTES || outgoing.size() >= 32 || queuedBytes + text.size() > MAX_QUEUE_BYTES) {
         stop("Daemon write queue is full");
         throw std::runtime_error("Daemon write queue is full");
@@ -244,7 +303,9 @@ net::awaitable<void> BrowserIntegration::write() {
         timer.async_wait([weak = weak_from_this()](boost::system::error_code error) {
             if (!error) if (auto self = weak.lock()) self->stop("Daemon write timed out");
         });
-        co_await net::async_write(daemon, net::buffer(text), net::use_awaitable);
+        if (remote) co_await daemon.async_write(net::buffer(text), net::use_awaitable);
+        else if (!config.managedSocket.empty()) co_await net::async_write(local, net::buffer(text), net::use_awaitable);
+        else co_await net::async_write(daemon.next_layer(), net::buffer(text), net::use_awaitable);
         timer.cancel();
     }
     writing = false;
@@ -276,8 +337,11 @@ void BrowserIntegration::request(Json value) {
     const auto id = value["requestId"].get<std::string>();
     if (id.empty() || id.size() > 128 || id.starts_with("bridge:") || kind.starts_with("integration."))
         throw std::invalid_argument("Invalid browser request");
+    if (!config.managedSocket.empty() && kind == "auth.start" && value.value("method", "") == "browser")
+        throw std::invalid_argument("Use device authorization for a portal daemon");
     if (kind == "message.send") {
-        if (!session) value["workspace"] = workspace.empty() ? config.workspace : workspace;
+        if (remote) value.erase("workspace");
+        else if (!session) value["workspace"] = workspace.empty() ? config.workspace : workspace;
         executionRequest = id;
         startedAt = nowMilliseconds();
         running = true;
@@ -301,7 +365,9 @@ void BrowserIntegration::stop(std::string_view reason) {
     if (closed) return;
     std::cerr << "[sos-web] " << nowMilliseconds() << ' ' << reason << '\n';
     closed = true;
-    close(daemon);
+    close(daemon.next_layer());
+    boost::system::error_code ignored;
+    local.close(ignored);
     if (browser) browser->stop(reason);
 }
 }
