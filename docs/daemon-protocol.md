@@ -1824,11 +1824,14 @@ boundary so later reloads retain this distinction.
 Response: `session.reset`, echoing `requestId`, with the current global model/reasoning and
 unknown context in `info`. The current session is detached without cancelling its
 turn. No new session or agent is created until the next `message.send`.
-Also valid when already unattached. The TUI's `/new`
-clears the view after acknowledgement and keeps the current workspace (also returned
-as `workspace` in `session.reset`). It does not inherit the old conversation, create
-a worktree, or return to the primary checkout. A saved session resumes in its own
-last workspace; a missing directory fails explicitly without falling back elsewhere.
+Also valid when already unattached. `session.reset` returns the next workspace in
+both `workspace` and `info.workspace`. The local TUI clears the view after
+acknowledgement and keeps the current directory.
+Unix `kind: "web"` clients return to the launch workspace from `integration.configure`
+(including the managed portal). WebSocket clients return to the daemon's launch
+workspace. For web and remote clients, a stale `message.send.workspace` cannot
+override this directory. No worktree is created or removed. A saved session resumes
+in its own last workspace; a missing directory fails explicitly without falling back elsewhere.
 
 ### List and set reasoning levels
 

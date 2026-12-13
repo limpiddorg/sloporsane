@@ -143,7 +143,6 @@ private:
     asio::awaitable<nlohmann::json> deleteWorktree(const std::filesystem::path& source, const std::filesystem::path& target);
     std::filesystem::path pendingWorkspace;
     std::filesystem::path idleWorkspace;
-    std::filesystem::path remoteWorkspace;
     std::filesystem::path currentWorkspace() const;
     std::shared_ptr<QuestionState> questions = std::make_shared<QuestionState>();
     std::map<std::string, std::shared_ptr<BtwRun>> btwRuns;
