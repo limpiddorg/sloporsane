@@ -20,6 +20,7 @@ public:
     void append(const std::vector<Message>& messages, std::uint64_t updatedAt);
     void save(const std::vector<Message>& messages, const SessionInfo& info);
     std::optional<SessionInfo> info() const;
+    std::optional<TurnRecovery> takeRecovery();
     void publishInfo() const;
     const std::vector<Message>& summaries(core::CancellationCheck cancelled = {}) const;
     std::size_t count() const;

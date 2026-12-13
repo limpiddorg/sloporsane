@@ -22,6 +22,10 @@ null), and `implementation` if a run is loaded. This state and the
 history page precede subsequent live events on the wire. Never replay an
 unacknowledged mutation after reconnecting. Cold attach uses durable recovery
 and does not restore an old in-memory permission or question.
+Optional [daemon startup recovery](remote-daemon.md) runs independently of
+attachment. Recovered turns use the same detached execution and `live` state;
+no client request is needed to start them. The journal stores a one-use marker
+with the accepted turn, not a copy of the input or a permission grant.
 MCP field validation failures instead return a generic `request.failed` without
 echoing credential-bearing parse diagnostics or closing the connection.
 
@@ -157,7 +161,8 @@ Everything, then opens the selected objective's branch and sends `implementation
 The ordinary `Implementation plan` action retains its manual plan-review path.
 Planning cancellation, failure, or completion without a finalized plan does not
 start construction. The UI stops the spinner and offers retry using the saved
-pace, including after `/resume`; the daemon never silently restarts on restore.
+pace, including after `/resume`; attaching never starts a plan. Opt-in daemon
+startup recovery can continue an actively generating plan, not a failed one.
 Successful automatic acceptance returns `implementation.updated` and queues the
 normal first step. No second client start request or plan-confirmation popup is required.
 `display_revision` identifies a fresh presentation pass independently of captured
@@ -1855,11 +1860,14 @@ boundary so later reloads retain this distinction.
 Response: `session.reset`, echoing `requestId`, with the current global model/reasoning and
 unknown context in `info`. The current session is detached without cancelling its
 turn. No new session or agent is created until the next `message.send`.
-Also valid when already unattached. The TUI's `/new`
-clears the view after acknowledgement and keeps the current workspace (also returned
-as `workspace` in `session.reset`). It does not inherit the old conversation, create
-a worktree, or return to the primary checkout. A saved session resumes in its own
-last workspace; a missing directory fails explicitly without falling back elsewhere.
+Also valid when already unattached. `session.reset` returns the next workspace in
+both `workspace` and `info.workspace`. The local TUI clears the view after
+acknowledgement and keeps the current directory.
+Unix `kind: "web"` clients return to the launch workspace from `integration.configure`
+(including the managed portal). WebSocket clients return to the daemon's launch
+workspace. For web and remote clients, a stale `message.send.workspace` cannot
+override this directory. No worktree is created or removed. A saved session resumes
+in its own last workspace; a missing directory fails explicitly without falling back elsewhere.
 
 ### List and set reasoning levels
 

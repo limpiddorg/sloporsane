@@ -248,8 +248,9 @@ Transient connection loss shows a neutral `Reconnecting…` notice and `Retry no
 without clearing the conversation, drafts or attachments. Retry is disabled while
 an attempt is in flight. Settings distinguish connecting, reconnecting, restoring
 and connected states. Actions stay disabled until restoration completes; no send
-or approval is replayed. A lost server attachment offers explicit `Resume session`
-instead of enabling actions against a stale view. Deliberate disconnect stays
+or approval is replayed. A visible tab automatically resumes its previous conversation
+if the server lost the attachment. Only a failed attempt offers `Resume session`
+for manual retry, with the old view still read-only. Deliberate disconnect stays
 disconnected until the user chooses `Reconnect`.
 
 User and assistant author labels share `ModeGlyph`, including its size and spacing.

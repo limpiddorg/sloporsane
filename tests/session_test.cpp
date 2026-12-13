@@ -220,6 +220,16 @@ protected:
     }
     SessionInfo info() { SessionInfo info; info.workspace = directory; info.title = "Test session"; return info; }
 
+    void recoverOneTurn(SessionRegistry& registry) {
+        const auto turns = registry.takeInterruptedTurns("worker");
+        ASSERT_EQ(turns.size(), 1u);
+        asio::io_context io;
+        auto background = std::make_shared<Integration>(io, std::unique_ptr<MessageChannel>{}, registry, SessionTitleGenerator{});
+        auto finished = asio::co_spawn(io, background->run(turns.front()), asio::use_future);
+        io.run();
+        finished.get();
+    }
+
     Message navigate(Session& session, bool redo) {
         asio::io_context io;
         auto result = asio::co_spawn(io, session.navigate(redo), asio::use_future);
@@ -294,6 +304,13 @@ protected:
 };
 
 asio::awaitable<json> receiveEvent(ConnectionSocket& client);
+
+asio::awaitable<json> receiveWebEvent(ConnectionSocket& client) {
+    for (;;) {
+        auto event = co_await receiveEvent(client);
+        if (event.at("type") != "sessions.changed") co_return event;
+    }
+}
 
 TEST_F(SessionTest, HealthExchangeTimeoutReportsDeadlineAndSafelyDestroysPendingExecution) {
     testing::TestPartResultArray failures;
@@ -437,6 +454,8 @@ TEST_F(SessionTest, SendWindowTracksConnectionNotKindAndExpiresAtTenSeconds) {
 
 TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently) {
     asio::io_context io;
+    const auto webLaunch = fs::canonical(directory) / "web";
+    fs::create_directory(webLaunch);
     const auto target = directory / "reattached.txt";
     provider->respond = [target](const json&, std::size_t call) {
         if (call == 1) return reply("shared", "One shared answer");
@@ -484,7 +503,7 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
         for (auto* peer : {&local, &remote}) {
             co_await receiveEvent(*peer);
             if (peer == &remote) continue;
-            co_await peer->send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}, {"kind", "web"}});
+            co_await peer->send({{"type", "integration.configure"}, {"workspace", webLaunch.string()}, {"mode", "sane"}, {"kind", "web"}});
             EXPECT_EQ((co_await receiveEvent(*peer)).at("type"), "integration.configured");
         }
         const auto activityEvent = [&](const std::string& sessionId, json openedBy, bool working) -> asio::awaitable<void> {
@@ -614,6 +633,11 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
         EXPECT_EQ(resolved, 1u);
         EXPECT_EQ(fs_tools::readText(target), "Approved once\n");
         if (!idle) co_await activityEvent(other, "web", false);
+        // The tab joined a live remote turn, but its own launch directory follows it.
+        co_await local.send({{"type", "session.new"}});
+        const auto reset = co_await receiveWebEvent(local);
+        EXPECT_EQ(reset.at("type"), "session.reset") << reset.dump();
+        EXPECT_EQ(reset.at("info").at("workspace"), webLaunch.string());
         co_await local.send({{"type", "integration.close"}});
     }, asio::use_future);
     io.run_for(std::chrono::seconds(3));
@@ -802,6 +826,39 @@ TEST_F(SessionTest, WorktreeRequestsCreateSwitchAndKeepConversationAndSourceConf
         expectedWorkspace = fs::canonical(directory).string();
         co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Continue here"}});
         for (;;) { const auto event = co_await receiveEvent(client); EXPECT_NE(event.at("type"), "request.failed") << event.dump(); if (event.at("type") == "execution.completed" || event.at("type") == "request.failed") break; }
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
+}
+
+TEST_F(SessionTest, WebNewSessionReturnsToLaunchWorkspaceAndResumeKeepsTheWorktree) {
+    prepareImplementationRepository();
+    const auto launch = fs::canonical(directory).string();
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"kind", "web"}, {"workspace", launch}, {"mode", "slop"}});
+        EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "integration.configured");
+        co_await client.send({{"type", "worktree.create"}, {"name", "web-session"}});
+        const auto created = co_await receiveWebEvent(client);
+        EXPECT_EQ(created.at("type"), "worktree.switched") << created.dump();
+        EXPECT_NE(created.at("workspace"), launch);
+
+        co_await client.send({{"type", "session.new"}});
+        const auto reset = co_await receiveWebEvent(client);
+        EXPECT_EQ(reset.at("type"), "session.reset");
+        EXPECT_EQ(reset.at("workspace"), launch);
+        EXPECT_EQ(reset.at("info").at("workspace"), launch);
+
+        co_await client.send({{"type", "message.send"}, {"workspace", created.at("workspace")}, {"text", "Start fresh"}});
+        const auto fresh = co_await receiveWebEvent(client);
+        EXPECT_EQ(fresh.at("type"), "session.created") << fresh.dump();
+        EXPECT_EQ(fresh.at("session").at("workspace"), launch);
+        EXPECT_NE(fresh.at("session").at("id"), created.at("sessionId"));
+        while ((co_await receiveWebEvent(client)).at("type") != "execution.completed") {}
+
+        co_await client.send({{"type", "session.attach"}, {"sessionId", created.at("sessionId")}});
+        const auto resumed = co_await receiveWebEvent(client);
+        EXPECT_EQ(resumed.at("type"), "session.attached") << resumed.dump();
+        EXPECT_EQ(resumed.at("info").at("workspace"), created.at("workspace"));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
 }
@@ -6272,6 +6329,87 @@ TEST_F(SessionTest, InterruptedCallsAreNotAutomaticallyReexecutedOnLoad) {
     ASSERT_EQ(messages.size(), 3);
     EXPECT_TRUE(std::get<ToolResultContent>(messages.back().content[0]).isError);
     EXPECT_TRUE(provider->inputs.empty());
+}
+
+TEST_F(SessionTest, StartupRecoveryKeepsSubmittedPlanWithoutStartingConstruction) {
+    SessionRegistry registry(directory / "sessions", factory());
+    auto discussion = registry.create(info());
+    Message objective{"objective", MessageRole::ASSISTANT, {TextContent{"Objective"}}};
+    objective.objectivePlan = true;
+    discussion->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, {objective}, {}});
+    auto branch = registry.createImplementation(*discussion);
+    const auto id = branch->getInfo().id;
+    {
+        auto journal = branch->btwStore();
+        TurnSnapshot snapshot;
+        snapshot.start = journal->count();
+        snapshot = journal->beginTurn(snapshot);
+        auto stored = branch->getInfo();
+        stored.recovery = TurnRecovery{"worker", snapshot.id, false};
+        journal->save({Message{"plan", MessageRole::USER, {TextContent{"Plan this"}}},
+            Message{"submit", MessageRole::ASSISTANT, {ToolCallContent{"call", "submit_implementation_plan", implementationPlan()}}},
+            Message{"result", MessageRole::TOOL, {ToolResultContent{"call", "Submitted", false, {}, {{"implementation_plan", implementationPlan()}}}}}}, stored);
+        EXPECT_FALSE(branch->implementationPlanReady());
+    }
+    branch.reset();
+    discussion.reset();
+    recoverOneTurn(registry);
+    branch = registry.load(id);
+    ASSERT_TRUE(branch->implementationPlanReady());
+    EXPECT_EQ(json(*branch->latestImplementationPlan()->implementationPlan), implementationPlan());
+    EXPECT_FALSE(ImplementationRun(branch->storageDirectory()).exists());
+}
+
+TEST_F(SessionTest, StartupRecoveryContinuesAcceptedConstructionWithoutApprovingTheStep) {
+    SessionRegistry registry(directory / "sessions", factory());
+    auto discussion = registry.create(info());
+    Message objective{"objective", MessageRole::ASSISTANT, {TextContent{"Objective"}}};
+    objective.objectivePlan = true;
+    discussion->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, {objective}, {}});
+    auto branch = registry.createImplementation(*discussion);
+    const auto path = branch->storageDirectory();
+    {
+        ImplementationRun run(path);
+        run.start(implementationPlan().get<ImplementationPlan>(), "step_by_step");
+        run.checkoutPrepared();
+        auto journal = branch->btwStore();
+        TurnSnapshot snapshot;
+        snapshot.start = journal->count();
+        snapshot = journal->beginTurn(snapshot);
+        run.begin(snapshot);
+        auto stored = branch->getInfo();
+        stored.recovery = TurnRecovery{"worker", snapshot.id, true};
+        journal->save({Message{"step", MessageRole::USER, {TextContent{"Build the step"}}},
+            Message{"pending", MessageRole::ASSISTANT, {ToolCallContent{"call", "bash", {{"command", "make"}}}}}}, stored);
+    }
+    branch.reset();
+    discussion.reset();
+    recoverOneTurn(registry);
+    ASSERT_EQ(provider->inputs.size(), 1u);
+    const auto input = provider->inputs.front().dump();
+    EXPECT_NE(input.find("tool outcome is unknown"), std::string::npos);
+    EXPECT_NE(input.find("Inspect preserved outcomes"), std::string::npos);
+    EXPECT_NE(std::find(provider->toolNames.begin(), provider->toolNames.end(), "complete_implementation_step"), provider->toolNames.end());
+    EXPECT_EQ(ImplementationRun(path).status, "interrupted"); // A plain model reply cannot complete a step.
+    EXPECT_TRUE(registry.takeInterruptedTurns("worker").empty());
+}
+
+TEST_F(SessionTest, StartupRecoverySkipsUnverifiedEditsAndStaleOrInactiveTurns) {
+    SessionRegistry registry(directory / "sessions", factory());
+    for (const std::string reason : {"partial", "stale", "waiting", "wrong-epoch", "idle"}) {
+        auto saved = registry.create(info());
+        auto journal = saved->btwStore();
+        TurnSnapshot snapshot;
+        snapshot.start = journal->count();
+        if (reason == "partial") snapshot.edits.push_back({"unfinished"});
+        snapshot = journal->beginTurn(snapshot);
+        auto stored = saved->getInfo();
+        if (reason != "idle") stored.recovery = TurnRecovery{reason == "wrong-epoch" ? "previous" : "worker",
+            snapshot.id + (reason == "stale"), false, reason == "waiting"};
+        journal->save({Message{"prompt", MessageRole::USER, {TextContent{reason}}}}, stored);
+    }
+    EXPECT_TRUE(registry.takeInterruptedTurns("worker").empty());
+    EXPECT_TRUE(registry.takeInterruptedTurns("previous").empty());
 }
 
 TEST_F(SessionTest, CancelDuringDeferredPreparationKeepsHistoryAndAllowsRetry) {

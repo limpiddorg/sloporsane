@@ -77,6 +77,14 @@ std::int64_t TurnFiles::begin(TurnSnapshot snapshot) {
     return turn.id;
 }
 
+void TurnFiles::resumeDiscussion(TurnSnapshot snapshot) {
+    if (policy == Policy::GitSnapshot || !snapshot.root.empty() || snapshot.undone || !snapshot.operation.empty())
+        throw std::logic_error("Not a resumable discussion turn");
+    // Keep the original /undo boundary, including edits made before the restart.
+    turn = std::move(snapshot);
+    turn.complete = false;
+}
+
 SnapshotFileState TurnFiles::captureFile(const fs::path& path) const {
     requireSafe(path);
     const auto status = fs::symlink_status(path);

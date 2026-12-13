@@ -74,11 +74,13 @@ public:
     void sendMessage(const std::string& text, ExecutionMode mode,
         std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(), std::vector<Image> images = {},
         std::vector<LoadedSkill> loadedSkills = {}, bool saneRequest = false, bool implementationRequest = false,
-        ImplementationPhase phase = ImplementationPhase::PLANNING);
+        ImplementationPhase phase = ImplementationPhase::PLANNING, const std::string& recoveryEpoch = {});
+    void continueTurn();
+    void setWaitingForInput(bool waiting);
     bool isExecuting() const;
     const std::string& getExecutionReasoning() const;
     GenerationMetadata executionGeneration() const;
-    void cancel();
+    void cancel(bool restarting = false);
     void setReasoningEffort(const std::string& effort);
     void applySelection(const ProviderSelection& selection, std::unique_ptr<Provider> replacement = {});
     void setPermissionHandler(ToolPermissionHandler handler, const std::filesystem::path& root);
@@ -100,6 +102,8 @@ public:
     bool canRedo() const;
 
 private:
+    std::string configureTurnTools(ExecutionMode mode, ImplementationPhase phase);
+    void runAgent(std::chrono::steady_clock::time_point startedAt);
     void captureSubmittedPlans(const std::vector<Message>& messages);
     void appendFinalizedPlans();
     void appendSkillCalls(const std::string& userId, const std::vector<LoadedSkill>& skills);
@@ -130,6 +134,7 @@ private:
     AgentEventHandler eventHandler;
     std::shared_future<void> execution;
     bool executing = false;
+    bool restarting = false;
     std::chrono::steady_clock::time_point executionStartedAt;
     std::string executionReasoning;
     std::optional<ProviderSelection> pendingSelection;

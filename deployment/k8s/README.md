@@ -87,6 +87,30 @@ separate Helm repository or `helm repo add` is needed.
 
 ## Lifecycle and isolation
 
+### Session recovery
+
+Set `sessionRecovery.enabled: true` to let a replacement daemon continue active
+turns in the background without waiting for a client. This is off by default:
+resuming can use provider credits and run tools under the current permissions.
+Use a compatible daemon image. After changing the Helm value, **Stop** and
+**Start** existing workers in Overview to apply it; Helm does not own those
+Deployments. This first Stop ends any work already running.
+
+- A crash, eviction, **Restart** or image change keeps the same recovery epoch
+  on the worker Deployment. **Stop** followed by **Start** changes it, so even
+  a forced shutdown cannot resume work from before the Stop.
+- The daemon continues from the session journal, not by resending the last user
+  message or replaying tool calls. An interrupted tool may have partial effects.
+  Unverified edits block automatic recovery. Implement resumes through its normal
+  construction checks and still requires human validation.
+- Idle, cancelled and finished turns do not run. Work waiting for approval, a
+  question or a Bash prompt stays paused for manual continuation. Old prompts
+  and temporary grants are not restored. Queued drafts, reviews, BTW chats and
+  terminal processes are not restarted.
+- Each accepted turn gets one automatic recovery attempt. After another crash
+  during the same turn, or if its workspace or provider is unavailable, reopen
+  the session and inspect it before continuing manually.
+
 ### Managed web app
 
 Set `webapp.enabled: true` and `webapp.tlsSecret` to a Secret in the chart's

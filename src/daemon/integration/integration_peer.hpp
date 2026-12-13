@@ -27,10 +27,11 @@ public:
     }
 
     bool isRemote() const { return channel->isRemote(); }
+    bool newSessionsUseLaunchWorkspace() const { return isRemote() || kind == "web"; }
+    std::filesystem::path launchWorkspace; // Follows this connection across session handoffs.
     bool implementationSummaries = false; // Wire preference follows this peer across session handoffs.
     std::string kind = "unknown";
     std::string terminalSessionId;
-    std::filesystem::path launchWorkspace;
     ExecutionMode mode = ExecutionMode::SANE;
     bool joining = false;
     bool watchSessions = false;

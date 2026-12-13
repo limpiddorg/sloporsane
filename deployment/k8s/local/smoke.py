@@ -310,12 +310,19 @@ def main():
     def volume_uid():
         return kubectl('get', 'pvc', alice_name, '-o', 'jsonpath={.metadata.uid}')
 
+    def recovery_epoch():
+        return kubectl('get', 'deployment', alice_name, '-o',
+                       'jsonpath={.spec.template.spec.containers[?(@.name=="daemon")].env[?(@.name=="SOS_SESSION_RECOVERY_EPOCH")].value}')
+
+    previous_epoch = recovery_epoch()
     alice.action(alice_page, 'stop')
     stopped = status(alice, 'Stopped')
     check_stopped_terminal(alice)
     assert alice.dashboard()['status'] == 'Stopped'
     alice.action(stopped, 'start')
     page = status(alice, 'Ready')
+    epoch = recovery_epoch()
+    assert epoch and epoch != previous_epoch, 'Stop/Start must invalidate prior turns'
     kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'test', '-f', marker)
     async def resumed_after_restart():
         client = await connect(alice_endpoint, alice_token)
@@ -334,6 +341,7 @@ def main():
         new_pod_uid, _, new_image_id = ready_pod(alice_name)
         assert new_pod_uid != pod_uid and new_image_id != image_id
         assert claim and volume_uid() == claim
+        assert recovery_epoch() == epoch, 'Image changes must preserve recovery eligibility'
         kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'test', '-f', marker)
         asyncio.run(resumed_after_restart())
         print('Changing the daemon image replaces the pod and preserves the volume, files and session', flush=True)

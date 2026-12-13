@@ -39,7 +39,7 @@ Integration::Integration(asio::io_context& io, std::unique_ptr<MessageChannel> c
     SessionTitleGenerator titleGenerator, ReasoningEffortsLoader reasoningEffortsLoader, IntegrationHealthSettings health,
     std::shared_ptr<ProviderConnections> providers, CompactionService::ProviderFactory summaryProvider, BtwProviderFactory btwProvider,
     std::shared_ptr<mcp::Connections> mcps, std::filesystem::path remoteWorkspace)
-    : remoteWorkspace(std::move(remoteWorkspace)), io(io),
+    : io(io),
       peer(connection ? std::make_shared<IntegrationPeer>(io.get_executor(), std::move(connection), health) : nullptr),
       registry(registry), titleGenerator(std::move(titleGenerator)),
       reasoningEffortsLoader(std::move(reasoningEffortsLoader)),
@@ -52,9 +52,9 @@ Integration::Integration(asio::io_context& io, std::unique_ptr<MessageChannel> c
         asio::post(executor, [queue, event = std::move(event)]() mutable { queue->push(std::move(event)); });
     });
     if (peer && peer->isRemote()) {
-        if (this->remoteWorkspace.empty()) this->remoteWorkspace = std::filesystem::current_path();
-        peer->launchWorkspace = this->remoteWorkspace;
-        permissions->configure(this->remoteWorkspace, ExecutionMode::SANE, true);
+        if (remoteWorkspace.empty()) remoteWorkspace = std::filesystem::current_path();
+        permissions->configure(remoteWorkspace, ExecutionMode::SANE, true);
+        peer->launchWorkspace = permissions->root();
     }
     if (peer) {
         peers.push_back(peer);
@@ -156,7 +156,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     return result;
 }
 
-void Integration::close() {
+void Integration::close(bool restarting) {
     if (closing) return;
     closing = true;
     for (const auto& source : peers) {
@@ -171,7 +171,7 @@ void Integration::close() {
     if (btwPreparationCancellation) btwPreparationCancellation->store(true);
     if (summaryCancellation) summaryCancellation->store(true);
     cancelClientOperations();
-    if (session) session->cancel();
+    if (session) session->cancel(restarting);
     for (const auto& [key, run] : btwRuns) run->agent->cancel();
     permissions->close();
     questions->close();
@@ -324,9 +324,33 @@ void Integration::subscribe() {
     session->setPermissionHandler([policy = permissions](const ToolPermissionRequest& request, const std::function<void()>& check) {
         return policy->ask(request, check);
     }, root);
-    // Capture the mailbox, not this: the worker never accesses Integration/Session state.
-    session->setEventHandler([executor = io.get_executor(), queue = events](AgentEvent event) {
-        asio::post(executor, [queue, event = std::move(event)]() mutable { queue->push(std::move(event)); });
+    session->setEventHandler([executor = io.get_executor(), queue = events, owner = std::weak_ptr(session),
+                              durable = !registry.recoveryEpoch().empty()](AgentEvent event) {
+        // Agent::append runs on the IO thread. Commit the request and its
+        // recovery marker before acknowledging it or starting the worker.
+        const bool journaled = durable && executor.running_in_this_thread();
+        if (journaled) {
+            auto active = owner.lock();
+            if (!active) return;
+            active->record(event);
+        }
+        // Commit each call before running its tools, and the results before
+        // the next generation. Compaction already has its own checkpoint.
+        std::future<void> committed;
+        if (durable && !journaled && !event.messages.empty() && !event.persisted) {
+            event.persisted = std::make_shared<std::promise<void>>();
+            committed = event.persisted->get_future();
+        }
+        asio::post(executor, [queue, update = AgentUpdate{std::move(event), journaled}]() mutable {
+            queue->push(std::move(update));
+        });
+        if (committed.valid()) {
+            // If the consumer unwinds, the session destructor joins this worker.
+            // Never wait on an abandoned queue or proceed to an unjournaled tool.
+            while (committed.wait_for(std::chrono::seconds(1)) != std::future_status::ready)
+                if (owner.expired()) throw std::runtime_error("Session closed before persisting the agent event");
+            committed.get();
+        }
     });
 }
 
@@ -383,11 +407,13 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         co_return handlePermissions(request);
     if (request.type == "bash_prompt.reply" || request.type == "bash_prompt.reject") {
         questions->replyBash(request.questionId, request.bashPromptValues, [this] { session->cancel(); });
+        if (request.type == "bash_prompt.reply") session->setWaitingForInput(false);
         pendingQuestion = nullptr;
         co_return json{{"type", "bash_prompt.answered"}, {"requestId", request.requestId}, {"questionId", request.questionId}};
     }
     if (request.type == "question.reply" || request.type == "question.reject") {
         questions->reply(request.questionId, request.questionChoice);
+        if (request.type == "question.reply") session->setWaitingForInput(false);
         pendingQuestion = nullptr;
         co_return nlohmann::json{{"type", "question.answered"}, {"requestId", request.requestId}, {"questionId", request.questionId}};
     }
@@ -635,15 +661,16 @@ void Integration::applyCurrentSelection() {
 
 nlohmann::json Integration::newSession(const IntegrationRequest& request) {
     requireIdleSession();
-    const bool remote = peer && peer->isRemote();
-    if (remote && !btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before choosing a workspace");
-    auto workspace = currentWorkspace();
-    if (remote) registry.requireWorkspaceAvailable(peer->launchWorkspace);
-    const bool reconfigure = peer && (peer->isRemote() || permissionOwner.lock() != peer);
+    const bool fromLaunch = peer && peer->newSessionsUseLaunchWorkspace();
+    if (fromLaunch && !btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before choosing a workspace");
+    const auto workspace = fromLaunch ? peer->launchWorkspace : currentWorkspace();
+    if (fromLaunch) registry.requireWorkspaceAvailable(workspace);
+    // A resumed live session can have a different permission root than the tab that joined it.
+    const bool reconfigure = peer && (peer->isRemote() || permissionOwner.lock() != peer ||
+        (fromLaunch && permissions->root() != workspace));
     if (reconfigure) {
         permissions->configure(peer->launchWorkspace, ExecutionMode::SANE, true);
         permissionOwner = peer;
-        if (remote) workspace = permissions->root();
     }
     saveSession();
     detachSession();
@@ -700,9 +727,11 @@ asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequ
     // Load the destination before releasing the source's lease. An invalid or
     // unavailable destination must leave the current conversation attached.
     auto target = preserve ? std::make_shared<Integration>(io, std::unique_ptr<MessageChannel>{}, registry,
-        titleGenerator, reasoningEffortsLoader, IntegrationHealthSettings{}, providers, summaryProvider, btwProvider, mcps,
-        remoteWorkspace) : shared_from_this();
-    if (preserve && !remote) {
+        titleGenerator, reasoningEffortsLoader, IntegrationHealthSettings{}, providers, summaryProvider, btwProvider, mcps) : shared_from_this();
+    if (fresh && peer->newSessionsUseLaunchWorkspace()) {
+        registry.requireWorkspaceAvailable(peer->launchWorkspace);
+        target->idleWorkspace = peer->launchWorkspace;
+    } else if (preserve && !remote) {
         // Keep the authorized local root, never the source turn's approvals.
         target->permissions->configure(peer->launchWorkspace, ExecutionMode::SANE);
         target->idleWorkspace = currentWorkspace();
@@ -713,7 +742,7 @@ asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequ
         co_await target->prepareAttachment(request.sessionId, remote, [cancel = historyCancellation] { return cancel->load(); });
         replacingView = false;
         historyCancellation.reset();
-    } else if (remote) registry.requireWorkspaceAvailable(peer->launchWorkspace);
+    }
     if (!peer) co_return nullptr;
     if (preserve) {
         // The old context keeps its worker, permission state and mailbox. Only
@@ -732,6 +761,36 @@ asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequ
         co_await sendAttachedHistory(request, false);
     }
     co_return nullptr;
+}
+
+asio::awaitable<void> Integration::recoverTurn(const SessionRegistry::InterruptedTurn& turn) {
+    preparingCancellation = std::make_shared<std::atomic<bool>>(false);
+    const core::CancellationCheck cancelled = [cancel = preparingCancellation] { return cancel->load(); };
+    // Reserve both journals before yielding to the listeners. This only loads
+    // metadata and interrupted calls; agent preparation stays asynchronous.
+    session = registry.load(turn.sessionId);
+    if (!session->getInfo().discussionId.empty()) discussion = registry.load(session->getInfo().discussionId);
+    co_await prepareAttachment(turn.sessionId, true, cancelled);
+    if (closing || session->getInfo().id != turn.sessionId || viewingArchive) co_return;
+    registry.publishSessionActivity();
+    if (turn.construction) {
+        auto& run = ensureImplementationRun();
+        if (run.status != "interrupted") co_return;
+        registry.requireCheckoutIdle(turn.sessionId);
+        run.resume();
+        co_await startImplementationStep(true);
+    } else {
+        if (implementationRun && implementationRun->exists()) co_return;
+        if (providers) {
+            providers->requireAuth(session->getInfo().provider);
+            permissions->setPermissionMode(providers->permissionMode(),
+                providers->permissionVerifier(permissions->root().string(), session->lastUserMessage()), providers->permissionConfidence());
+        }
+        permissions->setManualActions(session->manualActions());
+        if (!co_await session->prepareAgent(cancelled) || closing) co_return;
+        turnRequestId = "recovery_" + turn.sessionId + "_" + std::to_string(session->messageCount());
+        session->continueTurn();
+    }
 }
 
 asio::awaitable<void> Integration::prepareAttachment(const std::string& sessionId, bool remote, core::CancellationCheck cancelled) {
@@ -1074,7 +1133,8 @@ asio::awaitable<nlohmann::json> Integration::nextReasoningEffort(const Integrati
 SessionInfo Integration::makeSessionInfo(const IntegrationRequest& request) {
     const auto selected = providerConnection.selection();
     SessionInfo info;
-    info.workspace = peer && peer->isRemote() && request.type == "message.send" ? currentWorkspace() : std::filesystem::path(request.workspace);
+    info.workspace = peer && peer->newSessionsUseLaunchWorkspace() && request.type == "message.send"
+        ? currentWorkspace() : std::filesystem::path(request.workspace);
     info.model = selected.model;
     info.provider = selected.provider;
     info.reasoning = selected.reasoning;
@@ -1286,7 +1346,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (consumePreparationCancellation()) co_return cancelledReply(request, session->getInfo(), startedAt);
     permissions->setMode(mode);
     session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
-        request.saneRequest, request.implementationRequest);
+        request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING, registry.recoveryEpoch());
     // A queued message already reserved its window at submission, not at automatic dispatch.
     if (request.queuedRoot.empty()) registry.recordSend((discussion ? discussion : session)->getInfo().id, request.remoteSource);
     turnRequestId = request.requestId;
@@ -1412,12 +1472,13 @@ asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bo
     queuedMessage.reset();
 }
 
-asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentEvent& event) {
+asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate& update) {
+    const auto& event = update.event;
     nlohmann::json reply;
     try {
-        const auto previousSend = session->getInfo().lastUserMessageAt;
-        auto outcome = session->record(event);
-        if (session->getInfo().lastUserMessageAt != previousSend)
+        std::optional<Message> outcome;
+        if (!update.journaled) outcome = session->record(event);
+        if (std::ranges::any_of(event.messages, [](const auto& message) { return message.role == MessageRole::USER; }))
             registry.publishSessionActivity(true);
         if (event.type == AgentEventType::EXECUTION_COMPLETED && !queuedMessage && peers.empty())
             (discussion ? discussion : session)->recordUnseenCompletion();
@@ -1489,7 +1550,7 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
     if (std::holds_alternative<ImplementationNext>(event)) co_return co_await startImplementationStep();
     if (const auto* btw = std::get_if<BtwEvent>(&event)) co_return co_await recordBtwEvent(*btw);
     // Agent events must still be drained and persisted after disconnect.
-    if (const auto* agent = std::get_if<AgentEvent>(&event)) co_return co_await recordAgentEvent(*agent);
+    if (const auto* agent = std::get_if<AgentUpdate>(&event)) co_return co_await recordAgentEvent(*agent);
     if (closing) co_return nullptr;
     if (auto* restored = std::get_if<McpRestored>(&event)) {
         mcpRestoring = false;
@@ -1557,13 +1618,18 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
         }
         nlohmann::json reply = *permission;
         if (session) reply["sessionId"] = session->getInfo().id;
-        if (permission->type == PermissionEventType::REQUESTED) pendingPermission = reply;
-        else if (!pendingPermission.is_null() && pendingPermission["permissionId"] == reply["permissionId"])
+        if (permission->type == PermissionEventType::REQUESTED) {
+            if (session) session->setWaitingForInput(true);
+            pendingPermission = reply;
+        } else if (!pendingPermission.is_null() && pendingPermission["permissionId"] == reply["permissionId"]) {
+            if (session && permission->decision != PermissionDecision::NO) session->setWaitingForInput(false);
             pendingPermission = nullptr;
+        }
         co_return reply;
     }
     if (const auto* question = std::get_if<QuestionEvent>(&event)) {
         if (!session || !session->isExecuting()) co_return nullptr;
+        session->setWaitingForInput(true);
         pendingQuestion = nlohmann::json{{"questionId", question->id}, {"sessionId", session->getInfo().id}};
         if (question->fields.empty()) {
             pendingQuestion.update({{"type", "question.requested"}, {"question", question->question}, {"options", question->options}});
@@ -1637,7 +1703,7 @@ asio::awaitable<void> Integration::sendTo(std::shared_ptr<IntegrationPeer> desti
     catch (...) { disconnectPeer(destination); }
 }
 
-asio::awaitable<void> Integration::run() {
+asio::awaitable<void> Integration::run(std::optional<SessionRegistry::InterruptedTurn> recovery) {
     auto self = shared_from_this();
     registry.retainExecution(self);
     struct Release {
@@ -1645,6 +1711,14 @@ asio::awaitable<void> Integration::run() {
         const Integration* context;
         ~Release() { registry.releaseExecution(context); }
     } release{registry, this};
+    if (recovery && !closing) {
+        try { co_await recoverTurn(*recovery); }
+        catch (const std::exception&) {
+            std::cerr << "[sosd] Could not continue session " << recovery->sessionId << "; manual resume required\n";
+        }
+        preparingCancellation.reset();
+        registry.publishSessionActivity();
+    }
     if (peer) {
         startReader();
         if (peer->isRemote()) restoreWorkspaceMcps(permissions->root());

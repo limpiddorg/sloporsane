@@ -69,8 +69,10 @@
   let update = $state<UpdateState>({ enabled: false, phase: 'idle' });
   const updates = new HostUpdates((type, offerId) => connection.hostUpdate(type, offerId), state => update = state);
   let identity = '';
+  let savedSession = '';
   let displayedSession = '';
   let reloadConfirmed = false;
+  let reconnectOnShow = false;
   const managedView = document.querySelector<HTMLMetaElement>('meta[name="sos-managed"]')?.content;
   let portalStatus = $derived(live.connected ? 'Connected to portal' :
     live.connecting || live.reconnecting ? 'Connecting to portal…' : 'Portal disconnected');
@@ -173,8 +175,17 @@
       [...(!live.running ? [['Enter', 'Send'], ['Shift+Enter', 'New line']] as KeyHint[] : [['Esc', 'Cancel']] as KeyHint[]),
         ...(!implementing && !live.running && focused?.id === 'live-draft' ? [['Tab', 'Sane / Slop']] as KeyHint[] : [])] : [])]);
 
+  function rememberSession(id: string) {
+    if (id === savedSession) return;
+    savedSession = id;
+    if (id) sessionStorage.setItem(`sos.web.session.${identity}`, id);
+    else sessionStorage.removeItem(`sos.web.session.${identity}`);
+  }
   function receiveState(next: LiveState) {
     const id = next.session?.id ?? '';
+    // A refused attachment can still be retried here, but must not trap a reload.
+    if (next.sessionLost) rememberSession('');
+    else if (next.connected && !next.restoring) rememberSession(id);
     // Keep the current input with the last confirmed view during partial restoration.
     if (id !== composerSession && next.connected && !next.restoring) {
       if (composer.queued?.queueId) composer.queued = null;
@@ -192,14 +203,15 @@
     return [composer, ...composerDrafts.values()].some(item => item.text || item.attachments.length || item.queued) ||
       Object.values(reviewDrafts).some(Boolean) || Object.values(btwDrafts).some(Boolean);
   }
-  function start() { error = ''; connection.connect(identity, remoteDaemon); }
+  function start() { error = ''; connection.connect(identity, remoteDaemon, updateBlocked ? '' : savedSession); }
+  function foreground() { if (!document.hidden && !switchingDaemon) connection.foreground(); }
   onMount(() => {
     const storageKey = managedView ? `sos.web.managed.${managedView}` : 'sos.web.client';
     identity = sessionStorage.getItem(storageKey) || crypto.randomUUID();
     sessionStorage.setItem(storageKey, identity);
+    savedSession = sessionStorage.getItem(`sos.web.session.${identity}`) ?? '';
     remoteDaemon = !managedView && sessionStorage.getItem('sos.web.remote') === '1';
-    start();
-    updates.resume(); void updates.poll();
+    updates.resume(); start(); void updates.poll();
     const unsubscribe = connection.subscribe(event => {
       const snapshot = event.type === 'message.queue_changed' ? event : event.type === 'session.attached' ? event.live : null;
       if (snapshot && event.sessionId === composerSession) {
@@ -229,9 +241,7 @@
         recapIdle.markRequested(); void request('session.recap');
       }
     }, 1000);
-    const refresh = () => { if (connection.state.connected) void connection.request('session.list').catch(() => {}); };
-    window.addEventListener('focus', refresh);
-    return () => { window.removeEventListener('focus', refresh); clearInterval(recapTimer); unsubscribe(); updates.close(); connection.close(); };
+    return () => { clearInterval(recapTimer); unsubscribe(); updates.close(); connection.close(); };
   });
   async function revealThread(branch: Payload) {
     if (!live.messages.some(item => item.id === branch.anchor)) await request('session.history', { sessionId: live.session?.id, direction: 'before', anchor: branch.pageAnchor || branch.anchor });
@@ -282,8 +292,8 @@
     if (!reloadConfirmed && (live.connected || hasDrafts())) { event.preventDefault(); event.returnValue = ''; }
   }
   // pagehide follows only a confirmed unload; a reload of this tab resumes within the server grace period.
-  function pageHide() { if (switchingDaemon) connection.close(); else connection.releaseOnUnload(); }
-  function pageShow(event: PageTransitionEvent) { if (event.persisted) start(); }
+  function pageHide() { if (switchingDaemon) connection.close(); else reconnectOnShow = connection.releaseOnUnload(); }
+  function pageShow(event: PageTransitionEvent) { if (event.persisted && reconnectOnShow) start(); }
   $effect(() => { document.title = `${live.running ? '[Running] ' : ''}${live.session?.title ?? 'New session'} · SOS`; });
   $effect(() => {
     const id = live.session?.id;
@@ -504,6 +514,7 @@
       if (!response.ok) { daemonNotice = await response.text(); return; }
       if (remote) sessionStorage.setItem('sos.web.remote', '1');
       else sessionStorage.removeItem('sos.web.remote');
+      rememberSession('');
       sessionStorage.removeItem(RESUME_KEY);
       switchingDaemon = reloadConfirmed = true;
       location.reload();
@@ -543,7 +554,7 @@
   async function disconnect() {
     if (!ready) return;
     if (await confirmAction('Disconnect this web integration? Its active execution will be cancelled. Other clients are unaffected.')) {
-      settingsDialog.close(); connection.release();
+      settingsDialog.close(); rememberSession(''); connection.release();
     }
   }
   function questionChoice(option: string | { label: string }) {
@@ -634,7 +645,8 @@
   }
 </script>
 
-<svelte:window onkeydown={keydown} onbeforeunload={beforeUnload} onpagehide={pageHide} onpageshow={pageShow} onfocusin={event => focused = event.target as HTMLElement} />
+<svelte:document onvisibilitychange={foreground} />
+<svelte:window onkeydown={keydown} onbeforeunload={beforeUnload} onpagehide={pageHide} onpageshow={pageShow} onfocus={foreground} onfocusin={event => focused = event.target as HTMLElement} />
 <main class="native-shell live-shell" class:switching-session={switchingSession}>
   <ConfirmDialog />
   <dialog bind:this={renameDialog} use:modal class="ds-modal" aria-label="Rename session">
@@ -917,7 +929,7 @@
         {#snippet actions()}<Button disabled={live.connecting} onclick={start}>{live.reconnecting ? 'Retry now' : 'Reconnect'}</Button>{#if !managedView}<Button onclick={openDaemonDialog}>Select daemon</Button>{:else}<a href="/webapp/">Verify portal session</a>{/if}{/snippet}
      </StatusBox>
    {:else if live.sessionLost}<StatusBox title="Session needs resuming">The server no longer has this session attached. Resume it to inspect accepted work. Nothing will be replayed.
-     {#snippet actions()}<Button disabled={busy || updateBlocked} onclick={() => request('session.attach', { sessionId: live.session?.id })}>Resume session</Button>{/snippet}</StatusBox>
+     {#snippet actions()}<Button disabled={busy || updateBlocked} onclick={() => { error = ''; connection.resumeSession(); }}>Resume session</Button>{/snippet}</StatusBox>
   {:else if live.restoring && !switchingSession}<StatusBox title="Restoring history">Waiting for the complete daemon snapshot…</StatusBox>
   {:else if live.navigating}<StatusBox title="Updating conversation">Waiting for the complete undo/redo snapshot…</StatusBox>{/if}
   {#if live.info.auto_plan_pending}<StatusBox title={live.info.auto_plan_running ? 'Generating implementation plan' : 'Auto plan paused'}>{live.info.auto_plan_error || 'Construction starts only after a finalized plan.'}
