@@ -1,4 +1,5 @@
 export interface SearchableSession {
+  id?: string;
   title?: string;
   workspace?: string;
   updatedAt?: number;
@@ -17,12 +18,13 @@ function includesSubsequence(text: string, query: string): boolean {
   return true;
 }
 
-export function searchSessions<T extends SearchableSession>(sessions: T[], query: string): T[] {
+export function searchSessions<T extends SearchableSession>(sessions: T[], query: string, pins: ReadonlySet<string>): T[] {
   const terms = normalize(query).trim().split(/\s+/).filter(Boolean);
+  const pinned = (session: T) => Number(pins.has(session.id ?? ''));
   return sessions.filter(session => {
     if (!terms.length) return true;
     const title = normalize(session.title ?? '');
     const workspace = normalize(session.workspace ?? '');
     return terms.every(term => includesSubsequence(title, term) || includesSubsequence(workspace, term));
-  }).sort((a, b) => lastSent(b) - lastSent(a));
+  }).sort((a, b) => pinned(b) - pinned(a) || lastSent(b) - lastSent(a));
 }

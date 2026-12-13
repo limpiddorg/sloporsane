@@ -3,7 +3,6 @@
   import Button from './lib/Button.svelte';
   import WorkspaceWaves from './lib/WorkspaceWaves.svelte';
   import ModelPicker from './lib/ModelPicker.svelte';
-  import ComposerAddMenu from './lib/ComposerAddMenu.svelte';
   import WorktreeDialog from './lib/WorktreeDialog.svelte';
   import PermissionsDialog from './lib/PermissionsDialog.svelte';
   import McpsDialog from './lib/McpsDialog.svelte';
@@ -23,6 +22,7 @@
   import { RecapIdle } from './lib/recap-idle';
   import ModePicker from './lib/ModePicker.svelte';
   import Icon from './lib/ui/Icon.svelte';
+  import IconMenu from './lib/ui/IconMenu.svelte';
   import AgentStatus from './lib/ui/AgentStatus.svelte';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
@@ -118,7 +118,9 @@
   let renameInput: HTMLInputElement;
   let renameId = '';
   let renameTitle = $state('');
-  const sidebarSessions = $derived(searchSessions(live.sessions, sessionQuery));
+  const pinsKey = 'sos.web.pinnedSessions';
+  let pinnedSessions = $state.raw(readPins());
+  const sidebarSessions = $derived(searchSessions(live.sessions, sessionQuery, pinnedSessions));
   let settingsDialog: HTMLDialogElement;
   let readingFiles = $state(false);
   let fileInput = $state<HTMLInputElement>();
@@ -166,6 +168,21 @@
       [...(!live.running ? [['Enter', 'Send'], ['Shift+Enter', 'New line']] as KeyHint[] : [['Esc', 'Cancel']] as KeyHint[]),
         ...(!implementing && !live.running && focused?.id === 'live-draft' ? [['Tab', 'Sane / Slop']] as KeyHint[] : [])] : [])]);
 
+  function readPins(): Set<string> {
+    try {
+      const ids = JSON.parse(localStorage.getItem(pinsKey) ?? '[]');
+      if (Array.isArray(ids)) return new Set(ids.filter(id => typeof id === 'string'));
+    } catch { /* Missing or invalid preferences must not block the sidebar. */ }
+    return new Set();
+  }
+  function setPinned(id: string, pinned: boolean) {
+    if (pinnedSessions.has(id) === pinned) return;
+    const next = new Set(pinnedSessions);
+    if (pinned) next.add(id); else next.delete(id);
+    pinnedSessions = next;
+    try { localStorage.setItem(pinsKey, JSON.stringify([...next])); }
+    catch { /* Keep pins usable on this page if browser storage is unavailable. */ }
+  }
   function rememberSession(id: string) {
     if (id === savedSession) return;
     savedSession = id;
@@ -204,6 +221,7 @@
     remoteDaemon = !managedView && sessionStorage.getItem('sos.web.remote') === '1';
     updates.resume(); start(); void updates.poll();
     const unsubscribe = connection.subscribe(event => {
+      if (event.type === 'session.deleted') setPinned(event.sessionId, false);
       if (event.type === 'session.attached' && event.sessionId === composerSession && event.live) {
         const pending = event.live.queued ?? event.live.draft;
         if (pending) {
@@ -636,7 +654,9 @@
 </script>
 
 <svelte:document onvisibilitychange={foreground} />
-<svelte:window onkeydown={keydown} onbeforeunload={beforeUnload} onpagehide={pageHide} onpageshow={pageShow} onfocus={foreground} onfocusin={event => focused = event.target as HTMLElement} />
+<svelte:window onkeydown={keydown} onbeforeunload={beforeUnload} onpagehide={pageHide} onpageshow={pageShow}
+  onstorage={event => { if (event.key === pinsKey || event.key === null) pinnedSessions = readPins(); }}
+  onfocus={foreground} onfocusin={event => focused = event.target as HTMLElement} />
 <main class="native-shell live-shell" class:switching-session={switchingSession}>
   <ConfirmDialog />
   <dialog bind:this={renameDialog} use:modal class="ds-modal" aria-label="Rename session">
@@ -752,7 +772,9 @@
         {@const waiting = activity?.waitingFor === 'permission' ? 'Approval needed' : activity?.waitingFor === 'question' ? 'Reply needed' : activity?.waitingFor === 'bash_prompt' ? 'Input needed' : ''}
         {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', waiting || (active ? 'Working' : '')].filter(Boolean).join(' · ')}
         {@const description = status || (unseen ? 'Finished while away' : '')}
-        <div class="recent-session-row" class:departing={openElsewhere && activity === departingActivity}
+        {@const title = session.title || 'Untitled session'}
+        {@const pinned = pinnedSessions.has(session.id)}
+        <div class="recent-session-row" class:pinned class:departing={openElsewhere && activity === departingActivity}
           data-activity={waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : undefined}>
           <button class="recent-session" class:open-elsewhere={openElsewhere}
             disabled={!canSwitch || readingFiles || openElsewhere} title={[session.title, description].filter(Boolean).join(' · ')}
@@ -762,14 +784,14 @@
             <span class="recent-session-title">{session.title}</span>
           </button>
           {#if description}<span hidden id={`session-status-${session.id}`}>{description}</span>{/if}
-          <button class="icon-control rename-session" type="button" title={status || 'Rename session'}
-            aria-label={`Rename session: ${session.title || 'Untitled session'}`}
-            disabled={!ready || readingFiles || openElsewhere || active}
-            onclick={() => editTitle(session.id, session.title ?? '')}><Icon name="pencil" size="sm" /></button>
-          <button class="icon-control delete-session" type="button" title={status || 'Delete session'}
-            aria-label={`Delete session: ${session.title || 'Untitled session'}`}
-            disabled={!ready || readingFiles || openElsewhere || active}
-            onclick={() => deleteSession(session.id, session.title)}><Icon name="trash" size="sm" /></button>
+          <button class="icon-control pin-session" type="button" title={pinned ? 'Unpin session' : 'Pin session'}
+            aria-label={`Pin session: ${title}`} aria-pressed={pinned}
+            onclick={() => setPinned(session.id, !pinned)}><Icon name="pin" size="sm" /></button>
+          <IconMenu class="more-session" label={`More actions: ${title}`} title={status || 'More actions'} align="end"
+            disabled={!ready || readingFiles || openElsewhere || active} items={[
+              { label: 'Rename', icon: 'pencil', onselect: () => editTitle(session.id, session.title ?? '') },
+              { label: 'Delete', icon: 'trash', danger: true, onselect: () => deleteSession(session.id, session.title) },
+            ]}><Icon name="more" /></IconMenu>
         </div>
       {:else}
         <p class="session-search-empty secondary">{sessionQuery.trim() ? 'No matching conversations' : 'No saved conversations'}</p>
@@ -849,7 +871,10 @@
                   <div class="composer-toolbar-start">
                   <input bind:this={fileInput} type="file" accept={ACCEPT_ATTACHMENTS} multiple hidden aria-label="Choose attachments"
                     onchange={event => { void attachFiles(event.currentTarget.files); event.currentTarget.value = ''; }} />
-                  <ComposerAddMenu {ready} {readingFiles} onfiles={() => fileInput?.click()} onmcps={() => feature = 'mcps'} />
+                  <IconMenu class="attach-control" label="Add to conversation" side="top" disabled={!ready} items={[
+                    { label: 'Add files', disabled: readingFiles, onselect: () => fileInput?.click() },
+                    { label: 'MCP servers', onselect: () => feature = 'mcps' },
+                  ]}><Icon name="plus" size="lg" /></IconMenu>
                   <ModePicker mode={implementing ? 'sane' : mode} disabled={!ready || live.running || implementing} selecting={!!modeChange} onselect={changeMode} />
                   </div>
                   <div class="composer-toolbar-end">

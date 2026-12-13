@@ -1,0 +1,60 @@
+<script lang="ts">
+  import { tick, type ComponentProps, type Snippet } from 'svelte';
+  import { on } from 'svelte/events';
+  import Icon from './Icon.svelte';
+  import { floating, menuKeys } from './overlays';
+
+  type Item = {
+    label: string; icon?: ComponentProps<typeof Icon>['name']; disabled?: boolean; danger?: boolean; onselect: () => void;
+  };
+  let { label, title, class: className, children, disabled, items, side, align }: {
+    label: string; title?: string; class: string; children: Snippet; disabled: boolean; items: Item[];
+    side?: 'top' | 'bottom'; align?: 'start' | 'end';
+  } = $props();
+  let root: HTMLDivElement;
+  let trigger = $state<HTMLButtonElement>()!;
+  let menu = $state<HTMLDivElement>();
+  let open = $state(false);
+  const id = $props.id();
+
+  function close(focus = false) {
+    open = false;
+    if (focus) trigger.focus();
+  }
+  async function toggle() {
+    if (open) { close(); return; }
+    open = true;
+    await tick();
+    menu?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+  }
+  $effect(() => {
+    if (!open) return;
+    if (disabled) { close(); return; }
+    return on(window, 'pointerdown', event => { if (!root.contains(event.target as Node)) close(); });
+  });
+</script>
+
+<div bind:this={root} onfocusout={event => {
+  if (open && event.relatedTarget && !root.contains(event.relatedTarget as Node)) close();
+}}>
+  <button bind:this={trigger} type="button" class="icon-control {className}" aria-label={label} {title}
+    aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} {disabled}
+    onclick={toggle} onkeydown={event => { if (!open && event.key === 'ArrowDown') { event.preventDefault(); void toggle(); } }}>
+    {@render children()}
+  </button>
+  {#if open}
+    <div bind:this={menu} {id} class="ds-menu" role="menu" aria-label={label}
+      use:floating={{ anchor: trigger, side, align }} use:menuKeys={close}>
+      {#each items as item}
+        <button type="button" class="ds-menu-item" class:danger={item.danger} role="menuitem" tabindex="-1"
+          disabled={disabled || item.disabled} onclick={() => { close(true); item.onselect(); }}>
+          <span>{item.label}</span>{#if item.icon}<Icon name={item.icon} size="sm" />{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .ds-menu-item.danger { color: var(--color-error); }
+</style>
