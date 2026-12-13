@@ -8,7 +8,6 @@ import subprocess
 import tempfile
 from asyncio import sleep
 from dataclasses import dataclass
-from math import ceil
 from time import monotonic
 from pathlib import Path
 from typing import Any
@@ -128,7 +127,6 @@ class SosApp(App[None]):
     #app-version { height: 1; width: auto; padding: 0 1; color: $muted; }
     #discussion-body { height: 1fr; }
     #discussion-column { width: 1fr; height: 1fr; }
-    #send-wait { display: none; height: 1; padding-left: 1; color: $muted; }
     HistoryViewport .objective-history { display: none; }
     HistoryViewport ImplementationPlan { display: none; }
     HistoryViewport .accepted-plan { display: block; }
@@ -355,7 +353,6 @@ class SosApp(App[None]):
             yield ObjectiveWorkspace()
             yield ImplementationPlanWorkspace()
         yield ImplementationWorkspace()
-        yield Static(id="send-wait")
         with Horizontal(id="session-bar"):
             workspace = WorkspacePath(id="workspace", markup=False)
             remote = self.daemon_targets.remote
@@ -970,6 +967,8 @@ class SosApp(App[None]):
             return
         if isinstance(event.button, (ModeButton, ConfirmationBar)):
             event.stop()
+            if isinstance(event.button, ConfirmationBar) and event.button.kind is None:
+                return
             if self.implementation.discussion_preview:
                 return
             self.reset_quit_confirmation()
@@ -1101,23 +1100,29 @@ class SosApp(App[None]):
             info["reasoning"] = info["execution_reasoning"]
         return info
 
-    @property
-    def send_blocked(self) -> bool:
-        return bool(self.send_deadline) and monotonic() < self.send_deadline
+    def block_send(self) -> bool:
+        if not self.send_deadline or monotonic() >= self.send_deadline:
+            return False
+        bar = self.active_info_bar().query_one(ConfirmationBar)
+        bar.flash_until = monotonic() + 0.2
+        bar.refresh()
+        return True
 
     def update_send_wait(self) -> None:
-        if self.send_wait_timer:
-            self.send_wait_timer.stop()
-            self.send_wait_timer = None
-        remaining = self.send_deadline - monotonic()
-        notice = self.query_one("#send-wait", Static)
-        notice.display = remaining > 0
-        if remaining > 0:
-            seconds = ceil(remaining)
-            notice.update(f"Another integration sent a message. Send in {seconds}s.")
-            self.send_wait_timer = self.set_timer(remaining - seconds + 1, self.update_send_wait)
-        else:
+        if self.send_deadline <= monotonic():
             self.send_deadline = 0.0
+            if self.send_wait_timer:
+                self.send_wait_timer.stop()
+                self.send_wait_timer = None
+        elif not self.send_wait_timer:
+            self.send_wait_timer = self.set_interval(0.05, self.update_send_wait)
+        for bar in self.query(ConfirmationBar):
+            changed = bool(bar.send_deadline) != bool(self.send_deadline)
+            bar.send_deadline = self.send_deadline
+            if changed and isinstance(bar.parent, AgentInfoBar):
+                bar.parent.reflow()
+            if bar.kind is None and bar.is_on_screen:
+                bar.refresh()
 
     def set_status(self, status: str) -> None:
         entry = self.query_one("#message", MessageInput)
@@ -1541,6 +1546,8 @@ class SosApp(App[None]):
         if wait is not None and (wait or self.send_deadline):
             self.send_deadline = monotonic() + wait / 1000 if wait else 0.0
             self.update_send_wait()
+        if event.get("code") == "send_cooldown":
+            self.block_send()
         self.update_agent_info(event.get("info", {}))
         if self.reasoning_request and self.reasoning_request == event.get("requestId"):
             self.reasoning_request = None
@@ -2260,7 +2267,7 @@ class SosApp(App[None]):
             await self.turn_navigation.request(command == "/redo")
             return
         message = not command.startswith("/") or command_name in skill_commands(self.runtime_info.get("skills", []))
-        if (message or command_name == "/btw") and self.send_blocked:
+        if (message or command_name == "/btw") and self.block_send():
             return
         if command_name == "/btw":
             await self.btw.submit(event.text)

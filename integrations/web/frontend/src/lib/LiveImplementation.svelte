@@ -24,13 +24,15 @@
   import ExecutionTiming from './ExecutionTiming.svelte';
   import StatusBox from './StatusBox.svelte';
   import type { DaemonConnection, LiveState, Payload } from './daemon';
-  let { state: live, connection, onerror, initialInspection, oncommand, onfinish, status, attention, blocked = false, help = $bindable([]), drafts = $bindable({}), focused, memory = new Map<string, Payload>(), positions = new Map<string, number>(), reviewPositions = new Map<string, ReadingPosition>() }: {
+  let { state: live, connection, onerror, initialInspection, oncommand, onfinish, status, sendTimer, blockSend, attention, blocked = false, help = $bindable([]), drafts = $bindable({}), focused, memory = new Map<string, Payload>(), positions = new Map<string, number>(), reviewPositions = new Map<string, ReadingPosition>() }: {
     state: LiveState; connection: DaemonConnection; onerror: (message: string) => void;
     initialInspection?: { substep: number; diff: number; review?: boolean };
     oncommand: (name: string) => void; help?: KeyHint[]; drafts?: Record<string, string>; focused?: HTMLElement;
     onfinish: () => Promise<void>;
     memory?: Map<string, Payload>; positions?: Map<string, number>;
     status?: Snippet;
+    sendTimer?: Snippet;
+    blockSend?: () => boolean;
     attention?: Snippet; reviewPositions?: Map<string, ReadingPosition>;
     blocked?: boolean;
   } = $props();
@@ -271,7 +273,7 @@
     const command = parseCommand(text, live.info, true);
     if (command.error) { onerror(command.error); return; }
     if (command.local) { setDraft('', key); oncommand(command.local); return; }
-    if (reviewBusy) return;
+    if (reviewBusy || blockSend?.()) return;
     reviewSending = true;
     try {
       const result = await action(revisionPlanning ? 'implementation.revision.review' : 'implementation.review', {
@@ -593,6 +595,7 @@
         busyLabel={reviewRunning ? 'Reviewing…' : 'Sending…'} submitDisabled={!ready || !canReview || revisionPreparing || !draft.trim()}
         onkeydown={reviewKey} onsubmit={review}>
         {#snippet secondaryActions()}
+          {@render sendTimer?.()}
           {#if reviewBusy}<Button variant="ghost" disabled={!ready} aria-label="Cancel review response" onclick={() => action('implementation.review.cancel')}>Stop</Button>{/if}
         {/snippet}
       </Composer>

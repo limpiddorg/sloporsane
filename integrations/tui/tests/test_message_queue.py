@@ -56,7 +56,7 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
                                "session": {"id": "s", "title": "Shared"}, "info": {"send_wait_ms": 10000}})
         self.assertTrue(self.app.busy)
         self.assertEqual(self.app.turn_request_id, "other-turn")
-        notice = self.app.query_one("#send-wait")
+        notice = self.app.active_info_bar().query_one(ConfirmationBar)
         self.assertTrue(notice.display)
         await self.enqueue("Keep typing")
         self.assertIsNone(self.app.queued_message)

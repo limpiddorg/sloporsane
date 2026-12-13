@@ -190,7 +190,7 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
                 while (await other.receive())["type"] != "execution.completed":
                     pass
             await self.resume(app, pilot, session_id)
-            notice = app.query_one("#send-wait")
+            notice = app.active_info_bar().query_one("#confirmation-bar")
             self.assertTrue(notice.display)
             self.delay_generation = True
             await other.send({"type": "message.send", "text": "Second turn", "requestId": "second"})

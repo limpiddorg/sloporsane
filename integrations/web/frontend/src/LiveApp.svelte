@@ -86,6 +86,12 @@
   let busy = $state(false);
   let sending = $state(false);
   let sendWait = $state(0);
+  let pulse = $state(0);
+  function blockSend() {
+    if (performance.now() >= live.sendDeadline) return false;
+    pulse++;
+    return true;
+  }
   $effect(() => {
     const deadline = live.sendDeadline;
     const refresh = () => { sendWait = Math.max(0, Math.ceil((deadline - performance.now()) / 1000)); };
@@ -165,7 +171,7 @@
   });
   let generating = $derived(!frozenDiscussion && !archived && !page.hasNewer && live.connected && !live.restoring &&
     (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question && !waiting.length);
-  let canSend = $derived(ready && !sendWait && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
+  let canSend = $derived(ready && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
@@ -213,6 +219,7 @@
     remoteDaemon = !managedView && sessionStorage.getItem('sos.web.remote') === '1';
     updates.resume(); start(); void updates.poll();
     const unsubscribe = connection.subscribe(event => {
+      if (event.code === 'send_cooldown') pulse++;
       const snapshot = event.type === 'message.queue_changed' ? event : event.type === 'session.attached' ? event.live : null;
       if (snapshot && event.sessionId === composerSession) {
         const pending = snapshot.queued ?? snapshot.draft;
@@ -374,7 +381,7 @@
       if (done && source.text === text && !['undo', 'redo'].includes(command.local)) source.text = '';
       return;
     }
-    if (!canSend) return;
+    if (!canSend || blockSend()) return;
     if (working) {
       try {
         const next = { text: [source.queued?.text, text].filter(Boolean).join('\n'), attachments: [...(source.queued?.attachments ?? []), ...submitted], literal: source.literal || !!source.queued?.literal };
@@ -534,6 +541,7 @@
       const continuation = /^(btw-[1-9][0-9]*)\s+([\s\S]+)$/.exec(input);
       if (input) {
         if (/^btw-[1-9][0-9]*$/.test(input)) { error = 'Add a message after the BTW branch ID.'; return false; }
+        if (blockSend()) return false;
         const result = await request('btw.send', { sessionId: live.session.id, text: continuation?.[2] ?? input, ...(continuation ? { branchId: continuation[1] } : {}) });
         if (!result) return false;
         btwBranch = result.branchId;
@@ -677,7 +685,7 @@
   {#if feature === 'mcps'}<McpsDialog {connection} initialAuth={live.mcpAuth} onclose={() => feature = ''} />
   {:else if feature === 'model'}<ModelsDialog {connection} info={live.info} onclose={() => feature = ''} />
   {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
-  {:else if feature === 'btw'}<BtwDialog {connection} {live} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
+  {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
   {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
   {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} />{/if}
   {#if live.connected && live.question?.type === 'bash_prompt.requested'}
@@ -800,7 +808,7 @@
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
     <div class="workspace-body" id="workspace-panel" role={implementing ? 'tabpanel' : undefined} aria-labelledby={implementing ? `workspace-tab-${tab}` : undefined}>
       {#if implementing && tab === 'implement' && live.implementation}
-        {#key live.session?.id}<LiveImplementation bind:this={inspection} bind:help={implementationHelp} bind:drafts={reviewDrafts} {focused} state={live} {connection} {initialInspection} status={implementationStatus} {attention} {reviewPositions} blocked={updateBlocked} memory={inspectionMemory} positions={inspectionPositions} oncommand={localCommand} onfinish={discussion} onerror={message => error = message} />{/key}
+        {#key live.session?.id}<LiveImplementation bind:this={inspection} bind:help={implementationHelp} bind:drafts={reviewDrafts} {focused} state={live} {connection} {initialInspection} status={implementationStatus} {sendTimer} {blockSend} {attention} {reviewPositions} blocked={updateBlocked} memory={inspectionMemory} positions={inspectionPositions} oncommand={localCommand} onfinish={discussion} onerror={message => error = message} />{/key}
       {:else}
         <div class="discussion-column" class:empty-home={home}>
           {#if home}<div class="home-intro" aria-live="polite"><p>{mode === 'sane' ? 'Build together, step by step.' : 'Describe it. Let SOS build.'}</p></div>
@@ -833,6 +841,7 @@
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 <form class="chat-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
                    <div class="composer-location">
+                     {@render sendTimer()}
                      <span class="chat-context-usage statistics" aria-label="Context usage" title="Latest provider context / effective limit. Excludes later additions and unsent input. A dash means unavailable.">
                        {#if context.counts}{context.counts} <strong>[{context.percent}]</strong>{:else}-{/if}
                      </span>
@@ -866,9 +875,9 @@
                   {#key live.session?.id}
                    <ModelPicker {connection} info={live.info} {ready} onsettings={() => openSettings('providers')} />
                   {/key}
-                  {#if working}<button type="submit" class="icon-control" aria-label="Queue message" title="Queue message" disabled={!canSend}><Icon name="arrowUp" /></button><button type="button" class="icon-control send-control" aria-label="Cancel execution" title="Cancel execution" disabled={!ready} onclick={cancel}>
+                  {#if working}<button type="submit" class="icon-control" aria-label="Queue message" title="Queue message" disabled={!canSend} aria-disabled={!!sendWait || !canSend}><Icon name="arrowUp" /></button><button type="button" class="icon-control send-control" aria-label="Cancel execution" title="Cancel execution" disabled={!ready} onclick={cancel}>
                      <Icon name="stop" size="sm" />
-                  </button>{:else}<button type="submit" class="icon-control send-control" aria-label="Send" title="Send (Enter) · New line (Shift+Enter)" disabled={!canSend}>
+                  </button>{:else}<button type="submit" class="icon-control send-control" aria-label="Send" title="Send (Enter) · New line (Shift+Enter)" disabled={!canSend} aria-disabled={!!sendWait || !canSend}>
                     <Icon name="arrowUp" size="lg" />
                   </button>{/if}
                   </div>
@@ -918,8 +927,18 @@
     </div></section>
   {/if}
 {/snippet}
+{#snippet sendTimer()}
+  {#if sendWait}
+    {#key pulse}
+      <span class="send-timer statistics" class:pulse={pulse > 0} onanimationend={() => pulse = 0} role="timer" aria-label="Send available in {sendWait} seconds" title="Another integration sent a message. Send in {sendWait}s.">
+        <svg aria-hidden="true" width="1em" height="1em" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round">
+          <circle cx="12" cy="14" r="8"/><path d="M10 2h4M12 2v4m6 2 2-2m-8 8 3-4"/>
+        </svg>{sendWait}s
+      </span>
+    {/key}
+  {/if}
+{/snippet}
 {#snippet implementationStatus()}
-  {#if sendWait}<div class="secondary" role="status">Another integration sent a message. Send in {sendWait}s.</div>{/if}
   <UpdateStatus state={update} onstart={() => { if (!composer.queued?.queueId) restoreQueued(); void updates.start(live.session?.id); }} onreload={reloadUpdate} />
   {#if implementing && live.implementation && tab === 'implement' && (live.retry || waiting.length)}<StatusBox>{#if live.retry}<RetryStatus retry={live.retry} />{:else}{#each waiting as item}<WaitStatus status={item.arguments?.status || 'Waiting for external operation'} />{/each}{/if}</StatusBox>{/if}
    {#if !live.connected && !updateBlocked}

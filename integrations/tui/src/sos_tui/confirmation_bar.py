@@ -9,7 +9,7 @@ from rich.text import Text
 from textual.strip import Strip
 from textual.widgets import Button
 
-from .config import BACKGROUND_COLOR, SLOP_COLOR, TEXT_COLOR
+from .config import BACKGROUND_COLOR, MUTED_COLOR, SLOP_COLOR, TEXT_COLOR
 
 
 ConfirmationKind = Literal["exit", "cancel"]
@@ -28,6 +28,8 @@ class ConfirmationBar(Button, can_focus=False):
         self.kind: ConfirmationKind | None = None
         self.deadline: float | None = None
         self.duration = 1.0
+        self.send_deadline = 0.0
+        self.flash_until = 0.0
 
     def start(self, kind: ConfirmationKind, deadline: float | None, duration: float) -> None:
         self.kind = kind
@@ -51,11 +53,19 @@ class ConfirmationBar(Button, can_focus=False):
 
     def render(self) -> Text:
         width = self.content_size.width
-        label = str(self.label)[:width].center(width)
-        filled = ceil(width * self.remaining)
+        label, remaining = str(self.label), self.remaining
+        accent, ink = SLOP_COLOR, TEXT_COLOR
+        if self.kind is None and self.send_deadline:
+            now = monotonic()
+            seconds = max(0, self.send_deadline - now)
+            remaining = min(1.0, seconds / 10)
+            label = f"Send in {ceil(seconds)}s"
+            accent = ink = SLOP_COLOR if now < self.flash_until else MUTED_COLOR
+        label = label[:width].center(width)
+        filled = ceil(width * remaining)
         text = Text(no_wrap=True)
-        text.append(label[:filled], style=Style(color=BACKGROUND_COLOR, bgcolor=SLOP_COLOR, bold=True))
-        text.append(label[filled:], style=Style(color=TEXT_COLOR, bgcolor=BACKGROUND_COLOR, bold=True))
+        text.append(label[:filled], style=Style(color=BACKGROUND_COLOR, bgcolor=accent, bold=True))
+        text.append(label[filled:], style=Style(color=ink, bgcolor=BACKGROUND_COLOR, bold=True))
         return text
 
     def render_line(self, y: int) -> Strip:
