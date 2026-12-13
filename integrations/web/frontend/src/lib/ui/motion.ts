@@ -150,8 +150,18 @@ export function loop(node: HTMLElement, options: { kind: 'dot' | 'sweep' | 'spin
       const start = `${token(node, 'agent-sweep-start-position')} 0`, end = `${token(node, 'agent-sweep-end-position')} 0`;
       frames = [{ backgroundPosition: start, offset: 0 }, { backgroundPosition: end, offset: active / (active + pause) }, { backgroundPosition: end, offset: 1 }];
     } else if (kind === 'helm') {
-      frames = [[0, 0], [.10, 29], [.23, -17], [.31, -9], [.40, -26], [.54, 22], [.64, 8], [.72, 19], [.88, -32], [1, 0]]
-        .map(([offset, angle]) => ({ offset, transform: `rotate(${angle}deg)`, easing: 'ease-in-out' }));
+      const swing = 'cubic-bezier(0.36, 0, 0.64, 1)';
+      const spin = 'cubic-bezier(0.43, 0, 0.56, 1)';
+      // Keep angles unwrapped so each spin travels 396° before reversing.
+      frames = [
+        { offset: 0, transform: 'rotate(-8deg)', easing: swing },
+        { offset: 460 / 4320, transform: 'rotate(16deg)', easing: swing },
+        { offset: .25, transform: 'rotate(-28deg)', easing: spin },
+        { offset: .50, transform: 'rotate(368deg)', easing: swing },
+        { offset: 2620 / 4320, transform: 'rotate(344deg)', easing: swing },
+        { offset: .75, transform: 'rotate(388deg)', easing: spin },
+        { offset: 1, transform: 'rotate(-8deg)' },
+      ];
     } else if (kind === 'spinner') frames = [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }];
     else if (kind === 'glow') frames = [{ '--implement-glow-angle': '0deg' }, { '--implement-glow-angle': '360deg' }];
     else frames = [0, 1, 0].map(max => ({ opacity: opacity(node, `${prefix}-${max ? 'max' : 'min'}-opacity`),
