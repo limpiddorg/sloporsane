@@ -423,15 +423,25 @@ async def smoke(packaged=False, docker_image=None):
                     assert len([item for item in sent if item['type'] == 'message.send']) == 1
                     assert len([item for item in sent if item['type'] == 'session.attach']) == 1
                     await page.screenshot(path=str(artifacts / 'live-discussion.png'), full_page=True)
-                    # Other integrations cannot steal the web attachment.
-                    await peer.send({'type': 'session.attach', 'requestId': 'occupied', 'sessionId': session_id})
-                    assert (await peer.receive())['type'] == 'request.failed'
+                    async def command(kind, **fields):
+                        await peer.send({'type': kind, 'requestId': kind, **fields})
+                        async with asyncio.timeout(10):
+                            while True:
+                                response = await peer.receive()
+                                if response.get('requestId') != kind:
+                                    continue
+                                assert response['type'] != 'request.failed', response
+                                if response['type'] not in ('session.attach_started', 'session.history_chunk'):
+                                    return response
+
+                    # A second integration can join the same session and outlive the browser.
+                    attached = await command('session.attach', sessionId=session_id)
+                    assert attached['type'] == 'session.attached' and attached['sessionId'] == session_id
                     await page.keyboard.press('Control+q')
                     await page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
                     await expect(page.get_by_role('button', name='Reconnect')).to_be_visible()
                     assert daemon.poll() is None
-                    await peer.send({'type': 'session.list', 'requestId': 'still-alive'})
-                    assert (await peer.receive())['type'] == 'session.listed'
+                    assert (await command('session.list'))['type'] == 'session.listed'
                     # Exercise accepted execution and human validation without external APIs.
                     provider = LocalProvider()
                     provider_runner = web.AppRunner(provider.app())
@@ -439,14 +449,6 @@ async def smoke(packaged=False, docker_image=None):
                     site = web.TCPSite(provider_runner, '127.0.0.1', 0)
                     await site.start()
                     provider_port = site._server.sockets[0].getsockname()[1]
-                    async def command(kind, **fields):
-                        await peer.send({'type': kind, 'requestId': kind, **fields})
-                        for _ in range(50):
-                            response = await asyncio.wait_for(peer.receive(), 10)
-                            if response.get('requestId') == kind:
-                                assert response['type'] != 'request.failed', response
-                                return response
-                        raise AssertionError('Missing setup response')
                     created = await command('provider.create', name='Browser test', base_url=f'http://127.0.0.1:{provider_port}/v1')
                     await command('provider.select', provider=created['created_provider'])
                     await command('model.list')
