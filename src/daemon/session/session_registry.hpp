@@ -22,6 +22,9 @@ public:
     struct Draft { std::string text; std::vector<Image> images; bool interpretCommands; std::string error; };
     std::map<std::string, Draft> recoveredDrafts;
     SessionRegistry(std::filesystem::path directory, SessionAgentFactory factory, CheckoutPreparationSettings checkout = {});
+    struct InterruptedTurn { std::string sessionId; bool construction; };
+    std::vector<InterruptedTurn> takeInterruptedTurns(std::string epoch);
+    const std::string& recoveryEpoch() const { return epoch; }
     const CheckoutPreparationSettings& checkoutSettings() const { return checkout; }
     void requireCheckoutIdle(const std::string& id) const;
     std::shared_ptr<std::atomic<bool>> claimCheckoutPreparation(const std::string& id);
@@ -60,6 +63,7 @@ private:
     std::shared_ptr<Session> readSession(const std::string& id, std::optional<ProviderSelection> selection,
         core::CancellationCheck cancelled = {}) const;
     std::filesystem::path directory;
+    std::string epoch;
     SessionAgentFactory factory;
     CheckoutPreparationSettings checkout;
     std::map<std::string, std::weak_ptr<std::atomic<bool>>> checkoutPreparations;

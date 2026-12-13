@@ -220,6 +220,16 @@ protected:
     }
     SessionInfo info() { SessionInfo info; info.workspace = directory; info.title = "Test session"; return info; }
 
+    void recoverOneTurn(SessionRegistry& registry) {
+        const auto turns = registry.takeInterruptedTurns("worker");
+        ASSERT_EQ(turns.size(), 1u);
+        asio::io_context io;
+        auto background = std::make_shared<Integration>(io, std::unique_ptr<MessageChannel>{}, registry, SessionTitleGenerator{});
+        auto finished = asio::co_spawn(io, background->run(turns.front()), asio::use_future);
+        io.run();
+        finished.get();
+    }
+
     Message navigate(Session& session, bool redo) {
         asio::io_context io;
         auto result = asio::co_spawn(io, session.navigate(redo), asio::use_future);
@@ -6250,6 +6260,87 @@ TEST_F(SessionTest, InterruptedCallsAreNotAutomaticallyReexecutedOnLoad) {
     ASSERT_EQ(messages.size(), 3);
     EXPECT_TRUE(std::get<ToolResultContent>(messages.back().content[0]).isError);
     EXPECT_TRUE(provider->inputs.empty());
+}
+
+TEST_F(SessionTest, StartupRecoveryKeepsSubmittedPlanWithoutStartingConstruction) {
+    SessionRegistry registry(directory / "sessions", factory());
+    auto discussion = registry.create(info());
+    Message objective{"objective", MessageRole::ASSISTANT, {TextContent{"Objective"}}};
+    objective.objectivePlan = true;
+    discussion->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, {objective}, {}});
+    auto branch = registry.createImplementation(*discussion);
+    const auto id = branch->getInfo().id;
+    {
+        auto journal = branch->btwStore();
+        TurnSnapshot snapshot;
+        snapshot.start = journal->count();
+        snapshot = journal->beginTurn(snapshot);
+        auto stored = branch->getInfo();
+        stored.recovery = TurnRecovery{"worker", snapshot.id, false};
+        journal->save({Message{"plan", MessageRole::USER, {TextContent{"Plan this"}}},
+            Message{"submit", MessageRole::ASSISTANT, {ToolCallContent{"call", "submit_implementation_plan", implementationPlan()}}},
+            Message{"result", MessageRole::TOOL, {ToolResultContent{"call", "Submitted", false, {}, {{"implementation_plan", implementationPlan()}}}}}}, stored);
+        EXPECT_FALSE(branch->implementationPlanReady());
+    }
+    branch.reset();
+    discussion.reset();
+    recoverOneTurn(registry);
+    branch = registry.load(id);
+    ASSERT_TRUE(branch->implementationPlanReady());
+    EXPECT_EQ(json(*branch->latestImplementationPlan()->implementationPlan), implementationPlan());
+    EXPECT_FALSE(ImplementationRun(branch->storageDirectory()).exists());
+}
+
+TEST_F(SessionTest, StartupRecoveryContinuesAcceptedConstructionWithoutApprovingTheStep) {
+    SessionRegistry registry(directory / "sessions", factory());
+    auto discussion = registry.create(info());
+    Message objective{"objective", MessageRole::ASSISTANT, {TextContent{"Objective"}}};
+    objective.objectivePlan = true;
+    discussion->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, {objective}, {}});
+    auto branch = registry.createImplementation(*discussion);
+    const auto path = branch->storageDirectory();
+    {
+        ImplementationRun run(path);
+        run.start(implementationPlan().get<ImplementationPlan>(), "step_by_step");
+        run.checkoutPrepared();
+        auto journal = branch->btwStore();
+        TurnSnapshot snapshot;
+        snapshot.start = journal->count();
+        snapshot = journal->beginTurn(snapshot);
+        run.begin(snapshot);
+        auto stored = branch->getInfo();
+        stored.recovery = TurnRecovery{"worker", snapshot.id, true};
+        journal->save({Message{"step", MessageRole::USER, {TextContent{"Build the step"}}},
+            Message{"pending", MessageRole::ASSISTANT, {ToolCallContent{"call", "bash", {{"command", "make"}}}}}}, stored);
+    }
+    branch.reset();
+    discussion.reset();
+    recoverOneTurn(registry);
+    ASSERT_EQ(provider->inputs.size(), 1u);
+    const auto input = provider->inputs.front().dump();
+    EXPECT_NE(input.find("tool outcome is unknown"), std::string::npos);
+    EXPECT_NE(input.find("Inspect preserved outcomes"), std::string::npos);
+    EXPECT_NE(std::find(provider->toolNames.begin(), provider->toolNames.end(), "complete_implementation_step"), provider->toolNames.end());
+    EXPECT_EQ(ImplementationRun(path).status, "interrupted"); // A plain model reply cannot complete a step.
+    EXPECT_TRUE(registry.takeInterruptedTurns("worker").empty());
+}
+
+TEST_F(SessionTest, StartupRecoverySkipsUnverifiedEditsAndStaleOrInactiveTurns) {
+    SessionRegistry registry(directory / "sessions", factory());
+    for (const std::string reason : {"partial", "stale", "waiting", "wrong-epoch", "idle"}) {
+        auto saved = registry.create(info());
+        auto journal = saved->btwStore();
+        TurnSnapshot snapshot;
+        snapshot.start = journal->count();
+        if (reason == "partial") snapshot.edits.push_back({"unfinished"});
+        snapshot = journal->beginTurn(snapshot);
+        auto stored = saved->getInfo();
+        if (reason != "idle") stored.recovery = TurnRecovery{reason == "wrong-epoch" ? "previous" : "worker",
+            snapshot.id + (reason == "stale"), false, reason == "waiting"};
+        journal->save({Message{"prompt", MessageRole::USER, {TextContent{reason}}}}, stored);
+    }
+    EXPECT_TRUE(registry.takeInterruptedTurns("worker").empty());
+    EXPECT_TRUE(registry.takeInterruptedTurns("previous").empty());
 }
 
 TEST_F(SessionTest, CancelDuringDeferredPreparationKeepsHistoryAndAllowsRetry) {

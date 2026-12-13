@@ -269,7 +269,7 @@ asio::awaitable<void> Integration::finishAutoPlan(const AgentEvent& event) {
     } catch (const std::exception& error) { session->setAutoPlan(pace, error.what()); }
 }
 
-asio::awaitable<nlohmann::json> Integration::startImplementationStep() {
+asio::awaitable<nlohmann::json> Integration::startImplementationStep(bool recovering) {
     if (closing || implementationStopping || !session || session->isExecuting() || !implementationRun ||
         runSessionId != session->getInfo().id || !implementationRun->next() || implementationRun->hasRevisionProposal()) co_return nullptr;
     auto& run = *implementationRun;
@@ -305,7 +305,7 @@ asio::awaitable<nlohmann::json> Integration::startImplementationStep() {
         implementationExecuting = true;
         configureImplementationEvidence(run);
         session->sendMessage(text, ExecutionMode::SANE, std::chrono::steady_clock::now(), {}, {}, false, false,
-            ImplementationPhase::EXECUTION);
+            ImplementationPhase::EXECUTION, recovering ? std::string{} : registry.recoveryEpoch());
         run.begin(session->latestSnapshot().value());
     } catch (const std::exception& error) {
         implementationExecuting = false;

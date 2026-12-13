@@ -1,5 +1,7 @@
 portalHost: portal.example.net
 daemonDomain: workers.example.net
+sessionRecovery:
+  enabled: false
 identity:
   issuer: https://identity.example.net/realms/sos
   clientId: sos-remote

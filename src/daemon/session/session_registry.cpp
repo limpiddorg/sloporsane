@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <iostream>
 #include <random>
 
 namespace {
@@ -75,6 +76,38 @@ SessionInfo implementationInfo(const SessionInfo& discussion, const Implementati
 SessionRegistry::SessionRegistry(fs::path directory, SessionAgentFactory factory, CheckoutPreparationSettings checkout)
     : directory(fs::absolute(directory)), factory(std::move(factory)), checkout(std::move(checkout)) {
     fs::create_directories(this->directory);
+}
+
+std::vector<SessionRegistry::InterruptedTurn> SessionRegistry::takeInterruptedTurns(std::string epoch) {
+    this->epoch = std::move(epoch);
+    std::vector<InterruptedTurn> turns;
+    if (this->epoch.empty()) return turns;
+    for (const auto& entry : fs::directory_iterator(directory)) {
+        const auto id = entry.path().filename().string();
+        if (!validId(id)) continue;
+        try {
+            const auto db = entry.path() / "session.sqlite";
+            if (entry.is_symlink() || fs::is_symlink(db) || !fs::is_regular_file(db)) continue;
+            SessionJournal journal(entry.path());
+            const auto recovery = journal.takeRecovery();
+            if (!recovery || recovery->epoch != this->epoch || recovery->waiting || journal.navigationPending()) continue;
+            const auto info = journal.info().value();
+            if (info.frozen || !info.activeImplementationId.empty()) continue;
+            if (!info.discussionId.empty()) {
+                if (!validId(info.discussionId) || fs::is_symlink(directory / info.discussionId) ||
+                    fs::is_symlink(directory / info.discussionId / "session.sqlite") ||
+                    inspect(info.discussionId).activeImplementationId != id) continue;
+            } else if (recovery->construction) continue;
+            const auto turn = journal.navigationTurn(false);
+            if (!turn || turn->id != recovery->turn || turn->start >= journal.count() ||
+                turn->modeAfter != executionModeName(info.mode) || (!turn->root.empty() && turn->after.empty()) ||
+                std::ranges::any_of(turn->edits, [](const auto& edit) { return !edit.complete; })) continue;
+            turns.push_back({id, recovery->construction});
+        } catch (const std::exception&) {
+            std::cerr << "[sosd] Cannot recover session " << id << "; skipping it\n";
+        }
+    }
+    return turns;
 }
 
 void SessionRegistry::requireCheckoutIdle(const std::string& id) const {
@@ -240,6 +273,7 @@ std::shared_ptr<Session> SessionRegistry::readSession(const std::string& id, std
     const auto storedInfo = journal->info();
     if (!storedInfo) throw std::runtime_error("Session metadata not found");
     auto info = *storedInfo;
+    info.recovery.reset(); // A normal cold attach never schedules a turn.
     if (!info.frozen && !fs::is_directory(info.workspace))
         throw std::runtime_error("Session workspace is unavailable: " + info.workspace.string() + ". Restore the directory before resuming this session.");
     if (info.id != id) throw std::runtime_error("Session id does not match its directory");
@@ -409,7 +443,7 @@ void SessionRegistry::releaseExecution(const Integration* context) {
 }
 
 void SessionRegistry::closeExecutions() {
-    for (const auto& [key, context] : executions) context->close();
+    for (const auto& [key, context] : executions) context->close(true);
 }
 
 std::shared_ptr<Integration> SessionRegistry::detachedExecution(const std::string& family, const Integration* exclude) const {

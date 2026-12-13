@@ -14,7 +14,7 @@ import tempfile
 import time
 
 
-DAEMON, FIXTURE = sys.argv[1:]
+DAEMON = sys.argv[1]
 TOKEN = "a" * 64
 
 
@@ -109,7 +109,7 @@ def main():
         sessions = root / "sessions"
         session_dir = sessions / session_id
         session_dir.mkdir(parents=True)
-        subprocess.run([FIXTURE, str(session_dir), str(seed)], env=env, check=True, timeout=5)
+        subprocess.run([sys.argv[2], str(session_dir), str(seed)], env=env, check=True, timeout=5)
 
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))

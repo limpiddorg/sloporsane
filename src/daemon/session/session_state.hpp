@@ -15,6 +15,14 @@ struct TerminalOpening {
 void to_json(nlohmann::json& json, const TerminalOpening& opening);
 void from_json(const nlohmann::json& json, TerminalOpening& opening);
 
+// Private journal metadata, never a client-provided permission or instruction.
+struct TurnRecovery {
+    std::string epoch;
+    std::int64_t turn;
+    bool construction;
+    bool waiting = false;
+};
+
 struct SessionInfo {
     std::string id;
     std::string title;
@@ -43,6 +51,7 @@ struct SessionInfo {
     std::optional<std::uint64_t> contextLimit;
     std::filesystem::path executionWorkspace;
     std::filesystem::path configurationWorkspace;
+    std::optional<TurnRecovery> recovery;
     std::filesystem::path configurationDirectory() const { return configurationWorkspace.empty() ? workspace : configurationWorkspace; }
     std::filesystem::path executionDirectory() const { return executionWorkspace.empty() ? workspace : executionWorkspace; }
 };

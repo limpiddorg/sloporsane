@@ -18,7 +18,12 @@ path. Resuming a session uses its saved workspace.
 Both transports use the same session inventory and protocol. The Unix socket is
 still available to the daemon user, for example `sos --socket /run/sos/sosd.sock`
 on the server. Losing a WebSocket client does not cancel its accepted work or
-approve a pending action. Detached work is still cancelled on daemon shutdown.
+approve a pending action. By default, detached work ends on daemon shutdown.
+With `--remote-port`, a nonempty `SOS_SESSION_RECOVERY_EPOCH` enables one
+background continuation of each eligible turn on restart with the same value.
+The [Kubernetes portal](../deployment/k8s/README.md#session-recovery) sets this
+per worker and rotates it on Stop/Start. It is not a credential. The daemon
+does not reuse connection permissions or automatically replay old tool calls.
 While a detached execution remains live, another integration can attach to it
 and retrieve its current state, including any approval still awaiting a reply.
 Only one integration can hold the attachment. Use `/daemon` (or F2) in the TUI

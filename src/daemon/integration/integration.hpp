@@ -102,9 +102,9 @@ public:
         IntegrationHealthSettings health = {}, std::shared_ptr<ProviderConnections> providers = {},
         CompactionService::ProviderFactory summaryProvider = {}, BtwProviderFactory btwProvider = {},
         std::shared_ptr<mcp::Connections> mcps = {}, std::filesystem::path remoteWorkspace = {});
-    asio::awaitable<void> run();
+    asio::awaitable<void> run(std::optional<SessionRegistry::InterruptedTurn> recovery = {});
     ~Integration();
-    void close();
+    void close(bool restarting = false);
     bool isDetachedFamily(const std::string& family) const;
     std::string workingSessionFamily() const;
     std::string waitingFor() const;
@@ -128,12 +128,13 @@ private:
         ~BtwRun() { if (!reviewDirectory.empty()) { std::error_code error; std::filesystem::remove_all(reviewDirectory, error); } }
     };
     struct BtwEvent { std::shared_ptr<BtwRun> run; AgentEvent event; };
+    struct AgentUpdate { AgentEvent event; bool journaled; };
     struct ImplementationNext {};
     struct WorkspaceRequest {
         nlohmann::json arguments;
         std::shared_ptr<std::promise<nlohmann::json>> result;
     };
-    using Event = std::variant<IntegrationRequest, AgentEvent, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach>;
+    using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach>;
     asio::awaitable<nlohmann::json> handleWorkspace(const WorkspaceRequest& request);
     asio::awaitable<nlohmann::json> workspaceFile(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> autoPlan(const IntegrationRequest& request);
@@ -170,7 +171,7 @@ private:
     mutable nlohmann::json skillInfo = {{"skills", nlohmann::json::array()}, {"skill_errors", nlohmann::json::array()}};
     asio::awaitable<nlohmann::json> dispatch(Event& event);
     asio::awaitable<nlohmann::json> handleRequest(const IntegrationRequest& request);
-    asio::awaitable<nlohmann::json> recordAgentEvent(const AgentEvent& event);
+    asio::awaitable<nlohmann::json> recordAgentEvent(const AgentUpdate& update);
     asio::awaitable<void> sendReply(nlohmann::json reply);
     asio::awaitable<nlohmann::json> handleProvider(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleMcp(const IntegrationRequest& request);
@@ -189,6 +190,7 @@ private:
     nlohmann::json newSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> attachSession(const IntegrationRequest& request);
     asio::awaitable<void> prepareAttachment(const std::string& sessionId, bool remote, core::CancellationCheck cancelled);
+    asio::awaitable<void> recoverTurn(const SessionRegistry::InterruptedTurn& turn);
     void handoffPeer(Integration& target, std::shared_ptr<const SessionRegistry::Attachment> lease,
         const IntegrationRequest& request, bool live);
     asio::awaitable<void> sendAttachedHistory(const IntegrationRequest& request, bool live);
@@ -198,7 +200,7 @@ private:
     asio::awaitable<void> prepareImplementationCheckout();
     asio::awaitable<void> importImplementationStep(std::size_t step, const TurnSnapshot& boundary);
     std::filesystem::path executionPermissionRoot() const;
-    asio::awaitable<nlohmann::json> startImplementationStep();
+    asio::awaitable<nlohmann::json> startImplementationStep(bool recovering = false);
     void configureImplementationEvidence(const ImplementationRun& run);
     asio::awaitable<void> finishImplementationStep(const AgentEvent& event);
     ImplementationRun& ensureImplementationRun();

@@ -15,6 +15,9 @@ images:
 terminal:
   enabled: false
 
+sessionRecovery:
+  enabled: false
+
 webapp:
   enabled: false
   tlsSecret: ""
