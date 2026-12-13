@@ -1430,6 +1430,11 @@ class SosApp(App[None]):
         })
 
     def handle_event(self, event: dict[str, Any], *, publish_status: bool = True) -> None:
+        if event["type"] == "sessions.changed":
+            screen = self.resume_screen
+            if screen is not None and screen in self.screen_stack and not screen.attaching:
+                screen.update_sessions(event.get("sessions"), event["activity"])
+            return
         if self.live_restore_events is not None:
             if len(self.live_restore_events) >= 256:
                 raise ValueError("Too many updates arrived while restoring the session")
@@ -1636,7 +1641,7 @@ class SosApp(App[None]):
             if screen is not None and self.resume_screen is not screen:
                 return
             if kind == "session.listed":
-                self.resume_screen.set_sessions(event["sessions"])
+                self.resume_screen.set_sessions(event["sessions"], event.get("activity", {}))
             elif kind == "session.previewed":
                 if self.resume_screen in self.screen_stack:
                     self.resume_screen.set_preview(event["sessionId"], event["text"])
@@ -2142,8 +2147,8 @@ class SosApp(App[None]):
         if command == "/resume":
             if self.resume_screen is None:
                 entry.text = ""
-                self.resume_screen = ResumeScreen()
-                await self.push_screen(self.resume_screen)
+                self.resume_screen = ResumeScreen(self.observed_discussion_id or self.session_id)
+                await self.push_screen(self.resume_screen, self.stop_session_watch)
                 await self.send_resume_request("session.list")
             return
         images = entry.images
@@ -2410,6 +2415,13 @@ class SosApp(App[None]):
             self.connect_screen = None
         await self.reset_session(event).wait()
 
+    async def stop_session_watch(self, _result: None) -> None:
+        if self.connected and self.client.info.get("session_watch"):
+            try:
+                await self.client.send({"type": "session.unwatch"})
+            except (OSError, ValueError):
+                pass  # Disconnect also releases the subscription.
+
     async def send_resume_request(self, kind: str, session_id: str = "", *, automatic: bool = False) -> None:
         self.request_number += 1
         request_id = str(self.request_number)
@@ -2417,6 +2429,8 @@ class SosApp(App[None]):
             self.switch_request = request_id
         self.resume_requests[request_id] = (kind, session_id, None if automatic else self.resume_screen)
         request = {"type": kind, "requestId": request_id}
+        if kind == "session.list" and self.client.info.get("session_watch"):
+            request["watch"] = True
         if session_id:
             request["sessionId"] = session_id
         try:

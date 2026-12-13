@@ -39,6 +39,28 @@ class ResumeApp(App):
 
 
 class ResumeTerminalTest(unittest.IsolatedAsyncioTestCase):
+    async def test_live_status_and_catalog_preserve_the_selected_preview(self):
+        app = ResumeApp()
+        async with app.run_test(size=(80, 36)) as pilot:
+            screen = app.screen
+            sessions = [session("first", 200), session("second", 100)]
+            screen.set_sessions(sessions, {"first": {"working": True}})
+            await pilot.press("down")
+            options = screen.query_one(OptionList)
+            self.assertIn("Working", options.render_line(0).text)
+            self.assertIn("Idle", options.render_line(1).text)
+            previews = app.previews.copy()
+            for waiting, label in (("permission", "Approval needed"), ("question", "Reply needed"),
+                                   ("bash_prompt", "Input needed")):
+                screen.update_sessions(None, {"second": {"working": True, "waitingFor": waiting}})
+                await pilot.pause()
+                self.assertIn(label, options.render_line(1).text)
+            screen.update_sessions([session("new", 300), *sessions], {"new": {"openedBy": "web"}})
+            await pilot.pause()
+            self.assertIn("Open in web", options.render_line(0).text)
+            self.assertEqual(options.highlighted_option.id, "second")
+            self.assertEqual(app.previews, previews)
+
     async def test_groups_order_selection_and_navigation(self):
         app = ResumeApp()
         async with app.run_test() as pilot:

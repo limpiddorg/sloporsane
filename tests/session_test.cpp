@@ -315,8 +315,9 @@ TEST_F(SessionTest, HealthExchangeTimeoutReportsDeadlineAndSafelyDestroysPending
     EXPECT_NE(std::string(failures.GetTestPartResult(0).message()).find("Test interaction timed out after 1s"), std::string::npos);
 }
 
-TEST_F(SessionTest, RemoteDisconnectDoesNotCancelAcceptedGeneration) {
-    for (const bool clean : {true, false}) {
+TEST_F(SessionTest, DisconnectDoesNotCancelAcceptedGeneration) {
+    for (const auto [remote, clean] : {std::pair{false, true}, {false, false}, {true, true}, {true, false}}) {
+        SCOPED_TRACE(remote ? "remote" : "local");
         SCOPED_TRACE(clean ? "integration.close" : "EOF");
         provider = std::make_shared<ProviderState>();
         std::promise<void> release;
@@ -347,7 +348,7 @@ TEST_F(SessionTest, RemoteDisconnectDoesNotCancelAcceptedGeneration) {
                 co_await settle.async_wait(asio::use_awaitable);
             }
             release.set_value();
-        }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), {}, {}, {}, true);
+        }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), {}, {}, {}, remote);
         ASSERT_FALSE(id.empty());
         SessionRegistry registry(directory / "sessions", factory());
         auto saved = registry.load(id);
@@ -501,6 +502,7 @@ TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
         EXPECT_EQ(listed.at("type"), "session.listed");
         EXPECT_EQ(listed.at("activity").at(other).at("openedBy"), nullptr);
         EXPECT_TRUE(listed.at("activity").at(other).at("working"));
+        EXPECT_EQ(listed.at("activity").at(other).at("waitingFor"), "permission");
         EXPECT_FALSE(fs::exists(target));
         co_await local.send({{"type", "session.attach"}, {"sessionId", other}});
         auto restored = co_await receiveEvent(local);
@@ -4315,7 +4317,12 @@ TEST_F(SessionTest, IdleBtwAfterResumeFreezesContextAndKeepsItsStandalonePlaceme
 }
 
 TEST_F(SessionTest, DisconnectInterruptsAndPersistsAllParallelBtwBranches) {
-    provider->waitForCancellation = true;
+    std::promise<void> release;
+    provider->respond = [ready = release.get_future().share()](const json&, std::size_t) {
+        if (ready.wait_for(std::chrono::seconds(3)) != std::future_status::ready)
+            throw std::runtime_error("Test did not release the principal turn");
+        return reply("finished", "Principal completed");
+    };
     std::vector<std::shared_ptr<ProviderState>> branches;
     const auto factory = [&](const ProviderSelection&) {
         auto state = std::make_shared<ProviderState>();
@@ -4338,7 +4345,9 @@ TEST_F(SessionTest, DisconnectInterruptsAndPersistsAllParallelBtwBranches) {
                 }
             }
         }
-        client.close();
+        co_await client.send({{"type", "integration.close"}});
+        while (co_await client.receive()) {}
+        release.set_value();
     }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, factory);
     ASSERT_EQ(branches.size(), 2);
     SessionJournal journal(directory / "sessions" / sessionId);
@@ -5401,8 +5410,13 @@ TEST_F(SessionTest, WrongPongAndOtherRequestsDoNotPreventHeartbeatTimeout) {
     });
 }
 
-TEST_F(SessionTest, HeartbeatTimeoutCancelsAndPersistsTheActiveRun) {
-    provider->waitForCancellation = true;
+TEST_F(SessionTest, HeartbeatTimeoutDetachesAndPersistsTheActiveRun) {
+    std::promise<void> release;
+    provider->respond = [ready = release.get_future().share()](const json&, std::size_t) {
+        if (ready.wait_for(std::chrono::seconds(2)) != std::future_status::ready)
+            throw std::runtime_error("Heartbeat did not close the connection");
+        return reply("finished", "Completed after timeout");
+    };
     std::string id;
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
         co_await client.receive();
@@ -5410,17 +5424,12 @@ TEST_F(SessionTest, HeartbeatTimeoutCancelsAndPersistsTheActiveRun) {
         const auto created = co_await client.receive();
         id = created->at("session").at("id").get<std::string>();
         while (co_await client.receive()) {} // Deliberately ignore pings.
+        release.set_value();
     });
     SessionRegistry registry(directory / "sessions", factory());
     auto restored = registry.load(id);
     const auto messages = restored->getMessages();
-    ASSERT_GE(messages.size(), 2);
-    ASSERT_TRUE(messages.back().turnOutcome);
-    EXPECT_EQ(messages.back().turnOutcome->status, TurnOutcome::Status::CANCELLED);
-    const auto& interruption = messages[messages.size() - 2];
-    EXPECT_EQ(interruption.role, MessageRole::SYSTEM);
-    ASSERT_FALSE(interruption.content.empty());
-    EXPECT_NE(std::get<TextContent>(interruption.content.front()).text.find("interrupted"), std::string::npos);
+    EXPECT_NE(json(messages).dump().find("Completed after timeout"), std::string::npos);
 }
 
 TEST_F(SessionTest, PongIsReadWhileTheEventConsumerWaitsForTheTitle) {
@@ -6067,7 +6076,7 @@ TEST_F(SessionTest, SetsCachedReasoningBeforeCreationAndPersistsSelectionForFoll
     EXPECT_EQ(restored->getMessages().back().metadata->reasoning, selected);
 }
 
-TEST_F(SessionTest, DisconnectCancelsAndDrainsBeforeSessionIsReleased) {
+TEST_F(SessionTest, DisconnectKeepsSessionReservedUntilTurnFinishes) {
     std::promise<void> release;
     provider->release = release.get_future().share();
     auto entered = provider->entered.get_future();
@@ -6108,12 +6117,12 @@ TEST_F(SessionTest, DisconnectCancelsAndDrainsBeforeSessionIsReleased) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
         io.run_for(std::chrono::milliseconds(5));
-        if (entered.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
-            activeProvider->cancellationRequested()) break;
+        if (!id.empty() && registry.detachedExecution(id, nullptr)) break;
     }
     const bool started = entered.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     EXPECT_TRUE(started);
-    if (started) EXPECT_TRUE(activeProvider->cancellationRequested());
+    EXPECT_TRUE(registry.detachedExecution(id, nullptr));
+    if (started) EXPECT_FALSE(activeProvider->cancellationRequested());
     EXPECT_EQ(run.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
     if (!id.empty()) EXPECT_THROW(registry.load(id), std::logic_error);
     release.set_value();
@@ -6124,10 +6133,10 @@ TEST_F(SessionTest, DisconnectCancelsAndDrainsBeforeSessionIsReleased) {
     interaction.get();
     integration.reset();
     auto loaded = registry.load(id);
-    EXPECT_EQ(loaded->getMessages().size(), 5); // Late response, interruption note and visible outcome.
-    const auto outcome = loaded->getMessages().back().turnOutcome;
-    ASSERT_TRUE(outcome);
-    EXPECT_EQ(outcome->status, TurnOutcome::Status::CANCELLED);
+    const auto messages = loaded->getMessages();
+    ASSERT_FALSE(messages.empty());
+    EXPECT_EQ(messages.back().role, MessageRole::ASSISTANT);
+    EXPECT_FALSE(messages.back().turnOutcome);
 }
 
 TEST_F(SessionTest, InterruptedCallsAreNotAutomaticallyReexecutedOnLoad) {
@@ -6596,11 +6605,15 @@ TEST_F(SessionTest, ModeSwitchDoesNotRestrictToolsFromAnActiveSlopTurn) {
     }, {}, {}, std::chrono::seconds(8), std::chrono::seconds(2));
 }
 
-TEST_F(SessionTest, NewAndAttachDrainTheCancelledPrincipalBeforeSwitching) {
+TEST_F(SessionTest, NewAndAttachLetTheDetachedPrincipalFinish) {
     for (const auto type : {"session.new", "session.attach"}) {
         provider = std::make_shared<ProviderState>();
-        provider->waitForCancellation = true;
-        auto entered = provider->entered.get_future();
+        std::promise<void> release;
+        provider->respond = [ready = release.get_future().share()](const json&, std::size_t) {
+            if (ready.wait_for(std::chrono::seconds(3)) != std::future_status::ready)
+                throw std::runtime_error("Session switch blocked on the source turn");
+            return reply("finished", "Completed in the background");
+        };
         std::string target, original;
         {
             SessionRegistry registry(directory / "sessions", factory());
@@ -6610,28 +6623,27 @@ TEST_F(SessionTest, NewAndAttachDrainTheCancelledPrincipalBeforeSwitching) {
             co_await receiveEvent(client);
             co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
             co_await receiveEvent(client);
-            co_await client.send({{"type", "message.send"}, {"text", "Interrupt this"}, {"workspace", directory.string()}});
+            co_await client.send({{"type", "message.send"}, {"text", "Keep working"}, {"workspace", directory.string()}});
             original = (co_await receiveEvent(client)).at("session").at("id");
-            co_await awaitFuture(entered);
             co_await client.send({{"type", type}, {"sessionId", target}, {"requestId", "switch"}});
-            bool cancelled = false;
             for (;;) {
                 const auto event = co_await receiveEvent(client);
-                if (event.at("type") == "execution.cancelled") {
-                    cancelled = true;
-                    EXPECT_EQ(event.at("sessionId"), original);
-                }
+                EXPECT_NE(event.at("type"), "execution.cancelled");
                 if (event.value("requestId", "") == "switch") {
-                    EXPECT_TRUE(cancelled);
                     EXPECT_EQ(event.at("type"), std::string(type) == "session.new" ? "session.reset" : "session.attached");
                     if (std::string(type) == "session.attach") EXPECT_EQ(event.at("sessionId"), target);
                     break;
                 }
             }
+            co_await client.send({{"type", "session.list"}});
+            const auto listed = co_await receiveEvent(client);
+            EXPECT_EQ(listed.at("activity").at(original).at("openedBy"), nullptr);
+            EXPECT_TRUE(listed.at("activity").at(original).at("working"));
+            release.set_value();
             co_await client.send({{"type", "integration.close"}});
         }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500));
         SessionJournal journal(directory / "sessions" / original);
-        EXPECT_NE(json(journal.readAll()).dump().find("previous run was interrupted"), std::string::npos);
+        EXPECT_NE(json(journal.readAll()).dump().find("Completed in the background"), std::string::npos);
     }
 }
 

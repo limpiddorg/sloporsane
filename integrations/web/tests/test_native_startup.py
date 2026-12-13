@@ -1,13 +1,15 @@
 """Native relay startup shares the TUI lock and never replaces an occupied path."""
 
 import asyncio
+import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
 import uuid
 
-from aiohttp import ClientSession, WSServerHandshakeError
+from aiohttp import ClientSession, WSServerHandshakeError, web
+from aiohttp.test_utils import TestServer
 from native_transport import NativeWebServer, ROOT
 
 
@@ -51,6 +53,38 @@ class NativeStartupTest(unittest.IsolatedAsyncioTestCase):
         finally:
             await left.close()
             await right.close()
+
+    async def test_new_conversation_reaches_every_open_web_client(self):
+        async def generate(request):
+            return web.json_response({'choices': [{'message': {'content': 'Shared conversation'}, 'finish_reason': 'stop'}]})
+
+        app = web.Application()
+        app.router.add_post('/chat/completions', generate)
+        provider = TestServer(app)
+        await provider.start_server()
+        self.addAsyncCleanup(provider.close)
+        config = self.work / 'config/sos/config.json'
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({'provider': 'custom-test', 'model': 'mock', 'reasoning': 'none',
+            'custom_providers': {'custom-test': {'name': 'Mock', 'base_url': str(provider.make_url('/')).rstrip('/')}}}))
+        config.chmod(0o600)
+        server = await self.server('web')
+        tabs = [await self.connect(server) for _ in range(3)]
+        try:
+            await tabs[0].send_json({'type': 'message.send', 'text': 'Hello', 'requestId': 'first'})
+            async with asyncio.timeout(10):
+                while (created := await tabs[0].receive_json())['type'] != 'session.created':
+                    self.assertNotEqual(created['type'], 'request.failed', created)
+                for tab in tabs[1:]:
+                    while (event := await tab.receive_json()).get('catalogChanged') is not True:
+                        self.assertEqual(event['type'], 'sessions.changed')
+                    self.assertEqual(event['type'], 'sessions.changed')
+                    self.assertEqual([item['id'] for item in event['sessions']], [created['session']['id']])
+                    self.assertEqual(event['activity'][created['session']['id']]['openedBy'], 'web')
+        finally:
+            for tab in tabs:
+                await tab.send_json({'type': 'integration.close'})
+                await tab.close()
 
     async def test_regular_socket_path_is_never_deleted_or_overwritten(self):
         self.sock.write_text('Preserve this file')

@@ -377,6 +377,23 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.wait_request('message.send'))['workspace'], '/selected')
         await socket.close()
 
+    async def test_detached_turn_prompt_survives_another_reload(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        prompt = {'type': 'question.requested', 'sessionId': self.session['id'], 'questionId': 'q1',
+                  'question': 'Continue?', 'options': ['Yes', 'No']}
+        header = {'requestId': 'resume', 'sessionId': self.session['id'], 'messageCount': 0}
+        await self.emit(self.writers[0], dict(header, type='session.attach_started', session=self.session))
+        await self.emit(self.writers[0], dict(header, type='session.attached', live={
+            'executing': True, 'question': prompt, 'permission': None}))
+        await self.until(socket, 'session.attached')
+        await socket.close()
+        socket = await self.connect()
+        restored = await self.until(socket, 'session.attached')
+        self.assertTrue(restored['live']['executing'])
+        self.assertEqual(restored['live']['question'], prompt)
+        await socket.close()
+
     async def test_bash_prompt_reload_rejection_and_acknowledgement_never_replay_values(self):
         socket = await self.attached_reload()
         prompt = {'type': 'bash_prompt.requested', 'sessionId': self.session['id'], 'questionId': 'bash-1',

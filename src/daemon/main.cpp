@@ -57,8 +57,8 @@ void closeConnections(Connections& connections) {
 template<typename Server>
 asio::awaitable<void> acceptConnections(asio::io_context& io, Server& server,
     SessionRegistry& registry, Connections& connections, asio::steady_timer& initialIdle,
-    const bool& stopping, std::function<void()> stop, std::shared_ptr<ProviderConnections> providers,
-    std::shared_ptr<mcp::Connections> mcps, std::size_t& nextId, bool persistent,
+    const bool& stopping, std::shared_ptr<ProviderConnections> providers,
+    std::shared_ptr<mcp::Connections> mcps, std::size_t& nextId,
     const std::filesystem::path& remoteWorkspace) {
     while (!stopping) {
         auto socket = asChannel(co_await server.accept());
@@ -78,9 +78,10 @@ asio::awaitable<void> acceptConnections(asio::io_context& io, Server& server,
              CompactionService::ProviderFactory{}, Integration::BtwProviderFactory{}, mcps, remoteWorkspace);
         const auto id = ++nextId;
         connections.emplace(id, connection);
+        registry.retainExecution(connection); // Count it before run() gets its first turn.
         std::cout << "[sosd] New connection #" << id << std::endl;
         // Keep the socket alive until its pending read and completion callback finish.
-        asio::co_spawn(io, connection->run(), [connection, id, &connections, stop, persistent](std::exception_ptr error) {
+        asio::co_spawn(io, connection->run(), [connection, id, &connections](std::exception_ptr error) {
             if (error) {
                 try {
                     std::rethrow_exception(error);
@@ -91,10 +92,6 @@ asio::awaitable<void> acceptConnections(asio::io_context& io, Server& server,
             connection->close();
             connections.erase(id);
             std::cout << "[sosd] Connection #" << id << " closed" << std::endl;
-            if (!persistent && connections.empty()) {
-                std::cout << "[sosd] No integrations remain; shutting down" << std::endl;
-                stop();
-            }
         });
     }
 }
@@ -182,11 +179,17 @@ int main(int argc, char* argv[]) {
             initialIdle.cancel();
             server.close();
             if (remote) remote->close();
-            // A remote session switch can create contexts without a listener entry.
+            // Session switches can create contexts without a listener entry.
             registry.closeExecutions();
             closeConnections(connections);
             signals.cancel();
         };
+        if (!persistent) registry.onExecutionsDrained([&] {
+            if (!stopping) {
+                std::cout << "[sosd] No integrations remain; shutting down" << std::endl;
+                stop();
+            }
+        });
         if (!persistent) initialIdle.async_wait([&](const asio::error_code& error) {
             if (!error && connections.empty()) {
                 std::cout << "[sosd] No integration connected; shutting down" << std::endl;
@@ -214,10 +217,10 @@ int main(int argc, char* argv[]) {
             }
             stop();
         };
-        asio::co_spawn(io, acceptConnections(io, server, registry, connections, initialIdle, stopping, stop, providers, mcps,
-             nextId, persistent, remoteWorkspace), listenerFinished);
-        if (remote) asio::co_spawn(io, acceptConnections(io, *remote, registry, connections, initialIdle, stopping, stop,
-             providers, mcps, nextId, persistent, remoteWorkspace), listenerFinished);
+        asio::co_spawn(io, acceptConnections(io, server, registry, connections, initialIdle, stopping, providers, mcps,
+             nextId, remoteWorkspace), listenerFinished);
+        if (remote) asio::co_spawn(io, acceptConnections(io, *remote, registry, connections, initialIdle, stopping,
+              providers, mcps, nextId, remoteWorkspace), listenerFinished);
         io.run();
         return exitCode;
     } catch (const std::exception& error) {

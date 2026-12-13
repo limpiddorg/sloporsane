@@ -153,6 +153,8 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
                     throw std::invalid_argument("Expected between 1 and 6 stacked skills");
             }
         }
+    } else if (request.type == "session.list") {
+        request.watchSessions = json.value("watch", false);
     } else if (request.type == "session.attach" || request.type == "session.preview") {
         json.at("sessionId").get_to(request.sessionId);
     } else if (request.type == "session.fork" || request.type == "session.undo") {
@@ -215,7 +217,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     } else if (request.type == "permission.reply") {
         json.at("permissionId").get_to(request.permissionId);
         request.decision = parsePermissionDecision(json.at("decision").get<std::string>());
-    } else if (request.type != "session.list" && request.type != "session.new" && request.type != "session.compact" && request.type != "session.recap" &&
+    } else if (request.type != "session.unwatch" && request.type != "session.new" && request.type != "session.compact" && request.type != "session.recap" &&
                 request.type != "session.redo" &&
                request.type != "execution.cancel" && request.type != "reasoning.next" && request.type != "reasoning.list" &&
                request.type != "integration.close") {

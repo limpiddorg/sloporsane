@@ -6,7 +6,7 @@ export interface RecordMessage extends Payload { id: string; role: string; conte
 export interface Page { first: string; last: string; hasOlder: boolean; hasNewer: boolean }
 export interface ReviewThread { records: RecordMessage[]; step: number | null; status: string; error: string }
 export interface SideThread { branch: Payload; records: RecordMessage[]; retry?: Payload }
-export interface SessionActivity { openedBy: string | null; working: boolean }
+export interface SessionActivity { openedBy: string | null; working: boolean; waitingFor?: 'permission' | 'question' | 'bash_prompt' }
 export interface LiveState {
   connected: boolean; restoring: boolean; navigating: boolean; running: boolean; error: string;
   connecting: boolean; reconnecting: boolean; sessionLost: boolean;
@@ -425,6 +425,9 @@ export class DaemonConnection {
         this.state.messages = records; this.state.page = transfer.header.page;
         this.state.restoring = !!this.blockingHistory || this.restoringConnection || this.state.sessionLost;
         if (changed) {
+          this.state.running = false; this.state.startedAt = 0;
+          this.state.permission = this.state.question = this.state.summary = this.state.retry = null;
+          this.state.outgoing = null;
           this.state.activityPermissions = {};
           if (this.pending.get(event.requestId)?.type === 'session.fork') this.background('session.list');
           this.state.threads = {};
@@ -450,7 +453,8 @@ export class DaemonConnection {
       this.state.sessionActivity = event.activity ?? {};
     } else if (type === 'sessions.changed') {
       this.state.sessionActivity = event.activity;
-      if (event.catalogChanged) this.background('session.list');
+      if (Array.isArray(event.sessions)) this.state.sessions = event.sessions;
+      else if (event.catalogChanged) this.background('session.list');
     } else if (type === 'session.created') {
       this.state.session = event.session; this.state.running = true;
       this.background('session.list');

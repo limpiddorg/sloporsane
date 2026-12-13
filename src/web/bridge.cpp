@@ -251,6 +251,17 @@ Json BrowserIntegration::observe(Json event) {
         implementation = decodeImplementation(event.value("implementation", Json(nullptr)));
         if (implementation && implementation->running) running = true;
     }
+    if (kind == "session.attached" && !parent && event.contains("live")) {
+        // Keep prompts from a detached turn available across subsequent browser reloads.
+        auto& snapshot = event.at("live");
+        running = snapshot.value("executing", false);
+        startedAt = running ? nowMilliseconds() - snapshot.value("elapsed_ms", std::int64_t{0}) : 0;
+        snapshot["startedAt"] = startedAt;
+        permission.reset(); question.reset();
+        if (snapshot.at("permission").is_object()) permission = decodePrompt(snapshot.at("permission"), "permissionId");
+        if (snapshot.at("question").is_object()) question = decodePrompt(snapshot.at("question"), "questionId");
+        implementation = decodeImplementation(snapshot.value("implementation", Json(nullptr)));
+    }
     if (kind == "session.attached" && !parent && !restoreRequest.empty() && event.value("requestId", "") == restoreRequest) event["live"] = live();
     // A manual summary rejects history reads, so restoration waits for it to finish.
     if (restorePending && (!summary || summary->automatic)) restore();

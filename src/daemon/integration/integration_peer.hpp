@@ -27,6 +27,8 @@ public:
     bool isRemote() const { return channel->isRemote(); }
     bool implementationSummaries = false; // Wire preference follows this peer across session handoffs.
     std::string kind = "unknown";
+    bool watchSessions = false;
+    bool wantsSessionUpdates() const { return kind == "web" || watchSessions; }
     bool pingDue() const { return due; }
     std::weak_ptr<Integration> owner;
     asio::awaitable<std::optional<nlohmann::json>> receive() { return channel->receive(); }

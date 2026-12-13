@@ -773,9 +773,11 @@ Pongs and explicit closes are handled directly by the reader, even while request
 processing awaits a title or model metadata. The TUI answers pings in its network
 receive loop and keeps that loop running while an external editor is open.
 
-A missed pong closes that integration and cancels its active execution. The
-existing session-draining path persists remaining messages before releasing it.
-When the last integration has finished closing, the daemon stops accepting,
+A missed pong, EOF or `integration.close` detaches the client without cancelling
+an active session turn. The daemon saves the result or waits for user input.
+`session.attach` restores the live turn and any pending prompt. Use
+`execution.cancel` to interrupt the turn explicitly.
+When the last integration and detached turn have finished, the local daemon stops accepting,
 removes its socket and exits. At startup it allows 30 seconds for a first
 connection. These durations live in `daemon/config.hpp`.
 
@@ -1156,7 +1158,7 @@ in the chat, outside Activity. The worker waits without blocking the Asio loop.
 Decisions are `yes`, `no` and `always`. The direct acknowledgement is
 `permission.reply_accepted`. Applying the decision emits `permission.resolved`
 with the same permission/call IDs and `decision`; the TUI then removes the card
-and annotates the tool. Cancel, disconnect, or a newly forbidden mode emits
+and annotates the tool. Cancel or a newly forbidden mode emits
 `permission.dismissed` while connected. Late/duplicate replies are rejected.
 
 `no` cancels the entire execution, records the refused tool as not run, skips
@@ -1345,8 +1347,8 @@ Credentials are never persisted in the session journal.
 Once attached, send another message with `message.send` and `text` only. The reply
 is `message.accepted`. New messages during execution are rejected rather than queued.
 An integration displays one session at a time; it may also retain that session's
-Discussion / Implement pair. `session.attach` cancels and drains an active
-principal before switching it.
+Discussion / Implement pair. `session.attach` leaves the previous turn running
+in its own session, including any pending requests for input.
 
 After reattachment, the first send may emit the additive status event
 `execution.preparing` with `requestId`, `sessionId`, and runtime `info`, before
@@ -1377,7 +1379,10 @@ the terminal history field. The full history is not included in the listing.
 
 `session.listed` also includes an `activity` object keyed by Discussion ID.
 Web integrations receive `sessions.changed` whenever its state changes, or
-when they should refresh the saved session list (`catalogChanged: true`):
+when they should refresh the saved session list (`catalogChanged: true`). On a
+catalog change the daemon includes the current `sessions` list when available.
+Every web integration replaces its sidebar list without changing its attachment.
+If the list is absent, request `session.list` as a fallback.
 
 ```json
 {"type":"sessions.changed","activity":{"32-character-hex-id":{"openedBy":null,"working":true}},"catalogChanged":false}
@@ -1386,7 +1391,15 @@ when they should refresh the saved session list (`catalogChanged: true`):
 Each event carries the current snapshot, not a patch. An absent entry is idle
 and unattached. `openedBy` is the kind of integration holding the attachment
 (including while loading), or `null` if there is none. `working` is independent:
-a detached remote execution remains resumable while its work continues.
+a detached execution remains resumable while its work continues. An optional
+`waitingFor` field distinguishes `permission`, `question` and `bash_prompt`
+without exposing the prompt or its contents to other clients.
+
+When `daemon.ready.info.session_watch` is true, the Textual picker sends
+`session.list` with `watch: true` to receive `sessions.changed` until it closes
+and sends `session.unwatch` (no acknowledgement). The subscription follows the
+connection, not the conversation. The Status column shows work, pending input
+or the idle attachment state without changing the selected preview on updates.
 
 The Textual picker places matching conversations first, ordered by
 `terminalLastOpenedAt`, under `Invoked from this terminal session`. Other
@@ -1581,14 +1594,12 @@ Transfer failures close the connection so a stale client view cannot be used wit
 a partially switched session. The TUI discards partial transfer state on disconnect.
 
 Attaching does not construct or start the agent. Unknown sessions and sessions held by
-another integration are rejected. On WebSocket, `session.attach` can switch sessions
+another integration are rejected. On Unix and WebSocket, `session.attach` can switch sessions
 during execution. The source keeps its worker, journal and pending decisions without
 holding the attachment. The target must be available before the attachment is released.
-The WebSocket stays open; clients must wait for `session.attached` before sending
+The connection stays open; clients must wait for `session.attached` before sending
 requests for the target session. Permission and question IDs are opaque and do not
-collide across live contexts within the same daemon. On Unix, switching or reattaching
-during execution still cancels the principal and saves its remaining events before
-the transfer. `requestId` is echoed in request replies when provided.
+collide across live contexts within the same daemon. `requestId` is echoed in request replies when provided.
 
 ### History window
 
@@ -1751,9 +1762,8 @@ boundary so later reloads retain this distinction.
 ```
 
 Response: `session.reset`, echoing `requestId`, with the current global model/reasoning and
-unknown context in `info`. Any principal execution is cancelled and its final events
-are drained before the current session is saved and detached, not
-deleted. No new session or agent is created until the next `message.send`.
+unknown context in `info`. The current session is detached without cancelling its
+turn. No new session or agent is created until the next `message.send`.
 Also valid when already unattached. The TUI's `/new`
 clears the view after acknowledgement and keeps the current workspace (also returned
 as `workspace` in `session.reset`). It does not inherit the old conversation, create
@@ -2052,9 +2062,9 @@ retained message IDs, so discarded bodies need not be decoded or replayed. Witho
 a checkpoint all model context is still restored, but merely browsing a session
 does not pay that cost. Interrupted tools are never automatically executed.
 
-On disconnect the daemon requests cancellation and retains the session until the
-worker finishes and its queued notifications have been processed. Provider HTTP
-calls are interrupted through the same cancellation mechanism. On a storage error execution is
+On disconnect the daemon retains an active session until the worker finishes
+and its queued notifications have been processed. Explicit cancellation still
+interrupts provider HTTP calls. On a storage error execution is
 cancelled and the error is logged; persistence is not claimed successful.
 
 This version assumes one daemon per session directory; cross-process session

@@ -41,6 +41,7 @@ struct IntegrationRequest {
     bool revisionProvided = false;
     bool historyAll = false;
     bool implementationSummaries = false;
+    bool watchSessions = false;
     std::string integrationKind = "unknown";
     std::uint64_t detailGeneration = 0;
     std::int64_t detailBoundary = 0;
@@ -102,6 +103,7 @@ public:
     void close();
     bool isDetachedFamily(const std::string& family) const;
     std::string workingSessionFamily() const;
+    std::string waitingFor() const;
     void notifySessionsChanged(bool catalogChanged);
 
 private:

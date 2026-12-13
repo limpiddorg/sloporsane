@@ -36,6 +36,7 @@ public:
     void retainExecution(std::shared_ptr<Integration> context);
     void releaseExecution(const Integration* context);
     void closeExecutions();
+    void onExecutionsDrained(std::function<void()> callback) { drained = std::move(callback); }
     std::shared_ptr<Integration> detachedExecution(const std::string& family, const Integration* exclude) const;
     std::shared_ptr<const Attachment> claimAttachment(const std::string& sessionId,
         const std::shared_ptr<const Attachment>& current = {}, const std::string& integrationKind = "unknown");
@@ -59,10 +60,12 @@ private:
     std::map<std::string, std::weak_ptr<std::atomic<bool>>> checkoutPreparations;
     std::map<std::string, std::weak_ptr<Session>> active;
     std::map<const Integration*, std::shared_ptr<Integration>> executions;
+    std::function<void()> drained;
     std::map<std::string, std::weak_ptr<const Attachment>> attachments;
     struct SessionActivity {
         std::string openedBy;
         bool working = false;
+        std::string waitingFor;
         bool operator==(const SessionActivity&) const = default;
     };
     std::map<std::string, SessionActivity> collectSessionActivity() const;

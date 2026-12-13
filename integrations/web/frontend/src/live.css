@@ -14,6 +14,7 @@
 .recent-session:hover:not(:disabled) { background: var(--color-hover); }
 .recent-session.open-elsewhere { color: var(--color-text-secondary); }
 .recent-session-working { flex: none; width: var(--space-2); height: var(--space-2); border-radius: var(--radius-full); background: var(--color-info); }
+.recent-session-waiting { flex: none; color: var(--color-attention); font-size: var(--text-metadata); }
 .recent-session[aria-current='page'] { background: var(--color-selected); }
 .settings-toggle { margin-top: var(--space-4); color: var(--color-text-secondary); }
 .live-shell .native-workspace { position: relative; isolation: isolate; background: linear-gradient(to bottom, var(--color-background), var(--color-workspace-bottom)); }

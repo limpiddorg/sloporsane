@@ -21,6 +21,20 @@ class Connection extends DaemonConnection {
   request(type, fields) { this.requests.push({ type, fields }); return Promise.resolve({}); }
 }
 
+test('a pushed catalog refreshes the sidebar without switching the active conversation', () => {
+  const connection = new Connection(() => {});
+  connection.state.session = header.session;
+  connection.state.messages = [record];
+  const sessions = [{ id: 'other' }, header.session];
+  connection.receive({ type: 'sessions.changed', catalogChanged: true, sessions, activity: {} });
+  assert.deepEqual(connection.state.sessions, sessions);
+  assert.equal(connection.state.session, header.session);
+  assert.deepEqual(connection.state.messages, [record]);
+  assert.equal(connection.requests.length, 0);
+  connection.receive({ type: 'sessions.changed', catalogChanged: true, activity: {} });
+  assert.equal(connection.requests[0].type, 'session.list');
+});
+
 test('history requires correlation, contiguous parts and exact completion count', () => {
   for (const change of [{ requestId: 'other' }, { sessionId: 'other' }, { messageIndex: 1 }, { partIndex: 1 }, { data: 'invalid' }]) {
     assert.throws(() => new HistoryTransfer(header).append({ ...chunk, ...change }));

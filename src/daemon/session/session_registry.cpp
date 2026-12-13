@@ -110,6 +110,7 @@ std::shared_ptr<Session> SessionRegistry::create(SessionInfo info) {
         auto session = std::make_shared<Session>(SessionState{info, std::move(agent)}, path);
         session->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, initial, {}, info.context});
         active[info.id] = session;
+        publishSessionActivity(true);
         return session;
     } catch (...) {
         std::error_code error;
@@ -162,7 +163,9 @@ std::shared_ptr<Session> SessionRegistry::createFork(Session& source, const std:
     for (auto& message : snapshot) if (message.compaction)
         std::erase_if(message.compaction->retainedMessageIds, [&](const auto& id) { return approvals.contains(id); });
     info.providerContextStart = snapshot.size();
-    return createJournal(std::move(info), std::move(snapshot));
+    auto fork = createJournal(std::move(info), std::move(snapshot));
+    publishSessionActivity(true);
+    return fork;
 }
 
 std::shared_ptr<Session> SessionRegistry::createImplementation(Session& discussion, const std::string& objectiveId) {
@@ -349,6 +352,7 @@ void SessionRegistry::retainExecution(std::shared_ptr<Integration> context) {
 void SessionRegistry::releaseExecution(const Integration* context) {
     executions.erase(context);
     publishSessionActivity();
+    if (executions.empty() && drained) drained();
 }
 
 void SessionRegistry::closeExecutions() {
@@ -382,7 +386,10 @@ std::map<std::string, SessionRegistry::SessionActivity> SessionRegistry::collect
     for (const auto& [id, slot] : attachments)
         if (const auto attachment = slot.lock()) result[id].openedBy = attachment->integrationKind;
     for (const auto& [key, context] : executions)
-        if (auto id = context->workingSessionFamily(); !id.empty()) result[id].working = true;
+        if (auto id = context->workingSessionFamily(); !id.empty()) {
+            result[id].working = true;
+            result[id].waitingFor = context->waitingFor();
+        }
     return result;
 }
 
@@ -391,6 +398,7 @@ nlohmann::json SessionRegistry::sessionActivity() const {
     for (const auto& [id, status] : collectSessionActivity()) {
         result[id] = {{"openedBy", status.openedBy.empty() ? nlohmann::json(nullptr) : nlohmann::json(status.openedBy)},
             {"working", status.working}};
+        if (!status.waitingFor.empty()) result[id]["waitingFor"] = status.waitingFor;
     }
     return result;
 }

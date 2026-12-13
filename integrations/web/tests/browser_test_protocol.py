@@ -161,6 +161,22 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     def replies(self):
         return [item for item in self.requests if item['type'] in ('bash_prompt.reply', 'bash_prompt.reject')]
 
+    async def test_switch_during_execution_and_show_pending_input_from_session_list(self):
+        other = dict(self.session, id='b' * 32, title='Another conversation')
+        self.histories[other['id']] = (other, [])
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other], 'activity': {
+            self.session['id']: {'working': True, 'openedBy': 'web', 'waitingFor': 'permission'}}})
+        row = self.page.locator('.recent-session').filter(has_text=self.session['title'])
+        await expect(row.get_by_text('Approval needed')).to_be_visible()
+        await self.page.locator('.recent-session').filter(has_text=other['title']).click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], other['id'])
+        await expect(self.page.get_by_label('Cancel execution')).to_have_count(0)
+        await self.emit({'type': 'sessions.changed', 'activity': {
+            self.session['id']: {'working': True, 'openedBy': None, 'waitingFor': 'question'}}})
+        await expect(row.get_by_text('Reply needed')).to_be_visible()
+        await expect(row).to_be_enabled()
+        self.assertFalse(any(item['type'] == 'execution.cancel' for item in self.requests))
+
     async def test_sidebar_search_keeps_usage_order_and_distinguishes_ownership_from_work(self):
         page = self.page
         await expect(page.locator('.recent-session-title')).to_have_text([self.session['title']])

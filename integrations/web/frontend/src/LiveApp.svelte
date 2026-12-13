@@ -265,7 +265,6 @@
   }
   async function navigate(id: string | null) {
     if (composer.queued) restoreQueued();
-    if (live.running && !await confirmAction('Switching conversations cancels the current execution. Continue?')) return false;
     if ((composer.text || composer.attachments.length) && !await confirmAction('Discard this unsent draft and its attachments?')) return false;
     const source = composer, previousDraft = source.text, previousAttachments = source.attachments;
     const result = await request(id ? 'session.attach' : 'session.new', id ? { sessionId: id } : {});
@@ -642,13 +641,15 @@
         {@const activity = live.sessionActivity[session.id]}
         {@const openElsewhere = !current && !!activity?.openedBy}
         {@const active = !!activity?.working || (current && working)}
-        {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', active ? 'Working' : ''].filter(Boolean).join(' · ')}
+        {@const waiting = activity?.waitingFor === 'permission' ? 'Approval needed' : activity?.waitingFor === 'question' ? 'Reply needed' : activity?.waitingFor === 'bash_prompt' ? 'Input needed' : ''}
+        {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', waiting || (active ? 'Working' : '')].filter(Boolean).join(' · ')}
         <button class="recent-session" class:open-elsewhere={openElsewhere}
           disabled={!ready || readingFiles || openElsewhere} title={[session.title, status].filter(Boolean).join(' · ')}
           aria-current={current ? 'page' : undefined}
           onclick={() => current ? sidebarOpen = false : navigate(session.id)}>
           <span class="recent-session-title">{session.title}</span>
-          {#if active}<span class="recent-session-working" role="img" aria-label="Working"></span>{/if}
+          {#if waiting}<span class="recent-session-waiting">{waiting}</span>
+          {:else if active}<span class="recent-session-working" role="img" aria-label="Working"></span>{/if}
         </button>
       {:else}
         <p class="session-search-empty secondary">{sessionQuery.trim() ? 'No matching conversations' : 'No saved conversations'}</p>

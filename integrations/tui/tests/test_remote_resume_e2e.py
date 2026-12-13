@@ -20,6 +20,7 @@ from textual.widgets import Button, OptionList
 from websockets.asyncio.client import connect
 
 from sos_tui.app import SosApp
+from sos_tui.client import DaemonClient
 from sos_tui.daemon_targets import DaemonTargets
 from sos_tui.history_viewport import HistoryActivity
 from sos_tui.message_input import MessageInput
@@ -163,6 +164,26 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
         database = self.root / "sessions" / session_id / "session.sqlite"
         with closing(sqlite3.connect(database)) as journal:
             return [json.loads(body) for (body,) in journal.execute("SELECT body FROM messages ORDER BY position")]
+
+    async def test_open_picker_tracks_another_clients_pending_approval(self):
+        app = SosApp(str(self.socket))
+        async with app.run_test(size=(120, 45)) as pilot:
+            saved = await self.save_other_session(app)
+            await self.submit(app, "/resume")
+            await self.until(lambda: app.resume_screen and app.resume_screen.selected_id == saved, "session list")
+            other = DaemonClient(str(self.socket), endpoint=app.client.endpoint, token=TOKEN)
+            await other.connect()
+            self.addAsyncCleanup(other.close)
+            await other.send({"type": "message.send", "text": "Request a write", "mode": "slop"})
+            options = app.resume_screen.query_one(OptionList)
+            await self.until(lambda: options.option_count == 2 and "Approval needed" in options.render_line(0).text,
+                             "live approval in the picker")
+            self.assertEqual(app.resume_screen.selected_id, saved)
+            await other.send({"type": "execution.cancel"})
+            await self.until(lambda: "Open elsewhere" in options.render_line(0).text, "idle attached session")
+            with patch.object(app.client, "send", wraps=app.client.send) as send:
+                await pilot.press("escape")
+                send.assert_any_await({"type": "session.unwatch"})
 
     async def test_double_ctrl_c_and_resume_update_the_existing_tool_row(self):
         first = SosApp(str(self.socket))
