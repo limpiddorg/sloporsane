@@ -2,8 +2,10 @@
 #define SOS_INTEGRATION_PEER_HPP
 
 #include "../config.hpp"
+#include "../permissions/execution_mode.hpp"
 #include "../transport/message_channel.hpp"
 #include <asio/steady_timer.hpp>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -27,12 +29,25 @@ public:
     bool isRemote() const { return channel->isRemote(); }
     bool implementationSummaries = false; // Wire preference follows this peer across session handoffs.
     std::string kind = "unknown";
+    std::string terminalSessionId;
+    std::filesystem::path launchWorkspace;
+    ExecutionMode mode = ExecutionMode::SANE;
+    bool joining = false;
     bool watchSessions = false;
     bool wantsSessionUpdates() const { return kind == "web" || watchSessions; }
     bool pingDue() const { return due; }
     std::weak_ptr<Integration> owner;
     asio::awaitable<std::optional<nlohmann::json>> receive() { return channel->receive(); }
-    asio::awaitable<void> send(nlohmann::json message) { return channel->send(std::move(message)); }
+    asio::awaitable<void> send(nlohmann::json message) {
+        // WebSocket writes already have a deadline. An unread Unix socket must
+        // not block the shared mailbox indefinitely, including before a ping.
+        if (isRemote()) co_return co_await channel->send(std::move(message));
+        asio::steady_timer deadline(timer.get_executor(), health.timeout);
+        deadline.async_wait([weak = weak_from_this()](const asio::error_code& error) {
+            if (!error) if (auto self = weak.lock()) self->close();
+        });
+        co_await channel->send(std::move(message));
+    }
 
     void close() {
         if (closed) return;

@@ -53,7 +53,12 @@ Integration::Integration(asio::io_context& io, std::unique_ptr<MessageChannel> c
     });
     if (peer && peer->isRemote()) {
         if (this->remoteWorkspace.empty()) this->remoteWorkspace = std::filesystem::current_path();
+        peer->launchWorkspace = this->remoteWorkspace;
         permissions->configure(this->remoteWorkspace, ExecutionMode::SANE, true);
+    }
+    if (peer) {
+        peers.push_back(peer);
+        permissionOwner = peer;
     }
     registry.watchWorkspace(this, [this] {
         return !pendingWorkspace.empty() ? pendingWorkspace : currentWorkspace();
@@ -66,7 +71,14 @@ std::filesystem::path Integration::currentWorkspace() const {
     return session ? session->getInfo().workspace : idleWorkspace.empty() ? permissions->root() : idleWorkspace;
 }
 
-nlohmann::json Integration::runtimeInfo() const {
+std::filesystem::path Integration::configurationRoot(const std::shared_ptr<IntegrationPeer>& source) const {
+    // Reads by a viewer must not borrow the active turn's local workspace.
+    if (!source || !session) return permissions->root();
+    return source->isRemote() ? session->getInfo().configurationDirectory() : source->launchWorkspace;
+}
+
+nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& destination) const {
+    const auto& viewer = destination ? destination : peer;
     const auto info = session ? session->getInfo() : SessionInfo{};
     const auto selected = providerConnection.selection();
     const bool sameModel = session && info.provider == selected.provider && info.model == selected.model;
@@ -84,6 +96,8 @@ nlohmann::json Integration::runtimeInfo() const {
     result["permission_confidence"] = providers ? providers->permissionConfidence() : 80;
     result["permission_check_version"] = 1;
     result["session_watch"] = true;
+    result["shared_sessions"] = true;
+    result["send_wait_ms"] = attachment ? registry.sendWait(attachment->family, viewer).count() : 0;
     result["message_queue"] = true;
     result["permission_model"] = providers ? providers->permissionModelInfo() : nlohmann::json(nullptr);
     result["reasoning"] = selected.reasoning;
@@ -124,13 +138,19 @@ nlohmann::json Integration::runtimeInfo() const {
     }
     result["has_stored_images"] = session && session->hasStoredImages();
     result["execution_reasoning"] = generation ? nlohmann::json(generation->reasoning) : nlohmann::json(nullptr);
-    if (!permissions->root().empty() && (!session || !session->isExecuting())) {
-        const auto workspace = session ? info.configurationDirectory() : permissions->root();
-        const auto relative = std::filesystem::weakly_canonical(workspace).lexically_relative(permissions->root());
-        if ((session && !info.configurationWorkspace.empty()) || (!relative.empty() && *relative.begin() != "..")) {
-            const SkillCatalog catalog(workspace);
-            skillInfo = {{"skills", catalog.metadata(true)}, {"skill_errors", catalog.errors()}};
-        } else skillInfo = {{"skills", nlohmann::json::array()}, {"skill_errors", {"Skills outside the integration workspace are not loaded automatically."}}};
+    const auto root = configurationRoot(viewer);
+    const auto workspace = session ? info.configurationDirectory() : root;
+    if (session && info.configurationWorkspace.empty() && workspace != root) {
+        const auto relative = std::filesystem::weakly_canonical(workspace).lexically_relative(root);
+        if (relative.empty() || *relative.begin() == "..") {
+            result["skills"] = nlohmann::json::array();
+            result["skill_errors"] = {"Skills outside the integration workspace are not loaded automatically."};
+            return result;
+        }
+    }
+    if (!root.empty() && (!session || !session->isExecuting())) {
+        const SkillCatalog catalog(workspace);
+        skillInfo = {{"skills", catalog.metadata(true)}, {"skill_errors", catalog.errors()}};
     }
     result.update(skillInfo);
     return result;
@@ -139,9 +159,12 @@ nlohmann::json Integration::runtimeInfo() const {
 void Integration::close() {
     if (closing) return;
     closing = true;
-    if (auto old = std::exchange(peer, {})) old->close();
-    if (auto old = std::exchange(incomingPeer, {})) old->close();
-    incomingAttachment.reset();
+    for (const auto& source : peers) {
+        source->owner.reset();
+        source->close();
+    }
+    peers.clear();
+    peer.reset();
     attachment.reset();
     if (preparingCancellation) preparingCancellation->store(true);
     if (checkoutCancellation) checkoutCancellation->store(true);
@@ -164,30 +187,42 @@ void Integration::cancelClientOperations() {
     providerConnection.cancel();
 }
 
-void Integration::disconnectPeer() {
-    if (!peer) {
-        if (auto old = std::exchange(incomingPeer, {})) old->close();
-        incomingAttachment.reset();
-        registry.publishSessionActivity();
-        return;
+void Integration::releasePeer(const std::shared_ptr<IntegrationPeer>& source) {
+    std::erase(peers, source);
+    if (peer == source) peer.reset();
+    if (providerAuthOwner.lock() == source) {
+        providerConnection.cancel();
+        providerAuthOwner.reset();
     }
+    if (mcpAuthOwner.lock() == source) {
+        if (mcpCancellation) mcpCancellation->store(true);
+        mcpAuthOwner.reset();
+    }
+    if (peers.empty()) {
+        attachment.reset();
+        cancelClientOperations();
+    } else if (attachment) attachment->integrationKind = peers.front()->kind;
+}
+
+void Integration::disconnectPeer(std::shared_ptr<IntegrationPeer> source) {
+    if (!source || source->owner.lock().get() != this) return;
+    source->owner.reset();
+    source->close();
+    releasePeer(source);
     // An accepted turn belongs to the session, not to the terminal or browser.
-    if (!peer->isRemote()) {
+    if (peers.empty() && !source->isRemote()) {
         if (!session || (!session->isExecuting() && !queuedMessage)) { close(); return; }
         // Local BTW branches still end with their client.
         if (btwPreparationCancellation) btwPreparationCancellation->store(true);
         for (const auto& [key, run] : btwRuns) run->agent->cancel();
     }
-    auto old = std::exchange(peer, {});
-    old->close();
-    attachment.reset();
-    cancelClientOperations();
     registry.publishSessionActivity();
     events->push(Disconnected{});
 }
 
 void Integration::prepareRequest(IntegrationRequest& request) {
-    if (request.type == "mcp.cancel" && mcpCancellation) mcpCancellation->store(true);
+    if (request.type == "mcp.cancel" && mcpCancellation &&
+        (mcpAuthOwner.expired() || mcpAuthOwner.lock() == request.remoteSource.lock())) mcpCancellation->store(true);
     const bool switching = request.providerRequest && request.providerRequest->command == ProviderCommand::SELECT;
     request.blockedBySummary = summaryCancellation && request.type != "execution.cancel" && request.type != "mode.set" &&
         request.type != "session.list" && request.type != "session.unwatch" && request.type != "session.preview" && !switching &&
@@ -195,7 +230,7 @@ void Integration::prepareRequest(IntegrationRequest& request) {
     if (request.blockedBySummary) return;
     if (request.type == "session.compact" || request.type == "session.recap")
         summaryCancellation = std::make_shared<std::atomic<bool>>(false);
-    if (request.providerRequest)
+    if (request.providerRequest && (providerAuthOwner.expired() || providerAuthOwner.lock() == request.remoteSource.lock()))
         providerConnection.prepare(*request.providerRequest);
     if (request.type == "message.send" && (!session || !session->isExecuting()) && !preparingCancellation)
         preparingCancellation = std::make_shared<std::atomic<bool>>(false);
@@ -223,7 +258,7 @@ void Integration::prepareRequest(IntegrationRequest& request) {
 asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer> source) {
     while (auto json = co_await source->receive()) {
         auto self = source->owner.lock();
-        if (!self || (self->peer != source && self->incomingPeer != source)) co_return;
+        if (!self) co_return;
         IntegrationRequest request;
         try { request = json->get<IntegrationRequest>(); }
         catch (const std::exception&) {
@@ -236,21 +271,21 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
             request.requestId = json->value("requestId", "");
             request.invalidMcp = type.starts_with("mcp.");
         }
-        if (request.type == "integration.close") { self->disconnectPeer(); co_return; }
+        if (request.type == "integration.close") { self->disconnectPeer(source); co_return; }
         if (request.type == "integration.pong") { source->acknowledge(request.pingId); continue; }
         request.remoteSource = source;
-        const bool defer = source->isRemote() || self->incomingPeer || self->reattaching;
+        const bool defer = source->isRemote() || source->joining || self->reattaching || self->peers.size() > 1;
         if (defer) {
             constexpr std::size_t MAX_QUEUE_CHARGE = 2 * daemon_config::MAX_FRAME_BYTES;
             request.remoteQueueCharge = json->dump().size() + 4096;
             if (request.remoteQueueCharge > MAX_QUEUE_CHARGE - self->queuedRemoteRequestBytes) {
-                self->disconnectPeer();
+                self->disconnectPeer(source);
                 co_return;
             }
             self->queuedRemoteRequestBytes += request.remoteQueueCharge;
         }
         // Signal cancellation immediately, even while the consumer awaits a worker.
-        if (!defer || (!self->incomingPeer && !self->reattaching &&
+        if (!defer || (!source->joining && !self->reattaching &&
                        (request.type == "execution.cancel" || request.type == "mcp.cancel"))) {
             self->prepareRequest(request);
             request.preparedAtIngress = true;
@@ -313,8 +348,9 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         auto result = std::make_shared<std::promise<json>>();
         auto future = result->get_future();
         const auto action = request.type.substr(9);
-        if (action != "list" && permissions->mode() != ExecutionMode::SLOP)
+        if (action != "list" && peer->mode != ExecutionMode::SLOP)
             throw std::logic_error("Use the native worktree tool to create or switch in Sane; the picker requires Slop");
+        if (action != "list") permissions->setMode(peer->mode);
         co_await handleWorkspace(WorkspaceRequest{{{"action", action}, {"name", request.worktreeName}, {"path", request.worktreePath}}, result});
         auto output = future.get();
         output["type"] = action == "list" ? "worktree.listed" : action == "delete" ? "worktree.deleted" : "worktree.switched";
@@ -348,12 +384,12 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.type == "bash_prompt.reply" || request.type == "bash_prompt.reject") {
         questions->replyBash(request.questionId, request.bashPromptValues, [this] { session->cancel(); });
         pendingQuestion = nullptr;
-        co_return json{{"type", "bash_prompt.answered"}, {"requestId", request.requestId}};
+        co_return json{{"type", "bash_prompt.answered"}, {"requestId", request.requestId}, {"questionId", request.questionId}};
     }
     if (request.type == "question.reply" || request.type == "question.reject") {
         questions->reply(request.questionId, request.questionChoice);
         pendingQuestion = nullptr;
-        co_return nlohmann::json{{"type", "question.answered"}, {"requestId", request.requestId}};
+        co_return nlohmann::json{{"type", "question.answered"}, {"requestId", request.requestId}, {"questionId", request.questionId}};
     }
     if (request.type == "implementation.open" || request.type == "implementation.view" || request.type == "implementation.close")
         co_return co_await switchImplementation(request);
@@ -392,7 +428,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     }
     if (request.type == "session.list") {
         if (request.watchSessions) peer->watchSessions = true;
-        co_return json{{"type", "session.listed"}, {"requestId", request.requestId}, {"sessions", listSessions()},
+        co_return json{{"type", "session.listed"}, {"requestId", request.requestId}, {"sessions", listSessions(*peer)},
             {"activity", registry.sessionActivity()}};
     }
     if (request.type == "session.preview") {
@@ -438,6 +474,9 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
             throw std::logic_error("The execution has ended");
         queuedMessage = request;
         queuedMessage->sessionId = id;
+        queuedMessage->messageMode = peer->mode;
+        queuedMessage->queuedRoot = configurationRoot(peer);
+        registry.recordSend(attachment->family, request.remoteSource);
         json result{{"type", "message.queued"}, {"requestId", request.requestId}, {"sessionId", id}};
         if (!session->isExecuting()) co_await finishQueuedMessage(result, true);
         co_return result;
@@ -446,11 +485,17 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
 }
 
 asio::awaitable<nlohmann::json> Integration::handleProvider(const IntegrationRequest& request) {
+    if (providerConnection.authenticating() && providerAuthOwner.expired()) co_await providerConnection.drain();
+    if (!peer) co_return nullptr;
+    if (providerConnection.authenticating() && providerAuthOwner.lock() != peer && request.type.starts_with("auth."))
+        throw std::logic_error("Authorization is in progress in another integration");
     if (peer && peer->isRemote() && request.providerRequest->command == ProviderCommand::START_OAUTH &&
         request.providerRequest->method == "browser")
         throw std::logic_error("Browser authorization requires a local SOS integration on the daemon host. Use device authorization or an API key remotely.");
+    if (request.providerRequest->command == ProviderCommand::START_OAUTH) providerAuthOwner = peer;
     const bool selecting = request.providerRequest->command == ProviderCommand::SELECT;
     auto reply = co_await providerConnection.handle(*request.providerRequest);
+    if (!providerConnection.authenticating()) providerAuthOwner.reset();
     if (selecting) {
         co_await stopExecution();
         saveSession();
@@ -496,8 +541,10 @@ nlohmann::json Integration::handlePermissions(const IntegrationRequest& request)
         if (!peer || !peer->isRemote()) permissions->configure(workspace, request.mode);
         else if (!session || !session->isExecuting()) permissions->setMode(request.mode);
         selectedMode = request.mode;
-        terminalSessionId = request.terminalSessionId;
         if (peer) {
+            peer->terminalSessionId = request.terminalSessionId;
+            if (!peer->isRemote()) peer->launchWorkspace = permissions->root();
+            peer->mode = request.mode;
             peer->implementationSummaries = request.implementationSummaries;
             peer->kind = request.integrationKind;
         }
@@ -508,6 +555,7 @@ nlohmann::json Integration::handlePermissions(const IntegrationRequest& request)
         if (session && !session->getInfo().discussionId.empty() && request.mode != ExecutionMode::SANE)
             throw std::logic_error("Implement is fixed to Sane mode");
         selectedMode = request.mode;
+        peer->mode = request.mode;
         if (!session || !session->isExecuting()) permissions->setMode(request.mode);
         return {{"type", "mode.updated"}, {"requestId", request.requestId}, {"mode", executionModeName(request.mode)}};
     }
@@ -540,13 +588,13 @@ asio::awaitable<void> Integration::stopExecution() {
     }
 }
 void Integration::saveSession() { if (session) session->save(); }
-nlohmann::json Integration::listSessions() const {
+nlohmann::json Integration::listSessions(const IntegrationPeer& destination) const {
     auto result = nlohmann::json::array();
     for (const auto& info : registry.list()) {
         nlohmann::json item = info;
         item.erase("terminalOpenings");
         for (const auto& opening : info.terminalOpenings)
-            if (opening.terminalSessionId == terminalSessionId && !terminalSessionId.empty())
+            if (!destination.terminalSessionId.empty() && opening.terminalSessionId == destination.terminalSessionId)
                 item["terminalLastOpenedAt"] = opening.lastOpenedAt;
         result.push_back(std::move(item));
     }
@@ -572,6 +620,7 @@ void Integration::detachSession() {
 void Integration::resetConversationDefaults() {
     permissions->setMode(ExecutionMode::SANE);
     selectedMode = ExecutionMode::SANE;
+    if (peer) peer->mode = ExecutionMode::SANE;
 }
 
 void Integration::applyCurrentSelection() {
@@ -589,45 +638,62 @@ nlohmann::json Integration::newSession(const IntegrationRequest& request) {
     const bool remote = peer && peer->isRemote();
     if (remote && !btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before choosing a workspace");
     auto workspace = currentWorkspace();
-    if (remote) {
-        registry.requireWorkspaceAvailable(remoteWorkspace);
-        permissions->configure(remoteWorkspace, ExecutionMode::SANE, true);
-        workspace = permissions->root();
+    if (remote) registry.requireWorkspaceAvailable(peer->launchWorkspace);
+    const bool reconfigure = peer && (peer->isRemote() || permissionOwner.lock() != peer);
+    if (reconfigure) {
+        permissions->configure(peer->launchWorkspace, ExecutionMode::SANE, true);
+        permissionOwner = peer;
+        if (remote) workspace = permissions->root();
     }
     saveSession();
     detachSession();
     idleWorkspace = workspace;
     permissions->setExecutionRoot(workspace);
     resetConversationDefaults();
-    if (remote) restoreWorkspaceMcps(workspace);
+    if (reconfigure) restoreWorkspaceMcps(permissions->root());
     return {{"type", "session.reset"}, {"requestId", request.requestId}, {"workspace", workspace.string()}, {"info", runtimeInfo()}};
 }
 
 asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequest& request) {
     const bool remote = peer && peer->isRemote();
     const bool fresh = request.type == "session.new";
-    const bool preserve = session && (session->isExecuting() || !btwRuns.empty() ||
+    // Two cold opens may race while the first journal is loading off-thread.
+    // Keep the source intact until we can join the resulting live context.
+    if (!fresh && registry.isLoading(request.sessionId)) {
+        asio::steady_timer timer(io);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+        while (registry.isLoading(request.sessionId) && std::chrono::steady_clock::now() < deadline) {
+            timer.expires_after(std::chrono::milliseconds(5));
+            co_await timer.async_wait(asio::use_awaitable);
+            if (!peer) co_return nullptr;
+        }
+    }
+    const bool preserve = session && (peers.size() > 1 || session->isExecuting() || !btwRuns.empty() ||
         (implementationRun && runSessionId == session->getInfo().id && implementationRun->status == "running"));
     if (fresh && !preserve) co_return newSession(request);
     if (!remote && !permissions->isConfigured()) throw std::logic_error("Configure the integration workspace before attaching a session");
-    auto lease = fresh ? nullptr : registry.claimAttachment(request.sessionId, attachment, peer->kind);
     const auto checkView = [&](const Integration& context) {
         if (context.session->getInfo().id != request.sessionId &&
             (!context.discussion || context.discussion->getInfo().id != request.sessionId))
             throw std::logic_error("Another view of this session has live work");
     };
-    if (lease && preserve && lease == attachment) {
-        checkView(*this);
-        co_await sendAttachedHistory(request, true);
-        co_return nullptr;
-    }
-    if (auto target = lease ? registry.detachedExecution(lease->family, this) : nullptr) {
+    // Join the existing mailbox instead of loading a second Session or replacing
+    // its event handlers. History and subsequent events then share one ordering.
+    if (auto target = fresh ? nullptr : registry.sessionExecution(request.sessionId, this)) {
+        if (target->replacingView) throw std::logic_error("Session is switching views. Try again shortly.");
         checkView(*target);
+        auto lease = target->attachment ? target->attachment : registry.claimAttachment(request.sessionId, {}, peer->kind);
         if (!preserve) {
             saveSession();
             detachSession();
         }
         handoffPeer(*target, std::move(lease), request, true);
+        co_return nullptr;
+    }
+    auto lease = fresh ? nullptr : registry.claimAttachment(request.sessionId, attachment, peer->kind);
+    if (lease && preserve && lease == attachment) {
+        checkView(*this);
+        co_await sendAttachedHistory(request, true);
         co_return nullptr;
     }
 
@@ -638,14 +704,16 @@ asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequ
         remoteWorkspace) : shared_from_this();
     if (preserve && !remote) {
         // Keep the authorized local root, never the source turn's approvals.
-        target->permissions->configure(permissions->root(), ExecutionMode::SANE);
+        target->permissions->configure(peer->launchWorkspace, ExecutionMode::SANE);
         target->idleWorkspace = currentWorkspace();
     }
     if (!fresh) {
         historyCancellation = std::make_shared<std::atomic<bool>>(false);
+        replacingView = !preserve;
         co_await target->prepareAttachment(request.sessionId, remote, [cancel = historyCancellation] { return cancel->load(); });
+        replacingView = false;
         historyCancellation.reset();
-    } else if (remote) registry.requireWorkspaceAvailable(remoteWorkspace);
+    } else if (remote) registry.requireWorkspaceAvailable(peer->launchWorkspace);
     if (!peer) co_return nullptr;
     if (preserve) {
         // The old context keeps its worker, permission state and mailbox. Only
@@ -694,8 +762,9 @@ asio::awaitable<void> Integration::prepareAttachment(const std::string& sessionI
         }
     }
     const auto& restored = session->getInfo();
-    if (remote) {
-        permissions->configure(restored.configurationDirectory(), restored.mode, true);
+    if (remote || (peer && permissionOwner.lock() != peer)) {
+        permissions->configure(remote ? restored.configurationDirectory() : peer->launchWorkspace, restored.mode, true);
+        permissionOwner = peer;
         restoreWorkspaceMcps(permissions->root());
     }
     providerConnection.restoreSelection(ProviderSelection{restored.provider, restored.model, restored.reasoning, restored.contextLimit});
@@ -704,16 +773,21 @@ asio::awaitable<void> Integration::prepareAttachment(const std::string& sessionI
     subscribe();
 }
 
-void Integration::handoffPeer(Integration& target, std::shared_ptr<const SessionRegistry::Attachment> lease,
+void Integration::handoffPeer(Integration& target, std::shared_ptr<SessionRegistry::Attachment> lease,
     const IntegrationRequest& request, bool live) {
-    attachment.reset();
-    cancelClientOperations();
-    target.incomingPeer = std::exchange(peer, {});
-    target.incomingPeer->owner = target.weak_from_this();
-    target.incomingAttachment = std::move(lease);
-    target.terminalSessionId = terminalSessionId;
-    target.events->push(Reattach{target.incomingPeer, request, live});
+    auto source = peer;
+    releasePeer(source);
+    source->joining = true;
+    source->owner = target.weak_from_this();
+    target.peers.push_back(source);
+    target.attachment = std::move(lease);
+    target.events->push(Reattach{source, request, live});
     registry.publishSessionActivity();
+}
+
+nlohmann::json Integration::queuedSnapshot() const {
+    return {{"requestId", queuedMessage->requestId}, {"text", queuedMessage->text},
+        {"images", queuedMessage->images}, {"interpretCommands", queuedMessage->interpretCommands}};
 }
 
 asio::awaitable<void> Integration::sendAttachedHistory(const IntegrationRequest& request, bool restoreLive) {
@@ -725,25 +799,25 @@ asio::awaitable<void> Integration::sendAttachedHistory(const IntegrationRequest&
             live["implementation"] = implementationRun->view(implementationSummaries());
     }
     const auto id = session->getInfo().id;
+    peer->mode = session->getInfo().mode;
     if (queuedMessage) {
-        live["queued"] = {{"requestId", queuedMessage->requestId}, {"text", queuedMessage->text},
-            {"images", queuedMessage->images}, {"interpretCommands", queuedMessage->interpretCommands}};
+        live["queued"] = queuedSnapshot();
     } else if (auto it = registry.recoveredDrafts.find(id); it != registry.recoveredDrafts.end()) {
         const auto& draft = it->second;
         live["draft"] = {{"text", draft.text}, {"images", draft.images}, {"interpretCommands", draft.interpretCommands},
             {"error", draft.error}};
     }
     try { co_await sendHistory(request, {}, {}, std::move(live)); }
-    catch (...) { disconnectPeer(); throw; } // A partial transfer must never leave a usable, stale client view.
+    catch (...) { disconnectPeer(peer); throw; } // A partial transfer must never leave a usable, stale client view.
     if (peer) {
         registry.recoveredDrafts.erase(id);
-        (discussion ? discussion : session)->recordOpen(terminalSessionId);
+        (discussion ? discussion : session)->recordOpen(peer->terminalSessionId);
         registry.publishSessionActivity(true);
     }
 }
 
-bool Integration::isDetachedFamily(const std::string& family) const {
-    return !closing && !peer && !incomingPeer && session &&
+bool Integration::ownsFamily(const std::string& family) const {
+    return !closing && session &&
         (session->getInfo().discussionId.empty() ? session->getInfo().id : session->getInfo().discussionId) == family;
 }
 
@@ -761,8 +835,7 @@ std::string Integration::waitingFor() const {
 }
 
 void Integration::notifySessionsChanged(bool catalogChanged) {
-    const auto& destination = peer ? peer : incomingPeer;
-    if (!destination || !destination->wantsSessionUpdates()) return;
+    if (std::ranges::none_of(peers, [](const auto& client) { return client->wantsSessionUpdates(); })) return;
     sessionCatalogChanged |= catalogChanged;
     if (sessionsChangedQueued) return;
     sessionsChangedQueued = true;
@@ -771,26 +844,26 @@ void Integration::notifySessionsChanged(bool catalogChanged) {
 
 asio::awaitable<void> Integration::restorePeer(const Reattach& item) {
     auto source = item.source.lock();
-    if (!source || source != incomingPeer || closing) co_return;
-    peer = std::exchange(incomingPeer, {});
-    attachment = std::exchange(incomingAttachment, {});
+    if (!source || source->owner.lock().get() != this || closing) co_return;
+    peer = source;
     reattaching = true;
     asio::steady_timer deadline(io, std::chrono::seconds(45));
     deadline.async_wait([weak = weak_from_this(), source](const asio::error_code& error) {
         if (!error) if (auto self = weak.lock(); self && self->peer == source && self->reattaching)
-            self->disconnectPeer();
+            self->disconnectPeer(source);
     });
     try {
-        co_await providerConnection.drain();
-        if (mcpOAuth) {
+        if (peers.size() == 1) co_await providerConnection.drain();
+        if (peers.size() == 1 && mcpOAuth) {
             co_await awaitFuture(mcpOAuth->completion);
             mcpOAuth.reset();
         }
         if (peer != source) { reattaching = false; co_return; }
+        source->joining = false;
         if (item.request.type == "session.new") co_await sendReply(newSession(item.request));
         else co_await sendAttachedHistory(item.request, item.live);
         if (pingPending()) co_await sendReply(peer->makePing());
-    } catch (...) { if (peer == source) disconnectPeer(); }
+    } catch (...) { disconnectPeer(source); }
     reattaching = false;
 }
 
@@ -830,9 +903,10 @@ asio::awaitable<nlohmann::json> Integration::switchImplementation(const Integrat
     providerConnection.restoreSelection(ProviderSelection{restored.provider, restored.model, restored.reasoning, restored.contextLimit});
     selectedMode = session->getInfo().mode;
     permissions->setMode(*selectedMode);
+    if (peer) peer->mode = *selectedMode;
     subscribe();
     try { co_await sendHistory(request); }
-    catch (...) { disconnectPeer(); throw; }
+    catch (...) { disconnectPeer(peer); throw; }
     co_return nullptr;
 }
 
@@ -845,9 +919,10 @@ asio::awaitable<nlohmann::json> Integration::navigateSession(const IntegrationRe
     const auto result = co_await session->navigate(request.type == "session.redo", request.anchor);
     permissions->setMode(session->getInfo().mode);
     selectedMode = session->getInfo().mode;
+    if (peer) peer->mode = *selectedMode;
     permissions->setManualActions(session->manualActions());
     try { co_await sendHistory(request, result.draft, {}, nullptr, result.warning); }
-    catch (...) { disconnectPeer(); throw; }
+    catch (...) { disconnectPeer(peer); throw; }
     co_return nullptr;
 }
 
@@ -857,6 +932,13 @@ asio::awaitable<nlohmann::json> Integration::forkSession(const IntegrationReques
     if (!btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before forking");
     auto fork = registry.createFork(*session, request.anchor);
     const auto id = fork->getInfo().id;
+    if (peers.size() > 1) {
+        fork.reset();
+        auto attach = request;
+        attach.type = "session.attach";
+        attach.sessionId = id;
+        co_return co_await attachSession(attach);
+    }
     auto lease = registry.claimAttachment(id, {}, peer ? peer->kind : "unknown");
     detachSession();
     session = std::move(fork);
@@ -865,7 +947,7 @@ asio::awaitable<nlohmann::json> Integration::forkSession(const IntegrationReques
         co_await prepareAttachment(id, peer && peer->isRemote(), {});
         permissions->setManualActions(session->manualActions());
         co_await sendAttachedHistory(request, false);
-    } catch (...) { disconnectPeer(); throw; }
+    } catch (...) { disconnectPeer(peer); throw; }
     co_return nullptr;
 }
 
@@ -918,9 +1000,9 @@ asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request
     co_await sendHistoryFrame(std::move(completed));
 }
 
-asio::awaitable<void> Integration::sendHistoryFrame(nlohmann::json frame) {
-    auto destination = peer;
-    if (!destination) co_return;
+asio::awaitable<void> Integration::sendHistoryFrame(nlohmann::json frame, std::shared_ptr<IntegrationPeer> destination) {
+    if (!destination) destination = peer;
+    if (!destination || destination->owner.lock().get() != this) co_return;
     if (reattaching && events->size() > 256)
         throw std::runtime_error("Too many updates accumulated during live attach");
     const auto limit = frame.contains("live") ? daemon_config::MAX_FRAME_BYTES : HistoryChunks::MAX_FRAME_BYTES;
@@ -1043,7 +1125,8 @@ asio::awaitable<bool> Integration::createSession(SessionInfo info, const std::st
     info.title = *title;
     session = registry.create(std::move(info));
     if (peer) attachment = registry.claimAttachment(session->getInfo().id, {}, peer->kind);
-    session->recordOpen(terminalSessionId);
+    if (peer && peer->launchWorkspace.empty()) peer->launchWorkspace = permissions->root();
+    session->recordOpen(peer ? peer->terminalSessionId : "");
     subscribe();
     co_return true;
 }
@@ -1116,7 +1199,8 @@ std::vector<Session::LoadedSkill> Integration::loadSkills(const IntegrationReque
         permissions->isConfigured() ? permissions->root() : std::filesystem::path(request.workspace);
     if (!workspace.is_absolute() || !std::filesystem::is_directory(workspace))
         throw std::invalid_argument("Session workspace must be an existing absolute directory");
-    const auto root = permissions->isConfigured() ? permissions->root() : std::filesystem::canonical(workspace);
+    const auto root = !request.queuedRoot.empty() ? request.queuedRoot : permissions->isConfigured() ?
+        configurationRoot(request.remoteSource.lock()) : std::filesystem::canonical(workspace);
     const auto relative = std::filesystem::weakly_canonical(workspace).lexically_relative(root);
     if ((!session || session->getInfo().configurationWorkspace.empty()) && (relative.empty() || *relative.begin() == ".."))
         throw std::invalid_argument("Skill is outside the integration workspace");
@@ -1125,6 +1209,19 @@ std::vector<Session::LoadedSkill> Integration::loadSkills(const IntegrationReque
     for (const auto& invocation : request.skills)
         loaded.push_back({invocation, catalog.load(invocation), catalog.displayArguments(invocation)});
     return loaded;
+}
+
+void Integration::selectSender(const IntegrationRequest& request) {
+    auto sender = request.remoteSource.lock();
+    const auto mode = request.messageMode.value_or(sender ? sender->mode : session->getInfo().mode);
+    selectedMode = mode;
+    if (sender && permissionOwner.lock() == sender) return;
+    // Never let one connection inherit another's "always" grants or local root.
+    // A daemon-queued follow-up can outlive its sender; use its captured root.
+    const auto root = request.queuedRoot.empty() ? configurationRoot(sender) : request.queuedRoot;
+    permissions->configure(root, mode, true);
+    permissionOwner = sender;
+    subscribe();
 }
 
 asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationRequest& request) {
@@ -1138,6 +1235,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (session && !session->getInfo().discussionId.empty() &&
         (request.saneRequest || (request.messageMode && *request.messageMode != ExecutionMode::SANE)))
         throw std::logic_error("Implement accepts ordinary Sane messages only");
+    if (session) selectSender(request);
     auto loadedSkills = loadSkills(request);
     if (!request.model.empty()) providerConnection.setModel(request.model);
     if (request.reasoning) providerConnection.setReasoning(*request.reasoning);
@@ -1149,7 +1247,10 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         registry.freezeImplementation(*session, *branch);
         implementation.reset();
     }
-    if (request.messageMode) selectedMode = *request.messageMode;
+    if (request.messageMode) {
+        selectedMode = *request.messageMode;
+        if (peer && request.queuedRoot.empty()) peer->mode = *request.messageMode;
+    }
     const auto startedAt = std::chrono::steady_clock::now();
     const bool created = !session;
     if (created) {
@@ -1186,6 +1287,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     permissions->setMode(mode);
     session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
         request.saneRequest, request.implementationRequest);
+    // A queued message already reserved its window at submission, not at automatic dispatch.
+    if (request.queuedRoot.empty()) registry.recordSend((discussion ? discussion : session)->getInfo().id, request.remoteSource);
     turnRequestId = request.requestId;
     turnCompleted = false;
     co_return nlohmann::json{{"type", created ? "session.created" : "message.accepted"},
@@ -1197,12 +1300,12 @@ void Integration::startReader() {
     source->owner = weak_from_this();
     asio::co_spawn(io, readRequests(source), [source](std::exception_ptr error) {
         auto self = source->owner.lock();
-        if (!self || (self->peer != source && self->incomingPeer != source)) return;
+        if (!self) return;
         if (error && !self->closing) {
             try { std::rethrow_exception(error); }
             catch (const std::exception& exception) { std::cerr << "[sosd] Client read error: " << exception.what() << '\n'; }
         }
-        self->disconnectPeer();
+        self->disconnectPeer(source);
     });
 }
 
@@ -1304,7 +1407,7 @@ asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bo
         }
         error = result.is_object() ? result.value("error", "Pending message was not sent") : "Pending message was not sent";
     }
-    if (!peer) registry.recoveredDrafts[next.sessionId] = {std::move(next.text), std::move(next.images), next.interpretCommands, error};
+    if (peers.empty()) registry.recoveredDrafts[next.sessionId] = {std::move(next.text), std::move(next.images), next.interpretCommands, error};
     reply["queueError"] = error;
     queuedMessage.reset();
 }
@@ -1316,7 +1419,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentEvent& 
         auto outcome = session->record(event);
         if (session->getInfo().lastUserMessageAt != previousSend)
             registry.publishSessionActivity(true);
-        if (event.type == AgentEventType::EXECUTION_COMPLETED && !queuedMessage && !peer && !incomingPeer)
+        if (event.type == AgentEventType::EXECUTION_COMPLETED && !queuedMessage && peers.empty())
             (discussion ? discussion : session)->recordUnseenCompletion();
         if (implementationExecuting && implementationRun) {
             auto activity = event.messages;
@@ -1368,7 +1471,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentEvent& 
         if (selectedMode) permissions->setMode(*selectedMode);
         if (queuedMessage) {
             co_await finishQueuedMessage(reply, event.type == AgentEventType::EXECUTION_COMPLETED);
-            if (reply.contains("queueError") && !peer && !incomingPeer && event.type == AgentEventType::EXECUTION_COMPLETED)
+            if (reply.contains("queueError") && peers.empty() && event.type == AgentEventType::EXECUTION_COMPLETED)
                 (discussion ? discussion : session)->recordUnseenCompletion();
         }
     }
@@ -1393,27 +1496,59 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
         if (!restored->hasServers && restored->errors.empty()) co_return nullptr;
         co_return nlohmann::json{{"type", "mcp.restored"}, {"errors", restored->errors}};
     }
-    if (std::holds_alternative<Ping>(event)) co_return pingPending() ? peer->makePing() : nlohmann::json(nullptr);
+    if (const auto* ping = std::get_if<Ping>(&event)) {
+        auto source = ping->source.lock();
+        if (source && source->owner.lock().get() == this && source->pingDue())
+            co_await sendTo(source, source->makePing());
+        co_return nullptr;
+    }
     if (std::holds_alternative<SessionsChanged>(event)) {
         sessionsChangedQueued = false;
         const bool catalogChanged = std::exchange(sessionCatalogChanged, false);
-        if (!peer || !peer->wantsSessionUpdates()) co_return nullptr;
         nlohmann::json update{{"type", "sessions.changed"}, {"activity", registry.sessionActivity()},
             {"catalogChanged", catalogChanged}};
-        if (catalogChanged) {
-            // A sidebar refresh must not terminate an unrelated conversation.
-            try {
-                update["sessions"] = listSessions();
-                if (update.dump().size() >= daemon_config::MAX_FRAME_BYTES) update.erase("sessions");
-            } catch (const std::exception&) { update.erase("sessions"); }
+        for (const auto clients = peers; const auto& client : clients) {
+            if (client->joining || !client->wantsSessionUpdates()) continue;
+            if (catalogChanged) {
+                // Terminal opening times belong only to the requesting terminal.
+                try {
+                    update["sessions"] = listSessions(*client);
+                    if (update.dump().size() >= daemon_config::MAX_FRAME_BYTES) update.erase("sessions");
+                } catch (const std::exception&) { update.erase("sessions"); }
+            }
+            co_await sendTo(client, update);
         }
-        co_return update;
+        co_return nullptr;
     }
     if (auto* request = std::get_if<IntegrationRequest>(&event)) {
-        if (!peer || request->remoteSource.lock() != peer) co_return nullptr;
+        auto source = request->remoteSource.lock();
+        if (!source || source->owner.lock().get() != this || source->joining) co_return nullptr;
+        peer = source;
+        const auto& type = request->type;
+        if (attachment && (type == "message.send" || type == "message.queue" || type == "btw.send" ||
+            type == "implementation.auto_plan" || type == "implementation.review" || type == "implementation.revision.review")) {
+            const auto wait = registry.sendWait(attachment->family, source);
+            if (wait.count() > 0) {
+                if (type == "message.send" && request->preparedAtIngress) preparingCancellation.reset();
+                co_return nlohmann::json{{"type", "request.failed"}, {"requestId", request->requestId},
+                    {"code", "send_cooldown"}, {"retryAfterMs", wait.count()},
+                    {"error", "Another integration just sent a message. Try again in " +
+                        std::to_string(std::chrono::ceil<std::chrono::seconds>(wait).count()) + "s."}};
+            }
+        }
+        // These commands replace the current view or connection, not just its messages.
+        const bool replace = type == "session.undo" || type == "session.redo" || type == "implementation.open" ||
+            type == "implementation.view" || type == "implementation.close" || type == "integration.configure" ||
+            (request->providerRequest && request->providerRequest->command == ProviderCommand::SELECT);
+        if (peers.size() > 1 && replace)
+            co_return nlohmann::json{{"type", "request.failed"}, {"requestId", request->requestId},
+                {"error", "Close this conversation in the other integrations before changing its view."}};
         if (!request->preparedAtIngress) prepareRequest(*request);
         registry.publishSessionActivity();
-        co_return co_await handleRequest(*request);
+        replacingView = replace;
+        auto reply = co_await handleRequest(*request);
+        replacingView = false;
+        co_return reply;
     }
     if (const auto* permission = std::get_if<PermissionEvent>(&event)) {
         if (implementationExecuting && permission->type == PermissionEventType::RESOLVED && permission->decision == PermissionDecision::NO) {
@@ -1442,15 +1577,53 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
 }
 
 asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
-    if (!reply.is_null()) {
-        const auto type = reply.value("type", "");
-        if (type == "session.updated" || type == "worktree.switched" ||
-            type == "execution.completed" || type == "execution.failed" || type == "execution.cancelled")
-            registry.publishSessionActivity(true);
+    if (reply.is_null()) co_return;
+    const auto type = reply.value("type", "");
+    if (type == "session.updated" || type == "worktree.switched" ||
+        type == "execution.completed" || type == "execution.failed" || type == "execution.cancelled")
+        registry.publishSessionActivity(true);
+    auto origin = peer;
+    if (peers.empty()) co_return;
+    if (peers.size() == 1 && peers.front() == origin) {
+        co_await sendTo(origin, std::move(reply));
+        co_return;
     }
-    auto destination = peer;
-    if (reply.is_null() || !destination) co_return;
-    if (reply["type"] != "sessions.changed") reply["info"] = runtimeInfo();
+    if (origin) co_await sendTo(origin, reply);
+
+    // Only session events cross connections. In particular never forward a
+    // request ID (two TUIs may use the same one), history read or auth reply.
+    if (type == "message.accepted") {
+        reply["turnRequestId"] = turnRequestId;
+    } else if (type == "message.queued" || type == "message.unqueued") {
+        reply["type"] = "message.queue_changed";
+        if (queuedMessage) reply["queued"] = queuedSnapshot();
+    } else if (type == "worktree.switched" || type == "model.selected" || type == "reasoning.updated") {
+        reply = {{"type", "session.updated"}};
+    } else if ((type == "recap.completed" || type == "compaction.completed") && !reply.value("automatic", false)) {
+        // A manual summary's progress and errors belong to its request. Only
+        // the saved result joins everyone's history.
+        reply["type"] = "harness.message_arrived";
+    } else if (type != "harness.message_arrived" && type != "provider.message_arrived" &&
+               type != "session.updated" && type != "session.renamed" && type != "permission.requested" &&
+               type != "permission.resolved" && type != "permission.dismissed" && type != "question.requested" &&
+               type != "bash_prompt.requested" && type != "question.answered" && type != "bash_prompt.answered" &&
+               type != "implementation.updated" && type != "btw.retry" && type != "execution.completed" &&
+               type != "execution.failed" && type != "execution.cancelled" && type != "execution.retry" &&
+               !(type.starts_with("compaction.") && reply.value("automatic", false))) {
+        co_return;
+    }
+    reply.erase("requestId");
+    for (const auto clients = peers; const auto& client : clients) {
+        if (client == origin || client->joining) continue;
+        if (type == "implementation.updated" && implementationRun)
+            reply["implementation"] = implementationRun->view(client->implementationSummaries);
+        co_await sendTo(client, reply);
+    }
+}
+
+asio::awaitable<void> Integration::sendTo(std::shared_ptr<IntegrationPeer> destination, nlohmann::json reply) {
+    if (destination->owner.lock().get() != this) co_return;
+    if (reply["type"] != "sessions.changed") reply["info"] = runtimeInfo(destination);
     if (reply["type"] == "implementation.diff" || reply["type"] == "implementation.version") {
         // Check the final envelope, including JSON escaping and the Unix newline.
         // An unavailable detail is a read error, not a transport failure.
@@ -1461,7 +1634,7 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
             {"error", "Historical detail cannot be sent within the frame limit"}};
     }
     try { co_await destination->send(std::move(reply)); }
-    catch (...) { if (peer == destination) disconnectPeer(); }
+    catch (...) { disconnectPeer(destination); }
 }
 
 asio::awaitable<void> Integration::run() {
@@ -1477,16 +1650,17 @@ asio::awaitable<void> Integration::run() {
         if (peer->isRemote()) restoreWorkspaceMcps(permissions->root());
         co_await sendReply({{"type", "daemon.ready"}, {"protocolVersion", daemon_config::PROTOCOL_VERSION}});
         if (peer) peer->start([ref = std::weak_ptr(peer)] {
-            if (auto source = ref.lock()) if (auto context = source->owner.lock()) context->events->push(Ping{});
+            if (auto source = ref.lock()) if (auto context = source->owner.lock()) context->events->push(Ping{source});
         }, [ref = std::weak_ptr(peer)] {
             if (auto source = ref.lock()) if (auto context = source->owner.lock()) {
                 std::cerr << "[sosd] Integration heartbeat timed out\n";
-                context->disconnectPeer();
+                context->disconnectPeer(source);
             }
         });
     }
-    while (peer || incomingPeer || (session && session->isExecuting()) || !btwRuns.empty() || !events->empty()) {
+    while (!peers.empty() || (session && session->isExecuting()) || !btwRuns.empty() || !events->empty()) {
         auto event = co_await events->receive();
+        if (!peer && !peers.empty() && !peers.front()->joining) peer = peers.front();
         auto reply = co_await dispatch(event);
         registry.publishSessionActivity();
         co_await sendReply(std::move(reply));

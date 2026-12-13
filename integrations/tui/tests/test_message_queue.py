@@ -49,6 +49,69 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
         self.app.handle_event({"type": "provider.message_arrived", "messages": [
             {"id": id, "role": "assistant", "content": content}]})
 
+    async def test_shared_turn_blocks_queue_and_send_without_losing_draft(self):
+        self.app.client.info["message_queue"] = True
+        self.app.busy = False
+        self.app.handle_event({"type": "message.accepted", "turnRequestId": "other-turn",
+                               "session": {"id": "s", "title": "Shared"}, "info": {"send_wait_ms": 10000}})
+        self.assertTrue(self.app.busy)
+        self.assertEqual(self.app.turn_request_id, "other-turn")
+        notice = self.app.query_one("#send-wait")
+        self.assertTrue(notice.display)
+        await self.enqueue("Keep typing")
+        self.assertIsNone(self.app.queued_message)
+        self.assertEqual(self.entry.text, "Keep typing")
+        self.app.handle_event({"type": "execution.completed", "info": {"send_wait_ms": 4000}})
+        await self.enqueue("Still editing")
+        self.assertFalse(self.entry.disabled)
+        self.assertEqual(self.entry.text, "Still editing")
+        self.app.client.send.assert_not_awaited()
+        with patch("sos_tui.app.monotonic", return_value=self.app.send_deadline):
+            self.app.update_send_wait()
+            self.assertFalse(notice.display)
+            await self.app.on_message_input_submitted(MessageInput.Submitted(self.entry.text))
+        self.app.client.send.assert_awaited_once()
+        self.assertEqual(self.app.client.send.call_args.args[0]["text"], "Still editing")
+
+    async def test_other_peer_queue_updates_are_not_local_submissions(self):
+        self.entry.text = "My draft"
+        self.app.handle_event({"type": "message.queue_changed", "sessionId": "s", "queued": {
+            "requestId": "follow-up", "text": "Shared pending", "images": [], "interpretCommands": True}})
+        await self.settle()
+        self.assertEqual(self.app.queued_message.queue_id, "follow-up")
+        self.app.handle_event({"type": "message.queue_changed", "sessionId": "s"})
+        await self.settle()
+        self.assertIsNone(self.app.queued_message)
+        self.assertEqual(self.entry.text, "My draft")
+        self.app.client.send.assert_not_awaited()
+
+    async def test_concurrent_queue_edit_restores_only_my_unsent_part(self):
+        self.app.client.info["message_queue"] = True
+        def revision(identifier, text):
+            self.app.handle_event({"type": "message.queue_changed", "sessionId": "s", "queued": {
+                "requestId": identifier, "text": text, "images": [], "interpretCommands": True}})
+        revision("first", "Pending")
+        await self.enqueue("My addition")
+        request = self.app.queued_message.queue_id
+        revision("other", "Pending\nTheir addition")
+        self.app.handle_event({"type": "request.failed", "code": "send_cooldown", "requestId": request,
+                               "info": {"send_wait_ms": 9900}})
+        self.assertEqual(self.entry.text, "My addition")
+        self.assertEqual(self.app.queued_message.text, "Pending\nTheir addition")
+
+    async def test_concurrent_send_with_the_same_id_preserves_draft_and_shared_turn(self):
+        self.app.busy = False
+        await self.enqueue("My message")
+        request = self.app.pending_request
+        self.assertIsNotNone(request)
+        self.entry.text = "Next draft"
+        self.app.handle_event({"type": "message.accepted", "turnRequestId": request,
+                               "session": {"id": "s", "title": "Shared"}, "info": {"send_wait_ms": 10000}})
+        self.app.handle_event({"type": "request.failed", "code": "send_cooldown", "requestId": request})
+        self.assertTrue(self.app.busy)
+        self.assertIsNone(self.app.pending_request)
+        self.assertEqual(self.entry.text, "My message\n\nNext draft")
+
     async def test_daemon_handoff_never_publishes_idle_or_resends(self):
         self.app.client.info["message_queue"] = True
         self.app.turn_request_id = "current"

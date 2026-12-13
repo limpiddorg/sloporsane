@@ -83,11 +83,12 @@ struct IntegrationRequest {
     bool invalidMcp = false; // Internal parse failure, never read from the wire.
     std::size_t remoteQueueCharge = 0;
     std::weak_ptr<IntegrationPeer> remoteSource;
+    std::filesystem::path queuedRoot; // Captured by the daemon, never from client JSON.
     bool preparedAtIngress = false;
 };
 void from_json(const nlohmann::json& json, IntegrationRequest& request);
 
-// Serial execution context; the attached transport is a replaceable peer.
+// One serial execution context per session family. Peers share its worker and mailbox.
 class Integration : public std::enable_shared_from_this<Integration> {
 public:
     using BtwProviderFactory = std::function<std::unique_ptr<Provider>(const ProviderSelection&)>;
@@ -105,7 +106,7 @@ public:
     asio::awaitable<void> run();
     ~Integration();
     void close();
-    bool isDetachedFamily(const std::string& family) const;
+    bool ownsFamily(const std::string& family) const;
     std::string workingSessionFamily() const;
     std::string waitingFor() const;
     void notifySessionsChanged(bool catalogChanged);
@@ -114,7 +115,7 @@ private:
     struct Disconnected {};
     struct SessionsChanged {};
     struct Reattach { std::weak_ptr<IntegrationPeer> source; IntegrationRequest request; bool live; };
-    struct Ping {};
+    struct Ping { std::weak_ptr<IntegrationPeer> source; };
     struct McpRestored { std::vector<std::string> errors; bool hasServers = false; };
     struct BtwRun {
         std::shared_ptr<Session> owner;
@@ -154,12 +155,14 @@ private:
     asio::awaitable<nlohmann::json> recordBtwEvent(const BtwEvent& event);
     asio::awaitable<void> acceptImplementationRevision(const IntegrationRequest& request);
     asio::awaitable<void> seedImplementationRevision();
-    asio::awaitable<void> sendBtw(const BtwConversation& branch, const std::string& sessionId);
+    asio::awaitable<void> sendBtw(const BtwConversation& branch, const std::string& sessionId, bool live = true);
     static asio::awaitable<void> readRequests(std::shared_ptr<IntegrationPeer> source);
     asio::awaitable<nlohmann::json> handle(const IntegrationRequest& request);
     void subscribe();
     void startReader();
-    void disconnectPeer();
+    void disconnectPeer(std::shared_ptr<IntegrationPeer> source);
+    void releasePeer(const std::shared_ptr<IntegrationPeer>& source);
+    void selectSender(const IntegrationRequest& request);
     void cancelClientOperations();
     void prepareRequest(IntegrationRequest& request);
     std::optional<IntegrationRequest> queuedMessage;
@@ -167,12 +170,14 @@ private:
     bool turnCompleted = false;
     asio::awaitable<void> finishQueuedMessage(nlohmann::json& reply, bool success);
     bool pingPending() const { return peer && peer->pingDue(); }
-    nlohmann::json runtimeInfo() const;
+    nlohmann::json runtimeInfo(const std::shared_ptr<IntegrationPeer>& destination = {}) const;
+    nlohmann::json queuedSnapshot() const;
     mutable nlohmann::json skillInfo = {{"skills", nlohmann::json::array()}, {"skill_errors", nlohmann::json::array()}};
     asio::awaitable<nlohmann::json> dispatch(Event& event);
     asio::awaitable<nlohmann::json> handleRequest(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> recordAgentEvent(const AgentEvent& event);
     asio::awaitable<void> sendReply(nlohmann::json reply);
+    asio::awaitable<void> sendTo(std::shared_ptr<IntegrationPeer> destination, nlohmann::json reply);
     asio::awaitable<nlohmann::json> handleProvider(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleMcp(const IntegrationRequest& request);
     asio::awaitable<void> reportMcpRestoration(std::shared_future<void> restoration, std::filesystem::path workspace);
@@ -190,7 +195,7 @@ private:
     nlohmann::json newSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> attachSession(const IntegrationRequest& request);
     asio::awaitable<void> prepareAttachment(const std::string& sessionId, bool remote, core::CancellationCheck cancelled);
-    void handoffPeer(Integration& target, std::shared_ptr<const SessionRegistry::Attachment> lease,
+    void handoffPeer(Integration& target, std::shared_ptr<SessionRegistry::Attachment> lease,
         const IntegrationRequest& request, bool live);
     asio::awaitable<void> sendAttachedHistory(const IntegrationRequest& request, bool live);
     asio::awaitable<void> restorePeer(const Reattach& request);
@@ -198,7 +203,8 @@ private:
     asio::awaitable<nlohmann::json> handleImplementation(const IntegrationRequest& request);
     asio::awaitable<void> prepareImplementationCheckout();
     asio::awaitable<void> importImplementationStep(std::size_t step, const TurnSnapshot& boundary);
-    std::filesystem::path executionPermissionRoot() const;
+    std::filesystem::path configurationRoot(const std::shared_ptr<IntegrationPeer>& source) const;
+    std::filesystem::path executionPermissionRoot(const std::shared_ptr<IntegrationPeer>& source = {}) const;
     asio::awaitable<nlohmann::json> startImplementationStep();
     void configureImplementationEvidence(const ImplementationRun& run);
     asio::awaitable<void> finishImplementationStep(const AgentEvent& event);
@@ -215,7 +221,7 @@ private:
         std::shared_ptr<Session> source = {}, nlohmann::json live = nullptr, const std::string& navigationWarning = {});
     asio::awaitable<nlohmann::json> navigateSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> forkSession(const IntegrationRequest& request);
-    asio::awaitable<void> sendHistoryFrame(nlohmann::json frame);
+    asio::awaitable<void> sendHistoryFrame(nlohmann::json frame, std::shared_ptr<IntegrationPeer> destination = {});
     asio::awaitable<nlohmann::json> nextReasoningEffort(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> listReasoningLevels(const IntegrationRequest& request);
     nlohmann::json setReasoningLevel(const IntegrationRequest& request);
@@ -236,18 +242,20 @@ private:
     void requireIdleSession() const;
     asio::awaitable<void> stopExecution();
     void saveSession();
-    nlohmann::json listSessions() const;
+    nlohmann::json listSessions(const IntegrationPeer& destination) const;
     void detachSession();
     void resetConversationDefaults();
     void applyCurrentSelection();
 
     asio::io_context& io;
-    std::shared_ptr<IntegrationPeer> peer;
-    std::shared_ptr<IntegrationPeer> incomingPeer;
-    std::shared_ptr<const SessionRegistry::Attachment> attachment;
+    std::vector<std::shared_ptr<IntegrationPeer>> peers;
+    std::shared_ptr<IntegrationPeer> peer; // Current request's destination, never replaced during a suspended write.
+    std::weak_ptr<IntegrationPeer> permissionOwner;
+    std::shared_ptr<SessionRegistry::Attachment> attachment;
+    std::weak_ptr<IntegrationPeer> providerAuthOwner, mcpAuthOwner;
     bool sessionsChangedQueued = false;
     bool sessionCatalogChanged = false;
-    std::shared_ptr<const SessionRegistry::Attachment> incomingAttachment;
+    bool replacingView = false;
     bool reattaching = false;
     nlohmann::json pendingPermission = nullptr, pendingQuestion = nullptr;
     std::size_t queuedRemoteRequestBytes = 0;
@@ -256,7 +264,6 @@ private:
     ReasoningEffortsLoader reasoningEffortsLoader;
     std::map<std::string, std::vector<std::string>> reasoningLevels;
     std::shared_ptr<Session> session;
-    std::string terminalSessionId;
     std::shared_ptr<AsyncQueue<Event>> events;
     std::shared_ptr<PermissionManager> permissions;
     std::optional<ExecutionMode> selectedMode;

@@ -39,7 +39,7 @@ nlohmann::json readWorkspaceChunk(const std::filesystem::path& root, const std::
 
 asio::awaitable<nlohmann::json> Integration::workspaceFile(const IntegrationRequest& request) {
     if (!session || session->getInfo().id != request.sessionId || session->getInfo().frozen ||
-        !session->getInfo().discussionId.empty() || !pendingWorkspace.empty() || currentWorkspace() != executionPermissionRoot())
+        !session->getInfo().discussionId.empty() || !pendingWorkspace.empty() || currentWorkspace() != executionPermissionRoot(peer))
         throw std::invalid_argument("No current workspace for this session");
     auto job = std::async(std::launch::async, readWorkspaceChunk, currentWorkspace(), request.repositoryPath, request.fileOffset);
     co_await awaitFuture(job);

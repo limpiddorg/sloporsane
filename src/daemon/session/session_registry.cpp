@@ -412,14 +412,30 @@ void SessionRegistry::closeExecutions() {
     for (const auto& [key, context] : executions) context->close();
 }
 
-std::shared_ptr<Integration> SessionRegistry::detachedExecution(const std::string& family, const Integration* exclude) const {
+std::shared_ptr<Integration> SessionRegistry::sessionExecution(const std::string& sessionId, const Integration* exclude) const {
+    const auto info = inspect(sessionId);
+    const auto& family = info.discussionId.empty() ? info.id : info.discussionId;
     for (const auto& [key, context] : executions)
-        if (key != exclude && context->isDetachedFamily(family)) return context;
+        if (key != exclude && context->ownsFamily(family)) return context;
     return {};
 }
 
-std::shared_ptr<const SessionRegistry::Attachment> SessionRegistry::claimAttachment(const std::string& sessionId,
-    const std::shared_ptr<const Attachment>& current, const std::string& integrationKind) {
+void SessionRegistry::recordSend(const std::string& family, const std::weak_ptr<IntegrationPeer>& sender, Clock::time_point now) {
+    // Keep the remaining delay across a detach, without retaining a connection or session.
+    std::erase_if(sendWindows, [now](const auto& entry) { return entry.second.until <= now; });
+    sendWindows[family] = {sender, now + daemon_config::SESSION_SEND_WINDOW};
+}
+
+std::chrono::milliseconds SessionRegistry::sendWait(const std::string& family,
+    const std::shared_ptr<IntegrationPeer>& sender, Clock::time_point now) const {
+    const auto it = sendWindows.find(family);
+    if (it == sendWindows.end() || now >= it->second.until || (sender && it->second.sender.lock() == sender))
+        return std::chrono::milliseconds::zero();
+    return std::chrono::ceil<std::chrono::milliseconds>(it->second.until - now);
+}
+
+std::shared_ptr<SessionRegistry::Attachment> SessionRegistry::claimAttachment(const std::string& sessionId,
+    const std::shared_ptr<Attachment>& current, const std::string& integrationKind) {
     const auto info = inspect(sessionId);
     const auto& family = info.discussionId.empty() ? info.id : info.discussionId;
     std::erase_if(attachments, [](const auto& value) { return value.second.expired(); });
@@ -428,7 +444,7 @@ std::shared_ptr<const SessionRegistry::Attachment> SessionRegistry::claimAttachm
         if (existing == current) return existing;
         throw std::logic_error("Session is already attached to an integration");
     }
-    auto lease = std::make_shared<const Attachment>(Attachment{family, integrationKind});
+    auto lease = std::make_shared<Attachment>(Attachment{family, integrationKind});
     slot = lease;
     publishSessionActivity();
     return lease;

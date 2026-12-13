@@ -19,9 +19,13 @@ Both transports use the same session inventory and protocol. The Unix socket is
 still available to the daemon user, for example `sos --socket /run/sos/sosd.sock`
 on the server. Losing a WebSocket client does not cancel its accepted work or
 approve a pending action. Detached work is still cancelled on daemon shutdown.
-While a detached execution remains live, another integration can attach to it
-and retrieve its current state, including any approval still awaiting a reply.
-Only one integration can hold the attachment. Use `/daemon` (or F2) in the TUI
+Local and remote clients can open the same session simultaneously. Each sees
+the conversation, Activity and pending decisions live. After one client sends
+or queues a message, the others can keep typing but must wait 10 seconds to
+send. Another submission by the sender restarts the countdown. Closing that
+client does not shorten it.
+
+Use `/daemon` (or F2) in the TUI
 to choose Local, enter a Remote URL and token, or retry the last successful
 target. A new TUI opens without a session, even when it reconnects to the saved
 daemon. Send a message to start a new conversation or use `/resume` for an
@@ -29,8 +33,8 @@ existing session. You can use `/resume` during a turn: selecting another session
 leaves the previous turn running on the daemon and keeps the same connection.
 A pending approval still waits for your reply. Return with `/resume` to see the
 same Activity and pending decisions, or the result if the turn finished. Failed
-or cancelled accepted turns are marked in history. Unix mode continues to cancel
-active work on disconnect. Remote mode never starts a local daemon.
+or cancelled accepted turns are marked in history. Remote mode never starts a
+local daemon.
 
 ## Use from another host
 
@@ -41,10 +45,8 @@ active work on disconnect. Remote mode never starts a local daemon.
    choose **Remote**. The client verifies the certificate using its trust store.
 3. Run `/resume` to open an existing session, or send a message (after `/new`
    if another session is open) to start in the daemon's configured workspace.
-4. Start a turn, then use `/resume` to switch to another session or close the
-   client. Use `/resume` again, from the same client or another one, to return
-   after the old attachment has been released. If another client still holds
-   it, wait for that client to switch, close, or time out; there is no forced takeover.
+4. Start a turn and open the same session with `/resume` from another client.
+   Switching sessions or closing one client leaves the others connected.
 
 Switching daemons does not move sessions or files. Repositories, tools,
 worktrees, configuration, and provider/MCP credentials remain on the daemon

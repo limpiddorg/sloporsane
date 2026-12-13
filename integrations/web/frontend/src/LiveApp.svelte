@@ -83,6 +83,15 @@
   let error = $state('');
   let busy = $state(false);
   let sending = $state(false);
+  let sendWait = $state(0);
+  $effect(() => {
+    const deadline = live.sendDeadline;
+    const refresh = () => { sendWait = Math.max(0, Math.ceil((deadline - performance.now()) / 1000)); };
+    refresh();
+    if (!deadline || deadline <= performance.now()) return;
+    const timer = setInterval(() => { refresh(); if (!sendWait) clearInterval(timer); }, 100);
+    return () => clearInterval(timer);
+  });
   let switchingSession = $state(false);
   let departingActivity = $state.raw<(typeof live.sessionActivity)[string] | undefined>();
   let workspaceRoot: HTMLDivElement;
@@ -154,7 +163,7 @@
   });
   let generating = $derived(!frozenDiscussion && !archived && !page.hasNewer && live.connected && !live.restoring &&
     (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question && !waiting.length);
-  let canSend = $derived(ready && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
+  let canSend = $derived(ready && !sendWait && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
@@ -192,12 +201,13 @@
     start();
     updates.resume(); void updates.poll();
     const unsubscribe = connection.subscribe(event => {
-      if (event.type === 'session.attached' && event.sessionId === composerSession && event.live) {
-        const pending = event.live.queued ?? event.live.draft;
+      const snapshot = event.type === 'message.queue_changed' ? event : event.type === 'session.attached' ? event.live : null;
+      if (snapshot && event.sessionId === composerSession) {
+        const pending = snapshot.queued ?? snapshot.draft;
         if (pending) {
           const draft = restoredDraft({ role: 'user', content: [{ type: 'text', text: pending.text }], images: pending.images });
           composer.queued = { ...draft, literal: !pending.interpretCommands, queueId: pending.requestId };
-          if (event.live.draft) { restoreQueued(); error = pending.error || ''; }
+          if (snapshot.draft) { restoreQueued(); error = pending.error || ''; }
         } else if (composer.queued?.queueId) composer.queued = null;
       }
       if (event.continued) { composer.queued = null; queuedReady = false; }
@@ -743,7 +753,7 @@
         <div class="recent-session-row" class:departing={openElsewhere && activity === departingActivity}
           data-activity={waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : undefined}>
           <button class="recent-session" class:open-elsewhere={openElsewhere}
-            disabled={!canSwitch || readingFiles || openElsewhere} title={[session.title, description].filter(Boolean).join(' · ')}
+            disabled={!canSwitch || readingFiles || (openElsewhere && !live.info.shared_sessions)} title={[session.title, description].filter(Boolean).join(' · ')}
             aria-describedby={description ? `session-status-${session.id}` : undefined}
             aria-current={current ? 'page' : undefined}
             onclick={() => current ? sidebarOpen = false : navigate(session.id)}>
@@ -897,6 +907,7 @@
   {/if}
 {/snippet}
 {#snippet implementationStatus()}
+  {#if sendWait}<div class="secondary" role="status">Another integration sent a message. Send in {sendWait}s.</div>{/if}
   <UpdateStatus state={update} onstart={() => { if (!composer.queued?.queueId) restoreQueued(); void updates.start(live.session?.id); }} onreload={reloadUpdate} />
   {#if implementing && live.implementation && tab === 'implement' && (live.retry || waiting.length)}<StatusBox>{#if live.retry}<RetryStatus retry={live.retry} />{:else}{#each waiting as item}<WaitStatus status={item.arguments?.status || 'Waiting for external operation'} />{/each}{/if}</StatusBox>{/if}
    {#if !live.connected && !updateBlocked}

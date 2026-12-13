@@ -263,20 +263,23 @@ Refreshing a page **does not close the Unix connection**. The server
 continues consuming events and answering heartbeats. Reconnect restores a
 read-only `session.history` snapshot plus pending permissions/questions and
 implementation state, summary progress, retry countdown and active authorization
-links. It never uses `session.attach` on that existing connection,
-which would cancel active Unix execution. No disconnected mutation is replayed.
+links. When a follow-up is pending, the bridge uses `session.attach` to retrieve
+the current queue without resending it. No disconnected mutation is replayed.
 If the daemon/server itself was lost, inspect the saved session before retrying an
 unacknowledged request: its outcome may be unknown.
 
 Only one browser socket may control a tab integration. A duplicate tab ID is
-rejected rather than stealing it. Independent tabs have independent connections;
-the daemon's single-owner attachment lease prevents two clients from attaching
-the same conversation. **Ctrl+Q** offers to close this Unix integration and
-can cancel its work, without affecting other clients. Server shutdown closes all
+rejected rather than stealing it. Independent tabs and terminals can open the same
+conversation from the sidebar or `/resume`. They see messages, Activity and the
+pending follow-up live. After a send or queue submission, other connections see a
+10-second countdown and can keep editing their own drafts. The sender can submit
+again, restarting the countdown. Reloading a tab does not restart the timer.
+
+**Ctrl+Q** offers to close just this integration. Server shutdown closes all
 its integrations but never kills the shared daemon process. Leaving a connected
 page asks for native confirmation, then requests release: the server keeps the
 integration for a 10-second grace period so a reload of the same tab resumes it,
-otherwise it is released and its work can be cancelled. A socket loss or crash
+otherwise it is released. Accepted turns continue on the daemon. A socket loss or crash
 without that unload notification retains the integration until explicit release
 or server shutdown, with a limit of 32 retained integrations.
 
@@ -354,7 +357,7 @@ draft isolation and the production syntax worker. It also covers
 the shared settings modal, keyboard/focus behavior, ordered
 model selection, empty/unavailable catalogs, saved sessions, pagination, unsafe text, rejected drafts,
 worktree creation/switch/deletion with dirty-file protection, undo/redo conflicts
-and restoration without model calls, refresh without replay, competing ownership, independent release, Objective Plan
+and restoration without model calls, refresh without replay, independent release, Objective Plan
 publication, planning, isolated construction, permission restoration after reload,
 read-only review, human import and return to Discussion. It asserts that the
 source file is absent after technical completion and present only after human

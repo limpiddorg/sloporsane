@@ -417,11 +417,30 @@ TEST_F(SessionTest, RemoteBrowserCallbacksRequireLocalIntegration) {
     }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), {}, {}, {}, true);
 }
 
-TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
+TEST_F(SessionTest, SendWindowTracksConnectionNotKindAndExpiresAtTenSeconds) {
+    asio::io_context io;
+    SessionRegistry registry(directory / "sessions", factory());
+    auto first = std::make_shared<IntegrationPeer>(io.get_executor(), nullptr, IntegrationHealthSettings{});
+    auto second = std::make_shared<IntegrationPeer>(io.get_executor(), nullptr, IntegrationHealthSettings{});
+    using namespace std::chrono_literals;
+    const auto now = SessionRegistry::Clock::now();
+    registry.recordSend("one", first, now);
+    EXPECT_EQ(registry.sendWait("one", first, now), 0ms);
+    EXPECT_EQ(registry.sendWait("one", second, now), 10s);
+    EXPECT_EQ(registry.sendWait("two", second, now), 0ms);
+    registry.recordSend("one", first, now + 5s);
+    first.reset();
+    EXPECT_EQ(registry.sendWait("one", second, now + 10s), 5s);
+    EXPECT_EQ(registry.sendWait("one", second, now + 15s - 1us), 1ms);
+    EXPECT_EQ(registry.sendWait("one", second, now + 15s), 0ms);
+}
+
+TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently) {
     asio::io_context io;
     const auto target = directory / "reattached.txt";
     provider->respond = [target](const json&, std::size_t call) {
-        if (call > 1) return reply("finished", "Completed through the new attachment");
+        if (call == 1) return reply("shared", "One shared answer");
+        if (call > 2) return reply("finished", "Completed through the new attachment");
         auto response = reply("reattach-permission", "Assistant text between Activity groups");
         auto& output = response.at("output");
         output.insert(output.begin(), json{
@@ -437,7 +456,11 @@ TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
         return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), info.model, std::move(tools),
             ToolContext{info.workspace, info.workspace}, info.reasoning);
     });
-    const auto id = registry.create(info())->getInfo().id;
+    auto shared = info();
+    shared.workspace = fs::canonical(directory) / "shared";
+    fs::create_directory(shared.workspace);
+    std::ofstream(shared.workspace / "note.txt") << "note";
+    const auto id = registry.create(shared)->getInfo().id;
     const auto other = registry.create(info())->getInfo().id;
     ServerSocket server(io, directory / "lease.sock");
     server.listen();
@@ -475,12 +498,54 @@ TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
             }
         };
         co_await local.send({{"type", "session.attach"}, {"sessionId", id}});
+        co_await remote.send({{"type", "session.attach"}, {"sessionId", id}});
         EXPECT_EQ((co_await receiveEvent(local)).at("type"), "session.attached");
         co_await activityEvent(id, "web", false);
-        co_await remote.send({{"type", "session.attach"}, {"sessionId", id}});
-        EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "request.failed");
-        co_await remote.send({{"type", "session.attach"}, {"sessionId", other}});
         EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "session.attached");
+        // A remote viewer uses the saved workspace, not the local sender's launch root.
+        co_await remote.send({{"type", "workspace.file"}, {"sessionId", id}, {"path", "note.txt"}, {"offset", 0}, {"requestId", "private"}});
+        EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "workspace.file_chunk");
+        co_await remote.send({{"type", "mode.set"}, {"mode", "slop"}, {"requestId", "private"}});
+        EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "mode.updated");
+        co_await local.send({{"type", "message.send"}, {"requestId", "1"}, {"text", "Shared question"}});
+        for (auto* client : {&local, &remote}) {
+            bool accepted = false, user = false, answer = false;
+            for (;;) {
+                const auto event = co_await receiveEvent(*client);
+                EXPECT_NE(event.value("requestId", ""), "private");
+                if (event.at("type") == "message.accepted") {
+                    accepted = true;
+                    EXPECT_EQ(event.at("session").at("mode"), "sane");
+                    EXPECT_EQ(event.contains("requestId"), client == &local);
+                    if (client == &remote) EXPECT_EQ(event.at("turnRequestId"), "1");
+                    EXPECT_EQ(event.at("info").at("send_wait_ms") > 0, client == &remote);
+                }
+                if (event.contains("messages")) {
+                    user |= event.at("messages").dump().contains("Shared question");
+                    answer |= event.at("messages").dump().contains("One shared answer");
+                }
+                if (event.at("type") == "execution.completed") break;
+                EXPECT_NE(event.at("type"), "request.failed") << event.dump();
+            }
+            EXPECT_TRUE(accepted && user && answer);
+        }
+        EXPECT_EQ(provider->inputs.size(), 1u);
+        for (const auto* type : {"message.send", "message.queue", "btw.send"}) {
+            co_await remote.send({{"type", type}, {"requestId", "1"}, {"sessionId", id}, {"text", "Not yet"}});
+            const auto blocked = co_await receiveEvent(remote);
+            EXPECT_EQ(blocked.at("code"), "send_cooldown");
+            EXPECT_GT(blocked.at("retryAfterMs"), 0);
+            EXPECT_LE(blocked.at("retryAfterMs"), 10000);
+        }
+        EXPECT_EQ(provider->inputs.size(), 1u);
+        co_await remote.send({{"type", "session.attach"}, {"sessionId", id}});
+        const auto refreshed = co_await receiveEvent(remote);
+        EXPECT_EQ(refreshed.at("type"), "session.attached");
+        EXPECT_GT(refreshed.at("info").at("send_wait_ms"), 0);
+        co_await remote.send({{"type", "session.attach"}, {"sessionId", other}});
+        const auto switched = co_await receiveEvent(remote);
+        EXPECT_EQ(switched.at("type"), "session.attached");
+        EXPECT_EQ(switched.at("info").at("send_wait_ms"), 0);
         co_await activityEvent(other, "unknown", false);
         co_await remote.send({{"type", "mode.set"}, {"mode", "slop"}});
         co_await receiveEvent(remote);
@@ -6167,13 +6232,17 @@ TEST_F(SessionTest, DisconnectKeepsSessionReservedUntilTurnFinishes) {
     }, asio::use_future);
     // Preparation and disconnect detection both need the event loop to keep running.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto detached = [&] {
+        const auto activity = registry.sessionActivity();
+        return activity.contains(id) && activity.at(id).at("openedBy").is_null() && activity.at(id).at("working");
+    };
     while (std::chrono::steady_clock::now() < deadline) {
         io.run_for(std::chrono::milliseconds(5));
-        if (!id.empty() && registry.detachedExecution(id, nullptr)) break;
+        if (detached()) break;
     }
     const bool started = entered.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     EXPECT_TRUE(started);
-    EXPECT_TRUE(registry.detachedExecution(id, nullptr));
+    EXPECT_TRUE(detached());
     if (started) EXPECT_FALSE(activeProvider->cancellationRequested());
     EXPECT_EQ(run.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
     if (!id.empty()) EXPECT_THROW(registry.load(id), std::logic_error);
@@ -6354,6 +6423,13 @@ TEST_F(SessionTest, IntegrationCreatesLazilyDrainsEventsAndCanReattach) {
                 EXPECT_EQ(switched->at("session").at("title"), "Another session");
                 co_await client.send({{"type", "session.attach"}, {"sessionId", id}});
                 EXPECT_EQ((co_await receiveReply(client))->at("session").at("id"), id);
+                // This is a new connection, even though the previous one closed.
+                const auto beforeBlockedSend = constructed;
+                co_await client.send({{"type", "message.send"}, {"text", "Too soon"}});
+                const auto blocked = co_await client.receive();
+                EXPECT_EQ(blocked->at("code"), "send_cooldown");
+                EXPECT_EQ(constructed, beforeBlockedSend);
+                registry.recordSend(id, {}, SessionRegistry::Clock::now() - daemon_config::SESSION_SEND_WINDOW);
                 co_await client.send({{"type", "message.send"}, {"text", "Follow-up"}});
                 EXPECT_EQ((co_await client.receive())->at("type"), "execution.preparing");
                 const auto accepted = co_await client.receive();
