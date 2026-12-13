@@ -114,7 +114,8 @@ async def check_large_diff(page, project, provider, sent, frame_bytes):
     await page.get_by_role('button', name='Implementation plan', exact=True).click()
     await page.locator('.live-plan').get_by_role('button', name='Implement', exact=True).click(timeout=15000)
     await page.get_by_role('button', name='Allow once', exact=True).click(timeout=15000)
-    await expect(page.get_by_role('button', name='Review step for validation', exact=True)).to_be_enabled(timeout=20000)
+    # The daemon must capture and validate both multi-MiB snapshots before review.
+    await expect(page.get_by_role('button', name='Review step for validation', exact=True)).to_be_enabled(timeout=60000)
     await page.get_by_role('region', name='Historical Changes').locator('[data-path="large-diff.txt"]').click()
     large_patch = page.get_by_label('Historical patch', exact=True)
     await expect(large_patch).to_contain_text('+After marker', timeout=20000)

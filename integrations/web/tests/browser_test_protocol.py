@@ -531,7 +531,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'provider.message_arrived', 'messages': [live]})
         conversation = self.page.locator('.discussion-column .conversation')
         footer = conversation.locator('.message-footer')
-        await expect(conversation.locator('.live-activity')).to_be_visible()
+        await expect(conversation.locator('[data-message-id="reply/before-reply"] .live-activity')).to_be_visible()
         await expect(footer).to_have_count(1)
         await expect(conversation.locator('[data-message-id="reply"] .message-footer')).to_have_text('Example model · medium · 1m 5s')
         self.history_records = [{'id': 'saved', 'role': 'activity', 'content': [], 'count': 1, 'metadata': metadata}, reply]
