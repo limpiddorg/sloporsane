@@ -433,7 +433,7 @@ test('lost background reads preserve the WebSocket diagnosis and never replay a 
   assert.match(connection.state.error, /Invalid or incomplete daemon history/);
 });
 
-function reconnectingConnection(t) {
+function reconnectingConnection(t, savedSession = '') {
   const previous = { WebSocket: globalThis.WebSocket, location: globalThis.location };
   const sockets = [];
   class Socket {
@@ -452,7 +452,7 @@ function reconnectingConnection(t) {
   t.mock.method(Math, 'random', () => 0.5);
   const connection = new DaemonConnection(() => {});
   t.after(() => { connection.close(); Object.assign(globalThis, previous); });
-  connection.connect('same-tab');
+  connection.connect('same-tab', false, savedSession);
   return { connection, sockets };
 }
 
@@ -559,6 +559,7 @@ test('explicit release, unload, disposal, normal and terminal closes do not reco
     if (typeof action === 'string') connection[action](); else socket.end(action);
     socket.end();
     const count = sockets.length;
+    connection.foreground();
     t.mock.timers.tick(120000);
     assert.equal(sockets.length, count, String(action));
     assert.equal(connection.state.reconnecting, false);
@@ -596,27 +597,71 @@ test('implementation restoration waits for current review state before enabling 
   assert.equal(connection.state.restoring, false);
 });
 
-test('a lost server attachment preserves history but requires explicit resume with no mutation replay', async t => {
+test('foreground checks a seemingly open socket once and replaces a silent one', t => {
+  const { connection, sockets } = reconnectingConnection(t);
+  const socket = sockets[0];
+  restoreSnapshot(socket)();
+  connection.foreground(); connection.foreground();
+  assert.deepEqual(socket.sent.map(item => item.type), ['session.list', 'btw.list', 'session.list']);
+  socket.emit({ type: 'session.listed', requestId: socket.sent.at(-1).requestId, sessions: [] });
+  t.mock.timers.tick(6000);
+  assert.equal(sockets.length, 1);
+  connection.foreground();
+  t.mock.timers.tick(5000);
+  assert.equal(connection.state.reconnecting, true);
+  assert.equal(socket.readyState, 3);
+  t.mock.timers.tick(750);
+  assert.equal(sockets.length, 2);
+  assert.equal(sockets[1].url, socket.url);
+});
+
+test('foreground skips the retry delay and reattaches once without replaying mutations', async t => {
   const { connection, sockets } = reconnectingConnection(t);
   restoreSnapshot(sockets[0])();
-  sockets[0].end(); t.mock.timers.tick(750);
+  const pending = connection.request('message.send', { text: 'only once' });
+  sockets[0].end();
+  await assert.rejects(pending, /outcome may be unknown/);
+  connection.foreground(); connection.foreground();
   const socket = sockets[1];
   socket.emit({ type: 'daemon.ready', protocolVersion: 7, info: {}, live: {} });
+  connection.foreground(); t.mock.timers.tick(750);
+  assert.equal(sockets.length, 2);
   assert.deepEqual(connection.state.messages, [record]);
   assert.equal(connection.state.session.id, 's');
-  assert.equal(connection.state.sessionLost, true);
+  assert.equal(connection.state.sessionLost, false);
   assert.equal(connection.state.restoring, true);
-  assert.deepEqual(socket.sent.map(item => item.type), ['session.list']);
+  assert.deepEqual(socket.sent.map(item => item.type), ['session.list', 'session.attach']);
+  assert.equal(socket.sent.at(-1).sessionId, 's');
   await assert.rejects(connection.request('message.send', { text: 'do not start elsewhere' }), /session to be restored/);
-  const resume = connection.request('session.attach', { sessionId: 's' });
   const start = { ...header, requestId: socket.sent.at(-1).requestId };
   socket.emit({ ...start, type: 'session.attach_started' });
   socket.emit({ ...chunk, requestId: start.requestId });
-  socket.emit({ ...start, type: 'session.attached', live: { executing: false } });
-  await resume;
+  assert.equal(connection.state.restoring, true);
+  socket.emit({ ...start, type: 'session.attached', live: { executing: true, permission: { permissionId: 'new' } } });
   assert.equal(connection.state.sessionLost, false);
   assert.equal(connection.state.restoring, false);
-  assert.equal(connection.state.running, false);
+  assert.equal(connection.state.running, true);
+  assert.equal(connection.state.permission.permissionId, 'new');
+  assert.deepEqual(socket.sent.map(item => item.type), ['session.list', 'session.attach', 'btw.list']);
+});
+
+test('a retained server attachment overrides the saved session and reset forgets it', t => {
+  const { connection, sockets } = reconnectingConnection(t, 'a'.repeat(32));
+  restoreSnapshot(sockets[0])();
+  assert.equal(connection.state.session.id, 's');
+  sockets[0].emit({ type: 'session.reset', info: {} });
+  sockets[0].end(); connection.foreground();
+  sockets[1].emit({ type: 'daemon.ready', protocolVersion: 7 });
+  assert.equal(connection.state.session, null);
+  assert.equal(connection.state.restoring, false);
+  assert.ok(sockets.every(socket => !socket.sent.some(item => item.type === 'session.attach')));
+});
+
+test('invalid saved session metadata never becomes an attachment request', t => {
+  const { connection, sockets } = reconnectingConnection(t, 'not-a-session-id');
+  sockets[0].emit({ type: 'daemon.ready', protocolVersion: 7 });
+  assert.equal(connection.state.restoring, false);
+  assert.deepEqual(sockets[0].sent.map(item => item.type), ['session.list']);
 });
 
 test('brief handshakes do not reset backoff and pagehide cancels a queued retry', t => {

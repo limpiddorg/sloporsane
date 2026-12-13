@@ -873,38 +873,85 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.keyboard.press('Control+q')
         await page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
         await expect(page.get_by_role('button', name='Reconnect', exact=True)).to_be_enabled()
+        await page.evaluate('''() => {
+            window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+            window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+            document.dispatchEvent(new Event('visibilitychange'));
+        }''')
         await page.clock.run_for(60000)
         self.assertEqual(await page.evaluate('testSockets.length'), 1)
         self.assertEqual(len(self.writers), 1)
         await page.get_by_role('button', name='Reconnect', exact=True).click()
         await expect(page.get_by_label('Discussion draft', exact=True)).to_be_enabled()
         self.assertEqual(len(self.writers), 2)
+        self.assertFalse(any(item['type'] == 'session.attach' for item in self.requests))
         await self.emit({'type': 'session.history_chunk', 'requestId': 'missing-transfer'}, self.writers[-1])
         await expect(page.get_by_text('Invalid or incomplete daemon history', exact=False)).to_be_visible()
         await page.clock.run_for(60000)
         self.assertEqual(await page.evaluate('testSockets.length'), 2)
         await expect(page.get_by_label('Discussion draft', exact=True)).to_be_disabled()
 
-    async def test_lost_server_attachment_requires_explicit_resume_and_keeps_draft(self):
-        await self.observe_browser_socket()
+    async def lose_background_attachment(self):
+        await self.page.evaluate("Object.defineProperty(document, 'hidden', {value: true, configurable: true})")
+        self.writers[0].close()
+        await self.writers[0].wait_closed()
+        await expect(self.page.get_by_text('Restoring history', exact=True)).to_be_visible()
+        self.assertFalse(any(item['type'] == 'session.attach' for item in self.requests))
+
+    async def test_foreground_resumes_lost_attachment_once_and_keeps_draft(self):
+        page = self.page
+        await page.set_viewport_size({'width': 390, 'height': 844})
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Keep this after the server restarts')
+        await self.lose_background_attachment()
+        self.history_ready.clear()
+        await page.evaluate('''() => {
+            delete document.hidden;
+            document.dispatchEvent(new Event('visibilitychange'));
+            window.dispatchEvent(new Event('focus'));
+        }''')
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
+        await expect(draft).to_be_disabled()
+        await expect(page.get_by_role('button', name='Resume session', exact=True)).to_have_count(0)
+        self.history_ready.set()
+        await expect(draft).to_be_enabled()
+        await expect(draft).to_have_value('Keep this after the server restarts')
+        self.assertEqual(sum(item['type'] == 'session.attach' for item in self.requests), 1)
+        self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
+
+    async def test_reload_without_server_attachment_resumes_only_the_saved_conversation(self):
+        page = self.page
+        await page.get_by_label('Discussion draft', exact=True).fill('Never persist this draft')
+        await self.lose_background_attachment()
+        self.history_records = [{'id': 'saved', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Finished while away'}]}]
+        await page.reload()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
+        await expect(page.get_by_text('Finished while away', exact=True)).to_be_visible()
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('')
+        self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
+
+    async def test_refused_auto_resume_keeps_draft_and_offers_manual_retry(self):
         page = self.page
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Keep this after the server restarts')
-        # Loss of the bridge's daemon connection creates a fresh integration on retry.
+        self.refuse_history = True
         self.writers[0].close()
         await self.writers[0].wait_closed()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
         notice = page.locator('#workspace-panel .status-box').filter(has_text='Session needs resuming')
         await expect(notice).to_be_visible()
+        await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         self.assertEqual(len(self.writers), 2)
         await expect(draft).to_have_value('Keep this after the server restarts')
         await expect(draft).to_be_disabled()
-        self.assertFalse(any(item['type'] in ('session.attach', 'message.send') for item in self.requests))
+        self.refuse_history = False
         await notice.get_by_role('button', name='Resume session', exact=True).click()
         reply = await self.next_request('session.attach')
         self.assertEqual(reply['sessionId'], self.session['id'])
         await expect(notice).to_have_count(0)
         await expect(draft).to_be_enabled()
         await expect(draft).to_have_value('Keep this after the server restarts')
+        self.assertEqual(sum(item['type'] == 'session.attach' for item in self.requests), 2)
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
     async def test_question_recommendation_is_a_quiet_halo_not_an_automatic_choice(self):

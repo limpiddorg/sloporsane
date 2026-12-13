@@ -82,8 +82,10 @@ export class DaemonConnection {
   private retryTimer?: ReturnType<typeof setTimeout>;
   private attemptTimer?: ReturnType<typeof setTimeout>;
   private stableTimer?: ReturnType<typeof setTimeout>;
+  private probeTimer?: ReturnType<typeof setTimeout>;
   private restoringConnection = false;
   private restoreRequest = '';
+  private resumeId = '';
   private listeners = new Set<(event: Payload) => void>();
   subscribe(listener: (event: Payload) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   constructor(private changed: (state: LiveState) => void) {}
@@ -96,15 +98,29 @@ export class DaemonConnection {
   }
   private publish() { this.changed({ ...this.state }); }
   clearError() { this.state.error = ''; this.publish(); }
-  connect(identity: string, remote = false) {
+  connect(identity: string, remote = false, savedSession = '') {
     if (this.state.connecting && this.identity === identity) return;
-    if (this.released || this.identity !== identity) { this.state = emptyState(); this.failures = 0; }
+    if (this.released || this.identity !== identity) {
+      this.state = emptyState(); this.failures = 0;
+      this.resumeId = /^[0-9a-f]{32}$/.test(savedSession) ? savedSession : '';
+    }
     this.identity = identity; this.remote = remote; this.released = false; this.autoReconnect = true;
     this.open();
   }
+  foreground() {
+    if (!this.autoReconnect || this.state.connecting || this.probeTimer) return;
+    if (!this.state.connected) { this.open(); return; }
+    if (this.state.restoring) {
+      if (!this.state.sessionLost) this.resumeSession();
+      return;
+    }
+    // Mobile browsers can report OPEN long after a suspended socket stopped working.
+    this.probeTimer = setTimeout(() => this.disconnected('SOS did not respond after returning to this tab.'), 5000);
+    void this.request('session.list').catch(() => {});
+  }
   private clearTimers() {
-    clearTimeout(this.retryTimer); clearTimeout(this.attemptTimer); clearTimeout(this.stableTimer);
-    this.retryTimer = this.attemptTimer = this.stableTimer = undefined;
+    clearTimeout(this.retryTimer); clearTimeout(this.attemptTimer); clearTimeout(this.stableTimer); clearTimeout(this.probeTimer);
+    this.retryTimer = this.attemptTimer = this.stableTimer = this.probeTimer = undefined;
   }
   private detach() {
     if (this.socket) {
@@ -139,6 +155,7 @@ export class DaemonConnection {
     this.socket = socket; this.deadline(15000);
     socket.onmessage = event => {
       if (this.socket !== socket) return;
+      clearTimeout(this.probeTimer); this.probeTimer = undefined;
       try { this.receive(JSON.parse(event.data)); }
       catch { this.disconnected('Invalid or incomplete daemon history, or incompatible protocol. Reconnect before making changes.', false); }
     };
@@ -163,7 +180,7 @@ export class DaemonConnection {
   }
   private restored() {
     clearTimeout(this.attemptTimer);
-    this.restoringConnection = false; this.restoreRequest = '';
+    this.restoringConnection = false; this.restoreRequest = this.resumeId = '';
     this.state.restoring = this.state.reconnecting = this.state.sessionLost = false;
     // A flapping connection must not reset its backoff on every handshake.
     clearTimeout(this.stableTimer);
@@ -180,8 +197,20 @@ export class DaemonConnection {
   }
   /** The server keeps the integration briefly, so a reload of the same tab resumes it. */
   releaseOnUnload() {
+    const reconnect = this.autoReconnect;
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: 'integration.close', reason: 'unload' }));
     this.close();
+    return reconnect;
+  }
+  resumeSession() {
+    const state = this.state;
+    if (!state.connected || !this.resumeId || this.restoreRequest) return;
+    if (state.sessionLost) { state.sessionLost = false; state.error = ''; this.publish(); }
+    void this.request('session.attach', { sessionId: this.resumeId }).catch(error => {
+      if (this.state !== state || !state.connected) return;
+      this.restoreRequest = '';
+      state.sessionLost = true; state.error = error.message; this.publish();
+    });
   }
   private rejectPending() {
     for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(new Error('Connection lost. Request outcome may be unknown; inspect before retrying.')); }
@@ -190,9 +219,8 @@ export class DaemonConnection {
   request(type: string, fields: Payload = {}, blockingHistory = false): Promise<Payload> {
     if (!this.state.connected || !this.socket || this.socket.readyState !== WebSocket.OPEN)
       return Promise.reject(new Error('Not connected to sosd.'));
-    if ((this.restoringConnection || this.state.sessionLost) &&
-        !['session.list', 'session.history', 'btw.list', 'implementation.state',
-          ...(this.state.sessionLost ? ['session.attach'] : [])].includes(type))
+    const resuming = type === 'session.attach' && this.resumeId && fields.sessionId === this.resumeId && !this.restoreRequest;
+    if (this.restoringConnection && !resuming && !['session.list', 'session.history', 'btw.list', 'implementation.state'].includes(type))
       return Promise.reject(new Error('Wait for the session to be restored before making changes.'));
     if (this.pending.size >= 64) return Promise.reject(new Error('Too many pending requests.'));
     if (typeof fields.text === 'string' && new TextEncoder().encode(fields.text).length > 100000)
@@ -207,6 +235,7 @@ export class DaemonConnection {
     if (type === 'message.queue' || type === 'message.unqueue')
       fields = { ...fields, sessionId: state.session?.id ?? '', afterRequestId: this.executionRequest };
     const requestId = `${this.epoch}:${++this.sequence}`;
+    if (resuming) this.restoreRequest = requestId;
     if (blockingHistory) this.blockingHistory = requestId;
     if (review) { this.reviewRequest = requestId; state.reviewPending = true; this.publish(); }
     if (type === 'mcp.oauth_start') state.mcpAuth = { name: fields.name, identity: fields.identity };
@@ -334,15 +363,12 @@ export class DaemonConnection {
       this.state.fileKey = event.fileKey;
       clearTimeout(this.attemptTimer);
       this.state.connected = true; this.state.connecting = false;
-      this.state.sessionLost = !!this.state.session && !event.session;
-      this.state.restoring = !!event.session || this.state.sessionLost;
-      this.restoringConnection = !!event.session;
-      if (this.state.sessionLost) {
-        // A fresh bridge has no attachment. Resuming can claim a lease, so it
-        // requires a human action rather than treating stale history as live.
+      this.resumeId = event.session ? '' : this.state.session?.id || this.resumeId;
+      this.state.restoring = this.restoringConnection = !!(event.session || this.resumeId);
+      this.state.sessionLost = false;
+      if (this.resumeId) {
         this.state.reconnecting = false;
-        this.state.running = false; this.state.permission = this.state.question = null;
-        this.state.providerAuth = this.state.mcpAuth = null;
+        this.restoreLive({});
       } else {
         if (this.state.session?.id !== event.session?.id) {
           this.state.activityPermissions = {};
@@ -356,6 +382,8 @@ export class DaemonConnection {
       }
       this.background('session.list');
       if (event.session) this.background('btw.list', { sessionId: event.session.id });
+      // Only a visible tab may reclaim a lost attachment. A retained bridge restores itself.
+      else if (this.resumeId && (typeof document === 'undefined' || !document.hidden)) this.resumeSession();
     }
     if (event.info) this.state.info = event.info;
     if (type === 'auth.started') this.state.providerAuth = event;
@@ -428,7 +456,7 @@ export class DaemonConnection {
         const changed = this.state.session?.id !== event.sessionId;
         this.state.session = transfer.header.session;
         this.state.messages = records; this.state.page = transfer.header.page;
-        this.state.restoring = !!this.blockingHistory || this.restoringConnection || this.state.sessionLost;
+        this.state.restoring = !!this.blockingHistory || this.restoringConnection;
         if (changed) {
           this.state.running = false; this.state.startedAt = 0;
           this.state.permission = this.state.question = this.state.summary = this.state.retry = null;
@@ -436,12 +464,12 @@ export class DaemonConnection {
           this.state.activityPermissions = {};
           if (this.pending.get(event.requestId)?.type === 'session.fork') this.background('session.list');
           this.state.threads = {};
-          this.background('btw.list', { sessionId: event.sessionId });
           this.state.versions = []; this.state.review = this.state.revisionReview = null; this.state.implementation = null;
           this.state.reviewPending = false; this.reviewRequest = '';
         }
+        if (changed || this.resumeId) this.background('btw.list', { sessionId: event.sessionId });
         if (event.live) this.restoreLive(event.live);
-        if (event.requestId === this.restoreRequest || this.state.sessionLost) {
+        if (event.requestId === this.restoreRequest) {
           if (this.state.info.implementation_view) {
             const state = this.state;
             void this.request('implementation.state', { sessionId: event.sessionId }).then(() => {
