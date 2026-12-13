@@ -4,6 +4,12 @@ import { aggregateModelCalls } from './statistics';
 const internal = new Set(['report_implementation_progress', 'complete_implementation_step', 'submit_objective_plan', 'patch_objective_plan', 'submit_implementation_plan']);
 export const shellTools = ['bash', 'wait', 'bash_prompt'];
 
+export interface ActivitySource {
+  record: RecordMessage;
+  inline?: Payload[];
+  measured: boolean;
+}
+
 export function score(value: unknown) {
   return typeof value === 'number' && value >= 0 && value <= 1 ? `${Number((value * 100).toPrecision(12))}%` : '';
 }
@@ -74,7 +80,7 @@ export function activityRows(records: RecordMessage[], bundle = false) {
       const leading = record.content.slice(0, firstText), trailing = record.content.slice(afterText);
       const hasLeading = visibleActivity(leading).length > 0, hasTrailing = visibleActivity(trailing).length > 0;
       if (hasLeading || hasTrailing) {
-        if (hasLeading) run.push({ ...record, id: `${record.id}/before-reply`, content: leading });
+        if (hasLeading) run.push({ ...record, id: `${record.id}/before-reply`, content: leading, metadata: undefined });
         flush();
         rows.push({ record: { ...record, content: record.content.slice(firstText, afterText), model_call: hasLeading ? undefined : record.model_call }, bundled: false });
         if (hasTrailing) run.push({ id: `${record.id}/after-reply`, role: 'assistant', content: trailing });

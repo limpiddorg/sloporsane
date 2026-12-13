@@ -2,6 +2,7 @@
 #define SOS_WEB_BRIDGE_HPP
 #include "common.hpp"
 #include <deque>
+#include <map>
 #include <optional>
 #include <set>
 
@@ -97,6 +98,8 @@ public:
     void attach(std::shared_ptr<Browser> browser);
     void detach(const std::shared_ptr<Browser>& browser);
     void request(Json value);
+    bool servesFiles(std::string_view key) const;
+    net::awaitable<Json> fileChunk(const std::string& sessionId, const std::string& path, std::uint64_t offset);
     void release();
     void stop(std::string_view reason = "Daemon integration closed");
     bool closed = false, occupied = false;
@@ -133,11 +136,16 @@ private:
     std::optional<std::pair<std::string, std::string>> questionReply;
     std::set<std::string> transfers, obsoleteTransfers;
     std::string restoreRequest;
+    std::string fileKey;
+    struct FileRead { net::steady_timer timeout; Json result; };
+    std::map<std::string, FileRead> fileReads;
+    std::uint64_t nextRead = 0;
     // Daemon-reported idle workspace, such as a selected worktree; the launch workspace until reported.
     std::string workspace;
     std::uint64_t restores = 0;
     bool restorePending = false;
     bool running = false;
+    bool hasQueuedMessage = false;
     std::int64_t startedAt = 0;
     std::string executionRequest;
 };

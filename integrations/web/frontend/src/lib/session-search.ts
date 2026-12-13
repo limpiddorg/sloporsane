@@ -2,11 +2,11 @@ export interface SearchableSession {
   title?: string;
   workspace?: string;
   updatedAt?: number;
-  lastOpenedAt?: number;
+  lastUserMessageAt?: number;
 }
 
 const normalize = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-const usage = (session: SearchableSession) => Math.max(session.lastOpenedAt ?? 0, session.updatedAt ?? 0);
+const lastSent = (session: SearchableSession) => session.lastUserMessageAt ?? session.updatedAt ?? 0;
 
 function includesSubsequence(text: string, query: string): boolean {
   let position = 0;
@@ -24,5 +24,5 @@ export function searchSessions<T extends SearchableSession>(sessions: T[], query
     const title = normalize(session.title ?? '');
     const workspace = normalize(session.workspace ?? '');
     return terms.every(term => includesSubsequence(title, term) || includesSubsequence(workspace, term));
-  }).sort((a, b) => usage(b) - usage(a));
+  }).sort((a, b) => lastSent(b) - lastSent(a));
 }

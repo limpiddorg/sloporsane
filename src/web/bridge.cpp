@@ -1,4 +1,6 @@
 #include "bridge.hpp"
+#include <boost/uuid/random_generator.hpp>
+#include <boost/uuid/uuid_io.hpp>
 
 namespace sos::web {
 namespace {
@@ -166,7 +168,7 @@ net::awaitable<void> BrowserIntegration::start() {
     net::co_spawn(daemon.get_executor(), listen(), [self = shared_from_this()](std::exception_ptr) { self->stop("Daemon stream ended or invalid event"); });
 }
 Json BrowserIntegration::live() const {
-    return {{"executing", running}, {"startedAt", startedAt}, {"permission", forwarded(permission)}, {"question", forwarded(question)},
+    return {{"executing", running}, {"turnRequestId", executionRequest}, {"startedAt", startedAt}, {"permission", forwarded(permission)}, {"question", forwarded(question)},
         {"implementation", forwarded(implementation)},
         {"summary", summary ? Json{{"kind", summary->kind}, {"requestId", summary->requestId}, {"automatic", summary->automatic},
             {"attempt", summary->attempt}, {"limit", summary->limit}} : Json(nullptr)},
@@ -199,6 +201,8 @@ Json BrowserIntegration::observe(Json event) {
         if (event.contains("session")) {
             auto next = decodeSession(event.at("session"));
             if (session && session->id != next.id) {
+                hasQueuedMessage = false;
+                executionRequest.clear();
                 implementation.reset(); permission.reset(); question.reset(); summary.reset(); retry.reset();
                 running = false;
             }
@@ -209,6 +213,8 @@ Json BrowserIntegration::observe(Json event) {
         // Retain its identity immediately, including if the page closes before history arrives.
         session = decodeSession(Json{{"id", event.at("sessionId").get<std::string>()}});
     } else if (kind == "session.reset" || kind == "provider.selected") {
+        hasQueuedMessage = false;
+        executionRequest.clear();
         session.reset(); implementation.reset(); permission.reset(); question.reset(); summary.reset(); retry.reset();
         running = false;
     }
@@ -216,9 +222,18 @@ Json BrowserIntegration::observe(Json event) {
         if (!running || !startedAt) startedAt = nowMilliseconds();
         running = true; retry.reset();
     }
+    if (kind == "message.queued") hasQueuedMessage = !event.contains("queueError");
+    if (kind == "message.unqueued") hasQueuedMessage = false;
     if (kind == "execution.completed" || kind == "execution.failed" || kind == "execution.cancelled") {
+        hasQueuedMessage = false;
         running = false;
         permission.reset(); question.reset(); retry.reset();
+    }
+    if (event.contains("continued")) {
+        hasQueuedMessage = false;
+        executionRequest = event.at("continued").get<std::string>();
+        running = true;
+        startedAt = nowMilliseconds();
     }
     if (kind == "request.failed" && event.value("requestId", "") == executionRequest) running = false;
     if (kind == "request.failed" && summary && event.value("requestId", "") == summary->requestId) summary.reset();
@@ -254,15 +269,20 @@ Json BrowserIntegration::observe(Json event) {
     if (kind == "session.attached" && !parent && event.contains("live")) {
         // Keep prompts from a detached turn available across subsequent browser reloads.
         auto& snapshot = event.at("live");
+        hasQueuedMessage = snapshot.contains("queued");
+        executionRequest = snapshot.value("turnRequestId", "");
         running = snapshot.value("executing", false);
         startedAt = running ? nowMilliseconds() - snapshot.value("elapsed_ms", std::int64_t{0}) : 0;
         snapshot["startedAt"] = startedAt;
         permission.reset(); question.reset();
-        if (snapshot.at("permission").is_object()) permission = decodePrompt(snapshot.at("permission"), "permissionId");
-        if (snapshot.at("question").is_object()) question = decodePrompt(snapshot.at("question"), "questionId");
+        if (snapshot.contains("permission") && snapshot.at("permission").is_object()) permission = decodePrompt(snapshot.at("permission"), "permissionId");
+        if (snapshot.contains("question") && snapshot.at("question").is_object()) question = decodePrompt(snapshot.at("question"), "questionId");
         implementation = decodeImplementation(snapshot.value("implementation", Json(nullptr)));
     }
-    if (kind == "session.attached" && !parent && !restoreRequest.empty() && event.value("requestId", "") == restoreRequest) event["live"] = live();
+    if (kind == "session.attached" && !parent && !restoreRequest.empty() && event.value("requestId", "") == restoreRequest) {
+        if (event.contains("live")) event["live"].update(live());
+        else event["live"] = live();
+    }
     // A manual summary rejects history reads, so restoration waits for it to finish.
     if (restorePending && (!summary || summary->automatic)) restore();
     return event;
@@ -282,11 +302,37 @@ bool BrowserIntegration::obsoleteTransfer(const Json& event) {
 }
 net::awaitable<void> BrowserIntegration::listen() {
     while (!closed) {
-        auto event = observe(co_await receive());
+        auto event = co_await receive();
+        // File replies belong exclusively to the waiting HTTP request, including
+        // late replies after a timeout. Never forward bytes into chat or history.
+        const auto id = event.value("requestId", "");
+        if (id.starts_with("bridge:file:")) {
+            if (auto read = fileReads.find(id); read != fileReads.end()) {
+                read->second.result = std::move(event);
+                read->second.timeout.cancel();
+            }
+            continue;
+        }
+        event = observe(std::move(event));
         if (!obsoleteTransfer(event) && browser) browser->send(event.dump());
         // Give the browser writer a turn between buffered history frames.
         co_await net::post(net::use_awaitable);
     }
+}
+bool BrowserIntegration::servesFiles(std::string_view key) const {
+    return browser && browser->active() && !closed && !releasing && !key.empty() && fileKey == key;
+}
+net::awaitable<Json> BrowserIntegration::fileChunk(const std::string& sessionId, const std::string& path, std::uint64_t offset) {
+    if (!session || session->id != sessionId || fileReads.size() >= 4) co_return nullptr;
+    const auto id = "bridge:file:" + std::to_string(++nextRead);
+    send({{"type", "workspace.file"}, {"requestId", id}, {"sessionId", sessionId}, {"path", path}, {"offset", offset}});
+    auto& read = fileReads.emplace(id, FileRead{net::steady_timer(daemon.get_executor(), 15s), {}}).first->second;
+    boost::system::error_code error;
+    co_await read.timeout.async_wait(net::redirect_error(net::use_awaitable, error));
+    auto result = std::move(read.result);
+    fileReads.erase(id);
+    if (!session || session->id != sessionId || !result.is_object() || result.value("type", "") != "workspace.file_chunk") co_return nullptr;
+    co_return result;
 }
 void BrowserIntegration::send(Json value) {
     if (closed) throw std::runtime_error("Daemon connection lost; request outcome unknown");
@@ -324,9 +370,10 @@ net::awaitable<void> BrowserIntegration::write() {
 }
 void BrowserIntegration::attach(std::shared_ptr<Browser> sink) {
     browser = std::move(sink);
+    fileKey = boost::uuids::to_string(boost::uuids::random_generator()());
     // The new page never saw the start of transfers already streaming; it receives a fresh snapshot instead.
     obsoleteTransfers = transfers;
-    browser->send(Json{{"type", "daemon.ready"}, {"protocolVersion", 7}, {"info", Json::parse(info.serialized)},
+    browser->send(Json{{"type", "daemon.ready"}, {"protocolVersion", 7}, {"fileKey", fileKey}, {"info", Json::parse(info.serialized)},
         {"live", live()}, {"session", forwarded(session)}}.dump());
     restorePending = session.has_value();
     if (restorePending && (!summary || summary->automatic)) restore();
@@ -335,7 +382,10 @@ void BrowserIntegration::restore() {
     restorePending = false;
     if (!session) return;
     restoreRequest = "bridge:restore:" + std::to_string(++restores);
-    send({{"type", "session.history"}, {"requestId", restoreRequest}, {"sessionId", session->id}, {"direction", "latest"}});
+    // History excludes pending input. Reattach to the same live session to get
+    // the daemon's authoritative slot without caching image data in the bridge.
+    send({{"type", hasQueuedMessage ? "session.attach" : "session.history"}, {"requestId", restoreRequest},
+        {"sessionId", session->id}, {"direction", "latest"}});
 }
 void BrowserIntegration::detach(const std::shared_ptr<Browser>& sink) {
     if (browser == sink) { browser->stop(); browser.reset(); }
@@ -346,7 +396,7 @@ void BrowserIntegration::request(Json value) {
         !value.contains("requestId") || !value["requestId"].is_string()) throw std::invalid_argument("Invalid browser request");
     const auto kind = value["type"].get<std::string>();
     const auto id = value["requestId"].get<std::string>();
-    if (id.empty() || id.size() > 128 || id.starts_with("bridge:") || kind.starts_with("integration."))
+    if (id.empty() || id.size() > 128 || id.starts_with("bridge:") || kind.starts_with("integration.") || kind == "workspace.file")
         throw std::invalid_argument("Invalid browser request");
     if (!config.managedSocket.empty() && kind == "auth.start" && value.value("method", "") == "browser")
         throw std::invalid_argument("Use device authorization for a portal daemon");
@@ -376,6 +426,7 @@ void BrowserIntegration::stop(std::string_view reason) {
     if (closed) return;
     std::cerr << "[sos-web] " << nowMilliseconds() << ' ' << reason << '\n';
     closed = true;
+    for (auto& [id, read] : fileReads) read.timeout.cancel();
     close(daemon.next_layer());
     boost::system::error_code ignored;
     local.close(ignored);

@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from rich.console import Console
 from textual.app import App
-from textual.widgets import OptionList
+from textual.widgets import Input, OptionList, Static
 
 from sos_tui.app import SosApp
 from sos_tui.config import MISC_MD
@@ -27,6 +27,7 @@ class ResumeApp(App):
         super().__init__()
         self.previews = []
         self.resumed = []
+        self.deleted = []
 
     def on_mount(self):
         self.push_screen(ResumeScreen())
@@ -37,6 +38,9 @@ class ResumeApp(App):
     def on_resume_screen_resume_requested(self, event):
         self.resumed.append(event.session_id)
 
+    def on_resume_screen_delete_requested(self, event):
+        self.deleted.append(event.session_id)
+
 
 class ResumeTerminalTest(unittest.IsolatedAsyncioTestCase):
     async def test_live_status_and_catalog_preserve_the_selected_preview(self):
@@ -45,10 +49,11 @@ class ResumeTerminalTest(unittest.IsolatedAsyncioTestCase):
             screen = app.screen
             sessions = [session("first", 200), session("second", 100)]
             screen.set_sessions(sessions, {"first": {"working": True}})
-            await pilot.press("down")
+            await pilot.press("down", "right")
             options = screen.query_one(OptionList)
-            self.assertIn("Working", options.render_line(0).text)
-            self.assertIn("Idle", options.render_line(1).text)
+            working = next(segment for segment in options.render_line(0) if "Working" in segment.text)
+            self.assertEqual(working.style.color.triplet.hex.lower(), MISC_MD.lower())
+            self.assertEqual(options.render_line(1).text.split(), ["second", *screen.timestamps["second"].split()])
             previews = app.previews.copy()
             for waiting, label in (("permission", "Approval needed"), ("question", "Reply needed"),
                                    ("bash_prompt", "Input needed")):
@@ -59,7 +64,23 @@ class ResumeTerminalTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIn("Open in web", options.render_line(0).text)
             self.assertEqual(options.highlighted_option.id, "second")
+            self.assertEqual(screen.selected_action, "rename")
             self.assertEqual(app.previews, previews)
+
+    async def test_delete_requires_explicit_confirmation(self):
+        app = ResumeApp()
+        async with app.run_test() as pilot:
+            screen = app.screen
+            screen.set_sessions([session("first", 200), session("second", 100)])
+            await pilot.press("down", "right", "right", "enter", "enter")
+            self.assertIs(app.screen, screen)
+            self.assertFalse(app.deleted)
+            await pilot.press("enter", "right", "enter")
+            self.assertEqual(app.deleted, ["second"])
+            self.assertFalse(app.resumed)
+            screen.set_sessions([session("first", 200)])
+            await pilot.press("right", "left", "enter")
+            self.assertEqual(app.resumed, ["first"])
 
     async def test_groups_order_selection_and_navigation(self):
         app = ResumeApp()
@@ -150,6 +171,53 @@ class ResumeTerminalTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(configure["terminalSessionId"], identity.key)
                     else:
                         self.assertNotIn("terminalSessionId", configure)
+
+    async def test_rename_current_session_without_switching(self):
+        app = SosApp()
+        with patch.object(app, "listen"):
+            async with app.run_test() as pilot:
+                app.connected = True
+                app.client.send = AsyncMock()
+                app.session_id = "current"
+                screen = app.resume_screen = ResumeScreen("current")
+                await app.push_screen(screen)
+                screen.set_sessions([session("current", 100)])
+                await pilot.press("right", "enter")
+                field = app.screen.query_one(Input)
+                self.assertEqual(field.value, "current")
+                field.value = "  "
+                await pilot.press("enter", "escape")
+                self.assertIs(app.screen, screen)
+                self.assertEqual(app.client.send.call_args.args[0]["type"], "session.preview")
+                await pilot.press("enter", "n", "e", "w", "enter")
+                request = app.client.send.call_args.args[0]
+                self.assertEqual((request["type"], request["sessionId"], request["title"]), ("session.rename", "current", "new"))
+                app.handle_event(dict(type="session.renamed", requestId=request["requestId"], sessionId="current", title="new"))
+                self.assertEqual(screen.titles["current"], "new")
+                self.assertEqual(str(app.query_one("#session-title", Static).render()), "new")
+                self.assertFalse(screen.attaching)
+
+    async def test_delete_current_session_detaches_before_deleting_and_refreshes(self):
+        app = SosApp()
+        with patch.object(app, "listen"):
+            async with app.run_test() as pilot:
+                app.connected = True
+                app.client.send = AsyncMock()
+                app.session_id = "current"
+                app.resume_screen = ResumeScreen()
+                await app.push_screen(app.resume_screen)
+                app.resume_screen.set_sessions([session("current", 100)])
+                await pilot.press("right", "right", "enter", "right", "enter")
+                request = app.client.send.call_args.args[0]
+                self.assertEqual(request["type"], "session.new")
+                app.handle_event(dict(type="session.reset", requestId=request["requestId"], info={}))
+                await pilot.pause()
+                self.assertIsNone(app.session_id)
+                request = app.client.send.call_args.args[0]
+                self.assertEqual((request["type"], request["sessionId"]), ("session.delete", "current"))
+                app.handle_event(dict(type="session.deleted", requestId=request["requestId"], sessionId="current"))
+                await pilot.pause()
+                self.assertEqual(app.client.send.call_args.args[0]["type"], "session.list")
 
     async def test_parent_resume_opens_persisted_implementation_validation(self):
         from sos_tui.implementation_workspace import ImplementationWorkspace

@@ -135,13 +135,13 @@ export function resize(node: HTMLElement, options: { width?: boolean; throttle?:
   return { destroy() { observer.disconnect(); stop(); clearTimeout(timer); cancel(); } };
 }
 
-export function loop(node: HTMLElement, options: { kind: 'dot' | 'sweep' | 'spinner' | 'glow'; active: boolean }) {
+export function loop(node: HTMLElement, options: { kind: 'dot' | 'sweep' | 'spinner' | 'glow' | 'helm'; active: boolean }) {
   let visible = true, animation: Animation | undefined;
   const stop = () => { animation?.cancel(); animation = undefined; };
   const update = () => {
     stop();
     const kind = options.kind;
-    const prefix = kind === 'dot' ? 'agent-dot' : kind === 'sweep' ? 'agent-sweep' : kind === 'glow' ? 'implement-glow' : 'spinner';
+    const prefix = kind === 'dot' ? 'agent-dot' : kind === 'sweep' ? 'agent-sweep' : kind === 'glow' ? 'implement-glow' : kind;
     if (!options.active || !visible || document.hidden || !enabled(node, prefix) || !numeric(node, 'motion-loop-enabled', 1)) return;
     const active = duration(node, `${prefix}-duration`), pause = kind === 'sweep' ? duration(node, 'agent-sweep-pause') : 0;
     if (active <= 0) return;
@@ -149,6 +149,9 @@ export function loop(node: HTMLElement, options: { kind: 'dot' | 'sweep' | 'spin
     if (kind === 'sweep') {
       const start = `${token(node, 'agent-sweep-start-position')} 0`, end = `${token(node, 'agent-sweep-end-position')} 0`;
       frames = [{ backgroundPosition: start, offset: 0 }, { backgroundPosition: end, offset: active / (active + pause) }, { backgroundPosition: end, offset: 1 }];
+    } else if (kind === 'helm') {
+      frames = [[0, 0], [.10, 29], [.23, -17], [.31, -9], [.40, -26], [.54, 22], [.64, 8], [.72, 19], [.88, -32], [1, 0]]
+        .map(([offset, angle]) => ({ offset, transform: `rotate(${angle}deg)`, easing: 'ease-in-out' }));
     } else if (kind === 'spinner') frames = [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }];
     else if (kind === 'glow') frames = [{ '--implement-glow-angle': '0deg' }, { '--implement-glow-angle': '360deg' }];
     else frames = [0, 1, 0].map(max => ({ opacity: opacity(node, `${prefix}-${max ? 'max' : 'min'}-opacity`),

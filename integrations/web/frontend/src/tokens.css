@@ -95,8 +95,8 @@
   --composer-min-height: 72px;
   --composer-max-height: 30dvh;
   --workspace-waves-opacity: 0.28;
-  /* Three 16.67px character rows above the original 8px inset. */
-  --workspace-waves-inset: -42px;
+  /* Six extra rows above the resting sea for high crests and spray. */
+  --workspace-waves-inset: -142px;
   --workspace-waves-width: 1600px;
   --workspace-waves-height: 400px;
   --brand-home-size: 240px;
@@ -163,8 +163,8 @@
   --leading-section: 26px;
   --text-subsection: 15px;
   --leading-subsection: 22px;
-  --text-conversation: 14px;
-  --leading-conversation: 23px;
+  --text-conversation: 16px;
+  --leading-conversation: 26px;
   --text-body: 14px;
   --leading-body: 21px;
   --text-control: 13px;

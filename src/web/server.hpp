@@ -11,6 +11,7 @@ public:
     void shutdown();
 private:
     net::awaitable<void> handle(Tcp::socket socket);
+    net::awaitable<void> workspaceFile(beast::tcp_stream& stream, const http::request<http::string_body>& request);
     net::awaitable<void> switchDaemon(beast::tcp_stream& stream, const http::request<http::string_body>& request);
     ssl::context& daemonTls(const std::optional<RemoteDaemon>& target);
     void releaseAfterUnload(const std::string& identity, const std::shared_ptr<BrowserIntegration>& integration);

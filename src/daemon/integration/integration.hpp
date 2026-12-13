@@ -30,10 +30,14 @@ struct IntegrationRequest {
     bool clean = false;
     std::string pingId;
     std::string text;
+    std::string previousQueueId;
+    std::string afterRequestId;
+    bool interpretCommands = true;
     bool saneRequest = false;
     bool implementationRequest = false;
     std::string implementationPace;
     std::string repositoryTree, repositoryPath;
+    std::uint64_t fileOffset = 0;
     std::optional<std::size_t> reviewHunk;
     std::string reviewPath;
     std::size_t stepIndex = 0, substepIndex = 0;
@@ -131,6 +135,7 @@ private:
     };
     using Event = std::variant<IntegrationRequest, AgentEvent, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach>;
     asio::awaitable<nlohmann::json> handleWorkspace(const WorkspaceRequest& request);
+    asio::awaitable<nlohmann::json> workspaceFile(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> autoPlan(const IntegrationRequest& request);
     asio::awaitable<void> finishAutoPlan(const AgentEvent& event);
     void acceptImplementationPlan(const std::string& pace);
@@ -157,6 +162,10 @@ private:
     void disconnectPeer();
     void cancelClientOperations();
     void prepareRequest(IntegrationRequest& request);
+    std::optional<IntegrationRequest> queuedMessage;
+    std::string turnRequestId;
+    bool turnCompleted = false;
+    asio::awaitable<void> finishQueuedMessage(nlohmann::json& reply, bool success);
     bool pingPending() const { return peer && peer->pingDue(); }
     nlohmann::json runtimeInfo() const;
     mutable nlohmann::json skillInfo = {{"skills", nlohmann::json::array()}, {"skill_errors", nlohmann::json::array()}};

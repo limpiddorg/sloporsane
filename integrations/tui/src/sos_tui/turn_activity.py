@@ -134,7 +134,7 @@ class ActivityToggle(Static, can_focus=True):
             text.append(" ▪", style=SLOP_COLOR)
         if self.is_terminal and self.started_at is not None:
             text.append(f" {self.spinner}")
-        if self.step_count:
+        if self.step_count or self.started_at is not None:
             text.append(f" {self.step_count} {'step' if self.step_count == 1 else 'steps'}")
             if self.duration_label:
                 text.append(" |")

@@ -44,7 +44,11 @@ ProviderConnections::ProviderConnections(std::shared_ptr<AuthStore> auth, std::f
     OAuthStarter oauthStarter, ModelCatalog catalog, ApiKeyValidator keyValidator)
     : auth(std::move(auth)), config(std::move(config)), oauthStarter(std::move(oauthStarter)),
       catalog(std::move(catalog)), keyValidator(std::move(keyValidator)) {
-    if (this->config != PathResolution::configFile()) return;
+    if (this->config != PathResolution::configFile()) {
+        modelCache = this->config.parent_path() / "models";
+        return;
+    }
+    modelCache = PathResolution::modelCacheDirectory();
     reasoningCache = PathResolution::reasoningCacheFile();
     try { reasoningLevels = mcp::JsonFile(reasoningCache).read().get<decltype(reasoningLevels)>(); }
     catch (const std::exception&) { /* A missing or unreadable cache does not prevent startup. */ }
@@ -252,10 +256,18 @@ void ProviderConnections::requireAuth(const std::string& provider) const {
 }
 
 std::string ProviderConnections::firstCompatibleModel(const std::string& provider, core::CancellationCheck cancelled) const {
-    if (provider.starts_with("custom-"))
-        return CustomProvider::discoverModels(customDefinition(provider).baseUrl, customKey(provider), cancelled).front().id;
-    const auto authorization = authorize(provider, cancelled);
-    return catalog.firstCompatibleModel(provider, authorization, std::move(cancelled));
+    core::checkCancellation(cancelled);
+    requireAuth(provider);
+    ProviderDescriptor source{provider, true, {}, activeAuthMethod(provider)};
+    if (provider.starts_with("custom-")) {
+        const auto definition = customDefinition(provider);
+        source.custom = true;
+        source.name = definition.name;
+        source.baseUrl = definition.baseUrl;
+    }
+    const auto models = providerModels(source, cancelled, false, nullptr);
+    if (models.empty()) throw std::runtime_error("No compatible conversation model with tools found");
+    return models.front().model;
 }
 
 ProviderAuthorization ProviderConnections::authorize(const std::string& provider, core::CancellationCheck cancelled) const {
@@ -266,31 +278,89 @@ ProviderAuthorization ProviderConnections::authorize(const std::string& provider
         OpenRouterProviderAuth(auth).authorize(cancelled);
 }
 
-ConnectedModels ProviderConnections::listModels(core::CancellationCheck cancelled) const {
-    ConnectedModels result;
-    for (const std::string id : {"openai", "openrouter"}) {
-        core::checkCancellation(cancelled);
-        const auto method = activeAuthMethod(id);
-        if (!method) continue;
-        try {
-            const auto authorization = authorize(id, cancelled);
-            for (const auto& model : catalog.listModelInfo(id, authorization, cancelled))
-                result.models.push_back({id, model.id, *method, model.maxContextLimit ? model.maxContextLimit : model.contextLimit,
-                    model.imageInput});
-        } catch (const core::Cancelled&) {
-            throw;
-        } catch (const std::exception& error) {
-            result.errors.push_back({id, error.what()});
+static std::vector<ModelDescriptor> describeModels(const std::string& id, AuthMethod method,
+    const std::string& name, const std::vector<ModelInfo>& models) {
+    std::vector<ModelDescriptor> result;
+    for (const auto& model : models)
+        result.push_back({id, model.id, method, model.maxContextLimit ? model.maxContextLimit : model.contextLimit,
+            model.imageInput, name});
+    return result;
+}
+
+void ProviderConnections::storeModels(const std::string& id, const std::vector<ModelDescriptor>& models) const {
+    try { writePrivateJson(modelCache / (id + ".json"), {{"models", models}}); }
+    catch (const std::exception&) { /* Cache storage must not block a working provider. */ }
+}
+
+void ProviderConnections::invalidateModels(const std::string& id) {
+    ++modelRevisions[id];
+    std::error_code ignored;
+    std::filesystem::remove(modelCache / (id + ".json"), ignored);
+}
+
+static std::optional<std::vector<ModelDescriptor>> readModels(const std::filesystem::path& path,
+    const ProviderDescriptor& provider) {
+    try {
+        const auto data = readPrivateJson(path);
+        if (!data.contains("models") || !data.at("models").is_array()) return {};
+        std::vector<ModelDescriptor> models;
+        const auto method = provider.method.value();
+        for (const auto& row : data.at("models")) {
+            if (row.at("provider") != provider.id || row.at("auth_method") != authMethodName(method)) return {};
+            ModelDescriptor model{provider.id, row.at("model").get<std::string>(), method, {}, ImageSupport::UNKNOWN, provider.name};
+            if (model.model.empty()) return {};
+            if (!row.at("max_context").is_null()) {
+                if (!row.at("max_context").is_number_unsigned()) return {};
+                model.maxContext = row.at("max_context").get<std::uint64_t>();
+            }
+            if (row.at("image_input") == "supported") model.imageInput = ImageSupport::SUPPORTED;
+            else if (row.at("image_input") == "unsupported") model.imageInput = ImageSupport::UNSUPPORTED;
+            else if (row.at("image_input") != "unknown") return {};
+            models.push_back(std::move(model));
         }
+        return models;
+    } catch (const std::exception&) { return {}; }
+}
+
+std::vector<ModelDescriptor> ProviderConnections::providerModels(const ProviderDescriptor& provider,
+    core::CancellationCheck cancelled, bool refresh, std::vector<ModelCatalogError>* errors) const {
+    const auto& id = provider.id;
+    const auto method = provider.method.value();
+    std::optional<std::vector<ModelDescriptor>> cached;
+    std::uint64_t revision;
+    {
+        std::lock_guard lock(modelMutex);
+        revision = modelRevisions[id];
+        cached = readModels(modelCache / (id + ".json"), provider);
+        if (!refresh && cached) return std::move(*cached);
     }
-    for (const auto& provider : list(selection())) {
-        if (!provider.custom) continue;
+    try {
+        const auto discovered = provider.custom ? CustomProvider::discoverModels(provider.baseUrl, customKey(id), cancelled)
+            : catalog.listModelInfo(id, authorize(id, cancelled), cancelled);
+        auto models = describeModels(id, method, provider.name, discovered);
         core::checkCancellation(cancelled);
-        try {
-            for (const auto& model : CustomProvider::discoverModels(provider.baseUrl, customKey(provider.id), cancelled))
-                result.models.push_back({provider.id, model.id, AuthMethod::API_KEY, {}, model.imageInput, provider.name});
-        } catch (const core::Cancelled&) { throw; }
-        catch (const std::exception& error) { result.errors.push_back({provider.name, error.what()}); }
+        std::lock_guard lock(modelMutex);
+        // A late response must not repopulate a deleted or reconnected provider.
+        if (revision != modelRevisions[id]) return {};
+        storeModels(id, models);
+        return models;
+    } catch (const core::Cancelled&) { throw; }
+    catch (const std::exception& error) {
+        if (!errors) throw;
+        errors->push_back({provider.custom ? provider.name : id, error.what()});
+        std::lock_guard lock(modelMutex);
+        if (!cached || revision != modelRevisions[id]) return {};
+        return std::move(*cached);
+    }
+}
+
+ConnectedModels ProviderConnections::listModels(core::CancellationCheck cancelled, bool refresh) const {
+    ConnectedModels result;
+    for (const auto& provider : list(selection())) {
+        if (!provider.connected) continue;
+        core::checkCancellation(cancelled);
+        auto models = providerModels(provider, cancelled, refresh, &result.errors);
+        result.models.insert(result.models.end(), models.begin(), models.end());
     }
     core::checkCancellation(cancelled);
     return result;
@@ -346,7 +416,7 @@ void ProviderConnections::validateCustomName(const std::string& name) {
 }
 
 std::string ProviderConnections::addCustom(const std::string& name, const std::string& baseUrl, const std::string& key,
-    CustomProviderApiType apiType) {
+    CustomProviderApiType apiType, const std::vector<ModelInfo>& models) {
     validateCustomName(name);
     const auto url = CustomProvider::normalizeBaseUrl(baseUrl);
     auto data = readPrivateJson(config);
@@ -362,6 +432,7 @@ std::string ProviderConnections::addCustom(const std::string& name, const std::s
     data["custom_providers"][id] = {{"name", name}, {"base_url", url}, {"api_type", customProviderApiTypeName(apiType)}};
     try { writePrivateJson(config, data); }
     catch (...) { if (!key.empty()) auth->remove(id); throw; }
+    if (!models.empty()) storeModels(id, describeModels(id, AuthMethod::API_KEY, name, models));
     return id;
 }
 
@@ -376,12 +447,16 @@ void ProviderConnections::deleteCustom(const std::string& id) {
     auth->remove(id);
     try { writePrivateJson(config, data); }
     catch (...) { if (previous) auth->set(id, *previous); throw; }
+    std::lock_guard lock(modelMutex);
+    invalidateModels(id);
 }
 
 void ProviderConnections::saveCredential(const std::string& provider, const ProviderCredential& credential) {
     std::unique_lock lock(auth->refreshMutex, std::try_to_lock);
     if (!lock.owns_lock()) throw std::runtime_error("Authentication refresh in progress; retry shortly");
+    std::lock_guard cacheLock(modelMutex);
     auth->set(provider, credential);
+    invalidateModels(provider);
 }
 
 void ProviderConnections::saveApiKey(const std::string& provider, const std::string& key) {

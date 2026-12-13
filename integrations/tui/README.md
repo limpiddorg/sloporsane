@@ -231,13 +231,16 @@ preserves reading position while still within the window.
 
 ### Pending messages and retries
 
-During a turn, Enter puts text into one local next message below the whole active
+During a turn, Enter puts text into one session-specific next message below the whole active
 assistant block, with light-blue `[Pending]` (`MISC_MD`) above it. New text,
 Activity and permissions insert before this block. Further submissions append to
 the same message with newlines and clear input for another draft. The block is
 not a history message; it survives pagination and is visible on the latest page.
 
-Only `execution.completed` sends it, not intermediate text or automatic compaction.
+The daemon keeps the message when switching sessions, starting a fresh chat or
+reconnecting. Returning before dispatch restores the pending block. Only successful
+turn completion sends it, not intermediate text or automatic compaction. There is no
+idle notification between turns; real questions and permissions still surface.
 The Sane/Slop mode is the one at actual departure. It then becomes a normal user
 turn without clearing a draft started since, even in `$EDITOR`. `/…` commands are
 not queued.
@@ -280,8 +283,9 @@ restored because the message has not been sent or saved in the session.
 When pending text exists and exit confirmation is inactive, one Escape removes
 it and restores text before the current draft, separated by a newline. This key
 is consumed and resets interruption confirmation: stopping execution needs two
-new Escapes. Execution failure, cancellation or disconnection also restores text
-without automatic retry. This queue exists only in TUI memory, unsaved until sent.
+new Escapes. Execution failure or cancellation restores the text without automatic
+retry, on resume if detached. The queue survives the TUI, not a daemon restart.
+Older daemons and standalone `/recap` and `/compact` use the local TUI queue.
 
 ### Conversation recaps
 

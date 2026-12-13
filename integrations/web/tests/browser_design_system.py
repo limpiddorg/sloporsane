@@ -184,8 +184,7 @@ async def smoke():
                 await expect(touch.get_by_role('radio', name='Everything', exact=True)).to_be_checked()
                 assert await touch.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 await touch.screenshot(path=str(ARTIFACTS / 'planning-controls-touch.png'))
-                # The centered counter must leave room for every control, including
-                # both queue and cancel on a narrow touch screen.
+                # Check both toolbar rows and the external workspace on narrow screens.
                 for width in (390, 320):
                     await touch.set_viewport_size({'width': width, 'height': 800})
                     for scene in ('slop-long', 'retry'):
@@ -193,14 +192,27 @@ async def smoke():
                         await expect(touch.get_by_label('Context usage', exact=True)).to_be_visible()
                         assert await touch.evaluate('document.documentElement.scrollWidth <= innerWidth')
                         boxes = await touch.locator('.chat-composer-toolbar').evaluate('''node => [
-                            node.querySelector('.attach-control'), node.querySelector('.mode-pill'),
-                            node.querySelector('.chat-context-usage'), node.querySelector('.composer-model'),
+                            node.querySelector('.attach-control'), node.querySelector('.mode-toggle'), node.querySelector('.composer-model'),
                             ...node.querySelectorAll('.composer-toolbar-end > button')
                         ].map(control => control.getBoundingClientRect().toJSON())''')
                         assert all(left['right'] <= right['left'] or left['bottom'] <= right['top']
                                    for left, right in zip(boxes, boxes[1:])), boxes
+                        assert boxes[2]['width'] > 0 and abs(boxes[0]['bottom'] - boxes[1]['bottom']) < 1
+                        context = await touch.locator('.chat-context-usage').bounding_box()
                         composer = await touch.locator('.chat-composer').bounding_box()
-                        assert abs(boxes[2]['x'] + boxes[2]['width'] / 2 - composer['x'] - composer['width'] / 2) < 1
+                        path = await touch.locator('.chat-workspace').bounding_box()
+                        assert abs(context['x'] + context['width']/2 - composer['x'] - composer['width']/2) < 1
+                        assert path['y'] >= composer['y'] + composer['height']
+                        assert composer['y'] + composer['height'] - boxes[0]['bottom'] <= 8
+                        await touch.locator('.composer-model').tap()
+                        await touch.get_by_role('button', name='Change model').tap()
+                        await expect(touch.get_by_role('searchbox', name='Search models')).to_be_visible()
+                        await expect(touch.get_by_role('button', name='Provider settings')).to_be_hidden()
+                        await expect(touch.get_by_role('button', name='Back to thinking')).to_have_count(0)
+                        await touch.get_by_role('menuitemradio').first.tap()
+                        await touch.get_by_role('dialog', name='Set context limit').get_by_role('button', name='Select model').tap()
+                        await expect(touch.get_by_role('button', name='Provider settings')).to_be_visible()
+                        await touch.keyboard.press('Escape')
                         for label in ('Undo this turn', 'Fork from this turn'):
                             control = touch.get_by_role('button', name=label, exact=True).first
                             bounds = await control.bounding_box()
@@ -209,7 +221,7 @@ async def smoke():
                                 await expect(control).to_be_disabled()
                         await touch.screenshot(path=str(ARTIFACTS / f'composer-{scene}-touch-{width}.png'))
                 await touch.goto(url + '/__screens?screen=activity')
-                await touch.get_by_role('button', name='Activity · 6', exact=True).tap()
+                await touch.get_by_role('button', name='Activity · 6 steps', exact=True).tap()
                 assert (await touch.locator('.activity-read').bounding_box())['height'] >= 44
                 await touch.close()
                 assert not errors, errors

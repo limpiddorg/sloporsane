@@ -493,7 +493,18 @@ TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
                 ADD_FAILURE() << event.dump(); co_return;
             }
         }
-        co_await activityEvent(other, "unknown", true);
+        // The sidebar must receive the new sort key while the turn is still blocked.
+        for (;;) {
+            const auto event = co_await receiveEvent(local);
+            if (event.at("type") != "sessions.changed" || !event.contains("sessions")) continue;
+            const auto& sessions = event.at("sessions");
+            if (!std::any_of(sessions.begin(), sessions.end(), [&](const auto& item) {
+                return item.at("id") == other && item.at("lastUserMessageAt") > 0;
+            })) continue;
+            EXPECT_EQ(event.at("activity").at(other).at("openedBy"), "unknown");
+            EXPECT_TRUE(event.at("activity").at(other).at("working"));
+            break;
+        }
         co_await remote.send({{"type", "integration.close"}});
         while (co_await remote.receive()) {}
         co_await activityEvent(other, nullptr, true);
@@ -1019,6 +1030,25 @@ TEST_F(SessionTest, WorkspaceToolMovesAcrossPlainFoldersRepositoriesAndWorktrees
     EXPECT_TRUE(turn->root.empty());
     EXPECT_TRUE(turn->workspaces.empty());
     EXPECT_TRUE(turn->edits.empty());
+}
+
+TEST_F(SessionTest, LastUserMessageTimeSurvivesRepliesAndReopening) {
+    SessionRegistry registry(directory / "sessions", factory());
+    auto session = registry.create(info());
+    EXPECT_EQ(session->getInfo().lastUserMessageAt, 0u);
+    session->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, {{"question", MessageRole::USER, {TextContent{"Hello"}}}}, {}, {}});
+    const auto sent = session->getInfo().updatedAt;
+    EXPECT_EQ(session->getInfo().lastUserMessageAt, sent);
+    session->record({AgentEventType::PROVIDER_MESSAGE_ARRIVED, {{"reply", MessageRole::ASSISTANT, {TextContent{"Hi"}}}}, {}, {}});
+    session->recordOpen("", sent + 100);
+    session.reset();
+    SessionRegistry restarted(directory / "sessions", factory());
+    const auto sessions = restarted.list();
+    ASSERT_EQ(sessions.size(), 1u);
+    EXPECT_EQ(sessions.front().lastUserMessageAt, sent);
+    auto legacy = json(sessions.front());
+    legacy.erase("lastUserMessageAt");
+    EXPECT_EQ(legacy.get<SessionInfo>().lastUserMessageAt, sessions.front().updatedAt);
 }
 
 TEST_F(SessionTest, TerminalOpeningsPersistAndDoNotChangeActivity) {
@@ -3475,6 +3505,28 @@ TEST_F(SessionTest, ImplementationKeepsCheckpointCreatedAfterObjective) {
     const auto page = branch->history().page("latest", "", false, branch->getInfo().inheritedMessages);
     EXPECT_FALSE(page.hasOlder);
     for (std::size_t i = 0; i < page.count; ++i) EXPECT_NE(page.record(i).at("id"), checkpoint.id);
+}
+
+TEST_F(SessionTest, DeleteSessionRequiresClosedFamilyAndPreservesOtherDiscussions) {
+    SessionRegistry registry(directory / "sessions", factory());
+    const auto other = registry.create(info())->getInfo().id;
+    auto discussion = registry.create(info());
+    Message plan{"objective", MessageRole::ASSISTANT, {TextContent{"Build a status page."}}};
+    plan.objectivePlan = true;
+    discussion->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, {plan}, {}, {}});
+    auto branch = registry.createImplementation(*discussion);
+    const auto id = discussion->getInfo().id, child = branch->getInfo().id;
+    EXPECT_THROW(registry.deleteSession("../sessions"), std::invalid_argument);
+    EXPECT_THROW(registry.deleteSession(id), std::logic_error);
+    discussion.reset();
+    EXPECT_THROW(registry.deleteSession(id), std::logic_error);
+    branch.reset();
+    EXPECT_THROW(registry.deleteSession(child), std::logic_error);
+    registry.deleteSession(id);
+    EXPECT_FALSE(fs::exists(directory / "sessions" / id));
+    EXPECT_FALSE(fs::exists(directory / "sessions" / child));
+    ASSERT_EQ(registry.list().size(), 1);
+    EXPECT_EQ(registry.list().front().id, other);
 }
 
 TEST_F(SessionTest, ImplementationBranchesPersistIndependentContextAndResumeTarget) {
@@ -6315,6 +6367,10 @@ TEST_F(SessionTest, IntegrationCreatesLazilyDrainsEventsAndCanReattach) {
                 EXPECT_EQ(titleState->inputs.size(), 1);
                 const auto savedCount = registry.list().size();
                 const auto agents = constructed;
+                co_await client.send({{"type", "session.rename"}, {"sessionId", id}, {"title", "  My chat  "}});
+                const auto renamed = co_await client.receive();
+                EXPECT_EQ(renamed->at("type"), "session.renamed");
+                EXPECT_EQ(renamed->at("title"), "My chat");
                 co_await client.send({{"type", "session.new"}, {"requestId", "new"}});
                 const auto reset = co_await client.receive();
                 EXPECT_EQ(reset->at("type"), "session.reset");
@@ -6324,6 +6380,18 @@ TEST_F(SessionTest, IntegrationCreatesLazilyDrainsEventsAndCanReattach) {
                 EXPECT_EQ(registry.list().size(), savedCount);
                 EXPECT_EQ(constructed, agents);
                 EXPECT_EQ(registry.lastUserMessage(id), "Follow-up");
+                EXPECT_EQ(registry.inspect(id).title, "My chat");
+                co_await client.send({{"type", "session.rename"}, {"sessionId", id}, {"title", "   "}});
+                EXPECT_EQ((co_await client.receive())->at("type"), "request.failed");
+                co_await client.send({{"type", "session.rename"}, {"sessionId", id}, {"title", "Archived"}});
+                EXPECT_EQ((co_await client.receive())->at("type"), "session.renamed");
+                EXPECT_EQ(registry.inspect(id).title, "Archived");
+                EXPECT_EQ(registry.lastUserMessage(id), "Follow-up");
+                co_await client.send({{"type", "session.delete"}, {"requestId", "delete"}, {"sessionId", id}});
+                const auto deleted = co_await client.receive();
+                EXPECT_EQ(deleted->at("type"), "session.deleted");
+                EXPECT_EQ(deleted->at("requestId"), "delete");
+                EXPECT_EQ(deleted->at("sessionId"), id);
                 co_await client.send({{"type", "session.new"}}); // Also valid without an attached session.
                 EXPECT_EQ((co_await client.receive())->at("type"), "session.reset");
                 co_await client.send({{"type", "message.send"}, {"text", "Fresh start"}, {"workspace", directory.string()}});
@@ -6331,7 +6399,7 @@ TEST_F(SessionTest, IntegrationCreatesLazilyDrainsEventsAndCanReattach) {
                 EXPECT_EQ(fresh->at("type"), "session.created");
                 EXPECT_NE(fresh->at("session").at("id"), id);
                 while ((co_await client.receive())->at("type") != "execution.completed") {}
-                EXPECT_EQ(registry.list().size(), savedCount + 1);
+                EXPECT_EQ(registry.list().size(), savedCount);
                 EXPECT_EQ(titleState->inputs.size(), 2);
             }
             client.close();
@@ -6609,10 +6677,10 @@ TEST_F(SessionTest, NewAndAttachLetTheDetachedPrincipalFinish) {
     for (const auto type : {"session.new", "session.attach"}) {
         provider = std::make_shared<ProviderState>();
         std::promise<void> release;
-        provider->respond = [ready = release.get_future().share()](const json&, std::size_t) {
+        provider->respond = [ready = release.get_future().share()](const json&, std::size_t index) {
             if (ready.wait_for(std::chrono::seconds(3)) != std::future_status::ready)
                 throw std::runtime_error("Session switch blocked on the source turn");
-            return reply("finished", "Completed in the background");
+            return reply("finished-" + std::to_string(index), "Completed in the background");
         };
         std::string target, original;
         {
@@ -6625,11 +6693,20 @@ TEST_F(SessionTest, NewAndAttachLetTheDetachedPrincipalFinish) {
             co_await receiveEvent(client);
             co_await client.send({{"type", "message.send"}, {"text", "Keep working"}, {"workspace", directory.string()}});
             original = (co_await receiveEvent(client)).at("session").at("id");
+            co_await client.send({{"type", "message.queue"}, {"requestId", "next"}, {"sessionId", original},
+                {"text", "Detached follow-up"}});
+            co_await client.send({{"type", "message.unqueue"}, {"requestId", "stale"}, {"sessionId", original},
+                {"previousQueueId", "obsolete"}});
             co_await client.send({{"type", type}, {"sessionId", target}, {"requestId", "switch"}});
+            bool queued = false, rejected = false;
             for (;;) {
                 const auto event = co_await receiveEvent(client);
                 EXPECT_NE(event.at("type"), "execution.cancelled");
+                if (event.value("requestId", "") == "next") queued = event.at("type") == "message.queued";
+                if (event.value("requestId", "") == "stale") rejected = event.at("type") == "request.failed";
                 if (event.value("requestId", "") == "switch") {
+                    EXPECT_TRUE(queued);
+                    EXPECT_TRUE(rejected);
                     EXPECT_EQ(event.at("type"), std::string(type) == "session.new" ? "session.reset" : "session.attached");
                     if (std::string(type) == "session.attach") EXPECT_EQ(event.at("sessionId"), target);
                     break;
@@ -6644,6 +6721,10 @@ TEST_F(SessionTest, NewAndAttachLetTheDetachedPrincipalFinish) {
         }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500));
         SessionJournal journal(directory / "sessions" / original);
         EXPECT_NE(json(journal.readAll()).dump().find("Completed in the background"), std::string::npos);
+        const auto messages = journal.readAll();
+        EXPECT_EQ(std::count_if(messages.begin(), messages.end(), [](const Message& message) {
+            return message.role == MessageRole::USER && json(message).dump().find("Detached follow-up") != std::string::npos;
+        }), 1);
     }
 }
 

@@ -45,8 +45,11 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
         self.target = workspace / "only-once.txt"
         self.second_target = workspace / "other.txt"
         self.fail_generation = False
+        self.delay_generation = False
         self.provider_entered = Event()
         self.release_provider = Event()
+        self.follow_up_entered = Event()
+        self.release_follow_up = Event()
         test = self
 
         class Provider(BaseHTTPRequestHandler):
@@ -59,10 +62,17 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
                 status, finish = 200, "stop"
                 if not request.get("tools"):
                     message = {"content": "Remote resume test"}
-                elif test.fail_generation:
+                elif "Follow up\nwhile away" in prompt:
+                    test.follow_up_entered.set()
+                    test.release_follow_up.wait(15)
+                    message = {"content": "Follow-up done"}
+                elif test.fail_generation or test.delay_generation:
                     test.provider_entered.set()
                     test.release_provider.wait(30)
-                    status, message = 400, {"error": {"code": "invalid_request_error"}}
+                    if test.fail_generation:
+                        status, message = 400, {"error": {"code": "invalid_request_error"}}
+                    else:
+                        message = {"content": "Finished in the background"}
                 elif any(item["role"] == "tool" for item in messages):
                     message = {"content": "Finished after reconnect"}
                 elif prompt in ("Request a write", "Request another write"):
@@ -117,6 +127,7 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
             self.fail(self.daemon.stderr.read())
 
     async def stop_daemon(self):
+        self.release_follow_up.set()
         self.release_provider.set()
         if self.daemon.poll() is None:
             self.daemon.terminate()
@@ -273,6 +284,7 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(app.busy)
             self.assertEqual(app.permission_card.permission_id, permission_id)
             self.assertAlmostEqual(app.request_started_at, started_at, delta=1)
+            self.assertEqual(app.queued_message.text, "Unsent follow-up in the original session")
             drawer = app.query_one(HistoryActivity)
             tool = app.pending_tools["write-once"]
 
@@ -285,6 +297,7 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
 
             app.permission_card.query_one("#permission-yes", Button).press()
             await self.until(lambda: not app.busy, "approved original turn completion")
+            self.assertEqual(len([m for m in self.journal_messages(original) if m["role"] == "user"]), 2)
             self.assertIs(app.query_one(HistoryActivity), drawer)
             self.assertFalse(tool.result["isError"])
             self.assertEqual(self.target.read_text(), "approved once")
@@ -304,6 +317,38 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
         await self.until(find, f"reply to {request_id}")
         return find()
 
+    async def test_background_completion_is_unseen_until_resume(self):
+        def unseen(session_id):
+            info = self.root / "sessions" / session_id / "info.json"
+            return json.loads(info.read_text()).get("unseenCompletion", False)
+
+        app = SosApp(str(self.socket))
+        async with app.run_test(size=(120, 45)) as pilot:
+            saved = await self.save_other_session(app)
+            self.assertFalse(unseen(saved))
+            self.delay_generation = True
+            await self.submit(app, "Finish after switching away")
+            await self.until(lambda: app.session_id and self.provider_entered.is_set(), "accepted turn")
+            running = app.session_id
+            await self.submit(app, "Follow up")
+            await self.until(lambda: app.queued_message is not None, "pending message")
+            await self.submit(app, "while away")
+            await self.until(lambda: app.queued_message.text.endswith("while away"), "combined message")
+            await self.resume(app, pilot, saved)
+            self.assertFalse(unseen(running))
+            self.release_provider.set()
+            await self.until(self.follow_up_entered.is_set, "detached follow-up")
+            self.assertFalse(unseen(running))
+            self.assertFalse(app.busy)
+            self.assertIsNone(app.queued_message)
+            self.assertEqual(len([m for m in self.journal_messages(saved) if m["role"] == "user"]), 1)
+            self.release_follow_up.set()
+            await self.until(lambda: unseen(running), "unseen background completion")
+            await self.resume(app, pilot, running)
+            await self.until(lambda: not unseen(running), "completion acknowledged")
+            self.assertEqual(len([m for m in self.journal_messages(running) if m["role"] == "user"]), 2)
+            self.assertIsNone(app.queued_message)
+
     async def test_failure_after_switching_away_is_restored_only_in_its_session(self):
         app = SosApp(str(self.socket))
         async with app.run_test(size=(120, 45)) as pilot:
@@ -312,6 +357,8 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
             await self.submit(app, "Fail after switching away")
             await self.until(lambda: app.session_id is not None and self.provider_entered.is_set(), "accepted turn")
             running = app.session_id
+            await self.submit(app, "Recover this")
+            await self.until(lambda: app.queued_message is not None, "pending message")
             await self.resume(app, pilot, saved)
             self.assertFalse(any("turn_outcome" in message for message in self.journal_messages(running)))
             self.release_provider.set()
@@ -320,6 +367,7 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.query(".generation-error"))
             await self.resume(app, pilot, running)
             self.assertFalse(app.busy)
+            self.assertEqual(app.query_one(MessageInput).text, "Recover this")
             notice = app.query_one(".generation-error")
             self.assertIn("Execution error", str(notice.render()))
             self.assertIn("API error: invalid_request_error", str(notice.render()))

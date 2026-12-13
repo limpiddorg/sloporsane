@@ -3,7 +3,13 @@
 void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     json.at("type").get_to(request.type);
     request.requestId = json.value("requestId", "");
-    if (request.type == "worktree.list") {
+    if (request.type == "workspace.file") {
+        json.at("sessionId").get_to(request.sessionId);
+        json.at("path").get_to(request.repositoryPath);
+        if (request.repositoryPath.size() > 4096 || !json.at("offset").is_number_unsigned())
+            throw std::invalid_argument("Invalid workspace file request");
+        json.at("offset").get_to(request.fileOffset);
+    } else if (request.type == "worktree.list") {
     } else if (request.type == "worktree.create") {
         json.at("name").get_to(request.worktreeName);
     } else if (request.type == "worktree.switch" || request.type == "worktree.delete") {
@@ -19,7 +25,17 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.branchId = json.value("branchId", "");
         request.objectiveId = json.value("objectiveId", "");
         if (request.type == "btw.send") json.at("text").get_to(request.text);
-    } else if (request.type == "message.send") {
+    } else if (request.type == "message.unqueue") {
+        request.sessionId = json.value("sessionId", "");
+        request.afterRequestId = json.value("afterRequestId", "");
+        json.at("previousQueueId").get_to(request.previousQueueId);
+    } else if (request.type == "message.send" || request.type == "message.queue") {
+        if (request.type == "message.queue") {
+            request.sessionId = json.value("sessionId", "");
+            request.afterRequestId = json.value("afterRequestId", "");
+            request.previousQueueId = json.value("previousQueueId", "");
+            request.interpretCommands = json.value("interpretCommands", true);
+        }
         json.at("text").get_to(request.text);
         request.saneRequest = json.value("sane_request", false);
         request.implementationRequest = json.value("implementation_request", false);
@@ -155,7 +171,10 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         }
     } else if (request.type == "session.list") {
         request.watchSessions = json.value("watch", false);
-    } else if (request.type == "session.attach" || request.type == "session.preview") {
+    } else if (request.type == "session.rename") {
+        json.at("sessionId").get_to(request.sessionId);
+        json.at("title").get_to(request.text);
+    } else if (request.type == "session.attach" || request.type == "session.preview" || request.type == "session.delete") {
         json.at("sessionId").get_to(request.sessionId);
     } else if (request.type == "session.fork" || request.type == "session.undo") {
         request.anchor = json.value("anchor", "");

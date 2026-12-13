@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from time import monotonic
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from rich.text import Text
 from textual import events, work
@@ -64,9 +65,9 @@ from .decision_model_screen import DecisionModelScreen
 from .manual_approval import CompactActionButton, ManualApprovalView, was_ai_refused
 from .tool_view import ReadView, ToolView
 from .turn_activity import ActivityToggle, TurnActivity
-from .resume_screen import ResumeScreen
+from .resume_screen import RenameSessionScreen, ResumeScreen
 from .worktree_screen import WorktreeScreen
-from .worktree_delete_screen import WorktreeDeleteScreen
+from .worktree_delete_screen import DeleteScreen
 from .workspace_path import WorkspacePath
 from .terminal_identity import resolve_terminal_identity
 from .history_transfer import HistoryTransfer
@@ -254,6 +255,7 @@ class SosApp(App[None]):
         self.startup_message: dict[str, Any] | None = None
         self.request_number = 0
         self.pending_request: str | None = None
+        self.turn_request_id = ""
         self.turn_navigation = TurnNavigation(self)
         self.pending_text: str | None = None
         self.pending_interpret_commands = True
@@ -850,7 +852,7 @@ class SosApp(App[None]):
         if isinstance(self.screen, DaemonScreen):
             self.screen.action_close()
             return
-        if isinstance(self.screen, WorktreeDeleteScreen):
+        if isinstance(self.screen, (DeleteScreen, RenameSessionScreen)):
             self.screen.action_back()
             return
         if self.worktree_screen is not None:
@@ -899,7 +901,20 @@ class SosApp(App[None]):
                 self.query_one(MessageInput).focus()
             return
         if self.queued_message is not None:
-            self.restore_queued_message()
+            queued = self.queued_message
+            if queued.queue_id:
+                if queued.recall_id is not None:
+                    return
+                queued.recall_id = uuid4().hex
+                try:
+                    await self.client.send({"type": "message.unqueue", "sessionId": self.session_id or "",
+                                            "afterRequestId": self.turn_request_id,
+                                            "requestId": queued.recall_id, "previousQueueId": queued.queue_id})
+                except (OSError, ValueError) as error:
+                    queued.recall_id = None
+                    await self.show_input_error(str(error))
+            else:
+                self.restore_queued_message()
             self.reset_cancel_confirmation()
             self.query_one(MessageInput).focus(scroll_visible=False)
             return
@@ -1122,13 +1137,13 @@ class SosApp(App[None]):
             entry = self.query_one(MessageInput)
             entry.restore_images(text + (separator if entry.text else ""), (), pasted=pasted)
 
-    def queue_message(self, text: str, *, interpret_commands: bool = True) -> None:
+    def queue_message(self, text: str, *, interpret_commands: bool = True) -> bool:
         images = self.query_one(MessageInput).images
         try:
             check_budget((self.queued_message.images if self.queued_message else ()) + images)
         except ValueError as error:
             self.call_later(self.show_input_error, str(error))
-            return
+            return False
         self.recap_idle.activity()
         viewport = self.query_one(HistoryViewport)
         viewport.prepare_live_update()
@@ -1143,6 +1158,51 @@ class SosApp(App[None]):
             viewport.call_after_refresh(viewport.finish_mount_scroll, self.queued_message, viewport.scroll_input_number)
         self.query_one(MessageInput).text = ""
         self.reset_cancel_confirmation()
+        return True
+
+    async def sync_queued_message(self) -> None:
+        queued = self.queued_message
+        if (not queued or not self.connected or not self.client.info.get("message_queue")
+                or self.recap_request or self.compaction_request):
+            return
+        request = {"type": "message.queue", "requestId": uuid4().hex, "sessionId": self.session_id or "",
+                   "afterRequestId": self.turn_request_id,
+                   "previousQueueId": queued.queue_id, "text": queued.text, "interpretCommands": queued.interpret_commands}
+        try:
+            self.attach_message_content(request, queued.images, queued.interpret_commands)
+            queued.track(request["requestId"])
+            await self.client.send(request)
+        except (OSError, ValueError) as error:
+            if queued is self.queued_message:
+                queued.revisions.pop(request["requestId"], None)
+                self.restore_queue_suffix(queued.queue_id)
+                await self.show_input_error(str(error))
+
+    def restore_queue_suffix(self, sent_id: str) -> None:
+        # A completion can win a race against an append. Only the unsent
+        # suffix belongs back in the editor, never the accepted prefix.
+        queued = self.queued_message
+        if not queued:
+            return
+        if not sent_id:
+            self.restore_queued_message()
+            return
+        length, count = queued.revisions.get(sent_id, (len(queued.text), len(queued.images)))
+        if len(queued.text) > length:
+            entry = self.query_one(MessageInput)
+            entry.restore_images(queued.text[length + 1:] + ("\n" if entry.text else ""), queued.images[count:],
+                                 pasted=not queued.interpret_commands)
+            queued.text, queued.images = queued.text[:length], queued.images[:count]
+            queued.update(queued.formatted_text())
+
+    def continue_queued_turn(self, request_id: str) -> None:
+        self.restore_queue_suffix(request_id)
+        self.take_queued_message()
+        self.turn_request_id = request_id
+        self.request_started_at = monotonic()
+        self.busy = True
+        self.submitted_mode = self.mode
+        self.set_status("Working…")
 
     def take_queued_message(self) -> str | None:
         queued, self.queued_message = self.queued_message, None
@@ -1482,6 +1542,31 @@ class SosApp(App[None]):
                 self.history_live.clear()  # These events precede the daemon's page snapshot.
             return
         kind = event["type"]
+        queued = self.queued_message
+        if kind == "message.queued":
+            if event.get("continued"):
+                self.continue_queued_turn(event["continued"])
+            elif "queueError" in event:
+                self.restore_queued_message()
+                self.busy = False
+                self.set_status("Ready")
+                self.call_later(self.show_input_error, event["queueError"])
+            elif queued and event["requestId"] in queued.revisions:
+                while next(iter(queued.revisions)) != event["requestId"]:
+                    queued.revisions.pop(next(iter(queued.revisions)))
+            return
+        if kind == "message.unqueued" and queued and event["requestId"] == queued.recall_id:
+            self.restore_queued_message()
+            return
+        if kind == "request.failed" and queued:
+            if event.get("requestId") == queued.recall_id:
+                queued.recall_id = None
+            if event.get("requestId") in queued.revisions:
+                queued.revisions.pop(event["requestId"])
+                self.restore_queue_suffix(queued.queue_id)
+                if not self.turn_request_id:
+                    self.busy = False
+                    self.set_status("Ready")
         if kind in ("question.requested", "bash_prompt.requested"):
             if self.question_screen is None and event["sessionId"] == self.session_id:
                 screen = BashPromptScreen(event) if kind == "bash_prompt.requested" else QuestionScreen(event)
@@ -1642,6 +1727,15 @@ class SosApp(App[None]):
                 return
             if kind == "session.listed":
                 self.resume_screen.set_sessions(event["sessions"], event.get("activity", {}))
+            elif kind == "session.reset" and request_type == "session.new":
+                self.reset_session(event)
+                self.run_worker(self.send_resume_request("session.delete", session_id))
+            elif kind == "session.renamed":
+                screen.renamed(session_id, event["title"])
+                if session_id == (self.observed_discussion_id or self.session_id):
+                    self.query_one("#session-title", Static).update(Text(event["title"]))
+            elif kind == "session.deleted":
+                self.run_worker(self.send_resume_request("session.list"))
             elif kind == "session.previewed":
                 if self.resume_screen in self.screen_stack:
                     self.resume_screen.set_preview(event["sessionId"], event["text"])
@@ -1673,7 +1767,7 @@ class SosApp(App[None]):
                 else:
                     self.resume_transfer = None
                     if screen is not None:
-                        screen.attach_failed(event["error"])
+                        screen.finish_request(event["error"])
                         self.dispatch_queued_message()
                     else:
                         if self.daemon_targets.remote:
@@ -1690,6 +1784,7 @@ class SosApp(App[None]):
             self.set_status("Preparing conversation…")
             entry.placeholder = "Preparing conversation…"
         elif kind in ("session.created", "message.accepted"):
+            self.turn_request_id = event.get("requestId", "")
             self.session_id = event["session"]["id"]
             self.history_window.session_id = self.session_id
             title = " ".join(event["session"]["title"].split())
@@ -1701,6 +1796,8 @@ class SosApp(App[None]):
                 self.pending_images = ()
             self.set_status("Working…")
             self.observe_session(self.session_id, event["session"].get("discussion_id", ""))
+            if self.queued_message and not self.queued_message.queue_id:
+                self.call_later(self.sync_queued_message)
         elif kind in ("harness.message_arrived", "provider.message_arrived"):
             self.display_live_messages(event["messages"])
         elif kind == "execution.retry":
@@ -1721,8 +1818,10 @@ class SosApp(App[None]):
             if footer is not None and event.get("metadata") is not None:
                 footer.finish_generation(event["metadata"])
             self.busy = False
-            if kind != "execution.completed":
+            if kind != "execution.completed" or "queueError" in event:
                 self.restore_queued_message()
+                if event.get("queueError"):
+                    self.call_later(self.show_input_error, event["queueError"])
             self.restore_pending_text()
             self.pending_request = None
             self.finish_pending_tools()
@@ -1743,7 +1842,15 @@ class SosApp(App[None]):
             if self.connected:
                 entry.focus()
             self.set_status("Ready")
-            if kind == "execution.completed":
+            self.turn_request_id = ""
+            if event.get("continued"):
+                self.continue_queued_turn(event["continued"])
+            elif self.queued_message and self.queued_message.queue_id:
+                # The queue request crossed completion. Wait for its reply;
+                # never race it with a second, client-initiated send.
+                self.busy = True
+                self.set_status("Sending…")
+            elif kind == "execution.completed":
                 self.queued_ready = self.queued_message is not None
                 self.dispatch_queued_message()
         elif kind == "request.failed":
@@ -1981,7 +2088,10 @@ class SosApp(App[None]):
             if remote and self.question_screen is not None:
                 screen, self.question_screen = self.question_screen, None
                 screen.dismiss(None)
-            self.restore_queued_message()
+            if self.queued_message and self.queued_message.queue_id:
+                self.take_queued_message()  # The daemon still owns the follow-up.
+            else:
+                self.restore_queued_message()
             self.restore_pending_text()
             self.pending_request = None
             self.finish_pending_tools()
@@ -1990,7 +2100,7 @@ class SosApp(App[None]):
             self.query_one("#message", MessageInput).disabled = not remote
             self.set_status("Disconnected · /daemon or F2 to connect" if remote else "Disconnected")
             if self.resume_screen is not None and self.resume_screen in self.screen_stack:
-                self.resume_screen.attach_failed("Daemon disconnected · Esc Close")
+                self.resume_screen.finish_request("Daemon disconnected · Esc Close")
             if self.connect_screen is not None:
                 self.connect_screen.auth_id = ""
                 self.connect_screen.fail("Daemon disconnected · Esc Close")
@@ -2099,7 +2209,10 @@ class SosApp(App[None]):
             return
         if self.busy and (not command.startswith("/") or
                           command_name in skill_commands(self.runtime_info.get("skills", []))):
-            self.queue_message(event.text, interpret_commands=event.interpret_commands)
+            if self.queued_message and self.queued_message.recall_id:
+                return
+            if self.queue_message(event.text, interpret_commands=event.interpret_commands):
+                await self.sync_queued_message()
             return
         if command == "/recap":
             if self.session_id is None:
@@ -2170,6 +2283,7 @@ class SosApp(App[None]):
         self.pending_images = images
         self.request_number += 1
         self.pending_request = str(self.request_number)
+        self.turn_request_id = self.pending_request
         request: dict[str, Any] = {
             "type": "message.send", "requestId": self.pending_request, "text": text, "mode": self.mode,
         }
@@ -2190,8 +2304,21 @@ class SosApp(App[None]):
             return
         await self.dispatch_user_message(request, images)
 
-    async def dispatch_user_message(self, request: dict[str, Any], images=()) -> None:
+    def attach_message_content(self, request: dict[str, Any], images, interpret_commands: bool) -> list:
+        check_budget(images)
         text = request["text"]
+        invocations = parse_skill_commands(text, self.runtime_info.get("skills", [])) if interpret_commands else []
+        if interpret_commands and text.lstrip().startswith("/") and not invocations:
+            raise ValueError("Skill is no longer available. Check the current command list.")
+        if len(invocations) == 1:
+            request["skill"] = invocations[0]
+        elif invocations:
+            request["skills"] = invocations
+        if images:
+            request["images"] = [image.payload() for image in images]
+        return invocations
+
+    async def dispatch_user_message(self, request: dict[str, Any], images=()) -> None:
         try:
             if not await self.prepare_history_for_send():
                 self.busy = False
@@ -2201,18 +2328,9 @@ class SosApp(App[None]):
                 return
             # Optimistic display is local only. The daemon checks image support
             # before acceptance; request.failed restores the draft and attachments.
-            check_budget(images)
-            invocations = parse_skill_commands(text, self.runtime_info.get("skills", [])) if self.pending_interpret_commands else []
-            if self.pending_interpret_commands and text.lstrip().startswith("/") and not invocations:
-                raise ValueError("Skill is no longer available. Check the current command list.")
-            if len(invocations) == 1:
-                request["skill"] = invocations[0]
-            elif invocations:
-                request["skills"] = invocations
+            invocations = self.attach_message_content(request, images, self.pending_interpret_commands)
             if invocations and self.pending_turn is not None:
                 self.pending_turn.user.set_invoked_skills(skill["name"] for skill in invocations)
-            if images:
-                request["images"] = [image.payload() for image in images]
             await self.client.send(request)
         except (OSError, ValueError) as error:
             self.busy = False
@@ -2422,7 +2540,7 @@ class SosApp(App[None]):
             except (OSError, ValueError):
                 pass  # Disconnect also releases the subscription.
 
-    async def send_resume_request(self, kind: str, session_id: str = "", *, automatic: bool = False) -> None:
+    async def send_resume_request(self, kind: str, session_id: str = "", *, automatic: bool = False, title: str = "") -> None:
         self.request_number += 1
         request_id = str(self.request_number)
         if kind == "session.attach":
@@ -2431,8 +2549,10 @@ class SosApp(App[None]):
         request = {"type": kind, "requestId": request_id}
         if kind == "session.list" and self.client.info.get("session_watch"):
             request["watch"] = True
-        if session_id:
+        if session_id and kind != "session.new":
             request["sessionId"] = session_id
+        if kind == "session.rename":
+            request["title"] = title
         try:
             await self.client.send(request)
         except (OSError, ValueError) as error:
@@ -2443,6 +2563,19 @@ class SosApp(App[None]):
     async def on_resume_screen_preview_requested(self, event: ResumeScreen.PreviewRequested) -> None:
         if self.resume_screen is not None:
             await self.send_resume_request("session.preview", event.session_id)
+
+    async def on_resume_screen_rename_requested(self, event: ResumeScreen.RenameRequested) -> None:
+        if self.resume_screen is not None:
+            await self.send_resume_request("session.rename", event.session_id, title=event.title)
+
+    async def on_resume_screen_delete_requested(self, event: ResumeScreen.DeleteRequested) -> None:
+        if self.resume_screen is None:
+            return
+        current = event.session_id == (self.observed_discussion_id or self.session_id)
+        if current and self.busy:
+            self.resume_screen.finish_request("Wait for the current execution to finish before deleting this session.")
+            return
+        await self.send_resume_request("session.new" if current else "session.delete", event.session_id)
 
     async def on_resume_screen_resume_requested(self, event: ResumeScreen.ResumeRequested) -> None:
         if self.resume_screen is not None:
@@ -2640,6 +2773,7 @@ class SosApp(App[None]):
         self.reset_cancel_confirmation()
         self.cancel_request_id = None
         live = event.get("live", {})
+        self.turn_request_id = live.get("turnRequestId", "")
         self.busy = bool(live.get("executing"))
         self.request_started_at = monotonic() - live.get("elapsed_ms", 0) / 1000 if self.busy else None
         self.activity_clock = None
@@ -2684,6 +2818,14 @@ class SosApp(App[None]):
             self.resume_screen = None
         if not event.get("automatic_reconnect"):
             entry.text = ""
+        if "queued" in live:
+            self.queued_message = QueuedMessage.from_live(live["queued"])
+            await viewport.mount(self.queued_message)
+        elif "draft" in live:
+            draft = QueuedMessage.from_live(live["draft"])
+            entry.restore_images(draft.text + ("\n" if entry.text else ""), draft.images, pasted=not draft.interpret_commands)
+            if live["draft"].get("error"):
+                await self.show_input_error(live["draft"]["error"])
         entry.disabled = not self.connected
         entry.focus()
         self.set_status(("Working…" if self.busy else "Ready") if self.connected else "Disconnected")

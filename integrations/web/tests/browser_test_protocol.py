@@ -85,7 +85,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                     await self.emit({'type': 'session.listed', 'requestId': request_id, 'sessions': [self.session]}, writer)
                 elif kind == 'btw.list':
                     await self.emit({'type': 'btw.listed', 'requestId': request_id, 'branches': []}, writer)
-                elif kind == 'mode.set':
+                elif kind == 'mode.set' and not getattr(self, 'hold_mode', False):
                     await self.emit({'type': 'mode.updated', 'requestId': request_id, 'mode': request['mode']}, writer)
                 elif kind == 'worktree.list':
                     await self.emit({'type': 'worktree.listed', 'requestId': request_id, 'worktrees': self.worktrees}, writer)
@@ -161,45 +161,116 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     def replies(self):
         return [item for item in self.requests if item['type'] in ('bash_prompt.reply', 'bash_prompt.reject')]
 
+    async def test_sidebar_rename_current_session(self):
+        await self.emit({'type': 'execution.completed'})
+        row = self.page.locator('.recent-session-row')
+        button = row.locator('.rename-session')
+        await expect(button).to_be_hidden()
+        await row.hover()
+        await button.click()
+        dialog = self.page.get_by_role('dialog', name='Rename session')
+        field = dialog.get_by_label('Session title')
+        await expect(field).to_have_value(self.session['title'])
+        await field.fill('   ')
+        await expect(dialog.get_by_text('Save')).to_be_disabled()
+        await field.press('Escape')
+        await expect(dialog).to_be_hidden()
+        self.assertFalse(any(item['type'] == 'session.rename' for item in self.requests))
+        await row.hover()
+        await button.click()
+        await field.fill('  New title  ')
+        await field.press('Enter')
+        request = await self.next_request('session.rename')
+        self.assertEqual((request['sessionId'], request['title']), (self.session['id'], 'New title'))
+        await self.emit({**request, 'type': 'session.renamed'})
+        await expect(row.locator('.recent-session-title')).to_have_text('New title')
+        await expect(self.page.locator('.session-title')).to_have_text('New title')
+        self.assertFalse(any(item['type'] in ('session.attach', 'session.new') for item in self.requests))
+
+    async def test_sidebar_delete_requires_confirmation_without_switching(self):
+        page = self.page
+        await expect(page.locator('.recent-session-title')).to_have_text([self.session['title']])
+        other = {'id': 'b' * 32, 'title': 'Old chat', 'updatedAt': 30}
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other], 'activity': {}})
+        row = page.locator('.recent-session-row').filter(has_text='Old chat')
+        await expect(row).to_be_visible()
+        button = row.locator('.delete-session')
+        await expect(button).to_be_hidden()
+        await row.hover()
+        await button.click()
+        dialog = page.get_by_role('dialog', name='Confirm action')
+        await expect(dialog).to_contain_text('Old chat')
+        await dialog.get_by_text('Cancel').click()
+        self.assertFalse(any(item['type'] == 'session.delete' for item in self.requests))
+        await row.hover()
+        await button.click()
+        await dialog.get_by_text('Continue').click()
+        request = await self.next_request('session.delete')
+        self.assertEqual(request['sessionId'], other['id'])
+        await self.emit({'type': 'session.deleted', 'requestId': request['requestId'], 'sessionId': other['id']})
+        await expect(row).to_have_count(0)
+        self.assertFalse(any(item['type'] in ('session.attach', 'session.new') for item in self.requests))
+
     async def test_switch_during_execution_and_show_pending_input_from_session_list(self):
         other = dict(self.session, id='b' * 32, title='Another conversation')
         self.histories[other['id']] = (other, [])
         await self.emit({'type': 'session.listed', 'sessions': [self.session, other], 'activity': {
             self.session['id']: {'working': True, 'openedBy': 'web', 'waitingFor': 'permission'}}})
         row = self.page.locator('.recent-session').filter(has_text=self.session['title'])
-        await expect(row.get_by_text('Approval needed')).to_be_visible()
+        await expect(row).to_have_attribute('title', f"{self.session['title']} · Approval needed")
+        await expect(row).to_have_text(self.session['title'])
+        await expect(row.locator('..')).to_have_attribute('data-activity', 'waiting')
+        await expect(row.locator('..')).to_have_css('background-image', 'none')
         await self.page.locator('.recent-session').filter(has_text=other['title']).click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], other['id'])
         await expect(self.page.get_by_label('Cancel execution')).to_have_count(0)
         await self.emit({'type': 'sessions.changed', 'activity': {
             self.session['id']: {'working': True, 'openedBy': None, 'waitingFor': 'question'}}})
-        await expect(row.get_by_text('Reply needed')).to_be_visible()
+        await expect(row).to_have_accessible_description('Reply needed')
         await expect(row).to_be_enabled()
         self.assertFalse(any(item['type'] == 'execution.cancel' for item in self.requests))
 
-    async def test_sidebar_search_keeps_usage_order_and_distinguishes_ownership_from_work(self):
+    async def test_sidebar_search_keeps_send_order_and_distinguishes_ownership_from_work(self):
         page = self.page
         await expect(page.locator('.recent-session-title')).to_have_text([self.session['title']])
         sessions = [
             {'id': 'b' * 32, 'title': 'Fix settings', 'updatedAt': 30},
             self.session,
-            {'id': 'c' * 32, 'title': 'Fix sidebar', 'updatedAt': 10, 'lastOpenedAt': 40},
+            {'id': 'c' * 32, 'title': 'Fix sidebar', 'lastUserMessageAt': 10, 'updatedAt': 35, 'lastOpenedAt': 40},
         ]
         await self.emit({'type': 'session.listed', 'sessions': sessions, 'activity': {}})
         titles = page.locator('.recent-session-title')
-        await expect(titles).to_have_text(['Fix sidebar', 'Fix settings', self.session['title']])
+        await expect(titles).to_have_text(['Fix settings', 'Fix sidebar', self.session['title']])
         search = page.get_by_role('searchbox', name='Search conversations')
         await search.fill('fx s')
+        await expect(titles).to_have_text(['Fix settings', 'Fix sidebar'])
+        sessions[2].update(lastUserMessageAt=50, updatedAt=50)
+        await self.emit({'type': 'session.listed', 'sessions': sessions, 'activity': {}})
         await expect(titles).to_have_text(['Fix sidebar', 'Fix settings'])
         row = page.locator('.recent-session').filter(has_text='Fix sidebar')
         await self.emit({'type': 'sessions.changed', 'activity': {'c' * 32: {'openedBy': 'tui', 'working': True}}, 'catalogChanged': False})
         await expect(row).to_be_disabled()
-        await expect(row.get_by_label('Working')).to_be_visible()
+        await expect(row.locator('..')).to_have_attribute('data-activity', 'working')
         await self.emit({'type': 'sessions.changed', 'activity': {'c' * 32: {'openedBy': None, 'working': True}}, 'catalogChanged': False})
         await expect(row).to_be_enabled()
-        await expect(row.get_by_label('Working')).to_be_visible()
-        await self.emit({'type': 'sessions.changed', 'activity': {}, 'catalogChanged': False})
-        await expect(row.get_by_label('Working')).to_have_count(0)
+        await expect(row).to_have_accessible_description('Working')
+        working = page.locator('[data-activity="working"] .recent-session-title')
+        await expect(working).to_have_css('background-clip', 'text')
+        await self.emit({'type': 'sessions.changed', 'activity': {
+            'b' * 32: {'working': True}, 'c' * 32: {'working': True}}, 'catalogChanged': False})
+        await expect(working).to_have_count(2)
+        positions = await working.evaluate_all(
+            'nodes => nodes.map(node => getComputedStyle(node).backgroundPositionX)')
+        self.assertEqual(positions[0], positions[1])
+        sessions[2]['unseenCompletion'] = True
+        await self.emit({'type': 'sessions.changed', 'activity': {}, 'catalogChanged': True, 'sessions': sessions})
+        await expect(row.locator('..')).to_have_attribute('data-activity', 'unseen')
+        await expect(row).to_have_accessible_description('Finished while away')
+        await expect(row.locator('..')).to_have_css('background-image', 'none')
+        await expect(page.locator('.recent-sessions')).to_have_css('animation-name', 'none')
+        del sessions[2]['unseenCompletion']
+        await self.emit({'type': 'sessions.changed', 'activity': {}, 'catalogChanged': True, 'sessions': sessions})
+        await expect(row.locator('..')).not_to_have_attribute('data-activity', 'unseen')
         await search.clear()
         await expect(titles).to_have_text(['Fix sidebar', 'Fix settings', self.session['title']])
 
@@ -247,14 +318,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         first = page.locator('.live-substep').nth(0)
         headers = first.locator('.conversation > .conversation-record > .live-activity > .ds-disclosure-toggle')
         await expect(headers).to_have_count(1)
-        await expect(headers).to_have_text('Activity · 3 · 20.0 tokens/s')
+        await expect(headers).to_have_text('Activity · 3 steps • 20.0 tokens/s')
         await headers.click()
         await first.get_by_role('button', name='Reasoning', exact=True).click()
         await expect(first.get_by_text('Reasoning for call 1', exact=True)).to_be_visible()
         # A growing run keeps its open drawer and its nested reading state.
         part['activity'] = records
         await update()
-        await expect(headers).to_have_text('Activity · 8 · 40.0 tokens/s')
+        await expect(headers).to_have_text('Activity · 8 steps • 40.0 tokens/s')
         await expect(headers).to_have_attribute('aria-expanded', 'true')
         await expect(first.get_by_text('Reasoning for call 1', exact=True)).to_be_visible()
         await expect(first.locator('.conversation-record > p.statistics')).to_have_count(0)
@@ -266,8 +337,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator('.live-step-menu .statistics').first).to_have_text('2m 0s · 30.0 tokens/s')
         code_font = await page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--font-code').trim()")
         await expect(page.locator('.live-step-menu .statistics').first).to_have_css('font-family', code_font)
-        await expect(page.locator('.live-substep').nth(1).get_by_role('button', name='Activity · 1 · 30.0 tokens/s', exact=True)).to_have_count(1)
-        await expect(page.locator('.technical-validation').get_by_role('button', name='Activity · 3 · 20.0 tokens/s', exact=True)).to_have_count(1)
+        await expect(page.locator('.live-substep').nth(1).get_by_role('button', name='Activity · 1 step • 30.0 tokens/s', exact=True)).to_have_count(1)
+        await expect(page.locator('.technical-validation').get_by_role('button', name='Activity · 3 steps • 20.0 tokens/s', exact=True)).to_have_count(1)
         self.assertFalse(any(item['type'] in ('session.activities', 'session.activity_detail') for item in self.requests))
         await headers.focus()
         await headers.press('Space')
@@ -303,7 +374,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         ]
         await self.emit({'type': 'provider.message_arrived', 'messages': records[:2]})
         conversation = self.page.locator('.discussion-column .conversation').first
-        activity = conversation.get_by_role('button', name='Activity · 1 · 20.0 tokens/s', exact=True)
+        activity = conversation.get_by_role('button', name=re.compile(r'^Activity · 1 step • \d+s · 20\.0 tokens\/s$'))
         await activity.click()
         await self.emit({'type': 'provider.message_arrived', 'messages': records[2:] + [
             {'id': 'reply', 'role': 'assistant', 'content': [
@@ -311,11 +382,163 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             {'id': 'lazy-summary', 'role': 'activity', 'content': [], 'count': 2, 'kinds': ['read']},
         ]})
         await expect(conversation.locator('.live-activity')).to_have_count(2)
-        await expect(conversation.get_by_role('button', name='Activity · 3 · 50.0 tokens/s', exact=True)).to_have_attribute('aria-expanded', 'true')
+        await expect(conversation.get_by_role('button', name='Activity · 3 steps • 50.0 tokens/s', exact=True)).to_have_attribute('aria-expanded', 'true')
         await expect(conversation.get_by_role('button', name='Reasoning', exact=True)).to_have_count(3)
         await expect(conversation.locator('[data-message-id="reply"]').get_by_text('Done.', exact=True)).to_be_visible()
         await expect(conversation.locator('[data-message-id="lazy-summary"]')).to_have_count(1)
+        for selector in ('.disclosure-chevron', '.activity-label'):
+            parts = conversation.locator(f'.live-activity > button {selector}')
+            # The first chevron is rotating open; compare horizontal centers.
+            centers = await parts.evaluate_all('''nodes => nodes.map(node => {
+                const rect = node.getBoundingClientRect();
+                return rect.left + rect.width / 2;
+            })''')
+            self.assertEqual(len(centers), 2)
+            self.assertAlmostEqual(centers[0], centers[1], delta=.1)
         self.assertFalse(any(item['type'] in ('session.activities', 'session.activity_detail') for item in self.requests))
+
+    async def test_adjacent_saved_and_live_activity_share_one_drawer_with_original_detail_indices(self):
+        groups = [{'id': name, 'role': 'activity', 'content': [], 'count': 1, 'kinds': ['reasoning']}
+                  for name in ('first', 'second')]
+        await self.send_history('adjacent', self.session, groups)
+        await self.emit({'type': 'provider.message_arrived', 'messages': [
+            {'id': 'live', 'role': 'assistant', 'content': [{'type': 'reasoning', 'text': 'Live reasoning'}]}]})
+        drawer = self.page.locator('.live-activity')
+        await expect(drawer).to_have_count(1)
+        await expect(drawer).to_contain_text('Activity · 3 steps •')
+        self.assertFalse(any(item['type'] == 'session.activities' for item in self.requests))
+        await drawer.get_by_role('button', name='Activity · 3 steps').click()
+        for group in groups:
+            request = await self.next_request('session.activities')
+            self.assertEqual(request['groupId'], group['id'])
+            await self.send_history(request['requestId'], self.session, [dict(group, activities=[
+                {'kind': 'reasoning', 'activityIndex': 0}])], purpose='activities')
+        details = drawer.get_by_role('button', name='Reasoning', exact=True)
+        await expect(details).to_have_count(3)
+        await details.nth(1).click()
+        request = await self.next_request('session.activity_detail')
+        self.assertEqual((request['groupId'], request['activityIndex']), ('second', 0))
+        await details.last.click()
+        await expect(drawer.get_by_text('Live reasoning')).to_be_visible()
+
+    async def test_long_activity_keeps_previous_messages_and_open_groups(self):
+        user = {'id': 'user', 'role': 'user', 'content': [{'type': 'text', 'text': 'Original prompt'}]}
+        first = {'id': 'first', 'role': 'assistant', 'content': [{'type': 'reasoning', 'text': 'Plan'}]}
+        reply = {'id': 'reply', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Progress'}]}
+        await self.emit({'type': 'provider.message_arrived', 'messages': [user, first]})
+        groups = self.page.locator('.live-activity > button')
+        await groups.first.click()
+        await self.emit({'type': 'provider.message_arrived', 'messages': [reply, *[
+            dict(first, id=f'call-{i}') for i in range(50)]]})
+        await expect(groups).to_have_count(2)
+        await expect(groups.last).to_contain_text('50 steps')
+        await expect(groups.first).to_have_attribute('aria-expanded', 'true')
+        await expect(self.page.get_by_text('Original prompt', exact=True)).to_be_visible()
+        self.history_records = [user, {'id': 'user/activity/0', 'role': 'activity', 'content': [], 'count': 1,
+                                       'activities': [{'kind': 'reasoning', 'text': 'Plan'}]}, reply,
+                                {'id': 'call-0/activity/0', 'role': 'activity', 'content': [], 'count': 50}]
+        await self.emit({'type': 'execution.completed'})
+        await expect(self.page.locator('[data-message-id="user/activity/0"] button').first).to_have_attribute('aria-expanded', 'true')
+        await expect(groups.last).to_have_attribute('aria-expanded', 'false')
+
+    async def test_sidebar_switch_does_not_dim_other_sessions(self):
+        page = self.page
+        self.history_records = [{'id': 'old', 'role': 'user', 'content': [{'type': 'text', 'text': 'Current page'}]}]
+        await self.emit({'type': 'execution.completed'})
+        await expect(page.get_by_text('Current page', exact=True)).to_be_visible()
+        other = dict(self.session, id='b' * 32, title='Another session')
+        self.histories[other['id']] = (other, [dict(self.history_records[0], id='new')])
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other],
+                         'activity': {self.session['id']: {'openedBy': 'web', 'working': False}}})
+        mode = page.locator('.chat-composer .mode-pill').first
+        await expect(mode).to_be_enabled()
+        send = page.get_by_role('button', name='Send', exact=True)
+        disabled_opacity = await send.evaluate('node => getComputedStyle(node).opacity')
+        self.history_ready.clear()
+        try:
+            await page.locator('.recent-session').filter(has_text=other['title']).click()
+            await self.next_request('session.attach')
+            current = page.locator('.recent-session[aria-current="page"]')
+            await expect(current).to_be_disabled()
+            await expect(current).to_have_css('opacity', '1')
+            await expect(mode).to_be_disabled()
+            await expect(mode).to_have_css('opacity', '1')
+            await expect(send).to_have_css('opacity', disabled_opacity)
+            await expect(page.locator('[data-message-id="old"]')).to_be_visible()
+            await expect(page.get_by_text('Restoring history', exact=True)).to_have_count(0)
+        finally:
+            self.history_ready.set()
+        await expect(page.locator('[data-message-id="new"]')).to_be_visible()
+        previous = page.locator('.recent-session').filter(has_text=self.session['title'])
+        await expect(previous).to_have_css('opacity', '1')
+        await self.emit({'type': 'sessions.changed', 'activity': {
+            self.session['id']: {'openedBy': 'tui', 'working': False}}})
+        await expect(previous).to_be_disabled()
+        await expect(previous).to_have_css('opacity', disabled_opacity)
+
+    async def test_small_scroll_up_pauses_live_follow_until_returning_to_bottom(self):
+        pane = self.page.locator('.discussion-column > .reading-pane')
+
+        async def reply(key, text):
+            await self.emit({'type': 'provider.message_arrived', 'messages': [
+                {'id': key, 'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}]})
+            await expect(pane.locator(f'[data-message-id="{key}"]')).to_be_visible()
+
+        async def at_bottom():
+            await self.page.wait_for_function('''() => {
+                const n = document.querySelector('.discussion-column > .reading-pane');
+                return n.scrollTop > 20 && n.scrollHeight - n.scrollTop - n.clientHeight < 2;
+            }''')
+
+        await reply('long', 'Line of text.\n\n' * 60)
+        await at_bottom()
+        await pane.hover()
+        await self.page.mouse.wheel(0, -8)
+        await self.page.wait_for_function("() => { const n = document.querySelector('.reading-pane'); return n.scrollHeight - n.scrollTop - n.clientHeight >= 8; }")
+        top = await pane.evaluate('node => node.scrollTop')
+        await reply('paused', 'More content')
+        self.assertEqual(await pane.evaluate('node => node.scrollTop'), top)
+        await pane.evaluate('''node => new Promise(resolve => {
+            node.addEventListener('scroll', () => resolve(), { once: true });
+            node.scrollTop = node.scrollHeight;
+        })''')
+        await at_bottom()
+        await reply('resumed', 'Latest content')
+        await at_bottom()
+
+    async def test_send_resumes_follow_before_acknowledgement(self):
+        pane = self.page.locator('.discussion-column > .reading-pane')
+        self.history_records = [{'id': 'long', 'role': 'assistant', 'content': [
+            {'type': 'text', 'text': 'Earlier reply.\n\n' * 60}]}]
+        await self.emit({'type': 'execution.completed'})
+        await expect(pane.locator('[data-message-id="long"]')).to_be_visible()
+        await pane.evaluate('''node => new Promise(resolve => {
+            node.addEventListener('scroll', () => resolve(), { once: true });
+            node.scrollTop = 100;
+        })''')
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Next question')
+        await draft.press('Enter')
+        await self.next_request('message.send')
+        await expect(pane.get_by_text('Next question', exact=True)).to_be_in_viewport()
+        self.assertLess(await pane.evaluate('n => n.scrollHeight - n.scrollTop - n.clientHeight'), 2)
+
+    async def test_turn_footer_follows_reply_live_and_in_history(self):
+        metadata = {'model': 'Example model', 'reasoning': 'medium', 'duration_ms': 65000}
+        reply = {'id': 'reply', 'role': 'assistant', 'metadata': metadata,
+                 'content': [{'type': 'text', 'text': 'Final answer'}]}
+        live = dict(reply, content=[{'type': 'reasoning', 'text': 'Plan'}, *reply['content']])
+        await self.emit({'type': 'provider.message_arrived', 'messages': [live]})
+        conversation = self.page.locator('.discussion-column .conversation')
+        footer = conversation.locator('.message-footer')
+        await expect(conversation.locator('.live-activity')).to_be_visible()
+        await expect(footer).to_have_count(1)
+        await expect(conversation.locator('[data-message-id="reply"] .message-footer')).to_have_text('Example model · medium · 1m 5s')
+        self.history_records = [{'id': 'saved', 'role': 'activity', 'content': [], 'count': 1, 'metadata': metadata}, reply]
+        await self.emit({'type': 'execution.completed'})
+        await expect(conversation.locator('[data-message-id="saved"] .live-activity')).to_be_visible()
+        await expect(footer).to_have_count(1)
+        await expect(conversation.locator('[data-message-id="reply"] .message-footer')).to_be_visible()
 
     async def test_live_reply_sweeps_in_but_history_and_reduced_motion_do_not(self):
         page = self.page
@@ -344,6 +567,163 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.emulate_media(reduced_motion='reduce')
         await self.emit({'type': 'provider.message_arrived', 'messages': [{**reply, 'id': 'no-motion'}]})
         await expect(page.locator('[data-message-id="no-motion"] article')).to_have_css('mask-image', 'none')
+
+    async def test_mode_change_keeps_controls_stable_and_waits_for_confirmation(self):
+        self.hold_mode = True
+        await self.emit({'type': 'execution.completed'})
+        toggle = self.page.get_by_role('switch', name='Slop mode')
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Keep draft')
+        await toggle.click()
+        change = await self.next_request('mode.set')
+        await expect(toggle).to_have_attribute('aria-busy', 'true')
+        await expect(toggle).to_be_focused()
+        await expect(self.page.get_by_role('button', name='New chat')).to_be_enabled()
+        await expect(self.page.get_by_role('button', name='Send', exact=True)).to_be_enabled()
+        await self.emit({'type': 'request.failed', 'requestId': change['requestId'], 'error': 'Mode rejected'})
+        await expect(toggle).not_to_have_attribute('aria-busy', 'true')
+        await expect(toggle).not_to_be_checked()
+        await draft.press('Tab')
+        change = await self.next_request('mode.set')
+        await expect(draft).to_be_focused()
+        await draft.press('Enter')
+        self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
+        await self.emit({'type': 'mode.updated', 'requestId': change['requestId'], 'mode': 'slop'})
+        sent = await self.next_request('message.send')
+        self.assertEqual((sent['mode'], sent['text']), ('slop', 'Keep draft'))
+
+    async def test_model_popup_searches_across_providers_and_keeps_thinking_open(self):
+        info = {'provider': 'openai', 'model': 'first', 'reasoning': 'medium', 'reasoning_levels': ['low', 'medium']}
+        await self.emit({'type': 'execution.completed', 'info': info})
+        page = self.page
+        await page.get_by_role('button', name='Select model').click()
+        providers = await self.next_request('provider.list')
+        await self.emit({'type': 'provider.listed', 'requestId': providers['requestId'], 'providers': [
+            {'id': 'openai', 'name': 'OpenAI', 'auth_method': 'device'}, {'id': 'local', 'name': 'Local'}]})
+        panel = page.get_by_role('dialog', name='Model and thinking')
+        await expect(panel.locator('.provider')).to_have_text('OpenAI Codex')
+        await panel.get_by_role('button', name='Change model').click()
+        request = await self.next_request('model.list')
+        models = [{'provider': 'openai', 'model': name} for name in ('first', 'second', 'third', 'fourth')]
+        models.append({'provider': 'local', 'model': 'another'})
+        await self.emit({'type': 'model.listed', 'requestId': request['requestId'], 'models': models})
+        await expect(panel.get_by_role('menuitemradio')).to_have_count(5)
+        await expect(panel.get_by_role('menuitemradio', name='first')).to_have_attribute('aria-checked', 'true')
+        await panel.get_by_role('searchbox').fill('local')
+        refresh = panel.get_by_role('button', name='Refresh models')
+        await refresh.click()
+        request = await self.next_request('model.list')
+        self.assertTrue(request['refresh'])
+        await expect(refresh).to_be_disabled()
+        await expect(panel.get_by_role('menuitemradio', name='another')).to_be_enabled()
+        await panel.get_by_role('searchbox').fill('loc')
+        models.append({'provider': 'local', 'model': 'updated'})
+        await self.emit({'type': 'model.listed', 'requestId': request['requestId'], 'models': models})
+        await expect(panel.get_by_role('searchbox')).to_have_value('loc')
+        await expect(panel.get_by_role('menuitemradio')).to_have_count(2)
+        await expect(refresh).to_be_enabled()
+        await panel.get_by_role('menuitemradio', name='another').click()
+        context = page.get_by_role('dialog', name='Set context limit')
+        await expect(context.get_by_role('spinbutton')).to_have_value('')
+        await context.get_by_role('button', name='Select model').click()
+        selection = await self.next_request('model.select')
+        self.assertNotIn('context_limit', selection)
+        self.assertEqual((selection['provider'], selection['model']), ('local', 'another'))
+        await self.emit({'type': 'model.selected', 'requestId': selection['requestId'], 'info': dict(info,
+            provider='local', model='another', reasoning_levels=['medium', 'high'])})
+        await expect(panel.get_by_role('menu')).to_have_count(0)
+        await expect(panel.locator('.provider')).to_have_text('Local')
+        trigger = page.locator('.composer-model')
+        positions = '''node => [node.firstElementChild, ...node.querySelectorAll('.thinking > span')]
+            .map(item => item.getBoundingClientRect().left)'''
+        before = await trigger.evaluate(positions)
+        self.assertEqual(before[0], before[1])
+        await panel.get_by_role('slider').press('End')
+        level = await self.next_request('reasoning.set')
+        self.assertEqual((level['model'], level['reasoning']), ('another', 'high'))
+        await self.emit({'type': 'reasoning.updated', 'requestId': level['requestId'], 'info': dict(info,
+            provider='local', model='another', reasoning='high', reasoning_levels=['medium', 'high'])})
+        await expect(trigger.locator('.level > span').first).to_have_text('high')
+        self.assertEqual(await trigger.evaluate(positions), before)
+
+    async def test_composer_context_and_middle_shortened_workspace(self):
+        path = '/projects/' + 'nested/' * 40 + 'workspace'
+        await self.emit({'type': 'execution.completed', 'info': {'workspace': path, 'last_turn_used_context': 171658, 'total_context': 280000}})
+        usage = self.page.get_by_label('Context usage', exact=True)
+        await expect(usage).to_have_text('171 658 / 280 000 [61%]')
+        await expect(usage.locator('strong')).to_have_text('[61%]')
+        button = self.page.locator('.chat-composer + .chat-workspace')
+        await expect(button).to_have_attribute('title', path)
+        await expect(button).to_contain_text('...')
+        label = await button.inner_text()
+        self.assertTrue(label.startswith('/projects/') and label.endswith('workspace'), label)
+        self.assertTrue(await button.evaluate('node => node.scrollWidth <= node.clientWidth'))
+        await expect(self.page.locator('.composer-location .chat-context-usage')).to_be_visible()
+
+    async def test_model_command_keyboard_search_and_context(self):
+        info = dict(provider='openai', model='alpha', context_limit=65536)
+        await self.emit({'type': 'execution.completed', 'info': info})
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('/model ')
+        await draft.press('Enter')
+        request = await self.next_request('model.list')
+        await self.emit({'type': 'model.listed', 'requestId': request['requestId'], 'models': [
+            dict(provider='openai', model='alpha', max_context=131072, auth_method='device'),
+            dict(provider='openai', model='beta', max_context=98304, auth_method='device')]})
+        dialog = self.page.get_by_role('dialog', name='Model catalog')
+        search = dialog.get_by_role('searchbox')
+        await expect(search).to_be_focused()
+        await expect(dialog.get_by_role('button', name='alpha', exact=False)).to_contain_text('Current')
+        await search.fill('codex be')
+        await expect(dialog.get_by_role('listitem')).to_have_count(1)
+        await search.press('ArrowDown')
+        row = dialog.get_by_role('listitem').get_by_role('button')
+        await expect(row).to_be_focused()
+        await expect(row).to_contain_text('98,304')
+        await row.press('Enter')
+        await expect(dialog.get_by_role('spinbutton')).to_have_value('98304')
+        await self.page.keyboard.press('Escape')
+        await expect(search).to_have_value('codex be')
+        await expect(row).to_be_focused()
+        await row.press('ArrowUp')
+        await search.press('Enter')
+        await dialog.get_by_role('spinbutton').press('Enter')
+        selection = await self.next_request('model.select')
+        self.assertEqual((selection['model'], selection['context_limit']), ('beta', 98304))
+        await self.emit({'type': 'model.selected', 'requestId': selection['requestId']})
+        await expect(dialog).to_have_count(0)
+
+    async def test_model_selection_asks_for_context_before_applying(self):
+        info = dict(provider='openai', model='same', context_limit=65536, total_context=65536, last_turn_used_context=32768)
+        await self.emit({'type': 'execution.completed', 'info': info})
+        usage = self.page.get_by_label('Context usage', exact=True)
+        await expect(self.page.get_by_role('button', name='Context usage')).to_have_count(0)
+        await self.page.get_by_role('button', name='Select model').click()
+        await self.page.get_by_role('button', name='Change model').click()
+        request = await self.next_request('model.list')
+        await self.emit({'type': 'model.listed', 'requestId': request['requestId'], 'models': [
+            dict(provider='other', model='same', max_context=65536),
+            dict(provider='openai', model='same', max_context=131072)]})
+        dialog = self.page.get_by_role('dialog', name='Set context limit')
+        field = dialog.get_by_role('spinbutton')
+        await self.page.get_by_role('menuitemradio').first.click()
+        await expect(field).to_have_attribute('max', '65536')
+        await dialog.get_by_role('button', name='Cancel').click()
+        self.assertFalse(any(item['type'] == 'model.select' for item in self.requests))
+        await self.page.get_by_role('menuitemradio').last.click()
+        await expect(field).to_have_value('65536')
+        for invalid in ('32767', '131073'):
+            await field.fill(invalid)
+            await dialog.get_by_role('button', name='Select model').click()
+            await expect(dialog.get_by_role('alert')).to_be_visible()
+        await field.fill('131072')
+        await field.press('Enter')
+        selected = await self.next_request('model.select')
+        self.assertEqual((selected['provider'], selected['model'], selected['context_limit']), ('openai', 'same', 131072))
+        await self.emit({'type': 'model.selected', 'requestId': selected['requestId'],
+                         'info': dict(info, context_limit=131072, total_context=131072)})
+        await expect(dialog).to_have_count(0)
+        await expect(usage).to_have_text('32 768 / 131 072 [25%]')
 
     async def test_composer_workspace_opens_picker_and_selects_a_worktree(self):
         page = self.page
@@ -375,7 +755,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'provider.message_arrived', 'messages': [{'id': 'shell-call', 'role': 'assistant', 'content': [call]}]})
         await self.emit({'type': 'permission.resolved', 'permissionId': 'ai', 'callId': 'shell', 'decision': 'ai_accepted', 'confidence': 1})
         page = self.page
-        await page.get_by_role('button', name='Activity · 1', exact=True).click()
+        await page.get_by_role('button', name=re.compile(r'^Activity · 1 step • \d+s$')).click()
         await expect(page.get_by_role('button', name='bash • AI 100% • Pending • python', exact=True)).to_be_visible()
 
         group = {'id': 'archived-shell', 'role': 'activity', 'content': [], 'count': 2, 'kinds': ['tools', 'refused']}
@@ -391,7 +771,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                             await carried.evaluate('node => getComputedStyle(node).color'))
         self.assertFalse(any(item['type'] == 'session.activities' for item in self.requests))
 
-        await page.get_by_role('button', name='Activity · 2', exact=True).click()
+        await page.get_by_role('button', name='Activity · 2 steps', exact=True).click()
         request = await self.next_request('session.activities')
         saved = {'kind': 'tool', 'toolName': 'bash', 'arguments': {'mainCommand': 'python'},
                  'result': {'isError': False, 'metadata': {'exit': 0, 'permissions': [{'decision': 'always'}]}}}
@@ -423,12 +803,13 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(indicator).to_have_css('font-family', code_font)
         await expect(conversation.locator('.message-footer')).to_have_css('font-family', text_font)
         await expect(conversation.locator('.disclosure-title')).to_have_css('font-family', text_font)
-        await expect(conversation.locator('.disclosure-title')).to_have_text('Activity · 2 12s · 80.0 tokens/s')
+        await expect(conversation.locator('.disclosure-title')).to_have_text('Activity · 2 steps • 12s · 80.0 tokens/s')
         self.assertFalse(any(item['type'] in ('session.activities', 'session.activity_detail') for item in self.requests))
 
         await self.emit({'type': 'execution.preparing'})
-        await expect(page.locator('.execution-meta .statistics')).to_be_visible()
-        await expect(page.locator('.execution-meta .statistics')).to_have_css('font-family', code_font)
+        await expect(page.get_by_role('button', name='Cancel execution')).to_be_visible()
+        await expect(page.locator('.composer-notices')).to_have_text('')
+        await expect(conversation.locator('.message-footer')).to_have_text('Example model · medium · 1m 5s')
         await self.emit({'type': 'execution.retry', 'retry': {'attempt': 1, 'limit': 3, 'seconds': 30}})
         countdown = page.locator('.composer-notices p[role="status"] .statistics')
         await expect(countdown).to_be_visible()
@@ -685,6 +1066,64 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(planning).to_have_value('Only the Planning text')
         await expect(page.get_by_role('button', name='Remove planning.txt', exact=True)).to_be_visible()
 
+    async def test_new_chat_during_first_send(self):
+        await self.emit({'type': 'session.reset', 'info': {}})
+        await expect(self.page).to_have_title('New session · SOS')
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('First message')
+        await draft.press('Enter')
+        send = await self.next_request('message.send')
+        new = self.page.get_by_role('button', name='New chat', exact=True)
+        await new.click(timeout=2000)
+        reset = await self.next_request('session.new')
+        await self.emit({'type': 'session.created', 'requestId': send['requestId'], 'session': self.session})
+        await expect(self.page).to_have_title('[Running] Bash prompt test · SOS')
+        await expect(new).to_be_disabled()
+        await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': {}})
+        await expect(new).to_be_enabled()
+        await expect(self.page).to_have_title('New session · SOS')
+        await expect(draft).to_have_value('')
+        self.assertFalse(any(item['type'] == 'execution.cancel' for item in self.requests))
+
+    async def test_rejected_first_send_stays_in_new_chat_after_switch(self):
+        await self.emit({'type': 'session.reset', 'info': {}})
+        await expect(self.page).to_have_title('New session · SOS')
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Rejected first message')
+        await draft.press('Enter')
+        send = await self.next_request('message.send')
+        self.history_ready.clear()
+        await self.page.locator('.recent-session').filter(has_text=self.session['title']).click(timeout=2000)
+        await self.next_request('session.attach')
+        await self.emit({'type': 'request.failed', 'requestId': send['requestId'], 'error': 'Send rejected'})
+        self.history_ready.set()
+        await expect(self.page).to_have_title('Bash prompt test · SOS')
+        await expect(draft).to_have_value('')
+        await self.page.get_by_role('button', name='New chat', exact=True).click(timeout=2000)
+        reset = await self.next_request('session.new')
+        await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': {}})
+        await expect(draft).to_have_value('Rejected first message')
+
+    async def test_switch_during_message_preparation(self):
+        await self.emit({'type': 'execution.completed'})
+        other = dict(self.session, id='b' * 32, title='Another session')
+        self.histories[other['id']] = (other, [])
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Keep working')
+        await draft.press('Enter')
+        send = await self.next_request('message.send')
+        await self.emit({'type': 'execution.preparing', 'requestId': send['requestId']})
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other]})
+        self.history_ready.clear()
+        await self.page.locator('.recent-session').filter(has_text=other['title']).click(timeout=2000)
+        switch = await self.next_request('session.attach')
+        self.assertEqual(switch['sessionId'], other['id'])
+        await self.emit({'type': 'message.accepted', 'requestId': send['requestId']})
+        self.history_ready.set()
+        await expect(self.page).to_have_title('Another session · SOS')
+        await expect(self.page.get_by_text('Keep working', exact=True)).to_have_count(0)
+        self.assertFalse(any(item['type'] == 'execution.cancel' for item in self.requests))
+
     async def test_first_message_acknowledgement_keeps_subsequent_typing(self):
         await self.emit({'type': 'session.reset', 'info': {}})
         await expect(self.page).to_have_title('New session · SOS')
@@ -701,6 +1140,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(draft).to_have_value('')
         await expect(sent).to_contain_text('First attachment')
         await expect(generating).to_be_visible()
+        await expect(generating.locator('.live-activity')).to_contain_text('Activity · 0 steps • 0s')
         await draft.fill('Typed while awaiting acknowledgement')
         self.session = {'id': 'c' * 32}
         await self.emit({'type': 'session.created', 'requestId': request['requestId'], 'session': self.session})
@@ -711,11 +1151,64 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(self.page.locator('[data-message-id="saved-user"]')).to_be_visible()
         await expect(sent).to_have_count(1)
         await expect(generating).to_be_visible()
-        reply = {'id': 'saved-reply', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'First answer'}]}
-        self.history_records = [record, reply]
-        await self.emit({'type': 'execution.completed', 'messages': [reply]})
+        helm = generating.locator('.helm')
+        await expect(helm).to_have_css('width', '24px')
+        await expect(generating.locator('.statistics')).to_have_text('1s')
+        self.assertNotEqual(await helm.evaluate('node => getComputedStyle(node).transform'), 'none')
+        header = await generating.locator('.live-activity > button').element_handle()
+        before = await header.bounding_box()
+        slot = await generating.locator('.helm-slot').bounding_box()
+        label = await generating.locator('.activity-label').bounding_box()
+        gap = slot['x'] - (label['x'] + label['width'])
+        self.assertGreater(gap, 0)
+        bullet = await generating.locator('.step-separator').bounding_box()
+        self.assertEqual(bullet['x'] - (slot['x'] + slot['width']), gap)
+        reasoning = {'id': 'thinking', 'role': 'assistant', 'content': [{'type': 'reasoning', 'text': 'Checking'}]}
+        await self.emit({'type': 'harness.message_arrived', 'messages': [reasoning]})
+        activity = self.page.locator('[data-message-id="thinking"]')
+        await expect(activity.locator('.conversation-message > strong')).to_contain_text('Assistant')
+        await expect(activity.locator('.conversation-message > strong')).to_have_css('font-size', '16px')
+        await expect(activity.locator('.activity-label')).to_have_css('font-size', '15px')
+        heading = await activity.locator('.conversation-message').bounding_box()
+        self.assertEqual(heading['y'] + heading['height'], before['y'])
+        letter_x = await activity.locator('.conversation-message > strong').evaluate('''node => {
+            const range = document.createRange();
+            range.selectNodeContents(node.lastChild);
+            return range.getBoundingClientRect().left;
+        }''')
+        arrow = await activity.locator('.live-activity > button .disclosure-chevron path').bounding_box()
+        self.assertAlmostEqual(arrow['x'], letter_x, delta=1)
+        await expect(activity.locator('.live-activity .helm')).to_be_visible()
+        await expect(activity.locator('.live-activity')).to_contain_text(re.compile(r'1 step • [1-9]\d*s'))
+        self.assertEqual(await header.bounding_box(), before)
         await expect(generating).to_have_count(0)
+        read = {'id': 'reading', 'role': 'assistant', 'content': [
+            {'type': 'tool_call', 'toolName': 'read', 'callId': 'read-file', 'arguments': {'filePath': 'README.md'}}]}
+        await self.emit({'type': 'provider.message_arrived', 'messages': [read]})
+        await expect(activity.locator('[data-kind="read"]')).to_be_visible()
+        await expect(activity.locator('[data-kind="reasoning"]')).to_be_visible()
+        indicators = await activity.locator('.activity-indicators').bounding_box()
+        self.assertEqual(indicators['x'] - (slot['x'] + slot['width']), gap)
+        separator = await activity.locator('.step-separator').bounding_box()
+        steps = await activity.locator('.step-count').bounding_box()
+        self.assertLess(indicators['x'] + indicators['width'], separator['x'])
+        self.assertLess(separator['x'] + separator['width'], steps['x'])
+        self.assertEqual(await activity.locator('.helm-slot').bounding_box(), slot)
+        self.assertEqual(await activity.locator('.activity-label').bounding_box(), label)
+        await self.page.emulate_media(reduced_motion='reduce')
+        await expect(activity.locator('.helm')).to_have_css('transform', 'none')
+        await self.page.emulate_media(reduced_motion='no-preference')
+        reply = {'id': 'saved-reply', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'First answer'}]}
+        self.history_records = [record, reasoning, read, reply]
+        await self.emit({'type': 'execution.completed', 'messages': [reply]})
+        await expect(self.page.locator('.conversation .helm')).to_have_count(0)
+        await expect(self.page.locator('.conversation .helm-slot')).to_have_count(0)
+        await expect(self.page.locator('.conversation .activity-label + .activity-markers')).to_be_visible()
+        await expect(self.page.locator('.conversation-message > strong').filter(has_text='Assistant')).to_have_count(1)
         await expect(self.page.get_by_text('First answer', exact=True)).to_be_visible()
+        toggle = await self.page.locator('.conversation .live-activity > button').bounding_box()
+        answer = await self.page.get_by_text('First answer', exact=True).bounding_box()
+        self.assertAlmostEqual(toggle['y'] + toggle['height'], answer['y'], delta=1)
         await expect(draft).to_have_value('Typed while awaiting acknowledgement')
         await expect(self.page.get_by_role('button', name='Remove first.txt', exact=True)).to_have_count(0)
         self.assertIn('First attachment', request['text'])

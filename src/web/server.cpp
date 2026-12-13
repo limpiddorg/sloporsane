@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <openssl/evp.h>
 
 namespace sos::web {
 namespace {
@@ -78,6 +79,98 @@ std::string mime(const std::filesystem::path& path) {
     if (extension == ".txt") return "text/plain; charset=utf-8";
     return "application/octet-stream";
 }
+std::string fileMime(const std::filesystem::path& path, std::string_view bytes) {
+    auto ext = path.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return std::tolower(ch); });
+    if (ext == ".gif") return "image/gif";
+    if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
+    if (ext == ".webp") return "image/webp";
+    if (ext == ".png") return "image/png";
+    if (ext == ".svg") return "image/svg+xml";
+    if (ext == ".avif") return "image/avif";
+    if (ext == ".pdf") return "application/pdf";
+    if (ext == ".mp4") return "video/mp4";
+    if (ext == ".webm") return "video/webm";
+    if (ext == ".mp3") return "audio/mpeg";
+    if (ext == ".wav") return "audio/wav";
+    // Never serve workspace HTML or JavaScript as executable app resources.
+    return bytes.find('\0') == bytes.npos ? "text/plain; charset=utf-8" : "application/octet-stream";
+}
+std::string decodePath(std::string_view encoded) {
+    std::string path;
+    for (std::size_t i = 0; i < encoded.size(); ++i) {
+        unsigned char ch = encoded[i];
+        if (ch == '%') {
+            if (i + 2 >= encoded.size()) return {};
+            const auto* end = encoded.data() + i + 3;
+            const auto result = std::from_chars(end - 2, end, ch, 16);
+            if (result.ec != std::errc{} || result.ptr != end) return {};
+            i += 2;
+        }
+        if (ch < 32 || ch == 127) return {};
+        path += static_cast<char>(ch);
+    }
+    return path;
+}
+std::string fileBytes(const Json& chunk) {
+    const auto& encoded = chunk.at("data").get_ref<const std::string&>();
+    if (encoded.empty()) return {};
+    if (encoded.size() % 4 || encoded.size() > 1024 * 1024) throw std::invalid_argument("Invalid file chunk");
+    std::string bytes(encoded.size() / 4 * 3, '\0');
+    const int size = EVP_DecodeBlock(reinterpret_cast<unsigned char*>(bytes.data()),
+        reinterpret_cast<const unsigned char*>(encoded.data()), encoded.size());
+    if (size < 3) throw std::invalid_argument("Invalid file chunk");
+    bytes.resize(size - encoded.ends_with('=') - encoded.ends_with("=="));
+    return bytes;
+}
+}
+net::awaitable<void> WebServer::workspaceFile(beast::tcp_stream& stream, const http::request<http::string_body>& request) {
+    // Only a navigation from the SOS page, never embeds, fetches or prefetches.
+    if (request["Sec-Fetch-Site"] != "same-origin" || request["Sec-Fetch-Dest"] != "document" ||
+        request["Sec-Fetch-Mode"] != "navigate" || request.count("Sec-Purpose") || request.count("Purpose")) {
+        co_await reply(stream, http::status::forbidden, "Open this file from its SOS conversation."); co_return;
+    }
+    auto route = std::string_view(request.target()).substr(std::string_view("/workspace-file/").size());
+    const auto key = route.substr(0, route.find('/'));
+    std::shared_ptr<BrowserIntegration> integration;
+    for (const auto& [id, client] : clients) if (client->servesFiles(key)) integration = client;
+    if (!integration || key.size() == route.size()) {
+        co_await reply(stream, http::status::not_found, "Reopen this link from the current SOS tab."); co_return;
+    }
+    route.remove_prefix(key.size() + 1);
+    const auto slash = route.find('/');
+    const std::string sessionId(route.substr(0, slash));
+    const auto path = slash == route.npos ? std::string{} : decodePath(route.substr(slash + 1));
+    if (path.empty() || path.size() > 4096) { co_await reply(stream, http::status::bad_request, "Invalid path."); co_return; }
+    auto chunk = co_await integration->fileChunk(sessionId, path, 0);
+    if (chunk.is_null() || !integration->servesFiles(key)) {
+        co_await reply(stream, http::status::not_found, "File unavailable in this session's current workspace."); co_return;
+    }
+    auto bytes = fileBytes(chunk);
+    const auto size = chunk.at("size").get<std::uint64_t>();
+    const auto type = fileMime(path, bytes);
+    http::response<http::empty_body> response(http::status::ok, 11);
+    headers(response);
+    response.set("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    response.set("Cross-Origin-Resource-Policy", "same-origin");
+    response.set(http::field::content_type, type);
+    response.set(http::field::content_disposition, type == "application/octet-stream" ? "attachment" : "inline");
+    response.content_length(size);
+    http::response_serializer<http::empty_body> serializer(response);
+    stream.expires_after(IO_TIMEOUT);
+    co_await http::async_write_header(stream, serializer, net::use_awaitable);
+    std::uint64_t offset = 0;
+    while (offset < size) {
+        if (bytes.empty() || bytes.size() > size - offset) co_return;
+        stream.expires_after(IO_TIMEOUT);
+        co_await net::async_write(stream, net::buffer(bytes), net::use_awaitable);
+        offset += bytes.size();
+        if (offset == size || !integration->servesFiles(key)) co_return;
+        auto next = co_await integration->fileChunk(sessionId, path, offset);
+        if (next.is_null() || !integration->servesFiles(key)) co_return;
+        for (const auto field : {"size", "device", "inode", "mtime"}) if (chunk.at(field) != next.at(field)) co_return;
+        bytes = fileBytes(next);
+    }
 }
 WebServer::WebServer(net::io_context& io, WebConfig config)
     : io(io), config(std::move(config)), acceptor(io) {
@@ -226,6 +319,7 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
         co_await reply(stream, http::status::method_not_allowed, "GET required."); co_return;
     }
     const std::string target(request.target());
+    if (target.starts_with("/workspace-file/")) { co_await workspaceFile(stream, request); co_return; }
     if (!target.starts_with("/sos?")) {
         const auto path = assetPath(config.assets, target);
         if (path.empty()) {

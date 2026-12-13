@@ -88,6 +88,14 @@ are allowed in Sane on explicit request, but forbidden while Implement is active
 or during review. Commit/merge/push remain ordinary Bash calls. See
 [agent workspaces](git-snapshots.md#agent-workspaces).
 
+`workspace.file` takes `requestId`, the currently attached Discussion `sessionId`,
+a workspace-relative `path` and a nonnegative byte `offset`. It returns
+`workspace.file_chunk` with `requestId`, `size` (total bytes), `device`, `inode`,
+`mtime` and base64 `data` (at most 512 KiB before encoding). This reads an ordinary
+file in the current workspace, not a snapshot. Absolute paths, parent components,
+symlinks, frozen views and Implement branches are rejected. The web bridge issues
+these requests only for file navigations and does not forward chunks into chat.
+
 Textual `/worktree` uses these additive protocol-7 client requests:
 
 - `worktree.list` returns `worktree.listed`, `worktrees`, the current `workspace`, and `info`.
@@ -802,7 +810,7 @@ socket is owner-only (`0600`). These requests remain available during execution.
 | `auth.poll` | `requestId`, `authId` | `auth.pending` or `auth.saved` |
 | `auth.cancel` | `requestId`, optional `authId` | `auth.cancelled` |
 | `provider.select` | `requestId`, `provider`, optional `model` | `provider.selected`, with updated `info` |
-| `model.list` | `requestId` | `model.listed`, with `models: [{provider, model, auth_method, max_context}]` and `errors: [{provider, error}]` |
+| `model.list` | `requestId`, optional boolean `refresh` | `model.listed`, with `models: [{provider, model, auth_method, max_context}]` and `errors: [{provider, error}]` |
 | `model.select` | `requestId`, `provider`, non-empty `model`, optional integer `context_limit` | `model.selected`, with updated `info` |
 | `model.cancel` | `requestId` | `model.cancelled` |
 
@@ -899,6 +907,14 @@ created as a fallback built-in provider. Textual shows Connect/Delete actions wi
 Connect selected by default; creating an instance is the last Custom provider row.
 
 ### Model picker
+
+Authentication and custom provider creation populate `$XDG_CACHE_HOME/sos/models/`
+with a private catalog per provider. Reconnecting invalidates the previous catalog;
+deleting a custom instance removes its file. `model.list` uses these catalogs
+without expiration, fetching missing catalogs on first use. `refresh: true` requests
+fresh catalogs for all connected providers. A failed refresh returns the previous
+rows for that provider alongside its error. In Textual, Left/Right choose Select
+(default) or Refresh, and Enter confirms. Web places Refresh beside the search field.
 
 `model.list` concatenates models from authenticated built-in providers and configured
 custom instances: OpenAI first, then OpenRouter, then custom instances, preserving
@@ -1345,10 +1361,29 @@ create a session. Subsequent turns and reattachments preserve the title.
 Credentials are never persisted in the session journal.
 
 Once attached, send another message with `message.send` and `text` only. The reply
-is `message.accepted`. New messages during execution are rejected rather than queued.
+is `message.accepted`. Concurrent `message.send` requests are rejected.
 An integration displays one session at a time; it may also retain that session's
 Discussion / Implement pair. `session.attach` leaves the previous turn running
 in its own session, including any pending requests for input.
+
+With `info.message_queue`, `message.queue` explicitly reserves one follow-up during
+a principal turn. Send `sessionId`, a unique `requestId`, `afterRequestId` (current
+turn request), `text`, optional `images`, `skill` or `skills`, and `interpretCommands`
+for draft restoration. Before session creation the matching `afterRequestId` suffices.
+Replace the entire pending payload using `previousQueueId` from the last submission;
+`message.unqueue` recalls that revision for editing. Replies are `message.queued`
+and `message.unqueued`. Stale edits fail instead of affecting another turn.
+
+The queue lives in daemon memory, not journal history. On success the daemon starts
+the next turn with normal submission checks and current session settings, including
+while detached. `execution.completed.continued` contains the dispatched request ID;
+the client stays busy and must not resend. If completion won the race, only a
+matching successful predecessor allows late dispatch, signaled by `continued` on
+`message.queued` instead. `queueError` indicates restoration rather than dispatch.
+No intermediate unseen completion is recorded. Permissions and questions still
+require a decision. `session.attached.live` includes `turnRequestId` while executing
+and `queued` when pending, or `draft` for an unsent detached failure/cancellation.
+These payloads include captured image data; never replay a recovered draft.
 
 After reattachment, the first send may emit the additive status event
 `execution.preparing` with `requestId`, `sessionId`, and runtime `info`, before
@@ -1366,12 +1401,16 @@ List metadata without loading agents:
 
 Response: `session.listed`, with `sessions`, ordered by `updatedAt` descending.
 `lastOpenedAt` (Unix milliseconds) records the most recent successful opening
-across integrations. The web sidebar sorts by the newer of `updatedAt` and
-`lastOpenedAt`, including when filtering its list.
+across integrations. The web sidebar and its search results sort by
+`lastUserMessageAt` (Unix milliseconds, zero before the first send), newest
+first. Older sessions without this field fall back to `updatedAt`.
 Each item may include `terminalLastOpenedAt` (Unix milliseconds) for the terminal
 configured on this connection. It is absent when that terminal has never opened
 the conversation. Listing and previewing do not count as openings. Successful
 creation and attachment refresh the opening time without changing `updatedAt`.
+`unseenCompletion: true` marks a successful turn completed without an attached
+integration. It persists on the discussion until the next successful opening
+from any integration. An absent field means false.
 Each conversation persists up to 100 distinct terminal identities with their
 latest opening times in its SQLite metadata; the least recently opened is evicted.
 New conversations start with no terminal history; the persisted metadata requires
@@ -1418,6 +1457,27 @@ incomplete trailing record. Clients correlate replies to their selected session
 so a late preview cannot replace the current selection's text.
 The last user message is located through a disposable persistent index; preview
 may create or repair that index, but never truncates the authoritative journal.
+
+Rename the current idle Discussion or a closed Discussion without attaching:
+
+```json
+{"type":"session.rename","requestId":"rename-1","sessionId":"32-character-hex-id","title":"My chat"}
+```
+
+Response: `session.renamed` with `sessionId` and the saved single-line `title`.
+Blank titles are rejected. Renaming preserves history and activity timestamps.
+
+Delete a saved Discussion after explicit client confirmation:
+
+```json
+{"type":"session.delete","requestId":"delete-1","sessionId":"32-character-hex-id"}
+```
+
+Response: `session.deleted` with `sessionId`. The daemon removes the Discussion
+and its linked implementation histories, not independent forks or worktrees.
+It refuses open, loading or busy sessions and direct deletion of a child branch.
+For the current idle conversation, clients first wait for `session.reset` from
+`session.new`. A failed deletion does not automatically reattach the session.
 
 Attach to an existing session, cancelling and saving an active principal if needed:
 

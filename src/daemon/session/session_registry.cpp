@@ -280,6 +280,59 @@ SessionInfo SessionRegistry::inspect(const std::string& id) const {
     return *info;
 }
 
+std::string SessionRegistry::renameSession(const std::string& id, std::string title, Session* current) {
+    if (title.find_first_not_of(' ') == std::string::npos ||
+        std::ranges::any_of(title, [](unsigned char c) { return c < 32 || c == 127; }))
+        throw std::invalid_argument("Enter a non-empty, single-line session title");
+    title.erase(title.find_last_not_of(' ') + 1);
+    title.erase(0, title.find_first_not_of(' '));
+    if (!validId(id)) throw std::invalid_argument("Invalid session id");
+    requireCheckoutIdle(id);
+    const auto path = directory / id;
+    if (fs::is_symlink(path) || fs::is_symlink(path / "session.sqlite"))
+        throw std::logic_error("Cannot rename a linked session");
+    if (current && current->getInfo().id == id) {
+        current->rename(title);
+    } else {
+        if (loading.contains(id) || (active.contains(id) && !active.at(id).expired()) ||
+            (attachments.contains(id) && !attachments.at(id).expired()))
+            throw std::logic_error("Session is open elsewhere or busy");
+        // Avoid resume: editing metadata requires neither a workspace nor recovery of pending calls.
+        if (!fs::is_regular_file(path / "session.sqlite")) throw std::runtime_error("Session not found");
+        auto journal = std::make_shared<SessionJournal>(path);
+        const auto info = journal->info();
+        if (!info || info->id != id) throw std::runtime_error("Session metadata not found");
+        Session saved(*info, path, factory, std::move(journal));
+        saved.rename(title);
+    }
+    publishSessionActivity(true);
+    return title;
+}
+
+void SessionRegistry::deleteSession(const std::string& id) {
+    const auto closedSession = [this](const std::string& key) {
+        if (!validId(key)) throw std::invalid_argument("Invalid session id");
+        requireCheckoutIdle(key);
+        if (loading.contains(key) || (active.contains(key) && !active.at(key).expired()) ||
+            (attachments.contains(key) && !attachments.at(key).expired()))
+            throw std::logic_error("Session is open or busy. Close it before deleting it.");
+        const auto path = directory / key;
+        if (fs::is_symlink(path) || fs::is_symlink(path / "session.sqlite"))
+            throw std::logic_error("Cannot delete a linked session");
+        return inspect(key);
+    };
+    const auto discussion = closedSession(id);
+    if (!discussion.discussionId.empty()) throw std::logic_error("Delete the parent discussion instead");
+    // Validate the entire family before removing anything. Forks are independent discussions.
+    for (const auto& branch : discussion.implementationIds)
+        if (closedSession(branch).discussionId != id) throw std::logic_error("Unrelated implementation");
+    for (const auto& branch : discussion.implementationIds) fs::remove_all(directory / branch);
+    fs::remove_all(directory / id);
+    recoveredDrafts.erase(id);
+    for (const auto& branch : discussion.implementationIds) recoveredDrafts.erase(branch);
+    publishSessionActivity(true);
+}
+
 void SessionRegistry::requireWorkspaceAvailable(const fs::path& workspace) const {
     for (const auto& path : deletingWorktrees) {
         if (AgentWorktree::containsWorkspace(path, workspace))

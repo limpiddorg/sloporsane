@@ -1,13 +1,12 @@
 <script lang="ts">
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import type { ReadingPosition } from './reading-positions';
-  import { numeric } from './ui/motion';
   import Button from './Button.svelte';
   let { viewKey, positions, label = 'Conversation history', followLatest = true,
-    hasOlder = false, hasNewer = false, loadPage, children, showJump = false }: {
+    hasOlder = false, hasNewer = false, loadPage, children, showJump = false, outgoingId }: {
     viewKey: string; positions: Map<string, ReadingPosition>; label?: string; followLatest?: boolean; children: Snippet;
     hasOlder?: boolean; hasNewer?: boolean; loadPage?: (direction: 'before' | 'after') => Promise<boolean>;
-    showJump?: boolean;
+    showJump?: boolean; outgoingId?: string;
   } = $props();
   let viewport: HTMLDivElement;
   let body: HTMLDivElement;
@@ -32,7 +31,9 @@
     // A queued programmatic scroll can arrive after the next response has grown.
     if (fromScroll && !direction) return;
     lastTop = viewport.scrollTop;
-    following = followLatest && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < numeric(viewport, 'scroll-follow-threshold', 24);
+    // Even a small upward gesture pauses live updates. Allow fractional pixels on return.
+    const gap = viewport.scrollHeight - lastTop - viewport.clientHeight;
+    following = followLatest && (gap <= 0 || (direction > 0 && gap <= 1));
     positions.set(active, { top: viewport.scrollTop, following });
     if (fromScroll) boundary(direction);
   }
@@ -88,6 +89,10 @@
         restoring = false;
       });
     });
+  });
+  // Only a new local send overrides a paused reading position, not its acknowledgement.
+  $effect(() => {
+    if (outgoingId) untrack(jumpToLatest);
   });
   onMount(() => {
     const observer = new ResizeObserver(() => {

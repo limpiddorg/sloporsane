@@ -1,6 +1,53 @@
 #include "integration.hpp"
 #include "../session/agent_worktree.hpp"
 #include "../transport/await_future.hpp"
+#include <fcntl.h>
+#include <openssl/evp.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace {
+nlohmann::json readWorkspaceChunk(const std::filesystem::path& root, const std::string& path, std::uint64_t offset) {
+    const std::runtime_error unavailable("Workspace file unavailable");
+    if (path.empty() || path.front() == '/' || path.back() == '/' || path.find('\0') != path.npos ||
+        path.find('\\') != path.npos || !root.is_absolute()) throw unavailable;
+    // Pin each directory while opening its child. A canonical-path precheck alone
+    // would allow a concurrent symlink replacement to escape the workspace.
+    struct Descriptor { int fd; ~Descriptor() { if (fd >= 0) ::close(fd); } };
+    constexpr int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY;
+    Descriptor current{::open("/", flags | O_DIRECTORY)};
+    const auto full = root / path;
+    for (auto part = std::next(full.begin()); part != full.end(); ++part) {
+        if (*part == ".." || *part == "." || part->empty()) throw unavailable;
+        const int next = ::openat(current.fd, part->c_str(), flags | (std::next(part) == full.end() ? 0 : O_DIRECTORY));
+        if (next < 0) throw unavailable;
+        ::close(current.fd);
+        current.fd = next;
+    }
+    struct stat status{};
+    if (::fstat(current.fd, &status) || !S_ISREG(status.st_mode) || status.st_size < 0 ||
+        offset > static_cast<std::uint64_t>(status.st_size)) throw unavailable;
+    const auto size = static_cast<std::uint64_t>(status.st_size);
+    std::vector<unsigned char> bytes(std::min<std::uint64_t>(size - offset, 512 * 1024));
+    if (!bytes.empty() && ::pread(current.fd, bytes.data(), bytes.size(), offset) != static_cast<ssize_t>(bytes.size()))
+        throw unavailable;
+    std::string encoded(4 * ((bytes.size() + 2) / 3) + 1, '\0');
+    encoded.resize(EVP_EncodeBlock(reinterpret_cast<unsigned char*>(encoded.data()), bytes.data(), bytes.size()));
+    return {{"size", size}, {"data", std::move(encoded)}, {"device", status.st_dev}, {"inode", status.st_ino}, {"mtime", status.st_mtime}};
+}
+}
+
+asio::awaitable<nlohmann::json> Integration::workspaceFile(const IntegrationRequest& request) {
+    if (!session || session->getInfo().id != request.sessionId || session->getInfo().frozen ||
+        !session->getInfo().discussionId.empty() || !pendingWorkspace.empty() || currentWorkspace() != executionPermissionRoot())
+        throw std::invalid_argument("No current workspace for this session");
+    auto job = std::async(std::launch::async, readWorkspaceChunk, currentWorkspace(), request.repositoryPath, request.fileOffset);
+    co_await awaitFuture(job);
+    auto result = job.get();
+    result["type"] = "workspace.file_chunk";
+    result["requestId"] = request.requestId;
+    co_return result;
+}
 
 void Integration::annotateWorktrees(nlohmann::json& entries, const std::filesystem::path& current) const {
     const auto opened = registry.openedWorkspaces();

@@ -80,10 +80,10 @@ public:
     std::optional<AuthMethod> activeAuthMethod(const std::string& provider) const;
     void requireAuth(const std::string& provider) const;
     std::string firstCompatibleModel(const std::string& provider, core::CancellationCheck cancelled) const;
-    ConnectedModels listModels(core::CancellationCheck cancelled) const;
+    ConnectedModels listModels(core::CancellationCheck cancelled, bool refresh = false) const;
     std::vector<ProviderDescriptor> list(const ProviderSelection& selection) const;
     std::string addCustom(const std::string& name, const std::string& baseUrl, const std::string& key,
-        CustomProviderApiType apiType);
+        CustomProviderApiType apiType, const std::vector<ModelInfo>& models = {});
     void deleteCustom(const std::string& id);
     static void validateCustomName(const std::string& name);
     void saveApiKey(const std::string& provider, const std::string& key);
@@ -92,6 +92,13 @@ public:
     std::unique_ptr<ProviderAuthFlow> startOAuth(const std::string& provider, const std::string& method,
         std::shared_ptr<std::atomic<bool>> cancelled) const;
 private:
+    std::vector<ModelDescriptor> providerModels(const ProviderDescriptor& provider, core::CancellationCheck cancelled,
+        bool refresh, std::vector<ModelCatalogError>* errors) const;
+    void storeModels(const std::string& id, const std::vector<ModelDescriptor>& models) const;
+    void invalidateModels(const std::string& id);
+    std::filesystem::path modelCache;
+    mutable std::mutex modelMutex;
+    mutable std::map<std::string, std::uint64_t> modelRevisions;
     CustomProviderDefinition customDefinition(const std::string& id) const;
     static CustomProviderDefinition parseCustomDefinition(const nlohmann::json& definition);
     std::string customKey(const std::string& id) const;

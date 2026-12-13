@@ -53,7 +53,7 @@ class ActivityThroughputTest(unittest.IsolatedAsyncioTestCase):
             toggle.start_generation({"model": "test-model", "reasoning": "none"}, 100.0)
             for frame, character in enumerate(toggle.SPINNER_FRAMES):
                 toggle.set_spinner(frame)
-                self.assertEqual(toggle.render().plain, f"▸ Activity {character} 50s - 25 tok/s")
+                self.assertEqual(toggle.render().plain, f"▸ Activity {character} 0 steps | 50s - 25 tok/s")
             toggle.finish_generation()
         self.assertEqual(toggle.render().plain, "▸ Activity 50s - 25 tok/s")
 

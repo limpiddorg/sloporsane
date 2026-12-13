@@ -24,10 +24,12 @@ public:
         std::shared_ptr<SessionJournal> journal);
 
     const SessionInfo& getInfo() const;
+    void rename(const std::string& title);
     void setExecutionWorkspace(const std::filesystem::path& workspace);
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
     asio::awaitable<void> switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     void recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt = 0);
+    void recordUnseenCompletion();
     std::vector<Message> getMessages() const;
     std::vector<Message> getHistory() const;
     std::size_t messageCount() const;

@@ -26,12 +26,13 @@ async def check_wave_position(page):
     await page.wait_for_function('''() => {
         const canvas = document.querySelector('.workspace-waves canvas');
         const composer = document.querySelector('.chat-composer-host .ds-resize');
-        return canvas && !composer?.getAnimations().length && canvas.height === Math.min(400, canvas.clientHeight);
+        return canvas && !composer?.getAnimations().length && composer.offsetHeight === composer.firstElementChild.offsetHeight
+            && canvas.height === Math.min(400, canvas.clientHeight);
     }''', timeout=5000)
     waves = await page.locator('.workspace-waves').bounding_box()
     composer = await page.locator('.chat-composer').bounding_box()
     workspace = await page.locator('.native-workspace').bounding_box()
-    assert -43 <= waves['y'] - composer['y'] <= -41, (waves, composer)
+    assert -143 <= waves['y'] - composer['y'] <= -141, (waves, composer)
     help_height = (await page.locator('.keyboard-help').bounding_box())['height']
     assert abs(waves['y'] + waves['height'] + help_height - workspace['y'] - workspace['height']) < 1
 
@@ -212,9 +213,14 @@ async def smoke(packaged=False, docker_image=None):
                     for label in ('Discussion', 'Older messages', 'Newer messages', 'Latest', 'Refresh sessions'):
                         await expect(page.get_by_role('button', name=label, exact=True)).to_have_count(0)
                     assert await page.locator('.recent-session').evaluate_all("rows => rows.every(row => getComputedStyle(row).whiteSpace === 'nowrap' && row.clientHeight < 48)")
-                    box = await page.locator('.chat-composer').bounding_box()
-                    help_box = await page.locator('.keyboard-help').bounding_box()
-                    assert box['y'] > 650 and 12 <= help_box['y'] - box['y'] - box['height'] <= 32, box
+                    await page.evaluate('document.fonts.ready')
+                    # Measure all three in one frame during the initial composer resize.
+                    gaps = await page.evaluate('''() => {
+                        const [box, path, help] = ['.chat-composer', '.chat-workspace', '.keyboard-help']
+                            .map(selector => document.querySelector(selector).getBoundingClientRect());
+                        return [path.top - box.bottom, help.top - path.bottom];
+                    }''')
+                    assert 6 <= gaps[0] <= 8 and 12 <= gaps[1] <= 32, gaps
                     await expect(page.locator('.chat-composer')).to_have_css('border-radius', '10px')
                     await expect(page.get_by_role('switch', name='Slop mode', exact=True)).to_have_css('border-radius', '10px')
                     await expect(page.locator('.sidebar-brand img')).to_have_css('width', '52px')
@@ -228,7 +234,7 @@ async def smoke(packaged=False, docker_image=None):
                     await page.screenshot(path=str(artifacts / 'live-home.png'), full_page=True)
                     await page.set_viewport_size({'width': 1100, 'height': 720})
                     assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-                    compact_box = await page.locator('.chat-composer').bounding_box()
+                    compact_box = await page.locator('.chat-workspace').bounding_box()
                     help_box = await page.locator('.keyboard-help').bounding_box()
                     assert 12 <= help_box['y'] - compact_box['y'] - compact_box['height'] <= 32, compact_box
                     await page.screenshot(path=str(artifacts / 'live-home-compact.png'), full_page=True)
@@ -281,6 +287,8 @@ async def smoke(packaged=False, docker_image=None):
                     settings = page.get_by_role('dialog', name='Settings', exact=True)
                     sidebar_settings = page.locator('.session-sidebar').get_by_role('button', name='Settings', exact=True)
                     model_selector = page.get_by_role('button', name='Select model', exact=True)
+                    chooser = page.get_by_role('button', name='Change model', exact=True)
+                    provider_settings = page.get_by_role('button', name='Provider settings', exact=True)
                     menu = page.get_by_role('menu', name='Models', exact=True)
                     await page.get_by_label('Discussion draft', exact=True).fill('Keep my settings draft')
                     # Measure after the short-viewport resize has settled, not mid-collapse.
@@ -323,9 +331,10 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(sidebar_settings).to_be_focused()
                     await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('Keep my settings draft')
                     await model_selector.click()
+                    await chooser.click()
                     await expect(menu.get_by_role('menuitemradio')).to_have_count(0)
                     await expect(menu.get_by_text('No models available. Connect a provider in Settings.')).to_be_visible()
-                    await menu.get_by_role('menuitem', name='Settings', exact=True).click()
+                    await provider_settings.click()
                     await expect(settings).to_be_visible()
                     await expect(settings.get_by_label('API key', exact=True)).to_have_count(0)
                     await expect(settings.get_by_role('button', name='Providers', exact=True)).to_have_attribute('aria-current', 'page')
@@ -444,49 +453,67 @@ async def smoke(packaged=False, docker_image=None):
                     await page.get_by_role('button', name='Reconnect').click()
                     await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
                     await check_worktrees(page, project, sent)
-                    # The quick picker uses the real ordered catalog, caps it at three and waits for selection acknowledgement.
+                    # The quick picker uses the full ordered catalog and waits for selection acknowledgement.
                     provider.catalog_ready = asyncio.Event()
                     await model_selector.click()
-                    await expect(menu.get_by_text('Loading models…')).to_be_visible()
+                    await chooser.click()
+                    await expect(menu.get_by_role('menuitemradio')).to_have_count(len(provider.catalog))
+                    refresh = page.get_by_role('button', name='Refresh models')
+                    await refresh.click()
+                    await expect(refresh).to_be_disabled()
+                    await expect(menu.get_by_role('menuitemradio').first).to_be_enabled()
                     provider.catalog_ready.set()
-                    await expect(menu.get_by_role('menuitemradio')).to_have_count(3)
-                    assert [text.strip() for text in await menu.get_by_role('menuitemradio').all_text_contents()] == provider.catalog[:3]
+                    await expect(refresh).to_be_enabled()
+                    await expect(menu.get_by_role('menuitemradio')).to_have_count(len(provider.catalog))
+                    assert [text.strip() for text in await menu.get_by_role('menuitemradio').all_text_contents()] == provider.catalog
                     await expect(menu.get_by_role('menuitemradio', name='browser-test-model', exact=True)).to_have_attribute('aria-checked', 'true')
                     await page.screenshot(path=str(artifacts / 'live-model-menu.png'), full_page=True)
+                    await page.keyboard.press('ArrowDown')
                     await page.keyboard.press('End')
-                    await expect(menu.get_by_role('menuitem', name='Settings', exact=True)).to_be_focused()
+                    await expect(menu.get_by_role('menuitemradio', name='browser-older-model', exact=True)).to_be_focused()
                     await page.keyboard.press('ArrowUp')
                     await expect(menu.get_by_role('menuitemradio', name='browser-third-model', exact=True)).to_be_focused()
                     await page.keyboard.press('Escape')
                     await expect(menu).to_have_count(0)
+                    await expect(chooser).to_be_focused()
+                    await page.keyboard.press('Escape')
                     await expect(model_selector).to_be_focused()
                     await model_selector.press('ArrowDown')
-                    await expect(menu.get_by_role('menuitemradio')).to_have_count(3)
+                    await chooser.press('Enter')
+                    await expect(menu.get_by_role('menuitemradio')).to_have_count(len(provider.catalog))
                     await menu.get_by_role('menuitemradio', name='browser-second-model', exact=True).click()
+                    context_dialog = page.get_by_role('dialog', name='Set context limit')
+                    await context_dialog.get_by_role('button', name='Select model').click()
                     await expect(menu).to_have_count(0)
-                    await expect(model_selector).to_have_text('browser-second-model')
+                    await expect(chooser).to_have_text('browser-second-model')
                     selected = [item for item in sent if item['type'] == 'model.select']
                     assert len(selected) == 1 and selected[0]['provider'] == created['created_provider'] and selected[0]['model'] == 'browser-second-model'
-                    await model_selector.click()
+                    await chooser.click()
                     await expect(menu.get_by_role('menuitemradio', name='browser-second-model', exact=True)).to_have_attribute('aria-checked', 'true')
                     await menu.get_by_role('menuitemradio', name='browser-second-model', exact=True).click()
+                    await context_dialog.get_by_role('button', name='Cancel').click()
+                    await page.keyboard.press('Escape')
                     assert len([item for item in sent if item['type'] == 'model.select']) == 1, 'Current selection must not reset its context override'
                     provider.catalog_error = True
-                    await model_selector.click()
+                    await chooser.click()
+                    await refresh.click()
                     await expect(menu.get_by_role('alert')).to_be_visible(timeout=15000)
-                    await expect(menu.get_by_role('menuitemradio')).to_have_count(0)
-                    await menu.get_by_role('menuitem', name='Settings', exact=True).click()
+                    await expect(menu.get_by_role('menuitemradio')).to_have_count(len(provider.catalog))
+                    await provider_settings.click()
                     await expect(settings).to_be_visible()
                     await settings.get_by_role('button', name='Close settings').click()
                     provider.catalog_error = False
                     provider.catalog = provider.catalog[:1]
                     await model_selector.click()
+                    await chooser.click()
+                    await refresh.click()
                     await expect(menu.get_by_role('menuitemradio')).to_have_count(1)
                     await menu.get_by_role('menuitemradio', name='browser-test-model', exact=True).click()
-                    await expect(model_selector).to_have_text('browser-test-model')
-                    await model_selector.click()
+                    await context_dialog.get_by_role('button', name='Select model').click()
+                    await expect(chooser).to_have_text('browser-test-model')
+                    await chooser.click()
                     await expect(menu.get_by_role('menuitemradio')).to_have_count(1)
-                    await page.get_by_label('Discussion draft', exact=True).click()
+                    await page.get_by_label('Discussion draft', exact=True).click(position={'x': 12, 'y': 12})
                     await expect(menu).to_have_count(0)
                     await page.get_by_role('button', name='New chat', exact=True).click()
                     await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()

@@ -167,6 +167,7 @@ async def check_parity(page, project, provider, provider_port, sent):
     provider.catalog = ['browser-test-model', 'browser-second-model', 'browser-third-model', 'browser-older-model']
     await command(page, 'model')
     catalog = dialog('Model catalog')
+    await catalog.get_by_role('button', name='Refresh models').click()
     await expect(catalog.get_by_role('listitem')).to_have_count(4)
     await expect(catalog.get_by_role('listitem').first).to_contain_text('Browser test · Custom')
     await catalog.get_by_label('Search models', exact=True).fill('older')
@@ -203,13 +204,35 @@ async def check_parity(page, project, provider, provider_port, sent):
     await draft.fill('Queued two')
     await expect(queue).to_be_enabled()
     await draft.press('Enter')
+    await expect(draft).to_have_value('')
+    queued = [item for item in sent if item['type'] == 'message.queue']
+    assert queued[-1]['text'] == 'Queued one\nQueued two'
+    assert queued[-1]['previousQueueId'] == queued[-2]['requestId']
+    new_chat = page.get_by_role('button', name='New chat', exact=True)
+    await new_chat.click()
+    await expect(page.get_by_label('Pending message', exact=True)).to_have_count(0)
+    original = page.locator('.recent-session-row').filter(has=page.locator('#session-status-' + queued[-1]['sessionId']))
+    await expect(original).to_have_attribute('data-activity', 'working')
+    await original.locator('.recent-session').click()
+    await expect(page.get_by_label('Pending message', exact=True)).to_be_visible()
+    await page.reload()
+    await expect(page.get_by_label('Pending message', exact=True)).to_be_visible(timeout=10000)
+    await page.get_by_role('button', name='Restore pending draft', exact=True).click()
+    await expect(draft).to_have_value('Queued one\nQueued two')
+    assert next(item for item in reversed(sent) if item['type'] == 'message.unqueue')['previousQueueId'] == queued[-1]['requestId']
+    await draft.press('Enter')
+    await expect(page.get_by_label('Pending message', exact=True)).to_be_visible()
+    await new_chat.click()
+    await expect(page.get_by_label('Pending message', exact=True)).to_have_count(0)
     provider.parity_ready.set()
+    await expect(original).to_have_attribute('data-activity', 'unseen', timeout=15000)
+    await original.locator('.recent-session').click()
     await expect(page.get_by_label('Pending message', exact=True)).to_have_count(0, timeout=10000)
     await expect(page.get_by_role('button', name='Cancel execution', exact=True)).to_have_count(0, timeout=15000)
     await expect(page.get_by_text('Queued one\nQueued two', exact=True)).to_be_visible()
     await expect(page.get_by_role('button', name='Cancel execution', exact=True)).to_have_count(0, timeout=15000)
     await expect(page.get_by_role('switch', name='Slop mode', exact=True)).to_be_enabled()
-    assert len([item for item in sent if item['type'] == 'message.send' and item['text'] == 'Queued one\nQueued two']) == 1
+    assert not any(item['type'] == 'message.send' and item['text'] == 'Queued one\nQueued two' for item in sent)
     provider.parity_ready = asyncio.Event()
     await draft.fill('Hold a rejected parity response.')
     await draft.press('Enter')
@@ -221,6 +244,7 @@ async def check_parity(page, project, provider, provider_port, sent):
     await draft.fill('Restore this pending message')
     await expect(queue).to_be_enabled()
     await draft.press('Enter')
+    await expect(page.get_by_label('Pending message', exact=True)).to_be_visible()
     provider.parity_error = True
     provider.parity_ready.set()
     try:

@@ -4,12 +4,14 @@
   import { enabled, numeric, watchMotion } from './ui/motion';
   import { createWorkspaceSea, WAVE_FPS } from './workspace-sea';
 
+  let { active = false }: { active?: boolean } = $props();
   let canvas: HTMLCanvasElement;
   let unavailable = $state(false);
   onMount(() => {
     const sea = createWorkspaceSea(canvas);
     if (!sea) { unavailable = true; return; }
     let visible = false, running = false, elapsed = 8, last = 0, speed = 1;
+    let intensity = 0;
     let raf = 0, timer: ReturnType<typeof setTimeout> | undefined;
     let resizeTimer: ReturnType<typeof setTimeout> | undefined, needsResize = true;
     function stop() {
@@ -22,12 +24,15 @@
     function frame(now: number) {
       raf = 0;
       if (!running) return;
-      elapsed += Math.min(.25, (now - last) / 1000) / speed;
-      last = now; sea!.render(elapsed); schedule();
+      const dt = Math.min(.25, (now - last) / 1000) / speed;
+      intensity = active ? Math.min(1, intensity + dt / 1.5) : Math.max(0, intensity - dt / 4);
+      // Integrate speed so changing course never jumps to a different wave phase.
+      elapsed += dt * (1 + 1.4 * intensity);
+      last = now; sea!.render(elapsed, intensity); schedule();
     }
     function refresh() {
       if (visible && !document.hidden && needsResize) {
-        if (sea!.resize(canvas.clientWidth, canvas.clientHeight)) sea!.render(elapsed);
+        if (sea!.resize(canvas.clientWidth, canvas.clientHeight)) sea!.render(elapsed, intensity);
         needsResize = false;
       }
       speed = numeric(canvas, 'motion-duration-multiplier', 1);

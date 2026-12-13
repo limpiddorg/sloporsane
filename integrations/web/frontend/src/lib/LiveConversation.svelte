@@ -1,60 +1,100 @@
 <script lang="ts">
+  import { SvelteSet } from 'svelte/reactivity';
   import Button from './Button.svelte';
   import SafeContent from './SafeContent.svelte';
   import LiveActivity from './LiveActivity.svelte';
   import Disclosure from './ui/Disclosure.svelte';
-  import AgentStatus from './ui/AgentStatus.svelte';
   import Icon from './ui/Icon.svelte';
   import RetryStatus from './RetryStatus.svelte';
   import ModeGlyph from './ModeGlyph.svelte';
   import { statistics } from './statistics';
-  import { activityEntries, activityRows } from './activity';
+  import { activityEntries, activityRows, type ActivitySource } from './activity';
   import { appear } from './ui/motion';
   import { renderMarkdown, textContent } from './markdown';
   import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
   import type { Mode } from './protocol';
-  let { records, info = {}, connection, sessionId, readonly = false, animate = false, generating = false, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {} }: {
-    records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; readonly?: boolean;
+  let { records, info = {}, connection, sessionId, fileKey, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
+    groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {} }: {
+    records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
     onobjective?: (id: string, branch: string, auto: boolean) => void;
-    animate?: boolean; generating?: boolean; bundleActivities?: boolean;
+    animate?: boolean; generating?: boolean; startedAt?: number; bundleActivities?: boolean; groupAssistant?: boolean;
     permissions?: Record<string, Payload[]>;
     threads?: Record<string, SideThread>; expandedThreads?: string[]; onbtw?: (id: string) => void;
     turnActions?: boolean; turnActionsEnabled?: boolean; onundo?: (id: string) => void; onfork?: (id: string) => void;
   } = $props();
-  let rows = $derived(activityRows(records, bundleActivities));
-  // Assistant replies inherit the mode recorded on the user message that started their turn.
-  let modes = $derived.by(() => {
-    const result = new Map<string, Mode>();
-    let mode: Mode | undefined;
-    for (const record of records) {
-      if (record.role === 'user') mode = record.metadata?.mode;
-      else if (mode) result.set(record.id, mode);
-    }
-    return result;
-  });
   let results = $derived(new Map(records.flatMap(record => record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part] as const))));
+  const expandedActivities = new SvelteSet<string>();
+  const files = $derived(fileKey && sessionId ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined);
+  // Activity and reply text share one assistant heading in the discussion.
+  let discussion = $derived.by(() => {
+    let mode: Mode | undefined;
+    let headed = false;
+    let activeId = '';
+    let turnId = '', group = 0;
+    let adjacent: ActivitySource[] | undefined;
+    const rows = activityRows(records, bundleActivities).flatMap(row => {
+      const { record } = row;
+      const history = record.role === 'activity';
+      const entries = history ? [] : activityEntries(record.content, results, permissions);
+      const activity = history ? record.count !== 0 || !!record.activities?.length : entries.length > 0;
+      const message = !history && !!(textContent(record) || record.images?.length);
+      // Join adjacent drawers, not their data: each saved group owns its lazy detail indices.
+      const source = { record, inline: history ? undefined : entries, measured: history || row.bundled };
+      const boundary = message || record.role === 'user' || record.compaction || record.recap ||
+        record.id.startsWith('compaction-status-') || record.metadata?.model ||
+        Object.values(threads).some(thread => thread.branch.anchor === record.id) ||
+        info.objective_plan_turns?.some((turn: Payload) => turn.message_id === record.id);
+      if (boundary) adjacent = undefined;
+      if (activity && adjacent) { adjacent.push(source); return []; }
+      const sources = [source];
+      if (activity && !boundary) adjacent = sources;
+      if (!activity && record.model_call) adjacent = undefined;
+      if (record.role === 'user') { mode = record.metadata?.mode; headed = false; activeId = ''; }
+      if (record.compaction || record.recap) { headed = false; activeId = ''; }
+      const assistant = groupAssistant && !record.compaction && !record.recap && (history || record.role === 'assistant' || row.bundled);
+      const heading = assistant && !headed && (activity || message);
+      if (heading) headed = true;
+      if (assistant && (message || activity)) activeId = activity ? record.id : '';
+      // The persisted summary replaces raw calls with a different record ID.
+      // Match the same Activity by its position within the user's turn.
+      if (record.role === 'user') { turnId = record.id; group = 0; }
+      const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
+      return [{ ...row, mode, heading, activity, message, assistant, sources, activityKey }];
+    });
+    // Reserve the next inline drawer before its first entry, without a history source.
+    if (generating && !activeId) {
+      activeId = 'pending:activity';
+      rows.push({ record: { id: activeId, role: 'activity', content: [] }, bundled: false,
+        mode, heading: !headed, activity: true, message: false, assistant: true, sources: [],
+        activityKey: `${sessionId}/turn/${turnId}/${group}` });
+    }
+    return { rows, activeId };
+  });
 </script>
 
 <div class="conversation">
-  {#each rows as row (`${sessionId}/${row.record.id}`)}
+  {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${row.record.id}`)}
     {@const record = row.record}
+    {@const active = generating && discussion.activeId === record.id}
+    {@const expansion = { open: expandedActivities.has(row.activityKey), onchange: (open: boolean) => {
+      if (open) expandedActivities.add(row.activityKey); else expandedActivities.delete(row.activityKey);
+    } }}
     {@const turn = (info.objective_plan_turns ?? []).find((item: Payload) => item.message_id === record.id)}
     {@const plan = turn && (info.objective_plans ?? []).find((item: Payload) => item.id === turn.objective_id)}
     {@const branch = plan && (info.implementation_branches ?? []).find((item: Payload) => item.objective_id === plan.id)}
-    <div class="conversation-record" class:turn-start={record.role === 'user'} data-message-id={record.id}>
-      {#if record.role === 'activity'}
-        {#if record.count !== 0 || record.activities?.length}<LiveActivity {record} {connection} {sessionId} {readonly} />{/if}
-      {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
-        {#if textContent(record) || record.images?.length}
+    <div class="conversation-record" class:turn-start={record.role === 'user'} class:turn-has-mode={!!row.mode} data-message-id={row.sources.length ? record.id : undefined}
+      aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
+      {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant</strong></div>{/if}
+      {#if record.role !== 'system' || record.id.startsWith('review-integrated-')}
+        {#if row.message}
           {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('outgoing:')}
            <article class="conversation-message" class:user-message={record.role === 'user'} class:has-turn-actions={showActions} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
-            <strong>
+            {#if !row.assistant || row.heading}<strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}You
               {:else if record.recap}Conversation Recap
               {:else if record.compaction}Compaction
-              {:else}{#if modes.has(record.id)}<ModeGlyph mode={modes.get(record.id)!} />{/if}Assistant{/if}
-            </strong>
+              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant{/if}
+            </strong>{/if}
             {#if showActions}
               <div class="message-turn-actions" role="group" aria-label="Turn actions">
                 <button type="button" class="icon-control" aria-label="Undo this turn" title="Undo this turn and all later turns" disabled={!turnActionsEnabled} onclick={() => onundo(record.id)}><Icon name="undo" size="sm" /></button>
@@ -63,7 +103,7 @@
             {/if}
             {#if textContent(record)}
               {#if record.role === 'user'}<p class="plain-message">{textContent(record)}</p>
-              {:else}<SafeContent html={renderMarkdown(textContent(record))} />{/if}
+              {:else}<SafeContent html={renderMarkdown(textContent(record), record.role === 'assistant' ? files : undefined)} />{/if}
             {/if}
             {#if record.images?.length}
               <ul class="message-images" aria-label="Image attachments">
@@ -74,9 +114,8 @@
             {/if}
           </article>
         {/if}
-        {@const activity = activityEntries(record.content, results, permissions)}
-        {#if activity.length}<LiveActivity {record} {connection} {sessionId} {readonly} inline={activity} measured={row.bundled} />{/if}
-        {#if record.model_call && !row.bundled}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
+        {#if row.activity}<LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt} {...expansion} />{/if}
+        {#if record.model_call && !row.bundled && record.role !== 'activity'}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}
           <Disclosure class={turn.updated ? 'live-objective updated' : 'live-objective'} title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
             {#if plan.objective_stack}<p class="secondary">{plan.objective_stack}</p>{/if}
@@ -89,14 +128,14 @@
             {/if}
           </Disclosure>
         {/if}
-        {#if record.metadata?.model}<p class="message-footer secondary">{record.metadata.model} · {record.metadata.reasoning} · <span class="statistics">{statistics(record.metadata.duration_ms, null)}</span></p>{/if}
+        {#if record.metadata?.model && (row.message || !row.activity)}<p class="message-footer secondary">{record.metadata.model} · {record.metadata.reasoning} · <span class="statistics">{statistics(record.metadata.duration_ms, null)}</span></p>{/if}
       {/if}
       {#each Object.values(threads).filter(item => item.branch.anchor === record.id) as thread (thread.branch.id)}
         <div class:btw-nested={!thread.branch.standalone} data-btw-id={thread.branch.id}>
           <Disclosure title={`${thread.branch.id} · ${thread.branch.status}`} open={expandedThreads.includes(thread.branch.id)}
             onchange={open => expandedThreads = open ? [...expandedThreads, thread.branch.id] : expandedThreads.filter(id => id !== thread.branch.id)}>
             {#each thread.records as message (message.id)}<article><strong>{message.role === 'user' ? 'You' : thread.branch.id}</strong>
-              {#if message.role === 'user'}<p class="plain-message">{textContent(message)}</p>{:else}<SafeContent html={renderMarkdown(textContent(message))} />{/if}
+              {#if message.role === 'user'}<p class="plain-message">{textContent(message)}</p>{:else}<SafeContent html={renderMarkdown(textContent(message), files)} />{/if}
             </article>{/each}
             {#if thread.branch.error}<p role="alert">{thread.branch.error}</p>{/if}
             <RetryStatus retry={thread.retry} />
@@ -106,12 +145,6 @@
       {/each}
     </div>
   {:else}{#if !readonly && !generating}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
-  {#if generating}
-    <article class="conversation-message" aria-label="Assistant generating">
-      <strong>Assistant</strong>
-      <AgentStatus active label="Generating…" />
-    </article>
-  {/if}
 </div>
 <style>
   .btw-nested { margin-inline-start: var(--space-6); }

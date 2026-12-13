@@ -265,8 +265,10 @@ TEST(ApiKeyValidationTest, RejectsBadKeysAndServerErrorsBeforeReplacingSavedCred
     AuthHttpServer server({R"({"data":{"is_management_key":false}})", R"({"data":[]})",
         R"({"error":{"message":"never-display-this-body"}})", "server body", "not-json",
         R"({"data":{"is_management_key":true}})"}, {200, 200, 401, 503, 200, 200});
+    AuthHttpServer catalogs({R"({"data":[]})", R"({"data":[{"id":"gpt-4.1"}]})"});
     auto providers = std::make_shared<ProviderConnections>(store, temp.directory / "config.json",
-        ProviderConnections::OAuthStarter{}, ModelCatalog{}, ApiKeyValidator{{server.url, server.url}});
+        ProviderConnections::OAuthStarter{}, ModelCatalog{{catalogs.url, catalogs.url, catalogs.url, ""}},
+        ApiKeyValidator{{server.url, server.url}});
     ProviderConnection connection(providers);
     asio::io_context io;
     const auto save = [&](const std::string& id, const std::string& key) {
@@ -279,6 +281,8 @@ TEST(ApiKeyValidationTest, RejectsBadKeysAndServerErrorsBeforeReplacingSavedCred
     };
     EXPECT_EQ(save("openrouter", "valid-router").at("type"), "auth.saved");
     EXPECT_EQ(save("openai", "valid-openai").at("type"), "auth.saved");
+    EXPECT_EQ(catalogs.worker.get().size(), 2);
+    EXPECT_EQ(providers->firstCompatibleModel("openai", {}), "gpt-4.1");
     try { save("openai", "rejected-key"); FAIL() << "Expected key rejection"; }
     catch (const std::runtime_error& error) {
         EXPECT_NE(std::string(error.what()).find("401"), std::string::npos);
@@ -361,6 +365,7 @@ TEST(ProviderConnectionTest, CancellationBeforeStartAndDuringPollingPreservesCre
 
 TEST(ProviderConnectionTest, SavesCompletedOAuthAndRejectsInvalidSelectionWithoutChangingSettings) {
     TempAuth temp;
+    AuthHttpServer server({R"({"models":[{"slug":"gpt-5.4","visibility":"list"}]})"});
     auto store = std::make_shared<AuthStore>(temp.directory / "auth.json");
     auto providers = std::make_shared<ProviderConnections>(store, temp.directory / "config.json",
         [](const std::string&, std::shared_ptr<std::atomic<bool>> cancelled) {
@@ -371,7 +376,7 @@ TEST(ProviderConnectionTest, SavesCompletedOAuthAndRejectsInvalidSelectionWithou
             complete.set_value(ProviderCredential{.kind = AuthKind::OAUTH, .access = "fake-access", .refresh = "fake-refresh",
                 .expires = oauthNow() + 3600000, .method = AuthMethod::BROWSER});
             return flow;
-        });
+        }, ModelCatalog{{server.url, server.url, server.url, ""}});
     ProviderConnection connection(providers);
     asio::io_context io;
     const auto request = [&](Json json) {
@@ -384,6 +389,7 @@ TEST(ProviderConnectionTest, SavesCompletedOAuthAndRejectsInvalidSelectionWithou
     const auto started = request({{"type", "auth.start"}, {"provider", "openai"}, {"method", "device"}});
     const auto saved = request({{"type", "auth.poll"}, {"authId", started.at("authId")}});
     EXPECT_EQ(saved.at("type"), "auth.saved");
+    EXPECT_EQ(server.worker.get().size(), 1);
     EXPECT_EQ(saved.dump().find("fake-access"), std::string::npos);
     EXPECT_TRUE(providers->hasAuth("openai"));
     EXPECT_EQ(store->get("openai").refresh, "fake-refresh");
@@ -490,6 +496,9 @@ TEST(ModelCatalogTest, DiscoversAfterAuthenticationAndKeepsSelectionOnFailureOrC
         .accountId = "account", .expires = oauthNow() + 3600000, .method = AuthMethod::BROWSER});
     request("openai");
     EXPECT_EQ(connection.selection().model, "gpt-5.4");
+    request("openai");
+    providers->saveOAuth("openai", ProviderCredential{.kind = AuthKind::OAUTH, .access = "replacement", .refresh = "refresh",
+        .accountId = "other", .expires = oauthNow() + 3600000, .method = AuthMethod::BROWSER});
     EXPECT_THROW(request("openai"), std::runtime_error);
     EXPECT_EQ(connection.selection().model, "gpt-5.4");
     connection.prepare(Json{{"type", "provider.select"}, {"provider", "openai"}}.get<ProviderRequest>());
@@ -534,7 +543,9 @@ TEST(ModelCatalogTest, ListsConnectedProvidersPreservingOrderAndDuplicateModelsA
         {"provider":"openrouter","model":"gpt-5.4","auth_method":"api","max_context":128000,"image_input":"unsupported"}])"));
     EXPECT_EQ(connection.selection().model, "gpt-4.1");
     EXPECT_EQ(request({{"type", "model.select"}, {"provider", "openrouter"}, {"model", "gpt-5.4"}}).at("type"), "model.selected");
-    ProviderConnections restarted(store, temp.directory / "config.json");
+    ProviderConnections restarted(store, temp.directory / "config.json", ProviderConnections::OAuthStarter{},
+        ModelCatalog{{server.url, server.url, server.url, ""}});
+    EXPECT_EQ(Json(restarted.listModels({}).models), listed.at("models"));
     EXPECT_EQ(restarted.selection().provider, "openrouter");
     EXPECT_EQ(restarted.selection().model, "gpt-5.4");
     EXPECT_EQ(restarted.selection().reasoning, "medium");
@@ -662,6 +673,7 @@ TEST(ModelCatalogTest, DoesNotRequestCatalogsOfDisconnectedProviders) {
     const auto result = providers.listModels({});
     EXPECT_TRUE(result.models.empty());
     EXPECT_TRUE(result.errors.empty());
+    EXPECT_TRUE(providers.listModels({}).errors.empty());
     const auto requests = server.worker.get();
     ASSERT_EQ(requests.size(), 1);
     EXPECT_NE(requests[0].find("Authorization: Bearer fake-router"), std::string::npos);
@@ -1517,7 +1529,7 @@ namespace {
 TEST(CustomProviderTest, CreatesNamedInstancesDiscoversModelsAndPersistsSeparateCredentials) {
     TempAuth temp;
     const std::string catalog = R"({"data":[{"id":"llama"},{"id":"llama"},{"id":"qwen"},{"id":""}]})";
-    AuthHttpServer server({catalog, catalog, catalog, catalog});
+    AuthHttpServer server({catalog, catalog, R"({"data":[{"id":"new-model"}]})", "offline"}, {200, 200, 200, 503});
     auto auth = std::make_shared<AuthStore>(temp.directory / "auth.json");
     auto providers = std::make_shared<ProviderConnections>(auth, temp.directory / "config.json");
     ProviderConnection connection(providers);
@@ -1558,7 +1570,16 @@ TEST(CustomProviderTest, CreatesNamedInstancesDiscoversModelsAndPersistsSeparate
     EXPECT_EQ((*row)["provider_name"], "Local server");
     EXPECT_TRUE((*row)["max_context"].is_null());
     EXPECT_EQ((*row)["image_input"], "unknown");
-    EXPECT_EQ(handle({{"type", "model.select"}, {"provider", second}, {"model", "qwen"}, {"context_limit", 65536}})["type"], "model.selected");
+    const auto refreshed = handle({{"type", "model.list"}, {"refresh", true}});
+    ASSERT_EQ(refreshed["errors"].size(), 1);
+    EXPECT_EQ(refreshed["errors"][0]["provider"], "Local server");
+    ASSERT_EQ(refreshed["models"].size(), 3);
+    EXPECT_EQ(refreshed["models"][0]["model"], "new-model");
+    EXPECT_EQ(refreshed["models"][1]["model"], "llama");
+    EXPECT_EQ(handle({{"type", "model.list"}})["models"], refreshed["models"]);
+    EXPECT_TRUE(std::filesystem::exists(temp.directory / "models" / (id + ".json")));
+    EXPECT_EQ(handle({{"type", "model.list"}})["errors"].size(), 0);
+    EXPECT_EQ(handle({{"type", "model.select"}, {"provider", second}, {"model", "new-model"}, {"context_limit", 65536}})["type"], "model.selected");
     ProviderConnections restored(auth, temp.directory / "config.json");
     EXPECT_EQ(restored.selection().provider, second);
     EXPECT_EQ(restored.selection().contextLimit, 65536);
@@ -1566,6 +1587,7 @@ TEST(CustomProviderTest, CreatesNamedInstancesDiscoversModelsAndPersistsSeparate
     EXPECT_THROW(restored.deleteCustom(second), std::invalid_argument);
     EXPECT_EQ(handle({{"type", "provider.delete"}, {"provider", id}})["providers"].size(), 3);
     EXPECT_FALSE(auth->contains(id));
+    EXPECT_FALSE(std::filesystem::exists(temp.directory / "models" / (id + ".json")));
     EXPECT_THROW(providers->create(id), std::runtime_error);
     const auto requests = server.worker.get();
     ASSERT_EQ(requests.size(), 4);

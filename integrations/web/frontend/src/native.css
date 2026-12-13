@@ -14,7 +14,7 @@
 .reading-pane:focus-visible { outline-offset: -3px; }
 .reading-body { min-width: 0; }
 .conversation-message { padding: var(--space-4) 0; overflow-wrap: anywhere; }
-.conversation-message > strong { color: var(--color-text-secondary); font-size: var(--text-description); }
+.conversation-message > strong { color: var(--color-text-secondary); font-size: var(--text-conversation); }
 .composer-host { flex: none; padding: var(--space-4) var(--space-5); border-top: 1px solid var(--border-subtle); }
 .composer-host textarea { max-height: 30dvh; }
 @media (max-width: 1200px) { .session-sidebar { width: 13rem; } }

@@ -102,7 +102,8 @@ async def check_screens(page, url, artifacts):
         bounds = await review.bounding_box()
         assert abs(send['x'] + send['width'] - bounds['x'] - bounds['width'] + 16) < 1
         assert abs(send['y'] + send['height'] - bounds['y'] - bounds['height'] + 16) < 1
-        await expect(review.locator('.plain-message').first).to_have_css('font-size', '14px')
+        await expect(review.locator('.plain-message').first).to_have_css('font-size', '16px')
+        await expect(review.locator('.plain-message').first).to_have_css('line-height', '26px')
 
     for index, name in enumerate(names):
         await select(name)
@@ -191,8 +192,8 @@ async def check_screens(page, url, artifacts):
     await select('Slop · Long conversation')
     title = page.locator('.session-title')
     await expect(title).to_have_text('Slop · Long conversation')
-    await expect(title).to_have_css('border-radius', '9999px')
-    await expect(title).to_have_css('padding', '4px 16px')
+    await expect(title).to_have_css('color', 'rgb(255, 255, 255)')
+    await expect(title).to_have_css('text-overflow', 'ellipsis')
     search = page.get_by_role('searchbox', name='Search conversations')
     sessions = page.locator('.recent-session-title')
     await expect(search).to_be_visible()
@@ -226,7 +227,7 @@ async def check_screens(page, url, artifacts):
     await expect(page.get_by_label('Context usage', exact=True)).to_have_text('-')
 
     await select('Activity · all kinds')
-    group = page.get_by_role('button', name='Activity · 6', exact=True)
+    group = page.get_by_role('button', name='Activity · 6 steps', exact=True)
     # All dots are present before detail is loaded, using summary/in-memory flags.
     colors = {'tools': 'rgb(244, 163, 138)', 'reasoning': 'rgb(129, 216, 208)', 'read': 'rgb(233, 196, 106)',
               'skill': 'rgb(5, 176, 125)', 'refused': 'rgb(245, 29, 83)'}

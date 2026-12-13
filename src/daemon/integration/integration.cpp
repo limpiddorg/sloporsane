@@ -84,6 +84,7 @@ nlohmann::json Integration::runtimeInfo() const {
     result["permission_confidence"] = providers ? providers->permissionConfidence() : 80;
     result["permission_check_version"] = 1;
     result["session_watch"] = true;
+    result["message_queue"] = true;
     result["permission_model"] = providers ? providers->permissionModelInfo() : nlohmann::json(nullptr);
     result["reasoning"] = selected.reasoning;
     const auto levels = cachedReasoningLevels(selected);
@@ -172,7 +173,7 @@ void Integration::disconnectPeer() {
     }
     // An accepted turn belongs to the session, not to the terminal or browser.
     if (!peer->isRemote()) {
-        if (!session || !session->isExecuting()) { close(); return; }
+        if (!session || (!session->isExecuting() && !queuedMessage)) { close(); return; }
         // Local BTW branches still end with their client.
         if (btwPreparationCancellation) btwPreparationCancellation->store(true);
         for (const auto& [key, run] : btwRuns) run->agent->cancel();
@@ -305,6 +306,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         throw std::logic_error("Archived Implement is read-only");
     if (request.type.starts_with("btw.")) co_return co_await handleBtw(request);
     if (request.blockedBySummary) throw std::logic_error("Wait for summary generation to finish");
+    if (request.type == "workspace.file") co_return co_await workspaceFile(request);
     if (request.type.starts_with("worktree.")) {
         if ((session && session->isExecuting()) || preparingCancellation)
             throw std::logic_error("Wait for the current execution to finish before using worktrees");
@@ -375,6 +377,15 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.type == "reasoning.next") co_return co_await nextReasoningEffort(request);
     if (request.type == "reasoning.list") co_return co_await listReasoningLevels(request);
     if (request.type == "reasoning.set") co_return setReasoningLevel(request);
+    if (request.type == "session.rename") {
+        const auto title = registry.renameSession(request.sessionId, request.text, discussion ? discussion.get() : session.get());
+        co_return json{{"type", "session.renamed"}, {"requestId", request.requestId},
+            {"sessionId", request.sessionId}, {"title", title}};
+    }
+    if (request.type == "session.delete") {
+        registry.deleteSession(request.sessionId);
+        co_return json{{"type", "session.deleted"}, {"requestId", request.requestId}, {"sessionId", request.sessionId}};
+    }
     if (request.type == "session.unwatch") {
         peer->watchSessions = false;
         co_return nullptr;
@@ -403,6 +414,33 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.type == "message.check") {
         co_await checkImageInput(request.hasImages);
         co_return json{{"type", "message.checked"}, {"requestId", request.requestId}};
+    }
+    if (request.type == "message.queue" || request.type == "message.unqueue") {
+        const bool sameTurn = !request.afterRequestId.empty() && request.afterRequestId == turnRequestId;
+        if (!session || (request.sessionId.empty() && !sameTurn) ||
+            (!request.sessionId.empty() && session->getInfo().id != request.sessionId) ||
+            (!request.afterRequestId.empty() && !sameTurn) || implementationExecuting ||
+            request.previousQueueId != (queuedMessage ? queuedMessage->requestId : ""))
+            throw std::logic_error("The pending message or execution has changed");
+        const auto& id = session->getInfo().id;
+        if (request.type == "message.unqueue") {
+            if (!queuedMessage) throw std::logic_error("No pending message");
+            queuedMessage.reset();
+            co_return json{{"type", "message.unqueued"}, {"requestId", request.requestId}, {"sessionId", id}};
+        }
+        if (request.requestId.empty() || request.requestId == request.previousQueueId || request.requestId == turnRequestId || request.saneRequest ||
+            request.implementationRequest || request.messageMode || !request.model.empty() || request.reasoning ||
+            (request.text.find_first_not_of(" \r\n\t") == std::string::npos && request.images.empty()))
+            throw std::invalid_argument("Expected an ordinary pending message");
+        // A submission already on the wire may arrive just after the terminal
+        // event. Only the exact successful predecessor permits a late send.
+        if (!session->isExecuting() && (!sameTurn || !turnCompleted))
+            throw std::logic_error("The execution has ended");
+        queuedMessage = request;
+        queuedMessage->sessionId = id;
+        json result{{"type", "message.queued"}, {"requestId", request.requestId}, {"sessionId", id}};
+        if (!session->isExecuting()) co_await finishQueuedMessage(result, true);
+        co_return result;
     }
     co_return co_await sendMessage(request);
 }
@@ -515,6 +553,9 @@ nlohmann::json Integration::listSessions() const {
     return result;
 }
 void Integration::detachSession() {
+    queuedMessage.reset();
+    turnRequestId.clear();
+    turnCompleted = false;
     attachment.reset();
     pendingPermission = pendingQuestion = nullptr;
     if (session) session->setEventHandler({});
@@ -679,12 +720,23 @@ asio::awaitable<void> Integration::sendAttachedHistory(const IntegrationRequest&
     nlohmann::json live;
     if (restoreLive) {
         live = {{"executing", session->isExecuting()}, {"permission", pendingPermission}, {"question", pendingQuestion}};
+        if (session->isExecuting()) live["turnRequestId"] = turnRequestId;
         if (implementationRun && runSessionId == session->getInfo().id && implementationRun->exists())
             live["implementation"] = implementationRun->view(implementationSummaries());
+    }
+    const auto id = session->getInfo().id;
+    if (queuedMessage) {
+        live["queued"] = {{"requestId", queuedMessage->requestId}, {"text", queuedMessage->text},
+            {"images", queuedMessage->images}, {"interpretCommands", queuedMessage->interpretCommands}};
+    } else if (auto it = registry.recoveredDrafts.find(id); it != registry.recoveredDrafts.end()) {
+        const auto& draft = it->second;
+        live["draft"] = {{"text", draft.text}, {"images", draft.images}, {"interpretCommands", draft.interpretCommands},
+            {"error", draft.error}};
     }
     try { co_await sendHistory(request, {}, {}, std::move(live)); }
     catch (...) { disconnectPeer(); throw; } // A partial transfer must never leave a usable, stale client view.
     if (peer) {
+        registry.recoveredDrafts.erase(id);
         (discussion ? discussion : session)->recordOpen(terminalSessionId);
         registry.publishSessionActivity(true);
     }
@@ -696,7 +748,7 @@ bool Integration::isDetachedFamily(const std::string& family) const {
 }
 
 std::string Integration::workingSessionFamily() const {
-    if (!session || !(session->isExecuting() || preparingCancellation || summaryCancellation ||
+    if (!session || !(session->isExecuting() || queuedMessage || preparingCancellation || summaryCancellation ||
                       btwPreparationCancellation || !btwRuns.empty() || implementationExecuting)) return {};
     const auto& info = session->getInfo();
     return info.discussionId.empty() ? info.id : info.discussionId;
@@ -1134,6 +1186,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     permissions->setMode(mode);
     session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
         request.saneRequest, request.implementationRequest);
+    turnRequestId = request.requestId;
+    turnCompleted = false;
     co_return nlohmann::json{{"type", created ? "session.created" : "message.accepted"},
         {"requestId", request.requestId}, {"session", session->getInfo()}};
 }
@@ -1233,10 +1287,37 @@ asio::awaitable<nlohmann::json> Integration::handleRequest(const IntegrationRequ
     }
 }
 
+asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bool success) {
+    // Keep the slot occupied across preparation: other session watchers must
+    // never observe an idle gap, even if the attached peer goes away.
+    auto& next = *queuedMessage;
+    std::string error;
+    if (success && !closing) {
+        turnCompleted = false;
+        next.type = "message.send";
+        prepareRequest(next);
+        auto result = co_await handleRequest(next);
+        if (result.is_object() && result.value("type", "") == "message.accepted") {
+            reply["continued"] = next.requestId;
+            queuedMessage.reset();
+            co_return;
+        }
+        error = result.is_object() ? result.value("error", "Pending message was not sent") : "Pending message was not sent";
+    }
+    if (!peer) registry.recoveredDrafts[next.sessionId] = {std::move(next.text), std::move(next.images), next.interpretCommands, error};
+    reply["queueError"] = error;
+    queuedMessage.reset();
+}
+
 asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentEvent& event) {
     nlohmann::json reply;
     try {
+        const auto previousSend = session->getInfo().lastUserMessageAt;
         auto outcome = session->record(event);
+        if (session->getInfo().lastUserMessageAt != previousSend)
+            registry.publishSessionActivity(true);
+        if (event.type == AgentEventType::EXECUTION_COMPLETED && !queuedMessage && !peer && !incomingPeer)
+            (discussion ? discussion : session)->recordUnseenCompletion();
         if (implementationExecuting && implementationRun) {
             auto activity = event.messages;
             if (event.type == AgentEventType::COMPACTION_STARTED || event.type == AgentEventType::COMPACTION_FAILED ||
@@ -1277,6 +1358,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentEvent& 
         close();
     }
     if (event.isTerminal()) {
+        turnCompleted = event.type == AgentEventType::EXECUTION_COMPLETED;
         pendingQuestion = nullptr;
         if (event.type == AgentEventType::EXECUTION_COMPLETED)
             if (auto plan = session->latestImplementationPlan()) reply["messages"].push_back(*plan);
@@ -1284,6 +1366,11 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentEvent& 
         co_await finishImplementationStep(event);
         co_await finishAutoPlan(event);
         if (selectedMode) permissions->setMode(*selectedMode);
+        if (queuedMessage) {
+            co_await finishQueuedMessage(reply, event.type == AgentEventType::EXECUTION_COMPLETED);
+            if (reply.contains("queueError") && !peer && !incomingPeer && event.type == AgentEventType::EXECUTION_COMPLETED)
+                (discussion ? discussion : session)->recordUnseenCompletion();
+        }
     }
     co_return reply;
 }

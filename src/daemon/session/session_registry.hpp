@@ -18,6 +18,9 @@ struct CheckoutPreparationSettings {
 class SessionRegistry {
 public:
     struct Attachment { std::string family; std::string integrationKind; };
+    // Failed detached follow-ups are drafts, never part of model history.
+    struct Draft { std::string text; std::vector<Image> images; bool interpretCommands; std::string error; };
+    std::map<std::string, Draft> recoveredDrafts;
     SessionRegistry(std::filesystem::path directory, SessionAgentFactory factory, CheckoutPreparationSettings checkout = {});
     const CheckoutPreparationSettings& checkoutSettings() const { return checkout; }
     void requireCheckoutIdle(const std::string& id) const;
@@ -32,6 +35,8 @@ public:
         std::optional<ProviderSelection> selection, core::CancellationCheck cancelled = {});
     asio::awaitable<std::string> previewAsync(const std::string& id, core::CancellationCheck cancelled = {});
     SessionInfo inspect(const std::string& id) const;
+    std::string renameSession(const std::string& id, std::string title, Session* current);
+    void deleteSession(const std::string& id);
     std::vector<SessionInfo> list() const;
     void retainExecution(std::shared_ptr<Integration> context);
     void releaseExecution(const Integration* context);

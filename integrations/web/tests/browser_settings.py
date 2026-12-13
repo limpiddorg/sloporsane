@@ -104,7 +104,7 @@ async def check_settings(page, url, artifacts):
     await page.keyboard.press('Escape')
 
     # Existing feature flows are still reachable; opening them never executes their actions.
-    await page.get_by_role('button', name='Set reasoning level', exact=True).click()
+    await page.get_by_role('button', name='Select model', exact=True).click()
     slider = page.get_by_role('slider')
     await expect(slider).to_have_attribute('aria-valuetext', 'medium')
     await slider.press('End')

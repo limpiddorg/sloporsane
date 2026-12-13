@@ -43,8 +43,8 @@ void from_json(const nlohmann::json& json, ProviderRequest& request) {
         case ProviderCommand::START_OAUTH: request.method = json.at("method").get<std::string>(); break;
         case ProviderCommand::POLL_OAUTH:
         case ProviderCommand::CANCEL_OAUTH: request.authId = json.value("authId", ""); break;
+        case ProviderCommand::LIST_MODELS: request.refresh = json.value("refresh", false); break;
         case ProviderCommand::LIST:
-        case ProviderCommand::LIST_MODELS:
         case ProviderCommand::CANCEL_MODELS: break;
     }
 }
@@ -103,7 +103,7 @@ asio::awaitable<nlohmann::json> ProviderConnection::handle(const ProviderRequest
                 providers->deleteCustom(request.provider);
                 co_return listProviders();
             case ProviderCommand::LIST: co_return listProviders();
-            case ProviderCommand::LIST_MODELS: co_return co_await listModels();
+            case ProviderCommand::LIST_MODELS: co_return co_await listModels(request.refresh);
             case ProviderCommand::CANCEL_MODELS:
                 requireNoPendingAuthentication();
                 cancellation.reset();
@@ -123,7 +123,7 @@ asio::awaitable<nlohmann::json> ProviderConnection::handle(const ProviderRequest
             }
             case ProviderCommand::API_KEY: co_return co_await saveApiKey(request);
             case ProviderCommand::START_OAUTH: co_return co_await startAuthentication(request);
-            case ProviderCommand::POLL_OAUTH: co_return pollAuthentication(request.authId);
+            case ProviderCommand::POLL_OAUTH: co_return co_await pollAuthentication(request.authId);
             case ProviderCommand::CANCEL_OAUTH: co_return co_await cancelAuthentication(request.authId);
             case ProviderCommand::SELECT: co_return co_await selectProvider({request.provider, request.model});
         }
@@ -140,11 +140,11 @@ nlohmann::json ProviderConnection::listProviders() const {
                                       customProviderApiTypeName(CustomProviderApiType::RESPONSES)}}};
 }
 
-asio::awaitable<nlohmann::json> ProviderConnection::listModels() {
+asio::awaitable<nlohmann::json> ProviderConnection::listModels(bool refresh) {
     requireNoPendingAuthentication();
     if (!cancellation) cancellation = std::make_shared<std::atomic<bool>>(false);
-    auto loading = std::async(std::launch::async, [providers = providers, cancel = cancellation] {
-        return providers->listModels([cancel] { return cancel->load(); });
+    auto loading = std::async(std::launch::async, [providers = providers, cancel = cancellation, refresh] {
+        return providers->listModels([cancel] { return cancel->load(); }, refresh);
     });
     co_await awaitFuture(loading);
     const auto result = loading.get();
@@ -164,9 +164,9 @@ asio::awaitable<nlohmann::json> ProviderConnection::createCustom(const ProviderR
         return CustomProvider::discoverModels(url, key, [cancel] { return cancel->load(); });
     });
     co_await awaitFuture(checking);
-    checking.get();
+    const auto models = checking.get();
     core::checkCancellation([cancel = cancellation] { return cancel->load(); });
-    const auto id = providers->addCustom(request.name, request.baseUrl, request.key, *request.apiType);
+    const auto id = providers->addCustom(request.name, request.baseUrl, request.key, *request.apiType, models);
     cancellation.reset();
     auto result = listProviders();
     result["created_provider"] = id;
@@ -184,6 +184,17 @@ asio::awaitable<nlohmann::json> ProviderConnection::saveApiKey(const ProviderReq
     checking.get();
     core::checkCancellation([cancel = cancellation] { return cancel->load(); });
     providers->saveApiKey(request.provider, request.key);
+    co_return co_await finishAuthentication(request.provider);
+}
+
+asio::awaitable<nlohmann::json> ProviderConnection::finishAuthentication(const std::string& provider) {
+    auto loading = std::async(std::launch::async, [providers = providers, provider, cancel = cancellation] {
+        providers->firstCompatibleModel(provider, [cancel] { return cancel->load(); });
+    });
+    co_await awaitFuture(loading);
+    try { loading.get(); }
+    catch (const core::Cancelled&) { throw; }
+    catch (const std::exception&) { /* Credentials are saved even if discovery must be retried. */ }
     cancellation.reset();
     co_return nlohmann::json{{"type", "auth.saved"}};
 }
@@ -204,17 +215,16 @@ asio::awaitable<nlohmann::json> ProviderConnection::startAuthentication(const Pr
     co_return nlohmann::json{{"type", "auth.started"}, {"authId", authId}, {"url", flow->url}, {"instructions", flow->instructions}};
 }
 
-nlohmann::json ProviderConnection::pollAuthentication(const std::string& id) {
+asio::awaitable<nlohmann::json> ProviderConnection::pollAuthentication(const std::string& id) {
     if (!flow || id != authId) throw std::invalid_argument("Unknown OAuth connection");
     if (flow->completion.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-        return {{"type", "auth.pending"}, {"authId", authId}};
+        co_return nlohmann::json{{"type", "auth.pending"}, {"authId", authId}};
     auto completed = std::move(flow);
     auto credential = completed->completion.get();
     credential.method = authMethod;
     core::checkCancellation([cancel = cancellation] { return cancel->load(); });
     providers->saveOAuth(authProvider, credential);
-    cancellation.reset();
-    return {{"type", "auth.saved"}};
+    co_return co_await finishAuthentication(authProvider);
 }
 
 asio::awaitable<void> ProviderConnection::drain() {

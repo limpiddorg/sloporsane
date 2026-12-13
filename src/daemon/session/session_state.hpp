@@ -22,7 +22,9 @@ struct SessionInfo {
     std::string model = daemon_config::DEFAULT_MODEL;
     std::uint64_t createdAt = 0;
     std::uint64_t updatedAt = 0;
+    std::uint64_t lastUserMessageAt = 0;
     std::uint64_t lastOpenedAt = 0;
+    bool unseenCompletion = false;
     std::string reasoning = daemon_config::DEFAULT_REASONING_EFFORT;
     ContextUsage context;
     ExecutionMode mode = ExecutionMode::SANE; // Last mode announced in the conversation, not the live TUI selection.

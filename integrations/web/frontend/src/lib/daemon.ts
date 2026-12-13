@@ -8,6 +8,7 @@ export interface ReviewThread { records: RecordMessage[]; step: number | null; s
 export interface SideThread { branch: Payload; records: RecordMessage[]; retry?: Payload }
 export interface SessionActivity { openedBy: string | null; working: boolean; waitingFor?: 'permission' | 'question' | 'bash_prompt' }
 export interface LiveState {
+  fileKey?: string;
   connected: boolean; restoring: boolean; navigating: boolean; running: boolean; error: string;
   connecting: boolean; reconnecting: boolean; sessionLost: boolean;
   info: Payload; session: Payload | null; sessions: Payload[]; messages: RecordMessage[];
@@ -203,6 +204,8 @@ export class DaemonConnection {
       return Promise.reject(new Error('Undo/redo requires an idle, attached conversation.'));
     const sending = type === 'message.send';
     if (sending && state.outgoing) return Promise.reject(new Error('Wait for the current message to be accepted.'));
+    if (type === 'message.queue' || type === 'message.unqueue')
+      fields = { ...fields, sessionId: state.session?.id ?? '', afterRequestId: this.executionRequest };
     const requestId = `${this.epoch}:${++this.sequence}`;
     if (blockingHistory) this.blockingHistory = requestId;
     if (review) { this.reviewRequest = requestId; state.reviewPending = true; this.publish(); }
@@ -314,6 +317,7 @@ export class DaemonConnection {
     return this.request('session.history', { sessionId, direction, ...(anchor ? { anchor } : {}) });
   }
   private restoreLive(live: Payload) {
+    this.executionRequest = live.turnRequestId ?? '';
     this.state.running = !!live.executing;
     this.state.permission = live.permission ?? null; this.state.question = live.question ?? null;
     this.state.implementation = live.implementation ?? null;
@@ -327,6 +331,7 @@ export class DaemonConnection {
     if (type === 'integration.ping') { this.socket?.send(JSON.stringify({ type: 'integration.pong', pingId: event.pingId })); return; }
     if (type === 'daemon.ready') {
       if (event.protocolVersion !== 7) throw new Error('Unsupported daemon protocol.');
+      this.state.fileKey = event.fileKey;
       clearTimeout(this.attemptTimer);
       this.state.connected = true; this.state.connecting = false;
       this.state.sessionLost = !!this.state.session && !event.session;
@@ -451,6 +456,13 @@ export class DaemonConnection {
     } else if (type === 'session.listed') {
       this.state.sessions = event.sessions;
       this.state.sessionActivity = event.activity ?? {};
+    } else if (type === 'session.renamed') {
+      this.state.sessions = this.state.sessions.map(item => item.id === event.sessionId ? { ...item, title: event.title } : item);
+      const current = this.state.session;
+      if (current && (this.state.info.discussion_id || current.id) === event.sessionId)
+        this.state.session = { ...current, title: event.title };
+    } else if (type === 'session.deleted') {
+      this.state.sessions = this.state.sessions.filter(session => session.id !== event.sessionId);
     } else if (type === 'sessions.changed') {
       this.state.sessionActivity = event.activity;
       if (Array.isArray(event.sessions)) this.state.sessions = event.sessions;
@@ -467,8 +479,8 @@ export class DaemonConnection {
       }
       this.background('session.list');
     } else if (type === 'session.reset' || type === 'provider.selected') {
-      const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth } = this.state;
-      this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth };
+      const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey } = this.state;
+      this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey };
     } else if (type === 'message.accepted' || type === 'execution.preparing') {
       if (!this.state.running && !this.state.outgoing) this.state.startedAt = Date.now();
       this.state.running = true; this.state.retry = null;
@@ -527,9 +539,15 @@ export class DaemonConnection {
       this.state.outgoing = null;
       this.background('session.list');
       if (event.error) this.state.error = event.error;
-      if (this.state.session && !this.state.page.hasNewer && !this.state.restoring)
+      if (!event.continued && this.state.session && !this.state.page.hasNewer && !this.state.restoring)
         this.background('session.history', { sessionId: this.state.session.id, direction: 'latest' });
     }
+    if (event.continued) {
+      this.executionRequest = event.continued;
+      this.state.running = true;
+      this.state.startedAt = Date.now();
+    }
+    if (event.queueError) this.state.error = event.queueError;
     // The main conversation emits the saved user record separately from the send acknowledgement.
     if (Array.isArray(event.messages) && !this.state.page.hasNewer && !this.state.info.implementation_execution) {
       if (this.state.outgoing && type === 'harness.message_arrived' && event.messages.some(record => record.role === 'user')) {
@@ -542,7 +560,10 @@ export class DaemonConnection {
           record.content.some((part: Payload) => part.type === 'text' && part.text?.trim());
         messages.set(record.id, liveReply ? { ...record, liveReply } : record);
       }
-      this.state.messages = [...messages.values()].slice(-40);
+      // The daemon pages visible history, not raw events. A single Activity can
+      // contain more than a page of calls and results. Keep the current window
+      // intact until the indexed history replaces it at the end of the turn.
+      this.state.messages = [...messages.values()];
     }
     if (!['session.attach_started', 'session.history_chunk', 'btw.started', 'btw.chunk', 'execution.preparing'].includes(type)) this.settle(event);
     this.publish();

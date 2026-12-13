@@ -4,16 +4,24 @@ from typing import Any
 
 from rich.table import Table
 from textual.app import ComposeResult
-from textual.containers import Vertical
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
 from textual.message import Message
-from textual.widgets import Input, OptionList, Rule, Static
+from textual.widgets import Button, Input, OptionList, Rule, Static
 from textual.widgets.option_list import Option
 
 from .dialog_screen import DialogScreen, dialog_row
 
 
 class ModelScreen(DialogScreen):
+    BINDINGS = [Binding("left", "select_action('select')", show=False, priority=True),
+                Binding("right", "select_action('refresh')", show=False, priority=True),
+                Binding("enter", "confirm", show=False, priority=True)]
     DEFAULT_CSS = """
+    ModelScreen #model-actions { height: 1; margin-bottom: 1; }
+    ModelScreen Button { margin-right: 1; }
+    ModelScreen Button.selected-action { background: $depth-md !important; color: $foreground !important; }
+    ModelScreen.context-selection #model-actions { display: none; }
     ModelScreen #model-dialog { height: 80%; }
     ModelScreen #model-search { height: 1; min-height: 1; padding: 0; margin: 0 0 1 0; }
     ModelScreen #model-search, ModelScreen #model-search:focus { border: none; }
@@ -49,6 +57,7 @@ class ModelScreen(DialogScreen):
         self.models: list[dict[str, Any]] = []
         self.visible_models: list[dict[str, Any]] = []
         self.catalog_loading = True
+        self.selected_action = "select"
         self.selecting = False
         self.finished = False
 
@@ -60,6 +69,9 @@ class ModelScreen(DialogScreen):
                 yield Static(self.model_row("Provider", "Model"), id="model-columns", classes="popup-columns")
                 yield Rule(line_style="solid", classes="popup-separator")
                 yield OptionList(id="model-list", classes="popup-list")
+            with Horizontal(id="model-actions"):
+                yield Button("Select", id="model-select", classes="selected-action", disabled=True)
+                yield Button("Refresh", id="model-refresh", disabled=True)
             with Vertical(id="model-context-form"):
                 yield Static("", id="model-name", markup=False)
                 yield Static("Select the context limit for automatic compaction",
@@ -71,6 +83,8 @@ class ModelScreen(DialogScreen):
             yield Static("Loading models…", id="model-status", classes="popup-status", markup=False)
 
     def on_mount(self) -> None:
+        for button in self.query(Button):
+            button.can_focus = False
         self.query_one("#model-search", Input).focus()
         self.post_message(self.Requested(self, {"type": "model.list"}))
 
@@ -98,6 +112,7 @@ class ModelScreen(DialogScreen):
             self.fail(event["error"])
         elif event["type"] == "model.listed":
             self.catalog_loading = False
+            self.action_select_action("select")
             self.models = event["models"]
             errors = [f"{item['provider']}: {item['error']}" for item in event.get("errors", [])]
             self.query_one("#model-errors", Static).update("\n".join(errors))
@@ -117,6 +132,7 @@ class ModelScreen(DialogScreen):
                                   (item["provider"], item["model"]) == self.current))
             for item in self.visible_models])
         options.highlighted = 0 if self.visible_models else None
+        self.update_actions()
         if self.catalog_loading:
             return
         if not self.models:
@@ -124,7 +140,38 @@ class ModelScreen(DialogScreen):
         elif not self.visible_models:
             self.set_status("No matching models · Esc Close")
         else:
-            self.set_status("↑/↓ Select · Enter Confirm · Tab Search / List · Esc Close")
+            self.set_status("↑/↓ Model · ←/→ Action · Enter Confirm · Tab Search / List · Esc Close")
+
+    def check_action(self, action, parameters):
+        if action in ("select_action", "confirm"):
+            return self.pending_model is None and not self.finished
+        return super().check_action(action, parameters)
+
+    def update_actions(self) -> None:
+        for action in ("select", "refresh"):
+            button = self.query_one(f"#model-{action}", Button)
+            button.set_class(action == self.selected_action, "selected-action")
+            button.disabled = self.catalog_loading or (action == "select" and not self.visible_models)
+
+    def action_select_action(self, action: str) -> None:
+        self.selected_action = action
+        self.update_actions()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.action_select_action("refresh" if event.button.id == "model-refresh" else "select")
+        self.action_confirm()
+
+    def action_confirm(self) -> None:
+        if self.catalog_loading or self.finished or self.pending_model is not None:
+            return
+        if self.selected_action == "select":
+            self.select_model()
+            return
+        self.catalog_loading = True
+        self.update_actions()
+        self.set_status("Refreshing models… · Esc Close")
+        self.post_message(self.Requested(self, {"type": "model.list", "refresh": True}))
 
     def on_input_changed(self, event: Input.Changed) -> None:
         event.stop()
@@ -140,7 +187,7 @@ class ModelScreen(DialogScreen):
         if event.input.id == "model-context":
             self.confirm_context()
         else:
-            self.select_model()
+            self.action_confirm()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
@@ -191,10 +238,11 @@ class ModelScreen(DialogScreen):
 
     def fail(self, error: str) -> None:
         self.catalog_loading = self.selecting = False
+        self.update_actions()
         self.query_one("#model-search", Input).disabled = False
         self.query_one(OptionList).disabled = False
         self.query_one("#model-errors", Static).update(error)
-        self.set_status("Enter Retry selection · Esc Close" if self.visible_models else "Esc Close and retry /model")
+        self.set_status("Enter Retry selection · Esc Back" if self.pending_model else "→ Refresh · Enter Confirm · Esc Close")
         self.query_one("#model-search", Input).focus()
         if self.pending_model is not None:
             field = self.query_one("#model-context", Input)

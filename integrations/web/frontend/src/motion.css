@@ -137,6 +137,8 @@
   --toast-exit-ease: var(--ease-exit);
   --toast-default-lifetime: 5000ms;
   --spinner-duration: 900ms;
+  --helm-duration: 15000ms;
+  --helm-settle-duration: 320ms;
   --menu-typeahead-delay: 500ms;
   --effective-motion: calc(var(--motion-enabled) * var(--motion-duration-multiplier));
 }

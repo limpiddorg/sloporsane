@@ -18,6 +18,7 @@ struct ProviderRequest {
     std::string baseUrl;
     std::optional<std::uint64_t> contextLimit;
     std::optional<CustomProviderApiType> apiType;
+    bool refresh = false;
 };
 void from_json(const nlohmann::json& json, ProviderRequest& request);
 
@@ -35,11 +36,12 @@ public:
     asio::awaitable<void> drain();
 private:
     nlohmann::json listProviders() const;
-    asio::awaitable<nlohmann::json> listModels();
+    asio::awaitable<nlohmann::json> listModels(bool refresh);
+    asio::awaitable<nlohmann::json> finishAuthentication(const std::string& provider);
     asio::awaitable<nlohmann::json> createCustom(const ProviderRequest& request);
     asio::awaitable<nlohmann::json> saveApiKey(const ProviderRequest& request);
     asio::awaitable<nlohmann::json> startAuthentication(const ProviderRequest& request);
-    nlohmann::json pollAuthentication(const std::string& id);
+    asio::awaitable<nlohmann::json> pollAuthentication(const std::string& id);
     asio::awaitable<nlohmann::json> cancelAuthentication(const std::string& id);
     asio::awaitable<nlohmann::json> selectProvider(ProviderSelection selection);
     void requireNoPendingAuthentication() const;

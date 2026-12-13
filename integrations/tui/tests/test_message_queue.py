@@ -1,4 +1,4 @@
-"""One local next-turn slot, sent only after the complete current execution."""
+"""One next-turn slot, including compatibility with local-only queues."""
 
 import asyncio
 from contextlib import nullcontext
@@ -48,6 +48,51 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
     def assistant(self, id, content):
         self.app.handle_event({"type": "provider.message_arrived", "messages": [
             {"id": id, "role": "assistant", "content": content}]})
+
+    async def test_daemon_handoff_never_publishes_idle_or_resends(self):
+        self.app.client.info["message_queue"] = True
+        self.app.turn_request_id = "current"
+        self.app.observe_session("s")
+        await self.enqueue("First")
+        first = self.app.client.send.call_args.args[0]
+        self.assertEqual((first["type"], first["sessionId"], first["afterRequestId"]), ("message.queue", "s", "current"))
+        self.app.handle_event({"type": "message.queued", "requestId": first["requestId"]})
+        await self.enqueue("Late append")
+        self.assertEqual(self.app.client.send.call_args.args[0]["previousQueueId"], first["requestId"])
+        self.entry.text = "Draft"
+        with patch.object(self.app.session_events, "server", object()), patch.object(self.app.session_events, "publish") as publish:
+            self.app.handle_event({"type": "execution.completed", "sessionId": "s", "continued": first["requestId"]})
+            await self.settle()
+            self.assertTrue(publish.called)
+            self.assertTrue(all(call.args[0]["busy"] for call in publish.call_args_list))
+        self.assertIsNone(self.app.queued_message)
+        self.assertEqual(self.entry.text, "Late append\nDraft")
+        self.assertEqual(self.app.client.send.await_count, 2)
+
+    async def test_recall_waits_for_daemon_acknowledgement(self):
+        self.app.client.info["message_queue"] = True
+        await self.enqueue("Recall me")
+        request_id = self.app.queued_message.queue_id
+        await self.app.action_request_cancel()
+        recall = self.app.client.send.call_args.args[0]
+        self.assertEqual((recall["type"], recall["previousQueueId"]), ("message.unqueue", request_id))
+        self.assertEqual(self.entry.text, "")
+        self.app.handle_event({"type": "message.unqueued", "requestId": recall["requestId"]})
+        self.assertEqual(self.entry.text, "Recall me")
+        self.assertIsNone(self.app.queued_message)
+
+    async def test_completion_crossing_queue_submission_waits_for_daemon(self):
+        self.app.client.info["message_queue"] = True
+        self.app.turn_request_id = "current"
+        await self.enqueue("In flight")
+        request_id = self.app.queued_message.queue_id
+        self.app.handle_event({"type": "execution.completed"})
+        self.assertTrue(self.app.busy)
+        self.app.handle_event({"type": "message.queued", "requestId": request_id, "continued": request_id})
+        await self.settle()
+        self.assertIsNone(self.app.queued_message)
+        self.assertTrue(self.app.busy)
+        self.app.client.send.assert_awaited_once()
 
     async def test_submissions_merge_into_one_literal_blue_pending_block(self):
         await self.enqueue("First [bold] literal")

@@ -45,7 +45,8 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     json = info.context;
     json.update({{"version", 1}, {"id", info.id}, {"title", info.title}, {"workspace", info.workspace.string()},
         {"model", info.model}, {"reasoning", info.reasoning}, {"mode", executionModeName(info.mode)},
-        {"createdAt", info.createdAt}, {"updatedAt", info.updatedAt}, {"lastOpenedAt", info.lastOpenedAt}, {"provider", info.provider},
+        {"createdAt", info.createdAt}, {"updatedAt", info.updatedAt}, {"lastUserMessageAt", info.lastUserMessageAt},
+        {"lastOpenedAt", info.lastOpenedAt}, {"provider", info.provider},
         {"provider_context_start", info.providerContextStart}, {"terminalOpenings", info.terminalOpenings}});
     json.update({{"discussion_id", info.discussionId}, {"objective_id", info.objectiveId},
         {"inherited_messages", info.inheritedMessages}, {"frozen", info.frozen},
@@ -53,6 +54,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     json["context_limit"] = info.contextLimit ? nlohmann::json(*info.contextLimit) : nlohmann::json(nullptr);
     json["execution_workspace"] = info.executionWorkspace.string();
     json["configuration_workspace"] = info.configurationWorkspace.string();
+    if (info.unseenCompletion) json["unseenCompletion"] = true;
     json["auto_plan_pace"] = info.autoPlanPace;
     json["auto_plan_error"] = info.autoPlanError;
 }
@@ -67,6 +69,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     json.at("model").get_to(info.model);
     json.at("createdAt").get_to(info.createdAt);
     json.at("updatedAt").get_to(info.updatedAt);
+    info.lastUserMessageAt = json.value("lastUserMessageAt", info.updatedAt);
     json.at("reasoning").get_to(info.reasoning);
     info.mode = parseExecutionMode(json.at("mode").get<std::string>());
     info.context = json.get<ContextUsage>();
@@ -74,6 +77,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     json.at("provider_context_start").get_to(info.providerContextStart);
     json.at("terminalOpenings").get_to(info.terminalOpenings);
     info.lastOpenedAt = json.value("lastOpenedAt", std::uint64_t{0});
+    info.unseenCompletion = json.value("unseenCompletion", false);
     for (const auto& opening : info.terminalOpenings)
         info.lastOpenedAt = std::max(info.lastOpenedAt, opening.lastOpenedAt);
     json.at("discussion_id").get_to(info.discussionId);
@@ -160,6 +164,21 @@ asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& work
     // The running worktree tool adopts its context on the worker; the UI is idle.
     if (!executing && agentReady()) state.discussionAgent->switchWorkspace(workspace, root);
 }
+void Session::rename(const std::string& title) {
+    if (!state.info.discussionId.empty()) throw std::logic_error("Rename the parent discussion instead");
+    if (executing) throw std::logic_error("Wait for execution before renaming this session");
+    auto info = state.info;
+    info.title = title;
+    journal->save({}, info);
+    state.info = std::move(info);
+    publishInfo();
+}
+
+void Session::recordUnseenCompletion() {
+    if (state.info.unseenCompletion) return;
+    state.info.unseenCompletion = true;
+    try { save(); } catch (...) { state.info.unseenCompletion = false; throw; }
+}
 void Session::recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt) {
     if (!openedAt) openedAt = now();
     const auto previousOpenedAt = std::exchange(state.info.lastOpenedAt, std::max(state.info.lastOpenedAt, openedAt));
@@ -174,8 +193,10 @@ void Session::recordOpen(const std::string& terminalSessionId, std::uint64_t ope
         });
         if (openings.size() > MAX_TERMINALS) openings.resize(MAX_TERMINALS);
     }
+    const bool unseen = std::exchange(state.info.unseenCompletion, false);
     try { save(); }
     catch (...) {
+        state.info.unseenCompletion = unseen;
         state.info.lastOpenedAt = previousOpenedAt;
         state.info.terminalOpenings = previous;
         throw;
@@ -849,6 +870,7 @@ void Session::save(bool publish) {
     const bool initial = !journal->info();
     auto info = state.info;
     if (!pending.empty()) info.updatedAt = now();
+    if (userTurn) info.lastUserMessageAt = info.updatedAt;
     journal->save(pending, info);
     pending.clear();
     state.info = std::move(info);

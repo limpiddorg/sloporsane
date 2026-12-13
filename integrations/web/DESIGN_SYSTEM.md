@@ -84,7 +84,7 @@ monospace stack. Use weights 400, 500 and 600.
 | Page | 24 / 32px |
 | Section | 18 / 26px |
 | Subsection | 15 / 22px |
-| Conversation | 14 / 23px |
+| Conversation | 16 / 26px |
 | Body | 14 / 21px |
 | Control | 13 / 18px |
 | Description | 12 / 18px |
@@ -119,10 +119,11 @@ The earlier `Buoy.svelte` relief example remains development-only in the playgro
 
 Only the main workspace receives a subtle background-to-lighter-bottom gradient
 (`--color-workspace-bottom`). The website's ASCII sea sits behind the composer at
-28% opacity, beginning 42px above its top edge, raised by three 16.67px character
-rows from the original 8px inset. Its full-width region follows the
+28% opacity. The resting sea starts 42px above the composer, with six additional
+rows (100px) reserved for breaking waves and spray during generation. Pointed
+crests travel along the V-shaped wake, shedding white code fragments. The region follows the
 input's actual layout as drafts/attachments grow, without position polling. It
-extends only slightly above the composer, not across history or readonly views
+is absent from history and readonly views
 without a composer. The sidebar
 keeps its flat background. `WorkspaceWaves.svelte` animates a single, bounded 2D
 canvas using `workspace-sea.ts`, adapted from the sibling website's
