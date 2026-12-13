@@ -20,8 +20,12 @@
 .switching-session .recent-session-row:not([data-activity='working'], [data-activity='waiting'], :has(.open-elsewhere)) .icon-control:disabled { opacity: 1; cursor: progress; }
 .recent-session-row .recent-session { min-width: 0; }
 .recent-session-row .icon-control { flex: none; }
+.recent-session-row .ds-menu { width: calc(var(--menu-width) / 2); }
+.pin-session[aria-pressed='true'] svg { fill: currentColor; }
 @media (hover: hover) {
-  .recent-session-row:not(:hover):not(:focus-within) .icon-control { display: none; }
+  .recent-session-row:not(.pinned):not(:hover):not(:focus-within) .icon-control { display: none; }
+  /* Keep the pin under the pointer when the adjacent menu button appears. */
+  .recent-session-row.pinned:not(:hover):not(:focus-within) .more-session { visibility: hidden; }
 }
 .recent-session-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .recent-session:hover:not(:disabled) { background: var(--color-hover); }

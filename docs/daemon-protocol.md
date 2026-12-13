@@ -1432,9 +1432,10 @@ List metadata without loading agents:
 
 Response: `session.listed`, with `sessions`, ordered by `updatedAt` descending.
 `lastOpenedAt` (Unix milliseconds) records the most recent successful opening
-across integrations. The web sidebar and its search results sort by
-`lastUserMessageAt` (Unix milliseconds, zero before the first send), newest
-first. Older sessions without this field fall back to `updatedAt`.
+across integrations. The web sidebar and its search results put browser-local
+pins first. Within each group, they sort by `lastUserMessageAt` (Unix milliseconds,
+zero before the first send), newest first. Older sessions without this field
+fall back to `updatedAt`.
 Each item may include `terminalLastOpenedAt` (Unix milliseconds) for the terminal
 configured on this connection. It is absent when that terminal has never opened
 the conversation. Listing and previewing do not count as openings. Successful
