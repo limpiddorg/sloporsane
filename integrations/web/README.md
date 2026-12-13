@@ -263,22 +263,26 @@ the draft for inspection.
 
 Returning to a tab checks the connection and retries immediately if a reconnect
 is pending. If the bridge retained the session, it restores the conversation and
-live state itself. Otherwise, even after a full reload, the visible tab automatically
-requests `session.attach` for the same conversation. If the daemon refuses (for
-example, another client has it open), use `Resume session` to retry. Portal sign-in
+live state itself, using `session.attach` for pending follow-ups. Otherwise, even
+after a full reload, the visible tab automatically requests `session.attach` for
+the same conversation. If this fails, use `Resume session` to retry. Portal sign-in
 is still required if it expired. No disconnected mutation is replayed.
 If the daemon/server itself was lost, inspect the saved session before retrying an
 unacknowledged request: its outcome may be unknown.
 
 Only one browser socket may control a tab integration. A duplicate tab ID is
-rejected rather than stealing it. Independent tabs have independent connections;
-the daemon's single-owner attachment lease prevents two clients from attaching
-the same conversation. **Ctrl+Q** offers to close this Unix integration and
-can cancel its work, without affecting other clients. Server shutdown closes all
+rejected rather than stealing it. Independent tabs and terminals can open the same
+conversation from the sidebar or `/resume`. They see messages, Activity and the
+pending follow-up live. After a send or queue submission, other connections see a
+10-second countdown and can keep editing their own drafts. The sender can submit
+again, restarting the countdown. Reloading a tab does not restart the timer.
+
+**Ctrl+Q** offers to close just this integration. Server shutdown closes all
 its integrations but never kills the shared daemon process. Leaving a connected
 page asks for native confirmation, then requests release: the server keeps the
 integration for a 10-second grace period so a reload of the same tab resumes it,
-otherwise it is released. The managed portal uses this grace period even for
+otherwise it is released. Accepted turns continue on the daemon.
+The managed portal uses this grace period even for
 unexpected socket loss. Without the portal, a socket loss or crash without that
 unload notification retains the integration until explicit release or server
 shutdown, with a limit of 32 retained integrations.
@@ -357,7 +361,7 @@ draft isolation and the production syntax worker. It also covers
 the shared settings modal, keyboard/focus behavior, ordered
 model selection, empty/unavailable catalogs, saved sessions, pagination, unsafe text, rejected drafts,
 worktree creation/switch/deletion with dirty-file protection, undo/redo conflicts
-and restoration without model calls, refresh without replay, competing ownership, independent release, Objective Plan
+and restoration without model calls, refresh without replay, independent release, Objective Plan
 publication, planning, isolated construction, permission restoration after reload,
 read-only review, human import and return to Discussion. It asserts that the
 source file is absent after technical completion and present only after human

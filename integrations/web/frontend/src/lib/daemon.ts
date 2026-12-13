@@ -17,7 +17,7 @@ export interface LiveState {
   page: Page; permission: Payload | null; question: Payload | null;
   activityPermissions: Record<string, Payload[]>;
   summary: Payload | null; retry: Payload | null; threads: Record<string, SideThread>;
-  startedAt: number;
+  startedAt: number; sendDeadline: number;
   providerAuth: Payload | null; mcpAuth: Payload | null;
   implementation: Payload | null; versions: Payload[]; review: ReviewThread | null; revisionReview: ReviewThread | null; reviewPending: boolean;
 }
@@ -25,7 +25,7 @@ export function emptyState(): LiveState {
   return { connected: false, restoring: false, navigating: false, running: false, error: '', info: {}, session: null,
     connecting: false, reconnecting: false, sessionLost: false,
     sessions: [], sessionActivity: {}, messages: [], outgoing: null, page: { first: '', last: '', hasOlder: false, hasNewer: false },
-    permission: null, activityPermissions: {}, question: null, summary: null, retry: null, threads: {}, startedAt: 0, providerAuth: null, mcpAuth: null,
+    permission: null, activityPermissions: {}, question: null, summary: null, retry: null, threads: {}, startedAt: 0, sendDeadline: 0, providerAuth: null, mcpAuth: null,
     implementation: null, versions: [], review: null, revisionReview: null, reviewPending: false };
 }
 
@@ -231,6 +231,8 @@ export class DaemonConnection {
     if (navigation && (state.navigating || state.running || state.restoring || !state.session))
       return Promise.reject(new Error('Undo/redo requires an idle, attached conversation.'));
     const sending = type === 'message.send';
+    if ((sending || review || ['message.queue', 'btw.send', 'implementation.auto_plan'].includes(type)) && performance.now() < state.sendDeadline)
+      return Promise.reject(new Error('Another integration just sent a message. Wait for the countdown.'));
     if (sending && state.outgoing) return Promise.reject(new Error('Wait for the current message to be accepted.'));
     if (type === 'message.queue' || type === 'message.unqueue')
       fields = { ...fields, sessionId: state.session?.id ?? '', afterRequestId: this.executionRequest };
@@ -385,7 +387,11 @@ export class DaemonConnection {
       // Only a visible tab may reclaim a lost attachment. A retained bridge restores itself.
       else if (this.resumeId && (typeof document === 'undefined' || !document.hidden)) this.resumeSession();
     }
-    if (event.info) this.state.info = event.info;
+    if (event.info) {
+      this.state.info = event.info;
+      const wait = event.info.send_wait_ms;
+      if (typeof wait === 'number') this.state.sendDeadline = wait > 0 ? performance.now() + wait : 0;
+    }
     if (type === 'auth.started') this.state.providerAuth = event;
     if (type === 'auth.saved' || type === 'auth.cancelled') this.state.providerAuth = null;
     if (type === 'mcp.cancelled') this.state.mcpAuth = null;
@@ -510,6 +516,10 @@ export class DaemonConnection {
       const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey } = this.state;
       this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey };
     } else if (type === 'message.accepted' || type === 'execution.preparing') {
+      if (type === 'message.accepted' && 'turnRequestId' in event) {
+        this.executionRequest = event.turnRequestId;
+        this.state.outgoing = null;
+      }
       if (!this.state.running && !this.state.outgoing) this.state.startedAt = Date.now();
       this.state.running = true; this.state.retry = null;
     } else if (type === 'btw.retry' && this.state.threads[event.branchId]) {
@@ -558,7 +568,9 @@ export class DaemonConnection {
         this.disconnected(`History could not be restored: ${this.state.error} Reconnect to retry.`, false);
         return;
       }
-      if (event.requestId === this.executionRequest) { this.state.running = false; this.state.outgoing = null; }
+      if (event.requestId === this.executionRequest && event.code !== 'send_cooldown') {
+        this.state.running = false; this.state.outgoing = null;
+      }
       if (event.requestId === this.state.summary?.requestId) this.state.summary = null;
     }
     if (['execution.completed', 'execution.cancelled', 'execution.failed'].includes(type)) {

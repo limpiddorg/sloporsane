@@ -33,6 +33,7 @@ public:
     void prepare(const ProviderRequest& request);
     asio::awaitable<nlohmann::json> handle(const ProviderRequest& request);
     void cancel();
+    bool authenticating() const { return bool(flow); }
     asio::awaitable<void> drain();
 private:
     nlohmann::json listProviders() const;

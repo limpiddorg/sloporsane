@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
   import type { DaemonConnection, LiveState } from './daemon';
   import FeatureDialog from './FeatureDialog.svelte';
   import Button from './Button.svelte';
   import LiveConversation from './LiveConversation.svelte';
   import RetryStatus from './RetryStatus.svelte';
   import StatusBox from './StatusBox.svelte';
-  let { connection, live, branchId = $bindable(''), drafts = $bindable({}), onclose }: {
+  let { connection, live, sendTimer, blockSend, branchId = $bindable(''), drafts = $bindable({}), onclose }: {
+    sendTimer?: Snippet; blockSend?: () => boolean;
     connection: DaemonConnection; live: LiveState; branchId?: string; drafts?: Record<string, string>; onclose: () => void;
   } = $props();
   let pending = $state(false), error = $state('');
@@ -15,7 +16,7 @@
   let text = $derived(drafts[draftKey] ?? '');
   onMount(() => { void connection.request('btw.list', { sessionId: live.session?.id }).catch(failure => error = String(failure)); });
   async function send() {
-    if (!text.trim() || pending || thread?.branch.status === 'running') return;
+    if (!text.trim() || pending || thread?.branch.status === 'running' || blockSend?.()) return;
     const submitted = text, key = draftKey; pending = true; error = '';
     try {
       const result = await connection.request('btw.send', { sessionId: live.session?.id, text: submitted, ...(branchId ? { branchId } : {}) });
@@ -34,6 +35,6 @@
   {#if error || thread?.branch.error}<StatusBox error title="Side conversation failed">{error || thread?.branch.error}</StatusBox>
   {:else if thread?.branch.status === 'running'}<StatusBox>{#if thread.retry}<RetryStatus retry={thread.retry} />{:else}Working on your side conversation…{/if}</StatusBox>{/if}
   <label>BTW draft<textarea rows="3" value={text} oninput={event => drafts = { ...drafts, [draftKey]: event.currentTarget.value }}></textarea></label>
-  {#snippet actions()}<Button onclick={send} disabled={pending || !live.connected || thread?.branch.status === 'running' || !text.trim()}>Send side message</Button>{/snippet}
+  {#snippet actions()}{@render sendTimer?.()}<Button onclick={send} disabled={pending || !live.connected || thread?.branch.status === 'running' || !text.trim()}>Send side message</Button>{/snippet}
 </FeatureDialog>
 <style>.thread { max-height: 32vh; overflow: auto; } .thread :global(.conversation-record.turn-start) { margin-top: var(--space-3); } .thread :global(.conversation-message) { padding-block: var(--space-3); }</style>

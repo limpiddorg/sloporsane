@@ -17,6 +17,7 @@ class QueuedMessage(Static):
         self.images = images
         self.interpret_commands = interpret_commands
         self.revisions: dict[str, tuple[int, int]] = {}
+        self.confirmed_id = ""
         self.recall_id: str | None = None
         super().__init__(self.formatted_text())
 
@@ -34,6 +35,7 @@ class QueuedMessage(Static):
         queued = cls(data["text"], images, interpret_commands=data["interpretCommands"])
         if "requestId" in data:
             queued.track(data["requestId"])
+            queued.confirmed_id = data["requestId"]
         return queued
 
     def formatted_text(self) -> Text:

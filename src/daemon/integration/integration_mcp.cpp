@@ -35,6 +35,10 @@ asio::awaitable<void> Integration::reportMcpRestoration(std::shared_future<void>
 
 asio::awaitable<nlohmann::json> Integration::handleMcp(const IntegrationRequest& request) {
     if (!permissions->isConfigured()) throw std::runtime_error("Configure a workspace before managing MCP servers");
+    if (mcpOAuth && mcpAuthOwner.expired()) co_await cancelMcpOAuth(request);
+    if (!peer) co_return nullptr;
+    if (mcpOAuth && mcpAuthOwner.lock() != peer)
+        throw std::logic_error("MCP authorization is in progress in another integration");
     if (request.type == "mcp.cancel") co_return co_await cancelMcpOAuth(request);
     if (request.mcpRequest->action == mcp::ManagementAction::OAUTH_START) co_return co_await startMcpOAuth(request);
     if (request.mcpRequest->action == mcp::ManagementAction::OAUTH_POLL) co_return co_await pollMcpOAuth(request);
@@ -56,6 +60,7 @@ asio::awaitable<nlohmann::json> Integration::startMcpOAuth(const IntegrationRequ
     if (peer && peer->isRemote())
         throw std::logic_error("MCP browser authorization requires a local SOS integration on the daemon host.");
     if (mcpOAuth) throw std::runtime_error("MCP OAuth is already in progress");
+    mcpAuthOwner = peer;
     mcpCancellation = std::make_shared<std::atomic<bool>>(false);
     auto job = std::async(std::launch::async, [connections = mcps, workspace = session ? session->getInfo().configurationDirectory() : permissions->root(),
         command = *request.mcpRequest, cancel = mcpCancellation] {
@@ -88,6 +93,7 @@ asio::awaitable<nlohmann::json> Integration::pollMcpOAuth(const IntegrationReque
     if (mcpOAuth->completion.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
         co_return nlohmann::json{{"type", "mcp.oauth_pending"}, {"requestId", request.requestId}};
     auto flow = std::move(mcpOAuth);
+    mcpAuthOwner.reset();
     core::checkCancellation([cancel = mcpCancellation] { return cancel->load(); });
     const auto credentials = flow->completion.get();
     auto job = std::async(std::launch::async, [connections = mcps, workspace = session ? session->getInfo().configurationDirectory() : permissions->root(),
@@ -113,5 +119,6 @@ asio::awaitable<nlohmann::json> Integration::cancelMcpOAuth(const IntegrationReq
         mcpOAuth.reset(); // discard even a completed flow; cancellation never saves it
     }
     mcpCancellation.reset();
+    mcpAuthOwner.reset();
     co_return nlohmann::json{{"type", "mcp.cancelled"}, {"requestId", request.requestId}};
 }

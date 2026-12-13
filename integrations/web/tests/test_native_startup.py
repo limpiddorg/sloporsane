@@ -16,7 +16,8 @@ from native_transport import NativeWebServer, ROOT
 class NativeStartupTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='ns-', dir=ROOT / 'build-ai')))
-        self.sock = self.work / 's.sock'
+        # Leave room for the absolute worktree path in sockaddr_un.sun_path.
+        self.sock = self.work / 's'
         self.env = dict(os.environ, HOME=str(self.work), XDG_STATE_HOME=str(self.work / 'state'),
                         XDG_DATA_HOME=str(self.work / 'data'), XDG_CONFIG_HOME=str(self.work / 'config'),
                         XDG_CACHE_HOME=str(self.work / 'cache'))
@@ -55,6 +56,11 @@ class NativeStartupTest(unittest.IsolatedAsyncioTestCase):
             await right.close()
 
     async def test_new_conversation_reaches_every_open_web_client(self):
+        async def until(tab, kind):
+            while (event := await tab.receive_json())['type'] != kind:
+                self.assertNotEqual(event['type'], 'request.failed', event)
+            return event
+
         async def generate(request):
             return web.json_response({'choices': [{'message': {'content': 'Shared conversation'}, 'finish_reason': 'stop'}]})
 
@@ -73,14 +79,27 @@ class NativeStartupTest(unittest.IsolatedAsyncioTestCase):
         try:
             await tabs[0].send_json({'type': 'message.send', 'text': 'Hello', 'requestId': 'first'})
             async with asyncio.timeout(10):
-                while (created := await tabs[0].receive_json())['type'] != 'session.created':
-                    self.assertNotEqual(created['type'], 'request.failed', created)
+                created = await until(tabs[0], 'session.created')
+                session_id = created['session']['id']
                 for tab in tabs[1:]:
                     while (event := await tab.receive_json()).get('catalogChanged') is not True:
                         self.assertEqual(event['type'], 'sessions.changed')
                     self.assertEqual(event['type'], 'sessions.changed')
-                    self.assertEqual([item['id'] for item in event['sessions']], [created['session']['id']])
-                    self.assertEqual(event['activity'][created['session']['id']]['openedBy'], 'web')
+                    self.assertEqual([item['id'] for item in event['sessions']], [session_id])
+                    self.assertEqual(event['activity'][session_id]['openedBy'], 'web')
+                    await tab.send_json({'type': 'session.attach', 'sessionId': session_id, 'requestId': 'join'})
+                await until(tabs[0], 'execution.completed')
+                for tab in tabs[1:]:
+                    attached = await until(tab, 'session.attached')
+                    self.assertGreater(attached['info']['send_wait_ms'], 0)
+                await tabs[0].send_json({'type': 'message.send', 'text': 'Follow up', 'requestId': 'next'})
+                for tab in tabs[1:]:
+                    accepted = await until(tab, 'message.accepted')
+                    self.assertEqual(accepted['turnRequestId'], 'next')
+                    self.assertNotIn('requestId', accepted)
+                    await until(tab, 'execution.completed')
+                await tabs[1].send_json({'type': 'message.send', 'text': 'Not yet', 'requestId': 'next'})
+                self.assertEqual((await until(tabs[1], 'request.failed'))['code'], 'send_cooldown')
         finally:
             for tab in tabs:
                 await tab.send_json({'type': 'integration.close'})

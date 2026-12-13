@@ -640,7 +640,7 @@ class ImplementationWorkspace(Vertical):
 
     def on_implementation_revision_plan_discuss(self, event):
         event.stop()
-        if self.revision_running or self.archive or not event.text.strip():
+        if self.revision_running or self.archive or not event.text.strip() or self.app.block_send():
             return
         page = self.query_one(ImplementationRevisionPlan)
         self.revision_draft = page.query_one(RevisionPlanInput).text
@@ -1389,7 +1389,7 @@ class ImplementationWorkspace(Vertical):
             return
         if event.interpret_commands and not self.app.validate_command(text):
             return
-        if self.selection is None or self.conclusion_visible or self.archive or self.review_running or not entry.text.strip():
+        if self.selection is None or self.conclusion_visible or self.archive or self.review_running or not entry.text.strip() or self.app.block_send():
             return
         if not self.require_review_available():
             return

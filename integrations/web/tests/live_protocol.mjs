@@ -234,6 +234,48 @@ test('review transfers from other sessions and non-review branches cannot replac
   assert.equal(connection.state.revisionReview, null);
 });
 
+test('a shared turn blocks local sends and queues until the session deadline, without replay', async t => {
+  const sent = [], connection = new DaemonConnection(() => {});
+  connection.socket = { readyState: 1, send: text => sent.push(JSON.parse(text)), close() {} };
+  connection.state.connected = true;
+  connection.state.session = { id: 's' };
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  connection.receive({ type: 'message.accepted', session: { id: 's' }, turnRequestId: 'other', info: { send_wait_ms: 10000 } });
+  assert.equal(connection.state.running, true);
+  assert.equal(connection.state.sendDeadline, 10100);
+  await assert.rejects(connection.request('message.send', { text: 'Not yet' }), /countdown/);
+  await assert.rejects(connection.request('btw.send', { text: 'Not yet' }), /countdown/);
+  await assert.rejects(connection.request('implementation.review', { text: 'Not yet' }), /countdown/);
+  now += 9999;
+  await assert.rejects(connection.request('message.queue', { text: 'Too early' }), /countdown/);
+  assert.equal(sent.length, 0);
+  now++;
+  const queued = connection.request('message.queue', { text: 'Follow up' });
+  assert.equal(sent[0].afterRequestId, 'other');
+  assert.equal(sent[0].sessionId, 's');
+  connection.receive({ type: 'message.queued', requestId: sent[0].requestId, info: { send_wait_ms: 0 } });
+  await queued;
+  assert.equal(sent.length, 1);
+  assert.equal(connection.state.sendDeadline, 0);
+  connection.close();
+});
+
+test('a concurrent rejection cannot finish a shared turn with the same request ID', async () => {
+  const sent = [], connection = new DaemonConnection(() => {});
+  connection.socket = { readyState: 1, send: text => sent.push(JSON.parse(text)), close() {} };
+  connection.state.connected = true;
+  connection.state.session = { id: 's' };
+  const local = connection.request('message.send', { text: 'Keep my draft' });
+  const requestId = sent[0].requestId;
+  connection.receive({ type: 'message.accepted', session: { id: 's' }, turnRequestId: requestId, info: { send_wait_ms: 10000 } });
+  connection.receive({ type: 'request.failed', requestId, code: 'send_cooldown', error: 'Wait' });
+  await assert.rejects(local, /Wait/);
+  assert.equal(connection.state.outgoing, null);
+  assert.equal(connection.state.running, true);
+  connection.close();
+});
+
 test('pending review belongs to the connection through acknowledgement, rejection and disconnection', async t => {
   const original = globalThis.WebSocket;
   globalThis.WebSocket = { OPEN: 1 };

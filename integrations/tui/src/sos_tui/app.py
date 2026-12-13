@@ -268,6 +268,8 @@ class SosApp(App[None]):
         self.editor_restore_separator = "\n\n"
         self.pending_turn: UserTurnView | None = None
         self.queued_message: QueuedMessage | None = None
+        self.send_deadline = 0.0
+        self.send_wait_timer: Timer | None = None
         self.queued_ready = False
         self.new_request: str | None = None
         self.switch_request: str | None = None
@@ -965,6 +967,8 @@ class SosApp(App[None]):
             return
         if isinstance(event.button, (ModeButton, ConfirmationBar)):
             event.stop()
+            if isinstance(event.button, ConfirmationBar) and event.button.kind is None:
+                return
             if self.implementation.discussion_preview:
                 return
             self.reset_quit_confirmation()
@@ -1095,6 +1099,30 @@ class SosApp(App[None]):
         if info.get("execution_reasoning") is not None:
             info["reasoning"] = info["execution_reasoning"]
         return info
+
+    def block_send(self) -> bool:
+        if not self.send_deadline or monotonic() >= self.send_deadline:
+            return False
+        bar = self.active_info_bar().query_one(ConfirmationBar)
+        bar.flash_until = monotonic() + 0.2
+        bar.refresh()
+        return True
+
+    def update_send_wait(self) -> None:
+        if self.send_deadline <= monotonic():
+            self.send_deadline = 0.0
+            if self.send_wait_timer:
+                self.send_wait_timer.stop()
+                self.send_wait_timer = None
+        elif not self.send_wait_timer:
+            self.send_wait_timer = self.set_interval(0.05, self.update_send_wait)
+        for bar in self.query(ConfirmationBar):
+            changed = bool(bar.send_deadline) != bool(self.send_deadline)
+            bar.send_deadline = self.send_deadline
+            if changed and isinstance(bar.parent, AgentInfoBar):
+                bar.parent.reflow()
+            if bar.kind is None and bar.is_on_screen:
+                bar.refresh()
 
     def set_status(self, status: str) -> None:
         entry = self.query_one("#message", MessageInput)
@@ -1514,6 +1542,12 @@ class SosApp(App[None]):
             self.publish_session_status()
 
     def handle_daemon_event(self, event: dict[str, Any]) -> None:
+        wait = event.get("info", {}).get("send_wait_ms")
+        if wait is not None and (wait or self.send_deadline):
+            self.send_deadline = monotonic() + wait / 1000 if wait else 0.0
+            self.update_send_wait()
+        if event.get("code") == "send_cooldown":
+            self.block_send()
         self.update_agent_info(event.get("info", {}))
         if self.reasoning_request and self.reasoning_request == event.get("requestId"):
             self.reasoning_request = None
@@ -1543,6 +1577,18 @@ class SosApp(App[None]):
             return
         kind = event["type"]
         queued = self.queued_message
+        if kind == "message.queue_changed":
+            if queued and queued.queue_id != queued.confirmed_id:
+                # Another peer won a concurrent append. Keep only our unsent suffix.
+                self.restore_queue_suffix(queued.confirmed_id)
+            self.take_queued_message()
+            if event.get("continued"):
+                self.continue_queued_turn(event["continued"])
+            elif event.get("queued"):
+                self.queued_message = QueuedMessage.from_live(event["queued"])
+                self.queued_message.display = self.history_window.latest
+                self.query_one(HistoryViewport).mount(self.queued_message)
+            return
         if kind == "message.queued":
             if event.get("continued"):
                 self.continue_queued_turn(event["continued"])
@@ -1552,6 +1598,7 @@ class SosApp(App[None]):
                 self.set_status("Ready")
                 self.call_later(self.show_input_error, event["queueError"])
             elif queued and event["requestId"] in queued.revisions:
+                queued.confirmed_id = event["requestId"]
                 while next(iter(queued.revisions)) != event["requestId"]:
                     queued.revisions.pop(next(iter(queued.revisions)))
             return
@@ -1574,6 +1621,9 @@ class SosApp(App[None]):
                 self.push_screen(screen, lambda answer: self.question_answered(screen, answer))
             return
         if kind in ("question.answered", "bash_prompt.answered"):
+            if self.question_screen and event.get("questionId") == self.question_screen.question_id:
+                screen, self.question_screen = self.question_screen, None
+                screen.dismiss(None)
             return
         if kind == "mcp.restored":
             if self.mcps_screen is not None and not self.mcps_screen.finished:
@@ -1718,6 +1768,10 @@ class SosApp(App[None]):
         if kind == "session.reset" and event.get("requestId") == self.new_request:
             self.reset_session(event)
             return
+        if kind == "session.renamed" and "requestId" not in event:
+            if event["sessionId"] == (self.observed_discussion_id or self.session_id):
+                self.query_one("#session-title", Static).update(Text(event["title"]))
+            return
         resume_request = self.resume_requests.get(event.get("requestId", ""))
         if resume_request is not None:
             request_type, session_id, screen = resume_request
@@ -1784,12 +1838,21 @@ class SosApp(App[None]):
             self.set_status("Preparing conversation…")
             entry.placeholder = "Preparing conversation…"
         elif kind in ("session.created", "message.accepted"):
-            self.turn_request_id = event.get("requestId", "")
+            if "turnRequestId" in event:
+                # Another peer won a simultaneous send. Keep our unsent draft,
+                # even if both peers chose the same local request number.
+                if self.pending_request is not None:
+                    self.restore_pending_text()
+                    self.pending_request = None
+                self.request_started_at = monotonic()
+                self.busy = True
+                self.recap_idle.activity()
+            self.turn_request_id = event.get("turnRequestId", event.get("requestId", ""))
             self.session_id = event["session"]["id"]
             self.history_window.session_id = self.session_id
             title = " ".join(event["session"]["title"].split())
             self.query_one("#session-title", Static).update(Text(title))
-            if event.get("requestId") == self.pending_request:
+            if self.pending_request is not None and event.get("requestId") == self.pending_request:
                 self.pending_request = None
                 self.pending_text = None
                 self.pending_sane_request = False
@@ -1857,7 +1920,9 @@ class SosApp(App[None]):
             if event.get("requestId") == self.permission_reply_id and self.permission_card is not None:
                 self.permission_card.retry()
                 self.permission_reply_id = None
-            if event.get("code") == "image_input":
+            if event.get("code") == "send_cooldown":
+                pass  # The countdown already explains the rejection beside the draft.
+            elif event.get("code") == "image_input":
                 self.call_later(self.show_input_error, event["error"])
             else:
                 self.append_chat("Request failed", event["error"], f"bold {SLOP_COLOR}")
@@ -2201,14 +2266,16 @@ class SosApp(App[None]):
         if command in ("/undo", "/redo"):
             await self.turn_navigation.request(command == "/redo")
             return
+        message = not command.startswith("/") or command_name in skill_commands(self.runtime_info.get("skills", []))
+        if (message or command_name == "/btw") and self.block_send():
+            return
         if command_name == "/btw":
             await self.btw.submit(event.text)
             return
         if self.busy and command in ("/compact", "/recap"):
             await self.show_input_error(f"Wait for the current execution to finish before using {command}.", warning=True)
             return
-        if self.busy and (not command.startswith("/") or
-                          command_name in skill_commands(self.runtime_info.get("skills", []))):
+        if self.busy and message:
             if self.queued_message and self.queued_message.recall_id:
                 return
             if self.queue_message(event.text, interpret_commands=event.interpret_commands):
