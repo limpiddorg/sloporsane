@@ -14,8 +14,8 @@ On WebSocket connections, `daemon.ready.info.workspace` is the daemon's launch
 workspace. Remote `session.new` returns to this workspace, and a first message
 creates a session there. Client-supplied workspace fields do not override it.
 `session.attach` still opens the recorded workspace of the selected session.
-When `session.attach` opens a detached live context or refreshes the already
-attached live session over WebSocket, `session.attached`
+When `session.attach` joins or refreshes a live session on either transport,
+including a session already open in another integration, `session.attached`
 includes `live`: `executing`, `elapsed_ms` (time since the active turn started,
 when executing), `permission` and `question` (the original request events or
 null), and `implementation` if a run is loaded. This state and the
@@ -1371,16 +1371,42 @@ An integration displays one session at a time; it may also retain that session's
 Discussion / Implement pair. `session.attach` leaves the previous turn running
 in its own session, including any pending requests for input.
 
+With `info.shared_sessions: true`, multiple connections can follow the same
+Discussion / Implement family. The daemon serializes their requests. After an
+accepted message, only its sender may send again for 10 seconds. Each accepted
+send by that connection restarts the window. It applies to `message.send`,
+`message.queue`, `btw.send`, `implementation.auto_plan` and both Implement review
+chats. A queued submission counts when accepted, not when automatically dispatched.
+Switching sessions or disconnecting does not shorten the window on the running
+daemon. It does not block reading, answering a prompt or cancelling execution.
+
+`info.send_wait_ms` is the remaining delay for this connection, zero for the
+sender. Count it down locally using a monotonic clock and keep drafts editable.
+If two submissions race, the daemon rejects the second connection's request
+without changing history or the queue:
+
+```json
+{"type":"request.failed","requestId":"2","code":"send_cooldown","retryAfterMs":8400,"error":"Another integration just sent a message. Try again in 9s."}
+```
+
+All attached clients receive the same live messages, Activity, prompts and
+execution updates. Direct replies, history reads and authorization flows stay
+private. Observers receive `message.accepted` with `turnRequestId` instead of
+`requestId`: use it for `afterRequestId`, not to acknowledge a local submission.
+`question.answered` and `bash_prompt.answered` identify the resolved `questionId`.
+
 With `info.message_queue`, `message.queue` explicitly reserves one follow-up during
 a principal turn. Send `sessionId`, a unique `requestId`, `afterRequestId` (current
 turn request), `text`, optional `images`, `skill` or `skills`, and `interpretCommands`
 for draft restoration. Before session creation the matching `afterRequestId` suffices.
 Replace the entire pending payload using `previousQueueId` from the last submission;
 `message.unqueue` recalls that revision for editing. Replies are `message.queued`
-and `message.unqueued`. Stale edits fail instead of affecting another turn.
+and `message.unqueued`. Other viewers receive `message.queue_changed` with
+`sessionId` and the current `queued` payload, omitted when the slot clears.
+Stale edits fail instead of affecting another turn.
 
 The queue lives in daemon memory, not journal history. On success the daemon starts
-the next turn with normal submission checks and current session settings, including
+the next turn with normal submission checks and the submitter's mode and permission root, including
 while detached. `execution.completed.continued` contains the dispatched request ID;
 the client stays busy and must not resend. If completion won the race, only a
 matching successful predecessor allows late dispatch, signaled by `continued` on
@@ -1433,11 +1459,11 @@ If the list is absent, request `session.list` as a fallback.
 ```
 
 Each event carries the current snapshot, not a patch. An absent entry is idle
-and unattached. `openedBy` is the kind of integration holding the attachment
-(including while loading), or `null` if there is none. `working` is independent:
+and unattached. `openedBy` is the kind of one attached integration (including
+while loading), or `null` if there is none. It is not a lock. `working` is independent:
 a detached execution remains resumable while its work continues. An optional
 `waitingFor` field distinguishes `permission`, `question` and `bash_prompt`
-without exposing the prompt or its contents to other clients.
+without exposing the prompt or its contents to clients only watching the list.
 
 When `daemon.ready.info.session_watch` is true, the Textual picker sends
 `session.list` with `watch: true` to receive `sessions.changed` until it closes
@@ -1658,13 +1684,18 @@ shows progress, then replaces its one display window before enabling input.
 Transfer failures close the connection so a stale client view cannot be used with
 a partially switched session. The TUI discards partial transfer state on disconnect.
 
-Attaching does not construct or start the agent. Unknown sessions and sessions held by
-another integration are rejected. On Unix and WebSocket, `session.attach` can switch sessions
-during execution. The source keeps its worker, journal and pending decisions without
-holding the attachment. The target must be available before the attachment is released.
+Attaching does not construct or start the agent. Unknown sessions are rejected.
+On Unix and WebSocket, `session.attach` can switch sessions during execution.
+Only the requesting connection moves. The source keeps its other viewers,
+worker, journal and pending decisions. The target must be available before the switch.
 The connection stays open; clients must wait for `session.attached` before sending
 requests for the target session. Permission and question IDs are opaque and do not
 collide across live contexts within the same daemon. `requestId` is echoed in request replies when provided.
+
+Shared connections follow the same live view. While several are attached, the
+daemon rejects undo/redo, opening, switching or closing an Implement view,
+reconfiguring the integration and selecting a different provider. A fork opens
+independently without moving the other viewers.
 
 ### History window
 

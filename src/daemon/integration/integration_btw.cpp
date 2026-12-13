@@ -128,24 +128,29 @@ std::vector<nlohmann::json> displayMessages(const BtwConversation& branch) {
 }
 }
 
-asio::awaitable<void> Integration::sendBtw(const BtwConversation& branch, const std::string& sessionId) {
+asio::awaitable<void> Integration::sendBtw(const BtwConversation& branch, const std::string& sessionId, bool live) {
     const auto transfer = "btw-transfer-" + std::to_string(++btwTransfer);
     const auto messages = displayMessages(branch);
-    co_await sendReply({{"type", "btw.started"}, {"requestId", transfer}, {"sessionId", sessionId},
-        {"session", {{"id", sessionId}}}, {"branch", branchInfo(branch)}, {"messageCount", messages.size()}});
-    for (std::size_t i = 0; i < messages.size(); ++i) {
-        HistoryChunks chunks(transfer, sessionId, i, messages[i].dump());
-        while (auto chunk = chunks.next()) {
-            if (closing) co_return;
-            (*chunk)["type"] = "btw.chunk";
-            try { co_await sendHistoryFrame(std::move(*chunk)); }
-            catch (...) { close(); co_return; }
-            co_await asio::post(io, asio::use_awaitable);
-            if (pingPending()) co_await sendReply(peer->makePing());
+    // Stream live updates to every viewer, but keep explicit history reads private.
+    const auto clients = live ? peers : std::vector{peer};
+    for (const auto& client : clients) {
+        if (!client || client->joining || client->owner.lock().get() != this) continue;
+        co_await sendTo(client, {{"type", "btw.started"}, {"requestId", transfer}, {"sessionId", sessionId},
+            {"session", {{"id", sessionId}}}, {"branch", branchInfo(branch)}, {"messageCount", messages.size()}});
+        for (std::size_t i = 0; i < messages.size() && client->owner.lock().get() == this; ++i) {
+            HistoryChunks chunks(transfer, sessionId, i, messages[i].dump());
+            while (auto chunk = chunks.next()) {
+                (*chunk)["type"] = "btw.chunk";
+                try { co_await sendHistoryFrame(std::move(*chunk), client); }
+                catch (...) { disconnectPeer(client); break; }
+                co_await asio::post(io, asio::use_awaitable);
+                if (client->owner.lock().get() != this) break;
+                if (client->pingDue()) co_await sendTo(client, client->makePing());
+            }
         }
+        co_await sendTo(client, {{"type", "btw.finished"}, {"requestId", transfer}, {"sessionId", sessionId},
+            {"messageCount", messages.size()}});
     }
-    co_await sendReply({{"type", "btw.finished"}, {"requestId", transfer}, {"sessionId", sessionId},
-        {"messageCount", messages.size()}});
 }
 
 asio::awaitable<nlohmann::json> Integration::handleBtw(const IntegrationRequest& request) {
@@ -161,7 +166,7 @@ asio::awaitable<nlohmann::json> Integration::handleBtw(const IntegrationRequest&
                 branch.error = "BTW interrupted when the application closed. Continue with /btw " + branch.id + " message.";
                 store->saveBtw(branch);
             }
-            co_await sendBtw(branch, sessionId);
+            co_await sendBtw(branch, sessionId, false);
         }
         co_return nlohmann::json{{"type", "btw.listed"}, {"requestId", request.requestId}, {"sessionId", sessionId}};
     }
@@ -261,7 +266,7 @@ std::shared_ptr<Integration::BtwRun> Integration::startBtw(const IntegrationRequ
     };
     auto run = std::make_shared<BtwRun>();
     auto workspace = session->getInfo().executionDirectory();
-    auto authorized = executionPermissionRoot();
+    auto authorized = executionPermissionRoot(request.remoteSource.lock());
     std::vector<std::filesystem::path> historicalRoots;
     std::optional<TurnSnapshot> historical;
     std::function<void(const std::function<void()>&)> prepareFiles;
@@ -288,6 +293,7 @@ std::shared_ptr<Integration::BtwRun> Integration::startBtw(const IntegrationRequ
     if (request.branchId.empty()) branch = store->createBtw(std::move(branch));
     else store->saveBtw(branch);
     run->owner = session;
+    registry.recordSend((discussion ? discussion : session)->getInfo().id, request.remoteSource);
     run->branch = std::move(branch);
     run->agent = std::move(agent);
     if (review) {

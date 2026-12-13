@@ -176,6 +176,48 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(database)) as journal:
             return [json.loads(body) for (body,) in journal.execute("SELECT body FROM messages ORDER BY position")]
 
+    async def test_shared_turn_survives_sender_disconnect_and_unlocks_the_other_composer(self):
+        app = SosApp(str(self.socket))
+        async with app.run_test(size=(120, 45)) as pilot:
+            await self.until(lambda: app.connected, "remote connection")
+            other = DaemonClient(str(self.socket), endpoint=app.client.endpoint, token=TOKEN)
+            await other.connect()
+            self.addAsyncCleanup(other.close)
+            await other.send({"type": "message.send", "text": "Shared conversation", "requestId": "first"})
+            async with asyncio.timeout(5):
+                created = await other.receive()
+                session_id = created["session"]["id"]
+                while (await other.receive())["type"] != "execution.completed":
+                    pass
+            await self.resume(app, pilot, session_id)
+            notice = app.active_info_bar().query_one("#confirmation-bar")
+            self.assertTrue(notice.display)
+            self.delay_generation = True
+            await other.send({"type": "message.send", "text": "Second turn", "requestId": "second"})
+            await self.until(lambda: app.busy and app.turn_request_id == "second", "shared turn")
+            await self.submit(app, "My own draft")
+            await pilot.pause()
+            await other.send({"type": "message.queue", "requestId": "next", "sessionId": session_id,
+                              "afterRequestId": "second", "text": "Their follow-up"})
+            await self.until(lambda: app.queued_message and app.queued_message.queue_id == "next", "shared queue")
+            await other.send({"type": "message.unqueue", "requestId": "recall", "sessionId": session_id,
+                              "previousQueueId": "next"})
+            await self.until(lambda: not app.queued_message, "queue recall")
+            await other.close()
+            self.release_provider.set()
+            await self.until(lambda: not app.busy, "shared completion")
+            self.assertTrue(notice.display)
+            self.assertEqual(app.query_one(MessageInput).text, "My own draft")
+            await self.until(lambda: any("Finished in the background" in view._markdown for view in app.query(ResponseMarkdown)),
+                             "live answer")
+            async with asyncio.timeout(12):
+                while notice.display:
+                    await asyncio.sleep(.05)
+            app.query_one(MessageInput).action_submit()
+            await self.until(lambda: not app.busy and not app.query_one(MessageInput).text, "send after unlock")
+            users = [m for m in self.journal_messages(session_id) if m["role"] == "user"]
+            self.assertEqual([m["content"][0]["text"] for m in users], ["Shared conversation", "Second turn", "My own draft"])
+
     async def test_open_picker_tracks_another_clients_pending_approval(self):
         app = SosApp(str(self.socket))
         async with app.run_test(size=(120, 45)) as pilot:

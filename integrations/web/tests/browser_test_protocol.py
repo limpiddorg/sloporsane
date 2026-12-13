@@ -230,6 +230,29 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(row).to_be_enabled()
         self.assertFalse(any(item['type'] == 'execution.cancel' for item in self.requests))
 
+    async def test_shared_send_pulses_without_resizing_the_composer(self):
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Keep this draft')
+        composer = self.page.locator('.chat-composer')
+        before = await composer.bounding_box()
+        await self.page.evaluate('''() => {
+            let pulses = 0;
+            document.addEventListener('animationstart', event => {
+                if (event.animationName === 'send-pulse') document.body.dataset.pulses = ++pulses;
+            });
+        }''')
+        await self.emit({'type': 'session.updated', 'info': {'send_wait_ms': 10000}})
+        timer = self.page.get_by_role('timer')
+        await expect(timer).to_be_visible()
+        await draft.press('Enter')
+        await expect(self.page.locator('body')).to_have_attribute('data-pulses', '1')
+        self.assertEqual(await composer.bounding_box(), before)
+        await self.page.locator('.chat-composer button[type=submit]').click(force=True)
+        await expect(self.page.locator('body')).to_have_attribute('data-pulses', '2')
+        self.assertEqual(await composer.bounding_box(), before)
+        await expect(draft).to_have_value('Keep this draft')
+        self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
+
     async def test_sidebar_search_keeps_send_order_and_distinguishes_ownership_from_work(self):
         page = self.page
         await expect(page.locator('.recent-session-title')).to_have_text([self.session['title']])

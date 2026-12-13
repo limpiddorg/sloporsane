@@ -46,6 +46,7 @@ struct BridgeInfo {
     bool implementationView = false;
     std::string discussionId;
     std::string serialized = "{}";
+    std::chrono::steady_clock::time_point sendDeadline{};
 };
 struct BridgeSession {
     std::string id;
@@ -132,7 +133,7 @@ private:
     std::optional<BridgeAuthorization> providerAuthorization;
     std::optional<BridgeMcpAuthorization> mcpAuthorization;
     std::string mcpAuthorizationRequest, providerAuthorizationRequest;
-    // Reply request identity and the question it answers; the daemon acknowledges by request identity only.
+    // Older daemons acknowledge questions by request identity only.
     std::optional<std::pair<std::string, std::string>> questionReply;
     std::set<std::string> transfers, obsoleteTransfers;
     std::string restoreRequest;

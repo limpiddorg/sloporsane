@@ -8,7 +8,7 @@ from confirmation_fixture import confirmation_input
 
 from sos_tui.agent_info_bar import AgentInfoBar
 from sos_tui.app import SosApp
-from sos_tui.config import BACKGROUND_COLOR, SLOP_COLOR
+from sos_tui.config import BACKGROUND_COLOR, MUTED_COLOR, SLOP_COLOR
 from sos_tui.confirmation_bar import ConfirmationBar
 from sos_tui.history_loading_bar import HistoryLoadingBar
 from sos_tui.message_input import MessageInput
@@ -49,6 +49,29 @@ class ConfirmationBarTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.app.query_one("#" + id).region, region)
         self.assertTrue(self.entry.has_focus)
         self.assertFalse(self.bar.can_focus)
+
+    async def test_shared_send_flashes_without_moving_or_restarting_the_countdown(self):
+        composer = self.app.query_one("#composer").region
+        self.app.handle_event({"type": "session.updated", "info": {"send_wait_ms": 5000}})
+        await self.pilot.pause()
+        deadline = self.app.send_deadline
+        def fill():
+            return self.bar.render().get_style_at_offset(self.app.console, 0).bgcolor
+        self.assertEqual(self.bar.region, self.info.region)
+        self.assertEqual(self.app.query_one("#composer").region, composer)
+        self.assertEqual(fill(), Color.parse(MUTED_COLOR))
+        self.entry.text = "Keep this draft"
+        await self.app.on_message_input_submitted(MessageInput.Submitted(self.entry.text))
+        self.assertEqual(fill(), Color.parse(SLOP_COLOR))
+        self.assertEqual(self.entry.text, "Keep this draft")
+        self.app.client.send.assert_not_awaited()
+        self.info.show_confirmation("cancel", deadline, 1)
+        self.assertIn("Cancel Execution", self.bar.render().plain)
+        self.info.hide_confirmation("cancel")
+        with patch("sos_tui.confirmation_bar.monotonic", return_value=deadline - 2.5):
+            self.assertEqual(fill(), Color.parse(MUTED_COLOR))
+            self.assertEqual(self.bar.render().spans[0].end, 20)
+            self.assertIn("Send in 3s", self.bar.render().plain)
 
     async def test_fill_is_full_half_then_empty_at_the_deadline(self):
         with patch("sos_tui.confirmation_bar.monotonic", return_value=100.0) as clock:

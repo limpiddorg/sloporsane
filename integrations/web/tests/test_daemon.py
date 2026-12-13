@@ -220,6 +220,23 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(item['type'] == 'message.send' for item in self.requests), 1)
         await restored.close()
 
+    async def test_refresh_does_not_restart_the_shared_send_countdown(self):
+        socket = await self.connect()
+        await self.until(socket, 'daemon.ready')
+        await socket.send_json({'type': 'session.attach', 'requestId': 'attach', 'sessionId': self.session['id']})
+        await self.until(socket, 'session.attached')
+        await self.emit(self.writers[0], {'type': 'message.accepted', 'turnRequestId': 'other',
+                                         'info': {'send_wait_ms': 50, 'execution_model': 'test'}})
+        await self.until(socket, 'message.accepted')
+        await socket.close()
+        await asyncio.sleep(.075)
+        restored = await self.connect()
+        ready = await self.until(restored, 'daemon.ready')
+        self.assertEqual(ready['info']['send_wait_ms'], 0)
+        self.assertEqual(ready['live']['turnRequestId'], 'other')
+        self.assertTrue(ready['live']['executing'])
+        await restored.close()
+
     async def test_duplicate_tab_cannot_take_over_or_cancel(self):
         socket = await self.connect()
         await self.until(socket, 'daemon.ready')

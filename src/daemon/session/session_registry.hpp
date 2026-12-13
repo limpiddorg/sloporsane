@@ -7,6 +7,7 @@
 #include <set>
 
 class Integration;
+class IntegrationPeer;
 
 struct CheckoutPreparationSettings {
     std::chrono::milliseconds timeout{60000};
@@ -17,7 +18,8 @@ struct CheckoutPreparationSettings {
 // Owned by the daemon and used on its io_context thread. Active sessions are weak references.
 class SessionRegistry {
 public:
-    struct Attachment { std::string family; std::string integrationKind; };
+    // One writer for the Discussion/Implement family, regardless of peer count.
+    struct Attachment { const std::string family; std::string integrationKind; };
     // Failed detached follow-ups are drafts, never part of model history.
     struct Draft { std::string text; std::vector<Image> images; bool interpretCommands; std::string error; };
     std::map<std::string, Draft> recoveredDrafts;
@@ -45,11 +47,16 @@ public:
     void releaseExecution(const Integration* context);
     void closeExecutions();
     void onExecutionsDrained(std::function<void()> callback) { drained = std::move(callback); }
-    std::shared_ptr<Integration> detachedExecution(const std::string& family, const Integration* exclude) const;
-    std::shared_ptr<const Attachment> claimAttachment(const std::string& sessionId,
-        const std::shared_ptr<const Attachment>& current = {}, const std::string& integrationKind = "unknown");
+    std::shared_ptr<Integration> sessionExecution(const std::string& sessionId, const Integration* exclude) const;
+    bool isLoading(const std::string& sessionId) const { return loading.contains(sessionId); }
+    std::shared_ptr<Attachment> claimAttachment(const std::string& sessionId,
+        const std::shared_ptr<Attachment>& current = {}, const std::string& integrationKind = "unknown");
     nlohmann::json sessionActivity() const;
     void publishSessionActivity(bool catalogChanged = false);
+    using Clock = std::chrono::steady_clock;
+    void recordSend(const std::string& family, const std::weak_ptr<IntegrationPeer>& sender, Clock::time_point now = Clock::now());
+    std::chrono::milliseconds sendWait(const std::string& family, const std::shared_ptr<IntegrationPeer>& sender,
+        Clock::time_point now = Clock::now()) const;
     void watchWorkspace(const void* owner, std::function<std::filesystem::path()> workspace);
     void unwatchWorkspace(const void* owner);
     std::vector<std::filesystem::path> openedWorkspaces() const;
@@ -70,7 +77,9 @@ private:
     std::map<std::string, std::weak_ptr<Session>> active;
     std::map<const Integration*, std::shared_ptr<Integration>> executions;
     std::function<void()> drained;
-    std::map<std::string, std::weak_ptr<const Attachment>> attachments;
+    std::map<std::string, std::weak_ptr<Attachment>> attachments;
+    struct SendWindow { std::weak_ptr<IntegrationPeer> sender; Clock::time_point until; };
+    std::map<std::string, SendWindow> sendWindows;
     struct SessionActivity {
         std::string openedBy;
         bool working = false;

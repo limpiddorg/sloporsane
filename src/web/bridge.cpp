@@ -11,7 +11,8 @@ BridgeInfo decodeInfo(const Json& value) {
     const auto model = value.find("execution_model");
     return {model != value.end() && !model->is_null() && !model->get<std::string>().empty(),
         value.value("auto_plan_running", false), value.value("implementation_view", false),
-        value.value("discussion_id", ""), value.dump()};
+        value.value("discussion_id", ""), value.dump(),
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(value.value("send_wait_ms", 0))};
 }
 BridgeSession decodeSession(const Json& value) {
     return {value.at("id").get<std::string>(), value.dump()};
@@ -219,10 +220,12 @@ Json BrowserIntegration::observe(Json event) {
         running = false;
     }
     if (kind == "execution.preparing" || kind == "message.accepted" || kind == "session.created") {
+        if (event.contains("turnRequestId")) executionRequest = event.at("turnRequestId").get<std::string>();
         if (!running || !startedAt) startedAt = nowMilliseconds();
         running = true; retry.reset();
     }
     if (kind == "message.queued") hasQueuedMessage = !event.contains("queueError");
+    if (kind == "message.queue_changed") hasQueuedMessage = event.contains("queued");
     if (kind == "message.unqueued") hasQueuedMessage = false;
     if (kind == "execution.completed" || kind == "execution.failed" || kind == "execution.cancelled") {
         hasQueuedMessage = false;
@@ -235,7 +238,8 @@ Json BrowserIntegration::observe(Json event) {
         running = true;
         startedAt = nowMilliseconds();
     }
-    if (kind == "request.failed" && event.value("requestId", "") == executionRequest) running = false;
+    if (kind == "request.failed" && event.value("requestId", "") == executionRequest)
+        running = event.value("code", "") == "send_cooldown" && info.executing;
     if (kind == "request.failed" && summary && event.value("requestId", "") == summary->requestId) summary.reset();
     if (kind == "recap.started" || kind == "compaction.started" || kind == "compaction.progress")
         summary = BridgeSummary{kind == "recap.started" ? "recap" : "compaction", event.value("requestId", ""),
@@ -251,7 +255,8 @@ Json BrowserIntegration::observe(Json event) {
     else if ((kind == "permission.resolved" || kind == "permission.dismissed") && permission &&
              permission->id == event.value("permissionId", "")) permission.reset();
     if (kind == "question.requested" || kind == "bash_prompt.requested") question = decodePrompt(event, "questionId");
-    else if (kind == "question.dismissed" && question && question->id == event.value("questionId", "")) question.reset();
+    else if ((kind == "question.dismissed" || kind == "question.answered" || kind == "bash_prompt.answered") &&
+             question && question->id == event.value("questionId", "")) question.reset();
     if ((kind == "question.answered" || kind == "bash_prompt.answered" || kind == "request.failed") && questionReply &&
         questionReply->first == event.value("requestId", "")) {
         if (kind != "request.failed") {
@@ -373,7 +378,13 @@ void BrowserIntegration::attach(std::shared_ptr<Browser> sink) {
     fileKey = boost::uuids::to_string(boost::uuids::random_generator()());
     // The new page never saw the start of transfers already streaming; it receives a fresh snapshot instead.
     obsoleteTransfers = transfers;
-    browser->send(Json{{"type", "daemon.ready"}, {"protocolVersion", 7}, {"fileKey", fileKey}, {"info", Json::parse(info.serialized)},
+    // Reloading the page must not restart a cached cooldown.
+    auto current = Json::parse(info.serialized);
+    if (current.contains("send_wait_ms")) {
+        const auto remaining = info.sendDeadline - std::chrono::steady_clock::now();
+        current["send_wait_ms"] = remaining > 0ms ? std::chrono::ceil<std::chrono::milliseconds>(remaining).count() : 0;
+    }
+    browser->send(Json{{"type", "daemon.ready"}, {"protocolVersion", 7}, {"fileKey", fileKey}, {"info", std::move(current)},
         {"live", live()}, {"session", forwarded(session)}}.dump());
     restorePending = session.has_value();
     if (restorePending && (!summary || summary->automatic)) restore();

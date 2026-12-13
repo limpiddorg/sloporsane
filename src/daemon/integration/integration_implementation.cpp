@@ -82,10 +82,10 @@ asio::awaitable<void> Integration::importImplementationStep(std::size_t step, co
     job.get(); // Exceptions become request.failed and the existing Slop notice.
 }
 
-std::filesystem::path Integration::executionPermissionRoot() const {
+std::filesystem::path Integration::executionPermissionRoot(const std::shared_ptr<IntegrationPeer>& source) const {
     const auto& info = session->getInfo();
     if (!info.executionWorkspace.empty()) return ImplementationWorktree(session->storageDirectory()).executionRoot();
-    return info.configurationWorkspace.empty() ? permissions->root() : info.workspace;
+    return info.configurationWorkspace.empty() ? configurationRoot(source) : info.workspace;
 }
 
 ImplementationRun& Integration::ensureImplementationRun() {
@@ -146,6 +146,7 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
         if (viewingArchive || session->getInfo().frozen) throw std::logic_error("Archived implementation is read-only");
         if (request.type == "implementation.start") {
             requireIdleSession();
+            selectSender(request);
             acceptImplementationPlan(request.implementationPace);
         } else if (request.type == "implementation.auto_plan") {
             co_return co_await autoPlan(request);
@@ -170,6 +171,7 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
             if (!session->isExecuting() && run.next()) events->push(ImplementationNext{});
         } else if (request.type == "implementation.resume") {
             requireIdleSession();
+            selectSender(request);
             registry.requireCheckoutIdle(request.sessionId);
             run.resume(); implementationStopping = false;
             events->push(ImplementationNext{});

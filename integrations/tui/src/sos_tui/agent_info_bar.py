@@ -100,7 +100,7 @@ class AgentInfoBar(Horizontal):
 
     def reflow(self) -> None:
         confirmation = self.query_one(ConfirmationBar)
-        confirming = confirmation.kind is not None
+        confirming = confirmation.kind is not None or bool(confirmation.send_deadline)
         self.set_class(confirming, "-confirming")
         confirmation.display = confirming
         for id in ("model-details", "context-details", "mode-actions"):

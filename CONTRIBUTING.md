@@ -162,8 +162,8 @@ A per-socket lock serializes concurrent starts. A stale socket is replaced,
 but a regular file is never deleted. The TUI signals its closure through
 `integration.close`. The daemon also detects socket closure and checks each
 integration with ping/pong: a 15-second interval and a 30-second response timeout.
-An unresponsive integration is closed and its execution canceled.
-After the last integration leaves and cancellation/saving finishes, the daemon
+An unresponsive integration is closed without cancelling an accepted turn.
+After the last integration leaves and detached work finishes, the local daemon
 removes its socket and exits. At startup, it waits at most 30 seconds for its
 first connection. These durations are centralized in `src/daemon/config.hpp`.
 Its logs and launch PID are in `$XDG_STATE_HOME/sos/sosd.log`, or
@@ -176,8 +176,8 @@ nc -U /tmp/sosd.sock
 ```
 
 Ctrl+C stops the daemon and removes its socket. An already-occupied path is
-rejected without automatic deletion. Connections exchange JSONL; an integration
-is created per connection, with no session until the first message or an attach
+rejected without automatic deletion. Unix connections exchange JSONL. Each
+`IntegrationPeer` starts without a session until the first message or an attach
 request. See [the protocol](docs/daemon-protocol.md).
 No API key is needed to listen/list or open `/connect`.
 This command connects OpenRouter through an API key, or OpenAI through an API
@@ -244,10 +244,9 @@ The `model.list`, `model.select` and `model.cancel` commands go through
 `ProviderConnection`. Selection preserves the conversation and reasoning;
 the next user message applies the provider/model change to the agent context.
 All generations in an already-started turn retain their settings and metadata.
-On Unix, `/new` and session resumption cancel and save the main agent before
-switching. On WebSocket, `/resume` leaves an active turn running on the daemon,
-and `/new` still requires idle execution. The final `/connect` selection cancels
-and saves the main agent before switching.
+On Unix and WebSocket, `/new` and `/resume` move only the requesting client,
+leaving active turns running on the daemon. The final `/connect` selection
+requires a single viewer and cancels and saves the main agent before switching.
 `/model` then requests an integer `context_limit`, at least 32,768 and capped
 at the catalog's known maximum. This value is saved with the conversation and
 the last global choice in `config.json`, without a per-model table. The list
@@ -291,9 +290,12 @@ are unchanged.
 Sessions are saved in `$XDG_STATE_HOME/sos/sessions`, or
 `~/.local/state/sos/sessions`. Each directory contains `session.sqlite`, the
 source of truth for typed messages, provider data and resume metadata, and
-`info.json`, a readable cache of that metadata. The registry holds only weak
-references to active sessions. A session can be attached to only one integration
-at a time within this daemon.
+`info.json`, a readable cache of that metadata. The registry tracks active
+sessions by weak reference and retains a single `Integration` execution context
+per live Discussion / Implement family. All its peers share the same mailbox,
+agent and journal. The registry uses a monotonic clock to reserve sending for
+the last sender for 10 seconds, even if it leaves. This is per connection, not
+per integration kind. A queued message reserves the window on submission only.
 
 SQLite 3.50.4 is downloaded from the official amalgamation with a pinned SHA-256
 and statically linked into the daemon (`src/daemon/cmake/sqlite.cmake`). Its code
@@ -339,13 +341,13 @@ Cancellation and disconnection prevent installation of incomplete preparation;
 no new user message is saved before acceptance.
 Interrupted tool calls are still repaired without automatic execution.
 
-Runtime events are forwarded through `asio::post` to the integration's own queue.
-It saves and forwards each event in order, without making the worker wait for
+Runtime events are forwarded through `asio::post` to the session's queue.
+It records each event once and forwards it to attached peers in order, without making the worker wait for
 disk writes, except for automatic compaction checkpoints, whose saving it awaits
 before activating the new context, and Implementation construction boundaries.
 Those boundaries are captured and saved on the worker's own SQLite connection
-before the next tool, to preserve change ownership by substep. Closing requests
-cancellation, processes remaining events and then releases the session.
+before the next tool, to preserve change ownership by substep. Daemon shutdown
+requests cancellation, processes remaining events and then releases the session.
 Cancellation is cooperative and interrupts provider requests through the libcurl
 progress callback, as well as interruptible tools. `execution.cancel` stops the
 run without closing the session; interrupted and unexecuted calls are recorded
@@ -553,8 +555,8 @@ and its arguments. No SQLite migration is required.
 
 The following paragraphs describe the base **Ask before** policy.
 
-The daemon has a `PermissionManager` per connection, with a typed Sane/Slop mode,
-the initially authorized workspace and temporary approvals. The displayed mode
+Each execution context has a `PermissionManager`. Connections keep their own
+Sane/Slop selection and launch workspace. The displayed mode
 changes immediately, but active-turn permissions remain unchanged; the new mode
 applies to the next user message.
 The mode saved in SQLite and reflected in `info.json` corresponds to the last
@@ -564,9 +566,10 @@ mode. Sending in a different mode adds a system announcement just before the use
 message, then updates the session mode. No announcement is added on switching
 or between model calls in a running turn; the existing prefix remains unchanged.
 Old sessions retain their original prompt.
-`always` approvals remain in memory and are not saved with the mode. On
-WebSocket, a live session keeps its policy when detached, but those approvals
-do not follow the client to a different session. Unix resumption keeps the
+`always` approvals remain in memory and are not saved with the mode. An active
+turn keeps its policy when detached. Before a different connection sends the
+next turn, the daemon clears temporary approvals and selects the new sender's
+authorized root. Unix resumption keeps the
 workspace configured by the TUI; remote resumption uses the session's workspace.
 In Sane, `write`, `edit`, `apply_patch` and mutating or
 unknown bash commands are refused. In Slop, these operations require confirmation.
