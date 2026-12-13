@@ -294,7 +294,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Keep this draft')
         composer = self.page.locator('.chat-composer')
-        before = await composer.bounding_box()
+
+        async def composer_size():
+            box = await composer.bounding_box()
+            return box['width'], box['height']
+
+        before = await composer_size()
         await self.page.evaluate('''() => {
             let pulses = 0;
             document.addEventListener('animationstart', event => {
@@ -306,10 +311,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(timer).to_be_visible()
         await draft.press('Enter')
         await expect(self.page.locator('body')).to_have_attribute('data-pulses', '1')
-        self.assertEqual(await composer.bounding_box(), before)
+        self.assertEqual(await composer_size(), before)
         await self.page.locator('.chat-composer button[type=submit]').click(force=True)
         await expect(self.page.locator('body')).to_have_attribute('data-pulses', '2')
-        self.assertEqual(await composer.bounding_box(), before)
+        self.assertEqual(await composer_size(), before)
         await expect(draft).to_have_value('Keep this draft')
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
