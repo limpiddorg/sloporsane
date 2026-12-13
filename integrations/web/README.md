@@ -255,16 +255,17 @@ sessionStorage, never drafts. Logs and operation state survive launch cleanup in
 ## Lifetime and safety
 
 `/sos` carries protocol-7 JSON. The bridge owns one persistent Unix integration
-per browser-tab ID. The ID lives in sessionStorage; drafts and image bytes remain
-in page memory. Reload warns about unsent drafts/images and restores accepted history.
-A network disconnect without a page reload retains the draft for inspection.
+per browser-tab ID. The tab ID and its last attached session ID live in sessionStorage;
+drafts and image bytes remain in page memory. Reload warns about unsent drafts/images
+and restores accepted history. A network disconnect without a page reload retains
+the draft for inspection.
 
-Refreshing a page **does not close the Unix connection**. The server
-continues consuming events and answering heartbeats. Reconnect restores a
-read-only `session.history` snapshot plus pending permissions/questions and
-implementation state, summary progress, retry countdown and active authorization
-links. It never uses `session.attach` on that existing connection,
-which would cancel active Unix execution. No disconnected mutation is replayed.
+Returning to a tab checks the connection and retries immediately if a reconnect
+is pending. If the bridge retained the session, it restores the conversation and
+live state itself. Otherwise, even after a full reload, the visible tab automatically
+requests `session.attach` for the same conversation. If the daemon refuses (for
+example, another client has it open), use `Resume session` to retry. Portal sign-in
+is still required if it expired. No disconnected mutation is replayed.
 If the daemon/server itself was lost, inspect the saved session before retrying an
 unacknowledged request: its outcome may be unknown.
 
@@ -276,9 +277,10 @@ can cancel its work, without affecting other clients. Server shutdown closes all
 its integrations but never kills the shared daemon process. Leaving a connected
 page asks for native confirmation, then requests release: the server keeps the
 integration for a 10-second grace period so a reload of the same tab resumes it,
-otherwise it is released and its work can be cancelled. A socket loss or crash
-without that unload notification retains the integration until explicit release
-or server shutdown, with a limit of 32 retained integrations.
+otherwise it is released. The managed portal uses this grace period even for
+unexpected socket loss. Without the portal, a socket loss or crash without that
+unload notification retains the integration until explicit release or server
+shutdown, with a limit of 32 retained integrations.
 
 Origin and Host are checked before WebSocket upgrade or daemon connection. CSP
 disallows model HTML scripts, external scripts, framing and evaluation; links are
