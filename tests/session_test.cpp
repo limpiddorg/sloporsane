@@ -295,6 +295,13 @@ protected:
 
 asio::awaitable<json> receiveEvent(ConnectionSocket& client);
 
+asio::awaitable<json> receiveWebEvent(ConnectionSocket& client) {
+    for (;;) {
+        auto event = co_await receiveEvent(client);
+        if (event.at("type") != "sessions.changed") co_return event;
+    }
+}
+
 TEST_F(SessionTest, HealthExchangeTimeoutReportsDeadlineAndSafelyDestroysPendingExecution) {
     testing::TestPartResultArray failures;
     {
@@ -419,6 +426,8 @@ TEST_F(SessionTest, RemoteBrowserCallbacksRequireLocalIntegration) {
 
 TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
     asio::io_context io;
+    const auto webLaunch = fs::canonical(directory) / "web";
+    fs::create_directory(webLaunch);
     const auto target = directory / "reattached.txt";
     provider->respond = [target](const json&, std::size_t call) {
         if (call > 1) return reply("finished", "Completed through the new attachment");
@@ -461,7 +470,7 @@ TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
         for (auto* peer : {&local, &remote}) {
             co_await receiveEvent(*peer);
             if (peer == &remote) continue;
-            co_await peer->send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}, {"kind", "web"}});
+            co_await peer->send({{"type", "integration.configure"}, {"workspace", webLaunch.string()}, {"mode", "sane"}, {"kind", "web"}});
             EXPECT_EQ((co_await receiveEvent(*peer)).at("type"), "integration.configured");
         }
         const auto activityEvent = [&](const std::string& sessionId, json openedBy, bool working) -> asio::awaitable<void> {
@@ -549,6 +558,11 @@ TEST_F(SessionTest, AttachmentLeaseRejectsCompetingTransport) {
         EXPECT_EQ(resolved, 1u);
         EXPECT_EQ(fs_tools::readText(target), "Approved once\n");
         if (!idle) co_await activityEvent(other, "web", false);
+        // The tab joined a live remote turn, but its own launch directory follows it.
+        co_await local.send({{"type", "session.new"}});
+        const auto reset = co_await receiveWebEvent(local);
+        EXPECT_EQ(reset.at("type"), "session.reset") << reset.dump();
+        EXPECT_EQ(reset.at("info").at("workspace"), webLaunch.string());
         co_await local.send({{"type", "integration.close"}});
     }, asio::use_future);
     io.run_for(std::chrono::seconds(3));
@@ -737,6 +751,39 @@ TEST_F(SessionTest, WorktreeRequestsCreateSwitchAndKeepConversationAndSourceConf
         expectedWorkspace = fs::canonical(directory).string();
         co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Continue here"}});
         for (;;) { const auto event = co_await receiveEvent(client); EXPECT_NE(event.at("type"), "request.failed") << event.dump(); if (event.at("type") == "execution.completed" || event.at("type") == "request.failed") break; }
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
+}
+
+TEST_F(SessionTest, WebNewSessionReturnsToLaunchWorkspaceAndResumeKeepsTheWorktree) {
+    prepareImplementationRepository();
+    const auto launch = fs::canonical(directory).string();
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"kind", "web"}, {"workspace", launch}, {"mode", "slop"}});
+        EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "integration.configured");
+        co_await client.send({{"type", "worktree.create"}, {"name", "web-session"}});
+        const auto created = co_await receiveWebEvent(client);
+        EXPECT_EQ(created.at("type"), "worktree.switched") << created.dump();
+        EXPECT_NE(created.at("workspace"), launch);
+
+        co_await client.send({{"type", "session.new"}});
+        const auto reset = co_await receiveWebEvent(client);
+        EXPECT_EQ(reset.at("type"), "session.reset");
+        EXPECT_EQ(reset.at("workspace"), launch);
+        EXPECT_EQ(reset.at("info").at("workspace"), launch);
+
+        co_await client.send({{"type", "message.send"}, {"workspace", created.at("workspace")}, {"text", "Start fresh"}});
+        const auto fresh = co_await receiveWebEvent(client);
+        EXPECT_EQ(fresh.at("type"), "session.created") << fresh.dump();
+        EXPECT_EQ(fresh.at("session").at("workspace"), launch);
+        EXPECT_NE(fresh.at("session").at("id"), created.at("sessionId"));
+        while ((co_await receiveWebEvent(client)).at("type") != "execution.completed") {}
+
+        co_await client.send({{"type", "session.attach"}, {"sessionId", created.at("sessionId")}});
+        const auto resumed = co_await receiveWebEvent(client);
+        EXPECT_EQ(resumed.at("type"), "session.attached") << resumed.dump();
+        EXPECT_EQ(resumed.at("info").at("workspace"), created.at("workspace"));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
 }

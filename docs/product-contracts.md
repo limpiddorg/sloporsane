@@ -394,8 +394,10 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   Commit/merge/push remain separate Bash actions.
 - Skills/MCPs stay inherited from the source workspace; AGENTS follows the active
   directory. No configuration or local-change copying on move. `/resume` restores
-  workspace; a new session starts in the current directory without automatic
-  creation. `/undo` stays tied to original paths; Implement imports into the active workspace.
+  the session's workspace. `/new` keeps the current directory in the local TUI;
+  web and remote clients return to their launch workspace. Neither command creates
+  or deletes a worktree. `/undo` stays tied to original paths; Implement imports
+  into the active workspace.
 - User-created workspaces start from HEAD under
   `$XDG_DATA_HOME/sos/workspaces/<repo>-<identifier>/<name>/`, branch `sos/<name>`.
   Identifier derives from canonical shared Git directory, shared across worktrees
