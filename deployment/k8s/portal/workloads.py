@@ -1,6 +1,8 @@
 import base64
+from datetime import datetime
 import hashlib
 import json
+import re
 import secrets
 import time
 from webapp import issue_worker_certificate
@@ -13,6 +15,47 @@ from urllib3.exceptions import HTTPError
 REQUEST_TIMEOUT = 10
 MAX_TOKENS = 64
 RESET = 'sos.dev/reset-volume-uid'
+LOG_LINES = 200
+LOG_BYTES = 64 * 1024
+
+# Only return known daemon events. Exception text, child output and paths can contain private data.
+LOG_EVENTS = {
+    '[sosd] Listening on ': ('info', 'Listening on the local socket'),
+    '[sosd] WebSocket listener on ': ('info', 'WebSocket listener started'),
+    '[sosd] WebSocket listener failed to accept a connection': ('error', 'WebSocket listener failed to accept a connection'),
+    '[sosd] Shutting down server': ('info', 'Shutting down server'),
+    '[sosd] Integration heartbeat timed out': ('warning', 'Integration heartbeat timed out'),
+    '[sosd] Client read error:': ('warning', 'Client read error'),
+    '[sosd] Could not prepare review context:': ('warning', 'Could not prepare review context'),
+    '[sosd] MCP restore notification failed:': ('warning', 'MCP restore notification failed'),
+    'Cannot refresh session info cache:': ('warning', 'Cannot refresh session info cache'),
+    'Cannot finalize undo snapshot:': ('error', 'Cannot finalize undo snapshot'),
+    '[sosd] Resumed integration:': ('error', 'Resumed integration failed'),
+    '[sosd] Session save failed:': ('error', 'Session save failed'),
+}
+
+
+def daemon_events(text):
+    entries = []
+    for line in text.splitlines()[-LOG_LINES:]:
+        stamp, _, message = line.partition(' ')
+        try:
+            timestamp = datetime.fromisoformat(stamp)
+        except ValueError:
+            continue
+        if not timestamp.tzinfo:
+            continue
+        if match := re.fullmatch(r'\[sosd\] (New connection #[0-9]{1,20}|Connection #[0-9]{1,20} closed)', message):
+            level, label = 'info', match[1]
+        elif match := re.match(r'\[sosd\] (Connection #[0-9]{1,20}):', message):
+            level, label = 'error', f'{match[1]} failed'
+        else:
+            event = next((value for prefix, value in LOG_EVENTS.items() if message.startswith(prefix)), None)
+            if not event:
+                continue
+            level, label = event
+        entries.append({'timestamp': timestamp, 'level': level, 'message': label})
+    return entries
 
 
 class WorkerError(ApiException):
@@ -206,6 +249,51 @@ class Worker:
     def _read_deployment(self):
         return self.manager.apps.read_namespaced_deployment(self.name, self.namespace, _request_timeout=REQUEST_TIMEOUT)
 
+    def _pods(self, timeout=REQUEST_TIMEOUT):
+        return self.manager.core.list_namespaced_pod(
+            self.namespace, label_selector=','.join(f'{key}={value}' for key, value in self.labels.items()),
+            _request_timeout=timeout).items
+
+    def _daemon_pod(self):
+        # A crashing daemon may never be Ready. Never guess during a replacement.
+        pods = [pod for pod in self._pods(timeout=2) if not pod.metadata.deletion_timestamp]
+        if len(pods) != 1 or not self.labels.items() <= (pods[0].metadata.labels or {}).items():
+            return None
+        return pods[0]
+
+    def _runtime(self):
+        try:
+            pod = self._daemon_pod()
+        except (ApiException, HTTPError):
+            return None
+        if not pod or not pod.status:
+            return None
+        daemon = next((item for item in pod.status.container_statuses or [] if item.name == 'daemon'), None)
+        if not daemon:
+            return None
+        running = daemon.state and daemon.state.running
+        last = daemon.last_state and daemon.last_state.terminated
+        return {'started_at': running.started_at if running else None, 'restart_count': daemon.restart_count,
+                'last_exit': {'finished_at': last.finished_at, 'reason': last.reason or 'Unknown',
+                              'exit_code': last.exit_code} if last else None}
+
+    def logs(self, previous):
+        try:
+            pod = self._daemon_pod()
+            if not pod:
+                raise WorkerError(status=409, reason='No daemon pod is available yet.')
+            text = self.manager.core.read_namespaced_pod_log(
+                pod.metadata.name, self.namespace, container='daemon', previous=previous,
+                timestamps=True, tail_lines=LOG_LINES, limit_bytes=LOG_BYTES, _request_timeout=5)
+        except ApiException as error:
+            if error.status in (400, 404):
+                reason = 'No previous logs are available for this pod.' if previous else 'Current logs are not available yet.'
+                raise WorkerError(status=409, reason=reason) from None
+            raise
+        except (HTTPError, UnicodeDecodeError):
+            raise WorkerError(status=503, reason='Could not read daemon logs. Try again shortly.') from None
+        return daemon_events(text or '')
+
     def terminal_pod(self):
         try:
             deployment = self._read_deployment()
@@ -216,10 +304,7 @@ class Worker:
         self._check_reset(deployment)
         if self._status(deployment) != 'Ready':
             raise WorkerError(status=409, reason='Your daemon must be running to open a terminal.')
-        pods = self.manager.core.list_namespaced_pod(
-            self.namespace, label_selector=','.join(f'{key}={value}' for key, value in self.labels.items()),
-            _request_timeout=REQUEST_TIMEOUT).items
-        ready = [pod.metadata.name for pod in pods if not pod.metadata.deletion_timestamp
+        ready = [pod.metadata.name for pod in self._pods() if not pod.metadata.deletion_timestamp
                  and any(condition.type == 'Ready' and condition.status == 'True'
                          for condition in pod.status.conditions or [])]
         if len(ready) != 1:
@@ -264,6 +349,7 @@ class Worker:
         capacity = (volume.status.capacity or {}) if volume and volume.status else {}
         status = self._status(deployment)
         return {'status': status, 'image': daemon.image,
+                'runtime': self._runtime() if status != 'Stopped' else None,
                 'images': list(dict.fromkeys([daemon.image, *self._allowed_images()])),
                 'memory_limit': limits.get('memory'), 'disk_capacity': capacity.get('storage'),
                 'memory_used': self._memory_used() if status == 'Ready' else None,
@@ -308,9 +394,7 @@ class Worker:
         deployment = self._read_deployment()
         if self._status(deployment) != 'Stopped':
             raise WorkerError(status=409, reason='Stop the daemon before deleting its volume.')
-        if self.manager.core.list_namespaced_pod(self.namespace,
-                label_selector=','.join(f'{key}={value}' for key, value in self.labels.items()),
-                _request_timeout=REQUEST_TIMEOUT).items:
+        if self._pods():
             raise WorkerError(status=409, reason='Wait for the daemon pod to exit before deleting its volume.')
         volume = self._volume()
         uid = (deployment.metadata.annotations or {}).get(RESET)

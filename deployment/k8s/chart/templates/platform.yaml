@@ -32,6 +32,9 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [list]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
   {{- if .Values.terminal.enabled }}
   - apiGroups: [""]
     resources: [pods/exec]

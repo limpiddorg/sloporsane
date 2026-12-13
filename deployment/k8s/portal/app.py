@@ -1,3 +1,4 @@
+from datetime import datetime
 import hmac
 from html import escape
 import json
@@ -50,6 +51,24 @@ class TokenLabel(BaseModel):
     expires_at: int | None
 
 
+class DaemonExit(BaseModel):
+    finished_at: datetime | None
+    reason: str
+    exit_code: int
+
+
+class DaemonRuntime(BaseModel):
+    started_at: datetime | None
+    restart_count: int
+    last_exit: DaemonExit | None
+
+
+class LogEntry(BaseModel):
+    timestamp: datetime
+    level: Literal['info', 'warning', 'error']
+    message: str
+
+
 class Dashboard(BaseModel):
     account: str
     csrf: str
@@ -59,6 +78,7 @@ class Dashboard(BaseModel):
     memory_used: str | None
     disk_capacity: str | None
     status: Literal['Stopped', 'Stopping', 'Starting', 'Ready', 'Error']
+    runtime: DaemonRuntime | None
     tokens: list[TokenLabel]
     image: str
     images: list[str]
@@ -156,7 +176,7 @@ def create_app(settings=None, workloads=None):
         policy = "frame-ancestors 'none'"
         if request.url.path == '/webapp/' and response.status_code == 200:
             policy += "; default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; form-action 'self'; base-uri 'none'"
-        elif request.url.path not in ('/', '/connection-keys', '/settings/profile', '/terminal') or response.status_code != 200:
+        elif request.url.path not in ('/', '/connection-keys', '/settings/profile', '/terminal', '/logs') or response.status_code != 200:
             policy += "; default-src 'none'; form-action 'self'; base-uri 'none'"
         response.headers.update({'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
                                  'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': policy})
@@ -278,6 +298,10 @@ def create_app(settings=None, workloads=None):
     def profile():
         return FileResponse(FRONTEND / 'settings' / 'profile.html', media_type='text/html')
 
+    @app.get('/logs', include_in_schema=False)
+    def logs_page():
+        return FileResponse(FRONTEND / 'logs.html', media_type='text/html')
+
     @app.get('/terminal', include_in_schema=False)
     def terminal_page():
         if not terminal_enabled:
@@ -355,6 +379,14 @@ def create_app(settings=None, workloads=None):
         return {'account': request.session['email'], 'csrf': request.session['csrf'],
                 'endpoint': worker.endpoint, 'worker_name': worker.name, **worker.details(),
                 'tokens': worker.tokens(), 'terminal_enabled': terminal_enabled, 'webapp_enabled': managed_web is not None}
+
+    @app.get('/api/daemon/logs', response_model=list[LogEntry],
+             responses={code: {'model': ErrorResponse} for code in (400, 401, 409, 503)})
+    def logs(request: Request, worker: Annotated[Worker, Depends(current_worker)],
+             source: Literal['current', 'previous'] = 'current'):
+        if set(request.query_params) - {'source'} or len(request.query_params.getlist('source')) > 1:
+            raise HTTPException(400, 'Only one log source is allowed.')
+        return worker.logs(previous=source == 'previous')
 
     @app.post('/actions/{action}', status_code=204, response_class=Response,
               responses={201: {'model': IssuedToken, 'description': 'Token created. Copy it now.'},

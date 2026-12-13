@@ -150,6 +150,17 @@ The local kind setup generates its own test-only certificates automatically.
   Set `images.daemonOptions` to the additional trusted image references users may
   select; `images.daemon` is always allowed. Changing the image or restarting
   interrupts active runs. Use compatible image versions for existing volumes.
+- **Logs** shows uptime, restarts, RAM (when metrics are available) and the last
+  container exit in the current pod. Overview links to **Previous** after an
+  abnormal exit. `OOMKilled` comes from Kubernetes, not an inference from exit
+  code 137. Replacing or deleting the pod resets this history.
+- `GET /api/daemon/logs?source=current` reads up to 200 lines (64 KiB) from the
+  signed-in account's `daemon` container. **Current** refreshes every five seconds
+  while visible unless paused; `source=previous` requests the last terminated
+  container if Kubernetes still retains it. The portal returns timestamped, known
+  daemon events only, not raw exceptions, tool output or conversation text. It
+  stores no log archive. Upgrade the chart with the portal image to grant its
+  namespaced `get` on `pods/log`; this does not require Terminal or `pods/exec`.
 - Set `terminal.enabled: true` to add the **Terminal** tab. This grants the
   portal namespaced `pods/exec` permission; use a dedicated namespace. The
   portal opens a non-root shell in the signed-in account's running daemon,
