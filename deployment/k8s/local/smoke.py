@@ -93,6 +93,25 @@ def check_stopped_terminal(browser):
             raise AssertionError('The terminal opened with the daemon stopped')
 
 
+def rejected(operation, code):
+    try:
+        operation()
+    except HTTPError as error:
+        assert error.code == code, error.code
+    else:
+        raise AssertionError(f'Expected HTTP {code}')
+
+
+def check_logs(browser, other_name):
+    assert 'Sos Portal | Logs' in browser.get(PORTAL + '/logs')[1]
+    assert browser.dashboard()['runtime']['started_at']
+    url = PORTAL + '/api/daemon/logs'
+    rejected(lambda: Browser().get(url), 401)
+    rejected(lambda: browser.get(f'{url}?pod={other_name}'), 400)
+    entries = json.loads(browser.get(url)[1])
+    assert 0 < len(entries) <= 200 and all(set(row) == {'timestamp', 'level', 'message'} for row in entries)
+
+
 def status(browser, expected, deadline=120):
     until = time.monotonic() + deadline
     while time.monotonic() < until:
@@ -277,6 +296,8 @@ def main():
     check_terminal(alice, alice_name, bob_name)
     check_terminal(bob, bob_name, alice_name)
     print('Terminal sessions use the signed-in account, a non-root shell and the requested size', flush=True)
+    check_logs(alice, bob_name)
+    print('Daemon logs are available only for the signed-in account', flush=True)
     alice_token_id, alice_token = issue(alice, alice_page)
     bob_token_id, bob_token = issue(bob, bob_page)
     timed_id, timed_token = issue(alice, alice_page, expires_in='7')
@@ -318,6 +339,7 @@ def main():
     alice.action(alice_page, 'stop')
     stopped = status(alice, 'Stopped')
     check_stopped_terminal(alice)
+    rejected(lambda: alice.get(PORTAL + '/api/daemon/logs'), 409)
     assert alice.dashboard()['status'] == 'Stopped'
     alice.action(stopped, 'start')
     page = status(alice, 'Ready')
@@ -357,14 +379,6 @@ def main():
 def check_managed_web(alice, bob, session_id):
     import re
     import uuid
-
-    def rejected(operation, code):
-        try:
-            operation()
-        except HTTPError as error:
-            assert error.code == code, error.code
-        else:
-            raise AssertionError(f'Expected HTTP {code}')
 
     assert Browser().get(PORTAL + '/webapp/')[0].endswith('/?open=webapp')
     rejected(lambda: Browser().get(PORTAL + '/assets/not-authorized.js'), 401)

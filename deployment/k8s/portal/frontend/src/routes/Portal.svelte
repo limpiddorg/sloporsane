@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte';
+  import LogsPanel from './LogsPanel.svelte';
   import TerminalPanel from './TerminalPanel.svelte';
   import './portal.css';
 
@@ -7,7 +8,7 @@
   let isHome = $derived(section === 'home');
   let isProfile = $derived(section === 'profile');
   let isTerminal = $derived(section === 'terminal');
-  let pageName = $derived(isHome ? 'Overview' : isProfile ? 'Profile' : isTerminal ? 'Terminal' : 'Connection');
+  let pageName = $derived({ home: 'Overview', profile: 'Profile', terminal: 'Terminal', keys: 'Connection', logs: 'Logs' }[section]);
   let helpMenu = $state();
   let settingsMenu = $state();
   const fishShapes = [
@@ -76,6 +77,7 @@
   let selectedImage = $state('');
   let copyTimer;
   let status = $derived(dashboard?.status);
+  let lastExit = $derived(dashboard?.runtime?.last_exit);
   let terminalPage = $derived(isTerminal && dashboard?.terminal_enabled);
   let locked = $derived(dashboard?.reset_pending || dashboard?.volume === 'Deleting');
 
@@ -298,6 +300,7 @@
         <a href="/" data-sveltekit-reload={isTerminal || undefined} aria-current={isHome ? 'page' : undefined}>Overview</a>
         <a href="/connection-keys" data-sveltekit-reload={isTerminal || undefined} aria-current={section === 'keys' ? 'page' : undefined}>Connection</a>
         {#if dashboard.terminal_enabled}<a href="/terminal" data-sveltekit-reload aria-current={isTerminal ? 'page' : undefined}>Terminal</a>{/if}
+        <a href="/logs" data-sveltekit-reload={isTerminal || undefined} aria-current={section === 'logs' ? 'page' : undefined}>Logs</a>
         {#if dashboard.webapp_enabled}<a href="/webapp/" target="_blank" rel="noopener"><span aria-hidden="true">↳</span> Open webapp</a>{/if}
       </nav>
       <nav class="sidebar-tools" aria-label="Help and settings">
@@ -376,6 +379,12 @@
             </dl>
           </div>
         </div>
+        {#if lastExit && (lastExit.exit_code !== 0 || lastExit.reason === 'OOMKilled')}
+          <div class="notice error" role="status">
+            {lastExit.reason === 'OOMKilled' ? 'The daemon ran out of memory (OOMKilled).' : `The daemon stopped unexpectedly (${lastExit.reason}, exit ${lastExit.exit_code}).`}
+            <a href="/logs?source=previous">View previous logs</a>
+          </div>
+        {/if}
         <div class="actions daemon-actions">
           {#if status === 'Stopped' || status === 'Stopping'}
             <button class="button daemon-power" disabled={!!busy || locked || status === 'Stopping'} onclick={() => action('start')}>
@@ -438,6 +447,10 @@
       </section>
       {:else if isTerminal}
       <p class="notice">The terminal is not enabled on this portal.</p>
+      {:else if section === 'logs'}
+      {#key dashboard.worker_name}
+        <LogsPanel {dashboard} {capacity} {check} />
+      {/key}
       {:else}
       {#snippet copyIcon(done)}
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
