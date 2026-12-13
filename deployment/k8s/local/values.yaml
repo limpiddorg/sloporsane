@@ -3,6 +3,8 @@ daemonDomain: workers.sos.test
 publicPort: 18443
 terminal:
   enabled: true
+sessionRecovery:
+  enabled: true
 webapp:
   enabled: true
   tlsSecret: sos-test-web-tls

@@ -126,6 +126,12 @@ class Worker:
             if error.status != 409:
                 raise
 
+    def _recovery_env(self):
+        # A pod replacement keeps the Deployment template. Only an explicit
+        # Start after Stop gets a fresh epoch, even if the old pod was killed.
+        enabled = self.settings.get('SESSION_RECOVERY_ENABLED') == 'true'
+        return {'name': 'SOS_SESSION_RECOVERY_EPOCH', 'value': secrets.token_hex(16) if enabled else ''}
+
     def deployment(self, metadata):
         sandbox = {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True,
                    'capabilities': {'drop': ['ALL']}}
@@ -138,6 +144,7 @@ class Worker:
                                     'seccompProfile': {'type': 'RuntimeDefault'}},
                 'containers': [
                     {'name': 'daemon', 'image': self.settings['DAEMON_IMAGE'], 'imagePullPolicy': self.settings['IMAGE_PULL_POLICY'],
+                     'env': [self._recovery_env()],
                      'securityContext': sandbox, 'resources': json.loads(self.settings['DAEMON_RESOURCES']),
                      'volumeMounts': [{'name': 'data', 'mountPath': '/data'}, {'name': 'tmp', 'mountPath': '/tmp'},
                                       {'name': 'digests', 'mountPath': '/var/run/sos-tokens', 'readOnly': True}],
@@ -163,7 +170,7 @@ class Worker:
         sandbox = {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL']}}
         daemon, relay = pod['containers'][:2]
         socket_mount = {'name': 'web-socket', 'mountPath': '/run/sos-daemon'}
-        daemon['env'] = [{'name': 'SOS_MANAGED_SOCKET', 'value': '/run/sos-daemon/sosd.sock'}]
+        daemon['env'].append({'name': 'SOS_MANAGED_SOCKET', 'value': '/run/sos-daemon/sosd.sock'})
         daemon['volumeMounts'].append(socket_mount)
         daemon['readinessProbe']['exec']['command'][-1] = '/run/sos-daemon/sosd.sock'
         relay['volumeMounts'].extend([
@@ -192,6 +199,8 @@ class Worker:
             template = self.deployment({'labels': self.labels})['spec']['template']
             template['spec']['containers'][0]['image'] = next(c.image for c in deployment.spec.template.spec.containers if c.name == 'daemon')
             spec['template'] = template
+        elif running and not deployment.spec.replicas:
+            spec['template'] = {'spec': {'containers': [{'name': 'daemon', 'env': [self._recovery_env()]}]}}
         self._patch(deployment, spec=spec)
 
     def _read_deployment(self):

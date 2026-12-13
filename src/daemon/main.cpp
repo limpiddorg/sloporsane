@@ -217,6 +217,20 @@ int main(int argc, char* argv[]) {
             }
             stop();
         };
+        // The worker template survives restarts but not an explicit Stop/Start.
+        // Reserve interrupted sessions before accepting competing attachments.
+        if (const auto* epoch = std::getenv("SOS_SESSION_RECOVERY_EPOCH"); persistent && epoch && *epoch) {
+            for (const auto& turn : registry.takeInterruptedTurns(epoch)) {
+                auto context = std::make_shared<Integration>(io, std::unique_ptr<MessageChannel>{}, registry,
+                    SessionTitleGenerator{}, Integration::ReasoningEffortsLoader{}, IntegrationHealthSettings{}, providers,
+                    CompactionService::ProviderFactory{}, Integration::BtwProviderFactory{}, mcps, remoteWorkspace);
+                registry.retainExecution(context);
+                asio::co_spawn(io, context->run(turn), [context, id = turn.sessionId](std::exception_ptr error) {
+                    if (error) std::cerr << "[sosd] Background execution failed for session " << id << '\n';
+                    context->close();
+                });
+            }
+        }
         asio::co_spawn(io, acceptConnections(io, server, registry, connections, initialIdle, stopping, providers, mcps,
              nextId, remoteWorkspace), listenerFinished);
         if (remote) asio::co_spawn(io, acceptConnections(io, *remote, registry, connections, initialIdle, stopping,

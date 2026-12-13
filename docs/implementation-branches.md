@@ -138,8 +138,10 @@ snapshot blobs and have a binary notice/patch rather than a text-code view.
 Version-1 unfinished runs retain a combined boundary for whole-step resumption;
 completed historical reviews remain readable.
 
-Restart never automatically reruns an unfinished step. Resume is explicit and
-preserves the original diff boundary across attempts. If a crashed file mutation
+By default, resuming an unfinished step after a restart is explicit. With
+[daemon startup recovery](remote-daemon.md) enabled, construction interrupted
+mid-turn can continue once without a client. Both paths preserve the original
+diff boundary and still require human validation. If a crashed file mutation
 has no verified outcome, resumption is blocked rather than inventing review evidence.
 Existing unrelated edits are part of the initial snapshot and are not shown as new
 construction. Filesystem changes concurrent with construction are not attributed to

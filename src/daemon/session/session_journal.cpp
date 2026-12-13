@@ -1,6 +1,7 @@
 #include "session_journal.hpp"
 #include <agent-runtime/conversation/messages/message_json.hpp>
 #include <fstream>
+#include <utility>
 
 namespace {
 using Json = nlohmann::json;
@@ -259,7 +260,11 @@ void SessionJournal::insert(const std::vector<Message>& messages, std::uint64_t 
 
 void SessionJournal::storeInfo(const SessionInfo& info) {
     Statement statement(db, "INSERT INTO session_info VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET data=excluded.data");
-    statement.bind(1, Json(info).dump());
+    Json data = info;
+    if (const auto& recovery = info.recovery)
+        data["recovery"] = {{"epoch", recovery->epoch}, {"turn", recovery->turn},
+            {"construction", recovery->construction}, {"waiting", recovery->waiting}};
+    statement.bind(1, data.dump());
     statement.step();
 }
 
@@ -290,7 +295,22 @@ void SessionJournal::save(const std::vector<Message>& messages, const SessionInf
 std::optional<SessionInfo> SessionJournal::info() const {
     Statement statement(db, "SELECT data FROM session_info WHERE singleton=1");
     if (!statement.step()) return std::nullopt;
-    return Json::parse(statement.text(0)).get<SessionInfo>();
+    const auto data = Json::parse(statement.text(0));
+    auto info = data.get<SessionInfo>();
+    if (const auto it = data.find("recovery"); it != data.end())
+        info.recovery = TurnRecovery{it->at("epoch"), it->at("turn"), it->at("construction"), it->at("waiting")};
+    return info;
+}
+std::optional<TurnRecovery> SessionJournal::takeRecovery() {
+    // Consume before loading an agent. A second crash must not keep starting
+    // the same turn, even if it happens during context preparation.
+    SessionDatabase::Transaction transaction(db);
+    auto stored = info();
+    if (!stored || !stored->recovery || stored->id != directory.filename()) return {};
+    auto recovery = std::exchange(stored->recovery, std::nullopt);
+    storeInfo(*stored);
+    transaction.commit();
+    return recovery;
 }
 void SessionJournal::publishInfo() const {
     const auto metadata = info();

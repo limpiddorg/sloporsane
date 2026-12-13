@@ -201,6 +201,7 @@ spec:
             - {name: PUBLIC_PORT, value: {{ .Values.publicPort | quote }}}
             - {name: DAEMON_IMAGE, value: {{ .Values.images.daemon | quote }}}
             - {name: TERMINAL_ENABLED, value: {{ .Values.terminal.enabled | toString | quote }}}
+            - {name: SESSION_RECOVERY_ENABLED, value: {{ .Values.sessionRecovery.enabled | toString | quote }}}
             - {name: DAEMON_IMAGE_OPTIONS, value: {{ .Values.images.daemonOptions | toJson | quote }}}
             - {name: RELAY_IMAGE, value: {{ .Values.images.relay | quote }}}
             - {name: IMAGE_PULL_POLICY, value: {{ .Values.images.pullPolicy | quote }}}

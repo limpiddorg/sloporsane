@@ -13,6 +13,7 @@ public:
     explicit TurnFiles(std::filesystem::path directory, Policy policy = Policy::GitSnapshot);
     TurnSnapshot prepare(const std::filesystem::path& workspace, const std::filesystem::path& authorizedRoot);
     std::int64_t begin(TurnSnapshot snapshot);
+    void resumeDiscussion(TurnSnapshot snapshot);
     void mutate(const std::vector<std::filesystem::path>& paths, const std::function<void()>& action,
         const std::function<void(const TurnSnapshot&)>& captured = {});
     void finish();

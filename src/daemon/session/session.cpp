@@ -520,7 +520,23 @@ GenerationMetadata Session::executionGeneration() const {
             std::chrono::steady_clock::now() - executionStartedAt).count());
     return generation;
 }
-void Session::cancel() { if (agentReady()) state.discussionAgent->cancel(); }
+void Session::cancel(bool restarting) {
+    if (agentReady()) state.discussionAgent->cancel();
+    this->restarting = restarting && state.info.recovery && !state.info.recovery->waiting;
+    if (!this->restarting && state.info.recovery) {
+        state.info.recovery.reset();
+        // Closing must still drain the worker after a storage failure.
+        try { save(false); }
+        catch (const std::exception&) { std::cerr << "Cannot persist cancellation for session " << state.info.id << '\n'; }
+    }
+}
+
+void Session::setWaitingForInput(bool waiting) {
+    if (!state.info.recovery || state.info.recovery->waiting == waiting) return;
+    state.info.recovery->waiting = waiting;
+    try { save(false); }
+    catch (...) { cancel(); throw; }
+}
 void Session::setPermissionHandler(ToolPermissionHandler handler, const std::filesystem::path& root) {
     permissionHandler = std::move(handler);
     permissionRoot = root;
@@ -646,43 +662,21 @@ void Session::applySelection(const ProviderSelection& selection, std::unique_ptr
     save();
 }
 
-void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chrono::steady_clock::time_point startedAt,
-    std::vector<Image> images, std::vector<LoadedSkill> loadedSkills, bool saneRequest, bool implementationRequest,
-    ImplementationPhase phase) {
-    if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
-    if (!state.info.activeImplementationId.empty()) throw std::logic_error("Freeze the implementation branch before continuing Discussion");
-    if (!state.info.discussionId.empty() && (mode != ExecutionMode::SANE || saneRequest))
-        throw std::logic_error("Implementation planning requires Sane mode and cannot request a new objective");
-    if (implementationRequest && (state.info.discussionId.empty() || saneRequest || mode != ExecutionMode::SANE || !loadedSkills.empty() || !images.empty()))
-        throw std::logic_error("Implementation plan requests require an active Sane Implement conversation");
-    if (phase != ImplementationPhase::PLANNING && (state.info.discussionId.empty() ||
-        mode != ExecutionMode::SANE || saneRequest || implementationRequest || !loadedSkills.empty()))
-        throw std::logic_error("Execution and review phases require an active Sane Implement conversation");
-    if (executing) throw std::logic_error("Session is already executing");
-    if (text.find_first_not_of(" \r\n\t") == std::string::npos && images.empty()) throw std::invalid_argument("Message must not be empty");
-    validateImages(images);
-    ensureAgent();
-    const bool objectivePlanning = mode == ExecutionMode::SANE && state.info.discussionId.empty();
+std::string Session::configureTurnTools(ExecutionMode mode, ImplementationPhase phase) {
+    saneTurn = mode == ExecutionMode::SANE && state.info.discussionId.empty();
+    implementationTurn = !state.info.discussionId.empty() && phase == ImplementationPhase::PLANNING;
+    constructionTurn = phase == ImplementationPhase::EXECUTION;
+    completedImplementation.reset();
+    submittedImplementationPlan.reset();
+    finalizedImplementationPlan.reset();
     const auto objective = latestObjectivePlan();
     std::string objectiveText;
     if (objective) for (const auto& part : objective->content)
         if (const auto* content = std::get_if<TextContent>(&part)) objectiveText += content->text;
-    state.discussionAgent->setSanePlanning(objectivePlanning, objectiveText,
-        objective ? objective->objectiveStack.value_or("") : "");
-    const bool implementationPlanning = !state.info.discussionId.empty() && phase == ImplementationPhase::PLANNING;
-    state.discussionAgent->setImplementationPlanning(implementationPlanning);
+    const auto stack = objective ? objective->objectiveStack.value_or("") : "";
+    state.discussionAgent->setSanePlanning(saneTurn, objectiveText, stack);
+    state.discussionAgent->setImplementationPlanning(implementationTurn);
     state.discussionAgent->setBashPromptAvailable(state.info.discussionId.empty());
-    constructionTurn = phase == ImplementationPhase::EXECUTION;
-    completedImplementation.reset();
-    if (!preparedTurn) {
-        turnFiles = std::make_shared<TurnFiles>(directory, undoPolicy(mode, phase));
-        preparedTurn = turnFiles->prepare(state.info.executionDirectory(), permissionRoot);
-    }
-    preparedTurn->start = messageCount();
-    preparedTurn->modeBefore = executionModeName(state.info.mode);
-    preparedTurn->modeAfter = executionModeName(mode);
-    const auto turnId = turnFiles->begin(std::move(*preparedTurn));
-    preparedTurn.reset();
     if (constructionTurn && implementationProgress)
         implementationProgress({{"status", "activate"}}, turnFiles->boundary());
     state.discussionAgent->setImplementationExecution(constructionTurn, implementationInspector,
@@ -699,6 +693,62 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
                 capture({{"status", "mutation"}, {"paths", orderedPaths}, {"explanation", explanation}}, snapshot);
             }) : std::function<void(const TurnSnapshot&)>{});
         });
+    return saneTurn ? nlohmann::json{{"plan", objectiveText}, {"stack", stack}}.dump() : "";
+}
+
+void Session::continueTurn() {
+    const auto mode = state.info.mode;
+    if (executing || state.info.frozen || !state.info.activeImplementationId.empty() ||
+        (!state.info.discussionId.empty() && mode != ExecutionMode::SANE))
+        throw std::logic_error("Cannot continue this turn");
+    ensureAgent();
+    turnFiles = std::make_shared<TurnFiles>(directory, undoPolicy(mode, ImplementationPhase::PLANNING));
+    auto snapshot = latestSnapshot().value();
+    const auto start = snapshot.start;
+    turnFiles->resumeDiscussion(std::move(snapshot));
+    configureTurnTools(mode, ImplementationPhase::PLANNING);
+    if (implementationTurn) {
+        // A submission is only a candidate until this same turn finishes successfully.
+        const auto& summaries = journal->summaries();
+        auto read = journal->reader({}, false);
+        for (auto i = summaries.size(); i > start && !submittedImplementationPlan; --i)
+            if (summaries[i - 1].role == MessageRole::TOOL) captureSubmittedPlans({read(i - 1)});
+    }
+    prepareApprovedReplay();
+    state.discussionAgent->append(Message{"restart_" + state.info.id + "_" + std::to_string(messageCount()),
+        MessageRole::SYSTEM, {TextContent{
+            "The daemon restarted during this turn. Continue the existing user request from the saved results. "
+            "Interrupted tools may already have had effects. Check the current state before proceeding; "
+            "never blindly repeat a command or assume an approval. Ask if the outcome cannot be verified."}}});
+    runAgent(std::chrono::steady_clock::now());
+}
+
+void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chrono::steady_clock::time_point startedAt,
+    std::vector<Image> images, std::vector<LoadedSkill> loadedSkills, bool saneRequest, bool implementationRequest,
+    ImplementationPhase phase, const std::string& recoveryEpoch) {
+    if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
+    if (!state.info.activeImplementationId.empty()) throw std::logic_error("Freeze the implementation branch before continuing Discussion");
+    if (!state.info.discussionId.empty() && (mode != ExecutionMode::SANE || saneRequest))
+        throw std::logic_error("Implementation planning requires Sane mode and cannot request a new objective");
+    if (implementationRequest && (state.info.discussionId.empty() || saneRequest || mode != ExecutionMode::SANE || !loadedSkills.empty() || !images.empty()))
+        throw std::logic_error("Implementation plan requests require an active Sane Implement conversation");
+    if (phase != ImplementationPhase::PLANNING && (state.info.discussionId.empty() ||
+        mode != ExecutionMode::SANE || saneRequest || implementationRequest || !loadedSkills.empty()))
+        throw std::logic_error("Execution and review phases require an active Sane Implement conversation");
+    if (executing) throw std::logic_error("Session is already executing");
+    if (text.find_first_not_of(" \r\n\t") == std::string::npos && images.empty()) throw std::invalid_argument("Message must not be empty");
+    validateImages(images);
+    ensureAgent();
+    if (!preparedTurn) {
+        turnFiles = std::make_shared<TurnFiles>(directory, undoPolicy(mode, phase));
+        preparedTurn = turnFiles->prepare(state.info.executionDirectory(), permissionRoot);
+    }
+    preparedTurn->start = messageCount();
+    preparedTurn->modeBefore = executionModeName(state.info.mode);
+    preparedTurn->modeAfter = executionModeName(mode);
+    const auto turnId = turnFiles->begin(std::move(*preparedTurn));
+    preparedTurn.reset();
+    const auto objective = configureTurnTools(mode, phase);
     announceMode(mode);
     // Reassert phase authority after resume or compaction, overriding stale announcements.
     if (!state.info.discussionId.empty())
@@ -707,10 +757,6 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
     announceManualApprovals();
     prepareApprovedReplay();
     const auto index = messageCount() + 1;
-    saneTurn = objectivePlanning;
-    implementationTurn = implementationPlanning;
-    submittedImplementationPlan.reset();
-    finalizedImplementationPlan.reset();
     Message message{"user_" + state.info.id + "_" + std::to_string(index) + "_" + std::to_string(turnId), MessageRole::USER, {TextContent{text}}};
     message.userMetadata = UserMessageMetadata{executionModeName(mode), saneRequest, implementationRequest};
     if (implementationRequest) message.providerText =
@@ -739,14 +785,14 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
         "(for example, a windowing or ML framework), not an exhaustive dependency list. "
         "For a feature in an existing codebase with no meaningful new stack choices, omit stack or leave it empty. "
         "The UI supplies the Objective Plan and Stack headings. Do not repeat the submitted plan after calling the tool.";
-    if (implementationPlanning && !implementationRequest) {
+    if (implementationTurn && !implementationRequest) {
         message.providerText = text +
             "\n\nThis conversation maintains the Implementation Plan alongside chat. When a complete plan or revision is ready, "
             "publish it in English with submit_implementation_plan in this turn, even when the user writes in another language. Do not write the plan only in chat or ask the user "
             "to restart planning. Discuss unresolved decisions first; publication does not authorize execution. "
             "The UI renders the submitted plan; keep the chat response concise and do not repeat it.";
     }
-    if (objectivePlanning) {
+    if (saneTurn) {
         message.providerText = message.providerText.value_or(text) +
             "\n\nSane discussion maintains a live Objective Plan alongside chat. Update it only when useful and fully ready to use, "
             "with submit_objective_plan (full replacement) or patch_objective_plan (exact targeted replacements). Write all plan and stack content in English, even when the user writes in another language. "
@@ -755,16 +801,25 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
             "A chat-only feature list does not update the plan panel. Do not wait for a ritual confirmation before publishing a usable proposal; publication neither accepts it nor starts implementation. "
             "Choose straightforward technical details yourself. If an important product direction is genuinely unresolved, ask before publishing. Keep chat concise and do not duplicate the submitted plan. "
             "The user may start Implementation planning from any displayed version; browsing history does not change your current plan. "
-            "Current Objective Plan (JSON data):\n" + nlohmann::json{{"plan", objectiveText},
-                {"stack", objective ? objective->objectiveStack.value_or("") : ""}}.dump();
+            "Current Objective Plan (JSON data):\n" + objective;
     }
     message.images = std::move(images);
     if (!loadedSkills.empty()) {
         message.providerText = skillRequest(loadedSkills);
         for (const auto& skill : loadedSkills) message.userMetadata->invokedSkills.push_back(skill.invocation.name);
     }
-    state.discussionAgent->append(message);
-    appendSkillCalls(message.id, loadedSkills);
+    if (!recoveryEpoch.empty()) state.info.recovery = TurnRecovery{recoveryEpoch, turnId, constructionTurn};
+    try {
+        state.discussionAgent->append(message);
+        appendSkillCalls(message.id, loadedSkills);
+        runAgent(startedAt);
+    } catch (...) {
+        cancel();
+        throw;
+    }
+}
+
+void Session::runAgent(std::chrono::steady_clock::time_point startedAt) {
     executionReasoning = state.info.reasoning;
     prepareAutomaticCompaction();
     executionStartedAt = startedAt;
@@ -806,11 +861,15 @@ std::optional<Message> Session::record(const AgentEvent& event) {
     captureSubmittedPlans(event.messages);
     if (event.type == AgentEventType::EXECUTION_COMPLETED) appendFinalizedPlans();
     std::optional<Message> outcome;
+    const bool suspended = restarting && event.type == AgentEventType::EXECUTION_CANCELLED;
+    // A final answer can be durable before its separate terminal notification.
+    if ((!suspended && event.isTerminal()) || std::ranges::any_of(event.messages,
+        [](const auto& message) { return message.metadata.has_value(); })) state.info.recovery.reset();
     if (event.isTerminal()) {
         if (event.type != AgentEventType::EXECUTION_COMPLETED) {
             completedImplementation.reset();
             // Construction already persists its outcome in the implementation run.
-            if (executing && !constructionTurn) {
+            if (executing && !constructionTurn && !suspended) {
                 outcome = Message{"turn_outcome_" + state.info.id + "_" + std::to_string(messageCount() + pending.size()),
                     MessageRole::SYSTEM, {}, event.metadata};
                 outcome->turnOutcome = TurnOutcome{event.type == AgentEventType::EXECUTION_CANCELLED
@@ -823,7 +882,12 @@ std::optional<Message> Session::record(const AgentEvent& event) {
         submittedImplementationPlan.reset();
     }
     if (pendingSelection) state.info.providerContextStart = messageCount() + pending.size();
-    save(false);
+    try { save(false); }
+    catch (...) {
+        if (event.persisted) event.persisted->set_exception(std::current_exception());
+        throw;
+    }
+    if (event.persisted) event.persisted->set_value();
     return outcome;
 }
 
