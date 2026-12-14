@@ -6234,6 +6234,10 @@ TEST_F(SessionTest, SetsCachedReasoningBeforeCreationAndPersistsSelectionForFoll
                 break;
             }
         }
+        co_await client.send({{"type", "session.new"}});
+        const auto fresh = co_await client.receive();
+        EXPECT_EQ(fresh->at("type"), "session.reset");
+        EXPECT_EQ(fresh->at("info").at("reasoning"), selected);
         client.close();
     }, asio::use_future);
     io.run_for(std::chrono::seconds(3));
