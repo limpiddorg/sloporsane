@@ -22,20 +22,55 @@ function workspacePath(value: string) {
     return path;
   } catch { return; }
 }
-const conversation = new MarkdownIt(markdown.options);
-conversation.validateLink = value => markdown.validateLink(value) || !!workspacePath(value);
-conversation.renderer.rules.image = markdown.renderer.rules.image;
-conversation.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
-  const token = tokens[index];
-  const path = workspacePath(token.attrGet('href') ?? '');
-  if (path) {
-    token.attrSet('href', env.files + path.split('/').map(encodeURIComponent).join('/'));
-    token.attrSet('title', `Open current workspace file: ${path}`);
-  }
-  return markdown.renderer.rules.link_open!(tokens, index, options, env, renderer);
-};
-export function renderMarkdown(text: string, files?: string): string {
-  return files ? conversation.render(text, { files }) : markdown.render(text);
+const imagePath = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
+const imageIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>';
+function fileUrl(files: string, path: string) {
+  return files + path.split('/').map(encodeURIComponent).join('/');
+}
+function imageOpen(path: string, files?: string) {
+  const escaped = markdown.utils.escapeHtml(path);
+  const tag = files ? `a target="_blank" rel="noopener noreferrer" href="${markdown.utils.escapeHtml(fileUrl(files, path))}"` : 'button type="button"';
+  return `<${tag} data-workspace-image="${escaped}" title="View current workspace image: ${escaped}">${imageIcon}`;
+}
+function conversationMarkdown(imagesOnly: boolean) {
+  const parser = new MarkdownIt(markdown.options);
+  parser.validateLink = value => {
+    const path = workspacePath(value);
+    return path ? !imagesOnly || imagePath.test(path) : markdown.validateLink(value);
+  };
+  parser.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
+    const token = tokens[index];
+    const path = workspacePath(token.attrGet('href') ?? '');
+    env.inLink = true;
+    if (path && imagePath.test(path)) {
+      env.imageButton = !env.files;
+      return imageOpen(path, env.files);
+    }
+    if (path) {
+      token.attrSet('href', fileUrl(env.files, path));
+      token.attrSet('title', `Open current workspace file: ${path}`);
+    }
+    return markdown.renderer.rules.link_open!(tokens, index, options, env, renderer);
+  };
+  parser.renderer.rules.link_close = (_tokens, _index, _options, env) => {
+    const close = env.imageButton ? '</button>' : '</a>';
+    env.inLink = env.imageButton = false;
+    return close;
+  };
+  parser.renderer.rules.image = (tokens, index, options, env, renderer) => {
+    const token = tokens[index];
+    const path = workspacePath(token.attrGet('src') ?? '');
+    // An image inside a Markdown link is its label, not a second interactive control.
+    if (env.inLink || !path || !imagePath.test(path)) return markdown.renderer.rules.image!(tokens, index, options, env, renderer);
+    return imageOpen(path, env.files) + markdown.utils.escapeHtml(token.content || path.split('/').at(-1)!) + (env.files ? '</a>' : '</button>');
+  };
+  return parser;
+}
+const conversation = conversationMarkdown(false);
+const portal = conversationMarkdown(true);
+export function renderMarkdown(text: string, workspace?: { files?: string }): string {
+  if (!workspace) return markdown.render(text);
+  return (workspace.files ? conversation : portal).render(text, { files: workspace.files });
 }
 export function plainMarkdown(text: string): string {
   return markdown.parse(text, {}).filter(token => ['inline', 'fence', 'code_block'].includes(token.type)).map(token =>

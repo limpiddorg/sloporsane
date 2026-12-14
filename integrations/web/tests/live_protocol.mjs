@@ -322,6 +322,22 @@ function navigationConnection(t) {
   return { connection, sent };
 }
 
+test('image bytes and preview failures reach only the matching viewer', async t => {
+  const { connection, sent } = navigationConnection(t);
+  const events = [];
+  connection.subscribe(event => events.push(event));
+  const first = connection.request('workspace.image', { path: 'one.png' });
+  const second = connection.request('workspace.image', { path: 'two.jpg' });
+  const image = { type: 'workspace.image', requestId: sent[1].requestId, mime: 'image/jpeg', data: 'YWJj' };
+  connection.receive(image);
+  assert.deepEqual(await second, image);
+  connection.receive({ type: 'request.failed', requestId: sent[0].requestId, error: 'Image unavailable' });
+  await assert.rejects(first, /Image unavailable/);
+  connection.receive(image);
+  assert.deepEqual(events, []);
+  assert.equal(connection.state.error, '');
+});
+
 test('Bash prompts restore metadata and clear only on their own acknowledged reply', async t => {
   const { connection, sent } = navigationConnection(t);
   const prompt = { type: 'bash_prompt.requested', sessionId: 's', questionId: 'q',

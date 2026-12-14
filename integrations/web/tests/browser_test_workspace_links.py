@@ -19,7 +19,14 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
         project = work / 'project'
         project.mkdir()
         (project / 'build-ai').mkdir()
-        (project / 'build-ai/wake.gif').write_bytes(base64.b64decode('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='))
+        gif_bytes = base64.b64decode('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==')
+        (project / 'build-ai/wake.gif').write_bytes(gif_bytes)
+        (project / 'diagram.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" '
+                                            'onload="window.previewRan=true"><rect width="40" height="20"/></svg>')
+        (project / 'linked.gif').symlink_to(project / 'build-ai/wake.gif')
+        (project / 'broken.png').write_text('Not an image')
+        with (project / 'large.png').open('wb') as file:
+            file.truncate(10 * 1024 * 1024 + 1)
         (project / 'private').symlink_to(work)
         (project / 'linked').symlink_to(work / 'outside')
         (work / 'outside').write_text('Outside')
@@ -29,8 +36,12 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
         (project / 'archive.dat').write_bytes(binary)
         answer = ('[Voir le sillage](build-ai/wake.gif) [Text](./notes%20%C3%A9.txt) [Empty](empty) '
                   '[File](linked) [Directory](private/outside) [HTML](test.html) [Download](archive.dat) '
-                  '[Invalid](../outside) [Absolute](/outside) [Scheme](file:///outside) ![Hidden](build-ai/wake.gif) '
-                  '[Encoded](%2e%2e/outside) [Script](javascript:alert) [External](https://example.org/doc)')
+                  '[Invalid](../outside.png) [Absolute](/outside.png) [Scheme](file:///outside.png) ![Another](./test%20%C3%A9.GIF) '
+                  '![Remote](https://example.org/remote.png) [Symlink](linked.gif) [Broken](broken.png) [Large](large.png) '
+                  '[Encoded](%2e%2e/outside) [Script](javascript:alert) [External](https://example.org/doc) '
+                  '![Diagram](diagram.svg)')
+        paragraph = ('A longer reply to exercise the reading position. ' * 60) + '\n\n'
+        answer = paragraph + answer + '\n\n' + paragraph
 
         async def generate(request):
             body = await request.json()
@@ -58,30 +69,83 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(browser.close)
         page = await browser.new_page()
         requests = []
-        page.context.on('request', lambda request: requests.append(request.url) if '/workspace-file/' in request.url else None)
+        previews = []
+        page.on('websocket', lambda socket: socket.on('framesent', lambda data: previews.append(data) if json.loads(data)['type'] == 'workspace.image' else None))
+        page.context.on('request', lambda request: requests.append(request.url) if '/workspace-file/' in request.url or request.url.endswith('remote.png') else None)
         await page.goto(server.public_url)
         draft = page.get_by_label('Discussion draft', exact=True)
         await expect(draft).to_be_enabled()
         await draft.fill('Show me the files')
         await draft.press('Enter')
         links = page.locator('.conversation .rich-content a')
-        await expect(links).to_have_count(8, timeout=10000)
+        await expect(links).to_have_count(13, timeout=10000)
         external = page.get_by_role('link', name='External', exact=True)
         await expect(external).to_have_attribute('href', 'https://example.org/doc')
         await expect(external).to_have_attribute('rel', 'noopener noreferrer')
         self.assertEqual(requests, [])
+        self.assertEqual(previews, [])
         self.assertEqual(await page.locator('.conversation img').count(), 0)
 
-        async def open_link(label):
-            async with page.expect_popup(timeout=5000) as popup:
-                await page.get_by_role('link', name=label, exact=True).click(timeout=5000)
+        async def open_link(label, modifiers=None):
+            async with page.context.expect_page(timeout=5000) as popup:
+                await page.get_by_role('link', name=label, exact=True).click(timeout=5000, modifiers=modifiers)
             tab = await popup.value
             await tab.wait_for_load_state()
             self.assertTrue(tab.url.startswith(server.public_url + '/workspace-file/'))
             self.assertTrue(await tab.evaluate('window.opener === null'))
             return tab
 
-        gif = await open_link('Voir le sillage')
+        await draft.fill('Keep this draft')
+        trigger = page.get_by_role('link', name='Voir le sillage')
+        await trigger.click()
+        viewer = page.get_by_role('region', name='Image preview')
+        await expect(viewer.get_by_alt_text('wake.gif')).to_be_visible()
+        self.assertEqual(len(previews), 1)
+        self.assertEqual(requests, [])
+        self.assertEqual(len(page.context.pages), 1)
+        self.assertLess((await draft.bounding_box())['x'], (await viewer.bounding_box())['x'])
+        handle = page.get_by_role('button', name='Resize image viewer')
+        before = (await viewer.bounding_box())['width']
+        await handle.press('ArrowLeft')
+        self.assertGreater((await viewer.bounding_box())['width'], before)
+        image = viewer.locator('img')
+        await expect(page.get_by_role('link', name='Download image')).to_be_visible()
+        await viewer.hover()
+        await page.mouse.wheel(0, -100)
+        await page.wait_for_function('document.querySelector(".image-dock img").style.transform.includes("scale(1.2)")')
+        initial = await image.bounding_box()
+        await page.mouse.down()
+        await page.mouse.move(initial['x'] + initial['width'] * .6, initial['y'] + initial['height'] * .6)
+        await page.mouse.up()
+        self.assertNotEqual(await image.bounding_box(), initial)
+
+        # A new click reads the current contents; downloading keeps the displayed bytes.
+        second = gif_bytes + bytes(524288)
+        (project / 'test é.GIF').write_bytes(second)
+        another = page.get_by_role('link', name='Another')
+        await another.press('Enter')
+        await expect(viewer.get_by_alt_text('test é.GIF')).to_be_visible()
+        await expect(page.get_by_role('link', name='Download image')).to_be_visible()
+        await expect(page.locator('.image-dock')).to_have_count(1)
+        self.assertEqual((await viewer.bounding_box())['width'], before + 8)
+        (project / 'test é.GIF').unlink()
+        async with page.expect_download() as downloaded:
+            await page.get_by_role('link', name='Download image').click()
+        saved = await downloaded.value
+        self.assertEqual(saved.suggested_filename, 'test é.GIF')
+        self.assertEqual((await saved.path()).read_bytes(), second)
+        await page.keyboard.press('Escape')
+        await expect(viewer).to_have_count(0)
+        await expect(another).to_be_focused()
+        await expect(draft).to_have_value('Keep this draft')
+        for label in ('Another', 'Broken', 'Symlink', 'Large'):
+            await page.get_by_role('link', name=label, exact=True).click()
+            await expect(viewer.get_by_role('alert')).to_be_visible()
+            await expect(page.get_by_role('link', name='Download image')).to_have_count(0)
+            await page.get_by_role('button', name='Close image viewer').click()
+            await expect(page.get_by_role('alert')).to_have_count(0)
+
+        gif = await open_link('Voir le sillage', ['ControlOrMeta'])
         self.assertEqual(await gif.evaluate('document.contentType'), 'image/gif')
         self.assertEqual(await gif.locator('img').evaluate('img => img.naturalWidth'), 1)
         self.assertEqual((await page.request.get(gif.url)).status, 403)
@@ -101,8 +165,57 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
         # A reloaded tab gets fresh links, not permanent public file URLs.
         page.on('dialog', lambda dialog: dialog.accept())
         await page.reload()
-        await expect(links).to_have_count(8)
+        await expect(links).to_have_count(13)
         await expect(page.get_by_role('link', name='Voir le sillage')).not_to_have_attribute('href', gif.url.removeprefix(server.public_url))
         stale = await page.request.get(gif.url, headers={'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'navigate',
                                                          'Sec-Fetch-User': '?1', 'Sec-Fetch-Dest': 'document'})
         self.assertEqual(stale.status, 404)
+
+        diagram = page.get_by_role('link', name='Diagram', exact=True)
+        await diagram.scroll_into_view_if_needed()
+        history = page.get_by_role('region', name='Conversation history')
+        position = await history.evaluate('pane => pane.scrollTop')
+        self.assertGreater(position, 0)
+        await diagram.click()
+        await expect(page.get_by_role('link', name='Download image')).to_be_visible()
+        await expect(viewer.locator('img[src^="data:image/svg+xml;base64,"]')).to_be_visible()
+        self.assertFalse(await page.evaluate('window.previewRan'))
+        await draft.fill('Still editing')
+        await draft.press('Escape')
+        await expect(viewer).to_have_count(0)
+        await expect(draft).to_be_focused()
+        await expect(draft).to_have_value('Still editing')
+        self.assertAlmostEqual(await history.evaluate('pane => pane.scrollTop'), position, delta=1)
+        await draft.fill('')
+        await diagram.click()
+        await expect(viewer.get_by_alt_text('diagram.svg')).to_be_visible()
+        await page.get_by_role('button', name='New chat', exact=True).click()
+        await expect(viewer).to_have_count(0)
+        await expect(links).to_have_count(0)
+
+        # Mirror the managed page's binding and route its socket to the native test worker.
+        # No workspace-file route is available through the portal.
+        managed = await browser.new_page(viewport={'width': 390, 'height': 820})
+        await managed.add_init_script('''
+          document.addEventListener('readystatechange', () => {
+            document.head.insertAdjacentHTML('beforeend', '<meta name="sos-managed" content="test">');
+          }, { once: true });
+          window.WebSocket = class extends WebSocket {
+            constructor(url) {
+              const route = new URL(url);
+              if (route.pathname !== '/webapp/ws' || route.searchParams.get('view') !== 'test') throw Error('Wrong portal route');
+              super('/sos?client=' + route.searchParams.get('client'));
+            }
+          };
+        ''')
+        await managed.goto(server.public_url)
+        await managed.get_by_label('Discussion draft', exact=True).fill('Show me the files')
+        await managed.get_by_label('Discussion draft', exact=True).press('Enter')
+        await managed.get_by_role('button', name='Voir le sillage').click(timeout=10000)
+        dialog = managed.get_by_role('dialog', name='Image viewer')
+        await expect(dialog.get_by_alt_text('wake.gif')).to_be_visible()
+        await expect(dialog.get_by_role('link', name='Download image')).to_be_visible()
+        await expect(dialog).to_have_css('width', '390px')
+        await managed.keyboard.press('Escape')
+        await expect(dialog).to_have_count(0)
+        await expect(managed.locator('a[href*="/workspace-file/"]')).to_have_count(0)

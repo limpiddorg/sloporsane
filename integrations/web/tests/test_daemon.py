@@ -253,7 +253,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
     async def test_configuration_is_server_owned_and_bad_input_is_not_forwarded(self):
         socket = await self.connect()
         await self.until(socket, 'daemon.ready')
-        for value in ([], {'type': 'integration.configure', 'requestId': 'bad', 'workspace': '/'}, {'type': 'message.send', 'requestId': 'bridge:restore'}):
+        for value in ([], {'type': 'integration.configure', 'requestId': 'bad', 'workspace': '/'},
+                      {'type': 'message.send', 'requestId': 'bridge:restore'}, {'type': 'workspace.file', 'requestId': 'raw'}):
             await socket.send_json(value)
             result = await self.until(socket, 'request.failed')
             self.assertEqual(result['error'], 'Invalid browser request.')
@@ -261,6 +262,29 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.until(socket, 'message.accepted')
         self.assertEqual(self.requests[-1]['workspace'], self.directory)
         await socket.close()
+
+    async def test_image_preview_requires_the_attached_tab_session_and_a_stable_file(self):
+        socket = await self.connect()
+        self.addAsyncCleanup(socket.close)
+        ready = await self.until(socket, 'daemon.ready')
+        await socket.send_json({'type': 'session.attach', 'requestId': 'attach', 'sessionId': self.session['id']})
+        await self.until(socket, 'session.attached')
+        preview = {'type': 'workspace.image', 'fileKey': ready['fileKey'], 'sessionId': self.session['id'], 'path': 'preview.png'}
+        for field in ({'fileKey': 'expired'}, {'sessionId': 'b' * 32}, {'path': 'notes.txt'}):
+            await socket.send_json(dict(preview, requestId='invalid', **field))
+            self.assertEqual((await self.until(socket, 'request.failed'))['requestId'], 'invalid')
+        self.assertFalse(any(item['type'].startswith('workspace.') for item in self.requests))
+
+        await socket.send_json(dict(preview, requestId='view'))
+        for offset in (0, 3):
+            request = await self.wait_request('workspace.file')
+            self.assertEqual(request['offset'], offset)
+            self.assertTrue(request['requestId'].startswith('bridge:file:'))
+            await self.emit(self.writers[0], {'type': 'workspace.file_chunk', 'requestId': request['requestId'],
+                'size': 6, 'device': 1, 'inode': 2, 'mtime': 123 + offset, 'data': 'YWJj'})
+        result = await socket.receive_json(timeout=2)
+        self.assertEqual((result['type'], result['requestId']), ('request.failed', 'view'))
+        self.assertNotIn('data', result)
 
     async def test_explicit_release_closes_only_its_unix_integration(self):
         socket = await self.connect()
