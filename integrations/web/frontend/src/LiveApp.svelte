@@ -198,6 +198,12 @@
     try { localStorage.setItem(pinsKey, JSON.stringify([...next])); }
     catch { /* Keep pins usable on this page if browser storage is unavailable. */ }
   }
+  async function togglePin(id: string) {
+    setPinned(id, !pinnedSessions.has(id));
+    // Moving between lists replaces the focused button.
+    await tick();
+    document.getElementById(`session-pin-${id}`)?.focus();
+  }
   function rememberSession(id: string) {
     if (id === savedSession) return;
     savedSession = id;
@@ -778,10 +784,8 @@
       <Icon name="newChat" />
       <span class="sidebar-label">New chat</span>
     </Button>
-    <h2 class="recents-heading" id="recents-heading">Conversations</h2>
-    <input class="session-search" type="search" aria-label="Search conversations" placeholder="Search conversations" bind:value={sessionQuery} />
-    <nav class="recent-sessions" aria-labelledby="recents-heading">
-      {#each sidebarSessions as session (session.id)}
+    <div class="sidebar-sessions">
+      {#snippet sessionRow(session: Payload, pinned: boolean)}
         {@const current = session.id === (live.info.discussion_id || live.session?.id)}
         {@const activity = live.sessionActivity[session.id]}
         {@const openElsewhere = !current && !!activity?.openedBy}
@@ -791,7 +795,6 @@
         {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', waiting || (active ? 'Working' : '')].filter(Boolean).join(' · ')}
         {@const description = status || (unseen ? 'Finished while away' : '')}
         {@const title = session.title || 'Untitled session'}
-        {@const pinned = pinnedSessions.has(session.id)}
         <div class="recent-session-row" class:pinned class:departing={openElsewhere && activity === departingActivity}
           data-activity={waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : undefined}>
           <button class="recent-session" class:open-elsewhere={openElsewhere}
@@ -802,19 +805,36 @@
             <span class="recent-session-title">{session.title}</span>
           </button>
           {#if description}<span hidden id={`session-status-${session.id}`}>{description}</span>{/if}
-          <button class="icon-control pin-session" type="button" title={pinned ? 'Unpin session' : 'Pin session'}
+          <button id={`session-pin-${session.id}`} class="icon-control pin-session" type="button" title={pinned ? 'Unpin session' : 'Pin session'}
             aria-label={`Pin session: ${title}`} aria-pressed={pinned}
-            onclick={() => setPinned(session.id, !pinned)}><Icon name="pin" size="sm" /></button>
+            onclick={() => togglePin(session.id)}><Icon name="pin" size="sm" /></button>
           <IconMenu class="more-session" label={`More actions: ${title}`} title={status || 'More actions'} align="end"
             disabled={!ready || readingFiles || openElsewhere || active} items={[
               { label: 'Rename', icon: 'pencil', onselect: () => editTitle(session.id, session.title ?? '') },
               { label: 'Delete', icon: 'trash', danger: true, onselect: () => deleteSession(session.id, session.title) },
             ]}><Icon name="more" /></IconMenu>
         </div>
-      {:else}
-        <p class="session-search-empty secondary">{sessionQuery.trim() ? 'No matching conversations' : 'No saved conversations'}</p>
-      {/each}
-    </nav>
+      {/snippet}
+      {#if sidebarSessions.pinned.length}
+        <h2 class="recents-heading" id="pinned-heading">Pinned</h2>
+        <nav class="pinned-sessions" aria-labelledby="pinned-heading">
+          {#each sidebarSessions.pinned as session (session.id)}
+            {@render sessionRow(session, true)}
+          {/each}
+        </nav>
+      {/if}
+      <h2 class="recents-heading" id="recents-heading">Conversations</h2>
+      <input class="session-search" type="search" aria-label="Search conversations" placeholder="Search conversations" bind:value={sessionQuery} />
+      <nav class="recent-sessions" aria-labelledby="recents-heading">
+        {#each sidebarSessions.conversations as session (session.id)}
+          {@render sessionRow(session, false)}
+        {:else}
+          {#if !sidebarSessions.pinned.length}
+            <p class="session-search-empty secondary">{sessionQuery.trim() ? 'No matching conversations' : 'No saved conversations'}</p>
+          {/if}
+        {/each}
+      </nav>
+    </div>
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => openSettings()}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>
   </Sidebar>
   <div class="native-workspace" bind:this={workspaceRoot}>

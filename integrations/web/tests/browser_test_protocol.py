@@ -164,7 +164,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_sidebar_pins_survive_search_updates_and_reload(self):
         page = self.page
         titles = page.locator('.recent-session-title')
+        headings = page.locator('.recents-heading')
+        pinned = page.get_by_role('navigation', name='Pinned').locator('.recent-session-title')
+        conversations = page.get_by_role('navigation', name='Conversations').locator('.recent-session-title')
         await expect(titles).to_have_text([self.session['title']])
+        await expect(headings).to_have_text(['Conversations'])
         recent = {'id': 'b' * 32, 'title': 'Recent chat', 'lastUserMessageAt': 30}
         older = {'id': 'c' * 32, 'title': 'Older chat', 'lastUserMessageAt': 10}
         sessions = [recent, older, self.session]
@@ -174,12 +178,18 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         pin = row.get_by_role('button', name='Pin session: Older chat')
         await row.hover()
         await pin.click()
-        await expect(titles).to_have_text(['Older chat', 'Recent chat', self.session['title']])
+        await expect(headings).to_have_text(['Pinned', 'Conversations'])
+        await expect(pinned).to_have_text(['Older chat'])
+        await expect(conversations).to_have_text(['Recent chat', self.session['title']])
         search = page.get_by_role('searchbox', name='Search conversations')
         await search.click()
         await expect(pin).to_have_attribute('aria-pressed', 'true')
+        await search.fill('older')
+        await expect(titles).to_have_text(['Older chat'])
+        await expect(page.locator('.session-search-empty')).to_have_count(0)
         await search.fill('recent')
         await expect(titles).to_have_text(['Recent chat'])
+        await expect(headings).to_have_text(['Conversations'])
         await search.fill('chat')
         older['title'] = 'Renamed chat'
         await self.emit({'type': 'sessions.changed', 'sessions': sessions, 'activity': {}})
@@ -189,11 +199,38 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.reload()
         await expect(titles).to_have_text([self.session['title']])
         await self.emit({'type': 'session.listed', 'sessions': sessions})
-        await expect(titles).to_have_text(['Renamed chat', 'Recent chat', self.session['title']])
+        await expect(pinned).to_have_text(['Renamed chat'])
         pin = page.get_by_role('button', name='Pin session: Renamed chat')
         await expect(pin).to_have_attribute('title', 'Unpin session')
         await pin.click()
-        await expect(titles).to_have_text(['Recent chat', 'Renamed chat', self.session['title']])
+        await expect(headings).to_have_text(['Conversations'])
+        await expect(conversations).to_have_text(['Recent chat', 'Renamed chat', self.session['title']])
+
+    async def test_sidebar_sorts_pinned_conversations_by_last_send(self):
+        page = self.page
+        await expect(page.locator('.recent-session-title')).to_have_text([self.session['title']])
+        first = {'id': 'b' * 32, 'title': 'First', 'lastUserMessageAt': 30}
+        second = {'id': 'c' * 32, 'title': 'Second', 'lastUserMessageAt': 10, 'updatedAt': 40}
+        sessions = [first, second, self.session]
+        await self.emit({'type': 'session.listed', 'sessions': sessions})
+        conversations = page.get_by_role('navigation', name='Conversations')
+        pinned = page.get_by_role('navigation', name='Pinned').locator('.recent-session-title')
+        for title in ('First', 'Second'):
+            await conversations.locator('.recent-session-row').filter(has_text=title).hover()
+            await conversations.get_by_role('button', name=f'Pin session: {title}').click()
+        await expect(pinned).to_have_text(['First', 'Second'])
+        await expect(conversations.locator('.recent-session-title')).to_have_text([self.session['title']])
+        second['lastUserMessageAt'] = 50
+        await self.emit({'type': 'sessions.changed', 'sessions': sessions, 'activity': {}})
+        await expect(pinned).to_have_text(['Second', 'First'])
+        toggle = page.get_by_role('button', name='Pin session: Second')
+        await toggle.press('Enter')
+        await expect(pinned).to_have_text(['First'])
+        await expect(conversations.locator('.recent-session-title')).to_have_text(['Second', self.session['title']])
+        await expect(toggle).to_be_focused()
+        await page.keyboard.press('Enter')
+        await expect(pinned).to_have_text(['Second', 'First'])
+        await expect(toggle).to_be_focused()
 
     async def test_sidebar_rename_current_session(self):
         row = self.page.locator('.recent-session-row')
@@ -248,6 +285,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await row.hover()
         pin = row.get_by_role('button', name='Pin session: Old chat')
         await pin.click()
+        await row.hover()
         await more.click()
         await expect(delete).to_be_visible()
         await page.get_by_role('searchbox', name='Search conversations').click()
@@ -268,6 +306,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request['sessionId'], other['id'])
         await self.emit({'type': 'session.deleted', 'requestId': request['requestId'], 'sessionId': other['id']})
         await expect(row).to_have_count(0)
+        await expect(page.get_by_role('heading', name='Pinned')).to_have_count(0)
         self.assertNotIn(other['id'], await page.evaluate('JSON.stringify(localStorage)'))
         self.assertFalse(any(item['type'] in ('session.attach', 'session.new') for item in self.requests))
 
@@ -355,7 +394,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(row.locator('..')).to_have_attribute('data-activity', 'unseen')
         await expect(row).to_have_accessible_description('Finished while away')
         await expect(row.locator('..')).to_have_css('background-image', 'none')
-        await expect(page.locator('.recent-sessions')).to_have_css('animation-name', 'none')
+        await expect(page.locator('.sidebar-sessions')).to_have_css('animation-name', 'none')
         del sessions[2]['unseenCompletion']
         await self.emit({'type': 'sessions.changed', 'activity': {}, 'catalogChanged': True, 'sessions': sessions})
         await expect(row.locator('..')).not_to_have_attribute('data-activity', 'unseen')
