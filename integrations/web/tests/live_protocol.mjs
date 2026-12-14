@@ -52,6 +52,7 @@ test('partial history leaves the old view intact and disables input', () => {
   connection.state.messages = [record];
   connection.receive({ ...header, type: 'session.attach_started' });
   assert.equal(connection.state.restoring, true);
+  assert.equal(connection.state.recovery, null);
   assert.deepEqual(connection.state.messages, [record]);
   connection.receive(chunk);
   connection.receive({ ...header, type: 'session.attached', live: { executing: true, permission: { permissionId: 'p' } } });
@@ -541,6 +542,7 @@ test('automatic reconnect keeps the snapshot and tab identity, blocks mutations 
   await assert.rejects(pending, /outcome may be unknown/);
   assert.deepEqual(connection.state.messages, [record]);
   assert.equal(connection.state.reconnecting, true);
+  assert.equal(connection.state.recovery, 'restoring');
   t.mock.timers.tick(749); assert.equal(sockets.length, 1);
   t.mock.timers.tick(1); assert.equal(sockets.length, 2);
   assert.equal(sockets[1].url, sockets[0].url);
@@ -548,11 +550,13 @@ test('automatic reconnect keeps the snapshot and tab identity, blocks mutations 
   await assert.rejects(connection.request('message.send', { text: 'offline' }), /Not connected/);
   const finish = restoreSnapshot(sockets[1], {}, { permission: { permissionId: 'new' } });
   assert.equal(connection.state.restoring, true);
+  assert.equal(connection.state.recovery, 'restoring');
   for (const type of ['message.send', 'permission.reply', 'question.reply', 'session.undo', 'implementation.accept_rework'])
     await assert.rejects(connection.request(type), /session to be restored/);
   staleMessage({ data: 'invalid JSON' }); staleClose({ code: 1008 });
   assert.equal(connection.state.connected, true);
   finish();
+  assert.equal(connection.state.recovery, null);
   assert.equal(connection.state.restoring, false);
   assert.equal(connection.state.reconnecting, false);
   assert.equal(connection.state.permission.permissionId, 'new');
@@ -577,14 +581,18 @@ test('retry delays grow with jitter, cap at 30 seconds and only reset after stab
   assert.equal(connection.state.reconnecting, true);
 });
 
-test('Retry now replaces the pending timer, ignores concurrent attempts and deadlines bound a silent peer', t => {
+test('Retry replaces the pending timer, ignores concurrent attempts and deadlines bound a silent peer', t => {
   const { connection, sockets } = reconnectingConnection(t);
+  assert.equal(connection.state.recovery, 'connecting');
   sockets[0].end();
+  assert.equal(connection.state.recovery, 'lost');
   connection.connect('same-tab'); connection.connect('same-tab');
+  assert.equal(connection.state.recovery, 'connecting');
   assert.equal(sockets.length, 2);
   t.mock.timers.tick(750); assert.equal(sockets.length, 2);
   t.mock.timers.tick(14250);
   assert.match(connection.state.error, /timed out/);
+  assert.equal(connection.state.recovery, 'failed');
   assert.equal(sockets[1].readyState, 3);
   t.mock.timers.tick(1500); assert.equal(sockets.length, 3);
   restoreSnapshot(sockets[2]);
@@ -632,11 +640,13 @@ test('implementation restoration waits for current review state before enabling 
   const socket = sockets[0];
   restoreSnapshot(socket, { implementation_view: true, discussion_id: 'parent' }, { implementation: { status: 'awaiting_review' } })();
   assert.equal(connection.state.restoring, true);
+  assert.equal(connection.state.recovery, 'restoring');
   await assert.rejects(connection.request('implementation.review'), /session to be restored/);
   const request = socket.sent.find(item => item.type === 'implementation.state');
   socket.emit({ type: 'implementation.updated', requestId: request.requestId, implementation: { status: 'awaiting_review' } });
   await new Promise(setImmediate);
   assert.equal(connection.state.restoring, false);
+  assert.equal(connection.state.recovery, null);
 });
 
 test('foreground checks a seemingly open socket once and replaces a silent one', t => {
@@ -689,6 +699,7 @@ test('foreground skips the retry delay and reattaches once without replaying mut
 
 test('a retained server attachment overrides the saved session and reset forgets it', t => {
   const { connection, sockets } = reconnectingConnection(t, 'a'.repeat(32));
+  assert.equal(connection.state.recovery, 'restoring');
   restoreSnapshot(sockets[0])();
   assert.equal(connection.state.session.id, 's');
   sockets[0].emit({ type: 'session.reset', info: {} });

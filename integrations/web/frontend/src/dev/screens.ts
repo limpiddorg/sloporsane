@@ -106,8 +106,8 @@ function snapshot(id: string): LiveState {
     ] }];
     state.info.objective_plan_turns = [];
   }
-  if (id === 'restoring') state.restoring = true;
-  if (id === 'disconnected') { state.connected = false; state.error = 'Preview disconnected. Your unsent draft stays on this page.'; }
+  if (id === 'restoring') { state.restoring = true; state.recovery = 'restoring'; }
+  if (id === 'disconnected') { state.connected = false; state.recovery = 'lost'; }
   if (id === 'auto-plan') state.info = { ...state.info, implementation_view: true, auto_plan_pending: true, auto_plan_error: 'Sample interruption. No construction has started.' };
   if (id === 'permission') {
     state.running = true;

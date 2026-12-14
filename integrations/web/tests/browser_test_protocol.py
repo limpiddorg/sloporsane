@@ -593,6 +593,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(send).to_have_css('opacity', disabled_opacity)
             await expect(page.locator('[data-message-id="old"]')).to_be_visible()
             await expect(page.get_by_text('Restoring history', exact=True)).to_have_count(0)
+            await expect(page.locator('.connection-dialog[open]')).to_have_count(0)
         finally:
             self.history_ready.set()
         await expect(page.locator('[data-message-id="new"]')).to_be_visible()
@@ -956,6 +957,109 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.page.reload()
         await expect(self.page.get_by_label('Discussion draft', exact=True)).to_be_enabled()
 
+    async def hold_handshake(self, *, managed=False):
+        page = self.page
+        await page.set_viewport_size({'width': 390, 'height': 660})
+        await page.evaluate('sessionStorage.clear()')
+        sockets = []
+        if managed:
+            document = (self.native.assets / 'index.html').read_text().replace(
+                '</head>', '<meta name="sos-managed" content="test-binding"></head>')
+            await page.route(self.native.public_url + '/', lambda route: route.fulfill(body=document, content_type='text/html'))
+        await page.route_web_socket('**/*', lambda socket: sockets.append(socket))
+        await page.reload()
+        connecting = page.get_by_role('dialog', name='Connecting to your daemon')
+        await expect(connecting.locator('.helm')).not_to_have_css('transform', 'none')
+        await expect(connecting.get_by_role('button')).to_have_count(0)
+        self.assertEqual(len(sockets), 1)
+        return sockets
+
+    async def test_standalone_connection_dialog_and_daemon_selection(self):
+        page = self.page
+        sockets = await self.hold_handshake()
+        await sockets[0].close(code=1000)
+        lost = page.get_by_role('dialog', name='Connection lost')
+        await expect(lost.get_by_role('alert')).to_have_text('We couldn’t reach your daemon.')
+        await expect(lost.locator('.helm')).to_have_css('width', '50px')
+        await expect(lost.locator('.helm')).to_have_css('transform', 'none')
+        await expect(lost.get_by_role('button', name='Retry')).to_be_focused()
+        await page.keyboard.press('Escape')
+        await expect(lost).to_be_visible()
+        await page.screenshot(path=str(ROOT / 'build-ai/connection-lost.png'), animations='disabled')
+
+        choose = lost.get_by_role('button', name='Select or add a daemon')
+        await choose.click()
+        form = page.get_by_role('dialog', name='Daemon connection')
+        await form.locator('select').select_option('remote')
+        token = form.get_by_label('Bearer token')
+        await expect(token).to_have_attribute('type', 'password')
+        await token.fill('temporary-test-value')
+        await form.get_by_role('button', name='Back').click()
+        await expect(lost).to_be_visible()
+        await choose.click()
+        await form.locator('select').select_option('remote')
+        await expect(token).to_have_value('')
+        await page.keyboard.press('Escape')
+        await lost.get_by_role('button', name='Retry').click()
+        connecting = page.get_by_role('dialog', name='Connecting to your daemon')
+        await expect(connecting.locator('.helm')).not_to_have_css('transform', 'none')
+        await page.keyboard.press('Enter')
+        self.assertEqual(len(sockets), 2)
+        sockets[1].send(json.dumps({'type': 'daemon.ready', 'protocolVersion': 7}))
+        await expect(page.locator('.connection-dialog[open]')).to_have_count(0)
+        await expect(page.get_by_label('Discussion draft')).to_be_enabled()
+
+    async def test_daemon_switch_confirms_draft_and_blocks_while_connecting(self):
+        await self.observe_browser_socket()
+        page = self.page
+        await self.emit({'type': 'execution.completed'})
+        await expect(page.get_by_role('button', name='Send', exact=True)).to_be_visible()
+        draft = page.get_by_label('Discussion draft')
+        await draft.fill('Keep this draft')
+        await page.evaluate('testSockets[0].close(1000)')
+        await page.get_by_role('button', name='Select or add a daemon').click()
+        form = page.get_by_role('dialog', name='Daemon connection')
+        response = asyncio.Event()
+        self.addCleanup(response.set)
+
+        async def reject_switch(route):
+            await response.wait()
+            await route.fulfill(status=502, body='Daemon unavailable')
+
+        await page.route('**/host/daemon', reject_switch)
+        await form.get_by_role('button', name='Connect', exact=True).click()
+        confirm = page.get_by_role('dialog', name='Confirm action')
+        await expect(confirm).to_contain_text('discard unsent drafts')
+        await confirm.get_by_role('button', name='Continue').click()
+        connecting = page.get_by_role('dialog', name='Connecting to your daemon')
+        await expect(connecting.locator('.helm')).not_to_have_css('transform', 'none')
+        await page.keyboard.press('Escape')
+        await expect(connecting).to_be_visible()
+        response.set()
+        await expect(form.get_by_role('alert')).to_have_text('Daemon unavailable')
+        await form.get_by_role('button', name='Back').click()
+        await expect(page.get_by_role('dialog', name='Connection lost')).to_be_visible()
+        await expect(draft).to_have_value('Keep this draft')
+
+    async def test_portal_connection_dialog_only_retries_and_respects_expiry(self):
+        page = self.page
+        sockets = await self.hold_handshake(managed=True)
+        self.assertIn('/webapp/ws?', sockets[0].url)
+        await sockets[0].close(code=1000)
+        lost = page.get_by_role('dialog', name='Connection lost')
+        await expect(lost.get_by_role('button')).to_have_text(['Retry'])
+        await expect(lost.get_by_role('link')).to_have_count(0)
+        await expect(lost.locator('.helm')).to_have_css('transform', 'none')
+        await lost.get_by_role('button', name='Retry').click()
+        await expect(page.get_by_role('dialog', name='Connecting to your daemon')).to_be_visible()
+        self.assertEqual(len(sockets), 2)
+        self.assertEqual(sockets[0].url, sockets[1].url)
+        await sockets[1].close(code=4401)
+        await expect(lost.get_by_role('alert')).to_contain_text('Sign in again')
+        await page.route('**/webapp/', lambda route: route.fulfill(body='Portal sign-in', content_type='text/html'))
+        await lost.get_by_role('button', name='Retry').click()
+        await expect(page).to_have_url(self.native.public_url + '/webapp/')
+
     async def test_auto_reconnect_preserves_view_draft_and_attachment_without_replaying_send(self):
         await self.observe_browser_socket()
         page = self.page
@@ -971,13 +1075,19 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.history_ready.clear()
         try:
             await page.evaluate('testSockets.at(-1).close(4000, "Test network loss")')
-            await expect(page.locator('#workspace-panel').get_by_text('Reconnecting…', exact=True)).to_be_visible()
+            restoring = page.get_by_role('dialog', name='Restoring your conversation', exact=True)
+            await expect(restoring).to_be_visible()
+            await expect(restoring.locator('.helm')).not_to_have_css('transform', 'none')
+            await expect(restoring.get_by_role('button')).to_have_count(0)
+            await page.keyboard.press('Escape')
+            await expect(restoring).to_be_visible()
             await expect(draft).to_have_value('Send this only once')
             await expect(draft).to_be_disabled()
             await expect(page.get_by_text('Preserved conversation', exact=True)).to_be_visible()
-            await expect(page.get_by_role('button', name='Remove notes.txt', exact=True)).to_be_visible()
+            await expect(page.get_by_label('Remove notes.txt', exact=True)).to_be_visible()
             # The replacement socket opens automatically, but a partial snapshot is not ready.
-            await expect(page.get_by_text('Restoring history', exact=True)).to_be_visible()
+            await self.next_request('session.history')
+            await expect(restoring).to_be_visible()
             await expect(draft).to_be_disabled()
             await expect(page.get_by_text('Preserved conversation', exact=True)).to_be_visible()
             await page.screenshot(path=str(ROOT / 'build-ai/reconnecting-snapshot.png'))
@@ -986,7 +1096,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(draft).to_be_enabled()
         await expect(draft).to_have_value('Send this only once')
         await expect(page.get_by_role('button', name='Remove notes.txt', exact=True)).to_be_visible()
-        await expect(page.get_by_text('Restoring history', exact=True)).to_have_count(0)
+        await expect(restoring).to_have_count(0)
         self.assertEqual(await page.evaluate('testSockets.length'), 2)
         self.assertTrue(await page.evaluate('testSockets[0].url === testSockets[1].url'))
         self.assertEqual(len(self.writers), 1)
@@ -1000,6 +1110,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.keyboard.press('Control+q')
         await page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
         await expect(page.get_by_role('button', name='Reconnect', exact=True)).to_be_enabled()
+        await expect(page.get_by_role('dialog', name='Disconnected').locator('.helm')).to_have_css('transform', 'none')
         await page.evaluate('''() => {
             window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
             window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
@@ -1022,7 +1133,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.page.evaluate("Object.defineProperty(document, 'hidden', {value: true, configurable: true})")
         self.writers[0].close()
         await self.writers[0].wait_closed()
-        await expect(self.page.get_by_text('Restoring history', exact=True)).to_be_visible()
+        while len(self.writers) < 2:
+            await self.next_request('session.list')
+        await expect(self.page.get_by_role('dialog', name='Restoring your conversation')).to_be_visible()
         self.assertFalse(any(item['type'] == 'session.attach' for item in self.requests))
 
     async def test_foreground_resumes_lost_attachment_once_and_keeps_draft(self):
@@ -1039,7 +1152,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         }''')
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
         await expect(draft).to_be_disabled()
-        await expect(page.get_by_role('button', name='Resume session', exact=True)).to_have_count(0)
+        restoring = page.get_by_role('dialog', name='Restoring your conversation')
+        await expect(restoring.locator('.helm')).not_to_have_css('transform', 'none')
+        await expect(restoring.get_by_role('button')).to_have_count(0)
+        await page.emulate_media(reduced_motion='reduce')
+        await expect(restoring.locator('.helm')).to_have_css('transform', 'none')
         self.history_ready.set()
         await expect(draft).to_be_enabled()
         await expect(draft).to_have_value('Keep this after the server restarts')
@@ -1065,18 +1182,22 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.writers[0].close()
         await self.writers[0].wait_closed()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
-        notice = page.locator('#workspace-panel .status-box').filter(has_text='Session needs resuming')
-        await expect(notice).to_be_visible()
+        notice = page.get_by_role('dialog', name='Connection lost')
+        await expect(notice.get_by_role('alert')).to_contain_text('History refused')
+        await expect(notice.locator('.helm')).to_have_css('transform', 'none')
         await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         self.assertEqual(len(self.writers), 2)
         await expect(draft).to_have_value('Keep this after the server restarts')
         await expect(draft).to_be_disabled()
         self.refuse_history = False
-        await notice.get_by_role('button', name='Resume session', exact=True).click()
+        self.history_ready.clear()
+        await notice.get_by_role('button', name='Retry', exact=True).click()
         reply = await self.next_request('session.attach')
         self.assertEqual(reply['sessionId'], self.session['id'])
-        await expect(notice).to_have_count(0)
+        await expect(page.get_by_role('dialog', name='Connecting to your daemon').locator('.helm')).not_to_have_css('transform', 'none')
+        self.history_ready.set()
         await expect(draft).to_be_enabled()
+        await expect(page.locator('.connection-dialog[open]')).to_have_count(0)
         await expect(draft).to_have_value('Keep this after the server restarts')
         self.assertEqual(sum(item['type'] == 'session.attach' for item in self.requests), 2)
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
@@ -1425,11 +1546,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.refuse_history = True
         await self.emit({'type': 'worktree.switched', 'requestId': create['requestId'], 'sessionId': self.session['id']})
         await expect(dialog).to_have_count(0)
-        await expect(page.get_by_role('button', name='Reconnect', exact=True)).to_be_visible()
+        retry = page.get_by_role('dialog', name='Connection lost').get_by_role('button', name='Retry', exact=True)
+        await expect(retry).to_be_visible()
         await expect(draft).to_have_value('Keep draft')
         await expect(draft).to_be_disabled()
         self.refuse_history = False
-        await page.get_by_role('button', name='Reconnect', exact=True).click()
+        await retry.click()
         await expect(draft).to_be_enabled()
         await expect(draft).to_have_value('Keep draft')
         self.assertEqual(sum(item['type'] == 'worktree.create' for item in self.requests), 1)
@@ -1654,7 +1776,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_text('Loading historical diff…', exact=True)).to_be_visible()
         await self.emit({'type': 'request.failed', 'requestId': request['requestId'], 'error': 'Historical detail unavailable'})
         await expect(page.get_by_text('Historical detail unavailable')).to_be_visible()
-        await expect(page.get_by_role('button', name='Reconnect', exact=True)).to_have_count(0)
+        await expect(page.locator('.connection-dialog[open]')).to_have_count(0)
         await page.get_by_role('button', name='Retry historical diff', exact=True).click()
         retried = await self.next_request('implementation.diff')
         first_hunk = '@@ -1,100 +1,100 @@\n-old A\n+new A\n' + ' context\n' * 99
@@ -1730,12 +1852,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.emit({'type': 'request.failed', 'requestId': identity, 'error': 'History read failed'})
             await expect(self.page.get_by_text('Last complete history', exact=True)).to_be_visible()
             await expect(draft).to_have_value('Unsent recovery draft')
-            await expect(self.page.get_by_role('button', name='Remove keep.txt', exact=True)).to_be_visible()
+            await expect(self.page.get_by_label('Remove keep.txt', exact=True)).to_be_visible()
             if purpose == 'preview':
                 await expect(self.page.get_by_role('button', name='Send', exact=True)).to_be_enabled()
             else:
-                await expect(self.page.get_by_role('button', name='Reconnect', exact=True)).to_be_visible()
-                await expect(self.page.get_by_role('button', name='Send', exact=True)).to_be_disabled()
+                await expect(self.page.get_by_role('dialog', name='Connection lost')).to_be_visible()
+                await expect(self.page.get_by_label('Send', exact=True)).to_be_disabled()
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
     async def test_undo_redo_buttons_and_commands_confirm_before_discarding_attachments(self):

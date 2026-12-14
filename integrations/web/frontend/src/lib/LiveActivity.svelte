@@ -3,6 +3,7 @@
   import SafeContent from './SafeContent.svelte';
   import Disclosure from './ui/Disclosure.svelte';
   import ActivityIndicators from './ui/ActivityIndicators.svelte';
+  import Helm from './ui/Helm.svelte';
   import { duration, loop } from './ui/motion';
   import ExecutionTiming from './ExecutionTiming.svelte';
   import ToolDetails from './LiveToolDetails.svelte';
@@ -89,12 +90,7 @@
   {#snippet title()}
     <span class="activity-label">Activity</span>{#if active}<span class="helm-slot">
       <span class="helm" aria-hidden="true" use:loop={{ kind: 'helm', active: true }} out:centerHelm>
-        <svg viewBox="-50 -50 100 100" fill="currentColor">
-          {#each [0,45,90,135,180,225,270,315] as angle}
-            <path transform="rotate({angle})" d="M-2.8-9 L-3.5-31 Q-5-32-3-34 C-2-38-5-40-4.5-44 C-4-50 4-50 4.5-44 C5-40 2-38 3-34 Q5-32 3.5-31 L2.8-9Z" />
-          {/each}
-          <g fill="none" stroke="currentColor" stroke-width="8"><circle r="30"/><circle r="8"/></g>
-        </svg>
+        <Helm />
       </span>
     </span>{:else}{' '}{/if}<span class="activity-markers">
       <ActivityIndicators kinds={activityKinds(items.map(({ item }) => item), sources.flatMap(({ record }) => record.kinds ?? []))} />
@@ -148,7 +144,6 @@
   .activity-markers { display: inline-flex; align-items: center; gap: var(--space-2); }
   .activity-markers :global(.activity-indicators:empty) { display: none; }
   .helm { position: absolute; inset: 0; }
-  .helm svg { display: block; width: 100%; }
   .step-count { display: inline-block; min-width: 6ch; font-variant-numeric: tabular-nums; }
   .refusals-heading { color: var(--color-refused); }
   .history-heading { color: var(--color-attention); }

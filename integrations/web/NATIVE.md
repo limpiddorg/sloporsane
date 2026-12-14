@@ -139,14 +139,15 @@ block input; a failed blocking history requires explicit reconnect. Transfers ha
 a two-minute deadline in addition to the shorter connection-restoration deadline.
 Incomplete transfers fail explicitly;
 mutations reject on disconnection and are never automatically retried.
-The connection notice reports the WebSocket close code. Rejected background reads
-cannot overwrite that diagnosis or introduce stale errors after reconnection.
+The connection dialog retains the WebSocket close code in the error tooltip.
+Rejected background reads cannot overwrite that diagnosis or introduce stale
+errors after reconnection.
 A running container or daemon does not imply that a browser WebSocket is connected.
 
 Unexpected socket loss retries automatically with the same tab UUID. The first
 retry waits 500–1,000 ms; exponential backoff with jitter caps the delay at 30 s.
 Only ten seconds of stable, restored connectivity reset the backoff. A single
-attempt owns the socket and timers; `Retry now` and returning to the foreground
+attempt owns the socket and timers; `Retry` and returning to the foreground
 replace a scheduled retry, never start a concurrent handshake. A connected tab
 refreshes `session.list` on return and reconnects if the socket stays silent for
 five seconds. Handshake and snapshot deadlines are 15 s and 30 s;
@@ -163,8 +164,8 @@ replayed, including approvals, Bash input, undo/redo and messages. The bridge's
 existing attachment takes precedence. If it has none, a visible tab requests
 `session.attach` once for its previous session ID, also kept in sessionStorage
 under the tab identity. A refusal keeps the old view non-actionable and offers
-`Resume session` for manual retry. A new chat, provider or daemon switch, explicit
-disconnect or refused attachment clears the saved ID.
+`Retry` to repeat just the attachment on the existing socket. A new chat, provider
+or daemon switch, explicit disconnect or refused attachment clears the saved ID.
 
 Undo/redo transfers must match the pending navigation request and attached session.
 Their first record restores the draft and is excluded from displayed history;

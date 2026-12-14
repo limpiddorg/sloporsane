@@ -9,6 +9,7 @@
   import ProvidersDialog from './lib/ProvidersDialog.svelte';
   import ModelsDialog from './lib/ModelsDialog.svelte';
   import ResumeDialog from './lib/ResumeDialog.svelte';
+  import ConnectionDialog from './lib/ConnectionDialog.svelte';
   import { searchSessions } from './lib/session-search';
   import BtwDialog from './lib/BtwDialog.svelte';
   import BashPromptDialog from './lib/BashPromptDialog.svelte';
@@ -78,7 +79,7 @@
     live.connecting || live.reconnecting ? 'Connecting to portal…' : 'Portal disconnected');
   let switchingDaemon = false;
   let remoteDaemon = $state(false);
-  let daemonDialog: HTMLDialogElement;
+  let selectingDaemon = $state(false);
   let daemonMode = $state('local');
   let daemonUrl = $state(''), daemonToken = $state(''), daemonNotice = $state('');
   let daemonConnecting = $state(false);
@@ -233,7 +234,12 @@
       Object.values(reviewDrafts).some(Boolean) || Object.values(btwDrafts).some(Boolean);
   }
   function start() { error = ''; connection.connect(identity, remoteDaemon, updateBlocked ? '' : savedSession); }
-  function foreground() { if (!document.hidden && !switchingDaemon) connection.foreground(); }
+  function foreground() { if (!document.hidden && !switchingDaemon && !daemonConnecting) connection.foreground(); }
+  function retryConnection() {
+    if (managedView && live.recovery === 'expired') { location.assign('/webapp/'); return; }
+    if (live.connected && live.sessionLost) { error = ''; connection.resumeSession(); }
+    else if (!live.connected) start();
+  }
   onMount(() => {
     const storageKey = managedView ? `sos.web.managed.${managedView}` : 'sos.web.client';
     identity = sessionStorage.getItem(storageKey) || crypto.randomUUID();
@@ -527,11 +533,12 @@
   }
   function openDaemonDialog() {
     daemonMode = remoteDaemon ? 'remote' : 'local'; daemonUrl = daemonToken = daemonNotice = '';
-    daemonDialog.showModal();
+    selectingDaemon = true;
   }
+  function closeDaemonDialog() { daemonToken = ''; selectingDaemon = false; }
   async function switchDaemon(event: SubmitEvent) {
     event.preventDefault();
-    if (daemonConnecting) return;
+    if (managedView || daemonConnecting) return;
     if (working || implementing || busy) { daemonNotice = 'Finish the current operation before switching daemons.'; return; }
     if (hasDrafts() && !await confirmAction('Switch daemons and discard unsent drafts and attachments?')) return;
     daemonConnecting = true; daemonNotice = '';
@@ -550,7 +557,7 @@
       switchingDaemon = reloadConfirmed = true;
       location.reload();
     } catch { daemonNotice = 'The daemon switch could not be confirmed. Select a daemon to reconnect.'; }
-    finally { daemonConnecting = false; }
+    finally { if (!switchingDaemon) daemonConnecting = false; }
   }
   async function localCommand(name: string, input = '') {
     if (name === 'daemon') {
@@ -693,28 +700,31 @@
       </div>
     </form>
   </dialog>
-  <dialog bind:this={daemonDialog} use:modal class="ds-modal" aria-label="Daemon connection"
-    onclose={() => daemonToken = ''} oncancel={event => { if (daemonConnecting) event.preventDefault(); }}>
-    <form class="daemon-form" onsubmit={switchDaemon}>
+  <ConnectionDialog phase={daemonConnecting ? 'connecting' : selectingDaemon ? 'select' : updateBlocked ? null : live.recovery}
+    error={live.error} onretry={retryConnection} onselect={managedView ? undefined : openDaemonDialog} onback={closeDaemonDialog}>
+    <form class="daemon-form daemon-selection" onsubmit={switchDaemon}>
       <h2>Daemon connection</h2>
-      <label>Connection <select bind:value={daemonMode} disabled={daemonConnecting}>
+      <label>Connection <select bind:value={daemonMode}>
         <option value="local">Local</option><option value="remote">Remote</option>
       </select></label>
       {#if daemonMode === 'remote'}
-        <label>WebSocket URL <input type="url" placeholder="wss://daemon.example.com/sos" maxlength="270" bind:value={daemonUrl} required disabled={daemonConnecting} /></label>
-        <label>Bearer token <input type="password" autocomplete="off" maxlength="256" bind:value={daemonToken} required disabled={daemonConnecting} /></label>
+        <label>WebSocket URL <input type="url" placeholder="wss://daemon.example.com/sos" maxlength="270" bind:value={daemonUrl} required /></label>
+        <label>Bearer token <input type="password" placeholder="Enter token" autocomplete="off" maxlength="256" bind:value={daemonToken} required /></label>
       {/if}
       {#if daemonNotice}<p role="alert">{daemonNotice}</p>{/if}
-      <Button type="submit" disabled={daemonConnecting}>{daemonConnecting ? 'Connecting…' : 'Connect'}</Button>
+      <div class="dialog-actions">
+        <Button variant="ghost" onclick={closeDaemonDialog}>Back</Button>
+        <Button type="submit" variant="primary">Connect</Button>
+      </div>
     </form>
-  </dialog>
+  </ConnectionDialog>
   {#if feature === 'mcps'}<McpsDialog {connection} initialAuth={live.mcpAuth} onclose={() => feature = ''} />
   {:else if feature === 'model'}<ModelsDialog {connection} info={live.info} onclose={() => feature = ''} />
   {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
   {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
   {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} />{/if}
-  {#if live.connected && live.question?.type === 'bash_prompt.requested'}
+  {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
     {#key `${live.question.sessionId}/${live.question.questionId}`}
       <BashPromptDialog prompt={live.question} {connection} disabled={!ready} />
     {/key}
@@ -986,22 +996,18 @@
 {#snippet implementationStatus()}
   <UpdateStatus state={update} onstart={() => { if (!composer.queued?.queueId) restoreQueued(); void updates.start(live.session?.id); }} onreload={reloadUpdate} />
   {#if implementing && live.implementation && tab === 'implement' && (live.retry || waiting.length)}<StatusBox>{#if live.retry}<RetryStatus retry={live.retry} />{:else}{#each waiting as item}<WaitStatus status={item.arguments?.status || 'Waiting for external operation'} />{/each}{/if}</StatusBox>{/if}
-   {#if !live.connected && !updateBlocked}
-     <StatusBox title={live.reconnecting ? 'Reconnecting…' : live.connecting ? 'Connecting to SOS…' : 'Connection to SOS'}>
-       {#if live.reconnecting}<span title={live.error}>Your conversation and drafts are kept. No actions are replayed.</span>
-       {:else if !live.connecting}{live.error || 'Disconnected from SOS.'}{/if}
-        {#snippet actions()}<Button disabled={live.connecting} onclick={start}>{live.reconnecting ? 'Retry now' : 'Reconnect'}</Button>{#if !managedView}<Button onclick={openDaemonDialog}>Select daemon</Button>{:else}<a href="/webapp/">Verify portal session</a>{/if}{/snippet}
-     </StatusBox>
-   {:else if live.sessionLost}<StatusBox title="Session needs resuming">The server no longer has this session attached. Resume it to inspect accepted work. Nothing will be replayed.
-     {#snippet actions()}<Button disabled={busy || updateBlocked} onclick={() => { error = ''; connection.resumeSession(); }}>Resume session</Button>{/snippet}</StatusBox>
-  {:else if live.restoring && !switchingSession}<StatusBox title="Restoring history">Waiting for the complete daemon snapshot…</StatusBox>
+  {#if live.restoring && !live.recovery && !switchingSession}<StatusBox title="Restoring history">Waiting for the complete daemon snapshot…</StatusBox>
   {:else if live.navigating}<StatusBox title="Updating conversation">Waiting for the complete undo/redo snapshot…</StatusBox>{/if}
   {#if live.info.auto_plan_pending}<StatusBox title={live.info.auto_plan_running ? 'Generating implementation plan' : 'Auto plan paused'}>{live.info.auto_plan_error || 'Construction starts only after a finalized plan.'}
     {#snippet actions()}{#if !live.info.auto_plan_running}<Button disabled={!ready} onclick={() => request('implementation.auto_plan', { sessionId: live.session?.id, pace: live.info.auto_plan_pace || pace })}>Retry auto plan</Button>{/if}{/snippet}</StatusBox>{/if}
-  {#if !settings && (error || (live.connected && live.error))}<StatusBox error title={error || live.error} />{/if}
+  {#if !settings && !live.recovery && (error || (live.connected && live.error))}<StatusBox error title={error || live.error} />{/if}
 {/snippet}
 <style>
   .daemon-form, .daemon-form label { display: grid; gap: var(--space-2); }
+  .daemon-selection { text-align: left; gap: var(--space-5); overflow-wrap: anywhere; }
+  .daemon-selection label { min-width: 0; font-size: var(--text-control); }
+  .daemon-selection :is(input, select) { min-width: 0; width: 100%; min-height: var(--touch-target); font-size: var(--text-body); }
+  .daemon-selection .dialog-actions { margin-top: var(--space-3); display: grid; grid-template-columns: 1fr 1fr; }
   .web-version { position: absolute; top: var(--space-3); right: var(--space-4); color: var(--color-text-secondary); font-size: var(--text-control); pointer-events: none; }
    .composer-notices { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); margin-bottom: var(--space-2); }
   .composer-notices:not(:has(:global(*))) { display: none; }
