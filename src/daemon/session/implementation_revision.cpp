@@ -149,10 +149,10 @@ TurnSnapshot ImplementationRun::prepareRevision(std::uint64_t expected) {
     return rollback;
 }
 
-void ImplementationRun::commitRevision(std::uint64_t expected) {
+void ImplementationRun::commitRevision(std::uint64_t expected, std::string reviewEnd) {
     if (expected != revision || status != "revising" || !proposedRevision || !revisionRollback) throw std::logic_error("No prepared revision to commit");
     const auto proposal = *proposedRevision;
-    revisionArchive.push_back({*plan, steps, proposal.request, revision, planVersions.back().number, reviewStep});
+    revisionArchive.push_back({*plan, steps, proposal.request, revision, planVersions.back().number, reviewStep, std::move(reviewEnd)});
     revisionHistory[reviewStep].push_back(steps[reviewStep]);
     const auto candidate = proposal.plan.value_or(*plan);
     const bool retainCurrent = Json(candidate.steps[reviewStep].substeps) == Json(plan->steps[reviewStep].substeps) &&

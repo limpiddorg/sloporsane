@@ -23,6 +23,14 @@ is written in English.
 
 TUI changes concern the Python/Textual integration in `integrations/tui/`.
 
+## Mobile integration
+
+The development Android and iOS clients share Kotlin and Compose Multiplatform
+code. They connect to an existing `sosd` over the authenticated WebSocket
+[remote transport](docs/remote-daemon.md); the daemon stays on the server.
+See the [mobile guide](integrations/mobile/README.md) for building Android on
+Linux, building iOS with Xcode, and verifying the client against a remote daemon.
+
 ## C++
 
 - Use C++23, with the standard required and compiler extensions disabled.

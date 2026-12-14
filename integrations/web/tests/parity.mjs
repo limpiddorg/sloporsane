@@ -31,13 +31,13 @@ test('authentication URLs allow HTTPS and explicit loopback only', () => {
 });
 test('statistics preserve unknown durations and missing throughput', () => {
   assert.equal(statistics(null, null), '');
-  assert.equal(statistics(125000, { duration_ms: 2000, output_tokens: 100 }), '2m 5s · 50.0 tokens/s');
+  assert.equal(statistics(125000, { duration_ms: 2000, output_tokens: 100 }), '2m 5s · 50.0 tok/s');
   assert.equal(statistics(1000, { duration_ms: 2000 }), '1s');
 });
 
 test('activity throughput is weighted by measured model time, never missing measurements or wall time', () => {
   const measured = [{ output_tokens: 40, duration_ms: 2000 }, { output_tokens: 300, duration_ms: 3000 }];
-  assert.equal(statistics(undefined, aggregateModelCalls(measured)), '68.0 tokens/s');
+  assert.equal(statistics(undefined, aggregateModelCalls(measured)), '68.0 tok/s');
   const missing = [null, undefined, {}, { duration_ms: 60000 }, { output_tokens: 100 },
     { output_tokens: -1, duration_ms: 1000 }, { output_tokens: 100, duration_ms: 0 },
     { output_tokens: 100, duration_ms: -100 }, { output_tokens: Infinity, duration_ms: 1000 },
@@ -45,7 +45,7 @@ test('activity throughput is weighted by measured model time, never missing meas
     { output_tokens: 100, duration_ms: '1000' }];
   assert.equal(aggregateModelCalls(missing), undefined);
   assert.deepEqual(aggregateModelCalls([...measured, ...missing]), { output_tokens: 340, duration_ms: 5000 });
-  assert.equal(statistics(undefined, aggregateModelCalls([{ output_tokens: 0, duration_ms: 1000 }])), '0.0 tokens/s');
+  assert.equal(statistics(undefined, aggregateModelCalls([{ output_tokens: 0, duration_ms: 1000 }])), '0.0 tok/s');
 });
 
 function activityRecord(id, content, model_call) {
@@ -88,7 +88,7 @@ test('Sane activity bundles retain ordered tools/results, count entries and leav
   const entries = visibleActivity(rows[0].record.content);
   assert.equal(entries.length, 5);
   assert.deepEqual(entries.map(part => part.toolName || part.type), ['reasoning', 'read', 'grep', 'reasoning', 'bash']);
-  assert.equal(statistics(undefined, rows[0].record.model_call), '68.0 tokens/s');
+  assert.equal(statistics(undefined, rows[0].record.model_call), '68.0 tok/s');
   const results = new Map(rows[0].record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part]));
   assert.deepEqual(activityKinds(entries.map(part => ({ ...part, kind: part.type, result: results.get(part.callId) }))), ['reasoning', 'read', 'tools', 'refused']);
   assert.deepEqual(records, before);
@@ -122,7 +122,7 @@ test('live bundles keep their first identity, recompute measured rates and do no
   const rows = activityRows([updated, reasoningRecord('next')], true);
   assert.equal(rows[0].record.id, first.id);
   assert.equal(visibleActivity(rows[0].record.content).length, 2);
-  assert.equal(statistics(undefined, rows[0].record.model_call), '50.0 tokens/s');
+  assert.equal(statistics(undefined, rows[0].record.model_call), '50.0 tok/s');
   const empty = activityRecord('empty', [{ type: 'tool_call', toolName: 'complete_implementation_step' }]);
   assert.equal(activityRows([empty], true)[0].record, empty);
   assert.equal(activityRows([empty], true)[0].bundled, false);

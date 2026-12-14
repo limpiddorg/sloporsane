@@ -204,6 +204,11 @@ async def smoke():
                         assert abs(context['x'] + context['width']/2 - composer['x'] - composer['width']/2) < 1
                         assert path['y'] >= composer['y'] + composer['height']
                         assert composer['y'] + composer['height'] - boxes[0]['bottom'] <= 8
+                        if scene == 'slop-long':
+                            await touch.locator('.chat-context-usage strong').tap()
+                            budget = touch.get_by_role('dialog', name='Set context limit')
+                            await expect(budget.get_by_role('spinbutton')).to_have_value('280000')
+                            await budget.get_by_role('button', name='Cancel').tap()
                         await touch.locator('.composer-model').tap()
                         await touch.get_by_role('button', name='Change model').tap()
                         await expect(touch.get_by_role('searchbox', name='Search models')).to_be_visible()
@@ -222,7 +227,10 @@ async def smoke():
                         await touch.screenshot(path=str(ARTIFACTS / f'composer-{scene}-touch-{width}.png'))
                 await touch.goto(url + '/__screens?screen=activity')
                 await touch.get_by_role('button', name='Activity · 6 steps', exact=True).tap()
-                assert (await touch.locator('.activity-read').bounding_box())['height'] >= 44
+                assert (await touch.get_by_role('button', name='Activity · 6 steps', exact=True).bounding_box())['height'] >= 44
+                assert 24 <= (await touch.locator('.activity-read').bounding_box())['height'] <= 26
+                nested = touch.locator('.live-activity .ds-disclosure-body .ds-disclosure-toggle').first
+                assert 36 <= (await nested.bounding_box())['height'] < 44
                 await touch.close()
                 assert not errors, errors
                 await browser.close()

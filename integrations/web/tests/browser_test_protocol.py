@@ -445,14 +445,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         first = page.locator('.live-substep').nth(0)
         headers = first.locator('.conversation > .conversation-record > .live-activity > .ds-disclosure-toggle')
         await expect(headers).to_have_count(1)
-        await expect(headers).to_have_text('Activity · 3 steps • 20.0 tokens/s')
+        await expect(headers).to_have_text('Activity · 3 steps • 20.0 tok/s')
         await headers.click()
         await first.get_by_role('button', name='Reasoning', exact=True).click()
         await expect(first.get_by_text('Reasoning for call 1', exact=True)).to_be_visible()
         # A growing run keeps its open drawer and its nested reading state.
         part['activity'] = records
         await update()
-        await expect(headers).to_have_text('Activity · 8 steps • 40.0 tokens/s')
+        await expect(headers).to_have_text('Activity · 8 steps • 40.0 tok/s')
         await expect(headers).to_have_attribute('aria-expanded', 'true')
         await expect(first.get_by_text('Reasoning for call 1', exact=True)).to_be_visible()
         await expect(first.locator('.conversation-record > p.statistics')).to_have_count(0)
@@ -461,11 +461,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(first.locator('.activity-read')).to_have_text('read · src/read.rs')
         await first.get_by_role('button', name='bash • AI 100% • Completed • cargo · Exit code 1', exact=True).click()
         await expect(first.get_by_text('cargo check failed', exact=True)).to_be_visible()
-        await expect(page.locator('.live-step-menu .statistics').first).to_have_text('2m 0s · 30.0 tokens/s')
+        await expect(page.locator('.live-step-menu .statistics').first).to_have_text('2m 0s · 30.0 tok/s')
         code_font = await page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--font-code').trim()")
         await expect(page.locator('.live-step-menu .statistics').first).to_have_css('font-family', code_font)
-        await expect(page.locator('.live-substep').nth(1).get_by_role('button', name='Activity · 1 step • 30.0 tokens/s', exact=True)).to_have_count(1)
-        await expect(page.locator('.technical-validation').get_by_role('button', name='Activity · 3 steps • 20.0 tokens/s', exact=True)).to_have_count(1)
+        await expect(page.locator('.live-substep').nth(1).get_by_role('button', name='Activity · 1 step • 30.0 tok/s', exact=True)).to_have_count(1)
+        await expect(page.locator('.technical-validation').get_by_role('button', name='Activity · 3 steps • 20.0 tok/s', exact=True)).to_have_count(1)
         self.assertFalse(any(item['type'] in ('session.activities', 'session.activity_detail') for item in self.requests))
         await headers.focus()
         await headers.press('Space')
@@ -538,7 +538,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         ]
         await self.emit({'type': 'provider.message_arrived', 'messages': records[:2]})
         conversation = self.page.locator('.discussion-column .conversation').first
-        activity = conversation.get_by_role('button', name=re.compile(r'^Activity · 1 step • \d+s · 20\.0 tokens\/s$'))
+        activity = conversation.get_by_role('button', name=re.compile(r'^Activity · 1 step • \d+s · 20\.0 tok\/s$'))
         await activity.click()
         await self.emit({'type': 'provider.message_arrived', 'messages': records[2:] + [
             {'id': 'reply', 'role': 'assistant', 'content': [
@@ -546,7 +546,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             {'id': 'lazy-summary', 'role': 'activity', 'content': [], 'count': 2, 'kinds': ['read']},
         ]})
         await expect(conversation.locator('.live-activity')).to_have_count(2)
-        await expect(conversation.get_by_role('button', name='Activity · 3 steps • 50.0 tokens/s', exact=True)).to_have_attribute('aria-expanded', 'true')
+        await expect(conversation.get_by_role('button', name='Activity · 3 steps • 50.0 tok/s', exact=True)).to_have_attribute('aria-expanded', 'true')
         await expect(conversation.get_by_role('button', name='Reasoning', exact=True)).to_have_count(3)
         await expect(conversation.locator('[data-message-id="reply"]').get_by_text('Done.', exact=True)).to_be_visible()
         await expect(conversation.locator('[data-message-id="lazy-summary"]')).to_have_count(1)
@@ -824,6 +824,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'execution.completed', 'info': {'workspace': path, 'last_turn_used_context': 171658, 'total_context': 280000}})
         usage = self.page.get_by_label('Context usage', exact=True)
         await expect(usage).to_have_text('171 658 / 280 000 [61%]')
+        await expect(usage).to_be_disabled()
         await expect(usage.locator('strong')).to_have_text('[61%]')
         button = self.page.locator('.chat-composer + .chat-workspace')
         await expect(button).to_have_attribute('title', path)
@@ -870,7 +871,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         info = dict(provider='openai', model='same', context_limit=65536, total_context=65536, last_turn_used_context=32768)
         await self.emit({'type': 'execution.completed', 'info': info})
         usage = self.page.get_by_label('Context usage', exact=True)
-        await expect(self.page.get_by_role('button', name='Context usage')).to_have_count(0)
+        await expect(usage).to_be_enabled()
         await self.page.get_by_role('button', name='Select model').click()
         await self.page.get_by_role('button', name='Change model').click()
         request = await self.next_request('model.list')
@@ -897,6 +898,56 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                          'info': dict(info, context_limit=131072, total_context=131072)})
         await expect(dialog).to_have_count(0)
         await expect(usage).to_have_text('32 768 / 131 072 [25%]')
+
+    async def test_context_percentage_edits_the_active_pair_without_opening_the_catalog(self):
+        info = dict(provider='openai', model='same', context_limit=65536, total_context=65536, last_turn_used_context=32768)
+        await self.emit({'type': 'execution.completed', 'info': info})
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Keep this draft')
+        usage = self.page.get_by_role('button', name='Context usage')
+        dialog = self.page.get_by_role('dialog', name='Set context limit')
+        await usage.locator('strong').click()
+        request = await self.next_request('model.list')
+        await expect(dialog.get_by_role('searchbox')).to_have_count(0)
+        await self.emit({'type': 'model.listed', 'requestId': request['requestId'], 'models': [
+            dict(provider='other', model='same', max_context=65536),
+            dict(provider='openai', model='same', max_context=131072)]})
+        field = dialog.get_by_role('spinbutton')
+        await expect(field).to_be_focused()
+        await expect(field).to_have_value('65536')
+        await expect(field).to_have_attribute('max', '131072')
+        await field.fill('75321')
+        await dialog.get_by_role('button', name='Save').click()
+        selected = await self.next_request('model.select')
+        self.assertEqual((selected['provider'], selected['model'], selected['context_limit']), ('openai', 'same', 75321))
+        await expect(field).to_be_disabled()
+        await self.emit({'type': 'model.selected', 'requestId': selected['requestId'],
+                         'info': dict(info, context_limit=75321, total_context=75321)})
+        await expect(dialog).to_have_count(0)
+        await expect(usage).to_have_text('32 768 / 75 321 [44%]')
+        await expect(draft).to_have_value('Keep this draft')
+        self.assertFalse(any(item['type'] in ('message.send', 'provider.list', 'reasoning.set') for item in self.requests))
+
+    async def test_context_shortcut_can_retry_and_cancel_without_changing_models(self):
+        info = dict(provider='local', model='alpha', total_context=65536)
+        await self.emit({'type': 'execution.completed', 'info': info})
+        usage = self.page.get_by_role('button', name='Context usage')
+        await expect(usage).to_be_enabled()
+        await usage.press('Enter')
+        dialog = self.page.get_by_role('dialog', name='Set context limit')
+        request = await self.next_request('model.list')
+        await self.emit({'type': 'model.listed', 'requestId': request['requestId'],
+                         'models': [dict(provider='other', model='alpha')], 'errors': [dict(provider='local', error='Unavailable')]})
+        await expect(dialog.get_by_role('alert')).to_have_text('Unavailable')
+        await expect(dialog.get_by_role('spinbutton')).to_have_count(0)
+        await dialog.get_by_role('button', name='Retry').click()
+        retry = await self.next_request('model.list')
+        self.assertTrue(retry['refresh'])
+        await self.page.keyboard.press('Escape')
+        cancel = await self.next_request('model.cancel')
+        await self.emit({'type': 'model.cancelled', 'requestId': cancel['requestId']})
+        await expect(dialog).to_have_count(0)
+        self.assertFalse(any(item['type'] == 'model.select' for item in self.requests))
 
     async def test_composer_workspace_opens_picker_and_selects_a_worktree(self):
         page = self.page
@@ -971,12 +1022,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(conversation.locator('code')).to_have_text('code')
         code_font = await conversation.locator('code').evaluate('node => getComputedStyle(node).fontFamily')
         text_font = await page.locator('body').evaluate('node => getComputedStyle(node).fontFamily')
-        await expect(conversation.locator('.statistics')).to_have_text(['20.0 tokens/s', '1m 5s', '12s · 80.0 tokens/s'])
+        await expect(conversation.locator('.statistics')).to_have_text(['20.0 tok/s', '1m 5s', '12s · 80.0 tok/s'])
         for indicator in await conversation.locator('.statistics').all():
             await expect(indicator).to_have_css('font-family', code_font)
         await expect(conversation.locator('.message-footer')).to_have_css('font-family', text_font)
         await expect(conversation.locator('.disclosure-title')).to_have_css('font-family', text_font)
-        await expect(conversation.locator('.disclosure-title')).to_have_text('Activity · 2 steps • 12s · 80.0 tokens/s')
+        await expect(conversation.locator('.disclosure-title')).to_have_text('Activity · 2 steps • 12s · 80.0 tok/s')
         self.assertFalse(any(item['type'] in ('session.activities', 'session.activity_detail') for item in self.requests))
 
         await self.emit({'type': 'execution.preparing'})

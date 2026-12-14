@@ -702,6 +702,39 @@ TEST_F(SessionJournalTest, HistoryGlobalExtentAndDirectSeekStayLazyAndRespectBra
     EXPECT_EQ(restored.page().total, latest.total);
 }
 
+TEST_F(SessionJournalTest, IndexedPagesPreserveTheOriginalAssistantTextPartNumbers) {
+    auto journal = std::make_shared<SessionJournal>(directory);
+    std::vector<Message> messages;
+    for (int i = 0; i < 25; ++i) {
+        messages.push_back(text("user-" + std::to_string(i)));
+        if (i == 12) messages.push_back({"mixed", MessageRole::ASSISTANT,
+            {TextContent{"First"}, ReasoningContent{std::string("Thinking")}, TextContent{"Second"}}});
+    }
+    journal->append(messages, 1);
+    SessionHistoryService service(journal);
+    const auto fragments = [](const auto& page) {
+        std::vector<Json> result;
+        for (std::size_t i = 0; i < page.count; ++i) {
+            auto record = page.record(i);
+            if (record.at("id") == "mixed") result.push_back(std::move(record));
+        }
+        return result;
+    };
+    const auto latest = service.page();
+    EXPECT_EQ(latest.first, "user-6"); // Both text parts consume a single visible-message slot.
+    EXPECT_TRUE(latest.hasOlder);
+    const auto mixed = fragments(latest);
+    ASSERT_EQ(mixed.size(), 2);
+    EXPECT_EQ(mixed[0].at("textPart"), 0);
+    EXPECT_EQ(mixed[0].at("content").at(0).at("text"), "First");
+    EXPECT_EQ(mixed[1].at("textPart"), 2);
+    EXPECT_EQ(mixed[1].at("content").at(0).at("text"), "Second");
+    const auto earlier = service.page("before", latest.first);
+    EXPECT_TRUE(earlier.hasNewer);
+    EXPECT_EQ(fragments(earlier), mixed);
+    EXPECT_EQ(fragments(service.page("after", earlier.last)), mixed);
+}
+
 TEST_F(SessionJournalTest, HistoryServiceTracksToolResultsAndReopensWithoutAnAgent) {
     auto journal = std::make_shared<SessionJournal>(directory);
     journal->append({text("user"), {"call", MessageRole::ASSISTANT,

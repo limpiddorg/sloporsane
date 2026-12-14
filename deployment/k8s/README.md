@@ -87,6 +87,28 @@ separate Helm repository or `helm repo add` is needed.
 
 ## Lifecycle and isolation
 
+### Mobile connections
+
+[SOS Mobile](../../integrations/mobile/README.md#connect-and-verify) can pair
+with a local password account. It uses the dashboard session and CSRF token to
+request a 30-day integration token (`POST /actions/issue` with `mobile=1` and
+`expires_in=30`). Each pairing occupies one token slot, including after renewal.
+Only the daemon token digest and expiry are projected into the worker.
+
+The app receives a separate device key for `POST /api/mobile/connect` and
+`POST /api/mobile/revoke`. These requests use the device key as a bearer token
+and a URL-encoded `username`, not the dashboard cookie. The key can start that
+account's stopped daemon, retrieve or renew its own token, or revoke itself.
+It cannot establish a dashboard session. Keep the `Authorization` header out of
+logs and rate-limit these routes at the ingress.
+
+The device key remains valid until revoked, independently of password changes,
+portal logout and daemon token expiry. To unpair a lost device, revoke its
+**SOS Mobile** entry under **Connection**. This prevents renewal immediately;
+existing daemon connections and Secret propagation follow the rules below.
+Disconnect or revoke paired devices before stopping a worker that must stay
+stopped: a reconnecting app can start it again.
+
 ### Session recovery
 
 Set `sessionRecovery.enabled: true` to let a replacement daemon continue active

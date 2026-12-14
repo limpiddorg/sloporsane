@@ -1,0 +1,1045 @@
+package org.limpidd.sos.mobile
+
+import io.ktor.client.HttpClient
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlin.time.TimeSource
+
+internal class MobileController(
+    private val storage: MobileStorage,
+    private val client: HttpClient = daemonHttpClient(),
+    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val dial: suspend (String, String) -> WireConnection = { url, token -> openWire(client, url, token) },
+) {
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val portal = PortalClient(client)
+    private val mutable = MutableStateFlow(MobileState(Endpoints.load(storage)))
+    val state = mutable.asStateFlow()
+    private val s get() = mutable.value
+    private fun update(change: (MobileState) -> MobileState) { mutable.value = change(s) }
+    private var connection: WireConnection? = null
+    private var worker: Job? = null
+    private var connectionCandidate: Job? = null
+    private var retryCandidate: (() -> Unit)? = null
+    private var reconnectWait: CompletableDeferred<Unit>? = null
+    private var serial = 0L
+    private val replies = mutableMapOf<String, Reply>()
+    private val historyRequests = mutableMapOf<String, HistoryRequest>()
+    private val transfers = mutableMapOf<String, HistoryTransfer>()
+    private var pageRequest: String? = null
+    private val laterMessages = mutableListOf<Record>()
+    private var sendId: String? = null
+    private var preparingSession = ""
+    private var auxiliaryId: String? = null
+    private var foreground = true
+    private var discussionVisible = true
+    private var idleSince = TimeSource.Monotonic.markNow()
+    private var didRecap = false
+    private val parkedInput = mutableMapOf<DraftTarget, UnsentInput>()
+    private val reviewInput = MutableStateFlow<Map<ReviewDraftTarget, String>>(emptyMap())
+    val reviewDrafts = reviewInput.asStateFlow()
+    private val delays = listOf(0L, 2L, 5L, 10L, 15L, 15L, 15L, 15L, 15L, 15L)
+
+    private data class Reply(val kind: String, val result: CompletableDeferred<Record>)
+    private data class DraftTarget(val endpoint: String, val session: String, val workspace: String)
+    private data class UnsentInput(val draft: Draft = Draft(), val uncertain: Boolean = false)
+
+    private data class HistoryRequest(
+        val result: CompletableDeferred<HistoryPage>, val session: String,
+        val install: ((HistoryPage) -> Unit)? = null,
+        val purpose: String = "page", val group: String = "", val item: Int? = null,
+        val allowImplementationChild: Boolean = false,
+    )
+
+    init {
+        scope.launch {
+            while (isActive) {
+                delay(1_000)
+                if (!foreground || !discussionVisible || s.busy || !s.canCompose || s.sessionId.isEmpty() || s.implementationView) {
+                    idleSince = TimeSource.Monotonic.markNow()
+                } else if (!didRecap && s.latest && !s.info.flag("last_history_is_recap") &&
+                    s.records.lastOrNull { it.str("role") != "system" }?.flag("recap") != true &&
+                    idleSince.elapsedNow().inWholeMinutes >= 5) {
+                    summarize(recap = true)
+                }
+            }
+        }
+    }
+
+    fun start() { s.endpoints.saved.firstOrNull { it.id == s.endpoints.selected }?.let { select(it) } }
+    fun foreground(value: Boolean) {
+        val resumed = value && !foreground
+        foreground = value
+        idleSince = TimeSource.Monotonic.markNow()
+        if (!resumed || s.connected || s.endpoints.selected.isEmpty() || connectionCandidate?.isActive == true) return
+        // Wake a pending retry instead of racing the existing connection worker.
+        reconnectWait?.let { it.complete(Unit); return }
+        if (!s.connecting && worker?.isActive != true) start()
+    }
+    fun discussionVisible(value: Boolean) { discussionVisible = value; idleSince = TimeSource.Monotonic.markNow() }
+
+    fun close() {
+        retryCandidate = null
+        val current = connection
+        connection = null
+        scope.cancel()
+        if (current == null) client.close()
+        else CoroutineScope(Dispatchers.Default).launch { try { current.close(true) } finally { client.close() } }
+    }
+
+    fun error(message: String) = update { it.copy(failure = message) }
+    fun clearError() = update { it.copy(failure = "", notice = "") }
+    fun task(block: suspend () -> Unit): Job = scope.launch {
+        try { block() } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { error(e.message ?: "The request could not be completed.") }
+    }
+
+    private class Target(val profile: Endpoint, var access: DaemonAccess, var changed: Boolean = false)
+
+    fun connect(name: String, rawUrl: String, providedToken: String, onConnected: () -> Unit = {}) =
+        select(Endpoint(name, rawUrl), providedToken, onConnected = onConnected)
+
+    fun select(endpoint: Endpoint, providedToken: String = "", inEditor: Boolean = false, onConnected: () -> Unit = {}) {
+        attempt(inEditor, onConnected) {
+            val url = normalizedEndpoint(endpoint.url)
+            val name = if (endpoint.portal == null) checkedDirectName(endpoint.directName, url) else ""
+            val profile = endpoint.copy(directName = name, url = url)
+            val token = providedToken.trim()
+            val access = if (token.isEmpty()) DaemonAccess.load(storage, profile) else {
+                require(profile.portal == null && validToken(token)) { "Enter the 64-character lowercase hexadecimal daemon token." }
+                DaemonAccess(token)
+            }
+            Target(profile, access, changed = token.isNotEmpty())
+        }
+    }
+
+    fun signIn(origin: String, username: String, password: String, editing: Endpoint? = null, onConnected: () -> Unit = {}) {
+        attempt(inEditor = true, onConnected, pairing = true) {
+            val (profile, access) = portal.pair(origin, username, password, ::progress)
+            if (editing != null && editing.id != profile.id) {
+                revokeDevice(profile, access.deviceKey)
+                throw ConnectionFailure("The portal account or daemon changed. Add a new connection instead.", false)
+            }
+            Target(profile, access, changed = true)
+        }
+    }
+
+    private fun checkedDirectName(name: String, url: String): String {
+        val label = name.trim()
+        require(label.length in 1..80 && label.none(Char::isISOControl) &&
+            s.endpoints.saved.none { it.portal == null && it.url != url && it.name.equals(label, ignoreCase = true) }) { "Choose a unique connection name (1–80 characters)." }
+        return label
+    }
+
+    private fun progress(label: String) = update { it.copy(connectionLabel = label) }
+
+    private fun attempt(inEditor: Boolean, onConnected: () -> Unit, pairing: Boolean = false, prepare: suspend () -> Target) {
+        if (connectionCandidate?.isActive == true) return
+        connectionCandidate = task {
+            dismissConnectionError()
+            update { it.copy(connecting = true, connectingInEditor = inEditor, failure = "", connectionLabel = "Connecting…") }
+            var pending: Target? = null
+            try {
+                val target = prepare()
+                if (pairing) pending = target
+                val profile = target.profile
+                val id = profile.id
+                val (candidate, info) = try {
+                    open(target, pairing)
+                } catch (e: ConnectionFailure) {
+                    if (inEditor) throw e
+                    // A failed profile switch must retry the candidate, not the still-active daemon.
+                    retryCandidate = { attempt(false, onConnected) { target } }
+                    update { it.copy(connectionError = e.message ?: "We couldn’t reach your daemon.") }
+                    return@task
+                }
+                var accepted = false
+                try {
+                    val previous = s.endpoints.saved.find { it.id == id }
+                    val saved = profile.copy(pins = previous?.pins.orEmpty(), lastSession = previous?.lastSession.orEmpty())
+                    val config = Endpoints(id, s.endpoints.saved.filterNot { it.id == id } + saved)
+                    val original = if (target.changed) storage.token(id) else null
+                    if (target.changed) storage.saveToken(id, target.access.encode())
+                    try { storage.savePreferences(config.encode()) }
+                    catch (e: Exception) {
+                        if (target.changed) storage.saveToken(id, original)
+                        throw e
+                    }
+                    pending = null
+                    target.changed = false
+                    val same = s.endpoint == id
+                    withContext(NonCancellable) {
+                        val old = connection
+                        connection = null
+                        worker?.cancelAndJoin()
+                        restoreUnconfirmed(disconnected = true)
+                        failInFlight()
+                        update { it.copy(connected = false, permission = emptyRecord, question = emptyRecord, answering = false, work = Work.IDLE) }
+                        old?.close(notify = true)
+                    }
+                    if (!same) {
+                        if (s.unavailableSession.isEmpty()) parkInput()
+                        preparingSession = ""
+                        val input = if (saved.lastSession.isEmpty()) parkedInput.remove(DraftTarget(id, "", info.str("workspace"))) ?: UnsentInput()
+                            else UnsentInput()
+                        mutable.value = MobileState(config, endpoint = id, draft = input.draft, uncertainSend = input.uncertain)
+                    } else update { it.copy(endpoints = config) }
+                    accepted = true
+                    worker = scope.launch { runConnection(target, candidate, info) }
+                    if (pairing && original != null) scope.launch { revokeDevice(profile, DaemonAccess.deviceKey(original)) }
+                    onConnected()
+                } finally {
+                    if (!accepted) withContext(NonCancellable) { candidate.close(notify = true) }
+                }
+            } finally {
+                update { it.copy(connecting = false, connectingInEditor = false, connected = connection != null, connectionLabel = if (connection != null) "Connected" else "Not connected") }
+                pending?.let { revokeDevice(it.profile, it.access.deviceKey) }
+            }
+        }
+    }
+
+    private suspend fun revokeDevice(profile: Endpoint, key: String) {
+        if (key.isEmpty()) return
+        val revoked = withContext(NonCancellable) {
+            withTimeoutOrNull(3_000) { runCatching { portal.revoke(profile, key) }.isSuccess }
+        }
+        if (revoked != true) update { it.copy(notice = "Could not confirm device removal. Check the SOS Mobile keys in the portal.") }
+    }
+
+    fun setPinned(endpoint: String, id: String, pinned: Boolean) = task {
+        val config = s.endpoints.copy(saved = s.endpoints.saved.map {
+            if (it.id != endpoint) it else it.copy(pins = if (pinned) it.pins + id else it.pins - id)
+        })
+        storage.savePreferences(config.encode())
+        update { it.copy(endpoints = config) }
+    }
+
+    // Persist only confirmed view changes, never an in-flight attach or a draft.
+    private fun updateSession(change: (MobileState) -> MobileState) {
+        val next = change(s)
+        val profile = next.endpoints.saved.find { it.id == next.endpoint }
+        if (profile == null || next.unavailableSession.isNotEmpty() || profile.lastSession == next.sessionId) {
+            mutable.value = next
+            return
+        }
+        val config = next.endpoints.copy(saved = next.endpoints.saved.map {
+            if (it.id == profile.id) it.copy(lastSession = next.sessionId) else it
+        })
+        mutable.value = try {
+            storage.savePreferences(config.encode())
+            next.copy(endpoints = config)
+        } catch (_: Exception) {
+            next.copy(notice = "Could not remember this conversation on this device.")
+        }
+    }
+
+    fun stopWatchingSessions() {
+        if (s.catalogUpdate != null) update { it.copy(catalogUpdate = null) }
+        val socket = connection ?: return
+        task { if (connection === socket) transmit(requestId(), "session.unwatch", emptyArray()) }
+    }
+
+    fun cancelConnect() {
+        dismissConnectionError()
+        connectionCandidate?.cancel()
+        if (connection == null) worker?.cancel()
+        update { it.copy(connecting = false, connectionLabel = if (it.connected) "Connected" else "Not connected") }
+    }
+
+    fun disconnect(remove: String? = null, deselect: Boolean = false) = task {
+        dismissConnectionError()
+        if (remove == null || remove == s.endpoint) {
+            connectionCandidate?.cancelAndJoin()
+            val old = connection
+            connection = null
+            worker?.cancelAndJoin()
+            failInFlight()
+            restoreUnconfirmed(disconnected = true)
+            old?.close(notify = true)
+            update { it.copy(connected = false, connecting = false, restoring = false, connectionLabel = "Not connected", permission = emptyRecord, question = emptyRecord,
+                answering = false, historyBusy = false, work = Work.IDLE, retry = emptyRecord, automaticCompaction = false, compactionAttempt = "") }
+        }
+        if (deselect) {
+            val config = s.endpoints.copy(selected = "")
+            storage.savePreferences(config.encode())
+            if (s.unavailableSession.isEmpty()) parkInput()
+            preparingSession = ""
+            mutable.value = MobileState(config)
+        } else if (remove != null) {
+            val profile = s.endpoints.saved.find { it.id == remove } ?: return@task
+            val device = if (profile.portal != null) DaemonAccess.deviceKey(storage.token(remove)) else ""
+            val config = s.endpoints.copy(selected = s.endpoints.selected.takeUnless { it == remove }.orEmpty(), saved = s.endpoints.saved.filterNot { it.id == remove })
+            storage.saveToken(remove, null)
+            storage.savePreferences(config.encode())
+            parkedInput.keys.removeAll { it.endpoint == remove }
+            reviewInput.value = reviewInput.value.filterKeys { it.endpoint != remove }
+            if (s.endpoint == remove) {
+                preparingSession = ""
+                mutable.value = MobileState(config)
+            } else update { it.copy(endpoints = config) }
+            revokeDevice(profile, device)
+        }
+    }
+
+    fun dismissConnectionError() {
+        retryCandidate = null
+        update { it.copy(connectionError = "") }
+    }
+
+    fun retry() {
+        reconnectWait?.let { it.complete(Unit); return }
+        retryCandidate?.let { it(); return }
+        val endpoint = s.endpoint.ifEmpty { s.endpoints.selected }
+        s.endpoints.saved.firstOrNull { it.id == endpoint }?.let { select(it) }
+    }
+
+    private suspend fun open(target: Target, pairing: Boolean = false): Pair<WireConnection, Record> {
+        val profile = target.profile
+        if (!pairing) {
+            // A healthy daemon never needs a portal round-trip, even after app restart.
+            try { return handshake(profile.url, target.access.token) }
+            catch (e: ConnectionFailure) {
+                if (profile.portal == null || (!e.retryable && !e.rejectedToken)) throw e
+                if (target.access.deviceKey.isEmpty()) {
+                    if (e.rejectedToken) throw ConnectionFailure("Edit the portal connection and sign in again.", false)
+                    throw e
+                }
+                val refreshed = portal.reconnect(profile, target.access.deviceKey, ::progress)
+                val renewed = refreshed.token != target.access.token
+                if (renewed) target.changed = true
+                target.access = refreshed
+                if (!renewed) return handshake(profile.url, refreshed.token)
+            }
+        }
+        // A newly issued digest takes time to reach a running worker. Retry the
+        // exact same key, never the password or issuance request.
+        progress("Connecting…")
+        var retries = 0
+        while (true) {
+            try { return handshake(profile.url, target.access.token) }
+            catch (e: ConnectionFailure) {
+                if (!e.rejectedToken && !e.retryable) throw e
+                if (++retries >= 24) throw ConnectionFailure("The daemon did not accept the new key in time. Try again.")
+                delay(minOf(5_000L, retries * 1_000L))
+            }
+        }
+    }
+
+    private suspend fun handshake(url: String, token: String): Pair<WireConnection, Record> {
+        val wire = dial(url, token)
+        try {
+            val ready = withTimeoutOrNull(5_000) { wire.receive() }
+                ?: throw ConnectionFailure("The daemon did not send its handshake.")
+            if (ready.kind != "daemon.ready" || ready.int("protocolVersion") != ProtocolVersion)
+                throw ConnectionFailure("Unsupported daemon handshake. SOS Mobile requires protocol 7.", retryable = false)
+            return wire to ready.obj("info")
+        } catch (e: Exception) {
+            withContext(NonCancellable) { wire.close(notify = false) }
+            throw e
+        }
+    }
+
+    private suspend fun runConnection(target: Target, first: WireConnection, firstInfo: Record) {
+        var wire = first
+        var info = firstInfo
+        while (currentCoroutineContext().isActive) {
+            val resume = s.sessionId.ifEmpty { preparingSession }.ifEmpty { s.unavailableSession }.ifEmpty {
+                s.endpoints.saved.find { it.id == s.endpoint }?.lastSession.orEmpty()
+            }
+            connection = wire
+            update { it.copy(connected = true, connecting = false, connectionLabel = "Connected", info = if (resume.isEmpty()) info else it.info,
+                historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
+            val restore = if (resume.isNotEmpty()) scope.launch {
+                try {
+                    attach(resume, alreadyLoading = true)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (connection === wire) {
+                        if (s.unavailableSession.isEmpty()) parkInput()
+                        resetConversation(info, unavailable = resume)
+                        update { it.copy(connectionError = "Could not restore your conversation. ${e.message.orEmpty()}") }
+                    }
+                } finally {
+                    if (connection === wire) update { it.copy(restoring = false) }
+                }
+            } else null
+            val failure = try {
+                var burst = 0
+                while (true) {
+                    dispatch(wire.receive())
+                    // A buffered history can deliver many small frames without ever suspending.
+                    if (++burst == 16) { burst = 0; yield() }
+                }
+                @Suppress("UNREACHABLE_CODE")
+                ConnectionFailure("The daemon disconnected.")
+            } catch (e: CancellationException) { throw e }
+            catch (e: ConnectionFailure) { e }
+            catch (_: IllegalArgumentException) { ConnectionFailure("Invalid response from the daemon.", retryable = false) }
+            catch (_: Exception) { ConnectionFailure("The daemon disconnected.") }
+            finally {
+                if (connection === wire) {
+                    connection = null
+                    restore?.cancel()
+                    failInFlight()
+                    restoreUnconfirmed(disconnected = true)
+                    update { it.copy(connected = false, historyBusy = false, restoring = false, permission = emptyRecord, question = emptyRecord,
+                        answering = false, retry = emptyRecord, work = Work.IDLE, automaticCompaction = false, compactionAttempt = "") }
+                    withContext(NonCancellable) { wire.close(notify = false) }
+                } else restore?.cancel()
+            }
+            if (!failure.retryable) { connectionStopped(failure.message.orEmpty()); return }
+            var next: Pair<WireConnection, Record>? = null
+            var lastError = failure.message.orEmpty()
+            for ((index, seconds) in delays.withIndex()) {
+                update { it.copy(connecting = true, waitingToReconnect = seconds > 0, connectionLabel = "Reconnecting · ${index + 1}/${delays.size}") }
+                if (seconds > 0) {
+                    val wait = CompletableDeferred<Unit>()
+                    reconnectWait = wait
+                    try { withTimeoutOrNull(seconds * 1_000) { wait.await() } }
+                    finally {
+                        reconnectWait = null
+                        update { it.copy(waitingToReconnect = false) }
+                    }
+                }
+                try { next = open(target); break }
+                catch (e: CancellationException) { throw e }
+                catch (e: ConnectionFailure) { lastError = e.message.orEmpty(); if (!e.retryable) break }
+            }
+            if (next == null) { connectionStopped(lastError); return }
+            if (target.changed) {
+                try { storage.saveToken(target.profile.id, target.access.encode()); target.changed = false }
+                catch (_: Exception) {
+                    next.first.close(true)
+                    connectionStopped("Could not save renewed daemon credentials.")
+                    return
+                }
+            }
+            wire = next.first
+            info = next.second
+        }
+    }
+
+    private fun connectionStopped(message: String) = update {
+        it.copy(connected = false, connecting = false, connectionLabel = "Disconnected", connectionError = message.ifBlank { "We couldn’t reach your daemon." })
+    }
+
+    private fun failInFlight() {
+        val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
+        replies.values.toList().forEach { it.result.completeExceptionally(error) }
+        historyRequests.values.toList().forEach { it.result.completeExceptionally(error) }
+        replies.clear(); historyRequests.clear(); transfers.clear(); laterMessages.clear(); pageRequest = null
+    }
+
+    private fun requestId() = "mobile-${++serial}"
+
+    private suspend fun transmit(id: String, kind: String, fields: Array<out Pair<String, Any?>>) {
+        val socket = connection ?: throw ConnectionFailure("Not connected to a daemon.")
+        try { socket.send(obj("type" to kind, "requestId" to id, *fields)) }
+        catch (e: IllegalArgumentException) { throw e }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            // A failed write does not prove that the daemon didn't receive the request.
+            withContext(NonCancellable) { socket.close(notify = false) }
+            throw ConnectionFailure("The request could not be confirmed. Check the daemon before trying again.")
+        }
+    }
+
+    suspend fun ask(kind: String, vararg fields: Pair<String, Any?>): Record {
+        val id = requestId()
+        val deferred = CompletableDeferred<Record>()
+        replies[id] = Reply(kind, deferred)
+        try {
+            transmit(id, kind, fields)
+            return withTimeoutOrNull(120_000) { deferred.await() }
+                ?: throw ConnectionFailure("The daemon did not confirm the request. Check the current state before retrying.")
+        } finally { replies.remove(id) }
+    }
+
+    private fun requireModelTarget(target: MobileState) {
+        require(s.sessionReady && !s.archive && s.endpoint == target.endpoint && s.sessionId == target.sessionId) {
+            "This conversation is no longer available for model changes."
+        }
+    }
+
+    suspend fun selectReasoning(target: MobileState, level: String): Record {
+        requireModelTarget(target)
+        val provider = target.info.str("provider")
+        val model = target.info.str("model")
+        require(s.info.str("provider") == provider && s.info.str("model") == model) {
+            "The selected model changed. Choose a reasoning level again."
+        }
+        return ask("reasoning.set", "provider" to provider, "model" to model, "reasoning" to level).also {
+            check(it.kind == "reasoning.updated" && it.obj("info").str("reasoning") == level) { "The daemon did not confirm the reasoning level." }
+        }
+    }
+
+    suspend fun selectModel(target: MobileState, model: Record, tokens: Long?): Record {
+        requireModelTarget(target)
+        val fields = mutableListOf<Pair<String, Any?>>("provider" to model.str("provider"), "model" to model.str("model"))
+        if (tokens != null) fields += "context_limit" to tokens
+        return ask("model.select", *fields.toTypedArray()).also {
+            check(it.kind == "model.selected") { "Unexpected model selection response." }
+        }
+    }
+
+    private suspend fun history(
+        kind: String, id: String, vararg fields: Pair<String, Any?>, purpose: String = "page",
+        group: String = "", item: Int? = null, pageChange: Boolean = false, install: ((HistoryPage) -> Unit)? = null,
+    ): HistoryPage {
+        val request = requestId()
+        val result = CompletableDeferred<HistoryPage>()
+        val source = connection
+        var terminal = false
+        historyRequests[request] = HistoryRequest(result, id, install, purpose, group, item, allowImplementationChild = kind == "session.attach")
+        if (pageChange) { pageRequest = request; laterMessages.clear() }
+        try {
+            transmit(request, kind, arrayOf("sessionId" to id, *fields))
+            val page = withTimeoutOrNull(90_000) { result.await() }
+                ?: throw ConnectionFailure("History transfer timed out.")
+            terminal = true
+            return page
+        } catch (e: IllegalStateException) {
+            // A correlated request.failed is sent before a transfer starts.
+            terminal = transfers[request] == null && result.isCompleted
+            throw e
+        } finally {
+            historyRequests.remove(request)
+            transfers.remove(request)
+            if (pageRequest == request) { pageRequest = null; laterMessages.clear() }
+            if (!terminal && install != null && !pageChange && source != null && source === connection) {
+                // Attach/navigation can already have switched the server's view. Do not send to it from stale UI.
+                withContext(NonCancellable) { source.close(notify = false) }
+            }
+        }
+    }
+
+    private suspend fun consumeHistory(event: Record, pending: HistoryRequest) {
+        val id = event.str("requestId")
+        when (event.kind) {
+            "request.failed" -> {
+                require(id !in transfers) { "A history transfer failed after it started." }
+                pending.result.completeExceptionally(IllegalStateException(event.str("error")))
+            }
+            "session.attach_started" -> {
+                val actual = event.str("sessionId")
+                val target = event.obj("session")
+                val matches = if (pending.purpose == "fork") {
+                    actual.isNotBlank() && actual != pending.session && target.str("discussion_id").isEmpty() && s.sessionId == pending.session
+                } else actual == pending.session || ((pending.allowImplementationChild || pending.purpose == "branch") &&
+                    target.str("discussion_id") == pending.session)
+                val purpose = if (pending.purpose == "branch" || pending.purpose == "fork") "page" else pending.purpose
+                require(id !in transfers && matches && event.str("purpose") == purpose) { "Unexpected history snapshot." }
+                val transfer = HistoryTransfer(event)
+                require(transfer.group == pending.group && transfer.activityIndex == pending.item) { "Unexpected activity snapshot." }
+                transfers[id] = transfer
+                if (pageRequest == id) laterMessages.clear()
+            }
+            "session.history_chunk", "session.attached" -> {
+                val page = requireNotNull(transfers[id]) { "Missing history transfer header." }.accept(event)
+                if (page != null) {
+                    transfers.remove(id)
+                    if (pageRequest == id) pageRequest = null
+                    pending.install?.invoke(page)
+                    pending.result.complete(page)
+                }
+            }
+        }
+    }
+
+    private suspend fun dispatch(event: Record) {
+        val kind = event.kind
+        val id = event.str("requestId")
+        historyRequests[id]?.let { consumeHistory(event, it); return }
+        if (kind in setOf("session.attach_started", "session.history_chunk", "session.attached")) return
+        val wait = if (event.str("code") == "send_cooldown") event.long("retryAfterMs") else event.obj("info").long("send_wait_ms")
+        if (wait != null) update { it.copy(sendDeadline = sendDeadline(wait)) }
+        if (kind !in setOf("session.reset", "provider.selected") && event.obj("info").isNotEmpty())
+            update { it.copy(info = JsonObject(it.info + event.obj("info"))) }
+        if (kind.startsWith("btw.") && consumeSideThread(event)) return
+        when (kind) {
+            "session.listed", "sessions.changed" -> update {
+                val activity = event.obj("activity")
+                if (kind == "sessions.changed" && event.flag("catalogChanged")) {
+                    it.copy(sessionActivity = activity, catalogRevision = it.catalogRevision + 1,
+                        catalogUpdate = event.takeIf { it["sessions"] is JsonArray })
+                } else it.copy(sessionActivity = activity)
+            }
+            "session.renamed" -> if (event.str("sessionId") == s.sessionId) update {
+                it.copy(session = JsonObject(it.session + obj("title" to event.str("title"))))
+            }
+            "session.created", "message.accepted" -> if (id == sendId || replies[id]?.kind == "implementation.auto_plan") {
+                sendId = null
+                preparingSession = ""
+                updateSession { it.copy(session = event.obj("session"), unconfirmed = null, work = Work.RUNNING) }
+            } else if (kind == "message.accepted" && event.str("turnRequestId").isNotEmpty()) {
+                // An observer's event must not acknowledge or clear this device's draft.
+                update { it.copy(work = Work.RUNNING) }
+            }
+            "execution.preparing" -> {
+                // A first turn can have a session ID before its input is accepted.
+                if (id == sendId && s.sessionId.isEmpty()) preparingSession = event.str("sessionId")
+                update { it.copy(work = Work.PREPARING) }
+            }
+            "harness.message_arrived", "provider.message_arrived" -> append(event.items("messages"))
+            "execution.retry" -> update { it.copy(retry = event.obj("retry")) }
+            "execution.completed", "execution.failed", "execution.cancelled" -> finishWork(event, kind == "execution.completed")
+            "recap.started" -> update { it.copy(work = Work.RECAP) }
+            "compaction.started", "compaction.progress" -> {
+                val automatic = event.flag("automatic")
+                val attempt = event.int("attempt") ?: 1
+                val limit = event.int("limit") ?: 3
+                update { it.copy(automaticCompaction = automatic,
+                    work = if (automatic || it.work == Work.CANCELLING) it.work else Work.COMPACT,
+                    compactionAttempt = if (attempt in 2..limit) "$attempt / $limit" else "") }
+            }
+            "compaction.completed", "compaction.cancelled", "compaction.failed" -> if (event.flag("automatic")) {
+                append(event.items("messages")); update { it.copy(automaticCompaction = false, compactionAttempt = "") }
+            } else if (id == auxiliaryId) finishWork(event, kind == "compaction.completed")
+            "recap.completed", "recap.cancelled" -> if (id == auxiliaryId) finishWork(event, kind == "recap.completed")
+            "mode.updated" -> update { it.copy(mode = event.str("mode")) }
+            "session.reset", "provider.selected" -> {
+                // Park the draft against the workspace shown before this event, not the new daemon default.
+                if (s.unavailableSession.isEmpty()) parkInput()
+                val info = JsonObject(s.info + event.obj("info"))
+                val input = if (kind == "provider.selected" && s.sessionId.isEmpty() && s.unavailableSession.isEmpty())
+                    parkedInput.remove(DraftTarget(s.endpoint, "", info.str("workspace"))) else null
+                resetConversation(info, input = input ?: UnsentInput())
+            }
+            "session.updated" -> if (event.obj("session").isNotEmpty()) updateSession { it.copy(session = event.obj("session")) }
+            "worktree.switched" -> {
+                val session = s.session.toMutableMap()
+                if (event.str("sessionId").isNotEmpty()) session["id"] = JsonPrimitive(event.str("sessionId"))
+                if (event.str("workspace").isNotEmpty()) session["workspace"] = JsonPrimitive(event.str("workspace"))
+                updateSession { it.copy(session = JsonObject(session), notice = event.str("notice")) }
+            }
+            "permission.requested" -> update { it.copy(permission = event, answering = false) }
+            "permission.resolved", "permission.dismissed" -> {
+                val call = event.str("callId")
+                update {
+                    val matches = it.permission.str("permissionId") == event.str("permissionId")
+                    it.copy(permission = if (matches) emptyRecord else it.permission, answering = if (matches) false else it.answering,
+                        decisions = if (kind == "permission.resolved" && call.isNotEmpty()) it.decisions + (call to (it.decisions[call].orEmpty() + event)) else it.decisions)
+                }
+            }
+            "permission.manual_updated" -> if (event.str("sessionId") == s.sessionId) update {
+                it.copy(manualApprovals = event.obj("states").mapValues { (_, v) -> (v as? JsonPrimitive)?.content == "true" })
+            }
+            "question.requested", "bash_prompt.requested" -> if (event.str("sessionId") == s.sessionId) update { it.copy(question = event, answering = false) }
+            "question.answered", "bash_prompt.answered" -> if (event.str("questionId").isNotEmpty() && event.str("questionId") == s.question.str("questionId")) {
+                update { it.copy(question = emptyRecord, answering = false) }
+            }
+            "permissions.selected" -> update { it.copy(info = JsonObject(it.info + obj("permission_mode" to event.str("mode"),
+                "permission_model" to event.obj("model_config"), "permission_confidence" to event.int("confidence")))) }
+            "implementation.updated" -> if (event.str("sessionId") == s.sessionId) update {
+                it.copy(implementation = event.obj("implementation"), implementationObservedAt = TimeSource.Monotonic.markNow())
+            }
+            "mcp.restored" -> if (event.words("errors").isNotEmpty()) error(event.words("errors").joinToString("\n"))
+            "request.failed" -> {
+                if (id == sendId || id == auxiliaryId || replies[id]?.kind == "implementation.auto_plan") {
+                    restoreUnconfirmed(); update { it.copy(work = Work.IDLE, retry = emptyRecord) }
+                    error(event.str("error"))
+                }
+            }
+        }
+        replies[id]?.let { reply ->
+            if (kind == "request.failed") reply.result.completeExceptionally(IllegalStateException(event.str("error")))
+            else if (reply.kind != "implementation.auto_plan" || kind in setOf("message.accepted", "implementation.updated", "execution.cancelled")) reply.result.complete(event)
+        }
+    }
+
+    private suspend fun consumeSideThread(event: Record): Boolean {
+        val request = event.str("requestId")
+        if (event.kind in listOf("btw.accepted", "btw.listed")) return false
+        if (s.sessionId != event.str("sessionId")) return true
+        when (event.kind) {
+            "btw.started" -> {
+                require(request !in transfers && event.obj("branch").str("id").isNotEmpty()) { "Unexpected side conversation transfer." }
+                transfers[request] = HistoryTransfer(event)
+            }
+            "btw.chunk", "btw.finished" -> {
+                val transfer = transfers[request] ?: return true
+                transfer.accept(event)?.let { page ->
+                    transfers.remove(request)
+                    val thread = SideThread(transfer.branch, page.messages)
+                    update { it.copy(threads = it.threads + (thread.branch.str("id") to thread)) }
+                }
+            }
+            "btw.retry" -> {
+                val branch = event.str("branchId")
+                s.threads[branch]?.let { thread -> update { it.copy(threads = it.threads + (branch to thread.copy(retry = event.obj("retry")))) } }
+            }
+        }
+        return true
+    }
+
+    fun editDraft(text: String, commands: Boolean = true) = update { it.copy(draft = it.draft.copy(text = text, commands = commands)) }
+    fun editReviewDraft(target: ReviewDraftTarget, text: String) {
+        reviewInput.update { if (text.isEmpty()) it - target else it + (target to text) }
+    }
+    fun addImage(asset: ImageAsset) {
+        val draft = s.draft.copy(images = s.draft.images + asset)
+        try { draft.checkBudget(); update { it.copy(draft = draft) } }
+        catch (e: IllegalArgumentException) { error(e.message.orEmpty()) }
+    }
+    fun removeImage(index: Int) = update { it.copy(draft = it.draft.copy(images = it.draft.images.filterIndexed { i, _ -> i != index })) }
+    fun unqueue() = update { it.copy(draft = it.queued?.followedBy(it.draft) ?: it.draft, queued = null) }
+
+    fun submit() {
+        val draft = s.draft
+        if (!s.canCompose || draft.blank) return
+        if (s.sendDeadline?.hasNotPassedNow() == true) return
+        if (s.busy) {
+            if (s.uncertainSend) { error("Review the unconfirmed draft before submitting it on an idle conversation."); return }
+            val queued = s.queued?.followedBy(draft) ?: draft
+            try { queued.checkBudget() } catch (e: IllegalArgumentException) { error(e.message.orEmpty()); return }
+            update { it.copy(queued = queued, draft = Draft()) }
+            return
+        }
+        task { sendDraft(draft, consumeDraft = true) }
+    }
+
+    private suspend fun sendDraft(draft: Draft, consumeDraft: Boolean = false, plan: Boolean = false, fromQueue: Boolean = false) {
+        val skills = try {
+            require(s.canCompose && !s.busy) { "Wait for the current work to finish." }
+            draft.checkBudget()
+            (if (draft.commands) skillChain(draft.text, s.info.items("skills")) else emptyList()).also {
+                require(plan || !draft.commands || !draft.text.trimStart().startsWith('/') || it.isNotEmpty()) { "Unknown command or skill. Choose an action or send it as literal text." }
+            }
+        } catch (e: IllegalArgumentException) {
+            if (fromQueue) update { it.copy(draft = draft.followedBy(it.draft)) }
+            throw e
+        }
+        val request = requestId()
+        sendId = request
+        didRecap = false
+        idleSince = TimeSource.Monotonic.markNow()
+        update { it.copy(work = Work.SENDING, unconfirmed = draft.takeUnless { plan }, uncertainSend = false,
+            draft = if (consumeDraft) Draft() else it.draft, failure = "", retry = emptyRecord,
+            groupDetails = emptyMap(), itemDetails = emptyMap(), decisions = emptyMap(), detailsEpoch = it.detailsEpoch + 1,
+            records = it.records.map { record -> if (record.str("role") == "activity") JsonObject(record - "activities") else record }) }
+        try {
+            if (!s.latest) loadPage("latest", clean = true)
+            if (sendId != request) return
+            val fields = mutableListOf<Pair<String, Any?>>("text" to draft.text, "mode" to if (plan) "sane" else s.mode)
+            if (plan) fields += "implementation_request" to true
+            if (skills.isNotEmpty()) fields += "skills" to skills
+            if (draft.images.isNotEmpty()) fields += "images" to draft.images.map { it.payload() }
+            transmit(request, "message.send", fields.toTypedArray())
+        } catch (e: Exception) {
+            if (sendId == request) {
+                restoreUnconfirmed(disconnected = e is ConnectionFailure)
+                update { it.copy(work = Work.IDLE) }
+            }
+            throw e
+        }
+    }
+
+    fun setMode(mode: String) = task { if (!s.implementationView && s.sessionReady) ask("mode.set", "mode" to mode) }
+
+    fun summarize(recap: Boolean) = task {
+        require(s.canCompose && !s.busy && s.sessionId.isNotBlank()) { "Open an idle conversation first." }
+        val id = requestId()
+        auxiliaryId = id
+        didRecap = didRecap || recap
+        update { it.copy(work = if (recap) Work.RECAP else Work.COMPACT, compactionAttempt = "", failure = "") }
+        try { transmit(id, if (recap) "session.recap" else "session.compact", emptyArray()) }
+        catch (e: Exception) { auxiliaryId = null; update { it.copy(work = Work.IDLE) }; throw e }
+    }
+
+    fun cancel() = task {
+        if (s.work == Work.CANCELLING || !s.busy) return@task
+        val before = s.work
+        update { it.copy(work = Work.CANCELLING) }
+        try {
+            val reply = ask("execution.cancel")
+            if (s.work == Work.CANCELLING && (reply.kind == "execution.cancel_ignored" || (s.constructing && before == Work.IDLE)))
+                update { it.copy(work = before) }
+        }
+        catch (e: Exception) { if (s.work == Work.CANCELLING) update { it.copy(work = before) }; throw e }
+    }
+
+    fun replyPermission(id: String, choice: String) = task {
+        val source = connection
+        if (id.isEmpty() || s.answering || s.historyBusy || s.permission.str("permissionId") != id || source == null) return@task
+        update { it.copy(answering = true) }
+        try { ask("permission.reply", "permissionId" to id, "decision" to choice) }
+        catch (e: Exception) {
+            if (connection === source && s.permission.str("permissionId") == id) update { it.copy(answering = false) }
+            throw e
+        }
+    }
+
+    fun replyQuestion(id: String, choice: Int? = null, values: Record? = null) = task {
+        val question = s.question
+        val source = connection
+        if (id.isEmpty() || question.str("questionId") != id || s.answering || s.historyBusy || source == null) return@task
+        val bash = question.kind == "bash_prompt.requested"
+        val reply = choice != null || values != null
+        val kind = (if (bash) "bash_prompt" else "question") + (if (reply) ".reply" else ".reject")
+        val fields = mutableListOf<Pair<String, Any?>>("questionId" to id)
+        if (reply) fields += if (bash) "values" to values else "choice" to choice
+        update { it.copy(answering = true) }
+        try {
+            ask(kind, *fields.toTypedArray())
+            if (connection === source && s.question == question) update { it.copy(question = emptyRecord, answering = false) }
+        } finally {
+            if (connection === source && s.question == question) update { it.copy(answering = false) }
+        }
+    }
+
+    private fun append(messages: List<Record>) {
+        if (messages.isEmpty()) return
+        if (pageRequest != null) laterMessages += messages
+        if (s.latest && !(s.implementationView && s.constructing)) update {
+            it.withHistory(HistoryWindow(it.records, it.page).append(messages)).copy(retry = emptyRecord)
+        }
+    }
+
+    private fun MobileState.withHistory(window: HistoryWindow): MobileState {
+        if (groupDetails.isEmpty() && itemDetails.isEmpty()) return copy(records = window.records, page = window.page)
+        val groups = window.records.filter { it.str("role") == "activity" }.mapTo(mutableSetOf()) { it.str("id") }
+        return copy(records = window.records, page = window.page, groupDetails = groupDetails.filterKeys { it in groups },
+            itemDetails = itemDetails.filterKeys { it.first in groups })
+    }
+
+    private fun finishWork(event: Record, success: Boolean) {
+        append(event.items("messages"))
+        val queued = s.queued.takeIf { success && sendId == null }
+        if (!success || sendId != null) restoreUnconfirmed()
+        auxiliaryId = null
+        update { it.copy(work = Work.IDLE, permission = emptyRecord, question = emptyRecord, answering = false,
+            retry = emptyRecord, automaticCompaction = false, compactionAttempt = "", queued = null,
+            notice = when { success -> ""; event.kind.endsWith("cancelled") -> "Execution cancelled."; else -> it.notice }) }
+        if (!success && event.str("error").isNotBlank()) error(event.str("error"))
+        idleSince = TimeSource.Monotonic.markNow()
+        if (success && queued != null) {
+            if (s.canCompose && !s.constructing) task { sendDraft(queued, fromQueue = true) }
+            else update { it.copy(draft = queued.followedBy(it.draft)) }
+        }
+    }
+
+    private fun unsentInput(uncertain: Boolean = false) = UnsentInput(
+        listOfNotNull(s.unconfirmed, s.queued, s.draft).reduce(Draft::followedBy),
+        s.uncertainSend || (uncertain && s.unconfirmed != null))
+
+    private fun currentDraftTarget(): DraftTarget {
+        val session = s.sessionId.ifEmpty { preparingSession }
+        return DraftTarget(s.endpoint, session, if (session.isEmpty()) s.info.str("workspace") else "")
+    }
+
+    private fun parkInput(target: DraftTarget = currentDraftTarget()) {
+        val input = unsentInput(uncertain = true)
+        // Keep only unsent input, never a queue that could auto-send on return.
+        if (!input.draft.blank) parkedInput[target] = input
+    }
+
+    private fun restoreUnconfirmed(disconnected: Boolean = false) {
+        val input = unsentInput(uncertain = disconnected)
+        update { it.copy(draft = input.draft, unconfirmed = null, queued = null, uncertainSend = input.uncertain) }
+        sendId = null; auxiliaryId = null
+        if (!disconnected) preparingSession = ""
+    }
+
+    private fun resetConversation(info: Record, unavailable: String = "", input: UnsentInput = UnsentInput()) {
+        sendId = null; auxiliaryId = null
+        preparingSession = ""
+        didRecap = false; idleSince = TimeSource.Monotonic.markNow()
+        updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
+            draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
+            uncertainSend = input.uncertain, unavailableSession = unavailable) }
+    }
+
+    private fun installSession(result: HistoryPage, records: List<Record> = result.messages, input: UnsentInput = unsentInput(uncertain = true)) {
+        val live = result.terminal.obj("live")
+        val info = result.terminal.obj("info")
+        didRecap = false; idleSince = TimeSource.Monotonic.markNow()
+        preparingSession = ""
+        updateSession { it.copy(info = info, session = result.session, records = records, page = result.page,
+            sendDeadline = sendDeadline(info.long("send_wait_ms")),
+            mode = result.session.str("mode").ifEmpty { "sane" }, work = if (live.flag("executing")) Work.RUNNING else Work.IDLE,
+            implementation = live.obj("implementation"), implementationObservedAt = TimeSource.Monotonic.markNow(),
+            threads = emptyMap(), permission = live.obj("permission"), question = live.obj("question"),
+            answering = false, retry = emptyRecord, automaticCompaction = false, compactionAttempt = "", queued = null, unconfirmed = null,
+            draft = input.draft, groupDetails = emptyMap(), itemDetails = emptyMap(), detailsEpoch = it.detailsEpoch + 1,
+            decisions = emptyMap(), manualApprovals = emptyMap(), uncertainSend = input.uncertain, unavailableSession = "") }
+    }
+
+    private fun installAttachment(page: HistoryPage, previous: DraftTarget) {
+        val target = DraftTarget(previous.endpoint, page.session.str("id"), "")
+        val input = if (s.unavailableSession.isEmpty() && previous == target) unsentInput(uncertain = true) else {
+            if (s.unavailableSession.isEmpty()) parkInput(previous)
+            parkedInput.remove(target) ?: UnsentInput()
+        }
+        installSession(page, input = input)
+        sendId = null; auxiliaryId = null
+    }
+
+    suspend fun attach(id: String, alreadyLoading: Boolean = false) {
+        require(alreadyLoading || !s.historyBusy) { "A conversation is already loading." }
+        require(s.connected && id.isNotBlank()) { "Choose a session on a connected daemon." }
+        val previous = currentDraftTarget()
+        update { it.copy(historyBusy = true) }
+        try {
+            history("session.attach", id, install = { installAttachment(it, previous) })
+        } finally { update { it.copy(historyBusy = false) } }
+        refreshAttached()
+    }
+
+    private fun refreshAttached() {
+        val id = s.sessionId
+        val socket = connection ?: return
+        val request = when {
+            id.isEmpty() -> return
+            s.constructing && !s.info.flag("auto_plan_pending") -> "implementation.state"
+            !s.implementationView -> "btw.list"
+            else -> return
+        }
+        fun currentView() = s.sessionReady && s.sessionId == id && connection === socket
+        task {
+            if (!currentView()) return@task
+            try { ask(request, "sessionId" to id) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                // A background refresh must not report an error in the next conversation.
+                if (currentView()) throw e
+            }
+        }
+    }
+
+    suspend fun freshSession() {
+        require((s.canCompose || (s.connected && !s.historyBusy && s.unavailableSession.isNotEmpty())) && !s.busy) {
+            "Wait for an idle Discussion before starting a new session."
+        }
+        update { it.copy(historyBusy = true) }
+        try { ask("session.new") } finally { update { it.copy(historyBusy = false) } }
+    }
+
+    suspend fun loadPage(direction: String, anchor: String? = null, clean: Boolean = false) {
+        if (s.historyBusy || s.sessionId.isEmpty()) return
+        val cursor = anchor ?: s.page.str(if (direction == "before") "first" else "last").takeIf { direction != "latest" }.orEmpty()
+        update { it.copy(historyBusy = true) }
+        try {
+            history("session.history", s.sessionId, "direction" to direction, "anchor" to cursor, "clean" to clean,
+                pageChange = true, install = { page ->
+                    val window = HistoryWindow(page.messages, page.page).append(laterMessages)
+                    laterMessages.clear()
+                    update { it.withHistory(window).copy(detailsEpoch = it.detailsEpoch + 1) }
+                })
+        } finally { update { it.copy(historyBusy = false) } }
+    }
+
+    suspend fun activity(group: String, index: Int? = null): Record {
+        val epoch = s.detailsEpoch
+        if (index != null) s.itemDetails[group to index]?.let { return it }
+        else s.groupDetails[group]?.let { return it }
+        val detail = activityFor(s.sessionId, group, index)
+        if (epoch != s.detailsEpoch) throw CancellationException("History page changed")
+        if (index != null) update { it.copy(itemDetails = it.itemDetails + ((group to index) to detail)) }
+        else update { it.copy(groupDetails = it.groupDetails + (group to detail)) }
+        return detail
+    }
+
+    private suspend fun activityFor(session: String, group: String, index: Int?): Record {
+        val item = index != null
+        val fields = if (item) arrayOf("groupId" to group, "activityIndex" to index) else arrayOf("groupId" to group)
+        val page = history(if (item) "session.activity_detail" else "session.activities", session, *fields,
+            purpose = if (item) "activity-detail" else "activities", group = group, item = index)
+        val row = page.messages.singleOrNull()
+        require(row != null && row.str("id") == group && row.str("role") == "activity") { "Unexpected activity group." }
+        if (index != null) {
+            val detail = row.items("activities").singleOrNull()
+            require(detail != null && detail.int("activityIndex") == index) { "Unexpected activity detail." }
+            return detail
+        }
+        return row
+    }
+
+    suspend fun parentHistory(direction: String = "latest", anchor: String = "") =
+        history("session.history", s.discussionId, "direction" to direction, "anchor" to anchor)
+
+    suspend fun parentActivity(group: String, index: Int?) = activityFor(s.discussionId, group, index)
+
+    suspend fun forkTurn(anchor: String) {
+        require(s.canNavigateTurn && anchor.isNotBlank()) { "Fork requires an idle discussion." }
+        val previous = currentDraftTarget()
+        update { it.copy(historyBusy = true) }
+        try {
+            history("session.fork", s.sessionId, "anchor" to anchor, purpose = "fork", install = { installAttachment(it, previous) })
+        } finally { update { it.copy(historyBusy = false) } }
+        refreshAttached()
+    }
+
+    suspend fun navigateTurn(redo: Boolean, anchor: String? = null) {
+        require(s.canNavigateTurn && (!redo || anchor == null)) { "Undo and redo require an idle discussion." }
+        val fields = if (anchor == null) emptyArray() else arrayOf("anchor" to anchor)
+        val previous = s.draft
+        update { it.copy(historyBusy = true) }
+        try {
+            history(if (redo) "session.redo" else "session.undo", s.sessionId, *fields, purpose = "navigation", install = { page ->
+                val restored = requireNotNull(page.messages.firstOrNull()) { "Missing undo draft." }
+                val draft = when {
+                    previous != s.draft -> s.draft
+                    redo -> Draft()
+                    anchor != null -> restored.toDraft().copy(commands = false)
+                    else -> restored.toDraft().followedBy(s.draft)
+                }
+                installSession(page, page.messages.drop(1), UnsentInput(draft, s.uncertainSend && !redo && anchor == null))
+                page.terminal.str("navigationWarning").takeIf { it.isNotBlank() }?.let { error(it) }
+            })
+        } finally { update { it.copy(historyBusy = false) } }
+        refreshAttached()
+    }
+
+    fun openImplementation(objective: String, branch: String = "", pace: String? = null) = task {
+        switchImplementation(if (branch.isEmpty()) "implementation.open" else "implementation.view", branch, objective)
+        if (branch.isEmpty()) {
+            if (pace == null) sendDraft(Draft("Implementation plan request", commands = false), plan = true)
+            else implementation("implementation.auto_plan", "pace" to pace)
+        }
+    }
+
+    suspend fun switchImplementation(kind: String = "implementation.view", branch: String = "", objective: String = "") {
+        require(s.sessionReady && !s.busy) { "Wait for the current work to finish." }
+        val previous = currentDraftTarget()
+        val parent = s.discussionId
+        update { it.copy(historyBusy = true) }
+        try {
+            history(kind, parent, "branchId" to branch, "objectiveId" to objective, purpose = "branch", install = { page ->
+                val id = page.session.str("id")
+                require(when {
+                    kind == "implementation.open" -> page.session.str("discussion_id") == parent
+                    branch.isNotEmpty() -> id == branch && page.session.str("discussion_id") == parent
+                    else -> id == parent
+                }) { "Unexpected implementation session." }
+                installAttachment(page, previous)
+            })
+        } finally { update { it.copy(historyBusy = false) } }
+        refreshAttached()
+    }
+
+    fun requestPlan() = task { sendDraft(Draft("Implementation plan request", commands = false), plan = true) }
+
+    suspend fun implementation(kind: String, vararg fields: Pair<String, Any?>): Record {
+        if (kind != "implementation.auto_plan") return ask(kind, "sessionId" to s.sessionId, *fields)
+        require(s.connected && !s.historyBusy && s.implementationView && !s.archive && !s.busy) { "Open an idle implementation before starting auto plan." }
+        update { it.copy(work = Work.SENDING) }
+        try { return ask(kind, "sessionId" to s.sessionId, *fields) }
+        finally {
+            if (s.work in setOf(Work.SENDING, Work.PREPARING)) update { it.copy(work = Work.IDLE) }
+        }
+    }
+}
+
+@OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+private fun Record.toDraft(): Draft {
+    val images = items("images").mapNotNull { image ->
+        val data = image.str("data"); val mime = image.str("mime")
+        if (data.isEmpty()) null else ImageAsset(image.str("name"), mime, data, kotlin.io.encoding.Base64.decode(data).size)
+    }
+    return Draft(text(), images)
+}
