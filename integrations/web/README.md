@@ -265,8 +265,11 @@ Returning to a tab checks the connection and retries immediately if a reconnect
 is pending. If the bridge retained the session, it restores the conversation and
 live state itself, using `session.attach` for pending follow-ups. Otherwise, even
 after a full reload, the visible tab automatically requests `session.attach` for
-the same conversation. If this fails, use `Resume session` to retry. Portal sign-in
-is still required if it expired. No disconnected mutation is replayed.
+the same conversation. The centered connection dialog shows a moving helm while
+connecting or restoring. If recovery fails, the helm stops and `Retry` is available.
+The standalone app also offers `Select or add a daemon`. In the portal, `Retry`
+returns to sign-in if the portal reports an expired session. No disconnected
+mutation is replayed.
 If the daemon/server itself was lost, inspect the saved session before retrying an
 unacknowledged request: its outcome may be unknown.
 

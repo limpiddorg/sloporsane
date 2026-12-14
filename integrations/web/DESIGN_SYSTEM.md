@@ -152,8 +152,8 @@ quality 40 is below 100 KiB.
 
 All paths below are under `frontend/src/lib/`, with shared primitives in `ui/`.
 
-Execution, retry, wait, compaction, restoration and update information belongs in
-a neutral `StatusBox` immediately above the composer, or inside a blocking input
+Execution, provider retry, wait, compaction, history navigation and update information
+belongs in a neutral `StatusBox` immediately above the composer, or inside a blocking input
 area. Never present execution state as loose text at the top of the workspace or
 as a decorative colored left stripe. Review and BTW use the same boxed treatment
 near their own input. Historical content keeps its existing recorded presentation.
@@ -244,14 +244,16 @@ feedback follows acknowledgement. Existing provider-selection and disconnect
 confirmations remain. No credentials enter chat or browser storage; opening a form
 never sends them. The browser connection has a textual state and wrapping workspace.
 
-Transient connection loss shows a neutral `Reconnecting…` notice and `Retry now`,
-without clearing the conversation, drafts or attachments. Retry is disabled while
-an attempt is in flight. Settings distinguish connecting, reconnecting, restoring
-and connected states. Actions stay disabled until restoration completes; no send
-or approval is replayed. A visible tab automatically resumes its previous conversation
-if the server lost the attachment. Only a failed attempt offers `Resume session`
-for manual retry, with the old view still read-only. Deliberate disconnect stays
-disconnected until the user chooses `Reconnect`.
+`ConnectionDialog` blocks the workspace during daemon connection and automatic
+conversation recovery. A 150 ms delay avoids flashing a modal on fast connections.
+The centered surface shows the same 50px gray-blue helm above
+`Connecting to your daemon` or `Restoring your conversation`. Only these states use the
+Activity helm loop. Errors show a stationary helm, `Connection lost`, an explanation
+and `Retry`. Standalone also offers `Select or add a daemon`; the portal never does.
+Escape or Back returns from the daemon form but cannot dismiss recovery. A deliberate
+disconnect waits for `Reconnect`. Conversation switches and ordinary history reads
+do not open the dialog. Drafts and attachments stay mounted; no send or approval
+is replayed.
 
 User and assistant author labels share `ModeGlyph`, including its size and spacing.
 User glyphs use that message's recorded mode, never the current composer mode;
