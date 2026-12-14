@@ -3,8 +3,7 @@
   import SafeContent from './SafeContent.svelte';
   import Disclosure from './ui/Disclosure.svelte';
   import ActivityIndicators from './ui/ActivityIndicators.svelte';
-  import Helm from './ui/Helm.svelte';
-  import { duration, loop } from './ui/motion';
+  import InlineHelm from './ui/InlineHelm.svelte';
   import ExecutionTiming from './ExecutionTiming.svelte';
   import ToolDetails from './LiveToolDetails.svelte';
   import ToolTitle from './LiveToolTitle.svelte';
@@ -36,12 +35,6 @@
     const durations = records.map(record => record.duration_ms ?? record.metadata?.duration_ms).filter(Number.isFinite);
     return statistics(durations.length ? durations.reduce((sum, value) => sum + value, 0) : undefined, model);
   });
-  function centerHelm(node: HTMLElement) {
-    const matrix = new DOMMatrixReadOnly(getComputedStyle(node).transform);
-    const angle = Math.atan2(matrix.b, matrix.a) * 180 / Math.PI;
-    return { duration: duration(node, 'helm-settle-duration', 'helm'),
-      css: (t: number) => `transform:rotate(${t * angle}deg);opacity:${t}` };
-  }
   const items = $derived(groups.flatMap(({ record, entries, inline }) => (entries ?? []).map((entry, index) => {
     const activityIndex = entry.activityIndex ?? index;
     const id = `${record.id}/${activityIndex}`;
@@ -88,11 +81,7 @@
 
 <Disclosure class="live-activity" {open} {onchange}>
   {#snippet title()}
-    <span class="activity-label">Activity</span>{#if active}<span class="helm-slot">
-      <span class="helm" aria-hidden="true" use:loop={{ kind: 'helm', active: true }} out:centerHelm>
-        <Helm />
-      </span>
-    </span>{:else}{' '}{/if}<span class="activity-markers">
+    <span class="activity-label">Activity</span>{#if active}<InlineHelm />{:else}{' '}{/if}<span class="activity-markers">
       <ActivityIndicators kinds={activityKinds(items.map(({ item }) => item), sources.flatMap(({ record }) => record.kinds ?? []))} />
       <span class="step-separator">·</span>
     </span>
@@ -140,10 +129,8 @@
   {/each}
 </Disclosure>
 <style>
-  .helm-slot { display: inline-grid; position: relative; width: 24px; height: 24px; margin-inline: var(--space-2); place-items: center; vertical-align: middle; }
   .activity-markers { display: inline-flex; align-items: center; gap: var(--space-2); }
   .activity-markers :global(.activity-indicators:empty) { display: none; }
-  .helm { position: absolute; inset: 0; }
   .step-count { display: inline-block; min-width: 6ch; font-variant-numeric: tabular-nums; }
   .refusals-heading { color: var(--color-refused); }
   .history-heading { color: var(--color-attention); }

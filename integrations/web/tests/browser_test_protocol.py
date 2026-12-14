@@ -488,8 +488,45 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await update()
         await expect(headers).to_have_count(3)
         await expect(first.get_by_text('A message between activities.', exact=True)).to_be_visible()
+        checkpoint = first.get_by_role('button', name='Compaction', exact=True)
+        await expect(checkpoint).to_have_attribute('aria-expanded', 'false')
+        await checkpoint.click()
         await expect(first.get_by_text('Preserved compaction summary.', exact=True)).to_be_visible()
         await expect(first.get_by_text('The complete explanation stays outside Activity.', exact=True)).to_be_visible()
+
+    async def test_auto_compaction_stays_between_activities_in_the_same_reply(self):
+        conversation = self.page.get_by_role('region', name='Conversation history')
+        await self.emit({'type': 'provider.message_arrived', 'messages': [
+            {'id': 'user', 'role': 'user', 'metadata': {'mode': 'slop'}, 'content': [{'type': 'text', 'text': 'Build it'}]},
+            {'id': 'call', 'role': 'assistant', 'content': [{'type': 'reasoning', 'text': 'First call'}]},
+        ]})
+        await self.emit({'type': 'compaction.started', 'automatic': True})
+        drawer = conversation.locator('.live-compaction')
+        await expect(drawer.get_by_role('button', name='Compaction', exact=True)).to_be_visible()
+        helm = drawer.locator('.helm')
+        await expect(helm).to_be_visible()
+        await expect(helm.locator('svg')).to_have_css('fill', 'rgb(245, 29, 83)')
+        await expect(helm).not_to_have_css('transform', 'none')
+        await expect(self.page.locator('.composer-notices .status-box')).to_have_count(0)
+        await expect(conversation.locator('.live-activity .helm')).to_have_count(0)
+        await self.emit({'type': 'compaction.progress', 'automatic': True, 'attempt': 2, 'limit': 3})
+        await expect(drawer.locator('.statistics')).to_have_text('2 / 3')
+        await self.emit({'type': 'compaction.completed', 'automatic': True, 'messages': [
+            {'id': 'checkpoint', 'role': 'assistant', 'compaction': {'mode': 'slop'},
+             'metadata': {'model': 'Example model', 'reasoning': 'medium', 'duration_ms': 5000},
+             'content': [{'type': 'text', 'text': 'Keep **this context**.'}]},
+        ]})
+        await expect(helm).to_have_count(0)
+        await expect(conversation.locator('.conversation-record > .ds-disclosure > button .disclosure-title')).to_have_text(
+            [re.compile('^Activity'), 'Compaction', re.compile('^Activity')])
+        await expect(conversation.locator('.live-activity').last.locator('.helm')).to_be_visible()
+        await expect(conversation.get_by_text('Assistant', exact=True)).to_have_count(1)
+        toggle = drawer.get_by_role('button', name='Compaction', exact=True)
+        await expect(toggle).to_have_attribute('aria-expanded', 'false')
+        await expect(conversation.locator('.message-footer')).to_have_count(0)
+        await toggle.press('Enter')
+        await expect(drawer.locator('strong')).to_have_text('this context')
+        await expect(drawer.locator('.message-footer')).to_have_text('Example model · medium · 5s')
 
     async def test_slop_chat_stacks_live_activity_without_merging_lazy_summaries(self):
         records = [

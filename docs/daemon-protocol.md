@@ -1883,8 +1883,8 @@ when no selectable levels are known. The daemon loads provider capabilities on a
 cache miss and keeps them in memory and under `$XDG_CACHE_HOME/sos/` across restarts.
 `reasoning.set` uses only the cache, rejects stale model selections and unsupported
 values, and replies with `reasoning.updated` and the selected `info.reasoning`.
-The selection is saved with the conversation, not as a global default. With no
-session yet, it applies to the next conversation created in the integration.
+Like `model.select`, it saves the selection with the current conversation and
+sets the default for new conversations, even before a session exists.
 During a run it applies to subsequent turns without changing `info.execution_reasoning`.
 
 ### Legacy: select the next reasoning level

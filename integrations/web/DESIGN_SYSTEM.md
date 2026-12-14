@@ -152,15 +152,20 @@ quality 40 is below 100 KiB.
 
 All paths below are under `frontend/src/lib/`, with shared primitives in `ui/`.
 
-Execution, provider retry, wait, compaction, history navigation and update information
+Execution, provider retry, wait, recap, history navigation and update information
 belongs in a neutral `StatusBox` immediately above the composer, or inside a blocking input
 area. Never present execution state as loose text at the top of the workspace or
 as a decorative colored left stripe. Review and BTW use the same boxed treatment
 near their own input. Historical content keeps its existing recorded presentation.
 Ordinary execution uses one line: status, secondary model/reasoning, then elapsed
 time. Only the model label ellipsizes when space is constrained; its full value is
-available in its title. Retry/compaction explanations can use multiple lines.
+available in its title. Retry explanations can use multiple lines.
 The main composer's stop glyph is 14px without shrinking its control target.
+
+Manual and automatic compaction appear in the conversation, never in the composer
+notices. `Compaction` aligns with Activity and uses the same animated helm. Both
+its label and helm are red. Only retries show `2 / 3` or `3 / 3`. The saved Markdown
+summary stays collapsed by default between messages and Activity drawers.
 
 Feature dialogs use compact content widths, explicit field spacing and one aligned
 footer for primary actions and one dismissal action. A dialog with its own

@@ -501,8 +501,8 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   missing last; Codex: priority ascending, missing/invalid last; stable ties.
   Textual selects the first result on opening and each search, never randomly.
 - Model/reasoning/context maximum form a persisted per-conversation triple; explicit
-  model selection also defaults new conversations in `config.json`. `reasoning.set`
-  changes only the conversation and does not reload provider capabilities. `/resume`
+  model or reasoning selection also saves the triple in `config.json` for new
+  conversations. `reasoning.set` does not reload provider capabilities. `/resume`
   restores without changing defaults/other sessions/historical metadata. Chosen
   maximum is at least 32,768 tokens and at most the provider's known maximum.
 

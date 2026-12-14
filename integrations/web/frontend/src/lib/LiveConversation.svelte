@@ -5,6 +5,7 @@
   import LiveActivity from './LiveActivity.svelte';
   import ExecutionTiming from './ExecutionTiming.svelte';
   import Disclosure from './ui/Disclosure.svelte';
+  import InlineHelm from './ui/InlineHelm.svelte';
   import Icon from './ui/Icon.svelte';
   import RetryStatus from './RetryStatus.svelte';
   import ModeGlyph from './ModeGlyph.svelte';
@@ -15,12 +16,12 @@
   import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
   import type { Mode } from './protocol';
   let { records, info = {}, connection, sessionId, fileKey, onimage, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {} }: {
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {} }: {
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
     onimage?: (path: string, trigger: HTMLElement) => void;
     onobjective?: (id: string, branch: string, auto: boolean) => void;
     animate?: boolean; generating?: boolean; startedAt?: number; bundleActivities?: boolean; groupAssistant?: boolean;
-    permissions?: Record<string, Payload[]>;
+    compaction?: Payload | null; permissions?: Record<string, Payload[]>;
     threads?: Record<string, SideThread>; expandedThreads?: string[]; onbtw?: (id: string) => void;
     turnActions?: boolean; turnActionsEnabled?: boolean; onundo?: (id: string) => void; onfork?: (id: string) => void;
   } = $props();
@@ -62,7 +63,8 @@
       if (activity && !boundary) adjacent = sources;
       if (!activity && record.model_call) adjacent = undefined;
       if (record.role === 'user') { mode = record.metadata?.mode; headed = false; activeId = ''; }
-      if (record.compaction || record.recap) { headed = false; activeId = ''; }
+      if (record.recap) headed = false;
+      if (record.compaction || record.recap) activeId = '';
       const assistant = groupAssistant && !record.compaction && !record.recap && (history || record.role === 'assistant' || row.bundled);
       const heading = assistant && !headed && (activity || message);
       if (heading) headed = true;
@@ -71,7 +73,7 @@
       // Match the same Activity by its position within the user's turn.
       if (record.role === 'user') { turnId = record.id; group = 0; }
       const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
-      const footer = !!record.metadata?.model && (message || !activity);
+      const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
       return [{ ...row, mode, heading, activity, message, assistant, sources, activityKey, footer }];
     });
     const liveFooter = generating && !rows.at(-1)?.footer;
@@ -82,9 +84,28 @@
         mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
-    return { rows, activeId, liveFooter };
+    return { rows, activeId, mode, liveFooter };
   });
 </script>
+
+{#snippet messageFooter(metadata: Payload, live = false)}
+  <p class="message-footer secondary">{metadata.model} · {metadata.reasoning} · {#if live}<ExecutionTiming startedAt={clockStart} />{:else}<span class="statistics">{statistics(metadata.duration_ms, null)}</span>{/if}</p>
+{/snippet}
+
+{#snippet compactionDrawer(record?: RecordMessage)}
+  <Disclosure class="live-compaction">
+    {#snippet title()}
+      Compaction{#if !record && compaction}
+        <InlineHelm />
+        {#if compaction.attempt > 1}<span class="statistics">{compaction.attempt} / {compaction.limit}</span>{/if}
+      {/if}
+    {/snippet}
+    {#if record}
+      <SafeContent html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined)} />
+      {#if record.metadata?.model}{@render messageFooter(record.metadata)}{/if}
+    {:else}<p class="secondary">Summarizing earlier messages…</p>{/if}
+  </Disclosure>
+{/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Delegate clicks from native links and buttons in rendered Markdown.) -->
 <div class="conversation" onclick={viewImage}>
@@ -100,14 +121,15 @@
     <div class="conversation-record" class:turn-start={record.role === 'user'} class:turn-has-mode={!!row.mode} data-message-id={row.sources.length ? record.id : undefined}
       aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
       {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant</strong></div>{/if}
-      {#if record.role !== 'system' || record.id.startsWith('review-integrated-')}
+      {#if record.compaction}
+        {@render compactionDrawer(record)}
+      {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
         {#if row.message}
           {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('outgoing:')}
            <article class="conversation-message" class:user-message={record.role === 'user'} class:has-turn-actions={showActions} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
             {#if !row.assistant || row.heading}<strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}You
               {:else if record.recap}Conversation Recap
-              {:else if record.compaction}Compaction
               {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant{/if}
             </strong>{/if}
             {#if showActions}
@@ -143,7 +165,7 @@
             {/if}
           </Disclosure>
         {/if}
-        {#if row.footer}<p class="message-footer secondary">{record.metadata.model} · {record.metadata.reasoning} · <span class="statistics">{statistics(record.metadata.duration_ms, null)}</span></p>{/if}
+        {#if row.footer}{@render messageFooter(record.metadata)}{/if}
       {/if}
       {#each Object.values(threads).filter(item => item.branch.anchor === record.id) as thread (thread.branch.id)}
         <div class:btw-nested={!thread.branch.standalone} data-btw-id={thread.branch.id}>
@@ -159,9 +181,13 @@
         </div>
       {/each}
     </div>
-  {:else}{#if !readonly && !generating}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
-  {#if discussion.liveFooter && liveModel}
-    <p class="message-footer secondary">{liveModel} · {liveReasoning} · <ExecutionTiming startedAt={clockStart} /></p>
+  {:else}{#if !readonly && !generating && !compaction}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
+  {#if compaction}
+    <div class="conversation-record" class:turn-has-mode={!!discussion.mode} role="status">
+      {@render compactionDrawer()}
+    </div>
+  {:else if discussion.liveFooter && liveModel}
+    {@render messageFooter({ model: liveModel, reasoning: liveReasoning }, true)}
   {/if}
 </div>
 <style>
