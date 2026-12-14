@@ -3,6 +3,7 @@
   import Button from './Button.svelte';
   import SafeContent from './SafeContent.svelte';
   import LiveActivity from './LiveActivity.svelte';
+  import ExecutionTiming from './ExecutionTiming.svelte';
   import Disclosure from './ui/Disclosure.svelte';
   import Icon from './ui/Icon.svelte';
   import RetryStatus from './RetryStatus.svelte';
@@ -25,6 +26,9 @@
   } = $props();
   let results = $derived(new Map(records.flatMap(record => record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part] as const))));
   const expandedActivities = new SvelteSet<string>();
+  const liveModel = $derived(info.execution_model || info.model);
+  const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
+  const clockStart = $derived(generating ? startedAt || Date.now() : 0);
   const workspace = $derived(onimage && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
   function viewImage(event: MouseEvent) {
     const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-image]');
@@ -67,16 +71,18 @@
       // Match the same Activity by its position within the user's turn.
       if (record.role === 'user') { turnId = record.id; group = 0; }
       const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
-      return [{ ...row, mode, heading, activity, message, assistant, sources, activityKey }];
+      const footer = !!record.metadata?.model && (message || !activity);
+      return [{ ...row, mode, heading, activity, message, assistant, sources, activityKey, footer }];
     });
+    const liveFooter = generating && !rows.at(-1)?.footer;
     // Reserve the next inline drawer before its first entry, without a history source.
     if (generating && !activeId) {
       activeId = 'pending:activity';
       rows.push({ record: { id: activeId, role: 'activity', content: [] }, bundled: false,
-        mode, heading: !headed, activity: true, message: false, assistant: true, sources: [],
+        mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
-    return { rows, activeId };
+    return { rows, activeId, liveFooter };
   });
 </script>
 
@@ -137,7 +143,7 @@
             {/if}
           </Disclosure>
         {/if}
-        {#if record.metadata?.model && (row.message || !row.activity)}<p class="message-footer secondary">{record.metadata.model} · {record.metadata.reasoning} · <span class="statistics">{statistics(record.metadata.duration_ms, null)}</span></p>{/if}
+        {#if row.footer}<p class="message-footer secondary">{record.metadata.model} · {record.metadata.reasoning} · <span class="statistics">{statistics(record.metadata.duration_ms, null)}</span></p>{/if}
       {/if}
       {#each Object.values(threads).filter(item => item.branch.anchor === record.id) as thread (thread.branch.id)}
         <div class:btw-nested={!thread.branch.standalone} data-btw-id={thread.branch.id}>
@@ -154,6 +160,9 @@
       {/each}
     </div>
   {:else}{#if !readonly && !generating}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
+  {#if discussion.liveFooter && liveModel}
+    <p class="message-footer secondary">{liveModel} · {liveReasoning} · <ExecutionTiming startedAt={clockStart} /></p>
+  {/if}
 </div>
 <style>
   .conversation :global([data-workspace-image]) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }

@@ -656,9 +656,17 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         reply = {'id': 'reply', 'role': 'assistant', 'metadata': metadata,
                  'content': [{'type': 'text', 'text': 'Final answer'}]}
         live = dict(reply, content=[{'type': 'reasoning', 'text': 'Plan'}, *reply['content']])
-        await self.emit({'type': 'provider.message_arrived', 'messages': [live]})
         conversation = self.page.locator('.discussion-column .conversation')
         footer = conversation.locator('.message-footer')
+        await self.emit({'type': 'session.updated', 'info': {'execution_model': 'Example model', 'execution_reasoning': 'medium'}})
+        await expect(footer).to_have_text(re.compile(r'Example model · medium · [1-9]\d*s'))
+        await expect(footer).to_have_css('text-align', 'right')
+        before = await footer.bounding_box()
+        await self.emit({'type': 'provider.message_arrived', 'messages': [
+            {'id': 'reply', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Working on it'}]}]})
+        await expect(conversation.get_by_text('Working on it')).to_be_visible()
+        self.assertGreater((await footer.bounding_box())['y'], before['y'])
+        await self.emit({'type': 'provider.message_arrived', 'messages': [live]})
         await expect(conversation.locator('[data-message-id="reply/before-reply"] .live-activity')).to_be_visible()
         await expect(footer).to_have_count(1)
         await expect(conversation.locator('[data-message-id="reply"] .message-footer')).to_have_text('Example model · medium · 1m 5s')
