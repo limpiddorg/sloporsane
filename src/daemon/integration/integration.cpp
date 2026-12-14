@@ -1094,17 +1094,14 @@ asio::awaitable<nlohmann::json> Integration::listReasoningLevels(const Integrati
 }
 
 nlohmann::json Integration::setReasoningLevel(const IntegrationRequest& request) {
-    auto selection = providerConnection.selection();
+    const auto selection = providerConnection.selection();
     if (selection.model != request.model || selection.provider != request.reasoningProvider)
         throw std::invalid_argument("The selected model changed. Choose a reasoning level again.");
     const auto levels = cachedReasoningLevels(selection);
     if (!request.reasoning || !levels || std::find(levels->begin(), levels->end(), *request.reasoning) == levels->end())
         throw std::invalid_argument("Reasoning level is unavailable for this model");
-    if (selection.reasoning != *request.reasoning) {
-        selection.reasoning = *request.reasoning;
-        if (session) session->setReasoningEffort(selection.reasoning);
-        providerConnection.restoreSelection(std::move(selection));
-    }
+    providerConnection.setReasoning(*request.reasoning);
+    if (session && selection.reasoning != *request.reasoning) session->setReasoningEffort(*request.reasoning);
     return {{"type", "reasoning.updated"}, {"requestId", request.requestId}};
 }
 
