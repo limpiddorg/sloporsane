@@ -14,9 +14,10 @@
   import { renderMarkdown, textContent } from './markdown';
   import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
   import type { Mode } from './protocol';
-  let { records, info = {}, connection, sessionId, fileKey, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
+  let { records, info = {}, connection, sessionId, fileKey, onimage, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
     compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {} }: {
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
+    onimage?: (path: string, trigger: HTMLElement) => void;
     onobjective?: (id: string, branch: string, auto: boolean) => void;
     animate?: boolean; generating?: boolean; startedAt?: number; bundleActivities?: boolean; groupAssistant?: boolean;
     compaction?: Payload | null; permissions?: Record<string, Payload[]>;
@@ -25,7 +26,14 @@
   } = $props();
   let results = $derived(new Map(records.flatMap(record => record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part] as const))));
   const expandedActivities = new SvelteSet<string>();
-  const files = $derived(fileKey && sessionId ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined);
+  const workspace = $derived(onimage && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
+  function viewImage(event: MouseEvent) {
+    const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-image]');
+    if (!trigger?.dataset.workspaceImage || !onimage || event.defaultPrevented) return;
+    if (trigger instanceof HTMLAnchorElement && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return;
+    event.preventDefault();
+    onimage(trigger.dataset.workspaceImage, trigger);
+  }
   // Activity and reply text share one assistant heading in the discussion.
   let discussion = $derived.by(() => {
     let mode: Mode | undefined;
@@ -87,13 +95,14 @@
       {/if}
     {/snippet}
     {#if record}
-      <SafeContent html={renderMarkdown(textContent(record), files)} />
+      <SafeContent html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined)} />
       {#if record.metadata?.model}{@render messageFooter(record.metadata)}{/if}
     {:else}<p class="secondary">Summarizing earlier messages…</p>{/if}
   </Disclosure>
 {/snippet}
 
-<div class="conversation">
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Delegate clicks from native links and buttons in rendered Markdown.) -->
+<div class="conversation" onclick={viewImage}>
   {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${row.record.id}`)}
     {@const record = row.record}
     {@const active = generating && discussion.activeId === record.id}
@@ -125,7 +134,7 @@
             {/if}
             {#if textContent(record)}
               {#if record.role === 'user'}<p class="plain-message">{textContent(record)}</p>
-              {:else}<SafeContent html={renderMarkdown(textContent(record), record.role === 'assistant' ? files : undefined)} />{/if}
+              {:else}<SafeContent html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined)} />{/if}
             {/if}
             {#if record.images?.length}
               <ul class="message-images" aria-label="Image attachments">
@@ -157,7 +166,7 @@
           <Disclosure title={`${thread.branch.id} · ${thread.branch.status}`} open={expandedThreads.includes(thread.branch.id)}
             onchange={open => expandedThreads = open ? [...expandedThreads, thread.branch.id] : expandedThreads.filter(id => id !== thread.branch.id)}>
             {#each thread.records as message (message.id)}<article><strong>{message.role === 'user' ? 'You' : thread.branch.id}</strong>
-              {#if message.role === 'user'}<p class="plain-message">{textContent(message)}</p>{:else}<SafeContent html={renderMarkdown(textContent(message), files)} />{/if}
+              {#if message.role === 'user'}<p class="plain-message">{textContent(message)}</p>{:else}<SafeContent html={renderMarkdown(textContent(message), message.role === 'assistant' ? workspace : undefined)} />{/if}
             </article>{/each}
             {#if thread.branch.error}<p role="alert">{thread.branch.error}</p>{/if}
             <RetryStatus retry={thread.retry} />
@@ -174,6 +183,8 @@
   {/if}
 </div>
 <style>
+  .conversation :global([data-workspace-image]) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
+  .conversation :global([data-workspace-image] > svg) { width: var(--icon-sm); height: var(--icon-sm); vertical-align: -0.1em; margin-right: var(--space-2); stroke-width: var(--icon-stroke-width); }
   .btw-nested { margin-inline-start: var(--space-6); }
   .has-turn-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .has-turn-actions > p, .has-turn-actions > ul { grid-column: 1 / -1; }

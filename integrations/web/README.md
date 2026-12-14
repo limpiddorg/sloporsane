@@ -169,6 +169,7 @@ Native controls keep their own activation and focus behavior.
 | Discussion composer | Enter / Shift+Enter or Ctrl+J | Send / newline; IME composition never sends |
 | Idle Discussion composer | Tab | Toggle Sane/Slop after daemon acknowledgement |
 | Command suggestions | Tab / Shift+Tab / ↑ / ↓ | Choose a suggestion; Enter inserts it, Escape dismisses it |
+| Workspace image viewer | + / −, arrows, 0, Escape | Zoom, pan, fit the image, close the viewer |
 | Implement navigation or content, review composer | Tab | Open/close eligible review, retaining the draft; otherwise keep native focus navigation |
 | Implement | ↑ / ↓, Ctrl+↑ / ↓ | Inspect plan, steps, expanded substeps, human validation and conclusion |
 | Implement | ← / → | Browse recorded files/hunks; with a nonempty review draft, use Ctrl+← / → instead |
@@ -291,15 +292,22 @@ unload notification retains the integration until explicit release or server
 shutdown, with a limit of 32 retained integrations.
 
 Origin and Host are checked before WebSocket upgrade or daemon connection. CSP
-disallows model HTML scripts, external scripts, framing and evaluation; links are
-HTTP(S)-only and Markdown images are not fetched. In the native web app, relative
-Markdown links in assistant replies open the **current** attached workspace file
-in a new tab, not a historical snapshot. For example, `[Preview](build-ai/wake.gif)`
-reads the GIF only on navigation. The same-origin URL expires on reconnect. No
-checkout mount is needed. Absolute paths, parent traversal, symbolic links and
-special files are rejected. Text (including HTML) stays inert, common images and
-media open inline, and other binary files download. Frozen views, Implement
-snapshots and managed portal pages do not enable these links. All assets are local.
+disallows model HTML scripts, external scripts, framing and evaluation. External
+links are HTTP(S)-only. Markdown never loads images automatically.
+
+In both `sos web` and the managed portal, `[Preview](build-ai/wake.gif)` and
+`![Preview](build-ai/wake.gif)` in assistant replies open the **current** workspace
+image only when clicked. The resizable viewer opens beside the conversation or
+fills the screen on narrow layouts. Scroll over the image to zoom, drag to pan,
+or click another image to replace it. Download saves the displayed bytes. The
+viewer supports PNG, JPEG, GIF, WebP, AVIF and SVG up to 10 MiB each.
+
+Outside the portal, Ctrl/Cmd-click opens an image in a new tab. Other relative
+file links still open in a new tab or download. Text (including HTML) stays inert.
+The same-origin file URL expires on reconnect. The portal does not expose file URLs.
+No checkout mount is needed. Absolute paths, parent traversal, symbolic links and
+special files are rejected. Frozen Discussion and historical Implement views never
+read workspace links. All assets are local.
 The web server connects to the configured remote daemon; portal/OIDC and Kubernetes
 relays are outside this package. [NATIVE.md](NATIVE.md) documents transport and history bounds.
 

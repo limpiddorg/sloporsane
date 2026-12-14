@@ -15,6 +15,7 @@
   import BashPromptDialog from './lib/BashPromptDialog.svelte';
   import PermissionCard from './lib/PermissionCard.svelte';
   import AttachmentDialog from './lib/AttachmentDialog.svelte';
+  import ImageViewer from './lib/ImageViewer.svelte';
   import RetryStatus from './lib/RetryStatus.svelte';
   import StatusBox from './lib/StatusBox.svelte';
   import WaitStatus from './lib/WaitStatus.svelte';
@@ -104,6 +105,7 @@
   let switchingSession = $state(false);
   let departingActivity = $state.raw<(typeof live.sessionActivity)[string] | undefined>();
   let workspaceRoot: HTMLDivElement;
+  let workspaceWidth = $state(0);
   let destination: string | null = null;
   let queuedReady = $state(false), dispatching = false;
   let feature = $state(''), btwBranch = $state(''), btwDrafts = $state<Record<string, string>>({});
@@ -121,6 +123,8 @@
   let previewLoaded = $state(false);
   let pace = $state('step_by_step');
   let planWidth = $state<number | undefined>();
+  let imageWidth = $state<number | undefined>();
+  let image = $state.raw<{ path: string; trigger: HTMLElement; sessionId: string; workspace: string; fileKey: string }>();
   let autoObjective: { id: string; branch: string } | null = null;
   let paceDialog: HTMLDialogElement;
   let settings = $state(false);
@@ -161,6 +165,18 @@
   let home = $derived(!live.session && !implementing && !displayMessages.length);
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
+  const fileKey = $derived(live.connected && !live.restoring && !live.navigating && live.session && !implementing && !archived ? live.fileKey : undefined);
+  function viewImage(path: string, trigger: HTMLElement) {
+    if (fileKey && live.session) image = { path, trigger, sessionId: live.session.id, workspace, fileKey };
+  }
+  function closeImage() {
+    const trigger = image?.trigger;
+    image = undefined;
+    if (!editable(document.activeElement)) void tick().then(() => trigger?.focus({ preventScroll: true }));
+  }
+  $effect(() => {
+    if (image && (image.fileKey !== fileKey || image.sessionId !== live.session?.id || image.workspace !== workspace)) image = undefined;
+  });
   const context = $derived(contextUsage(live.info));
   let canNavigateTurn = $derived(ready && !working && !implementing && !!live.session && !readingFiles && !composer.queued &&
     !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
@@ -179,6 +195,7 @@
   let canSend = $derived(ready && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
+    image && !suggestionsOpen ? [['Esc', 'Close image']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
@@ -656,6 +673,8 @@
       return;
     }
     if (event.ctrlKey && event.key === 'q') { event.preventDefault(); if (!event.repeat) void disconnect(); return; }
+    if (image && event.key === 'Escape') { event.preventDefault(); closeImage(); return; }
+    if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-image]'))) return;
     if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
     if (live.permission || live.question) {
       const card = document.querySelector(live.permission ? '[aria-label="Permission requested"]' : '[aria-label="Question"]');
@@ -849,7 +868,7 @@
     </div>
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => openSettings()}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>
   </Sidebar>
-  <div class="native-workspace" bind:this={workspaceRoot}>
+  <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
     <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>
     <div class="mobile-toolbar"><button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button><span>SOS</span></div>
     {#if live.session?.title}<div class="session-heading"><h1 class="session-title" title={live.session.title}>{live.session.title}</h1></div>{/if}
@@ -870,7 +889,7 @@
             outgoingId={frozenDiscussion ? undefined : live.outgoing?.id}
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
-               fileKey={!managedView && !frozenDiscussion && !archived && live.connected && !live.restoring ? live.fileKey : undefined}
+               fileKey={managedView ? undefined : fileKey} onimage={fileKey ? viewImage : undefined}
                permissions={frozenDiscussion ? {} : live.activityPermissions}
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
                groupAssistant bundleActivities={!frozenDiscussion} {generating} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
@@ -950,7 +969,12 @@
             </div>
           {:else}{@render status()}<p class="secondary">{archived ? 'Historical implementation · read-only.' : 'Finish implementation before sending a Discussion message.'}</p>{/if}
         </div>
-        {#if implementing && tab === 'implement' && live.info.implementation_plan}
+        {#if image}
+          {#key image}
+            <ImageViewer {connection} path={image.path} fileKey={image.fileKey} sessionId={image.sessionId} compact={workspaceWidth <= 700}
+              bind:width={imageWidth} onclose={closeImage} />
+          {/key}
+        {:else if implementing && tab === 'implement' && live.info.implementation_plan}
           <ResizablePanel label="implementation plan" side="right" class="live-plan" bind:width={planWidth}><h2>Implementation plan</h2><SafeContent html={renderMarkdown(textContent(live.info.implementation_plan))} />
             <div class="planning-actions"><PacePicker bind:value={pace} />
             <Button implementGlow disabled={!ready || live.running || archived || !live.info.implementation_plan_ready} onclick={() => request('implementation.start', { sessionId: live.session?.id, pace })}>Implement</Button>
