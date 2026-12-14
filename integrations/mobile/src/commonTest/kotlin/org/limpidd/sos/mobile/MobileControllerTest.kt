@@ -12,6 +12,374 @@ import kotlin.test.*
 
 class MobileControllerTest {
     @Test
+    fun coldStartReopensOnlyTheLastConfirmedConversationAndNewChatClearsIt() = runTest {
+        val storage = MemoryStorage()
+        withController(storage = storage) { controller, (wire) ->
+            val sent = firstMessage(controller, wire)
+            wire.reply(sent, "session.created", "session" to session("first"))
+            wire.emit("execution.completed")
+            runCurrent()
+            assertEquals("first", Endpoints.load(storage).saved.single().lastSession)
+            connectSession(controller, wire)
+            controller.setPinned(controller.state.value.endpoint, "other", true).join()
+            controller.editDraft("This text stays in memory")
+            controller.task { controller.attach("unfinished") }
+            runCurrent()
+            wire.historyStart(wire.take("session.attach"), session("unfinished"), 2)
+            runCurrent()
+            assertEquals("s1", Endpoints.load(storage).saved.single().lastSession)
+            assertFalse(storage.preferences().orEmpty().contains("This text stays in memory"))
+        }
+        val wire = TestWire()
+        val reopened = MobileController(storage, dispatcher = StandardTestDispatcher(testScheduler), dial = { _, _ -> wire })
+        try {
+            wire.emit("daemon.ready", "protocolVersion" to 7, "info" to emptyRecord)
+            reopened.start()
+            runCurrent()
+            val attach = wire.take("session.attach")
+            assertEquals("s1", attach.str("sessionId"))
+            assertTrue(reopened.state.value.restoring)
+            wire.history(attach, session("s1"), emptyList(), info = obj("reasoning" to "high"))
+            runCurrent()
+            wire.finishBtwList()
+            assertEquals("high", reopened.state.value.info.str("reasoning"))
+            assertTrue(reopened.state.value.draft.blank)
+            reopened.task { reopened.freshSession() }
+            runCurrent()
+            wire.reply(wire.take("session.new"), "session.reset")
+            runCurrent()
+            val profile = Endpoints.load(storage).saved.single()
+            assertEquals("", profile.lastSession)
+            assertEquals(setOf("other"), profile.pins)
+            wire.assertNoRequest()
+        } finally { reopened.close() }
+    }
+
+    @Test
+    fun savedSessionsAreLocalToEachProfileEvenWhenTheSameDaemonIsUsed() = runTest {
+        val url = "wss://daemon.test/sos"
+        val direct = Endpoint("Direct", url, lastSession = "direct-session")
+        val portal = Endpoint("", url, portal = PortalAccount("https://portal.test", "alice"), lastSession = "portal-session")
+        val storage = MemoryStorage()
+        storage.savePreferences(Endpoints(direct.id, listOf(direct, portal)).encode())
+        storage.saveToken(direct.id, "0".repeat(64))
+        storage.saveToken(portal.id, "1".repeat(64))
+        val wires = List(2) { TestWire().apply { emit("daemon.ready", "protocolVersion" to 7, "info" to emptyRecord) } }
+        var index = 0
+        val controller = MobileController(storage, dispatcher = StandardTestDispatcher(testScheduler), dial = { _, _ -> wires[index++] })
+        try {
+            controller.start()
+            runCurrent()
+            val attach = wires[0].take("session.attach")
+            assertEquals("direct-session", attach.str("sessionId"))
+            wires[0].reply(attach, "request.failed", "error" to "Session unavailable")
+            runCurrent()
+            assertEquals("direct-session", controller.state.value.unavailableSession)
+            assertFalse(controller.state.value.canCompose)
+            controller.select(portal)
+            runCurrent()
+            val next = wires[1].take("session.attach")
+            assertEquals("portal-session", next.str("sessionId"))
+            wires[1].history(next, session("branch", "portal-session"), emptyList(), info = obj("implementation_view" to true))
+            runCurrent()
+            assertEquals(listOf(direct, portal.copy(lastSession = "branch")), Endpoints.load(storage).saved)
+            wires[1].assertNoRequest()
+        } finally { controller.close() }
+    }
+
+    @Test
+    fun foregroundRetriesStoppedConnectionOnceAndRestoresDraft() = runTest {
+        val first = TestWire()
+        val resumed = TestWire()
+        var attempts = 0
+        val controller = MobileController(MemoryStorage(), dispatcher = StandardTestDispatcher(testScheduler), dial = { _, _ ->
+            when (++attempts) {
+                1 -> first
+                2 -> throw ConnectionFailure("Offline", retryable = false)
+                else -> resumed
+            }
+        })
+        try {
+            first.emit("daemon.ready", "protocolVersion" to 7, "info" to emptyRecord)
+            controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+            runCurrent()
+            val message = connectSession(controller, first)
+            controller.editDraft("Keep this draft")
+            controller.foreground(false)
+            controller.foreground(true)
+            runCurrent()
+            assertEquals(1, attempts)
+            controller.foreground(false)
+            first.drop()
+            runCurrent()
+            assertFalse(controller.state.value.connected)
+            assertEquals(2, attempts)
+            controller.foreground(true)
+            runCurrent()
+            controller.foreground(false)
+            controller.foreground(true)
+            resumed.emit("daemon.ready", "protocolVersion" to 7, "info" to emptyRecord)
+            runCurrent()
+            val attach = resumed.take("session.attach")
+            assertEquals("s1", attach.str("sessionId"))
+            resumed.history(attach, session("s1"), listOf(message))
+            runCurrent()
+            resumed.finishBtwList()
+            assertEquals(3, attempts)
+            assertTrue(controller.state.value.connected)
+            assertEquals("Keep this draft", controller.state.value.draft.text)
+            assertEquals("", controller.state.value.connectionError)
+            resumed.assertNoRequest()
+        } finally {
+            controller.disconnect().join()
+            controller.close()
+        }
+    }
+
+    @Test
+    fun retryNowSkipsTheBackoffWithoutStartingAnotherWorker() = runTest {
+        val first = TestWire()
+        val next = TestWire()
+        var attempts = 0
+        val controller = MobileController(MemoryStorage(), dispatcher = StandardTestDispatcher(testScheduler), dial = { _, _ ->
+            when (++attempts) {
+                1 -> first
+                2 -> throw ConnectionFailure("Temporary outage")
+                else -> next
+            }
+        })
+        try {
+            first.emit("daemon.ready", "protocolVersion" to 7, "info" to emptyRecord)
+            controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+            runCurrent()
+            first.drop()
+            runCurrent()
+            assertTrue(controller.state.value.waitingToReconnect)
+            next.emit("daemon.ready", "protocolVersion" to 7, "info" to emptyRecord)
+            controller.foreground(false)
+            controller.foreground(true)
+            controller.retry()
+            runCurrent()
+            assertEquals(3, attempts)
+            assertTrue(controller.state.value.connected)
+            assertFalse(controller.state.value.waitingToReconnect)
+        } finally {
+            controller.disconnect().join()
+            controller.close()
+        }
+    }
+
+    @Test
+    fun retryTargetsTheFailedCandidateWithoutReplacingTheActiveProfileEarly() = runTest {
+        val storage = MemoryStorage()
+        val attempts = mutableListOf<String>()
+        val controller = MobileController(storage, dispatcher = StandardTestDispatcher(testScheduler), dial = { url, _ ->
+            attempts += url
+            if (attempts.size == 2) throw ConnectionFailure("Could not connect")
+            TestWire().apply { emit("daemon.ready", "protocolVersion" to 7, "info" to emptyRecord) }
+        })
+        try {
+            controller.connect("First", "wss://first.test", "0".repeat(64))
+            runCurrent()
+            controller.connect("Second", "wss://second.test", "1".repeat(64))
+            runCurrent()
+            with(controller.state.value) {
+                assertEquals("Could not connect", connectionError)
+                assertEquals("", failure)
+                assertEquals("wss://first.test/sos", endpoint)
+                assertTrue(connected)
+                assertFalse(connecting)
+            }
+            controller.retry()
+            runCurrent()
+            assertEquals(3, attempts.size)
+            assertEquals(attempts[1], attempts[2])
+            assertEquals("wss://second.test/sos", controller.state.value.endpoint)
+            assertEquals("", controller.state.value.connectionError)
+        } finally {
+            controller.disconnect().join()
+            controller.close()
+        }
+    }
+
+    @Test
+    fun failedReconnectionUsesRecoveryInsteadOfTheErrorBanner() = runTest {
+        withController { controller, (first) ->
+            first.drop()
+            runCurrent()
+            assertEquals("Test daemon unavailable", controller.state.value.connectionError)
+            assertEquals("", controller.state.value.failure)
+            controller.dismissConnectionError()
+            assertEquals("", controller.state.value.connectionError)
+        }
+    }
+
+    @Test
+    fun deselectingKeepsTheProfileWithoutAutoConnecting() = runTest {
+        withController(connectionCount = 2) { controller, (first, second) ->
+            val profile = controller.state.value.endpoints.saved.single()
+            controller.disconnect(deselect = true).join()
+            controller.start()
+            controller.foreground(false)
+            controller.foreground(true)
+            runCurrent()
+            assertTrue(first.closed)
+            with(controller.state.value) {
+                assertFalse(connected)
+                assertEquals("", endpoint)
+                assertEquals("", endpoints.selected)
+                assertEquals(listOf(profile), endpoints.saved)
+            }
+            controller.connect(profile.name, profile.url, "")
+            runCurrent()
+            assertTrue(controller.state.value.connected)
+            assertFalse(second.closed)
+        }
+    }
+
+    @Test
+    fun drawerMatchesTitleAndWorkspaceAndOrdersByLastSendWithinGroups() {
+        val sessions = listOf("a", "b", "c", "d").mapIndexed { i, id ->
+            obj("id" to id, "title" to "Révision", "workspace" to "/repo/mobile", "updatedAt" to 100 - i, "lastUserMessageAt" to i)
+        }
+        val index = ConversationIndex(sessions)
+        val (pins, rest) = index.Selection("  rvsi  MBL ", setOf("a", "c")).page()
+        assertEquals(listOf("c", "a"), pins.map { it.str("id") })
+        assertEquals(listOf("d", "b"), rest.map { it.str("id") })
+        assertTrue(index.Selection("missing", setOf("a")).page().pinned.isEmpty())
+        assertEquals(listOf("b"), index.Selection("", setOf("b")).page().pinned.map { it.str("id") })
+    }
+
+    @Test
+    fun drawerPagesKeepStableOrderPinsAndSearchAcrossTheWholeCatalog() {
+        val sessions = List(55) { i ->
+            obj("id" to "s$i", "title" to if (i == 2) "Réunion" else "Task $i", "updatedAt" to 100 - i,
+                "lastUserMessageAt" to i / 3)
+        }
+        val pins = setOf("s0", "s49", "removed")
+        val expected = sessions.sortedByDescending { it.long("lastUserMessageAt") }.filterNot { it.str("id") in pins }
+        val index = ConversationIndex(sessions)
+        val selection = index.Selection("", pins)
+        val first = selection.page()
+        assertEquals(listOf("s49", "s0"), first.pinned.map { it.str("id") })
+        assertEquals(expected.take(20), first.others)
+        assertTrue(first.hasMore)
+        assertSame(first, selection.page())
+        assertEquals(expected.take(40), selection.page(40).others)
+        val all = selection.page(60)
+        assertEquals(expected, all.others)
+        assertFalse(all.hasMore)
+        assertEquals(listOf(sessions[2]), index.Selection("REUNION", pins).page().others)
+        val tasks = index.Selection("task", pins)
+        assertEquals(20, tasks.page().others.size)
+        assertTrue(tasks.page().hasMore)
+        assertEquals(tasks.page().others, tasks.page(40).others.take(20))
+        assertEquals(first, index.Selection(" ", pins).page())
+        assertFalse(ConversationIndex(sessions.take(20)).Selection("", emptySet()).page().hasMore)
+    }
+
+    @Test
+    fun drawerPreservesTimestampFallbackAndTiesAcrossPageBoundary() {
+        val sessions = List(70) { i ->
+            val sent = 1_755_000_000_000L - (i * 13 % 25)
+            if (i % 3 == 0) obj("id" to "s$i", "updatedAt" to sent)
+            else obj("id" to "s$i", "lastUserMessageAt" to sent, "updatedAt" to sent + 50_000)
+        } + obj("id" to "empty", "lastUserMessageAt" to 0L, "updatedAt" to Long.MAX_VALUE)
+        val index = ConversationIndex(sessions)
+        for (pins in listOf(emptySet(), setOf("s1", "s13", "s51"), sessions.mapTo(mutableSetOf()) { it.str("id") })) {
+            val selection = index.Selection("", pins)
+            val (pinned, others) = sessions.sortedByDescending { it.long("lastUserMessageAt") ?: it.long("updatedAt") }
+                .partition { it.str("id") in pins }
+            for (limit in listOf(20, 40, 80)) {
+                val page = selection.page(limit)
+                assertEquals(pinned, page.pinned)
+                assertEquals(others.take(limit), page.others)
+                assertEquals(others.size > limit, page.hasMore)
+            }
+        }
+    }
+
+    @Test
+    fun drawerReusesPushedCatalogUntilInvalidatedOrClosed() = runTest {
+        withController { controller, (wire) ->
+            val sessions = listOf(session("s1"))
+            wire.emit("sessions.changed", "catalogChanged" to true, "sessions" to sessions)
+            wire.emit("sessions.changed", "catalogChanged" to false, "activity" to obj("s1" to obj("working" to true)))
+            runCurrent()
+            assertEquals(sessions, controller.state.value.catalogUpdate?.items("sessions"))
+            wire.emit("sessions.changed", "catalogChanged" to true)
+            runCurrent()
+            assertNull(controller.state.value.catalogUpdate)
+            wire.emit("sessions.changed", "catalogChanged" to true, "sessions" to emptyList<Record>())
+            runCurrent()
+            assertNotNull(controller.state.value.catalogUpdate)
+            controller.stopWatchingSessions()
+            runCurrent()
+            assertNull(controller.state.value.catalogUpdate)
+            wire.take("session.unwatch")
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun pinsSurviveReloadWithoutCrossingDaemons() {
+        val storage = MemoryStorage()
+        val a = Endpoint("First", normalizedEndpoint("wss://first.example"), setOf("s1"))
+        val b = Endpoint("Second", normalizedEndpoint("wss://second.example"))
+        val config = Endpoints(a.url, listOf(a, b))
+        storage.savePreferences(config.encode())
+        assertEquals(config, Endpoints.load(storage))
+    }
+
+    @Test
+    fun portalAccountsAreDistinguishedByAddressAndOnlyDirectNamesMustBeUnique() = runTest {
+        val storage = MemoryStorage()
+        val first = Endpoint("", "wss://one.test/sos", portal = PortalAccount("https://one.test", "élise"))
+        val second = first.copy(portal = PortalAccount("https://two.test:8443", "élise"))
+        assertEquals("Élise", first.name)
+        assertEquals("Élise", second.name)
+        assertNotEquals(first.id, second.id)
+        assertEquals("two.test:8443", second.portal?.address)
+        storage.savePreferences(Endpoints(saved = listOf(first, second)).encode())
+        val controller = MobileController(storage, dispatcher = StandardTestDispatcher(testScheduler)) { _, _ ->
+            TestWire().apply { emit("daemon.ready", "protocolVersion" to ProtocolVersion, "info" to emptyRecord) }
+        }
+        try {
+            controller.connect("Élise", first.url, "a".repeat(64))
+            runCurrent()
+            assertTrue(controller.state.value.connected)
+            controller.connect("élise", "wss://other.test", "b".repeat(64))
+            runCurrent()
+            assertContains(controller.state.value.failure, "unique connection name")
+            controller.connect("Office", first.url, "")
+            runCurrent()
+            assertEquals(listOf(first, second, Endpoint("Office", first.url)), Endpoints.load(storage).saved)
+        } finally { controller.close() }
+    }
+
+    @Test
+    fun otherSendersUpdateTheDrawerWithoutConsumingOurDraft() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            controller.editDraft("Keep me")
+            wire.emit("sessions.changed", "catalogChanged" to true, "activity" to obj("s1" to obj("working" to true)))
+            wire.emit("message.accepted", "turnRequestId" to "other", "info" to obj("send_wait_ms" to 10000))
+            runCurrent()
+            controller.submit()
+            with(controller.state.value) {
+                assertTrue(busy)
+                assertTrue(sessionActivity.obj("s1").flag("working"))
+                assertEquals(1L, catalogRevision)
+                assertEquals("Keep me", draft.text)
+                assertNull(queued)
+            }
+            wire.emit("session.updated", "info" to obj("send_wait_ms" to 0))
+            runCurrent()
+            assertNull(controller.state.value.sendDeadline)
+        }
+    }
+
+    @Test
     fun savingModelAndContextKeepsTheConversationAndDraft() = runTest {
         withController { controller, (wire) ->
             val message = connectSession(controller, wire)
@@ -43,6 +411,75 @@ class MobileControllerTest {
             wire.reply(reset, "model.selected", "info" to obj("context_limit" to null))
             clearing.await()
             assertNull(controller.state.value.info.long("context_limit"))
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun explicitReasoningWaitsForConfirmationAndDoesNotChangeTheRunningTurn() = runTest {
+        withController { controller, (wire) ->
+            val message = connectSession(controller, wire)
+            val info = obj("provider" to "fixture", "model" to "model-a", "reasoning" to "low", "execution_reasoning" to "low",
+                "reasoning_levels" to listOf("low", "high"), "context_limit" to 75_321)
+            wire.emit("message.accepted", "turnRequestId" to "other", "info" to info)
+            runCurrent()
+            controller.editDraft("Next question")
+            val target = controller.state.value
+            val saving = async { controller.selectReasoning(target, "high") }
+            runCurrent()
+            val request = wire.take("reasoning.set")
+            assertEquals("fixture", request.str("provider"))
+            assertEquals("model-a", request.str("model"))
+            assertEquals("high", request.str("reasoning"))
+            assertEquals("low", controller.state.value.info.str("reasoning"))
+            wire.reply(request, "reasoning.updated", "info" to obj("reasoning" to "high"))
+            saving.await()
+            with(controller.state.value) {
+                assertEquals("high", this.info.str("reasoning"))
+                assertEquals("low", this.info.str("execution_reasoning"))
+                assertEquals(75_321L, this.info.long("context_limit"))
+                assertEquals(listOf(message), records)
+                assertEquals("Next question", draft.text)
+            }
+            wire.emit("session.updated", "info" to obj("model" to "model-b"))
+            runCurrent()
+            assertFailsWith<IllegalArgumentException> { controller.selectReasoning(target, "low") }
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun compactionShowsOnlyCorrectionCountsAndResumesOnlyAnAutomaticTurn() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            controller.summarize(recap = false).join()
+            val request = wire.take("session.compact")
+            wire.reply(request, "compaction.started")
+            runCurrent()
+            assertTrue(controller.state.value.compacting)
+            assertEquals("", controller.state.value.compactionAttempt)
+            wire.reply(request, "compaction.cancelled")
+            runCurrent()
+            assertFalse(controller.state.value.busy)
+            assertFalse(controller.state.value.compacting)
+
+            wire.emit("message.accepted", "turnRequestId" to "other")
+            wire.emit("compaction.started", "automatic" to true)
+            for (attempt in listOf(1, 2, 3, 1)) {
+                wire.emit("compaction.progress", "automatic" to true, "attempt" to attempt, "limit" to 3)
+                runCurrent()
+                assertTrue(controller.state.value.compacting)
+                assertEquals(if (attempt == 1) "" else "$attempt / 3", controller.state.value.compactionAttempt)
+            }
+            val checkpoint = obj("id" to "summary", "role" to "assistant", "compaction" to obj("source" to 3),
+                "content" to listOf(obj("type" to "text", "text" to "Saved context")))
+            wire.emit("compaction.completed", "automatic" to true, "messages" to listOf(checkpoint))
+            runCurrent()
+            with(controller.state.value) {
+                assertFalse(compacting)
+                assertEquals(Work.RUNNING, work)
+                assertEquals(checkpoint, records.last())
+            }
             wire.assertNoRequest()
         }
     }
@@ -158,6 +595,19 @@ class MobileControllerTest {
     }
 
     @Test
+    fun switchingFromAnActiveTurnOnlyAsksAboutPendingInput() {
+        val running = MobileState(Endpoints(), connected = true, work = Work.RUNNING)
+        assertFalse(running.needsSwitchConfirmation)
+        assertFalse(running.copy(draft = Draft("  \n")).needsSwitchConfirmation)
+        assertTrue(running.copy(draft = Draft("Next message")).needsSwitchConfirmation)
+        val image = ImageAsset("draft.png", "image/png", "AAAA", 3)
+        assertTrue(running.copy(draft = Draft(images = listOf(image))).needsSwitchConfirmation)
+        assertTrue(running.copy(queued = Draft("Queued")).needsSwitchConfirmation)
+        assertTrue(running.copy(work = Work.SENDING, unconfirmed = Draft("Sending")).needsSwitchConfirmation)
+        assertFalse(running.copy(work = Work.IDLE, draft = Draft("Keep me")).needsSwitchConfirmation)
+    }
+
+    @Test
     fun switchingSessionsRestoresQueuedInputAsDraftOnlyInItsOriginalSession() = runTest {
         withController { controller, (wire) ->
             connectSession(controller, wire)
@@ -204,9 +654,12 @@ class MobileControllerTest {
             controller.editDraft("Only for the original workspace")
             first.drop()
             runCurrent()
+            assertTrue(controller.state.value.restoring)
             second.reply(second.take("session.attach"), "request.failed", "error" to "Session is attached elsewhere.")
             runCurrent()
             val lost = controller.state.value
+            assertFalse(lost.restoring)
+            assertTrue(lost.connectionError.isNotEmpty())
             assertEquals("s1", lost.unavailableSession)
             assertEquals("", lost.sessionId)
             assertFalse(lost.canCompose)
@@ -297,6 +750,56 @@ class MobileControllerTest {
             assertFalse(controller.state.value.connected)
             assertEquals("s1", controller.state.value.sessionId)
             assertEquals(listOf(original), controller.state.value.records)
+        }
+    }
+
+    @Test
+    fun forkWaitsForCompleteHistoryAndKeepsDraftInSource() = runTest {
+        withController { controller, (wire) ->
+            val message = connectSession(controller, wire)
+            controller.editDraft("source draft")
+            controller.task { controller.forkTurn("m21") }
+            runCurrent()
+            val fork = wire.take("session.fork")
+            assertEquals("s1", fork.str("sessionId"))
+            assertEquals("m21", fork.str("anchor"))
+            wire.historyStart(fork, session("copy"), 1)
+            wire.historyRecord(fork, "copy", 0, message)
+            runCurrent()
+            assertEquals("s1", controller.state.value.sessionId)
+            wire.historyEnd(fork, "copy", 1)
+            runCurrent()
+            assertEquals("copy", controller.state.value.sessionId)
+            assertTrue(controller.state.value.draft.blank)
+            wire.finishBtwList()
+            connectSession(controller, wire)
+            assertEquals("source draft", controller.state.value.draft.text)
+        }
+    }
+
+    @Test
+    fun anchoredUndoAndRedoSeparateDraftFromDisplayHistory() = runTest {
+        withController { controller, (wire) ->
+            val message = connectSession(controller, wire)
+            for (redo in listOf(false, true)) {
+                controller.task { controller.navigateTurn(redo, if (redo) null else "m21") }
+                runCurrent()
+                val request = wire.take(if (redo) "session.redo" else "session.undo")
+                assertEquals(if (redo) "" else "m21", request.str("anchor"))
+                val count = if (redo) 2 else 1
+                wire.reply(request, "session.attach_started", "sessionId" to "s1", "session" to session("s1"),
+                    "messageCount" to count, "purpose" to "navigation", "page" to emptyRecord)
+                wire.historyRecord(request, "s1", 0, message)
+                if (redo) wire.historyRecord(request, "s1", 1, message)
+                wire.historyEnd(request, "s1", count, info = obj("can_redo" to !redo))
+                runCurrent()
+                with(controller.state.value) {
+                    assertEquals(if (redo) "" else "Existing message", draft.text)
+                    assertEquals(if (redo) listOf(message) else emptyList(), records)
+                    assertEquals(!redo, info.flag("can_redo"))
+                }
+                wire.finishBtwList()
+            }
         }
     }
 
@@ -411,9 +914,8 @@ class MobileControllerTest {
     }
 }
 
-private suspend fun TestScope.withController(connectionCount: Int = 1, test: suspend (MobileController, List<TestWire>) -> Unit) {
+private suspend fun TestScope.withController(connectionCount: Int = 1, storage: MemoryStorage = MemoryStorage(), test: suspend (MobileController, List<TestWire>) -> Unit) {
     val wires = List(connectionCount) { TestWire().apply { emit("daemon.ready", "protocolVersion" to 7, "info" to obj("workspace" to "/fixture")) } }
-    val storage = MemoryStorage()
     var connection = 0
     val controller = MobileController(storage, dispatcher = StandardTestDispatcher(testScheduler), dial = { url, token ->
         assertEquals("wss://daemon.test/sos", url)
@@ -454,7 +956,7 @@ private fun bounds(anchor: String, older: Boolean = false, newer: Boolean = fals
 
 private fun session(id: String, discussion: String = "") = obj("id" to id, "mode" to "sane", "discussion_id" to discussion)
 
-private class MemoryStorage : MobileStorage {
+internal class MemoryStorage : MobileStorage {
     private var preferences: String? = null
     private val tokens = mutableMapOf<String, String>()
     override fun preferences() = preferences
@@ -463,7 +965,7 @@ private class MemoryStorage : MobileStorage {
     override fun saveToken(endpoint: String, token: String?) { if (token == null) tokens.remove(endpoint) else tokens[endpoint] = token }
 }
 
-private class TestWire : WireConnection {
+internal class TestWire : WireConnection {
     private val incoming = Channel<Record>(Channel.UNLIMITED)
     private val outgoing = Channel<Record>(Channel.UNLIMITED)
     var closed = false

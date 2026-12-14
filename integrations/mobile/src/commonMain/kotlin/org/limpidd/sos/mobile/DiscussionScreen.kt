@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -23,14 +24,22 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -63,29 +72,70 @@ internal fun DiscussionScreen(
     locate: Pair<String, String>?,
     consumeLocate: () -> Unit,
     animateWaves: Boolean = true,
+    waveAtlas: WaveAtlas = rememberWaveAtlas(),
+    onWorktrees: () -> Unit = {},
+    modeModifier: Modifier = Modifier,
+    currentDraft: () -> Draft = { state.draft },
+    currentRecords: () -> List<Record> = { state.records },
 ) {
     var showStop by remember { mutableStateOf(false) }
     var pace by remember(state.sessionId) { mutableStateOf<(String) -> Unit>({}) }
     var choosingPace by remember(state.sessionId) { mutableStateOf(false) }
     var expandDraft by remember(state.sessionId) { mutableStateOf(false) }
     var confirmResend by remember { mutableStateOf(false) }
-    var seek by remember { mutableStateOf<Record?>(null) }
-    val seeking = remember { LoadState<Record>() }
-    val rows = remember(state.records) { project(state.records) }
-    val list = key(state.sessionId) { rememberLazyListState() }
+    val outgoing = state.unconfirmed.takeIf { state.latest && !state.archive }
+    val running = state.latest && !state.archive && (state.work == Work.RUNNING || outgoing != null)
+    val liveCompaction = state.latest && !state.archive && state.connected && !state.restoring && state.compacting
+    val generating = running && !liveCompaction
+    val turnStart = remember(state.sessionId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
+    val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
+    val projected = timeline.update(currentRecords())
+    val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
+    val rows = remember(projected, generating, outgoing, state.mode) {
+        if (outgoing == null && (!generating || projected.lastOrNull() is ActivityRow)) return@remember projected
+        buildList(projected.size + 2) {
+            addAll(projected)
+            if (outgoing != null) add(MessageRow("outgoing:local", outgoing.text,
+                obj("role" to "user", "images" to outgoing.images.map { obj("name" to it.name, "mime" to it.mime) }), mode = state.mode))
+            if (generating) add(ActivityRow("pending:activity", mode = lastOrNull()?.mode.orEmpty()))
+        }
+    }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    val lastAnswer = rows.filterIsInstance<MessageRow>().lastOrNull { it.record.str("role") == "assistant" }?.text.orEmpty()
+    val draftFocused = remember { mutableStateOf(false) }
+    val dismissOnPullDown = remember(focus) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // Observe the drag even at the top of the history, without taking any scroll distance.
+                if (source == NestedScrollSource.UserInput && available.y > 0f && draftFocused.value) focus.clearFocus()
+                return Offset.Zero
+            }
+        }
+    }
+    val lastAnswer = remember(projected) {
+        (projected.lastOrNull { it is MessageRow && it.record.str("role") == "assistant" && !it.checkpoint } as? MessageRow)?.text.orEmpty()
+    }
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
-    val extras = if (state.unconfirmed != null || state.queued != null || state.uncertainSend) 1 else 0
+    val extras = if (state.queued != null || state.uncertainSend) 1 else 0
     val emptyChat = state.sessionId.isEmpty() && state.unavailableSession.isEmpty() && !state.implementationView &&
-        !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && state.retry.isEmpty()
-    val bottom = 1 + rows.size + extras + if (state.latest) 0 else 1
-    FollowLatest(list, state.latest, rows.lastOrNull()?.key, bottom - 1, forceJump)
+        !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
+    val bottom = 1 + rows.size + extras + if (liveCompaction || !state.latest) 1 else 0
+    // Measure the last viewport straight away instead of composing the oldest messages and then jumping.
+    val list = key(state.sessionId) { rememberLazyListState(initialFirstVisibleItemIndex = if (state.latest) bottom - 1 else 0) }
+    FollowLatest(list, state.latest, if (liveCompaction) "pending:compaction" else rows.lastOrNull()?.key, bottom - 1, forceJump)
+
+    LaunchedEffect(markdown, state.detailsEpoch) {
+        // Let the first viewport draw before preparing the rest of this history page for scrolling.
+        withFrameNanos { }
+        val history = if (state.latest) projected.asReversed() else projected
+        markdown.prefetch(history.asSequence().filterIsInstance<MessageRow>()
+            .filter { it.record.str("role") == "assistant" && !it.checkpoint }
+            .map { it.text })
+    }
 
     LaunchedEffect(incomingSkill) {
         if (incomingSkill.isNotEmpty()) {
-            val text = state.draft.text.trimStart()
+            val text = currentDraft().text.trimStart()
             val chain = leadingSkills(text, state.info.items("skills"))
             if (chain.size < 6) {
                 controller.editDraft(listOf(chain.joinToString(" "), incomingSkill, text.dropSkillPrefix(chain)).filter(String::isNotEmpty).joinToString(" "))
@@ -99,49 +149,63 @@ internal fun DiscussionScreen(
         if (state.historyBusy || !state.connected) return@LaunchedEffect
         consumeLocate()
         controller.task {
-            fun locateRow() = project(controller.state.value.records).indexOfFirst { row ->
+            fun locateRow() = timeline.update(controller.state.value.records).indexOfFirst { row ->
                 row.key == anchor || row is MessageRow && row.record.str("id") in listOf(anchor, pageAnchor)
             }
-            if (locateRow() < 0 && pageAnchor.isNotEmpty()) controller.loadPage("before", pageAnchor)
-            val index = locateRow()
+            var index = locateRow()
+            if (index < 0 && pageAnchor.isNotEmpty()) {
+                controller.loadPage("before", pageAnchor)
+                index = locateRow()
+            }
             if (index >= 0) list.requestScrollToItem(index + 1)
         }
     }
 
-    fun page(direction: String, anchor: String? = null) {
+    fun page(direction: String) {
         controller.task {
             val anchorItem = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index in 1..rows.size }
-            controller.loadPage(direction, anchor)
-            val after = project(controller.state.value.records)
-            val index = after.indexOfFirst { it.key == anchorItem?.key }.takeIf { direction in setOf("before", "after") && it >= 0 }
+            controller.loadPage(direction)
+            val index = if (anchorItem != null && (direction == "before" || direction == "after")) {
+                timeline.update(controller.state.value.records).indexOfFirst { it.key == anchorItem.key }
+            } else -1
             when {
-                index != null -> list.requestScrollToItem(index + 1, -(anchorItem?.offset ?: 0).coerceAtMost(0))
+                index >= 0 -> list.requestScrollToItem(index + 1, -(anchorItem?.offset ?: 0).coerceAtMost(0))
                 direction == "latest" -> forceJump++
-                direction == "at" || direction == "before" -> list.requestScrollToItem(0)
+                direction == "before" -> list.requestScrollToItem(0)
             }
         }
     }
 
     val background = MaterialTheme.colorScheme.background
     val gradient = remember(background) { Brush.verticalGradient(listOf(background, WorkspaceBottom)) }
+    val menuFade = remember(background) {
+        Brush.verticalGradient(0f to background, 0.35f to background.copy(alpha = 0.96f),
+            0.65f to background.copy(alpha = 0.72f), 1f to background.copy(alpha = 0f))
+    }
+    val menuHeight = 72.dp
+    val bottomFade = remember { Brush.verticalGradient(listOf(WorkspaceBottom.copy(alpha = 0f), WorkspaceBottom)) }
+    var undoAnchor by remember(state.endpoint, state.sessionId) { mutableStateOf<String?>(null) }
+    undoAnchor?.let { anchor ->
+        Confirm("Undo this turn?", "Undo this turn and all later turns, including supported file changes?" +
+            if (currentDraft().blank) "" else " This also replaces your current draft and attachments.", "Undo", { undoAnchor = null }) {
+            controller.task { controller.navigateTurn(false, anchor) }
+        }
+    }
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.weight(1f).widthIn(max = 832.dp).fillMaxWidth()) {
-            LazyColumn(state = list, modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = if (state.latest) 14.dp else 56.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.weight(1f).widthIn(max = 832.dp).fillMaxWidth().clipToBounds()) {
+            LazyColumn(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = menuHeight, bottom = if (state.latest) 36.dp else 56.dp)) {
                 item(key = "header") {
                     val reconnect = !state.connected && !state.connecting
                     val older = state.page.flag("hasOlder")
-                    val canJumpInHistory = (state.page.int("total") ?: 0) > 20 || older || !state.latest
                     if (emptyChat) Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(if (state.mode == "slop") "Describe it. Let SOS build." else "Build together, step by step.",
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Normal), textAlign = TextAlign.Center)
                             if (reconnect) Muted("Open the menu to connect a daemon.")
                         }
-                    } else if (reconnect || state.unavailableSession.isNotEmpty() || state.implementationView ||
-                        state.info.str("active_implementation_id").isNotEmpty() || canJumpInHistory || state.historyBusy ||
-                        seeking.busy || seeking.error.isNotEmpty()) Panel(color = Ink) {
+                    } else if (reconnect || older || state.unavailableSession.isNotEmpty() || state.implementationView ||
+                        state.info.str("active_implementation_id").isNotEmpty()) Panel(Modifier.padding(bottom = 12.dp), color = Ink) {
                         if (reconnect) TextButton(onClick = onConnect) { Text("Reconnect or choose a daemon") }
                         if (state.unavailableSession.isNotEmpty()) {
                             Muted("Any unsent draft stays with its original session. Resume it or explicitly start a new conversation.")
@@ -158,32 +222,28 @@ internal fun DiscussionScreen(
                         } else if (state.info.str("active_implementation_id").isNotEmpty()) {
                             TextButton(onClick = { controller.openImplementation("", state.info.str("active_implementation_id")) }, enabled = !state.busy) { Text("Open active implementation") }
                         }
-                        FlowActions {
-                            if (older) TextButton(onClick = { page("before") }, enabled = state.sessionReady) { Text("Earlier messages") }
-                            if (canJumpInHistory) {
-                                TextButton(onClick = {
-                                    if (state.page.int("total") != null) seek = state.page
-                                    else scope.launch { seeking.run { controller.latestBounds().also { seek = it } } }
-                                }, enabled = state.sessionReady && !seeking.busy) { Text("Jump in history") }
-                            }
-                        }
-                        if (seeking.busy) Progress("Loading history bounds…")
-                        Failure(seeking.error)
-                        if (state.historyBusy) Progress("Loading history…")
+                        if (older) TextButton(onClick = { page("before") }, enabled = state.sessionReady) { Text("Earlier messages") }
                     }
                 }
-                itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
+                itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row is ActivityRow }) { index, row ->
+                    TimelineGap(rows.getOrNull(index - 1), row)
                     when (row) {
                         is MessageRow -> {
                             val parent = !state.implementationView
-                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row) {
+                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, actions = {
+                                val id = row.record.str("id")
+                                if (parent && !state.archive && state.sessionId.isNotBlank() && id.isNotBlank()) {
+                                    TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
+                                    TurnButton(ChatIcon.Fork, "Fork from this turn", state.canNavigateTurn) { controller.task { controller.forkTurn(id) } }
+                                }
+                            }) {
                                 if (parent) ObjectiveAt(row.record.str("id"), state, controller) { id ->
                                     pace = { choice -> controller.openImplementation(id, pace = choice) }; choosingPace = true
                                 }
                             }
                         }
-                        is ActivityRow -> ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && state.busy && state.latest,
-                            details = controller::activity)
+                        is ActivityRow -> ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
+                            details = controller::activity, turnStart = turnStart)
                     }
                     if (row is MessageRow && row.lastPart) {
                         val anchor = row.record.str("id")
@@ -192,9 +252,11 @@ internal fun DiscussionScreen(
                         }
                     }
                 }
+                if (liveCompaction) item(key = "pending:compaction") {
+                    CompactionDrawer(rows.lastOrNull()?.mode.orEmpty(), attempt = state.compactionAttempt)
+                }
                 if (extras != 0) item(key = "live-status") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.unconfirmed?.let { draft -> Panel { Muted("Waiting for acceptance"); if (draft.text.isNotBlank()) Text(draft.text); draft.images.forEach { Muted(it.name) } } }
+                    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (state.uncertainSend) Failure("The last send was not confirmed. Check the conversation before resending the restored draft.")
                         state.queued?.let { draft -> Panel {
                             Text("Pending", color = Sky); if (draft.text.isNotBlank()) Text(draft.text); draft.images.forEach { Muted(it.name) }
@@ -206,8 +268,11 @@ internal fun DiscussionScreen(
                     TextButton(onClick = { page("after") }, enabled = state.sessionReady) { Text("Later messages") }
                 }
             }
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(30.dp).background(bottomFade))
             if (!state.historyBusy && (!state.latest || list.canScrollForward && rows.isNotEmpty())) {
                 FilledTonalIconButton(
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = SelectedSurface,
+                        contentColor = MaterialTheme.colorScheme.onSurface),
                     onClick = {
                         if (state.latest) scope.launch { list.animateScrollToItem(bottom - 1) }
                         else page("latest")
@@ -216,6 +281,18 @@ internal fun DiscussionScreen(
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)
                         .semantics { contentDescription = "Jump to latest messages" },
                 ) { VerticalArrow(Modifier.rotate(180f)) }
+            }
+            Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(menuHeight).background(menuFade)
+                .padding(start = 6.dp, top = 4.dp)) {
+                ConversationMenu(onSessions)
+                if (state.historyBusy && !state.restoring) {
+                    var showHelm by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) { kotlinx.coroutines.delay(300); showHelm = true }
+                    if (showHelm) Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                        .semantics { contentDescription = "Loading history" }) {
+                        InlineHelm(MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
         if (state.implementationView && !state.constructing) {
@@ -237,22 +314,21 @@ internal fun DiscussionScreen(
                 }
             }
         }
-        if (!state.archive) {
-            if (state.retry.isNotEmpty() || state.busy) Box(Modifier.widthIn(max = 832.dp).padding(horizontal = 16.dp, vertical = 4.dp)) {
-                if (state.retry.isNotEmpty()) RetryNotice(state.retry)
-                else ChatStatus(when {
-                    state.automaticCompaction || state.work == Work.COMPACT -> "Compaction ${state.compactionAttempt}".trim()
-                    else -> state.work.label
-                })
+        if (!state.archive && !state.compacting && (state.retry.isNotEmpty() || state.busy && !generating)) {
+            Box(Modifier.widthIn(max = 832.dp).padding(horizontal = 16.dp, vertical = 4.dp)) {
+                if (state.retry.isNotEmpty()) RetryNotice(state.retry) else ChatStatus(state.work.label)
             }
         }
-        Box(Modifier.fillMaxWidth()) {
-            if (!state.archive) WorkspaceWaves(Modifier.matchParentSize(), animateWaves)
-            Column(Modifier.widthIn(max = 832.dp).fillMaxWidth().align(Alignment.TopCenter)) {
+        // Keep the wave layer visible, but never let scrolling messages show through below the fade.
+        Box(Modifier.fillMaxWidth().background(WorkspaceBottom)) {
+            if (!state.archive) WorkspaceWaves(Modifier.matchParentSize(), animateWaves && !expandDraft && !showStop && !choosingPace, waveAtlas)
+            Column(Modifier.widthIn(max = 832.dp).fillMaxWidth().align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
                 if (state.archive) Box(Modifier.padding(16.dp)) { Muted("Archived implementation · Read only") }
-                else Composer(state, controller, lastAnswer, onPickSkills, onEdit = { expandDraft = true }, onStop = { showStop = true }, onSend = {
-                    if (!state.draft.commands || !command(state.draft.text)) {
-                        if (!state.draft.blank) {
+                else Composer(state, controller, lastAnswer, onPickSkills, modeModifier, currentDraft, draftFocused, onEdit = { expandDraft = true }, onStop = { showStop = true }, onSend = {
+                    val draft = currentDraft()
+                    if (!draft.commands || !command(draft.text)) {
+                        if (!draft.blank) {
                             if (state.uncertainSend && !state.busy) confirmResend = true
                             else {
                                 controller.submit()
@@ -264,17 +340,16 @@ internal fun DiscussionScreen(
                 })
                 if (state.unavailableSession.isEmpty()) {
                     val workspace = state.info.str("workspace").ifEmpty { state.session.str("workspace") }
-                    if (workspace.isNotEmpty()) WorkspacePath(workspace)
+                    if (workspace.isNotEmpty()) WorkspacePath(workspace, state.sessionReady && !state.busy && !state.implementationView, onWorktrees)
                 }
             }
         }
     }
-    seek?.let { HistorySeek(it, { seek = null }) { position -> page("at", position.toString()) } }
     if (confirmResend) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history. Sending now starts a new turn in the displayed conversation.",
         "Send draft", { confirmResend = false }) { controller.submit(); focus.clearFocus(); forceJump++ }
     if (showStop) Confirm("Stop execution?", "The daemon will cancel the current operation. Accepted messages remain in history.", "Stop", { showStop = false }) { controller.cancel() }
     if (choosingPace) PaceDialog({ choosingPace = false }) { choice -> choosingPace = false; pace(choice) }
-    if (expandDraft) DraftEditor(state.draft.text, { expandDraft = false }) { controller.editDraft(it, state.draft.commands); expandDraft = false }
+    if (expandDraft) DraftEditor(currentDraft().text, { expandDraft = false }) { controller.editDraft(it, currentDraft().commands); expandDraft = false }
 }
 
 @Composable
@@ -291,17 +366,32 @@ private fun ChatStatus(label: String) {
 }
 
 @Composable
-private fun WorkspacePath(path: String) {
+private fun TurnButton(icon: ChatIcon, label: String, enabled: Boolean, action: () -> Unit) {
+    IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(36.dp).semantics { contentDescription = label },
+        colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
+        icon.Draw(LocalContentColor.current)
+    }
+}
+
+@Composable
+private fun WorkspacePath(path: String, canSwitch: Boolean, onWorktrees: () -> Unit) {
     var showFullPath by remember(path) { mutableStateOf(false) }
-    LeadingEllipsisText(path, modifier = Modifier.padding(horizontal = 16.dp)
+    Row(Modifier.padding(horizontal = 16.dp)
         .clickable(role = Role.Button, onClickLabel = "Show full workspace path") { showFullPath = true }
         .padding(vertical = 8.dp),
-        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val color = MaterialTheme.colorScheme.onSurfaceVariant
+        ChatIcon.Folder.Draw(color, Modifier.size(15.dp))
+        LeadingEllipsisText(path, Modifier.weight(1f, fill = false),
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = color)
+    }
     if (showFullPath) AlertDialog(onDismissRequest = { showFullPath = false }, title = { Text("Workspace path") }, text = {
         Column(Modifier.heightIn(max = 360.dp).verticalScrollCompat()) {
             SelectionContainer { Text(path) }
         }
-    }, confirmButton = { TextButton(onClick = { showFullPath = false }) { Text("Done") } })
+    }, confirmButton = {
+        TextButton(onClick = { showFullPath = false; onWorktrees() }, enabled = canSwitch) { Text("Choose workspace") }
+    }, dismissButton = { TextButton(onClick = { showFullPath = false }) { Text("Done") } })
 }
 
 @Composable
@@ -318,17 +408,6 @@ internal fun FollowLatest(list: LazyListState, latest: Boolean, lastKey: String?
         appliedForce = force
         if (latest && (following || forced) && lastIndex > 0) list.scrollToItem(lastIndex)
     }
-}
-
-@Composable
-internal fun HistorySeek(page: Record, close: () -> Unit, go: (Int) -> Unit) {
-    var text by remember { mutableStateOf((page.int("start") ?: 0).plus(1).toString()) }
-    val number = text.toIntOrNull()
-    val total = page.int("total") ?: 0
-    AlertDialog(onDismissRequest = close, title = { Text("Jump in history") }, text = {
-        Column { Muted("Choose a record from 1 to $total."); Field("Record position", text, { text = it.filter(Char::isDigit) }) }
-    }, confirmButton = { Button(onClick = { close(); number?.let { go(it - 1) } }, enabled = number != null && number in 1..total) { Text("Jump") } },
-        dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
 }
 
 @Composable
@@ -363,32 +442,55 @@ internal fun PaceDialog(close: () -> Unit, select: (String) -> Unit) {
 }
 
 @Composable
-private fun Composer(state: MobileState, controller: MobileController, answer: String, skillsScreen: () -> Unit,
-                     onEdit: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
-    val draft = state.draft
+private fun Composer(state: MobileState, controller: MobileController, answer: String, skillsScreen: () -> Unit, modeModifier: Modifier,
+                     currentDraft: () -> Draft, draftFocused: MutableState<Boolean>, onEdit: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
+    val draft = currentDraft()
     var input by remember(state.sessionId) { mutableStateOf(TextFieldValue(draft.text, TextRange(draft.text.length))) }
     var tools by remember { mutableStateOf(false) }
     var quote by remember { mutableStateOf(false) }
-    var draftFocused by remember { mutableStateOf(false) }
+    val draftFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     val canChangeModel = state.sessionReady && !state.archive
     val focus = LocalFocusManager.current
     var modelSettings by remember(state.endpoint, state.sessionId, canChangeModel) { mutableStateOf(false) }
+    var thinking by remember(state.endpoint, state.sessionId, state.info["provider"], state.info["model"], canChangeModel) { mutableStateOf(false) }
     var editPreview by remember(draft.text) { mutableStateOf(false) }
     val attachment = rememberAttachments { result -> result.onSuccess(controller::addImage).onFailure { controller.error(it.message ?: "Could not read the image.") } }
     val enabled = state.canCompose
-    val disabledSend = !enabled || draft.blank || state.answering
+    val deadline = state.sendDeadline
+    var waitSeconds by remember(deadline) { mutableIntStateOf(0) }
+    LaunchedEffect(deadline) {
+        if (deadline != null) while (true) {
+            val remaining = (-deadline.elapsedNow()).inWholeMilliseconds.coerceAtLeast(0)
+            waitSeconds = ((remaining + 999) / 1000).toInt()
+            if (remaining == 0L) break
+            kotlinx.coroutines.delay((remaining - 1) % 1_000 + 1)
+        }
+    }
+    val disabledSend = !enabled || draft.blank || state.answering || waitSeconds > 0
     LaunchedEffect(draft.text) { if (draft.text != input.text) input = TextFieldValue(draft.text, TextRange(draft.text.length)) }
     fun replace(text: String, start: Int, end: Int) {
         val value = input.text.replaceRange(start, end, text)
         input = TextFieldValue(value, TextRange(start + text.length))
         controller.editDraft(value, draft.commands)
     }
-    val reference = remember(input) { Regex("(?<![\\w./\\\\-])(?<!\\w:)/[\\w-]*$").find(input.text.take(input.selection.end)) }
+    val commandPattern = remember { Regex("(?<![\\w./\\\\-])(?<!\\w:)/[\\w-]*$") }
+    val reference = remember(input.text, input.selection.end) {
+        val slash = input.text.lastIndexOf('/', input.selection.end - 1)
+        if (slash < 0) null else commandPattern.find(input.text.take(input.selection.end), slash)
+    }
     val suggestionStart = reference?.range?.first ?: 0
     val matches = if (reference != null && draft.commands) {
-        val all = state.info.items("skills").filter { "/${it.str("name")}" !in nativeCommands }.map { "/${it.str("name")}" to it.str("argument-hint") }
-        (all + nativeCommands.map { it to "" }).filter { it.first.startsWith(reference.value) && it.first != reference.value }
-            .filter { it.first !in nativeCommands || suggestionStart == 0 }.take(8)
+        val commands = remember(state.info["skills"]) {
+            state.info.items("skills").mapNotNull {
+                val name = "/${it.str("name")}"
+                if (name in nativeCommands) null else name to it.str("argument-hint")
+            } + nativeCommands.map { it to "" }
+        }
+        remember(commands, reference.value, suggestionStart) {
+            commands.asSequence().filter { it.first.startsWith(reference.value) && it.first != reference.value }
+                .filter { it.first !in nativeCommands || suggestionStart == 0 }.take(8).toList()
+        }
     } else emptyList()
     val resize = if (LocalReducedMotion.current) Modifier else Modifier.animateContentSize(tween(240, easing = CubicBezierEasing(.22f, 1f, .36f, 1f)))
     Box(Modifier.fillMaxWidth().then(resize)) {
@@ -422,19 +524,26 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                 modifier = Modifier.fillMaxWidth(),
                 shape = CompactShape,
                 color = MaterialTheme.colorScheme.surfaceVariant,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = if (draftFocused) 0.18f else 0.10f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = if (draftFocused.value) 0.18f else 0.10f)),
             ) {
-                Column(Modifier.padding(4.dp)) {
+                Column(Modifier.pointerInput(enabled, keyboard) {
+                    // The text field and buttons consume their own taps first.
+                    if (enabled) detectTapGestures(onTap = {
+                        draftFocus.requestFocus()
+                        keyboard?.show()
+                    })
+                }.padding(4.dp)) {
+                    ComposerContext(state, waitSeconds, draft.blank) { controller.task { controller.navigateTurn(true) } }
                     val textStyle = MaterialTheme.typography.bodyLarge
                     BasicTextField(input, {
                         input = it
                         controller.editDraft(it.text, draft.commands)
-                    }, modifier = Modifier.fillMaxWidth().onFocusChanged { draftFocused = it.isFocused },
+                    }, modifier = Modifier.fillMaxWidth().focusRequester(draftFocus).onFocusChanged { draftFocused.value = it.isFocused },
                         enabled = !state.archive && state.unavailableSession.isEmpty(),
                         readOnly = !enabled, maxLines = 5, textStyle = textStyle.copy(color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         decorationBox = { innerTextField ->
-                            Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 4.dp)) {
+                            Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)) {
                                 if (input.text.isEmpty()) Text(when {
                                     state.unavailableSession.isNotEmpty() -> "Resume a session to send"
                                     !state.implementationView && state.info.str("active_implementation_id").isNotEmpty() -> "Finish implementation first"
@@ -460,7 +569,7 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                                     drawLine(color, center - Offset(0f, arm), center + Offset(0f, arm), weight, StrokeCap.Round)
                                 }
                             }
-                            DropdownMenu(expanded = tools, onDismissRequest = { tools = false }) {
+                            DropdownMenu(expanded = tools, onDismissRequest = { tools = false }, shape = CompactShape, containerColor = WorkspaceBottom) {
                                 DropdownMenuItem(text = { Text("Attach image") }, onClick = { tools = false; attachment.pick() })
                                 DropdownMenuItem(text = { Text("Paste image") }, onClick = { tools = false; attachment.paste() })
                                 DropdownMenuItem(text = { Text("Quote last answer") }, enabled = answer.isNotBlank(), onClick = { tools = false; quote = true })
@@ -479,42 +588,35 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                             colors = ButtonDefaults.buttonColors(containerColor = if (slop) SlopModeColor else SaneModeColor,
                                 contentColor = Ink),
                             contentPadding = PaddingValues(horizontal = 10.dp),
-                            modifier = Modifier.semantics {
+                            modifier = modeModifier.semantics {
                                 role = Role.Switch
                                 toggleableState = if (slop) ToggleableState.On else ToggleableState.Off
                                 contentDescription = if (slop) "Switch to Sane mode" else "Switch to Slop mode"
                             },
                         ) { Text(if (slop) "Slop" else "Sane") }
-                        val usage = contextUsage(state.info)
-                        Text(usage?.percentage ?: "-", Modifier.padding(start = 6.dp)
-                            .semantics { contentDescription = usage?.let { "Context used: $it" } ?: "Context usage unavailable" },
-                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
-                        Row(Modifier.weight(1f).heightIn(min = 48.dp)
-                            .clickable(enabled = canChangeModel, role = Role.Button, onClickLabel = "Change model and context") {
-                                focus.clearFocus()
-                                modelSettings = true
-                            }
-                            .padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.End) {
-                            AgentContext(state.info, Modifier.weight(1f, fill = false), showUsage = false)
-                            if (canChangeModel) Chevron(MaterialTheme.colorScheme.onSurfaceVariant)
+                        Box(Modifier.weight(1f).wrapContentWidth(Alignment.End)) {
+                            AgentContext(state.info, showUsage = false, selectable = canChangeModel,
+                                onModel = { focus.clearFocus(); modelSettings = true },
+                                onReasoning = { focus.clearFocus(); thinking = true })
+                            if (thinking) ReasoningMenu(state, controller) { thinking = false }
                         }
-                        if (state.busy && state.connected) IconButton(onClick = onStop, enabled = state.work != Work.CANCELLING,
-                            modifier = Modifier.semantics { contentDescription = "Stop execution" }) {
-                            val color = LocalContentColor.current
-                            Canvas(Modifier.size(14.dp)) { drawRect(color) }
+                        if (state.busy) {
+                            IconButton(onClick = onSend, enabled = !disabledSend,
+                                modifier = Modifier.semantics { contentDescription = "Queue message" }) { VerticalArrow() }
                         }
-                        if (state.busy && !draft.text.trimStart().startsWith('/')) {
-                            Button(onClick = onSend, enabled = !disabledSend, shape = CompactShape,
-                                contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Queue") }
-                        } else {
-                            FilledIconButton(
-                                onClick = onSend, enabled = !disabledSend, shape = CompactShape,
-                                colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface,
-                                    contentColor = MaterialTheme.colorScheme.background,
-                                    disabledContainerColor = Color(0xFF2E343B), disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                                modifier = Modifier.semantics { contentDescription = "Send message" },
-                            ) { VerticalArrow() }
+                        FilledIconButton(
+                            onClick = if (state.busy) onStop else onSend,
+                            enabled = if (state.busy) state.connected && state.work != Work.CANCELLING else !disabledSend,
+                            shape = CompactShape,
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface,
+                                contentColor = MaterialTheme.colorScheme.background,
+                                disabledContainerColor = Color(0xFF2E343B), disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                            modifier = Modifier.semantics { contentDescription = if (state.busy) "Cancel execution" else "Send message" },
+                        ) {
+                            if (state.busy) {
+                                val color = LocalContentColor.current
+                                Canvas(Modifier.size(14.dp)) { drawRect(color) }
+                            } else VerticalArrow()
                         }
                     }
                 }
@@ -553,22 +655,71 @@ private fun VerticalArrow(modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun AgentContext(info: Record, modifier: Modifier = Modifier, showUsage: Boolean = true) {
-    Column(modifier) {
-        Text(info.str("model").ifEmpty { "No model" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
-        val context = if (showUsage) contextUsage(info)?.let { " · $it" }.orEmpty() else ""
-        Text(reasoningLabel(info.str("reasoning")) + context, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+internal fun AgentContext(info: Record, showUsage: Boolean = true, selectable: Boolean = false,
+                          onModel: () -> Unit = {}, onReasoning: () -> Unit = {}) {
+    val hasModel = info.str("model").isNotEmpty() && info.str("provider").isNotEmpty()
+    fun target(label: String, action: () -> Unit) = if (!selectable) Modifier else Modifier.fillMaxWidth()
+        .heightIn(min = 26.dp).clickable(role = Role.Button, onClickLabel = label, onClick = action).padding(horizontal = 6.dp)
+    Column(if (selectable) Modifier.width(IntrinsicSize.Max) else Modifier, horizontalAlignment = Alignment.Start) {
+        Box(target("Change model and context", onModel), contentAlignment = Alignment.CenterStart) {
+            Text(info.str("model").ifEmpty { "No model" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+        }
+        Row(if (hasModel) target("Choose reasoning level", onReasoning) else target("Change model and context", onModel),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+            BrainIcon(secondary)
+            Text(reasoningLabel(info.str("reasoning")).ifEmpty { "Default" }, Modifier.weight(1f, fill = false),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = secondary)
+            if (selectable) Chevron(secondary)
+        }
+        if (showUsage) Muted(contextUsage(info).toString())
     }
 }
 
-private data class ContextUsage(val used: Long, val capacity: Long) {
-    val percentage get() = "${(used * 100.0 / capacity).roundToInt()}%"
-    override fun toString() = "$used / $capacity ($percentage)"
+@Composable
+private fun ComposerContext(state: MobileState, waitSeconds: Int, draftBlank: Boolean, redo: () -> Unit) {
+    val usage = remember(state.info) { contextUsage(state.info) }
+    val showRedo = !state.implementationView && state.sessionId.isNotBlank() && state.info.flag("can_redo")
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Text(androidx.compose.ui.text.buildAnnotatedString {
+            append(usage.counts)
+            if (usage.counts != "-") {
+                pushStyle(androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold))
+                append(" [${usage.percentage}]")
+                pop()
+            }
+        }, Modifier.fillMaxWidth().padding(horizontal = if (showRedo || waitSeconds > 0) 36.dp else 0.dp)
+            .semantics { contentDescription = "Context usage: $usage" },
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center, fontFamily = FontFamily.Monospace, maxLines = 1)
+        if (waitSeconds > 0) {
+            Text("${waitSeconds}s", Modifier.align(Alignment.CenterStart).padding(start = 4.dp)
+                .semantics { contentDescription = "Send available in $waitSeconds seconds" },
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        }
+        if (showRedo) {
+            var confirmRedo by remember(state.endpoint, state.sessionId) { mutableStateOf(false) }
+            Box(Modifier.align(Alignment.CenterEnd)) {
+                TurnButton(ChatIcon.Redo, "Redo last turn", state.canNavigateTurn) {
+                    if (draftBlank) redo() else confirmRedo = true
+                }
+            }
+            if (confirmRedo) Confirm("Redo last turn?", "Replace your current draft and attachments and restore the next undone turn?",
+                "Redo", { confirmRedo = false }, redo)
+        }
+    }
 }
 
-private fun contextUsage(info: Record): ContextUsage? {
-    val used = info.long("last_turn_used_context") ?: return null
-    val capacity = info.long("total_context")?.takeIf { it > 0 } ?: return null
+internal data class ContextUsage(val used: Long?, val capacity: Long?) {
+    private fun count(n: Long?) = n?.toString()?.reversed()?.chunked(3)?.joinToString(" ")?.reversed() ?: "-"
+    val counts = if (used == null && capacity == null) "-" else "${count(used)} / ${count(capacity)}"
+    val percentage = if (used != null && capacity != null) "${(used * 100.0 / capacity).roundToInt()}%" else "-"
+    override fun toString() = if (counts == "-") counts else "$counts [$percentage]"
+}
+
+internal fun contextUsage(info: Record): ContextUsage {
+    val used = info.long("last_turn_used_context")?.takeIf { it >= 0 }
+    val capacity = info.long("total_context")?.takeIf { it > 0 }
     return ContextUsage(used, capacity)
 }
 
@@ -576,6 +727,6 @@ private fun contextUsage(info: Record): ContextUsage? {
 private fun DraftEditor(text: String, close: () -> Unit, save: (String) -> Unit) {
     var draft by remember { mutableStateOf(text) }
     AlertDialog(onDismissRequest = close, title = { Text("Edit draft") }, text = {
-        OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth().heightIn(min = 200.dp, max = 470.dp), label = { Text("Message") })
+        Field("Message", draft, { draft = it }, lines = 2, modifier = Modifier.heightIn(min = 200.dp, max = 470.dp))
     }, confirmButton = { Button(onClick = { save(draft) }) { Text("Keep draft") } }, dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
 }

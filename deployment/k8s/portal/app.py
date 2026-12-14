@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import ssl
 from threading import BoundedSemaphore
@@ -49,6 +50,7 @@ class TokenLabel(BaseModel):
     name: str
     prefix: str | None
     expires_at: int | None
+    renewable: bool = False
 
 
 class DaemonExit(BaseModel):
@@ -90,6 +92,7 @@ class Dashboard(BaseModel):
 
 class IssuedToken(BaseModel):
     token: str
+    device_key: str | None = None
 
 
 class ErrorResponse(BaseModel):
@@ -388,13 +391,37 @@ def create_app(settings=None, workloads=None):
             raise HTTPException(400, 'Only one log source is allowed.')
         return worker.logs(previous=source == 'previous')
 
+    @app.post('/api/mobile/{action}')
+    def mobile(action: Literal['connect', 'revoke'], request: Request,
+               form: Annotated[dict[str, str], Depends(action_form)]):
+        # Device authentication never establishes a dashboard session or accepts
+        # a target worker from the caller. Only local password accounts can pair.
+        headers = request.headers.getlist('authorization')
+        account = form.get('username', '')
+        if request.query_params or set(form) != {'username'}:
+            raise HTTPException(400, 'Expected only a username.')
+        if len(headers) != 1 or not re.fullmatch(r'Bearer sosm_[0-9a-f]{64}', headers[0]) or account not in accounts:
+            raise HTTPException(401, 'Sign in again to connect this device.')
+        worker = manager.worker(NATIVE_ISSUER, account)
+        device_key = headers[0].removeprefix('Bearer ')
+        try:
+            if action == 'revoke':
+                worker.mobile_revoke(device_key)
+                return Response(status_code=204)
+            return worker.mobile_connect(device_key)
+        except ApiException as error:
+            if error.status in (401, 404):
+                raise HTTPException(401, 'Sign in again to connect this device.') from None
+            raise
+
     @app.post('/actions/{action}', status_code=204, response_class=Response,
               responses={201: {'model': IssuedToken, 'description': 'Token created. Copy it now.'},
                          **{code: {'model': ErrorResponse} for code in (400, 401, 403, 409, 413, 415, 503)}},
               openapi_extra={'requestBody': {'required': True, 'content': {'application/x-www-form-urlencoded': {
                   'schema': {'type': 'object', 'required': ['csrf'], 'properties': {
                       'csrf': {'type': 'string', 'description': 'Value from GET /api/daemon'},
-                      'name': {'type': 'string', 'maxLength': 64, 'description': 'Required for issue'},
+                       'name': {'type': 'string', 'maxLength': 64, 'description': 'Required for issue'},
+                       'mobile': {'type': 'string', 'enum': ['1'], 'description': 'Pair a device with a renewable 30-day key'},
                       'expires_in': {'type': 'string', 'enum': ['7', '30', '90', 'never'], 'default': 'never'},
                       'token_id': {'type': 'string', 'description': 'Token ID for revoke'},
                       'image': {'type': 'string', 'description': 'Allowed image for change-image'},
@@ -426,7 +453,11 @@ def create_app(settings=None, workloads=None):
             if duration not in ('7', '30', '90', 'never'):
                 raise HTTPException(400, 'Choose a supported token lifetime.')
             try:
-                return JSONResponse(IssuedToken(token=worker.issue(name, None if duration == 'never' else int(duration))).model_dump(), status_code=201)
+                if 'mobile' in form:
+                    if request.session.get('method') != 'password' or form['mobile'] != '1' or duration != '30':
+                        raise HTTPException(400, 'Mobile pairing requires password sign-in and a 30-day key.')
+                    return JSONResponse(worker.pair_mobile(name), status_code=201)
+                return JSONResponse({'token': worker.issue(name, None if duration == 'never' else int(duration))}, status_code=201)
             except ApiException as error:
                 if error.reason == 'Token limit reached':
                     raise HTTPException(409, 'Token limit reached. Revoke an unused token first.') from None

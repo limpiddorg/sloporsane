@@ -1,20 +1,38 @@
 package org.limpidd.sos.mobile
 
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
@@ -28,6 +46,14 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MobileUiTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun swipeOpensAndClosesConversationsWithoutTheMenuButton() {
+        compose.onRoot().performTouchInput { swipeRight() }
+        compose.onNodeWithText("Conversations").assertIsDisplayed()
+        compose.onRoot().performTouchInput { swipeLeft() }
+        compose.onNodeWithContentDescription("Open conversations").assertIsDisplayed()
+    }
 
     @Test
     fun opensOnAnEmptyChatAndNewReturnsToIt() {
@@ -47,18 +73,24 @@ class MobileUiTest {
         assertTrue(menu.getUnclippedBoundsInRoot().left <= tools.getUnclippedBoundsInRoot().left)
         menu.performClick()
         compose.onNodeWithText("Daemon", substring = false).assertIsDisplayed()
-        compose.onNodeWithText("Recents").assertIsDisplayed()
-        compose.onNodeWithText("New").performClick()
+        compose.onNodeWithText("Conversations").assertIsDisplayed()
+        compose.onNodeWithText("New chat").performClick()
         compose.onNodeWithText("Build together, step by step.").assertIsDisplayed()
     }
 
     @Test
-    fun daemonButtonOpensTheListBeforeTheAddForm() {
+    fun daemonMenuAddsWithoutOpeningManagement() {
         compose.onNodeWithContentDescription("Open conversations").performClick()
         compose.onNodeWithText("Daemon").performClick()
-        compose.onNodeWithText("Daemon connections").assertIsDisplayed()
-        compose.onNodeWithText("Daemon token").assertDoesNotExist()
-        compose.onNodeWithText("Add remote daemon").performScrollTo().performClick()
+        compose.onNodeWithText("Manage daemons").assertDoesNotExist()
+        compose.onNodeWithText("Add daemon").performClick()
+        compose.onNodeWithText("Daemon connections").assertDoesNotExist()
+        compose.onNodeWithText("Portal URL", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Username", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Connection name", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Sign in").assertIsNotEnabled()
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password)).assertIsDisplayed()
+        compose.onNodeWithText("Direct").performClick()
         compose.onNodeWithText("Connection name").assertIsDisplayed()
         compose.onNodeWithText("Daemon URL").assertIsDisplayed()
         compose.onNodeWithText("Daemon token", useUnmergedTree = true).assertIsDisplayed()
@@ -66,24 +98,137 @@ class MobileUiTest {
     }
 
     @Test
-    fun historyArrowReturnsToTheLatestMessage() {
-        val activity = compose.activity
-        val workspace = "/daemon/projects/${"parent-directory/".repeat(8)}active-worktree"
-        val records = (1..30).map { index ->
-            obj("id" to "history-$index", "role" to "assistant",
-                "content" to listOf(obj("kind" to "text", "text" to "History message $index")))
+    fun settingsShowCurrentValuesButRequireAnIdleConnection() {
+        val info = obj("configuration_workspace" to "/repo/studio", "workspace" to "/repo/checkout",
+            "permission_mode" to "auto", "permission_confidence" to 85, "permission_check_version" to 1,
+            "provider" to "openai", "model" to "example-model")
+        val state = mutableStateOf(MobileState(Endpoints(), info = info))
+        var opened: Screen? = null
+        compose.runOnIdle {
+            compose.activity.setContent { SosTheme { SettingsSheet(state.value, {}, { opened = it }) } }
         }
-        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "fixture-discussion", "workspace" to "/previous-worktree"),
-            info = obj("workspace" to workspace), records = records)
+        for (page in listOf(Screen.MCPS, Screen.PERMISSIONS, Screen.PROVIDERS)) {
+            compose.onNodeWithText(page.title).assertIsNotEnabled()
+        }
+        compose.runOnIdle { state.value = state.value.copy(connected = true, work = Work.RUNNING) }
+        compose.onNodeWithText("Permissions").assertIsNotEnabled()
+        compose.runOnIdle { state.value = state.value.copy(work = Work.IDLE) }
+        compose.onNodeWithText("Tools for studio").assertIsDisplayed()
+        compose.onNodeWithText("OpenAI · example-model").assertIsDisplayed()
+        compose.onNodeWithText("AI Check · 85%").performClick()
+        compose.runOnIdle { assertEquals(Screen.PERMISSIONS, opened) }
+    }
+
+    @Test
+    fun connectedMcpCanHaveDisabledToolsAndChangingThemDoesNotDisconnect() {
+        val server = obj("name" to "Studio", "state" to "connected", "scope" to "workspace", "tool_count" to 1,
+            "config" to obj("type" to "http", "enabled" to false))
+        var disconnected = false
+        var enabled = false
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme { McpServer(server, interactive = true, onConnection = { disconnected = true }, onEnable = { enabled = it }) }
+            }
+        }
+        compose.onNodeWithText("Connected").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Tools for Studio").assertIsOff().performClick()
+        compose.runOnIdle { assertTrue(enabled); assertFalse(disconnected) }
+        compose.onNodeWithText("Disconnect").performClick()
+        compose.runOnIdle { assertTrue(disconnected) }
+    }
+
+    @Test
+    fun savedPortalShowsTheAccountAndOriginWithoutARenameField() {
+        val activity = compose.activity
+        val profile = Endpoint("", "wss://worker.test/sos", portal = PortalAccount("https://portal.test", "alice"))
+        val state = MobileState(Endpoints(profile.id, listOf(profile)), endpoint = profile.id, connected = true)
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent { SosTheme { ConnectionEditor(profile, state, controller, {}, {}) } }
+        }
+        compose.onNodeWithText("Alice").assertIsDisplayed()
+        compose.onNodeWithText("https://portal.test").assertIsDisplayed()
+        compose.onNodeWithText("Connection name", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Sign in").assertIsNotEnabled()
+        compose.onNodeWithText("Disconnect").assertIsDisplayed()
+    }
+
+    private fun showDiscussion(state: MobileState) {
+        val activity = compose.activity
         compose.runOnIdle {
             val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
             activity.setContent {
+                val live = controller.state.collectAsState()
                 MaterialTheme(colorScheme = SosColors) {
                     DiscussionScreen(state, controller, command = { false }, onParent = {}, onSide = {}, onPickSkills = {},
-                        onConnect = {}, onSessions = {}, incomingSkill = "", consumeSkill = {}, locate = null, consumeLocate = {})
+                        onConnect = {}, onSessions = {}, incomingSkill = "", consumeSkill = {}, locate = null, consumeLocate = {},
+                        currentDraft = { live.value.draft })
                 }
             }
         }
+    }
+
+    @Test
+    fun pullingDownInEmptyHistoryDismissesFocusWithoutLosingTheDraft() {
+        showDiscussion(MobileState(Endpoints(), connected = true))
+        val composer = compose.onNode(hasSetTextAction())
+        val history = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+        composer.performClick().performTextInput("Keep this draft")
+        history.performTouchInput { swipeUp() }
+        composer.assertIsFocused()
+        history.performTouchInput { swipeDown() }
+        composer.assertIsNotFocused().assertTextEquals("Keep this draft")
+    }
+
+    @Test
+    fun tappingTheReasoningLevelOpensChoicesInsteadOfModelSettings() {
+        val info = obj("provider" to "fixture", "model" to "example-model", "reasoning" to "medium",
+            "reasoning_levels" to listOf("low", "medium", "high"))
+        showDiscussion(MobileState(Endpoints(), connected = true, info = info))
+        compose.onNodeWithText("Medium").performClick()
+        compose.onNodeWithText("Low").assertIsDisplayed()
+        compose.onNodeWithText("High").assertIsDisplayed()
+        compose.onNodeWithText("Model & context").assertDoesNotExist()
+    }
+
+    @Test
+    fun compactionMovesFromLiveProgressToACollapsedCheckpointBetweenActivities() {
+        val user = obj("id" to "u", "role" to "user", "metadata" to obj("mode" to "slop"),
+            "content" to listOf(obj("type" to "text", "text" to "Request")))
+        val call = obj("id" to "a", "role" to "assistant", "content" to listOf(obj("type" to "reasoning", "text" to "First call")))
+        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "fixture"),
+            records = listOf(user, call), work = Work.RUNNING)
+        showDiscussion(state.copy(automaticCompaction = true, compactionAttempt = "2 / 3"))
+        compose.onNodeWithText("2 / 3").assertIsDisplayed()
+        compose.onNodeWithText("Compaction").performClick()
+        compose.onNodeWithText("Summarizing earlier messages…").assertIsDisplayed()
+
+        val summary = obj("id" to "summary", "role" to "assistant", "compaction" to obj("source" to 2),
+            "content" to listOf(obj("type" to "text", "text" to "Keep **this context**.")),
+            "metadata" to obj("model" to "Example model", "reasoning" to "medium", "duration_ms" to 5000))
+        showDiscussion(state.copy(records = state.records + summary))
+        val checkpoint = compose.onNodeWithText("Compaction")
+        val activities = compose.onAllNodesWithText("Activity")
+        val bounds = checkpoint.getUnclippedBoundsInRoot()
+        assertEquals(32f, (bounds.top - activities[0].getUnclippedBoundsInRoot().top).value, 1f)
+        assertEquals(32f, (activities[1].getUnclippedBoundsInRoot().top - bounds.top).value, 1f)
+        compose.onNodeWithText("2 / 3").assertDoesNotExist()
+        compose.onNodeWithText("Keep this context.").assertDoesNotExist()
+        compose.onNodeWithText("Example model · Medium · 5s").assertDoesNotExist()
+        checkpoint.performClick()
+        compose.onNodeWithText("Keep this context.").assertIsDisplayed()
+        compose.onNodeWithText("Example model · Medium · 5s").assertIsDisplayed()
+    }
+
+    @Test
+    fun historyArrowReturnsToTheLatestMessage() {
+        val workspace = "/daemon/projects/${"parent-directory/".repeat(8)}active-worktree"
+        val records = (1..30).map { index ->
+            obj("id" to "history-$index", "role" to "assistant",
+                "content" to listOf(obj("type" to "text", "text" to "History message $index")))
+        }
+        showDiscussion(MobileState(Endpoints(), connected = true, session = obj("id" to "fixture-discussion", "workspace" to "/previous-worktree"),
+            info = obj("workspace" to workspace), records = records, page = obj("total" to 60, "hasOlder" to true)))
         val arrow = compose.onNodeWithContentDescription("Jump to latest messages")
         val path = compose.onNodeWithText(workspace)
         compose.onNodeWithText("History message 30").assertIsDisplayed()
@@ -91,13 +236,42 @@ class MobileUiTest {
         assertTrue(path.getUnclippedBoundsInRoot().top > compose.onNodeWithContentDescription("Send message").getUnclippedBoundsInRoot().bottom)
         compose.onNodeWithText("/previous-worktree").assertDoesNotExist()
         arrow.assertDoesNotExist()
-        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(1)
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(0)
+        compose.onNodeWithText("Earlier messages").assertIsDisplayed()
+        compose.onNodeWithText("Jump in history").assertDoesNotExist()
         path.assertIsDisplayed().performClick()
         compose.onNodeWithText("Workspace path").assertIsDisplayed()
         compose.onNodeWithText("Done").performClick()
         arrow.assertIsDisplayed().performClick()
         compose.onNodeWithText("History message 30").assertIsDisplayed()
         arrow.assertDoesNotExist()
+    }
+
+    @Test
+    fun activityEntriesKeepAnEvenRhythmWithLongToolTitles() {
+        val activity = compose.activity
+        val read = obj("toolName" to "read")
+        val vote = obj("decision" to "yes", "confidence" to 0.99975239645)
+        val bash = obj("toolName" to "bash", "arguments" to obj("mainCommand" to "gradlew"),
+            "result" to obj("metadata" to obj("exit" to 0, "permissions" to listOf(vote))))
+        val row = ActivityRow("steps", items = listOf(read, read, obj("kind" to "reasoning"), bash, read))
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent {
+                SosTheme {
+                    Column(Modifier.widthIn(max = 300.dp)) { ActivityCard(row, MobileState(Endpoints()), controller) }
+                }
+            }
+        }
+        compose.onNodeWithText("Activity").performClick()
+        fun center(label: String, index: Int = 0): Float {
+            val bounds = compose.onAllNodesWithText(label, substring = true, useUnmergedTree = true)[index].getUnclippedBoundsInRoot()
+            return (bounds.top.value + bounds.bottom.value) / 2
+        }
+        val centers = listOf(center("read"), center("read", 1), center("Reasoning"), center("bash"), center("read", 2))
+        val gaps = centers.zipWithNext { a, b -> b - a }
+        gaps.forEach { assertEquals(gaps.first(), it, 1f) }
+        compose.onNodeWithText("Exit code 0", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test

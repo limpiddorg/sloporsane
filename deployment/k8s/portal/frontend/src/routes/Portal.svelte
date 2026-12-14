@@ -475,7 +475,7 @@
             {#each dashboard.tokens as entry (entry.id)}
               <li>
                 <div>
-                  <div class="token-heading"><strong>{entry.name}</strong><span>{expiryLabel(entry.expires_at)}</span></div>
+                  <div class="token-heading"><strong>{entry.name}</strong><span>{entry.renewable ? 'Renews on connection · ' : ''}{expiryLabel(entry.expires_at)}</span></div>
                   <code class="token-preview">{entry.prefix ?? ''}••••••••</code>
                 </div>
                 <button class="button icon-button connection-icon" aria-label={`Revoke ${entry.name}`} title="Revoke token" aria-haspopup="dialog" disabled={!!busy} onclick={() => { tokenToRevoke = entry; tokenRevoked = false; revokeDialog.showModal(); }}>
@@ -526,6 +526,7 @@
             </div>
           {:else}
             <p>New connections using <strong>{tokenToRevoke?.name}</strong> will stop working after the daemon receives the update.</p>
+            {#if tokenToRevoke?.renewable}<p>This also prevents the device from renewing its key.</p>{/if}
             <div class="actions">
               <button type="button" class="button" onclick={() => revokeDialog.close()}>Cancel</button>
               <button type="button" class="button destructive" disabled={!!busy} onclick={() => action('revoke', { token_id: tokenToRevoke.id })}>Revoke token</button>

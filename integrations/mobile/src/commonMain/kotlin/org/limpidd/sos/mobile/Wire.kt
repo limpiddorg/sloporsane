@@ -10,6 +10,10 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 
@@ -24,6 +28,9 @@ internal fun Record.obj(key: String) = get(key) as? JsonObject ?: emptyRecord
 internal fun Record.items(key: String) = (get(key) as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
 internal fun Record.words(key: String) = (get(key) as? JsonArray).orEmpty().filterIsInstance<JsonPrimitive>().mapNotNull { it.contentOrNull }
 internal fun Record.text() = items("content").filter { it.kind == "text" }.joinToString("\n") { it.str("text") }
+internal fun Record.hasVisibleText() = (get("content") as? JsonArray)?.any {
+    it is JsonObject && it.kind == "text" && it.str("text").isNotBlank()
+} == true
 internal fun obj(vararg values: Pair<String, Any?>): Record = JsonObject(values.associate { (k, v) -> k to jsonValue(v) })
 
 private fun jsonValue(value: Any?): JsonElement = when (value) {
@@ -37,6 +44,7 @@ private fun jsonValue(value: Any?): JsonElement = when (value) {
 }
 
 internal const val MaxFrameBytes = 16 * 1024 * 1024
+private const val LargePayload = 16 * 1024
 internal const val ProtocolVersion = 7
 
 internal fun normalizedEndpoint(value: String): String {
@@ -61,7 +69,7 @@ internal interface WireConnection {
     suspend fun close(notify: Boolean)
 }
 
-internal class ConnectionFailure(message: String, val retryable: Boolean = true) : Exception(message)
+internal class ConnectionFailure(message: String, val retryable: Boolean = true, val rejectedToken: Boolean = false) : Exception(message)
 
 internal suspend fun openWire(client: HttpClient, endpoint: String, token: String): WireConnection {
     val session = try {
@@ -80,13 +88,15 @@ internal expect fun transportFailure(error: Exception): ConnectionFailure
 
 internal fun upgradeFailure(details: List<String>): ConnectionFailure {
     return when {
-        details.any { Regex("\\b(401|403)\\b").containsMatchIn(it) } -> ConnectionFailure("The daemon rejected the bearer token. Check it and try again.", false)
+        details.any { Regex("\\b(401|403)\\b").containsMatchIn(it) } -> ConnectionFailure("The daemon rejected the bearer token. Check it and try again.", false, rejectedToken = true)
         details.any { Regex("\\b30[1278]\\b").containsMatchIn(it) } -> ConnectionFailure("The daemon redirected the WebSocket request. Enter its final wss:// URL.", false)
         else -> ConnectionFailure("Could not connect to the daemon. Check the URL and that its service is running.")
     }
 }
 
-private class WebSocketWire(private val session: DefaultClientWebSocketSession) : WireConnection {
+internal class WebSocketWire(private val session: DefaultClientWebSocketSession) : WireConnection {
+    private val writes = Mutex()
+
     override suspend fun receive(): Record {
         while (true) {
             val frame = session.incoming.receiveCatching().getOrNull()
@@ -94,8 +104,10 @@ private class WebSocketWire(private val session: DefaultClientWebSocketSession) 
             if (frame !is Frame.Text || frame.data.size > MaxFrameBytes) {
                 throw ConnectionFailure("Invalid WebSocket message from the daemon.", retryable = false)
             }
-            val record = runCatching { Json.parseToJsonElement(frame.readText()) as JsonObject }.getOrNull()
+            fun decode() = runCatching { Json.parseToJsonElement(frame.readText()) as JsonObject }.getOrNull()
                 ?: throw ConnectionFailure("Invalid JSON message from the daemon.", retryable = false)
+            // Keep small streaming deltas cheap, but parse bulky catalog and history frames off the UI thread.
+            val record = if (frame.data.size < LargePayload) decode() else withContext(Dispatchers.Default) { decode() }
             if (record.kind.isEmpty()) throw ConnectionFailure("Missing daemon message type.", retryable = false)
             if (record.kind == "integration.ping") {
                 val id = record.str("pingId")
@@ -105,8 +117,12 @@ private class WebSocketWire(private val session: DefaultClientWebSocketSession) 
         }
     }
 
-    override suspend fun send(payload: Record) {
-        val bytes = payload.toString().encodeToByteArray()
+    // Keep cancellation and navigation requests behind the message they refer to while it encodes.
+    override suspend fun send(payload: Record) = writes.withLock {
+        fun encode() = payload.toString().encodeToByteArray()
+        val bytes = if ("images" in payload || payload.str("text").length >= LargePayload) {
+            withContext(Dispatchers.Default) { encode() }
+        } else encode()
         require(bytes.size <= MaxFrameBytes) { "The request exceeds the daemon’s 16 MiB limit." }
         session.send(Frame.Text(true, bytes))
     }
@@ -127,7 +143,7 @@ internal class HistoryTransfer(private val header: Record) {
     private val count = header.int("messageCount") ?: -1
     private val sideThread = header.kind == "btw.started"
     private val records = mutableListOf<Record>()
-    private val parts = StringBuilder()
+    private var parts: StringBuilder? = null
     private var partIndex = 0
     val branch: Record get() = header.obj("branch")
     val group: String get() = header.str("groupId")
@@ -141,28 +157,39 @@ internal class HistoryTransfer(private val header: Record) {
         }
     }
 
-    fun accept(event: Record): HistoryPage? {
+    suspend fun accept(event: Record): HistoryPage? {
         require(event.str("requestId") == request && event.str("sessionId") == session) { "Unexpected history transfer." }
         if (event.kind == if (sideThread) "btw.finished" else "session.attached") {
             require(partIndex == 0 && records.size == count && event.int("messageCount") == count) { "Incomplete history transfer." }
             return HistoryPage(header.obj("session"), header.obj("page"), records.toList(), event)
         }
         val chunk = event.str("data")
+        val length = (parts?.length ?: 0) + chunk.length
         require(event.kind == (if (sideThread) "btw.chunk" else "session.history_chunk") && records.size < count &&
             event.int("messageIndex") == records.size && event.int("partIndex") == partIndex &&
-            event["last"] in listOf(JsonPrimitive(true), JsonPrimitive(false)) && chunk.isNotEmpty() &&
-            parts.length + chunk.length <= 64 * 1024 * 1024) { "Invalid history fragment." }
-        parts.append(chunk)
-        partIndex++
-        if (event.flag("last")) {
-            val message = Json.parseToJsonElement(parts.toString()) as? JsonObject ?: error("Invalid history record.")
-            require(message.str("role") in listOf("user", "assistant", "system", "tool", "activity") && message["content"] is JsonArray) {
-                "Invalid history record."
+            (event["last"] == JsonPrimitive(true) || event["last"] == JsonPrimitive(false)) && chunk.isNotEmpty() &&
+            length <= 64 * 1024 * 1024) { "Invalid history fragment." }
+        // The frame contains a second, escaped JSON document. Consume fragments in wire order,
+        // but never copy a single-part record or keep a large assembly buffer for the next one.
+        fun assemble(): Record? {
+            if (!event.flag("last")) {
+                parts = (parts ?: StringBuilder()).append(chunk)
+                return null
             }
-            records += message
-            partIndex = 0
-            parts.clear()
+            val json = parts?.append(chunk)?.toString() ?: chunk
+            parts = null
+            return Json.parseToJsonElement(json) as? JsonObject ?: error("Invalid history record.")
         }
+        val message = if (length < LargePayload) assemble() else withContext(Dispatchers.Default) { assemble() }
+        if (message == null) {
+            partIndex++
+            return null
+        }
+        require(message.str("role") in listOf("user", "assistant", "system", "tool", "activity") && message["content"] is JsonArray) {
+            "Invalid history record."
+        }
+        records += message
+        partIndex = 0
         return null
     }
 }

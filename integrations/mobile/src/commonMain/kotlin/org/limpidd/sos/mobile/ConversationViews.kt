@@ -3,6 +3,7 @@ package org.limpidd.sos.mobile
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -87,7 +88,6 @@ internal fun ParentScreen(state: MobileState, controller: MobileController, back
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
     val preview = remember(state.discussionId) { mutableStateMapOf<Pair<String, Int?>, Record>() }
-    var seek by remember { mutableStateOf(false) }
     val available = state.connected && state.implementationView && !state.historyBusy
     LaunchedEffect(available, state.discussionId) {
         if (available && page.value == null) page.run { controller.parentHistory() }
@@ -108,21 +108,21 @@ internal fun ParentScreen(state: MobileState, controller: MobileController, back
         }
     }
     val parentState = state.copy(groupDetails = emptyMap(), itemDetails = emptyMap(), manualApprovals = emptyMap(), decisions = emptyMap(), detailsEpoch = 0)
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(16.dp)) {
         item(key = "preview-header") {
-            Panel {
+            Panel(Modifier.padding(bottom = 10.dp)) {
                 Section(result?.session?.str("title").orEmpty().ifBlank { "Discussion preview" }, "Read only. Finish the current implementation to resume editing Discussion.")
                 FlowActions {
                     TextButton(onClick = back) { Text("Return to Implement") }
                     if (bounds.flag("hasOlder")) TextButton(onClick = { load("before", bounds.str("first")) }, enabled = available && !page.busy) { Text("Earlier messages") }
-                    if ((bounds.int("total") ?: 0) > 20) TextButton(onClick = { seek = true }, enabled = available && !page.busy) { Text("Jump in history") }
                 }
                 if (page.busy) Progress("Loading Discussion…")
                 Failure(page.error)
                 if (page.error.isNotEmpty()) TextButton(onClick = { load("latest") }, enabled = available && !page.busy) { Text("Retry") }
             }
         }
-        items(rows, key = { it.key }) { row ->
+        itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
+            TimelineGap(rows.getOrNull(index - 1), row)
             when (row) {
                 is MessageRow -> MessageCard(row) { ObjectiveAt(row.record.str("id"), parentState, controller, readonly = true) }
                 is ActivityRow -> ActivityCard(row, parentState, controller, mutable = false, details = { group, index ->
@@ -137,5 +137,4 @@ internal fun ParentScreen(state: MobileState, controller: MobileController, back
             }
         }
     }
-    if (seek) HistorySeek(bounds, { seek = false }) { load("at", it.toString()) }
 }

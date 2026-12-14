@@ -2,6 +2,7 @@
 
 package org.limpidd.sos.mobile
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,14 +15,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+
+internal val providerNames = mapOf("openai" to "OpenAI", "openrouter" to "OpenRouter")
+
+private fun providerLabel(provider: Record): String {
+    val id = provider.str("id")
+    return providerNames[id] ?: provider.str("name").ifBlank { id }
+}
 
 @Composable
 internal fun ProvidersScreen(state: MobileState, controller: MobileController, done: () -> Unit) {
@@ -58,50 +70,76 @@ internal fun ProvidersScreen(state: MobileState, controller: MobileController, d
         device = null
         if (online) controller.task { controller.ask("auth.cancel", "authId" to flow) }
     }
-    LaunchedEffect(online) { if (online) refresh() else { editing = null; device = null } }
+    LaunchedEffect(list, online) {
+        if (online) refresh() else {
+            editing = null; creating = false; deleting = null; confirm = null; device = null
+        }
+    }
     ScreenColumn {
-        Section("Model providers", "Credentials are saved only on the daemon host, not in chat or on this device. OpenAI browser sign-in requires a local integration on that host.")
-        if (!canSelect && online) Muted("Finish implementation before starting a conversation with a different provider. Use Model & reasoning to change its model without detaching.")
-        if (list.busy || action.busy) Progress(if (list.busy) "Loading providers…" else "Connecting…")
+        val providers = list.value?.items("providers").orEmpty()
+        val interactive = online && !list.busy && !action.busy
+        SettingsLabel("Connections") {
+            IconButton(onClick = { scope.launch { refresh() } }, enabled = interactive,
+                modifier = Modifier.semantics { contentDescription = "Refresh providers" }) {
+                ChatIcon.Refresh.Draw(LocalContentColor.current, Modifier.size(20.dp))
+            }
+        }
+        if (!canSelect && online) Muted("Finish implementation before switching providers. Use Model & reasoning to change the model in this conversation.")
+        if (list.busy || action.busy && editing == null && !creating) Progress(if (list.busy) "Loading providers…" else "Updating providers…")
         Failure(list.error)
-        Failure(action.error)
-        for (provider in list.value?.items("providers").orEmpty()) key(provider.str("id")) {
-            val id = provider.str("id")
-            val active = state.info.str("provider") == id
-            Panel {
-                Section(provider.str("name").ifBlank { id }, provider.str("base_url"))
-                Muted(listOfNotNull("Selected".takeIf { active }, if (provider.flag("connected")) authenticationLabel(provider.str("auth_method")) else "Not connected",
-                    provider.str("model").takeIf(String::isNotEmpty)).joinToString(" · "))
-                FlowActions {
-                    if (provider.flag("connected")) OutlinedButton(onClick = {
-                        selecting(id) { scope.launch { action.run { select(id) } } }
-                    }, enabled = canSelect && !action.busy) { Text("Use provider") }
-                    if (!provider.flag("custom")) Button(onClick = { editing = provider }, enabled = online && !action.busy) {
-                        Text(if (provider.flag("connected")) "Reconnect" else "Connect")
+        if (editing == null && !creating) Failure(action.error)
+        if (providers.isNotEmpty()) SettingsGroup {
+            providers.forEachIndexed { index, provider ->
+                if (index > 0) SettingsDivider()
+                val id = provider.str("id")
+                val active = state.info.str("provider") == id
+                val connected = provider.flag("connected")
+                val custom = provider.flag("custom")
+                val (status, tint) = when {
+                    active && connected -> "Selected" to Lagoon
+                    connected -> "Connected" to Mint
+                    else -> "Not connected" to MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                val detail = buildList {
+                    if (active && !connected) add("Selected")
+                    when {
+                        custom -> add(provider.str("base_url"))
+                        connected -> add(authenticationLabel(provider.str("auth_method")))
+                        id == "openai" -> add("API key or Codex device code")
+                        else -> add("API key")
                     }
-                    else TextButton(onClick = { deleting = provider }, enabled = online && !action.busy && !active) { Text("Delete", color = Rose) }
+                    if (active && provider.str("model").isNotBlank()) add(provider.str("model"))
+                }.joinToString(" · ")
+                ConnectionItem(providerLabel(provider), status, tint, detail) {
+                    FlowActions {
+                        if (connected) ConnectionAction("Use provider", canSelect && interactive) {
+                            selecting(id) { scope.launch { action.run { select(id) } } }
+                        }
+                        val edit = { action.error = ""; editing = provider }
+                        when {
+                            custom -> TextButton(onClick = { deleting = provider }, enabled = interactive && !active,
+                                colors = ButtonDefaults.textButtonColors(contentColor = Rose)) { Text("Delete") }
+                            connected -> TextButton(onClick = edit, enabled = interactive) { Text("Reconnect") }
+                            else -> ConnectionAction("Connect", interactive, edit)
+                        }
+                    }
                 }
             }
         }
-        FlowActions {
-            Button(onClick = { creating = true }, enabled = online && !action.busy) { Text("Add custom provider") }
-            TextButton(onClick = { scope.launch { refresh() } }, enabled = online && !list.busy && !action.busy) { Text("Refresh") }
+        SettingsGroup {
+            SettingsRow(ChatIcon.Plus, Coral, "Add custom provider", "OpenAI-compatible endpoint",
+                Modifier.fillMaxWidth().clickable(enabled = interactive, role = Role.Button) { action.error = ""; creating = true })
         }
+        Muted("Credentials are saved only on the daemon host.", Modifier.padding(horizontal = 4.dp))
     }
     editing?.let { provider ->
         val id = provider.str("id")
         var keyText by remember(id) { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { if (!action.busy) editing = null }, title = { Text("Connect ${provider.str("name")}") }, text = {
-            Column(Modifier.heightIn(max = 410.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Field("API key", keyText, { keyText = it }, secret = true)
-                if (id == "openai") Muted("Use an API key or sign in with a device code for Codex.")
-                if (action.busy) Progress("Connecting…")
-                Failure(action.error)
-            }
-        }, confirmButton = {
-            FlowActions {
-                if (id == "openai") OutlinedButton(onClick = {
+        SettingsDialog("Connect ${providerLabel(provider)}", { if (!action.busy) editing = null }, text = {
+            if (id == "openai") {
+                OutlinedButton(modifier = Modifier.fillMaxWidth(), shape = CompactShape, onClick = {
                     selecting(id) {
+                        keyText = ""
                         authJob = scope.launch { action.run {
                             val started = controller.ask("auth.start", "provider" to id, "method" to "device")
                             device = started
@@ -115,43 +153,44 @@ internal fun ProvidersScreen(state: MobileState, controller: MobileController, d
                             select(id)
                         }; device = null }
                     }
-                }, enabled = online && !action.busy) { Text("Device code") }
-                Button(onClick = {
-                    selecting(id) {
-                        val secret = keyText.trim(); keyText = ""
-                        authJob = scope.launch { action.run {
-                            controller.ask("auth.api", "provider" to id, "key" to secret)
-                            select(id)
-                        } }
-                    }
-                }, enabled = online && keyText.isNotBlank() && !action.busy) { Text("Save API key") }
+                }, enabled = online && !action.busy) { Text("Sign in with a device code") }
+                Muted("Use a device code for Codex or enter an API key below. Browser sign-in requires a local app on the daemon host.")
             }
+            Field("API key", keyText, { keyText = it }, secret = true, enabled = !action.busy)
+            if (action.busy) Progress("Connecting…")
+            Failure(action.error)
+        }, confirmButton = {
+            Button(onClick = {
+                selecting(id) {
+                    val secret = keyText.trim(); keyText = ""
+                    authJob = scope.launch { action.run {
+                        controller.ask("auth.api", "provider" to id, "key" to secret)
+                        select(id)
+                    } }
+                }
+            }, enabled = online && keyText.isNotBlank() && !action.busy) { Text("Save API key") }
         }, dismissButton = { TextButton(onClick = {
             if (action.busy) cancelAuthorization() else editing = null
         }) { Text("Cancel") } })
     }
     device?.let { flow ->
-        AlertDialog(onDismissRequest = ::cancelAuthorization, title = { Text("Authorize OpenAI") }, text = {
-            Column(Modifier.heightIn(max = 360.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(flow.str("instructions"))
-                OpenLink(flow.str("url")); Copy(flow.str("instructions"), "Copy instructions")
-                Progress("Waiting for authorization…")
-            }
+        SettingsDialog("Authorize OpenAI", ::cancelAuthorization, text = {
+            Text(flow.str("instructions"))
+            FlowActions { OpenLink(flow.str("url")); Copy(flow.str("instructions"), "Copy instructions") }
+            Progress("Waiting for authorization…")
         }, confirmButton = { TextButton(onClick = ::cancelAuthorization) { Text("Cancel authorization") } })
     }
     if (creating) {
         var name by remember { mutableStateOf("") }
         var url by remember { mutableStateOf("") }
         var secret by remember { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { if (!action.busy) creating = false }, title = { Text("Add custom provider") }, text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Field("Name", name, { name = it })
-                Field("API base URL (including /v1)", url, { url = it })
-                Field("API key (optional)", secret, { secret = it }, secret = true)
-                Muted("The daemon contacts this OpenAI-compatible endpoint. Use HTTPS for credentials.")
-                if (action.busy) Progress("Checking model catalogue…")
-                Failure(action.error)
-            }
+        SettingsDialog("Add custom provider", { if (!action.busy) creating = false }, text = {
+            Field("Name", name, { name = it }, enabled = !action.busy)
+            Field("API base URL (including /v1)", url, { url = it }, enabled = !action.busy)
+            Field("API key (optional)", secret, { secret = it }, secret = true, enabled = !action.busy)
+            Muted("The daemon contacts this OpenAI-compatible endpoint. Use HTTPS for credentials.")
+            if (action.busy) Progress("Checking model catalogue…")
+            Failure(action.error)
         }, confirmButton = { Button(onClick = {
             val entered = secret.trim(); secret = ""
             authJob = scope.launch { action.run {
@@ -172,6 +211,100 @@ internal fun ProvidersScreen(state: MobileState, controller: MobileController, d
 }
 
 @Composable
+internal fun ReasoningMenu(state: MobileState, controller: MobileController, close: () -> Unit) {
+    val saving = remember { LoadState<Record>() }
+    DropdownMenu(expanded = true, onDismissRequest = { if (!saving.busy) close() },
+        containerColor = WorkspaceBottom, shape = CompactShape, modifier = Modifier.widthIn(min = 180.dp, max = 288.dp)) {
+        Muted("Thinking", Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        ReasoningPicker(state, controller, saving, onPicked = close)
+        if (saving.busy) Muted("Saving…", Modifier.padding(horizontal = 16.dp))
+        Failure(saving.error)
+    }
+}
+
+@Composable
+private fun ReasoningChoices(levels: List<String>, current: String, enabled: Boolean, choose: (String) -> Unit) {
+    for (level in levels) {
+        DropdownMenuItem(text = { Text(reasoningLabel(level)) }, enabled = enabled,
+            modifier = Modifier.semantics { selected = level == current },
+            trailingIcon = { if (level == current) ChatIcon.Check.Draw(MaterialTheme.colorScheme.onSurface) },
+            onClick = { choose(level) })
+    }
+}
+
+@Composable
+private fun ReasoningPicker(state: MobileState, controller: MobileController, saving: LoadState<Record>, onPicked: (() -> Unit)? = null) {
+    val info = state.info
+    val provider = info.str("provider")
+    val model = info.str("model")
+    if (model.isEmpty() || provider.isEmpty()) return
+
+    val load = remember(state.endpoint, state.sessionId, provider, model) { LoadState<Record>() }
+    val cached = info["reasoning_levels"] is JsonArray
+    LaunchedEffect(load, state.sessionReady, cached) {
+        if (state.sessionReady && !cached) load.run {
+            controller.ask("reasoning.list").also {
+                check(it.kind == "reasoning.listed" && it.str("provider") == provider && it.str("model") == model) {
+                    "Could not load reasoning levels for this model."
+                }
+            }
+        }
+    }
+    val levels = if (cached) info.words("reasoning_levels") else load.value?.words("levels").orEmpty()
+    if (levels.isEmpty()) {
+        val padding = if (onPicked == null) Modifier else Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        when {
+            !cached && load.error.isNotEmpty() -> Failure(load.error)
+            !cached && load.value == null -> Muted("Loading reasoning levels…", padding)
+            else -> Muted("No reasoning levels available.", padding)
+        }
+        return
+    }
+
+    val scope = rememberCoroutineScope()
+    val enabled = state.sessionReady && !state.archive && !saving.busy && levels.size > 1
+    val current = info.str("reasoning")
+    var preview by remember(load, levels, current) { mutableStateOf<String?>(null) }
+    fun choose(level: String, done: () -> Unit = {}) {
+        if (!enabled || level == current) { preview = null; done(); return }
+        scope.launch {
+            saving.run { controller.selectReasoning(state, level).also { done() } }
+            preview = null
+        }
+    }
+    if (onPicked != null) {
+        ReasoningChoices(levels, current, enabled) { choose(it, onPicked) }
+        return
+    }
+    var menu by remember(load) { mutableStateOf(false) }
+    val selected = preview ?: current
+    val label = reasoningLabel(selected).ifEmpty { "Default" }
+    Column {
+        Box {
+            Row(Modifier.heightIn(min = 32.dp).clickable(enabled = enabled, role = Role.Button, onClickLabel = "Choose reasoning level") { menu = true },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                BrainIcon(MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Thinking", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text(label, style = MaterialTheme.typography.titleSmall)
+                if (enabled) Chevron(MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
+                ReasoningChoices(levels, current, enabled) { menu = false; choose(it) }
+            }
+        }
+        Slider(value = levels.indexOf(selected).coerceAtLeast(0).toFloat(), colors = SliderDefaults.colors(inactiveTrackColor = SelectedSurface),
+            valueRange = 0f..levels.lastIndex.coerceAtLeast(1).toFloat(), steps = (levels.size - 2).coerceAtLeast(0),
+            enabled = enabled, modifier = Modifier.semantics { contentDescription = "Thinking"; stateDescription = label },
+            onValueChange = { preview = levels[it.roundToInt()] },
+            onValueChangeFinished = { preview?.let { choose(it) } })
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Muted(reasoningLabel(levels.first()))
+            if (levels.size > 1) Muted(reasoningLabel(levels.last()))
+        }
+    }
+}
+
+@Composable
 internal fun ModelsScreen(state: MobileState, controller: MobileController, done: () -> Unit) {
     val list = remember(state.endpoint) { LoadState<Record>() }
     val selection = remember { LoadState<Record>() }
@@ -188,15 +321,15 @@ internal fun ModelsScreen(state: MobileState, controller: MobileController, done
             Section("Current selection")
             AgentContext(state.info)
             if (state.busy && state.info.str("execution_model").isNotEmpty()) Muted("In use: ${state.info.str("execution_model")} · ${reasoningLabel(state.info.str("execution_reasoning"))}")
+            ReasoningPicker(state, controller, selection)
             FlowActions {
-                TextButton(onClick = { scope.launch { selection.run { controller.ask("reasoning.next") } } }, enabled = writable && !selection.busy && !list.busy) { Text("Next reasoning level") }
                 if (list.busy) TextButton(onClick = {
                     catalogJob?.cancel(); controller.task { controller.ask("model.cancel") }
                 }) { Text("Cancel load") }
                 else TextButton(onClick = ::load, enabled = online && !selection.busy) { Text("Reload catalogue") }
             }
         }
-        Field("Search model or provider", query, { query = it })
+        Field("Search model or provider", query, { query = it }, search = true)
         if (list.busy) Progress("Loading model catalogue…")
         Failure(list.error)
         Failure(selection.error)
@@ -262,7 +395,7 @@ internal fun ModelSettingsSheet(state: MobileState, controller: MobileController
     LaunchedEffect(reload) { list.run { controller.ask("model.list") } }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true,
         confirmValueChange = { it != SheetValue.Hidden || !saving.busy })
-    ModalBottomSheet(onDismissRequest = ::dismiss, sheetState = sheet) {
+    ModalBottomSheet(onDismissRequest = ::dismiss, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surface) {
         if (choosing) {
             ModelPicker(models, list.value?.items("errors").orEmpty(), model, query, { query = it }, { choosing = false }) { row ->
                 picked = row
@@ -280,17 +413,19 @@ internal fun ModelSettingsSheet(state: MobileState, controller: MobileController
                 Text("›", Modifier.padding(start = 8.dp))
             }
             if (state.busy && state.info.str("execution_model").isNotEmpty()) Muted("In use: ${state.info.str("execution_model")} · ${reasoningLabel(state.info.str("execution_reasoning"))}")
+            if (model == null || isCurrent(model)) ReasoningPicker(state, controller, saving)
+            else Muted("Save this model to change its thinking level.")
             if (model != null) {
                 Text("Context budget", style = MaterialTheme.typography.titleSmall)
                 if (maximum != null && maximum > MinimumContextTokens) {
                     Slider(value = (tokens ?: maximum).coerceIn(MinimumContextTokens, maximum).toFloat(),
+                        colors = SliderDefaults.colors(inactiveTrackColor = SelectedSurface),
                         onValueChange = { limit = it.roundToLong().coerceIn(MinimumContextTokens, maximum).toString() },
                         valueRange = MinimumContextTokens.toFloat()..maximum.toFloat(), enabled = editable,
                         modifier = Modifier.semantics { contentDescription = "Context budget" })
                 }
                 if (maximum == null || maximum >= MinimumContextTokens || limit.isNotEmpty()) {
-                    OutlinedTextField(limit, { limit = it.filter { char -> char in '0'..'9' } }, modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Maximum tokens") }, singleLine = true, enabled = editable, isError = !valid,
+                    Field("Maximum tokens", limit, { limit = it.filter { char -> char in '0'..'9' } }, enabled = editable, isError = !valid,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 }
                 Muted(when {
@@ -330,7 +465,7 @@ private fun ModelPicker(models: List<Record>, errors: List<Record>, model: Recor
             Text("Choose a model", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = back) { Text("Back") }
         }
-        Field("Search model or provider", query, onQuery)
+        Field("Search model or provider", query, onQuery, search = true)
         LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().selectableGroup(),
             contentPadding = PaddingValues(bottom = 16.dp)) {
             for (error in errors) item { Failure("${error.str("provider")}: ${error.str("error")}") }

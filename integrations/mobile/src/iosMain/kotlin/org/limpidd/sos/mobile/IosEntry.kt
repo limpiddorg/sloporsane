@@ -18,6 +18,8 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
 import org.jetbrains.skia.impl.use
 import platform.Foundation.NSData
+import platform.Foundation.NSString
+import platform.Foundation.decomposedStringWithCanonicalMapping
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.create
@@ -37,6 +39,11 @@ internal actual fun daemonHttpClient(): HttpClient = HttpClient(Darwin) {
     engine { configureSession { setHTTPCookieStorage(null); setURLCredentialStorage(null) } }
     install(WebSockets) { maxFrameSize = MaxFrameBytes.toLong() }
 }
+
+internal actual fun decomposeForSearch(value: String) = (value as NSString).decomposedStringWithCanonicalMapping
+
+internal actual val supportsWaveMesh = true
+internal actual val mobileDeviceName: String get() = platform.UIKit.UIDevice.currentDevice.model
 
 internal actual fun transportFailure(error: Exception): ConnectionFailure {
     val messages = generateSequence<Throwable>(error) { it.cause }.take(8).mapNotNull { it.message }.toList()

@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -46,7 +48,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
@@ -145,26 +149,39 @@ internal fun FlowActions(content: @Composable () -> Unit) = FlowRow(
 
 @Composable
 internal fun Field(label: String, value: String, change: (String) -> Unit, secret: Boolean = false, lines: Int = 1,
-                   modifier: Modifier = Modifier) {
-    OutlinedTextField(value, change, modifier.fillMaxWidth(), label = { Text(label) }, singleLine = lines == 1,
-        minLines = lines, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = if (secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else KeyboardOptions.Default)
+                   modifier: Modifier = Modifier, search: Boolean = false, enabled: Boolean = true, isError: Boolean = false,
+                   keyboardOptions: KeyboardOptions = KeyboardOptions.Default) {
+    TextField(value, change, modifier.fillMaxWidth().then(if (search) Modifier.semantics { contentDescription = label } else Modifier),
+        label = if (search) null else ({ Text(label) }), placeholder = if (search) ({ Muted(label) }) else null,
+        enabled = enabled, isError = isError, singleLine = lines == 1, minLines = lines,
+        shape = if (lines == 1) RoundedCornerShape(50) else RoundedCornerShape(20.dp),
+        colors = TextFieldDefaults.colors(focusedContainerColor = WorkspaceBottom, unfocusedContainerColor = WorkspaceBottom,
+            disabledContainerColor = WorkspaceBottom, errorContainerColor = WorkspaceBottom,
+            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+            disabledIndicatorColor = Color.Transparent, errorIndicatorColor = Color.Transparent),
+        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = if (secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else keyboardOptions)
 }
 
 @Composable
 internal fun Folding(title: String, caption: String = "", enabled: Boolean = true, color: Color = MaterialTheme.colorScheme.onSurface,
-                     initial: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+                     initial: Boolean = false, compact: Boolean = false, header: (@Composable RowScope.() -> Unit)? = null,
+                     content: @Composable ColumnScope.() -> Unit) {
     var expanded by remember { mutableStateOf(initial) }
     Column {
-        Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).clickable(enabled = enabled, role = Role.Button) { expanded = !expanded }
-            .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text(title, color = color, style = MaterialTheme.typography.bodyMedium)
+        Row(Modifier.fillMaxWidth().heightIn(min = if (compact) ActivityEntryHeight else 46.dp)
+            .clickable(enabled = enabled, role = Role.Button) { expanded = !expanded }
+            .padding(vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
+            if (enabled && compact) Chevron(color, if (expanded) 0f else -90f)
+            if (header != null) header() else Column(Modifier.weight(1f)) {
+                Text(title, color = color, style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
                 if (caption.isNotBlank()) Muted(caption)
             }
-            if (enabled) Chevron(color, if (expanded) 180f else 0f)
+            if (enabled && !compact) Chevron(color, if (expanded) 180f else 0f)
         }
-        if (expanded) Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        if (expanded) Column(Modifier.fillMaxWidth().then(if (compact) Modifier.activityBody() else Modifier.padding(bottom = 8.dp)),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 8.dp), content = content)
     }
 }
 
@@ -199,7 +216,11 @@ internal fun Copy(text: String, label: String = "Copy") {
     @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
     var copied by remember(text) { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1_400); copied = false } }
-    TextButton(onClick = { clipboard.setText(AnnotatedString(text)); copied = true }, enabled = text.isNotEmpty()) { Text(if (copied) "Copied" else label) }
+    IconButton(onClick = { clipboard.setText(AnnotatedString(text)); copied = true }, enabled = text.isNotEmpty(),
+        modifier = Modifier.semantics { contentDescription = if (copied) "Copied" else label },
+        colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
+        if (copied) ChatIcon.Check.Draw(Mint) else ChatIcon.Copy.Draw(LocalContentColor.current)
+    }
 }
 
 @Composable
@@ -259,10 +280,10 @@ internal fun codeLine(line: String, diff: Boolean): AnnotatedString = buildAnnot
         codeToken.findAll(line).forEach { match ->
             append(line.substring(offset, match.range.first))
             val color = when {
-                match.value.startsWith('"') || match.value.startsWith('\'') -> Mint
-                match.value.trimStart().startsWith('#') || match.value.startsWith("//") -> Sky
+                match.value.startsWith('"') || match.value.startsWith('\'') -> Color(0xFF97D8CA)
+                match.value.trimStart().startsWith('#') || match.value.startsWith("//") -> SosColors.onSurfaceVariant
                 match.value.firstOrNull()?.isDigit() == true -> Sand
-                else -> Coral
+                else -> Lagoon
             }
             withStyle(SpanStyle(color = color)) { append(match.value) }
             offset = match.range.last + 1
@@ -280,10 +301,11 @@ private fun inlineText(text: String): AnnotatedString = buildAnnotatedString {
         val group = match.groupValues
         when {
             group[1].isNotEmpty() -> if (safeLink(group[2])) {
-                withLink(LinkAnnotation.Url(group[2], TextLinkStyles(style = SpanStyle(color = Sky)))) { append(group[1]) }
+                withLink(LinkAnnotation.Url(group[2], TextLinkStyles(style = SpanStyle(color = SosColors.onSurface,
+                    textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)))) { append(group[1]) }
             } else append(group[1])
-            group[3].isNotEmpty() -> withStyle(SpanStyle(color = Lagoon, fontFamily = FontFamily.Monospace)) { append(group[3]) }
-            group[4].isNotEmpty() || group[5].isNotEmpty() -> withStyle(SpanStyle(color = Coral, fontWeight = FontWeight.Bold)) { append(group[4].ifEmpty { group[5] }) }
+            group[3].isNotEmpty() -> withStyle(SpanStyle(background = Color(0xFF111313), fontFamily = FontFamily.Monospace)) { append(group[3]) }
+            group[4].isNotEmpty() || group[5].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(group[4].ifEmpty { group[5] }) }
             group[6].isNotEmpty() || group[7].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(group[6].ifEmpty { group[7] }) }
             group[8].isNotEmpty() -> withStyle(SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough)) { append(group[8]) }
         }
@@ -292,16 +314,49 @@ private fun inlineText(text: String): AnnotatedString = buildAnnotatedString {
     append(text.substring(start))
 }
 
+private const val MarkdownCacheSize = 16
+private const val MarkdownCacheTextLimit = 16_384
+
+// LazyColumn disposes off-screen messages. Keep a bounded, discussion-local cache for scrollback.
+internal class MarkdownCache {
+    private val trees = linkedMapOf<String, ASTNode>()
+    private val parser by lazy { MarkdownParser(GFMFlavourDescriptor()) }
+
+    fun parse(text: String): ASTNode {
+        // MarkdownBlock only reads block boundaries. inlineText already handles the spans and links.
+        val tree = trees.remove(text) ?: parser.blocks(text)
+        if (text.length <= MarkdownCacheTextLimit) store(text, tree)
+        return tree
+    }
+
+    // Keep the cache on the UI thread. A separate parser prepares unseen messages between frames.
+    suspend fun prefetch(texts: Sequence<String>) {
+        val background by lazy { MarkdownParser(GFMFlavourDescriptor()) }
+        for (text in texts.filter { it.length <= MarkdownCacheTextLimit }.distinct().take(MarkdownCacheSize)) {
+            if (text in trees) continue
+            val tree = withContext(Dispatchers.Default) { runCatching { background.blocks(text) }.getOrNull() } ?: continue
+            if (text !in trees) store(text, tree)
+        }
+    }
+
+    private fun MarkdownParser.blocks(text: String) = parse(MarkdownElementTypes.MARKDOWN_FILE, text, parseInlines = false)
+
+    private fun store(text: String, tree: ASTNode) {
+        if (trees.size >= MarkdownCacheSize) trees.remove(trees.keys.first())
+        trees[text] = tree
+    }
+}
+
 @Composable
-internal fun Markdown(text: String) {
-    val ast = remember(text) { runCatching { MarkdownParser(GFMFlavourDescriptor()).buildMarkdownTreeFromString(text) }.getOrNull() }
+internal fun Markdown(text: String, cache: MarkdownCache? = null) {
+    val ast = remember(text, cache) { runCatching { (cache ?: MarkdownCache()).parse(text) }.getOrNull() }
     if (ast == null) SelectionContainer { Text(text) }
     else Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { ast.children.forEach { MarkdownBlock(it, text) } }
 }
 
 @Composable
 private fun MarkdownBlock(node: ASTNode, source: String) {
-    val text = source.substring(node.startOffset, node.endOffset).trimEnd()
+    val text = remember(node, source) { source.substring(node.startOffset, node.endOffset).trimEnd() }
     if (text.isBlank()) return
     when (node.type) {
         MarkdownElementTypes.CODE_FENCE -> {
@@ -314,12 +369,16 @@ private fun MarkdownBlock(node: ASTNode, source: String) {
         MarkdownElementTypes.CODE_BLOCK -> CodeBlock(text.lines().joinToString("\n") { it.removePrefix("    ") })
         else -> when {
             node.type.toString().contains("ATX_") || node.type.toString().contains("SETEXT_") ->
-                SelectionContainer { Text(inlineText(text.trimStart('#', ' ').substringBefore('\n')), color = Sand, style = MaterialTheme.typography.titleMedium) }
-            node.type == MarkdownElementTypes.BLOCK_QUOTE -> Panel(color = Ink) { Text(inlineText(text.lines().joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }), color = Sand) }
+                SelectionContainer { Text(remember(text) { inlineText(text.trimStart('#', ' ').substringBefore('\n')) },
+                    color = if (text.startsWith("###")) SosColors.onSurfaceVariant else SosColors.onSurface, style = MaterialTheme.typography.titleMedium) }
+            node.type == MarkdownElementTypes.BLOCK_QUOTE -> Panel(color = Ink) {
+                Text(remember(text) { inlineText(text.lines().joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }) },
+                    color = SosColors.onSurfaceVariant)
+            }
             node.type == MarkdownElementTypes.LINK_DEFINITION -> Unit
             node.type.toString().contains("HORIZONTAL_RULE") -> HorizontalDivider()
             node.type.toString().contains("TABLE") -> CodeBlock(text, "Table")
-            else -> SelectionContainer { Text(inlineText(text), style = MaterialTheme.typography.bodyMedium) }
+            else -> SelectionContainer { Text(remember(text) { inlineText(text) }, style = MaterialTheme.typography.bodyMedium) }
         }
     }
 }

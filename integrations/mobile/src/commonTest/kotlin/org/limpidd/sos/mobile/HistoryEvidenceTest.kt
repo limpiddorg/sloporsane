@@ -1,8 +1,212 @@
 package org.limpidd.sos.mobile
 
+import kotlinx.coroutines.test.runTest
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.parser.MarkdownParser
 import kotlin.test.*
 
 class HistoryEvidenceTest {
+    @Test
+    fun outOfOrderResultsUpdateTheRightGroupWithoutChangingEarlierSnapshots() {
+        val imported = obj("id" to "past", "role" to "activity", "activities" to listOf(obj("callId" to "old")))
+        val calls = (1..200).map { obj("type" to "tool_call", "toolName" to "read", "callId" to "c$it") }
+        val start = listOf(imported, textRecord("m", "assistant", "Next group"),
+            obj("id" to "live", "role" to "assistant", "content" to calls, "model_call" to obj("duration_ms" to 30)))
+        val projection = TimelineProjection()
+        val before = projection.update(start).filterIsInstance<ActivityRow>()
+        val results = (calls.reversed() + obj("callId" to "old")).map {
+            obj("type" to "tool_result", "callId" to it.str("callId"), "output" to it.str("callId"))
+        }
+        val after = projection.update(start + obj("role" to "tool", "content" to results)).filterIsInstance<ActivityRow>()
+        assertEquals(listOf("past", "live/activity/0"), after.map { it.key })
+        assertEquals("old", after.first().items.single().obj("result").str("output"))
+        assertEquals(30, after.last().summary.obj("model_call").int("duration_ms"))
+        assertEquals(calls.map { it.str("callId") }, after.last().items.map { it.obj("result").str("output") })
+        assertTrue(before.flatMap { it.items }.none { "result" in it })
+        assertTrue("result" !in imported.items("activities").single())
+    }
+
+    @Test
+    fun incrementalRowsMatchWholePageAtEveryBoundaryAndOnlyReplaceTouchedItems() {
+        fun call(id: String) = obj("type" to "tool_call", "toolName" to "read", "callId" to id)
+        val records = listOf(
+            textRecord("u", "user", "First"),
+            obj("id" to "u/activity/0", "role" to "activity", "activities" to listOf(call("old"))),
+            textRecord("a", "assistant", "Before"),
+            obj("id" to "tools", "role" to "assistant", "content" to listOf(call("one"), call("two")),
+                "model_call" to obj("duration_ms" to 45, "output_tokens" to 5)),
+            obj("id" to "more", "role" to "assistant", "content" to listOf(call("three")),
+                "model_call" to obj("duration_ms" to 35, "output_tokens" to 10)),
+            textRecord("a", "assistant", "After"),
+            obj("id" to "result", "role" to "tool", "content" to listOf(obj("type" to "tool_result", "callId" to "two"))),
+        )
+        val projection = TimelineProjection()
+        val snapshots = (1..records.size).map { count ->
+            val prefix = records.take(count)
+            projection.update(prefix).also { assertEquals(project(prefix), it) }
+        }
+        val previous = snapshots[snapshots.lastIndex - 1]
+        val last = snapshots.last()
+        assertSame(last, projection.update(records))
+        assertSame(previous[1], last[1])
+        assertSame(previous.last(), last.last())
+        val before = previous[3] as ActivityRow
+        val after = last[3] as ActivityRow
+        assertEquals(80, after.summary.obj("model_call").int("duration_ms"))
+        assertEquals(15, after.summary.obj("model_call").int("output_tokens"))
+        assertSame(before.items[0], after.items[0])
+        assertTrue("result" !in before.items[1])
+        assertTrue("result" in after.items[1])
+        assertTrue((snapshots[2].last() as MessageRow).lastPart)
+        assertFalse((last[2] as MessageRow).lastPart)
+        assertEquals("a:0:fragment-5", last.last().key)
+    }
+
+    @Test
+    fun projectionDropsOldCallLocationsAfterPurgeTrimAndPageReplacement() {
+        val projection = TimelineProjection()
+        val user = textRecord("u", "user", "Question")
+        val summary = obj("id" to "g", "role" to "activity", "activities" to listOf(obj("callId" to "old")))
+        val result = obj("id" to "r", "role" to "tool", "content" to listOf(obj("type" to "tool_result", "callId" to "old")))
+        val original = projection.update(listOf(user, summary))
+        val purged = listOf(user, Record(summary - "activities"))
+        assertEquals(project(purged), projection.update(purged))
+        assertEquals(project(purged + result), projection.update(purged + result))
+        val trimmed = listOf(result, textRecord("next", "assistant", "Reply"))
+        assertEquals(project(trimmed), projection.update(trimmed))
+        assertTrue(projection.update(emptyList()).isEmpty())
+        assertEquals(original, projection.update(listOf(user, summary)))
+        assertTrue("result" !in (original.last() as ActivityRow).items.single())
+    }
+
+    @Test
+    fun liveBatchIgnoresDuplicateIdsButKeepsAnonymousMessages() {
+        val original = textRecord("previous", "user", "Original")
+        val new = textRecord("next", "assistant", "Next")
+        val anonymous = textRecord("", "assistant", "No id")
+        val window = HistoryWindow(listOf(original), emptyRecord)
+        assertSame(window, window.append(listOf(original)))
+        assertEquals(listOf(original, anonymous, new, anonymous),
+            window.append(listOf(original, anonymous, new, new, anonymous)).records)
+    }
+
+    @Test
+    fun technicalMessagesKeepLiveAnchorsButInvalidateAbsoluteOffsets() {
+        val bounds = obj("first" to "u", "last" to "u", "hasNewer" to false, "hasOlder" to true,
+            "start" to 20, "end" to 21, "total" to 21)
+        val window = HistoryWindow(listOf(textRecord("u", "user", "Question")), bounds)
+        val next = window.append(listOf(obj("id" to "call", "role" to "assistant", "content" to listOf(obj("type" to "tool_call")))))
+        assertEquals(Record(bounds - setOf("start", "end", "total")), next.page)
+        val reply = next.append(listOf(obj("id" to "result", "role" to "tool")))
+        assertSame(next.page, reply.page)
+        assertEquals("final", reply.append(listOf(textRecord("final", "assistant", "Done"))).page.str("last"))
+    }
+
+    @Test
+    fun liveTurnProjectionKeepsHistoryAndFragmentKeys() {
+        val previous = listOf(textRecord("u1", "user", "First"), textRecord("a1", "assistant", "Reply"))
+        val current = listOf(textRecord("u2", "user", "Next"), textRecord("a2", "assistant", "Start"),
+            textRecord("a2", "assistant", "End"))
+        assertEquals(project(previous + current), project(previous) + project(current, previous.size))
+    }
+
+    @Test
+    fun markdownCacheReusesAndEvictsTrees() {
+        val cache = MarkdownCache()
+        val first = cache.parse("**First**")
+        assertSame(first, cache.parse("**First**"))
+        repeat(16) { cache.parse("Message $it") }
+        assertNotSame(first, cache.parse("**First**"))
+    }
+
+    @Test
+    fun markdownPrefetchRespectsTheCacheBudgetAndKeepsVisibleTrees() = runTest {
+        val cache = MarkdownCache()
+        val visible = cache.parse("**Visible**")
+        val texts = (1..16).map { "## Earlier $it\n\nSome `code`" }
+        cache.prefetch(sequenceOf("**Visible**", "x".repeat(16_385)) + texts.asSequence())
+        assertSame(visible, cache.parse("**Visible**"))
+        val first = cache.parse(texts.first())
+        assertSame(first, cache.parse(texts.first()))
+        assertEquals(texts.first().length, first.endOffset)
+    }
+
+    @Test
+    fun blockOnlyParsingPreservesAllRenderedMarkdownBoundaries() {
+        val full = MarkdownParser(GFMFlavourDescriptor())
+        val cache = MarkdownCache()
+        for (text in listOf(
+            "## Hello **there**\n\nSome `code` and a [link](https://example.test).\n\n---\n\n> Quoted *text*",
+            "Heading\n=======\n\n- first\n- second\n\n```diff\n-old\n+new\n```\n\n    indented",
+            "| Name | Detail |\n| --- | --- |\n| One | **Two** |\n\n[ref]: https://example.test",
+        )) {
+            val expected = full.buildMarkdownTreeFromString(text).children.map { Triple(it.type, it.startOffset, it.endOffset) }
+            assertEquals(expected, cache.parse(text).children.map { Triple(it.type, it.startOffset, it.endOffset) })
+        }
+    }
+
+    @Test
+    fun contextAndReasoningMatchComposer() {
+        assertEquals("High", reasoningLabel("high"))
+        assertEquals("-", contextUsage(emptyRecord).toString())
+        assertEquals("- / 100 000 [-]", contextUsage(obj("total_context" to 100000)).toString())
+        assertEquals("12 345 / 100 000 [12%]", contextUsage(obj("total_context" to 100000, "last_turn_used_context" to 12345)).toString())
+    }
+
+    @Test
+    fun activityRateUsesTheCompactUnit() {
+        assertEquals("50.0 tok/s", throughput(obj("output_tokens" to 100, "duration_ms" to 2000)))
+        assertEquals("", throughput(obj("output_tokens" to 100, "duration_ms" to 0)))
+    }
+
+    @Test
+    fun activitySeparatesShellExitFromExecutionStatus() {
+        val vote = obj("decision" to "ai_accepted", "confidence" to 0.975)
+        fun result(meta: Record) = obj("result" to obj("isError" to true, "metadata" to meta))
+        val title = toolTitle("bash", result(obj("exit" to 1)), obj("mainCommand" to "git"), listOf(vote, vote))
+        assertEquals("bash • AI 97.5% • Completed", title.prefix.text)
+        assertEquals(" • git", title.label)
+        assertEquals(1, title.exit)
+        val timeout = toolTitle("wait", result(obj("exit" to 1, "timedOut" to true)), emptyRecord, emptyList())
+        assertEquals("wait · Failed", timeout.prefix.text)
+        assertNull(timeout.exit)
+        assertEquals("bash · Not run", toolTitle("bash", result(obj("cancelled" to true)), emptyRecord, emptyList()).prefix.text)
+        assertEquals("read", toolTitle("read", obj("result" to obj("isError" to false)), emptyRecord, emptyList()).prefix.text)
+    }
+
+    @Test
+    fun activityMarkersCombineHistoryFlagsAndLiveEntriesWithoutDuplicates() {
+        val summary = obj("kinds" to listOf("tools", "read"))
+        val items = listOf(obj("toolName" to "read"), obj("kind" to "reasoning"), obj("toolName" to "skill"),
+            obj("toolName" to "bash", "permissions" to listOf(obj("decision" to "ai_refused"))))
+        assertEquals(setOf("tools", "read"), activityKinds(summary, emptyList()))
+        assertEquals(setOf("tools", "read", "reasoning", "skill", "refused"), activityKinds(summary, items))
+    }
+
+    @Test
+    fun compactionReplacesItsStartMarkerAndKeepsTheSurroundingActivityIndent() {
+        val projection = TimelineProjection()
+        fun activity(id: String) = obj("id" to id, "role" to "assistant", "content" to listOf(obj("type" to "reasoning", "text" to id)))
+        val user = obj("id" to "u", "role" to "user", "metadata" to obj("mode" to "slop"), "content" to emptyList<Record>())
+        val start = listOf(user, activity("before"), textRecord("compaction-status-1", "system", "started"))
+        val pending = projection.update(start)
+        assertTrue(pending.last().compactionStarted)
+        val summary = obj("id" to "summary", "role" to "assistant", "compaction" to obj("source" to 2),
+            "content" to listOf(obj("type" to "text", "text" to "Saved **context**")))
+        val rows = projection.update(start + summary + activity("after"))
+        assertEquals(project(start.take(2) + summary + activity("after")), rows)
+        assertEquals(4, rows.size)
+        assertIs<ActivityRow>(rows[1])
+        assertEquals("Saved **context**", assertIs<MessageRow>(rows[2]).text)
+        assertIs<ActivityRow>(rows[3])
+        assertTrue(rows.all { it.mode == "slop" })
+        assertTrue(pending.last().compactionStarted)
+        val failed = project(start + textRecord("compaction-status-2", "system", "failed\nProvider unavailable"))
+        assertFalse(failed.last().compactionStarted)
+        assertEquals("failed\nProvider unavailable", assertIs<MessageRow>(failed.last()).text)
+        assertEquals(pending.size, failed.size)
+    }
+
     @Test
     fun liveWindowCountsImageOnlyMessagesAndAssistantFragmentsOnce() {
         val imageOnly = obj("id" to "image", "role" to "user", "content" to emptyList<Record>())

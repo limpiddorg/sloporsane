@@ -63,7 +63,7 @@ yellow. Substep content is ordered title, compact Activity, then explanation;
 future substeps retain their titles without invented activity or explanations.
 Within each substep or technical validation, consecutive activity-only messages
 share one Activity drawer with a total entry count, combined kind indicators and
-inline weighted tokens/s. The expanded drawer retains reasoning and tool details
+inline weighted tok/s. The expanded drawer retains reasoning and tool details
 in order, including failures and requested tools. Text, compaction and substep
 boundaries remain separate. Only complete token/time measurements contribute to
 the rate; tool and human waiting time do not. This presentation does not rewrite
@@ -265,8 +265,9 @@ User and assistant author labels share `ModeGlyph`, including its size and spaci
 User glyphs use that message's recorded mode, never the current composer mode;
 legacy messages without mode metadata have no invented marker.
 
-Activity rows use a 24px minimum on fine pointers, 44px on coarse pointers. Nested
-read rows have the same directional chevron as other expandable rows. Labels and
+Activity rows use a 24px minimum on fine pointers. On coarse pointers the group
+toggle and code controls keep 44px targets, nested toggles use 36px and static
+read rows stay at a 24px minimum. Labels and
 chevrons share semantic colors: reads yellow, tools coral, reasoning turquoise and
 skills algae; errors retain their error color. Collapsed groups use summary flags
 without requesting historical bodies just to recover a color. Nested details

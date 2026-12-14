@@ -66,6 +66,12 @@ internal actual fun daemonHttpClient(): HttpClient = HttpClient(OkHttp) {
     install(WebSockets)
 }
 
+internal actual fun decomposeForSearch(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+
+// Hardware-accelerated Canvas.drawVertices is available from Android 10.
+internal actual val supportsWaveMesh = android.os.Build.VERSION.SDK_INT >= 29
+internal actual val mobileDeviceName: String get() = android.os.Build.MODEL ?: "Android"
+
 internal actual fun transportFailure(error: Exception): ConnectionFailure {
     val causes = generateSequence<Throwable>(error) { it.cause }.take(8).toList()
     if (causes.any { it is SSLException }) return ConnectionFailure("Could not verify the daemon’s TLS connection. Check its certificate and hostname.", false)

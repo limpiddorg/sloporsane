@@ -1,8 +1,23 @@
 package org.limpidd.sos.mobile
 
+import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class WireTest {
+    @Test
+    fun portalOriginsDefaultToHttpsAndRejectCredentialsOrPaths() {
+        assertEquals("https://example.test", normalizedPortal(" Example.Test/ "))
+        assertEquals("https://example.test:8443", normalizedPortal("example.test:8443"))
+        assertEquals("https://[::1]:8443", normalizedPortal("[::1]:8443"))
+        assertEquals("https://example.test", normalizedPortal(" https://Example.Test:443/ "))
+        assertEquals("https://[::1]:8443", normalizedPortal("https://[::1]:8443"))
+        for (invalid in listOf("", "user@example.test", "example.test/path", "example.test:0", "example.test?test",
+            "http://example.test", "wss://example.test", "https://user@example.test", "https://example.test/login",
+            "https://example.test?password=redacted", "https://example.test/#other", "https://example.test/%2f", "https://example.test:0")) {
+            assertFailsWith<IllegalArgumentException>(invalid) { normalizedPortal(invalid) }
+        }
+    }
+
     @Test
     fun normalizesOnlyAuthenticatedWebSocketEndpoints() {
         assertEquals("wss://example.test/sos", normalizedEndpoint(" wss://Example.Test:443/ "))
@@ -17,7 +32,7 @@ class WireTest {
     }
 
     @Test
-    fun assemblesEscapedMessageFragmentsOnlyAtTerminalFrame() {
+    fun assemblesEscapedMessageFragmentsOnlyAtTerminalFrame() = runTest {
         val transfer = HistoryTransfer(header(1))
         val message = textRecord("m1", "user", "Écrire \"bonjour\"\n")
         val json = message.toString()
@@ -29,7 +44,22 @@ class WireTest {
     }
 
     @Test
-    fun rejectsMissingFragmentsMismatchedCountsAndOtherTransfers() {
+    fun largeFragmentsAndSingleFrameMessagesRemainOrderedUntilTheTerminalFrame() = runTest {
+        val transfer = HistoryTransfer(header(3))
+        val first = textRecord("m1", "user", "Écrire \"bonjour\"\n".repeat(3_000))
+        val second = textRecord("m2", "assistant", "A".repeat(32_768))
+        val third = textRecord("m3", "user", "Small message")
+        val json = first.toString()
+        assertNull(transfer.accept(chunk(0, json.take(12_000), last = false)))
+        assertNull(transfer.accept(chunk(1, json.substring(12_000, 24_000), last = false)))
+        assertNull(transfer.accept(chunk(2, json.substring(24_000))))
+        assertNull(transfer.accept(chunk(0, second.toString(), index = 1)))
+        assertNull(transfer.accept(chunk(0, third.toString(), index = 2)))
+        assertEquals(listOf(first, second, third), transfer.accept(end(3))?.messages)
+    }
+
+    @Test
+    fun rejectsMissingFragmentsMismatchedCountsAndOtherTransfers() = runTest {
         assertFailsWith<IllegalArgumentException> { HistoryTransfer(header(1)).accept(end(1)) }
         assertFailsWith<IllegalArgumentException> { HistoryTransfer(header(0)).accept(end(1)) }
         val json = textRecord("m1", "user", "Hello").toString()
@@ -43,7 +73,7 @@ class WireTest {
     }
 
     @Test
-    fun sessionAndBtwUseDistinctFrameFamilies() {
+    fun sessionAndBtwUseDistinctFrameFamilies() = runTest {
         assertFailsWith<IllegalArgumentException> { HistoryTransfer(header(0)).accept(end(0, "btw.finished")) }
         assertFailsWith<IllegalArgumentException> {
             HistoryTransfer(header(1)).accept(chunk(0, textRecord("m", "user", "Hi").toString(), type = "btw.chunk"))
@@ -56,8 +86,8 @@ class WireTest {
         "type" to type, "requestId" to "r", "sessionId" to "s", "session" to obj("id" to "s"), "messageCount" to count,
     )
 
-    private fun chunk(part: Int, data: String, last: Boolean = true, type: String = "session.history_chunk") = obj(
-        "type" to type, "requestId" to "r", "sessionId" to "s", "messageIndex" to 0, "partIndex" to part,
+    private fun chunk(part: Int, data: String, last: Boolean = true, type: String = "session.history_chunk", index: Int = 0) = obj(
+        "type" to type, "requestId" to "r", "sessionId" to "s", "messageIndex" to index, "partIndex" to part,
         "last" to last, "data" to data,
     )
 

@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -9,6 +10,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -16,86 +20,142 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import kotlin.math.roundToInt
 
-internal sealed interface TimelineRow { val key: String }
+internal sealed interface TimelineRow { val key: String; val mode: String }
 internal data class MessageRow(override val key: String, val text: String, val record: Record, val lastPart: Boolean = true,
-                               val mode: String = "") : TimelineRow
+                               override val mode: String = "") : TimelineRow
 internal data class ActivityRow(override val key: String, val summary: Record = emptyRecord, val items: List<Record> = emptyList(),
-                                val imported: Boolean = false) : TimelineRow
+                                val imported: Boolean = false, override val mode: String = "") : TimelineRow
 
-/** Use the daemon's group IDs for both live and projected records. Results resolve by call ID. */
-internal fun project(records: List<Record>): List<TimelineRow> {
-    val rows = mutableListOf<TimelineRow>()
-    var group = -1
-    var mode = ""
-    val calls = mutableMapOf<String, Pair<Int, Int>>()
-    val textKeys = mutableSetOf<String>()
-    val lastTextRecord = records.withIndex().filter { it.value.str("role") == "assistant" && it.value.text().isNotBlank() }
-        .associate { it.value.str("id") to it.index }
-    fun activity(id: String): Int {
-        if (group < 0) { group = rows.size; rows += ActivityRow(id) }
-        return group
+internal val TimelineRow?.checkpoint get() = this is MessageRow && record["compaction"] is JsonObject
+internal val TimelineRow?.compactionStarted get() = this is MessageRow && key.startsWith("compaction-status-") && text.substringBefore('\n') == "started"
+private val TimelineRow.drawer get() = when (this) {
+    // The empty placeholder after a user message has no visible header once the reply arrives.
+    is ActivityRow -> items.isNotEmpty() || (summary.int("count") ?: 0) > 0
+    is MessageRow -> checkpoint || key.startsWith("compaction-status-")
+}
+
+@Composable
+internal fun TimelineGap(previous: TimelineRow?, row: TimelineRow) {
+    // The drawer headers already include their own vertical padding.
+    if (previous != null && row is MessageRow && !row.drawer && (!previous.drawer || row.record.str("role") == "user")) {
+        Spacer(Modifier.height(12.dp))
     }
-    fun add(id: String, item: Record): Pair<Int, Int> {
-        val index = activity(id)
-        val row = rows[index] as ActivityRow
-        rows[index] = row.copy(items = row.items + item)
-        return index to row.items.size
-    }
-    records.forEachIndexed { index, record ->
-        val id = record.str("id").ifEmpty { "message-$index" }
-        when (record.str("role")) {
-            "activity" -> {
-                group = rows.size
-                val items = record.items("activities")
-                rows += ActivityRow(id, record, items, imported = true)
-                items.forEachIndexed { itemIndex, item -> if (item.str("callId").isNotEmpty()) calls[item.str("callId")] = group to itemIndex }
+}
+
+internal fun project(records: List<Record>, offset: Int = 0) = TimelineProjection(offset).update(records)
+
+/** A discussion owns one projection. Only an unchanged prefix of immutable records can be reused. */
+internal class TimelineProjection(private val offset: Int = 0) {
+    private var source = emptyList<Record>()
+    private var snapshot = emptyList<TimelineRow>()
+    private var group = -1
+    private var mode = ""
+    private val calls = mutableMapOf<String, Pair<Int, Int>>()
+    private val textKeys = mutableSetOf<String>()
+    private val lastTextRow = mutableMapOf<String, Int>()
+
+    fun update(records: List<Record>): List<TimelineRow> {
+        if (source === records) return snapshot
+        if (records.size < source.size || source.indices.any { source[it] !== records[it] }) {
+            // A page replacement, a trimmed window or an activity purge invalidates all positions.
+            source = emptyList()
+            snapshot = emptyList()
+            group = -1
+            mode = ""
+            calls.clear()
+            textKeys.clear()
+            lastTextRow.clear()
+        }
+        if (source.size == records.size) return snapshot
+
+        val rows = snapshot.toMutableList()
+        // A late result can target any earlier group. Copy only touched lists, once per batch.
+        val edits = mutableMapOf<Int, MutableList<Record>>()
+        fun edit(index: Int) = edits.getOrPut(index) { (rows[index] as ActivityRow).items.toMutableList() }
+        fun activity(id: String, summary: Record? = null) {
+            if (group >= 0 && summary == null) return
+            group = rows.size
+            val items = summary?.items("activities").orEmpty()
+            rows += ActivityRow(id, summary ?: emptyRecord, items, imported = summary != null, mode = mode)
+            items.forEachIndexed { index, item ->
+                val call = item.str("callId")
+                if (call.isNotEmpty()) calls[call] = group to index
             }
-            "system" -> if (id.startsWith("compaction-status-") || id.startsWith("review-integrated-")) {
-                rows += MessageRow(id, record.text(), record); group = -1
+        }
+        fun add(id: String, item: Record, callId: String? = null) {
+            activity(id)
+            val items = edit(group)
+            items.add(item)
+            if (callId != null) calls[callId] = group to items.lastIndex
+        }
+
+        for (index in source.size until records.size) {
+            val record = records[index]
+            val rawId = record.str("id")
+            val id = rawId.ifEmpty { "message-${offset + index}" }
+            val role = record.str("role")
+            if (record["compaction"] is JsonObject || (role == "system" && id.startsWith("compaction-status-"))) {
+                // Construction and review journals keep the start marker as well as the outcome.
+                if (rows.lastOrNull().compactionStarted) rows.removeAt(rows.lastIndex)
+                rows += MessageRow(id, record.text(), record, mode = mode)
+                group = -1
+                continue
             }
-                "user" -> {
-                mode = record.obj("metadata").str("mode")
-                rows += MessageRow(id, record.text(), record, mode = mode); group = -1
-                if (records.getOrNull(index + 1)?.str("role") != "activity") activity("$id/activity/0")
-            }
-            else -> {
-                if (record.flag("recap") || record["compaction"] is JsonObject) {
-                    rows += MessageRow(id, record.text(), record); group = -1
-                    return@forEachIndexed
+            when (role) {
+                "activity" -> {
+                    // A summary immediately following a user replaces its empty live placeholder.
+                    if (records.getOrNull(index - 1)?.str("role") == "user") rows.removeAt(rows.lastIndex)
+                    activity(id, record)
                 }
-                if (record["objective_plan"] != null && record["objective_plan"] != JsonNull) return@forEachIndexed
-                val parts = record.items("content")
-                val lastText = parts.indexOfLast { it.kind == "text" && it.str("text").isNotBlank() }
-                parts.forEachIndexed { partIndex, part ->
-                    val groupId = "$id/activity/$partIndex"
-                    when (part.kind) {
-                        "text" -> if (part.str("text").isNotBlank()) {
-                            val base = "$id:${record.int("textPart") ?: partIndex}"
-                            // Older daemons omit textPart on each projected fragment.
-                            val key = if (textKeys.add(base)) base else "$base:fragment-$index"
-                            rows += MessageRow(key, part.str("text"), record,
-                                partIndex == lastText && lastTextRecord[record.str("id")] == index, mode)
-                            group = -1
+                "system" -> if (id.startsWith("review-integrated-")) {
+                    rows += MessageRow(id, record.text(), record); group = -1
+                }
+                "user" -> {
+                    mode = record.obj("metadata").str("mode")
+                    rows += MessageRow(id, record.text(), record, mode = mode); group = -1
+                    activity("$id/activity/0")
+                }
+                else -> {
+                    if (role == "assistant" && record.hasVisibleText()) {
+                        lastTextRow.remove(rawId)?.let { previous ->
+                            rows[previous] = (rows[previous] as MessageRow).copy(lastPart = false)
                         }
-                        "reasoning" -> if (part.str("text").isNotBlank()) add(groupId, obj("kind" to "reasoning", "text" to part.str("text")))
-                        "tool_call" -> calls[part.str("callId")] = add(groupId, JsonObject(part + obj("kind" to "tool", "skill_name" to record.obj("user_skill").str("name"))))
-                        "tool_result" -> {
-                            val location = calls[part.str("callId")]
-                            if (location == null) add(groupId, obj("kind" to "tool", "callId" to part.str("callId"), "toolName" to "Tool", "result" to part))
-                            else {
-                                val (rowIndex, itemIndex) = location
-                                val row = rows[rowIndex] as ActivityRow
-                                rows[rowIndex] = row.copy(items = row.items.toMutableList().apply {
-                                    this[itemIndex] = JsonObject(this[itemIndex] + ("result" to part))
-                                })
+                    }
+                    if (record.flag("recap")) {
+                        rows += MessageRow(id, record.text(), record); group = -1
+                        continue
+                    }
+                    if (record["objective_plan"] != null && record["objective_plan"] != JsonNull) continue
+                    val parts = record.items("content")
+                    val lastText = parts.indexOfLast { it.kind == "text" && it.str("text").isNotBlank() }
+                    parts.forEachIndexed { partIndex, part ->
+                        val groupId = "$id/activity/$partIndex"
+                        when (part.kind) {
+                            "text" -> if (part.str("text").isNotBlank()) {
+                                val base = "$id:${record.int("textPart") ?: partIndex}"
+                                // Older daemons omit textPart on each projected fragment.
+                                val key = if (textKeys.add(base)) base else "$base:fragment-${offset + index}"
+                                val last = role == "assistant" && partIndex == lastText
+                                if (last) lastTextRow[rawId] = rows.size
+                                rows += MessageRow(key, part.str("text"), record, last, mode)
+                                group = -1
+                            }
+                            "reasoning" -> if (part.str("text").isNotBlank()) add(groupId, obj("kind" to "reasoning", "text" to part.str("text")))
+                            "tool_call" -> add(groupId, JsonObject(part + obj("kind" to "tool", "skill_name" to record.obj("user_skill").str("name"))), part.str("callId"))
+                            "tool_result" -> {
+                                val location = calls[part.str("callId")]
+                                if (location == null) add(groupId, obj("kind" to "tool", "callId" to part.str("callId"), "toolName" to "Tool", "result" to part))
+                                else {
+                                    val (rowIndex, itemIndex) = location
+                                    val items = edit(rowIndex)
+                                    items[itemIndex] = JsonObject(items[itemIndex] + ("result" to part))
+                                }
                             }
                         }
                     }
-                }
-                if (group >= 0) {
-                    val item = rows[group] as ActivityRow
                     val model = record.obj("model_call")
-                    if (model.isNotEmpty()) {
+                    if (group >= 0 && model.isNotEmpty()) {
+                        val item = rows[group] as ActivityRow
                         val old = item.summary.obj("model_call")
                         val duration = (old.long("duration_ms") ?: 0) + (model.long("duration_ms") ?: 0)
                         val tokens = model.long("output_tokens")?.let { it + (old.long("output_tokens") ?: 0) }
@@ -104,22 +164,58 @@ internal fun project(records: List<Record>): List<TimelineRow> {
                 }
             }
         }
+        for ((index, items) in edits) rows[index] = (rows[index] as ActivityRow).copy(items = items)
+        source = records
+        snapshot = rows
+        return rows
     }
-    return rows
 }
 
 @Composable
-internal fun MessageCard(row: MessageRow, objective: @Composable () -> Unit = {}) {
+internal fun CompactionDrawer(mode: String, row: MessageRow? = null, attempt: String = "", markdown: MarkdownCache? = null) {
+    var expanded by remember(row?.key) { mutableStateOf(false) }
+    val active = row == null
+    TimelineHeader(mode, active, expanded, SlopModeColor, { expanded = !expanded }) {
+        Text("Compaction", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = SlopModeColor)
+        if (active) {
+            InlineHelm(SlopModeColor)
+            if (attempt.isNotBlank()) Text(attempt, style = MaterialTheme.typography.bodySmall, color = SlopModeColor)
+        }
+    }
+    if (expanded) Column(Modifier.fillMaxWidth().padding(start = timelineIndent(mode) + 18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (row == null) Muted("Summarizing earlier messages…")
+        else {
+            Markdown(row.text, markdown)
+            val metadata = row.record.obj("metadata")
+            if (metadata.str("model").isNotBlank()) MessageFooter(metadata)
+        }
+    }
+}
+
+@Composable
+private fun MessageFooter(metadata: Record) {
+    val info = listOf(metadata.str("model"), reasoningLabel(metadata.str("reasoning")), duration(metadata.long("duration_ms")))
+        .filter(String::isNotBlank).joinToString(" · ")
+    if (info.isNotBlank()) Text(info, Modifier.fillMaxWidth().padding(top = 4.dp),
+        textAlign = TextAlign.End, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+        style = MaterialTheme.typography.labelSmall)
+}
+
+@Composable
+internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
-        record.flag("recap") -> Panel { Text("Conversation Recap", color = Lagoon); Markdown(row.text) }
-        record["compaction"] is JsonObject || row.key.startsWith("compaction-status-") ->
-            Panel(color = Ink) { Folding("Compaction", color = Rose) { Markdown(row.text) } }
+        record.flag("recap") -> Panel { Text("Conversation Recap", color = Lagoon); Markdown(row.text, markdown) }
+        row.drawer -> CompactionDrawer(row.mode, row, markdown = markdown)
         row.key.startsWith("review-integrated-") -> Muted("Previous review incorporated")
         record.str("role") == "user" -> {
             val metadata = record.obj("metadata")
-            Panel {
-                MessageAuthor("You", row.mode)
+            Column(Modifier.fillMaxWidth().background(Slate, CompactShape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    MessageAuthor("You", row.mode)
+                    Spacer(Modifier.weight(1f))
+                    actions()
+                }
                 if (row.text.isNotEmpty()) SelectionContainer {
                     val skills = metadata.words("invoked_skills")
                     Text(buildAnnotatedString {
@@ -146,15 +242,12 @@ internal fun MessageCard(row: MessageRow, objective: @Composable () -> Unit = {}
                 record.items("images").forEach { image -> ImageEvidence(image) }
             }
         }
-        else -> Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (record["implementation_plan"] is JsonObject) Muted("Implementation plan")
             else MessageAuthor("Assistant", row.mode)
-            Markdown(row.text)
+            Markdown(row.text, markdown)
             if (row.lastPart) {
-                val metadata = record.obj("metadata")
-                val info = listOf(metadata.str("model"), reasoningLabel(metadata.str("reasoning")), duration(metadata.long("duration_ms")))
-                    .filter(String::isNotBlank).joinToString(" · ")
-                if (info.isNotBlank()) Muted(info)
+                MessageFooter(record.obj("metadata"))
                 objective()
             }
         }
@@ -180,18 +273,19 @@ internal fun ImageEvidence(image: Record) {
 
 @Composable
 internal fun ActivityCard(row: ActivityRow, state: MobileState, controller: MobileController, mutable: Boolean = true,
-                          active: Boolean = false, details: (suspend (String, Int?) -> Record)? = null) {
+                          active: Boolean = false, details: (suspend (String, Int?) -> Record)? = null,
+                          turnStart: kotlin.time.TimeMark? = null) {
     val loader = details ?: if (mutable) controller::activity else null
-    val group = state.groupDetails[row.key] ?: row.summary
-    val loaded = group.items("activities").ifEmpty { row.items }
+    val detail = state.groupDetails[row.key]
+    val group = detail ?: row.summary
+    val loaded = remember(detail, row.items) { detail?.items("activities").orEmpty().ifEmpty { row.items } }
     val count = maxOf(group.int("count") ?: 0, loaded.size)
-    val waiting = active && loaded.any { it.str("toolName") == "wait" && it.obj("result").isEmpty() }
     if (count == 0 && !active) return
-    val metrics = listOf(duration(group.long("duration_ms") ?: group.obj("metadata").long("duration_ms")), throughput(group.obj("model_call")))
-        .filter(String::isNotBlank).joinToString(" · ")
-    val kind = when { "refused" in group.words("kinds") -> Rose; "reasoning" in group.words("kinds") -> Lagoon; else -> Coral }
+    val kinds = remember(group, loaded) { activityKinds(group, loaded) }
     key(state.detailsEpoch.takeIf { row.imported } ?: 0) {
-        Folding(if (active) "Activity · working" else "Activity · $count ${if (count == 1) "entry" else "entries"}", caption = metrics, color = kind) {
+        var expanded by remember(row.key) { mutableStateOf(false) }
+        ActivityHeader(active, expanded, count, kinds, group, turnStart, row.mode) { expanded = !expanded }
+        if (expanded) Column(Modifier.fillMaxWidth().activityBody(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val load = remember(row.key) { LoadState<Record>() }
             val scope = rememberCoroutineScope()
             if (row.imported && group["activities"] == null && count > 0 && loader != null) {
@@ -200,32 +294,38 @@ internal fun ActivityCard(row: ActivityRow, state: MobileState, controller: Mobi
                 Failure(load.error)
                 if (load.error.isNotEmpty()) TextButton(onClick = { scope.launch { load.run { loader(row.key, null) } } }) { Text("Retry") }
             }
-            val items = load.value?.items("activities") ?: loaded
-            val refused = items.filter { it.obj("result").obj("metadata").items("permissions").any { p -> p.str("decision") == "ai_refused" } }
+            val items = remember(load.value, loaded) { load.value?.items("activities") ?: loaded }
+            // Unchanged tools need no new inputs when another result updates this group.
+            val importedGroup = row.key.takeIf { row.imported }
+            val refused = remember(items) {
+                items.filter { it.obj("result").obj("metadata").items("permissions").any { p -> p.str("decision") == "ai_refused" } }
+            }
             if (refused.isNotEmpty()) {
                 Text("Refused tools", color = Rose, style = MaterialTheme.typography.labelLarge)
-                refused.forEachIndexed { index, item -> key(item.str("callId"), index) { RefusalCard(row, item, state, controller, loader, mutable) } }
+                refused.forEachIndexed { index, item -> key(item.str("callId"), index) { RefusalCard(importedGroup, item, state, controller, loader, mutable) } }
                 HorizontalDivider()
                 Muted("History")
             }
-            items.forEachIndexed { index, item -> key(item.str("callId"), index) { ToolItem(row, item, state, loader) } }
+            items.forEachIndexed { index, item -> key(item.str("callId"), index) { ToolItem(importedGroup, item, state, loader) } }
         }
-        if (waiting) {
-            val status = loaded.lastOrNull { it.str("toolName") == "wait" && it.obj("result").isEmpty() }?.obj("arguments")?.str("status").orEmpty().trimEnd('.')
+        if (active) {
+            val status = remember(loaded) {
+                loaded.lastOrNull { it.str("toolName") == "wait" && it.obj("result").isEmpty() }?.obj("arguments")?.str("status").orEmpty().trimEnd('.')
+            }
             if (status.isNotBlank()) Progress(status)
         }
     }
 }
 
 @Composable
-private fun RefusalCard(row: ActivityRow, item: Record, state: MobileState, controller: MobileController,
+private fun RefusalCard(importedGroup: String?, item: Record, state: MobileState, controller: MobileController,
                         loader: (suspend (String, Int?) -> Record)?, canApprove: Boolean) {
     val meta = item.obj("result").obj("metadata")
     val id = meta.str("refused_message_id")
     val approved = state.manualApprovals[id] ?: meta.flag("manually_approved")
     val score = meta.items("permissions").lastOrNull { it.str("decision") == "ai_refused" }?.let(::confidence)
-    Folding("${toolName(item)} · ${score?.let { "Confidence $it" } ?: "Confidence unavailable"}${if (approved) " · Manually approved" else ""}", color = if (approved) Mint else Rose) {
-        val detail = toolDetail(row, item, state, loader)
+    Folding("${toolName(item)} · ${score?.let { "Confidence $it" } ?: "Confidence unavailable"}${if (approved) " · Manually approved" else ""}", color = if (approved) Mint else Rose, compact = true) {
+        val detail = toolDetail(importedGroup, item, state, loader)
         val action = detail?.obj("result")?.obj("metadata")?.obj("refused_action") ?: emptyRecord
         if (detail != null) {
             CodeBlock(pretty(detail.obj("arguments")), "Exact arguments")
@@ -249,37 +349,33 @@ private fun RefusalCard(row: ActivityRow, item: Record, state: MobileState, cont
 }
 
 @Composable
-private fun ToolItem(row: ActivityRow, item: Record, state: MobileState, loader: (suspend (String, Int?) -> Record)?) {
+private fun ToolItem(importedGroup: String?, item: Record, state: MobileState, loader: (suspend (String, Int?) -> Record)?) {
     if (item.str("kind") == "reasoning") {
-        Folding("Reasoning", color = Lagoon) { toolDetail(row, item, state, loader)?.str("text")?.let { Markdown(it) } }
+        Folding("Reasoning", color = Lagoon, compact = true) { toolDetail(importedGroup, item, state, loader)?.str("text")?.let { Markdown(it) } }
         return
     }
-    val tool = item.str("toolName")
     val metadata = item.obj("result").obj("metadata")
-    val arguments = item.obj("arguments")
-    val title = toolName(item)
-    val votes = (metadata.items("permissions") + state.decisions[item.str("callId")].orEmpty()).map(::permissionLabel).filter(String::isNotBlank).distinct()
-    val label = listOf(title, when (tool) {
-        "read", "write", "edit" -> arguments.str("filePath")
-        "glob", "grep" -> arguments.str("pattern")
-        "bash", "bash_prompt", "wait" -> arguments.str("mainCommand")
-        "skill" -> arguments.str("name")
-        else -> arguments.words("filePaths").joinToString()
-    }, when {
-        item.obj("result").isEmpty() -> "Pending"
-        metadata.flag("timedOut") -> "Timed out"
-        metadata.flag("cancelled") -> "Cancelled"
-        item.obj("result").flag("isError") -> "Failed"
-        metadata.int("exit") != null -> "Exit ${metadata.int("exit")}"
-        else -> "Completed"
-    }).filter(String::isNotBlank).joinToString(" · ")
+    val trace = state.decisions[item.str("callId")].orEmpty()
+    val replay = metadata.obj("approved_action").takeIf { it.isNotEmpty() }
+        ?: trace.firstOrNull { item.str("toolName") == "rerun_approved_action" && it.str("decision") == "manually_approved" }
+        ?: emptyRecord
+    val tool = replay.str("tool").ifEmpty { item.str("toolName") }
+    val arguments = replay.obj("arguments").takeIf { it.isNotEmpty() }
+        ?: replay.obj("details").obj("arguments").takeIf { it.isNotEmpty() } ?: item.obj("arguments")
+    val votes = metadata.items("permissions").ifEmpty { item.items("permissions").ifEmpty { trace } }
+    val title = toolTitle(tool, item, arguments, votes)
     if (tool == "read") {
-        Text(label, color = Sand, style = MaterialTheme.typography.bodySmall)
+        ToolHeading(title, Sand, Modifier.heightIn(min = ActivityEntryHeight).padding(horizontal = 8.dp))
         if (item.obj("result").flag("isError")) Failure(renderValue(item.obj("result")["output"]))
         return
     }
-    Folding(label, caption = votes.joinToString(" · "), color = Coral) {
-        val detail = toolDetail(row, item, state, loader) ?: return@Folding
+    val color = when {
+        metadata.str("refused_message_id").isNotEmpty() -> SlopModeColor
+        tool == "skill" || item.flag("skill_script") -> Accepted
+        else -> Coral
+    }
+    Folding(title.prefix.text, color = color, compact = true, header = { ToolHeading(title, color, Modifier.weight(1f)) }) {
+        val detail = toolDetail(importedGroup, item, state, loader) ?: return@Folding
         val args = detail.obj("arguments")
         val result = detail.obj("result")
         val meta = result.obj("metadata")
@@ -288,7 +384,7 @@ private fun ToolItem(row: ActivityRow, item: Record, state: MobileState, loader:
             result.flag("isError") -> Failure(if (meta.items("permissions").any { it.str("decision") == "ai_refused" }) "Action not executed: AI Check refused or was unavailable." else renderValue(result["output"]))
             tool == "write" && args.str("content").isNotEmpty() -> CodeBlock(args.str("content"), args.str("filePath"))
             meta.items("files").isNotEmpty() -> meta.items("files").forEach { file ->
-                Folding(file.str("filePath").ifEmpty { file.str("filepath") }, caption = file.kind.ifEmpty { file.str("type") }) {
+                Folding(file.str("filePath").ifEmpty { file.str("filepath") }, caption = file.kind.ifEmpty { file.str("type") }, compact = true) {
                     CodeBlock(file.str("patch"), "Diff", diff = true)
                 }
             }
@@ -302,29 +398,89 @@ private fun ToolItem(row: ActivityRow, item: Record, state: MobileState, loader:
 }
 
 @Composable
-private fun toolDetail(row: ActivityRow, item: Record, state: MobileState, load: (suspend (String, Int?) -> Record)?): Record? {
+private fun toolDetail(importedGroup: String?, item: Record, state: MobileState, load: (suspend (String, Int?) -> Record)?): Record? {
     val index = item.int("activityIndex")
-    if (!row.imported || index == null || load == null) return item
-    state.itemDetails[row.key to index]?.let { return it }
-    val detail = remember(row.key, index) { LoadState<Record>() }
+    if (importedGroup == null || index == null || load == null) return item
+    state.itemDetails[importedGroup to index]?.let { return it }
+    val detail = remember(importedGroup, index) { LoadState<Record>() }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(row.key, index) { detail.run { load(row.key, index) } }
+    LaunchedEffect(importedGroup, index) { detail.run { load(importedGroup, index) } }
     if (detail.busy) Progress("Loading details…")
     Failure(detail.error)
-    if (detail.error.isNotEmpty()) TextButton(onClick = { scope.launch { detail.run { load(row.key, index) } } }) { Text("Retry details") }
+    if (detail.error.isNotEmpty()) TextButton(onClick = { scope.launch { detail.run { load(importedGroup, index) } } }) { Text("Retry details") }
     return detail.value
 }
 
-private fun permissionLabel(entry: Record): String {
-    val confidence = confidence(entry)
-    return when (entry.str("decision")) {
-        "yes" -> "Allowed"
-        "no" -> "Denied"
-        "always" -> "Always yes"
-        "ai_accepted" -> "Accepted by AI${confidence?.let { " · $it" }.orEmpty()}"
-        "ai_refused" -> "Refused by AI${confidence?.let { " · $it" }.orEmpty()}"
-        "manually_approved" -> "Manually approved"
-        else -> entry.str("decision")
+private val Accepted = Color(0xFF5FC8AC)
+private val shells = setOf("bash", "bash_prompt", "wait")
+internal data class ToolTitle(val prefix: androidx.compose.ui.text.AnnotatedString, val label: String, val exit: Int?)
+
+internal fun toolTitle(tool: String, item: Record, args: Record, votes: List<Record>): ToolTitle {
+    val result = item.obj("result")
+    val meta = result.obj("metadata")
+    val shell = tool in shells
+    val exit = meta.int("exit")?.takeIf { shell && !meta.flag("cancelled") && !meta.flag("timedOut") }
+    val status = when {
+        tool == "read" -> if (result.flag("isError")) "Failed" else ""
+        result.isEmpty() -> "Pending"
+        meta.flag("cancelled") -> if (meta.flag("started")) "Cancelled" else "Not run"
+        (result.flag("isError") && exit == null) || (shell && meta.flag("timedOut")) -> "Failed"
+        else -> "Completed"
+    }
+    val label = when {
+        shell -> args.str("mainCommand")
+        tool == "grep" || tool == "glob" -> args.str("pattern")
+        else -> meta.str("filepath").ifEmpty { args.str("filePath") }.ifEmpty { meta.items("files").singleOrNull()?.str("filePath").orEmpty() }
+    }.replace('\n', ' ').replace('\r', ' ').trim()
+    val permissions = votes.mapNotNull { vote ->
+        val decision = vote.str("decision")
+        val score = (vote["confidence"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it in 0.0..1.0 }?.let {
+            (kotlin.math.round(it * 1e11) / 1e9).toString().removeSuffix(".0") + "%"
+        }
+        val text = when (decision) {
+            "ai_accepted", "ai_refused" -> "AI" + score?.let { " $it" }.orEmpty()
+            "yes", "no", "always", "manually_approved" -> (if (decision == "no") "Human Refused" else "Human") + score?.let { " (AI $it)" }.orEmpty()
+            else -> return@mapNotNull null
+        }
+        text to if (decision == "no" || decision == "ai_refused") SlopModeColor else Accepted
+    }.distinct()
+    val prefix = buildAnnotatedString {
+        val server = meta.str("mcp_server").ifEmpty { item.str("mcp_server") }
+        val name = meta.str("mcp_tool").ifEmpty { item.str("mcp_tool") }
+        append(when {
+            server.isNotEmpty() && name.isNotEmpty() -> "mcp • $server • $name"
+            tool.startsWith("mcp_") -> "mcp"
+            else -> tool
+        })
+        if (tool == "skill") args.str("name").ifEmpty { item.str("skill_name") }.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+        for ((text, color) in permissions) {
+            append(" • ")
+            withStyle(SpanStyle(color = color)) { append(text) }
+        }
+        if (status.isNotEmpty()) {
+            append(if (permissions.isEmpty()) " · " else " • ")
+            val color = when (status) { "Completed" -> Accepted; "Failed" -> SlopModeColor; else -> Color.Unspecified }
+            withStyle(SpanStyle(color = color)) { append(status) }
+        }
+    }
+    val separator = if (tool in listOf("read", "write", "edit", "apply_patch")) " · " else " • "
+    return ToolTitle(prefix, if (label.isEmpty()) "" else separator + label, exit)
+}
+
+@Composable
+private fun ToolHeading(title: ToolTitle, color: Color, modifier: Modifier) {
+    ProvideTextStyle(MaterialTheme.typography.bodySmall) {
+        Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically) {
+                Text(title.prefix, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (title.label.isNotEmpty()) Text(title.label, color = SosColors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            title.exit?.let { exit ->
+                Text(" · ", color = color)
+                Text("Exit code $exit", color = if (exit == 0) Accepted else SlopModeColor, maxLines = 1)
+            }
+        }
     }
 }
 
@@ -344,7 +500,7 @@ internal fun renderValue(value: JsonElement?): String = when (value) {
     else -> Json { prettyPrint = true }.encodeToString(JsonElement.serializer(), value)
 }
 internal fun pretty(value: Record) = renderValue(value)
-internal fun reasoningLabel(level: String) = if (level == "none") "No reasoning" else level
+internal fun reasoningLabel(level: String) = if (level == "none") "No reasoning" else level.replaceFirstChar { it.uppercase() }
 internal fun duration(ms: Long?): String {
     if (ms == null) return ""
     val sec = ms / 1_000
@@ -353,7 +509,8 @@ internal fun duration(ms: Long?): String {
 internal fun throughput(model: Record): String {
     val tokens = model.long("output_tokens") ?: return ""
     val ms = model.long("duration_ms")?.takeIf { it > 0 } ?: return ""
-    return "${(tokens * 1_000.0 / ms).roundToInt()} tok/s"
+    val tenths = (tokens * 10_000.0 / ms).roundToInt()
+    return "${tenths / 10}.${tenths % 10} tok/s"
 }
 
 @Composable

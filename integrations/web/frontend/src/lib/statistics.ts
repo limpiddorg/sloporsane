@@ -19,6 +19,6 @@ export function statistics(duration: unknown, model: Payload | null | undefined)
     parts.push(seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`);
   }
   if (typeof model?.output_tokens === 'number' && model.output_tokens >= 0 && model.duration_ms > 0)
-    parts.push(`${(model.output_tokens * 1000 / model.duration_ms).toFixed(1)} tokens/s`);
+    parts.push(`${(model.output_tokens * 1000 / model.duration_ms).toFixed(1)} tok/s`);
   return parts.join(' · ');
 }

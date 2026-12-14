@@ -3,33 +3,57 @@
 package org.limpidd.sos.mobile
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.onFocusedBoundsChanged
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 
 internal enum class Screen(val title: String) {
-    HOME("Discussion"), CONNECTIONS("Daemon connections"),
+    HOME("Discussion"),
     PROVIDERS("Providers"), MODELS("Model & reasoning"), PERMISSIONS("Permissions"), MCPS("MCP servers"),
     WORKTREES("Worktrees"), SKILLS("Skills"), BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),
 }
 
 @Composable
 internal fun MobileApp(controller: MobileController) {
-    val state by controller.state.collectAsState()
+    val live = controller.state.collectAsState()
+    // Only the composer reads the draft, and only the discussion reads incoming records.
+    val draft by remember(live) { derivedStateOf(structuralEqualityPolicy()) { live.value.draft } }
+    val records by remember(live) { derivedStateOf(structuralEqualityPolicy()) { live.value.records } }
+    val state by remember(live) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            live.value.copy(draft = Draft(), records = emptyList(), sessionActivity = emptyRecord, catalogRevision = 0, catalogUpdate = null)
+        }
+    }
+    val drawerState by remember(live) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            live.value.copy(draft = Draft(), records = emptyList(), page = emptyRecord, groupDetails = emptyMap(), itemDetails = emptyMap())
+        }
+    }
     var screen by remember { mutableStateOf(Screen.HOME) }
     var confirm by remember { mutableStateOf<ActionConfirmation?>(null) }
     var sideText by remember { mutableStateOf("") }
@@ -40,32 +64,38 @@ internal fun MobileApp(controller: MobileController) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    val drawerVisible = drawer.currentValue != DrawerValue.Closed || drawer.targetValue != DrawerValue.Closed
-    fun closeDrawer() { scope.launch { drawer.close() } }
+    val drawerVisible by remember(drawer) {
+        derivedStateOf { drawer.currentValue != DrawerValue.Closed || drawer.targetValue != DrawerValue.Closed }
+    }
+    var showDaemons by remember { mutableStateOf(false) }
+    fun closeDrawer() { showDaemons = false; scope.launch { drawer.close() } }
     fun openDrawer() { focus.clearFocus(); scope.launch { drawer.open() } }
     fun go(page: Screen) { controller.clearError(); screen = page }
     fun home() { go(Screen.HOME) }
-    fun openDaemon() { closeDrawer(); go(Screen.CONNECTIONS) }
+    fun openDaemon() { openDrawer(); showDaemons = true }
     fun openNew() {
         if (!state.connected && state.sessionId.isEmpty() && state.unavailableSession.isEmpty()) closeDrawer()
         else controller.task { controller.freshSession(); closeDrawer() }
     }
     fun openSession(session: Record) {
+        val current = controller.state.value
         val id = session.str("id")
-        if (id == state.discussionId || id == state.sessionId) {
+        if (id == current.discussionId || id == current.sessionId) {
             closeDrawer()
             return
         }
-        val endpoint = state.endpoint
+        val endpoint = current.endpoint
         val attach: () -> Unit = {
             controller.task {
                 require(controller.state.value.endpoint == endpoint) { "The daemon connection changed. Choose a session again." }
-                controller.attach(id)
                 closeDrawer()
+                controller.attach(id)
             }
         }
-        if (state.busy) confirm = ActionConfirmation("Switch conversations?", "Queued messages stay as a draft. Switching does not explicitly stop the current turn.", "Switch", attach)
-        else attach()
+        if (current.needsSwitchConfirmation) {
+            confirm = ActionConfirmation("Switch conversations?",
+                "Unsent messages stay with this conversation as a draft. Switching does not cancel the current turn.", "Switch", attach)
+        } else attach()
     }
     fun turnNavigation(redo: Boolean) {
         val name = if (redo) "Redo" else "Undo"
@@ -78,7 +108,7 @@ internal fun MobileApp(controller: MobileController) {
         val first = trimmed.takeWhile { !it.isWhitespace() }
         if (first !in nativeCommands) return false
         if (first != "/btw" && first != trimmed) { controller.error("This action does not accept arguments."); return true }
-        if (state.draft.images.isNotEmpty()) { controller.error("Remove the attachments before running a command, or use Actions to keep the draft."); return true }
+        if (live.value.draft.images.isNotEmpty()) { controller.error("Remove the attachments before running a command, or use Actions to keep the draft."); return true }
         controller.editDraft("")
         when (first) {
             "/daemon" -> openDaemon()
@@ -106,57 +136,79 @@ internal fun MobileApp(controller: MobileController) {
         LaunchedEffect(screen) { if (screen != Screen.BTW) { sideId = ""; sideText = "" } }
         PlatformBack(screen != Screen.HOME || drawerVisible) { if (drawerVisible) closeDrawer() else home() }
         LaunchedEffect(screen, drawerVisible) {
+            if (!drawerVisible) showDaemons = false
             controller.discussionVisible(screen == Screen.HOME && !drawerVisible)
         }
+        var root by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        var focused by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        var modeButton by remember { mutableStateOf<LayoutCoordinates?>(null) }
         ModalNavigationDrawer(
+            modifier = Modifier.onGloballyPositioned { root = it }.onFocusedBoundsChanged { focused = it }
+                .pointerInput(focus) {
+                    // Observe taps before children handle them, without consuming clicks or drags.
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val field = focused?.takeIf { it.isAttached } ?: return@awaitEachGesture
+                        val point = root?.localToRoot(down.position) ?: return@awaitEachGesture
+                        if (point in field.boundsInRoot()) return@awaitEachGesture
+                        if (drawer.isClosed && modeButton?.let { it.isAttached && point in it.boundsInRoot() } == true) return@awaitEachGesture
+                        while (true) {
+                            val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                            if (!change.pressed) {
+                                if (focused === field) focus.clearFocus()
+                                break
+                            }
+                        }
+                    }
+                },
             drawerState = drawer,
             gesturesEnabled = screen == Screen.HOME && drawerVisible,
             drawerContent = {
-                ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.background, drawerShape = SosShapes.extraSmall) {
-                    ConversationsDrawer(drawer.targetValue == DrawerValue.Open, state, controller, ::openDaemon, ::openNew, ::openSession)
+                ModalDrawerSheet(modifier = Modifier.graphicsLayer(), drawerContainerColor = MaterialTheme.colorScheme.background, drawerShape = SosShapes.extraSmall) {
+                    ConversationsDrawer(drawerVisible, drawer.isOpen, drawerState, controller,
+                        showDaemons, { showDaemons = it }, ::closeDrawer, ::openNew, ::openSession) { page -> closeDrawer(); go(page) }
                 }
             },
             scrimColor = Color.Black.copy(alpha = 0.55f),
         ) {
             val background = MaterialTheme.colorScheme.background
             val discussion = screen == Screen.HOME && !(state.implementationView && state.constructing)
+            val settingsPage = screen == Screen.MCPS || screen == Screen.PERMISSIONS || screen == Screen.PROVIDERS
             Scaffold(
-                containerColor = if (discussion) WorkspaceBottom else background,
+                // Material's closed drawer can snap back on a slow rightward drag. Handle opening
+                // on the content, after horizontal code scrollers, and leave dismissal to the sheet.
+                modifier = if (screen != Screen.HOME || drawerVisible) Modifier else Modifier.pointerInput(focus) {
+                    val threshold = 64.dp.toPx()
+                    var distance = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { distance = 0f },
+                        onDragEnd = { if (distance >= threshold) openDrawer() },
+                    ) { _, delta -> distance += delta }
+                },
+                containerColor = background,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                contentWindowInsets = WindowInsets.safeDrawing,
+                contentWindowInsets = if (discussion) WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                    else WindowInsets.safeDrawing,
                 topBar = {
-                    val conversationTitle = state.session.str("title").ifBlank {
-                        when {
-                            state.unavailableSession.isNotEmpty() -> "Conversation not attached"
-                            state.implementationView -> "Implementation planning"
-                            state.sessionId.isNotEmpty() -> "Untitled conversation"
-                            else -> ""
-                        }
-                    }
-                    TopAppBar(
+                    if (!discussion) TopAppBar(
                         title = {
                             if (screen != Screen.HOME) Text(screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         },
                         navigationIcon = {
-                            if (screen != Screen.HOME) TextButton(onClick = ::home) { Text("Back") }
-                            else if (conversationTitle.isEmpty()) ConversationMenu(::openDrawer)
-                            else Row(Modifier.fillMaxWidth(0.6f), verticalAlignment = Alignment.CenterVertically) {
-                                LeadingEllipsisText(conversationTitle, Modifier.weight(1f, fill = false),
-                                    style = MaterialTheme.typography.labelLarge)
-                                ConversationMenu(::openDrawer)
-                            }
+                            if (settingsPage) IconButton(onClick = ::home, modifier = Modifier.semantics { contentDescription = "Back" }) {
+                                ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
+                            } else if (screen != Screen.HOME) TextButton(onClick = ::home) { Text("Back") }
+                            else ConversationMenu(::openDrawer)
                         },
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     )
                 },
             ) { padding ->
-                Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().background(background)) {
+                val frame = if (settingsPage) Modifier.fillMaxWidth().wrapContentWidth().widthIn(max = 600.dp) else Modifier
+                Column(frame.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().clipToBounds()) {
                     if (state.failure.isNotEmpty() && !drawerVisible) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { Failure(state.failure, controller::clearError) }
                     if (state.notice.isNotEmpty()) Box(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) { Muted(state.notice) }
-                    if (state.connecting && screen != Screen.CONNECTIONS) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) { Progress(state.connectionLabel) }
-                        TextButton(onClick = controller::cancelConnect) { Text("Stop retrying") }
-                    }
                     if ((state.permission.isNotEmpty() || state.question.isNotEmpty()) && !state.historyBusy) HumanRequests(state, controller)
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         when (screen) {
@@ -165,14 +217,18 @@ internal fun MobileApp(controller: MobileController) {
                                     ImplementationScreen(state, controller, onParent = { go(Screen.PARENT) }, onSettings = ::go)
                                 }
                             } else {
+                                // The font and glyph order are independent of the selected conversation.
+                                val waveAtlas = rememberWaveAtlas()
                                 saveableScreenState.SaveableStateProvider("discussion:${state.endpoint}:${state.sessionId}") {
                                     DiscussionScreen(state, controller, ::invoke, onParent = { go(Screen.PARENT) }, onSide = { id -> sideId = id; go(Screen.BTW) },
                                         onPickSkills = { go(Screen.SKILLS) }, onConnect = ::openDaemon, onSessions = ::openDrawer, incomingSkill = insertSkill,
                                         consumeSkill = { insertSkill = "" }, locate = locate, consumeLocate = { locate = null },
-                                        animateWaves = !drawerVisible)
+                                        animateWaves = !drawerVisible && !state.connecting && !state.restoring && state.connectionError.isEmpty(),
+                                        waveAtlas = waveAtlas,
+                                        currentDraft = { draft }, currentRecords = { records }, onWorktrees = { go(Screen.WORKTREES) },
+                                        modeModifier = Modifier.onGloballyPositioned { modeButton = it })
                                 }
                             }
-                            Screen.CONNECTIONS -> ConnectionsScreen(state, controller, ::home)
                             Screen.PROVIDERS -> ProvidersScreen(state, controller, ::home)
                             Screen.MODELS -> ModelsScreen(state, controller, ::home)
                             Screen.PERMISSIONS -> PoliciesScreen(state, controller, ::home)
@@ -190,18 +246,61 @@ internal fun MobileApp(controller: MobileController) {
             }
         }
         confirm?.let { action -> Confirm(action.title, action.body, action.accept, { confirm = null }, action.run) }
+        if ((state.connecting && !state.connectingInEditor) || state.restoring || state.connectionError.isNotEmpty()) {
+            ConnectionDialog(state, controller) { home(); openDaemon() }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionDialog(state: MobileState, controller: MobileController, select: () -> Unit) {
+    val pending = state.connecting || state.restoring
+    var visible by remember { mutableStateOf(!pending) }
+    LaunchedEffect(pending) {
+        if (pending && !visible) kotlinx.coroutines.delay(150)
+        visible = true
+    }
+    if (!visible && pending) return
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    androidx.compose.ui.window.Dialog(onDismissRequest = {
+        if (!pending) controller.dismissConnectionError()
+    }, properties = DialogProperties(dismissOnClickOutside = false)) {
+        Surface(shape = CompactShape, color = WorkspaceBottom, contentColor = MaterialTheme.colorScheme.onSurface) {
+            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                InlineHelm(secondary, Modifier.size(50.dp), spinning = pending)
+                Text(when {
+                    state.restoring -> "Restoring your conversation"
+                    state.connecting && !state.waitingToReconnect -> state.connectionLabel
+                    state.connecting -> "Connecting to your daemon"
+                    else -> "Connection lost"
+                }, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
+                if (!pending) {
+                    Text(state.connectionError, color = secondary, textAlign = TextAlign.Center)
+                    Button(onClick = controller::retry, modifier = Modifier.fillMaxWidth(), shape = CompactShape) { Text("Retry") }
+                    OutlinedButton(onClick = { controller.dismissConnectionError(); select() },
+                        modifier = Modifier.fillMaxWidth(), shape = CompactShape) { Text("Select or add a daemon") }
+                } else if (state.connecting) {
+                    if (state.waitingToReconnect) {
+                        Text(state.connectionLabel, color = secondary)
+                        Button(onClick = controller::retry, modifier = Modifier.fillMaxWidth(), shape = CompactShape) { Text("Retry now") }
+                    }
+                    TextButton(onClick = controller::cancelConnect) { Text("Cancel") }
+                }
+            }
+        }
     }
 }
 
 internal data class ActionConfirmation(val title: String, val body: String, val accept: String, val run: () -> Unit)
 
 @Composable
-private fun ConversationMenu(open: () -> Unit) {
-    val color = LocalContentColor.current
+internal fun ConversationMenu(open: () -> Unit) {
+    val color = MaterialTheme.colorScheme.onSurface
     IconButton(onClick = open, modifier = Modifier.semantics { contentDescription = "Open conversations" }) {
-        Canvas(Modifier.size(20.dp)) {
-            for (height in listOf(5.dp, 10.dp, 15.dp)) {
-                drawLine(color, Offset(3.dp.toPx(), height.toPx()), Offset(17.dp.toPx(), height.toPx()), 1.5.dp.toPx(), StrokeCap.Round)
+        Canvas(Modifier.size(24.dp)) {
+            for (height in listOf(6.dp, 12.dp, 18.dp)) {
+                drawLine(color, Offset(3.dp.toPx(), height.toPx()), Offset(21.dp.toPx(), height.toPx()), 2.dp.toPx(), StrokeCap.Round)
             }
         }
     }

@@ -1,123 +1,320 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.painterResource
 import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.logomark_white
 
 @Composable
-internal fun ConnectionsScreen(state: MobileState, controller: MobileController, home: () -> Unit) {
-    var editing by remember { mutableStateOf<Endpoint?>(null) }
-    var removing by remember { mutableStateOf<Endpoint?>(null) }
-    fun connect(name: String, url: String, token: String) {
-        controller.connect(name, url, token) { editing = null; home() }
-    }
-    ScreenColumn {
-        Muted("The daemon stores your sessions and runs tools on its host. This app does not start a local daemon.")
-        if (state.connecting) {
-            Progress(state.connectionLabel)
-            TextButton(onClick = controller::cancelConnect) { Text("Cancel connection") }
-        }
-        if (state.endpoints.saved.isEmpty()) Muted("No daemons saved yet.")
-        for (endpoint in state.endpoints.saved.sortedBy { it.name.lowercase() }) key(endpoint.url) {
-            val active = state.connected && state.endpoint == endpoint.url
-            Panel {
-                Section(endpoint.name, endpoint.url)
-                if (active) Text("Connected", color = Mint)
-                FlowActions {
-                    if (active) OutlinedButton(onClick = { controller.disconnect() }) { Text("Disconnect") }
-                    else Button(onClick = { connect(endpoint.name, endpoint.url, "") }, enabled = !state.connecting) { Text("Connect") }
-                    TextButton(onClick = { editing = endpoint }, enabled = !state.connecting) { Text("Edit") }
-                    TextButton(onClick = { removing = endpoint }, enabled = !state.connecting) { Text("Delete", color = Rose) }
-                }
+private fun ConnectionMode(portal: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().background(WorkspaceBottom, CompactShape).padding(3.dp).selectableGroup()) {
+        for (mode in listOf(true, false)) {
+            val selected = mode == portal
+            Box(Modifier.weight(1f).clip(CompactShape)
+                .then(if (selected) Modifier.background(SelectedSurface) else Modifier)
+                .selectable(selected, enabled = enabled, role = Role.Tab) { if (!selected) change(mode) }
+                .heightIn(min = 42.dp), contentAlignment = Alignment.Center) {
+                Text(if (mode) "Via portal" else "Direct", style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        }
-        Button(onClick = { editing = Endpoint("", "") }, enabled = !state.connecting) { Text("Add remote daemon") }
-    }
-    editing?.let { endpoint ->
-        var name by remember(endpoint) { mutableStateOf(endpoint.name) }
-        var url by remember(endpoint) { mutableStateOf(endpoint.url) }
-        var token by remember(endpoint) { mutableStateOf("") }
-        val existing = endpoint.url.isNotEmpty()
-        AlertDialog(onDismissRequest = { if (!state.connecting) editing = null }, title = { Text(if (existing) "Edit connection" else "Add remote daemon") }, text = {
-            Column(Modifier.heightIn(max = 410.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Field("Connection name", name, { name = it })
-                // The URL is the credential identity; a different server is a different profile.
-                if (existing) Muted(endpoint.url) else Field("Daemon URL", url, { url = it })
-                Field(if (existing) "New token (optional)" else "Daemon token", token, { token = it }, secret = true)
-                Muted("The token is stored separately from the connection profile after a successful handshake.")
-                if (state.connecting) Progress("Connecting…")
-                Failure(state.failure)
-            }
-        }, confirmButton = {
-            Button(onClick = { val entered = token; token = ""; connect(name, url, entered) }, enabled = !state.connecting && name.isNotBlank() && url.isNotBlank() && (existing || token.isNotBlank())) { Text("Save and connect") }
-        }, dismissButton = {
-            TextButton(onClick = { if (state.connecting) controller.cancelConnect() else editing = null }) { Text("Cancel") }
-        })
-    }
-    removing?.let { endpoint ->
-        Confirm("Delete ${endpoint.name}?", "Remove the saved profile and token from this device. Sessions and active remote work are not deleted.", "Delete", { removing = null }) {
-            controller.disconnect(remove = endpoint.url)
         }
     }
 }
 
 @Composable
-internal fun ConversationsDrawer(open: Boolean, state: MobileState, controller: MobileController,
-                                 daemon: () -> Unit, fresh: () -> Unit, select: (Record) -> Unit) {
-    val listing = remember(state.endpoint) { LoadState<Record>() }
-    val scope = rememberCoroutineScope()
-    suspend fun refresh() = listing.run { controller.ask("session.list") }
-    LaunchedEffect(open, state.endpoint, state.connected) { if (open && state.connected) refresh() }
+internal fun ConnectionEditor(endpoint: Endpoint, state: MobileState, controller: MobileController,
+                              close: () -> Unit, connected: () -> Unit) {
+    val existing = endpoint.url.isNotEmpty()
+    val busy = state.connecting
+    var viaPortal by remember(endpoint) { mutableStateOf(!existing || endpoint.portal != null) }
+    var name by remember(endpoint) { mutableStateOf(endpoint.directName) }
+    var daemon by remember(endpoint) { mutableStateOf(endpoint.url) }
+    var portal by remember(endpoint) { mutableStateOf(endpoint.portal?.origin.orEmpty()) }
+    var username by remember(endpoint) { mutableStateOf(endpoint.portal?.username.orEmpty()) }
+    var secret by remember(endpoint) { mutableStateOf("") }
+    val addressKeyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false)
+    val complete = if (viaPortal) portal.isNotBlank() && username.isNotBlank() && secret.isNotEmpty()
+        else name.isNotBlank() && daemon.isNotBlank() && (existing || secret.isNotBlank())
+    fun submit() {
+        val entered = secret
+        secret = ""
+        if (viaPortal) controller.signIn(portal, username, entered, endpoint.takeIf { existing }, connected)
+        else controller.select(endpoint.copy(directName = name, url = daemon), entered, inEditor = true, onConnected = connected)
+    }
+    AlertDialog(onDismissRequest = { if (!busy) close() }, containerColor = MaterialTheme.colorScheme.background,
+        title = { Text(when {
+            !existing -> "Add daemon"
+            viaPortal -> "Portal connection"
+            else -> "Edit connection"
+        }) }, text = {
+            val resize = if (LocalReducedMotion.current) Modifier else Modifier.animateContentSize()
+            Column(Modifier.heightIn(max = 410.dp).verticalScrollCompat().then(resize), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!existing) ConnectionMode(viaPortal, !busy) { viaPortal = it; secret = ""; controller.clearError() }
+                if (viaPortal) {
+                    if (existing) {
+                        Text(endpoint.name, style = MaterialTheme.typography.titleMedium)
+                        Muted(portal)
+                    } else {
+                        Field("Portal URL", portal, { portal = it }, enabled = !busy, keyboardOptions = addressKeyboard)
+                        Field("Username", username, { username = it }, enabled = !busy, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
+                    }
+                    Field(if (existing) "Password (to sign in again)" else "Password", secret, { secret = it }, secret = true, enabled = !busy)
+                } else {
+                    Field("Connection name", name, { name = it }, enabled = !busy)
+                    if (existing) Muted(daemon) else Field("Daemon URL", daemon, { daemon = it }, enabled = !busy, keyboardOptions = addressKeyboard)
+                    Field(if (existing) "New token (optional)" else "Daemon token", secret, { secret = it }, secret = true, enabled = !busy)
+                }
+                if (existing && state.connected && state.endpoint == endpoint.id) {
+                    TextButton(onClick = { close(); controller.disconnect(deselect = true) }, enabled = !busy) { Text("Disconnect") }
+                }
+                Failure(state.failure)
+            }
+        }, confirmButton = {
+            Button(onClick = ::submit, enabled = !busy && complete,
+                colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink)) {
+                if (busy) {
+                    InlineHelm(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(18.dp), spinning = true)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(when {
+                    busy -> state.connectionLabel
+                    viaPortal -> "Sign in"
+                    existing -> "Save and connect"
+                    else -> "Connect"
+                })
+            }
+        }, dismissButton = {
+            TextButton(onClick = { if (busy) controller.cancelConnect() else close() }) { Text("Cancel") }
+        })
+}
+
+@Composable
+private fun ConnectionLabel(name: String, subtitle: String?, modifier: Modifier) {
+    Column(modifier) {
+        Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (subtitle != null) Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun DaemonSelector(state: MobileState, controller: MobileController, expanded: Boolean,
+                           expand: (Boolean) -> Unit, connected: () -> Unit) {
+    var editing by remember { mutableStateOf<Endpoint?>(null) }
+    var removing by remember { mutableStateOf<Endpoint?>(null) }
+    LaunchedEffect(expanded) { if (expanded) editing = null }
+    val selected = state.endpoints.saved.find { it.id == state.endpoint }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val width = maxWidth
+        Button(onClick = { expand(true) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .semantics { stateDescription = state.connectionLabel }, shape = CompactShape,
+            colors = ButtonDefaults.buttonColors(containerColor = WorkspaceBottom, contentColor = MaterialTheme.colorScheme.onSurface),
+            contentPadding = PaddingValues(horizontal = 12.dp)) {
+            DaemonIcon()
+            Spacer(Modifier.width(10.dp))
+            ConnectionLabel(selected?.name ?: if (state.endpoints.saved.isEmpty()) "Daemon" else "None",
+                selected?.portal?.address, Modifier.weight(1f))
+            Chevron(MaterialTheme.colorScheme.onSurfaceVariant, if (expanded) 180f else 0f)
+        }
+        DropdownMenu(expanded, { expand(false) }, modifier = Modifier.width(width).heightIn(max = 320.dp),
+            shape = CompactShape, containerColor = WorkspaceBottom) {
+            DropdownMenuItem(text = { Text("Add daemon") }, leadingIcon = { Text("+") }, enabled = !state.connecting,
+                onClick = { expand(false); controller.clearError(); editing = Endpoint("", "") })
+            if (state.endpoints.saved.isNotEmpty()) HorizontalDivider()
+            // Successful connections move their profile to the end of the saved list.
+            for (endpoint in state.endpoints.saved.asReversed()) key(endpoint.id) {
+                val active = state.connected && endpoint.id == state.endpoint
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).heightIn(min = 48.dp).combinedClickable(
+                        enabled = !state.connecting, onLongClickLabel = if (endpoint.portal == null) "Edit connection" else "Portal connection",
+                        onLongClick = { expand(false); controller.clearError(); editing = endpoint },
+                        onClick = {
+                            expand(false)
+                            if (active) controller.disconnect(deselect = true)
+                            else controller.select(endpoint, onConnected = connected)
+                        }).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ConnectionLabel(endpoint.name, endpoint.portal?.address ?: "Direct connection",
+                            Modifier.weight(1f).padding(vertical = 6.dp))
+                        if (active) Text("✓")
+                    }
+                    IconButton(onClick = { expand(false); removing = endpoint }, enabled = !state.connecting,
+                        modifier = Modifier.semantics { contentDescription = "Remove daemon: ${endpoint.label}" }) { TrashIcon() }
+                }
+            }
+        }
+    }
+    editing?.let { endpoint ->
+        ConnectionEditor(endpoint, state, controller, { editing = null; controller.clearError() }) { editing = null; connected() }
+    }
+    removing?.let { endpoint ->
+        val message = if (endpoint.portal == null) "Remove this profile and its token from this device?"
+            else "Remove this profile and request revocation of this device’s portal access?"
+        Confirm("Remove ${endpoint.label}?", "$message Remote conversations and running tasks will be kept.",
+            "Remove", { removing = null }) {
+            controller.disconnect(remove = endpoint.id)
+        }
+    }
+}
+
+@Composable
+internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileState, controller: MobileController,
+                                 showDaemons: Boolean, expandDaemons: (Boolean) -> Unit, connected: () -> Unit,
+                                 fresh: () -> Unit, select: (Record) -> Unit, settings: (Screen) -> Unit) {
+    val listing = remember(state.endpoint, state.connected) { LoadState<ConversationIndex>() }
+    val endpoint = state.endpoints.saved.find { it.id == state.endpoint }
+    val watch = state.info.flag("session_watch")
+    var query by remember(state.endpoint) { mutableStateOf("") }
+    val pins = endpoint?.pins.orEmpty()
+    var limit by remember(listing, query) { mutableIntStateOf(ConversationBatchSize) }
+    var page by remember(listing) { mutableStateOf<ConversationPage?>(null) }
+    var revision by remember { mutableIntStateOf(0) }
+    var editing by remember(listing, open) { mutableStateOf<Record?>(null) }
+    var deleting by remember(listing, open) { mutableStateOf<Record?>(null) }
+    var saving by remember(listing) { mutableStateOf(false) }
+    // Overlap the request and indexing with the slide, but don't lay out new rows until it settles.
+    if (visible && state.connected) {
+        val revisionAtOpen = remember(listing, watch, revision) { state.catalogRevision }
+        DisposableEffect(listing, watch) { onDispose { if (watch) controller.stopWatchingSessions() } }
+        LaunchedEffect(listing, watch, revision, state.catalogRevision) {
+            listing.run {
+                // Subscribe on open, then reuse pushed catalogs instead of downloading them twice.
+                val pushed = state.catalogUpdate.takeIf { state.catalogRevision != revisionAtOpen }
+                val response = pushed ?: if (watch) controller.ask("session.list", "watch" to true) else controller.ask("session.list")
+                val previous = listing.value
+                withContext(Dispatchers.Default) {
+                    val sessions = response.items("sessions")
+                    if (previous != null && previous.sessions == sessions) previous else ConversationIndex(sessions)
+                }
+            }
+        }
+    }
+    // Keep the prepared page across close/open. Only a changed catalog, search or pin set invalidates it.
+    listing.value?.let { index ->
+        val selection = remember(index, query, pins) { index.Selection(query, pins) }
+        if (open) LaunchedEffect(selection, limit) {
+            val count = limit
+            page = withContext(Dispatchers.Default) { selection.page(count) }
+        }
+    }
+    fun change(action: suspend () -> Unit) {
+        saving = true
+        controller.task {
+            try { action(); if (!watch) revision++ } finally { saving = false }
+        }
+    }
     val canStartNew = !state.busy && !state.historyBusy && if (state.connected) {
         state.canCompose || state.unavailableSession.isNotEmpty()
     } else state.sessionId.isEmpty() && state.unavailableSession.isEmpty()
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween) {
-            Image(painterResource(Res.drawable.logomark_white), contentDescription = "SOS", modifier = Modifier.size(52.dp, 24.dp))
-            TextButton(onClick = daemon, shape = CompactShape) { Text("Daemon") }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Image(painterResource(Res.drawable.logomark_white), contentDescription = "SOS",
+                modifier = Modifier.padding(start = 12.dp).size(52.dp, 24.dp))
+            var showing by remember(open) { mutableStateOf(false) }
+            IconButton(onClick = { showing = true }, modifier = Modifier.semantics { contentDescription = "Settings" }) {
+                ChatIcon.Settings.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(21.dp))
+            }
+            if (showing) SettingsSheet(state, { showing = false }, settings)
         }
-        val name = state.endpoints.saved.firstOrNull { it.url == state.endpoint }?.name
-        if (state.connected && name != null) Muted(name, Modifier.padding(horizontal = 12.dp))
-        TextButton(onClick = fresh, modifier = Modifier.fillMaxWidth(), enabled = canStartNew, shape = CompactShape) {
-            Text("New", Modifier.weight(1f))
+        DaemonSelector(state, controller, open && showDaemons, expandDaemons, connected)
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+        TextButton(onClick = fresh, modifier = Modifier.fillMaxWidth(), enabled = canStartNew && !saving,
+            shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
+            NewChatIcon()
+            Text("New chat", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
         }
         if (open) Failure(state.failure, controller::clearError)
-        if (state.historyBusy) Progress("Opening conversation…")
-        else if (listing.busy) Progress("Loading conversations…")
+        if (open && listing.busy && listing.value == null) Progress("Loading conversations…")
         if (state.connected && listing.error.isNotEmpty()) {
             Failure(listing.error)
-            TextButton(onClick = { scope.launch { refresh() } }, enabled = !listing.busy) { Text("Retry") }
+            TextButton(onClick = { revision++ }, enabled = !listing.busy) { Text("Retry") }
         }
-        val sessions = remember(listing.value) {
-            listing.value?.items("sessions").orEmpty().sortedByDescending { it.long("updatedAt") ?: it.long("createdAt") ?: 0L }
-        }
-        Muted("Recents", Modifier.padding(start = 12.dp, top = 8.dp))
-        when {
-            !state.connected -> Muted("Connect a daemon to see conversations.")
-            listing.value != null && sessions.isEmpty() -> Muted("No conversations yet.")
-            else -> LazyColumn(Modifier.weight(1f)) {
-                items(sessions, key = { it.str("id") }) { item ->
-                    NavigationDrawerItem(
-                        label = { Text(item.str("title").ifBlank { "Untitled conversation" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        selected = item.str("id") in listOf(state.sessionId, state.discussionId),
-                        onClick = { if (!state.historyBusy) select(item) },
-                         modifier = Modifier.height(44.dp), shape = CompactShape,
-                         colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = SelectedSurface,
-                            selectedTextColor = MaterialTheme.colorScheme.onSurface),
-                    )
+        val pinned = page?.pinned.orEmpty()
+        val others = page?.others.orEmpty()
+        val currentId = state.discussionId
+        val shared = state.info.flag("shared_sessions")
+        val endpointUrl = state.endpoint
+        val activity = state.sessionActivity
+        val busy = state.busy
+        val shimmer = sessionShimmer(open && state.connected && (busy || activity.values.any {
+            it is Record && it.flag("working") && it.str("waitingFor").isEmpty()
+        }))
+        val changing = saving || state.historyBusy
+        LazyColumn(Modifier.weight(1f)) {
+            fun androidx.compose.foundation.lazy.LazyListScope.rows(records: List<Record>, pinned: Boolean) {
+                items(records, key = { it.str("id") }, contentType = { "conversation" }) { item ->
+                    val id = item.str("id")
+                    val current = id == currentId
+                    ConversationRow(item, activity.obj(id), current, current && busy, shared, pinned,
+                        changing, shimmer, { select(item) },
+                        { controller.setPinned(endpointUrl, id, !pinned) },
+                        { editing = item }, { deleting = item })
                 }
+            }
+            if (pinned.isNotEmpty()) {
+                item { Muted("Pinned", Modifier.padding(12.dp)) }
+                rows(pinned, true)
+            }
+            item { Muted("Conversations", Modifier.padding(12.dp)) }
+            if (!state.connected) item { Muted("Connect a daemon to see conversations.") }
+            else {
+                item(key = "search") {
+                    Field("Search conversations", query, { query = it }, modifier = Modifier.padding(bottom = 8.dp), search = true)
+                }
+                rows(others, false)
+                if (page?.hasMore == true) item(key = "more-conversations") {
+                    // LazyColumn only composes this footer as the user approaches the end.
+                    if (open && limit == others.size) LaunchedEffect(others.size) { limit += ConversationBatchSize }
+                    Spacer(Modifier.height(1.dp))
+                }
+                if (page != null && pinned.isEmpty() && others.isEmpty()) item {
+                    Muted(if (query.isBlank()) "No saved conversations" else "No matching conversations")
+                }
+            }
+        }
+    }
+    editing?.let { item ->
+        var title by remember(item) { mutableStateOf(item.str("title")) }
+        AlertDialog(onDismissRequest = { editing = null }, title = { Text("Rename conversation") },
+            text = { Field("Title", title, { title = it }) }, dismissButton = { TextButton({ editing = null }) { Text("Cancel") } },
+            confirmButton = { Button(onClick = {
+                editing = null
+                change { controller.ask("session.rename", "sessionId" to item.str("id"), "title" to title.trim()) }
+            }, enabled = title.isNotBlank()) { Text("Rename") } })
+    }
+    deleting?.let { item ->
+        Confirm("Delete ${item.str("title").ifBlank { "this conversation" }}?",
+            "This permanently deletes the conversation and its implementation history from the daemon.", "Delete", { deleting = null }) {
+            val id = item.str("id")
+            change {
+                if (state.discussionId == id) controller.freshSession()
+                check(controller.state.value.endpoint == state.endpoint) { "Daemon changed. Try again." }
+                controller.ask("session.delete", "sessionId" to id)
+                controller.setPinned(state.endpoint, id, false)
             }
         }
     }
@@ -182,7 +379,7 @@ internal fun SkillsScreen(state: MobileState, insert: (String) -> Unit) {
     val catalog = state.info.items("skills").filter { "/${it.str("name")}" !in nativeCommands }.sortedBy { it.str("name") }
     ScreenColumn {
         Section("Available skills", "Commands load instructions in the daemon. A skill does not grant tool permissions.")
-        Field("Find a skill", search, { search = it })
+        Field("Find a skill", search, { search = it }, search = true)
         state.info.words("skill_errors").forEach { Failure(it) }
         if (catalog.isEmpty()) Muted("No skills advertised for this workspace.")
         catalog.filter { (it.str("name") + " " + it.str("description")).contains(search.trim(), ignoreCase = true) }.forEach { skill -> key(skill.str("name")) {

@@ -222,7 +222,10 @@ async def smoke():
                         await touch.screenshot(path=str(ARTIFACTS / f'composer-{scene}-touch-{width}.png'))
                 await touch.goto(url + '/__screens?screen=activity')
                 await touch.get_by_role('button', name='Activity · 6 steps', exact=True).tap()
-                assert (await touch.locator('.activity-read').bounding_box())['height'] >= 44
+                assert (await touch.get_by_role('button', name='Activity · 6 steps', exact=True).bounding_box())['height'] >= 44
+                assert 24 <= (await touch.locator('.activity-read').bounding_box())['height'] <= 26
+                nested = touch.locator('.live-activity .ds-disclosure-body .ds-disclosure-toggle').first
+                assert 36 <= (await nested.bounding_box())['height'] < 44
                 await touch.close()
                 assert not errors, errors
                 await browser.close()

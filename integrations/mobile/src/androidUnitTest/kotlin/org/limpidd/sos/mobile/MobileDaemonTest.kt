@@ -85,6 +85,18 @@ class MobileDaemonTest {
                     controller.loadPage("before")
                     assertTrue(current().records.any { it.text() == "History fixture 1" })
                     val other = current().sessionId
+                    // A fresh controller knows only the device preferences, not the live view or its page.
+                    val reopened = MobileController(storage, dispatcher = dispatcher)
+                    try {
+                        reopened.start()
+                        val restored = withTimeout(12_000) { reopened.state.first { it.sessionReady } }
+                        assertEquals(other, restored.sessionId)
+                        assertTrue(restored.records.any { it.text() == "History fixture 11" })
+                        assertTrue(restored.draft.blank)
+                    } finally {
+                        reopened.disconnect().join()
+                        reopened.close()
+                    }
                     controller.freshSession()
                     controller.setMode("slop").join()
                     controller.editDraft("Exercise remembered approval")
@@ -100,11 +112,14 @@ class MobileDaemonTest {
                         try {
                             withTimeout(5_000) {
                                 assertEquals("daemon.ready", secondConnection.receive().kind)
-                                secondConnection.send(obj("type" to "session.attach", "sessionId" to remembered, "requestId" to "competing-attach"))
-                                val refusal = secondConnection.receive()
-                                assertEquals("request.failed", refusal.kind)
-                                assertEquals("competing-attach", refusal.str("requestId"))
-                                assertContains(refusal.str("error"), "attached")
+                                secondConnection.send(obj("type" to "session.attach", "sessionId" to remembered, "requestId" to "shared-attach"))
+                                val header = secondConnection.receive()
+                                assertEquals("shared-attach", header.str("requestId"))
+                                assertEquals(remembered, header.str("sessionId"))
+                                val transfer = HistoryTransfer(header)
+                                var page: HistoryPage? = null
+                                while (page == null) page = transfer.accept(secondConnection.receive())
+                                assertEquals(permission.str("permissionId"), page.terminal.obj("live").obj("permission").str("permissionId"))
                             }
                         } finally { secondConnection.close(true) }
                     }

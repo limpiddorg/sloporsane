@@ -2,7 +2,7 @@ package org.limpidd.sos.mobile
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -389,13 +389,14 @@ private fun StepContent(plan: Record, built: Record, selected: Int, active: Bool
 @Composable
 private fun EvidenceActivity(item: Record, active: Boolean, state: MobileState, controller: MobileController) {
     val rows = remember(item) { project(item.items("activity")) }
-    for (row in rows) key(row.key) {
-        when (row) {
-            is MessageRow -> MessageCard(row)
-            is ActivityRow -> ActivityCard(row, state, controller, mutable = false, active = active && row == rows.lastOrNull())
+    val last = rows.lastOrNull()
+    Column {
+        for ((index, row) in rows.withIndex()) key(row.key) {
+            TimelineGap(rows.getOrNull(index - 1), row)
+            EvidenceRow(row, active && row === last, state, controller, state.compactionAttempt)
         }
     }
-    if (active && rows.lastOrNull() !is ActivityRow) Progress("Working…")
+    if (active && last !is ActivityRow && !last.compactionStarted && !last.checkpoint) Progress("Working…")
 }
 
 @Composable
@@ -436,17 +437,20 @@ private fun ReviewConversation(state: MobileState, controller: MobileController,
                     TextButton(onClick = close) { Text("Back to changes") }
                 }
                 HorizontalDivider()
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
                     item(key = "review-context") {
                         if (candidate.isNotBlank()) Folding("Candidate plan") { Markdown(candidate) }
                         else if (state.implementation.str("proposed_rework").isNotBlank()) Muted("A correction proposal is available in Implement.")
                         LoadReviewThread(state, controller, branch)
                         if (rows.isEmpty() && branch.isEmpty()) Muted("Review does not edit files. Ask about the selected result or request a correction.")
                     }
-                    items(rows, key = { it.key }) { row -> ReviewRow(row, thread, rows.lastOrNull(), state, controller) }
+                    itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
+                        TimelineGap(rows.getOrNull(index - 1), row)
+                        EvidenceRow(row, thread?.branch?.str("status") == "running" && index == rows.lastIndex, state, controller)
+                    }
                 }
                 if (thread?.retry?.isNotEmpty() == true) RetryNotice(thread.retry)
-                else if (running) Progress("Reviewing…")
+                else if (running && !rows.lastOrNull().compactionStarted) Progress("Reviewing…")
                 Failure(thread?.branch?.str("error").orEmpty())
                 Failure(send.error)
                 Field("Review question or request", draft, ::edit, lines = 2, modifier = Modifier.heightIn(max = 132.dp))
@@ -486,15 +490,24 @@ private fun ReviewConversation(state: MobileState, controller: MobileController,
 @Composable
 private fun ReadReviewThread(thread: SideThread, state: MobileState, controller: MobileController) {
     val rows = remember(thread.messages) { project(thread.messages) }
-    for (row in rows) key(row.key) { ReviewRow(row, thread, rows.lastOrNull(), state, controller) }
+    val running = thread.branch.str("status") == "running"
+    Column {
+        for ((index, row) in rows.withIndex()) key(row.key) {
+            TimelineGap(rows.getOrNull(index - 1), row)
+            EvidenceRow(row, running && index == rows.lastIndex, state, controller)
+        }
+    }
     if (thread.retry.isNotEmpty()) RetryNotice(thread.retry)
     Failure(thread.branch.str("error"))
 }
 
 @Composable
-private fun ReviewRow(row: TimelineRow, thread: SideThread?, last: TimelineRow?, state: MobileState, controller: MobileController) {
+private fun EvidenceRow(row: TimelineRow, active: Boolean, state: MobileState, controller: MobileController, attempt: String = "") {
     when (row) {
-        is MessageRow -> MessageCard(row)
-        is ActivityRow -> ActivityCard(row, state, controller, mutable = false, active = thread?.branch?.str("status") == "running" && row == last)
+        is MessageRow -> if (active && row.compactionStarted) CompactionDrawer(row.mode, attempt = attempt) else {
+            MessageCard(row)
+            if (active && row.checkpoint) ActivityCard(ActivityRow("pending:activity", mode = row.mode), state, controller, mutable = false, active = true)
+        }
+        is ActivityRow -> ActivityCard(row, state, controller, mutable = false, active = active)
     }
 }

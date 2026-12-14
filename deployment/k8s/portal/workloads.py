@@ -1,6 +1,7 @@
 import base64
 from datetime import datetime
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -14,6 +15,7 @@ from urllib3.exceptions import HTTPError
 
 REQUEST_TIMEOUT = 10
 MAX_TOKENS = 64
+MOBILE_LIFETIME = 30 * 86400
 RESET = 'sos.dev/reset-volume-uid'
 LOG_LINES = 200
 LOG_BYTES = 64 * 1024
@@ -420,7 +422,8 @@ class Worker:
     def tokens(self):
         _, tokens = self._read_tokens()
         return [{'id': key, 'name': value['name'], 'prefix': value.get('prefix'),
-                 'expires_at': value.get('expires_at')} for key, value in tokens.items()]
+                 'expires_at': value.get('expires_at'), 'renewable': 'device_digest' in value}
+                for key, value in tokens.items()]
 
     def issue(self, name, days=None):
         token = secrets.token_hex(32)
@@ -439,17 +442,78 @@ class Worker:
     def revoke(self, key):
         self._update_tokens(lambda tokens: tokens.pop(key, None))
 
+    def pair_mobile(self, name):
+        device_key = 'sosm_' + secrets.token_hex(32)
+        token = self._mobile_token(device_key, enroll=name)
+        return {'token': token, 'device_key': device_key}
+
+    def _mobile_token(self, device_key, *, enroll=None, revoke=False):
+        # A device occupies one revocable slot. Only the short-lived daemon
+        # digest is projected into the pod, never the device credential.
+        digest = hashlib.sha256(device_key.encode()).hexdigest()
+        key = digest[:24]
+
+        def verify(tokens):
+            entry = tokens.get(key, {})
+            if not hmac.compare_digest(entry.get('device_digest', ''), digest):
+                raise WorkerError(status=401, reason='Sign in again to connect this device.')
+            return entry
+
+        def derive(expiry):
+            # A lost renewal response must be retryable without another rotation
+            # or storing either plaintext credential in the Secret.
+            message = f'sos-mobile-daemon-v1:{self.name}:{expiry}'.encode()
+            return hmac.digest(device_key.encode(), message, 'sha256').hex()
+
+        if enroll is None and not revoke:
+            entry = verify(self._read_tokens()[1])
+            if entry['expires_at'] > time.time():
+                return derive(entry['expires_at'])
+
+        def update(tokens):
+            # Recheck on every resource-version conflict: revocation wins over renewal.
+            if enroll is not None:
+                if key in tokens or len(tokens) >= MAX_TOKENS:
+                    raise ApiException(status=409, reason='Token limit reached')
+                entry = tokens[key] = {'name': enroll, 'device_digest': digest, 'expires_at': 0}
+            else:
+                entry = verify(tokens)
+            if revoke:
+                del tokens[key]
+                return None
+            now = int(time.time())
+            if entry['expires_at'] <= now:
+                entry['expires_at'] = now + MOBILE_LIFETIME
+            token = derive(entry['expires_at'])
+            entry.update(prefix=token[:6], digest=hashlib.sha256(token.encode()).hexdigest())
+            return token
+
+        return self._update_tokens(update)
+
+    def mobile_connect(self, device_key):
+        token = self._mobile_token(device_key)
+        deployment = self._read_deployment()
+        self._check_reset(deployment)
+        status = self._status(deployment)
+        if status == 'Stopped':
+            self.scale(True)
+            status = 'Starting'
+        return {'endpoint': self.endpoint, 'status': status, 'token': token}
+
+    def mobile_revoke(self, device_key):
+        self._mobile_token(device_key, revoke=True)
+
     def _update_tokens(self, update):
         for _ in range(5):
             secret, tokens = self._read_tokens()
-            update(tokens)
+            result = update(tokens)
             digest_file = ''.join(value['digest'] + (f" {value['expires_at']}" if value.get('expires_at') else '')
                                   + '\n' for value in tokens.values())
             secret.data = {key: base64.b64encode(value.encode()).decode() for key, value in
                            {'digests': digest_file, 'tokens': json.dumps(tokens)}.items()}
             try:
                 self.manager.core.replace_namespaced_secret(self.name, self.namespace, secret, _request_timeout=REQUEST_TIMEOUT)
-                return
+                return result
             except ApiException as error:
                 if error.status != 409:
                     raise

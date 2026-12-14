@@ -7,6 +7,8 @@ import kotlinx.serialization.json.*
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlin.time.Duration.Companion.milliseconds
 
 internal interface MobileStorage {
     fun preferences(): String?
@@ -21,14 +23,38 @@ internal expect fun daemonHttpClient(): HttpClient
 @Composable internal expect fun attachmentPreview(asset: ImageAsset): ImageBitmap?
 
 internal data class AttachmentActions(val pick: () -> Unit, val paste: () -> Unit)
-internal data class Endpoint(val name: String, val url: String)
+internal data class PortalAccount(val origin: String, val username: String) {
+    val address = origin.removePrefix("https://")
+}
+
+internal data class Endpoint(val directName: String, val url: String, val pins: Set<String> = emptySet(), val portal: PortalAccount? = null,
+                            val lastSession: String = "") {
+    val name = portal?.username?.replaceFirstChar { it.uppercase() } ?: directName
+    val label = portal?.let { "$name (${it.address})" } ?: name
+
+    // A portal login and a manually issued key may target the same worker. Never
+    // overwrite the original profile, or send a device credential to another origin.
+    val id = portal?.let { "${it.origin}|$url|${it.username}" } ?: url
+}
 internal data class Endpoints(val selected: String = "", val saved: List<Endpoint> = emptyList()) {
-    fun encode() = obj("selected" to selected, "saved" to saved.map { obj("name" to it.name, "url" to it.url) }).toString()
+    fun encode() = obj("selected" to selected, "saved" to saved.map {
+        obj("name" to it.directName, "url" to it.url, "pins" to it.pins.toList(),
+            "portal" to it.portal?.origin, "username" to it.portal?.username, "lastSession" to it.lastSession)
+    }).toString()
 
     companion object {
         fun load(storage: MobileStorage): Endpoints = runCatching {
             val stored = storage.preferences()?.let { Json.parseToJsonElement(it) as? JsonObject } ?: return Endpoints()
-            Endpoints(stored.str("selected"), stored.items("saved").map { Endpoint(it.str("name"), normalizedEndpoint(it.str("url"))) })
+            val saved = stored.items("saved").mapNotNull { item ->
+                runCatching {
+                    val portal = item.str("portal").takeIf { it.isNotEmpty() }?.let {
+                        PortalAccount(normalizedPortal(it), item.str("username").also { name -> require(name.isNotBlank()) })
+                    }
+                    val directName = if (portal == null) item.str("name") else ""
+                    Endpoint(directName, normalizedEndpoint(item.str("url")), item.words("pins").toSet(), portal, item.str("lastSession"))
+                }.getOrNull()
+            }
+            Endpoints(stored.str("selected"), saved)
         }.getOrDefault(Endpoints())
     }
 }
@@ -82,6 +108,8 @@ internal enum class Work(val label: String) {
     RECAP("Writing recap…"), COMPACT("Compacting…"), CANCELLING("Cancelling…")
 }
 
+internal fun sendDeadline(ms: Long?) = ms?.takeIf { it > 0 }?.let { TimeSource.Monotonic.markNow() + it.milliseconds }
+
 internal data class MobileState(
     val endpoints: Endpoints,
     val endpoint: String = "",
@@ -89,6 +117,10 @@ internal data class MobileState(
     val connecting: Boolean = false,
     val connectionLabel: String = "Not connected",
     val info: Record = emptyRecord,
+    val sessionActivity: Record = emptyRecord,
+    val catalogRevision: Long = 0,
+    val catalogUpdate: Record? = null,
+    val sendDeadline: TimeMark? = null,
     val session: Record = emptyRecord,
     val mode: String = "sane",
     val work: Work = Work.IDLE,
@@ -116,17 +148,25 @@ internal data class MobileState(
     val implementationObservedAt: TimeMark? = null,
     val notice: String = "",
     val failure: String = "",
+    val connectionError: String = "",
+    val restoring: Boolean = false,
+    val waitingToReconnect: Boolean = false,
+    val connectingInEditor: Boolean = false,
 ) {
     val sessionId get() = session.str("id")
     val discussionId get() = info.str("discussion_id").ifEmpty { session.str("discussion_id") }.ifEmpty { sessionId }
     val implementationView get() = info.flag("implementation_view")
     val archive get() = info.flag("implementation_archive")
     val constructing get() = info.flag("implementation_execution") || info.flag("auto_plan_pending")
-    val busy get() = work != Work.IDLE || implementation.str("status") in setOf("running", "revising") || info.flag("auto_plan_running")
+    val busy get() = work != Work.IDLE || implementation.str("status").let { it == "running" || it == "revising" } || info.flag("auto_plan_running")
+    val needsSwitchConfirmation get() = busy && (!draft.blank || queued != null || unconfirmed != null)
+    val compacting get() = automaticCompaction || work == Work.COMPACT
     val sessionReady get() = connected && !historyBusy && unavailableSession.isEmpty()
     val canCompose get() = sessionReady && !archive && !constructing &&
         (implementationView || info.str("active_implementation_id").isEmpty())
     val latest get() = !page.flag("hasNewer")
+    val canNavigateTurn get() = canCompose && !implementationView && sessionId.isNotBlank() && !busy && queued == null &&
+        unconfirmed == null && threads.values.none { it.branch.str("status") == "running" }
 }
 
 internal val nativeCommands = setOf("/daemon", "/new", "/resume", "/connect", "/model", "/permissions", "/mcps", "/worktree", "/btw", "/recap", "/compact", "/undo", "/redo", "/about")
@@ -156,25 +196,37 @@ internal fun String.dropSkillPrefix(commands: List<String>): String =
 internal data class HistoryWindow(val records: List<Record>, val page: Record) {
     fun append(incoming: List<Record>): HistoryWindow {
         if (incoming.isEmpty() || page.flag("hasNewer")) return this
-        val known = records.mapTo(mutableSetOf()) { it.str("id") }
-        val additions = incoming.filter { it.str("id").isEmpty() || known.add(it.str("id")) }
+        val additions = if (incoming.size == 1) {
+            val id = incoming.first().str("id")
+            if (id.isNotEmpty() && records.any { it.str("id") == id }) return this
+            incoming
+        } else {
+            val unseen = incoming.mapTo(mutableSetOf()) { it.str("id") }
+            records.forEach { unseen.remove(it.str("id")) }
+            incoming.filter { it.str("id").isEmpty() || unseen.remove(it.str("id")) }
+        }
         if (additions.isEmpty()) return this
         val combined = records + additions
+        // Tool-only updates can't move a live window. Drop snapshot offsets on the first update.
+        if ("first" in page && "last" in page && additions.none { it.historyAnchor() != null }) {
+            val bounds = if ("start" in page || "end" in page || "total" in page) JsonObject(page - setOf("start", "end", "total")) else page
+            return HistoryWindow(combined, bounds)
+        }
         // The daemon counts each visible message once, even with multiple text parts or no text on an image-only user message.
-        val anchors = combined.mapNotNull { it.historyAnchor() }.distinct()
-        val first = anchors.takeLast(20).firstOrNull()
+        val anchors = combined.mapNotNullTo(linkedSetOf()) { it.historyAnchor() }
+        val first = if (anchors.size > 20) anchors.elementAt(anchors.size - 20) else anchors.firstOrNull()
         val trim = if (anchors.size > 20) combined.indexOfFirst { it.historyAnchor() == first } else 0
         // Raw live events do not have a one-to-one mapping to display record offsets.
         // Keep stable message IDs for paging; fetch a server extent for absolute jumps.
         val bounds = JsonObject(page - setOf("start", "end", "total") + obj(
             "first" to first.orEmpty(), "last" to anchors.lastOrNull().orEmpty(),
             "hasOlder" to (page.flag("hasOlder") || trim > 0), "hasNewer" to false))
-        return HistoryWindow(combined.drop(trim), bounds)
+        return HistoryWindow(if (trim == 0) combined else combined.drop(trim), bounds)
     }
 }
 
 private fun Record.historyAnchor(): String? = str("id").takeIf { id -> id.isNotEmpty() && when (str("role")) {
     "user" -> true
-    "assistant" -> flag("recap") || (obj("compaction").isEmpty() && text().isNotBlank())
+    "assistant" -> flag("recap") || (obj("compaction").isEmpty() && hasVisibleText())
     else -> false
 } }

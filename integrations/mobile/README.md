@@ -1,14 +1,67 @@
 # SOS Mobile
 
-Development Android and iOS clients for an existing SOS daemon. The app does not
-bundle or start `sosd`. Sessions, tools, worktrees, provider credentials, and
+Development Android and iOS clients for a remote SOS daemon. The app does not
+run `sosd` on the device. Sessions, tools, worktrees, provider credentials, and
 implementation snapshots belong to the daemon host. See the [parity checklist](PARITY.md)
 for differences from the Textual integration and the checks still needed.
 
 Discussion follows the [web design system](../web/DESIGN_SYSTEM.md) in native
 Compose. DM Sans and the SOS wordmark are bundled locally. The decorative ASCII
-sea uses the web wave equations, runs only behind the composer at up to 12 FPS,
-and holds its current frame in the background or with reduced motion enabled.
+sea uses the web wave equations and runs only behind the composer at up to 12 FPS.
+Mobile caches the glyphs at screen density instead of enlarging a low-resolution
+frame. The sea holds its current frame in the background or with reduced motion enabled.
+
+## Web and mobile parity
+
+SOS Mobile and the [web app](../web/DESIGN_SYSTEM.md) are two clients of the
+same product. The web app is the visual and interaction reference for mobile.
+They share the [daemon protocol](../../docs/daemon-protocol.md), not a widget
+library: Svelte/CSS and Compose render the same session independently. A change
+to a shared interaction needs a check on both clients. Document intentional
+differences rather than letting the two implementations drift.
+
+| Interaction | Web (`frontend/src/`) | Mobile (`commonMain`) |
+| --- | --- | --- |
+| Drawer, workspace and composer | `LiveApp.svelte`, `live.css` | `MobileApp.kt`, `WorkspaceScreens.kt`, `DiscussionScreen.kt`, `WorkspaceWaves.kt` |
+| Settings | `LiveApp.svelte`, `lib/McpsDialog.svelte`, `lib/PermissionsDialog.svelte`, `lib/ProvidersDialog.svelte` | `Settings.kt`, `PolicyScreens.kt`, `ProviderScreens.kt` |
+| Conversation, outgoing messages and turn actions | `lib/LiveConversation.svelte`, `LiveApp.svelte` | `Timeline.kt`, `DiscussionScreen.kt`, `MobileController.kt` |
+| Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
+| Colors, typography and Markdown | `tokens.css`, `typography.css`, `components.css` | `MobileDesign.kt`, `Widgets.kt` |
+
+Use the same labels, colors, hierarchy and availability rules. Adapt the layout
+to touch, the keyboard and system bars: the drawer replaces a permanent sidebar,
+Settings opens native screens, and the waves extend behind the navigation area
+while the workspace path stays tappable. Device-local drafts and saved daemon
+profiles are not synchronized through the daemon.
+
+The drawer's **Settings** sheet summarizes the configuration workspace, permission
+policy and model. Open **MCP servers** to connect a server or switch its tools on
+or off independently. In **Permissions**, **Ask before** applies directly and
+**Danger** requires confirmation. **AI Check** keeps the threshold, model and
+masked key in a draft until **Save** succeeds. **Providers** distinguishes the
+selected provider from other connected accounts.
+
+Working conversation titles share a turquoise shimmer. With reduced motion they
+stay turquoise. A yellow row marks a completion while away, and a red row means
+the daemon needs input. A filled pin marks a pinned conversation.
+
+Activity and Compaction headers have a 32 dp minimum height on mobile. They stack
+without extra gaps within a turn. Ordinary messages and new turns keep 12 dp of
+separation. Inside an expanded Activity, native read, reasoning and tool rows
+share a 24 dp minimum height and a 2 dp gap. The web app uses taller nested
+toggles on touch screens. Both clients display throughput in `tok/s`.
+
+To check parity, open the same Discussion on both clients. Compare an outgoing
+message, a completed command with a nonzero exit, and a long workspace path.
+Use a disposable workspace for turn navigation: **Undo** includes the selected
+turn and later turns and can restore files. **Redo** restores one turn at a time
+without replaying tools. **Fork** copies through the selected reply into a new
+Discussion, sharing the workspace without changing files. Verify the original
+draft stays with its source and that incomplete transfers never replace history.
+
+## Future work
+
+- [ ] [Mobile push notifications and shared unread conversations](PUSH_NOTIFICATIONS.md). Deferred design, not available yet.
 
 ## Build Android
 
@@ -61,33 +114,59 @@ interop.
 
 ## Connect and verify
 
-1. Run a daemon from the same source revision with remote mode enabled. Follow
-   the [remote deployment guide](../../docs/remote-daemon.md) to expose `/sos`
-   through TLS. Use a certificate trusted by the device for the exact hostname.
-2. The app opens on an empty chat. Tap the menu in the upper-left corner, then
-   **Daemon** to see saved connections. To add one, tap **Add remote daemon**
-   below the list and enter a name, the `wss://host/sos` URL, and the provisioned
-   64-character bearer token in the masked field. Never put a real token in a
-   URL, log, or test fixture. Android encrypts the token with a Keystore key;
-   iOS stores it in Keychain. Profile names and URLs are stored separately.
-   On iOS, allow local network access if connecting to a daemon on your LAN;
-   TLS verification still applies.
-3. Set up a provider with `/connect` in the composer, using device authorization or an API key,
+Open the menu in the upper-left corner, then **Daemon → Add daemon**. Choose
+how to connect:
+
+- **Via portal** (default): enter the [portal](../../deployment/k8s/README.md#mobile-connections)
+  address (for example `portal.example.net`), username and password. The app
+  adds `https://` if omitted and never sends credentials over HTTP.
+  The app starts the account's daemon if stopped, waits for it to be ready and
+  obtains a 30-day key. The drawer shows the username with its first letter
+  capitalized and the portal address. Long-press to sign in again. Only direct
+  connections can be renamed.
+- **Direct**: enter a unique name, the `wss://host/sos` URL and a 64-character
+  daemon token. Use this mode for SSO-only accounts or a [standalone remote
+  daemon](../../docs/remote-daemon.md). The app does not start a direct daemon.
+
+Both modes connect to the daemon over WSS. The device must trust the TLS
+certificates for the exact hostnames. On iOS, allow local network access for
+LAN hosts. Profiles are saved only after a successful daemon handshake. Android
+encrypts credentials with a Keystore key; iOS uses Keychain. Profile names, URLs
+and portal usernames are stored separately. Never put secrets in URLs or logs.
+
+The app does not save the portal password or login cookie. A paired device can
+restart a stopped daemon and renew an expired key on the next connection. To
+prevent renewal, revoke the **SOS Mobile** token under **Connection** in the
+portal. Removing a paired profile also requests revocation; disconnecting keeps
+it paired. Older portals only issue a fixed 30-day key. Sign in again after
+upgrading the portal to enable automatic renewal for that profile.
+
+1. Set up a provider with `/connect` in the composer, using device authorization or an API key,
    or reuse one already configured on the daemon. OpenAI and MCP browser OAuth
    require a local integration on the daemon host.
-4. Open the menu and tap a conversation to resume it, or tap **New** to return to an empty chat.
+2. Open the menu and tap a conversation to resume it, or tap **New chat** to return to an empty chat.
    A new session starts only when you send a message in the daemon's configured workspace.
    Try this first in a disposable workspace
    with **Ask before** selected. In Slop, request a harmless write, disconnect
    while approval is pending, then reconnect. Verify that only the original
    turn appears, the same permission is pending, and the file is unchanged until
    you explicitly approve it. Do not retry an unconfirmed send before checking
-   the daemon's history. On a fresh app launch, select the session again.
+   the daemon's history.
 
-Tap the model summary in the composer to open **Model & context**. Tap the model
+On launch, the app reconnects to the selected profile and reopens its last
+confirmed conversation. Each profile remembers its own session ID on this device.
+An incomplete switch does not replace it. **New chat** clears it. If the saved
+conversation is unavailable, retry, choose another conversation or start a new one.
+
+Tap the reasoning level below the model in the composer to choose a level directly.
+The menu marks the current level and does not load the model catalogue.
+Tap the model instead to open **Model & context**. Tap the model
 name to search the catalogue. Adjust **Context budget** with the slider or enter
 the exact token count. If the provider doesn't advertise a maximum, use the field
-instead. **Save** applies the changes without sending the draft.
+instead. **Save** applies the model and context changes without sending the draft.
+For the current model, tap **Thinking** for the same choices or release the slider
+to save a level. The daemon remembers it for this conversation and as the default for new
+chats. Resuming another conversation restores its own choice without changing that default.
 
 An unsent draft and its attachments are kept in memory for their original session.
 Switching away and back restores any queued message as a draft, not as a send.
@@ -107,7 +186,7 @@ python3 -u integrations/mobile/tests/verify_daemon.py --daemon build-ai/mobile-d
 
 The fixture starts the real daemon, a loopback TLS relay and a scripted provider
 in a temporary workspace. It generates its own credentials; no account or external
-daemon is needed. It runs the JVM suite, including TLS rejection, exclusive
+daemon is needed. It runs the JVM suite, including TLS rejection, shared
 attachment, recovery from a dropped connection at an approval, undo/redo, and
 both Implement paces through human validation and archive reentry. Test reports
 are under `build-ai/mobile/test-results/`; the fixture logs are under
