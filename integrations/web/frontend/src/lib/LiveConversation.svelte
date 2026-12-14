@@ -3,6 +3,7 @@
   import Button from './Button.svelte';
   import SafeContent from './SafeContent.svelte';
   import LiveActivity from './LiveActivity.svelte';
+  import ExecutionTiming from './ExecutionTiming.svelte';
   import Disclosure from './ui/Disclosure.svelte';
   import InlineHelm from './ui/InlineHelm.svelte';
   import Icon from './ui/Icon.svelte';
@@ -26,6 +27,9 @@
   } = $props();
   let results = $derived(new Map(records.flatMap(record => record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part] as const))));
   const expandedActivities = new SvelteSet<string>();
+  const liveModel = $derived(info.execution_model || info.model);
+  const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
+  const clockStart = $derived(generating ? startedAt || Date.now() : 0);
   const workspace = $derived(onimage && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
   function viewImage(event: MouseEvent) {
     const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-image]');
@@ -69,21 +73,23 @@
       // Match the same Activity by its position within the user's turn.
       if (record.role === 'user') { turnId = record.id; group = 0; }
       const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
-      return [{ ...row, mode, heading, activity, message, assistant, sources, activityKey }];
+      const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
+      return [{ ...row, mode, heading, activity, message, assistant, sources, activityKey, footer }];
     });
+    const liveFooter = generating && !rows.at(-1)?.footer;
     // Reserve the next inline drawer before its first entry, without a history source.
     if (generating && !activeId) {
       activeId = 'pending:activity';
       rows.push({ record: { id: activeId, role: 'activity', content: [] }, bundled: false,
-        mode, heading: !headed, activity: true, message: false, assistant: true, sources: [],
+        mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
-    return { rows, activeId, mode };
+    return { rows, activeId, mode, liveFooter };
   });
 </script>
 
-{#snippet messageFooter(metadata: Payload)}
-  <p class="message-footer secondary">{metadata.model} · {metadata.reasoning} · <span class="statistics">{statistics(metadata.duration_ms, null)}</span></p>
+{#snippet messageFooter(metadata: Payload, live = false)}
+  <p class="message-footer secondary">{metadata.model} · {metadata.reasoning} · {#if live}<ExecutionTiming startedAt={clockStart} />{:else}<span class="statistics">{statistics(metadata.duration_ms, null)}</span>{/if}</p>
 {/snippet}
 
 {#snippet compactionDrawer(record?: RecordMessage)}
@@ -159,7 +165,7 @@
             {/if}
           </Disclosure>
         {/if}
-        {#if record.metadata?.model && (row.message || !row.activity)}{@render messageFooter(record.metadata)}{/if}
+        {#if row.footer}{@render messageFooter(record.metadata)}{/if}
       {/if}
       {#each Object.values(threads).filter(item => item.branch.anchor === record.id) as thread (thread.branch.id)}
         <div class:btw-nested={!thread.branch.standalone} data-btw-id={thread.branch.id}>
@@ -180,6 +186,8 @@
     <div class="conversation-record" class:turn-has-mode={!!discussion.mode} role="status">
       {@render compactionDrawer()}
     </div>
+  {:else if discussion.liveFooter && liveModel}
+    {@render messageFooter({ model: liveModel, reasoning: liveReasoning }, true)}
   {/if}
 </div>
 <style>
