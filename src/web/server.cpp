@@ -123,6 +123,36 @@ std::string fileBytes(const Json& chunk) {
     bytes.resize(size - encoded.ends_with('=') - encoded.ends_with("=="));
     return bytes;
 }
+bool sameFile(const Json& first, const Json& next) {
+    for (const auto field : {"size", "device", "inode", "mtime"}) if (first.at(field) != next.at(field)) return false;
+    return true;
+}
+// The portal only forwards the attached tab's WebSocket. Keep workspace.file
+// private to the bridge and fit the whole image, including base64, in one frame.
+net::awaitable<Json> workspaceImage(std::shared_ptr<BrowserIntegration> integration, std::string key,
+                                    std::string sessionId, std::string path) {
+    constexpr std::size_t MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+    if (!integration->servesFiles(key) || path.empty() || path.size() > 4096) co_return nullptr;
+    const auto type = fileMime(path, {});
+    if (!type.starts_with("image/")) co_return nullptr;
+    const auto first = co_await integration->fileChunk(sessionId, path, 0);
+    if (first.is_null() || !integration->servesFiles(key)) co_return nullptr;
+    const auto size = first.at("size").get<std::uint64_t>();
+    if (size > MAX_IMAGE_BYTES) co_return Json{{"type", "request.failed"}, {"error", "Image exceeds the 10 MiB preview limit."}};
+    auto bytes = fileBytes(first);
+    if (bytes.empty() || bytes.size() > size) co_return nullptr;
+    while (bytes.size() < size) {
+        const auto next = co_await integration->fileChunk(sessionId, path, bytes.size());
+        if (next.is_null() || !integration->servesFiles(key) || !sameFile(first, next)) co_return nullptr;
+        auto part = fileBytes(next);
+        if (part.empty() || part.size() > size - bytes.size()) co_return nullptr;
+        bytes += part;
+    }
+    std::string data(4 * ((size + 2) / 3) + 1, '\0');
+    data.resize(EVP_EncodeBlock(reinterpret_cast<unsigned char*>(data.data()),
+        reinterpret_cast<const unsigned char*>(bytes.data()), static_cast<int>(size)));
+    co_return Json{{"type", "workspace.image"}, {"mime", type}, {"data", std::move(data)}};
+}
 }
 net::awaitable<void> WebServer::workspaceFile(beast::tcp_stream& stream, const http::request<http::string_body>& request) {
     // Only a navigation from the SOS page, never embeds, fetches or prefetches.
@@ -168,7 +198,7 @@ net::awaitable<void> WebServer::workspaceFile(beast::tcp_stream& stream, const h
         if (offset == size || !integration->servesFiles(key)) co_return;
         auto next = co_await integration->fileChunk(sessionId, path, offset);
         if (next.is_null() || !integration->servesFiles(key)) co_return;
-        for (const auto field : {"size", "device", "inode", "mtime"}) if (chunk.at(field) != next.at(field)) co_return;
+        if (!sameFile(chunk, next)) co_return;
         bytes = fileBytes(next);
     }
 }
@@ -395,7 +425,8 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
             Json value;
             try {
                 value = parseMessage(text);
-                if (value.is_object() && value.value("type", "") == "integration.close") {
+                const auto kind = value.is_object() ? value.value("type", "") : std::string{};
+                if (kind == "integration.close") {
                     if (value.size() == 2 && value.value("reason", "") == "unload") releaseAfterUnload(identity, integration);
                     else if (value.size() == 1) {
                         integration->release();
@@ -407,7 +438,17 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
                     else throw std::invalid_argument("Invalid integration release");
                     break;
                 }
-                integration->request(value);
+                if (kind == "workspace.image") {
+                    const auto id = value.value("requestId", "");
+                    if (id.empty() || id.size() > 128 || id.starts_with("bridge:")) throw std::invalid_argument("Invalid image request");
+                    net::co_spawn(io, workspaceImage(integration, value.value("fileKey", ""), value.value("sessionId", ""), value.value("path", "")),
+                        [browser, id](std::exception_ptr error, Json result) {
+                            if (!browser->active()) return;
+                            if (error || result.is_null()) result = {{"type", "request.failed"}, {"error", "Image unavailable in the current workspace."}};
+                            result["requestId"] = id;
+                            browser->send(result.dump());
+                        });
+                } else integration->request(value);
             } catch (const Json::exception&) {
                 browser->send(Json{{"type", "request.failed"}, {"error", "Invalid browser request."}}.dump());
             } catch (const std::invalid_argument&) {

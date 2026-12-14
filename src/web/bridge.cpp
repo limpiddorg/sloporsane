@@ -308,7 +308,7 @@ bool BrowserIntegration::obsoleteTransfer(const Json& event) {
 net::awaitable<void> BrowserIntegration::listen() {
     while (!closed) {
         auto event = co_await receive();
-        // File replies belong exclusively to the waiting HTTP request, including
+        // File replies belong exclusively to the waiting navigation or preview, including
         // late replies after a timeout. Never forward bytes into chat or history.
         const auto id = event.value("requestId", "");
         if (id.starts_with("bridge:file:")) {
