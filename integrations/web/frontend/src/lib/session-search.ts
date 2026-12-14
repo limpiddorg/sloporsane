@@ -18,13 +18,18 @@ function includesSubsequence(text: string, query: string): boolean {
   return true;
 }
 
-export function searchSessions<T extends SearchableSession>(sessions: T[], query: string, pins: ReadonlySet<string>): T[] {
+export function searchSessions<T extends SearchableSession>(sessions: T[], query: string, pins: ReadonlySet<string>) {
   const terms = normalize(query).trim().split(/\s+/).filter(Boolean);
-  const pinned = (session: T) => Number(pins.has(session.id ?? ''));
-  return sessions.filter(session => {
-    if (!terms.length) return true;
-    const title = normalize(session.title ?? '');
-    const workspace = normalize(session.workspace ?? '');
-    return terms.every(term => includesSubsequence(title, term) || includesSubsequence(workspace, term));
-  }).sort((a, b) => pinned(b) - pinned(a) || lastSent(b) - lastSent(a));
+  const pinned: T[] = [], conversations: T[] = [];
+  for (const session of sessions) {
+    if (terms.length) {
+      const title = normalize(session.title ?? '');
+      const workspace = normalize(session.workspace ?? '');
+      if (!terms.every(term => includesSubsequence(title, term) || includesSubsequence(workspace, term))) continue;
+    }
+    const group = pins.has(session.id ?? '') ? pinned : conversations;
+    group.push(session);
+  }
+  const newestFirst = (a: T, b: T) => lastSent(b) - lastSent(a);
+  return { pinned: pinned.sort(newestFirst), conversations: conversations.sort(newestFirst) };
 }
