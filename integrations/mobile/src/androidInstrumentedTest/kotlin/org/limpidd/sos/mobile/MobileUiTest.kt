@@ -11,13 +11,16 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -27,6 +30,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
@@ -181,14 +185,50 @@ class MobileUiTest {
     }
 
     @Test
-    fun tappingTheReasoningLevelOpensChoicesInsteadOfModelSettings() {
+    fun modelAndReasoningShareOneButtonAndOpenOnlyTheModelRowAndSlider() {
         val info = obj("provider" to "fixture", "model" to "example-model", "reasoning" to "medium",
             "reasoning_levels" to listOf("low", "medium", "high"))
         showDiscussion(MobileState(Endpoints(), connected = true, info = info))
-        compose.onNodeWithText("Medium").performClick()
+        compose.onNode(hasClickAction() and hasText("example-model") and hasText("Medium")).performClick()
+        compose.onNodeWithText("Model & reasoning").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Thinking").assertIsDisplayed()
         compose.onNodeWithText("Low").assertIsDisplayed()
         compose.onNodeWithText("High").assertIsDisplayed()
-        compose.onNodeWithText("Model & context").assertDoesNotExist()
+        compose.onNodeWithText("Context budget").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Search model or provider").assertDoesNotExist()
+        compose.onNode(hasText("example-model") and hasText("fixture")).performClick()
+        compose.onNodeWithContentDescription("Search model or provider").assertIsDisplayed()
+    }
+
+    @Test
+    fun contextPercentageOpensTheBudgetWithoutTheModelPicker() {
+        val info = obj("provider" to "fixture", "model" to "alpha", "total_context" to 65536, "last_turn_used_context" to 32768)
+        showDiscussion(MobileState(Endpoints(), connected = true, info = info))
+        compose.onNodeWithContentDescription("Context usage: 32 768 / 65 536 [50%]").performClick()
+        compose.onNodeWithText("Context budget").assertIsDisplayed()
+        compose.onNodeWithText("Model & reasoning").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Search model or provider").assertDoesNotExist()
+    }
+
+    @Test
+    fun contextDialogUsesTheSelectedProvidersMaximumAndAllowsTheDefault() {
+        val activity = compose.activity
+        val info = obj("provider" to "first", "model" to "same", "context_limit" to 65536)
+        val state = MobileState(Endpoints(), connected = true, info = info)
+        val picked = obj("provider" to "second", "model" to "same", "max_context" to 98304)
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent { SosTheme { ContextBudgetDialog(state, controller, picked, close = {}) } }
+        }
+        val limit = compose.onNode(hasSetTextAction())
+        val save = compose.onNodeWithText("Save")
+        compose.onNodeWithText("98304").assertIsDisplayed()
+        for (invalid in listOf("32767", "98305")) {
+            limit.performTextReplacement(invalid)
+            save.assertIsNotEnabled()
+        }
+        limit.performTextReplacement("")
+        save.assertIsEnabled()
     }
 
     @Test
@@ -244,6 +284,20 @@ class MobileUiTest {
         compose.onNodeWithText("Done").performClick()
         arrow.assertIsDisplayed().performClick()
         compose.onNodeWithText("History message 30").assertIsDisplayed()
+        arrow.assertDoesNotExist()
+    }
+
+    @Test
+    fun historyArrowReachesTheFooterOfAnOversizedFinalReply() {
+        val answer = "A line of the answer.\n".repeat(120) + "\nFinal paragraph"
+        val record = obj("id" to "long-answer", "role" to "assistant", "metadata" to obj("model" to "Last footer"),
+            "content" to listOf(obj("type" to "text", "text" to answer)))
+        showDiscussion(MobileState(Endpoints(), connected = true, session = obj("id" to "long-reply"), records = listOf(record)))
+        val arrow = compose.onNodeWithContentDescription("Jump to latest messages")
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(0)
+        arrow.assertIsDisplayed().performClick()
+        compose.onNodeWithText("Final paragraph").assertIsDisplayed()
+        compose.onNodeWithText("Last footer").assertIsDisplayed()
         arrow.assertDoesNotExist()
     }
 

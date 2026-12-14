@@ -13,14 +13,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -211,29 +211,7 @@ internal fun ProvidersScreen(state: MobileState, controller: MobileController, d
 }
 
 @Composable
-internal fun ReasoningMenu(state: MobileState, controller: MobileController, close: () -> Unit) {
-    val saving = remember { LoadState<Record>() }
-    DropdownMenu(expanded = true, onDismissRequest = { if (!saving.busy) close() },
-        containerColor = WorkspaceBottom, shape = CompactShape, modifier = Modifier.widthIn(min = 180.dp, max = 288.dp)) {
-        Muted("Thinking", Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-        ReasoningPicker(state, controller, saving, onPicked = close)
-        if (saving.busy) Muted("Saving…", Modifier.padding(horizontal = 16.dp))
-        Failure(saving.error)
-    }
-}
-
-@Composable
-private fun ReasoningChoices(levels: List<String>, current: String, enabled: Boolean, choose: (String) -> Unit) {
-    for (level in levels) {
-        DropdownMenuItem(text = { Text(reasoningLabel(level)) }, enabled = enabled,
-            modifier = Modifier.semantics { selected = level == current },
-            trailingIcon = { if (level == current) ChatIcon.Check.Draw(MaterialTheme.colorScheme.onSurface) },
-            onClick = { choose(level) })
-    }
-}
-
-@Composable
-private fun ReasoningPicker(state: MobileState, controller: MobileController, saving: LoadState<Record>, onPicked: (() -> Unit)? = null) {
+private fun ReasoningPicker(state: MobileState, controller: MobileController, saving: LoadState<Record>) {
     val info = state.info
     val provider = info.str("provider")
     val model = info.str("model")
@@ -252,11 +230,10 @@ private fun ReasoningPicker(state: MobileState, controller: MobileController, sa
     }
     val levels = if (cached) info.words("reasoning_levels") else load.value?.words("levels").orEmpty()
     if (levels.isEmpty()) {
-        val padding = if (onPicked == null) Modifier else Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
         when {
             !cached && load.error.isNotEmpty() -> Failure(load.error)
-            !cached && load.value == null -> Muted("Loading reasoning levels…", padding)
-            else -> Muted("No reasoning levels available.", padding)
+            !cached && load.value == null -> Muted("Loading reasoning levels…")
+            else -> Muted("No reasoning levels available.")
         }
         return
     }
@@ -265,32 +242,20 @@ private fun ReasoningPicker(state: MobileState, controller: MobileController, sa
     val enabled = state.sessionReady && !state.archive && !saving.busy && levels.size > 1
     val current = info.str("reasoning")
     var preview by remember(load, levels, current) { mutableStateOf<String?>(null) }
-    fun choose(level: String, done: () -> Unit = {}) {
-        if (!enabled || level == current) { preview = null; done(); return }
+    fun choose(level: String) {
+        if (!enabled || level == current) { preview = null; return }
         scope.launch {
-            saving.run { controller.selectReasoning(state, level).also { done() } }
+            saving.run { controller.selectReasoning(state, level) }
             preview = null
         }
     }
-    if (onPicked != null) {
-        ReasoningChoices(levels, current, enabled) { choose(it, onPicked) }
-        return
-    }
-    var menu by remember(load) { mutableStateOf(false) }
     val selected = preview ?: current
     val label = reasoningLabel(selected).ifEmpty { "Default" }
     Column {
-        Box {
-            Row(Modifier.heightIn(min = 32.dp).clickable(enabled = enabled, role = Role.Button, onClickLabel = "Choose reasoning level") { menu = true },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                BrainIcon(MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Thinking", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                Text(label, style = MaterialTheme.typography.titleSmall)
-                if (enabled) Chevron(MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
-                ReasoningChoices(levels, current, enabled) { menu = false; choose(it) }
-            }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            BrainIcon(MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Thinking", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text(label, style = MaterialTheme.typography.titleSmall)
         }
         Slider(value = levels.indexOf(selected).coerceAtLeast(0).toFloat(), colors = SliderDefaults.colors(inactiveTrackColor = SelectedSurface),
             valueRange = 0f..levels.lastIndex.coerceAtLeast(1).toFloat(), steps = (levels.size - 2).coerceAtLeast(0),
@@ -311,9 +276,9 @@ internal fun ModelsScreen(state: MobileState, controller: MobileController, done
     val scope = rememberCoroutineScope()
     var catalogJob by remember { mutableStateOf<Job?>(null) }
     var query by remember { mutableStateOf("") }
-    var model by remember(state.endpoint) { mutableStateOf<Record?>(null) }
+    var model by remember(state.endpoint, state.sessionId, state.sessionReady) { mutableStateOf<Record?>(null) }
     val online = state.connected && !state.historyBusy
-    val writable = online && !state.archive
+    val writable = state.sessionReady && !state.archive
     fun load() { catalogJob = scope.launch { list.run { controller.ask("model.list") } } }
     LaunchedEffect(online) { if (online) load() else catalogJob?.cancel() }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -341,82 +306,77 @@ internal fun ModelsScreen(state: MobileState, controller: MobileController, done
                 Panel {
                     Section(row.str("model"), row.str("provider_name").ifBlank { row.str("provider") } + " · " + authenticationLabel(row.str("auth_method")))
                     Muted("Context: ${row.long("max_context")?.toString() ?: "unknown"} · Images: ${row.str("image_input").ifEmpty { "unknown" }}")
-                    TextButton(onClick = { model = row }, enabled = writable && !selection.busy && !list.busy) { Text("Set context and use") }
+                    TextButton(onClick = { model = row }, enabled = writable && !selection.busy && !list.busy) { Text("Select model") }
                 }
             }
         }
     }
     model?.let { picked ->
-        val maximum = picked.long("max_context")
-        val current = picked.str("provider") == state.info.str("provider") && picked.str("model") == state.info.str("model")
-        var limit by remember(picked) { mutableStateOf(((if (current) state.info.long("context_limit") else null) ?: maximum)?.toString().orEmpty()) }
-        val count = limit.toLongOrNull()
-        val valid = count != null && count >= MinimumContextTokens && (maximum == null || count <= maximum)
-        AlertDialog(onDismissRequest = { if (!selection.busy) model = null }, title = { Text("Context budget") }, text = {
-            Column {
-                Muted("${picked.str("model")} · Minimum 32768 tokens${maximum?.let { ", maximum $it" }.orEmpty()}.")
-                Field("Maximum tokens", limit, { limit = it.filter(Char::isDigit) })
-                if (selection.busy) Progress("Saving model…")
-                Failure(selection.error)
-            }
-        }, confirmButton = {
-            Button(onClick = { scope.launch { selection.run {
-                controller.selectModel(state, picked, count).also { model = null; done() }
-            } } }, enabled = valid && writable && !selection.busy) { Text("Use model") }
-        }, dismissButton = { TextButton(onClick = { model = null }, enabled = !selection.busy) { Text("Cancel") } })
+        ContextBudgetDialog(state, controller, picked, close = { model = null }, saved = done)
     }
 }
 
 @Composable
 internal fun ModelSettingsSheet(state: MobileState, controller: MobileController, close: () -> Unit) {
     val saving = remember { LoadState<Record>() }
-    val list = remember(state.endpoint) { LoadState<Record>() }
+    var choosing by remember { mutableStateOf(false) }
+    if (choosing) {
+        ModelPicker(state, controller, back = { choosing = false }, close = close)
+        return
+    }
+    SettingsPanel("Model & reasoning", close, canClose = { !saving.busy }) {
+        val provider = state.info.str("provider")
+        SettingsGroup {
+            SettingsRow(ChatIcon.Layers, Coral, state.info.str("model").ifBlank { "Choose a model" },
+                providerNames[provider] ?: provider.ifBlank { "No provider" },
+                Modifier.fillMaxWidth().clickable(enabled = !saving.busy, role = Role.Button, onClickLabel = "Change model") { choosing = true })
+        }
+        if (state.busy && state.info.str("execution_model").isNotEmpty()) Muted("In use: ${state.info.str("execution_model")} · ${reasoningLabel(state.info.str("execution_reasoning"))}")
+        ReasoningPicker(state, controller, saving)
+        if (saving.busy) Progress("Saving…")
+        Failure(saving.error)
+    }
+}
+
+private fun Record.sameModel(other: Record) = str("provider") == other.str("provider") && str("model") == other.str("model")
+
+@Composable
+private fun rememberModelCatalogue(controller: MobileController, reload: Int): LoadState<Record> {
+    val list = remember(reload) { LoadState<Record>() }
+    LaunchedEffect(list) {
+        try {
+            list.run {
+                controller.ask("model.list").also { check(it.kind == "model.listed") { "Could not load the model catalogue." } }
+            }
+        } catch (e: CancellationException) {
+            if (controller.state.value.connected) controller.task { controller.ask("model.cancel") }
+            throw e
+        }
+    }
+    return list
+}
+
+@Composable
+internal fun ContextBudgetDialog(state: MobileState, controller: MobileController, picked: Record? = null,
+                                 close: () -> Unit, saved: () -> Unit = close) {
+    val saving = remember { LoadState<Record>() }
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
-    var choosing by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    var picked by remember { mutableStateOf<Record?>(null) }
-    val models = list.value?.items("models").orEmpty()
-    fun isCurrent(row: Record) = row.str("provider") == state.info.str("provider") && row.str("model") == state.info.str("model")
-    val model = picked ?: models.firstOrNull(::isCurrent)
+    // The daemon validates overrides against a catalogue listed on this connection.
+    val list = if (picked == null) rememberModelCatalogue(controller, reload) else null
+    val model = picked ?: list?.value?.items("models")?.firstOrNull { it.sameModel(state.info) }
     val maximum = model?.long("max_context")
-    val initialLimit = (if (model != null && isCurrent(model)) state.info.long("context_limit")
-        else maximum?.takeIf { it >= MinimumContextTokens })?.toString().orEmpty()
-    var limit by remember(model?.str("provider"), model?.str("model"), initialLimit) { mutableStateOf(initialLimit) }
+    var limit by remember(model) {
+        val previous = if (model?.sameModel(state.info) == true) state.info.long("context_limit") else null
+        mutableStateOf((previous ?: maximum?.takeIf { it >= MinimumContextTokens })?.toString().orEmpty())
+    }
     val tokens = limit.toLongOrNull()
     val valid = limit.isEmpty() || (tokens != null && tokens >= MinimumContextTokens && (maximum == null || tokens <= maximum))
-    val changed = model != null && (!isCurrent(model) || limit != initialLimit)
-    val editable = !saving.busy && !list.busy
-    fun dismiss() {
-        if (saving.busy) return
-        if (list.busy) controller.task { controller.ask("model.cancel") }
-        close()
-    }
-    LaunchedEffect(reload) { list.run { controller.ask("model.list") } }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true,
-        confirmValueChange = { it != SheetValue.Hidden || !saving.busy })
-    ModalBottomSheet(onDismissRequest = ::dismiss, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surface) {
-        if (choosing) {
-            ModelPicker(models, list.value?.items("errors").orEmpty(), model, query, { query = it }, { choosing = false }) { row ->
-                picked = row
-                choosing = false
-            }
-            return@ModalBottomSheet
-        }
-        Column(Modifier.fillMaxWidth().verticalScrollCompat().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Section("Model & context")
-            OutlinedButton(onClick = { query = ""; choosing = true }, modifier = Modifier.fillMaxWidth(),
-                enabled = list.value != null && editable) {
-                val name = model?.str("model") ?: state.info.str("model")
-                Text(name.ifBlank { "Choose a model" }, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("›", Modifier.padding(start = 8.dp))
-            }
-            if (state.busy && state.info.str("execution_model").isNotEmpty()) Muted("In use: ${state.info.str("execution_model")} · ${reasoningLabel(state.info.str("execution_reasoning"))}")
-            if (model == null || isCurrent(model)) ReasoningPicker(state, controller, saving)
-            else Muted("Save this model to change its thinking level.")
-            if (model != null) {
-                Text("Context budget", style = MaterialTheme.typography.titleSmall)
+    val editable = state.sessionReady && !state.archive && !saving.busy
+    SettingsDialog("Context budget", onDismissRequest = { if (!saving.busy) close() }, text = {
+        when {
+            model != null -> {
+                Text(model.str("model"), style = MaterialTheme.typography.titleMedium)
                 if (maximum != null && maximum > MinimumContextTokens) {
                     Slider(value = (tokens ?: maximum).coerceIn(MinimumContextTokens, maximum).toFloat(),
                         colors = SliderDefaults.colors(inactiveTrackColor = SelectedSurface),
@@ -433,53 +393,61 @@ internal fun ModelSettingsSheet(state: MobileState, controller: MobileController
                     maximum < MinimumContextTokens -> "This model's maximum is $maximum tokens, below the minimum custom budget."
                     else -> "$MinimumContextTokens to $maximum tokens. Leave blank for the model default."
                 })
-            } else if (list.value != null) {
-                Muted("Choose a model from the catalogue to set its context budget.")
             }
+            list?.busy == true || (list?.value == null && list?.error.isNullOrEmpty()) -> Progress("Loading model catalogue…")
+            else -> {
+                val failure = list?.value?.items("errors")?.firstOrNull { it.str("provider") == state.info.str("provider") }
+                Failure(list?.error?.takeIf { it.isNotBlank() } ?: failure?.str("error") ?: "The current model is not in the catalogue.")
+                TextButton(onClick = { reload++ }) { Text("Reload catalogue") }
+            }
+        }
+        if (saving.busy) Progress("Saving…")
+        Failure(saving.error)
+    }, confirmButton = {
+        if (model != null) Button(onClick = { scope.launch { saving.run {
+            controller.selectModel(state, model, tokens).also { saved() }
+        } } }, enabled = editable && valid) { Text("Save") }
+    }, dismissButton = { TextButton(onClick = close, enabled = !saving.busy) { Text("Cancel") } })
+}
+
+@Composable
+private fun ModelPicker(state: MobileState, controller: MobileController, back: () -> Unit, close: () -> Unit) {
+    var reload by remember { mutableIntStateOf(0) }
+    val list = rememberModelCatalogue(controller, reload)
+    var query by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf<Record?>(null) }
+    val matches = list.value?.items("models").orEmpty().filter { it.matchesModel(query) }
+    val errors = list.value?.items("errors").orEmpty()
+    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.background, sheetMaxWidth = 540.dp) {
+        val focus = LocalFocusManager.current
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Choose a model", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = back) { Text("Back") }
+            }
+            Field("Search model or provider", query, { query = it }, search = true)
             if (list.busy) Progress("Loading model catalogue…")
-            if (saving.busy) Progress("Saving…")
             Failure(list.error)
-            Failure(saving.error)
-            FlowActions {
-                Button(onClick = {
-                    val selected = model ?: return@Button
-                    scope.launch { saving.run {
-                        controller.selectModel(state, selected, tokens).also { close() }
-                    } }
-                }, enabled = changed && valid && editable) { Text("Save") }
-                TextButton(onClick = ::dismiss, enabled = !saving.busy) { Text("Close") }
-                if (!list.busy && list.value == null) {
-                    TextButton(onClick = { reload++ }, enabled = !saving.busy) { Text("Reload catalogue") }
+            if (list.error.isNotEmpty() || errors.isNotEmpty()) TextButton(onClick = { reload++ }) { Text("Reload catalogue") }
+            LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().selectableGroup(),
+                contentPadding = PaddingValues(bottom = 16.dp)) {
+                for (error in errors) item { Failure("${error.str("provider")}: ${error.str("error")}") }
+                if (list.value != null && matches.isEmpty()) item { Muted("No matching models. Connect a provider if the catalogue is empty.") }
+                items(matches, key = { "${it.str("provider")}:${it.str("model")}" }) { row ->
+                    val selected = row.sameModel(state.info)
+                    ListItem(
+                        headlineContent = { Text(row.str("model")) },
+                        supportingContent = { Muted(row.str("provider_name").ifBlank { row.str("provider") } + " · " + authenticationLabel(row.str("auth_method"))) },
+                        trailingContent = { RadioButton(selected = selected, onClick = null) },
+                        modifier = Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = { focus.clearFocus(); picked = row }),
+                    )
                 }
             }
         }
     }
-}
-
-@Composable
-private fun ModelPicker(models: List<Record>, errors: List<Record>, model: Record?, query: String,
-                        onQuery: (String) -> Unit, back: () -> Unit, pick: (Record) -> Unit) {
-    val matches = models.filter { it.matchesModel(query) }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Choose a model", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = back) { Text("Back") }
-        }
-        Field("Search model or provider", query, onQuery, search = true)
-        LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().selectableGroup(),
-            contentPadding = PaddingValues(bottom = 16.dp)) {
-            for (error in errors) item { Failure("${error.str("provider")}: ${error.str("error")}") }
-            if (matches.isEmpty()) item { Muted("No matching models. Connect a provider if the catalogue is empty.") }
-            items(matches, key = { "${it.str("provider")}:${it.str("model")}" }) { row ->
-                val selected = row == model
-                ListItem(
-                    headlineContent = { Text(row.str("model")) },
-                    supportingContent = { Muted(row.str("provider_name").ifBlank { row.str("provider") } + " · " + authenticationLabel(row.str("auth_method"))) },
-                    trailingContent = { RadioButton(selected = selected, onClick = null) },
-                    modifier = Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = { pick(row) }),
-                )
-            }
-        }
+    picked?.let { model ->
+        ContextBudgetDialog(state, controller, model, close = { picked = null }, saved = close)
     }
 }
 

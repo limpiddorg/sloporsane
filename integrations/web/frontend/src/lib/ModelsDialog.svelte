@@ -4,9 +4,10 @@
   import Button from './Button.svelte';
   import RefreshModels from './RefreshModels.svelte';
   import type { DaemonConnection, Payload } from './daemon';
-  let { connection, info, onclose, initialModel }: {
-    connection: DaemonConnection; info: Payload; onclose: (saved: boolean) => void; initialModel?: Payload;
+  let { connection, info, onclose, initialModel, editContext = false }: {
+    connection: DaemonConnection; info: Payload; onclose: (saved: boolean) => void; initialModel?: Payload; editContext?: boolean;
   } = $props();
+  const contextOnly = $derived(editContext || !!initialModel);
   let models = $state<Payload[]>([]), query = $state(''), error = $state(''), loading = $state(false), saving = $state(false);
   let selected = $state<Payload | null>(null), budget = $state<number | undefined>();
   let disposed = false;
@@ -38,8 +39,11 @@
   }
   onMount(() => {
     if (initialModel) choose(initialModel);
-    else { search.focus(); void load(); }
-    return () => { disposed = true; };
+    else { search?.focus(); void load(); }
+    return () => {
+      disposed = true;
+      if (loading) void connection.request('model.cancel').catch(() => {});
+    };
   });
   async function load(refresh = false) {
     loading = true; catalogError = '';
@@ -47,6 +51,12 @@
       const result = await connection.request('model.list', refresh ? { refresh } : {});
       if (disposed) return;
       models = result.models ?? [];
+      if (editContext) {
+        const model = models.find(current);
+        if (model) await choose(model);
+        else catalogError = result.errors?.find((item: Payload) => item.provider === info.provider)?.error || 'The current model is not in the catalog.';
+        return;
+      }
       catalogError = (result.errors ?? []).map((item: Payload) => `${item.provider}: ${item.error}`).join('\n');
     }
     catch (failure) { if (!disposed) catalogError = String(failure); }
@@ -54,7 +64,7 @@
   }
   async function close() {
     if (saving) return;
-    if (selected && !initialModel) {
+    if (selected && !contextOnly) {
       const previous = selected;
       selected = null; error = '';
       await tick();
@@ -62,7 +72,6 @@
       (catalog?.querySelectorAll('button')[index] ?? search)?.focus();
       return;
     }
-    if (loading) { try { await connection.request('model.cancel'); } catch { /* The disconnected picker can still close. */ } }
     onclose(false);
   }
   async function choose(item: Payload) {
@@ -82,13 +91,16 @@
     finally { saving = false; }
   }
 </script>
-<FeatureDialog title={initialModel ? 'Set context limit' : 'Model catalog'} busy={saving} onclose={close} showClose={!initialModel}>
+<FeatureDialog title={contextOnly ? 'Set context limit' : 'Model catalog'} busy={saving} onclose={close} showClose={!contextOnly}>
   {#if selected}
     <div class="identity"><strong>{selected.model}</strong><small>{providerLabel(selected)}</small></div>
     <label>Context limit<input bind:this={field} type="number" min="32768" max={selected.max_context ?? undefined} step="1" bind:value={budget} disabled={saving}
       onkeydown={event => { if (event.key === 'Enter') { event.preventDefault(); void save(); } }} /></label>
     <p class="secondary">Minimum: 32,768 tokens. Maximum: {selected.max_context == null ? 'Unknown' : tokens.format(selected.max_context)}. Leave blank for the provider default.</p>
     {#if error}<p role="alert">{error}</p>{/if}
+  {:else if editContext}
+    {#if catalogError}<p role="alert">{catalogError}</p>
+    {:else}<p role="status">Loading context limit…</p>{/if}
   {:else}
     <div class="catalog-search">
       <RefreshModels {loading} onclick={() => { search.focus(); void load(true); }} />
@@ -117,8 +129,12 @@
   {/if}
   {#snippet actions()}
     {#if selected}
-      <Button disabled={saving} onclick={save}>Select model</Button>
-      <Button disabled={saving} onclick={close}>{initialModel ? 'Cancel' : 'Back to catalog'}</Button>
+      <Button disabled={saving} onclick={save}>{editContext ? 'Save' : 'Select model'}</Button>
+    {:else if editContext && catalogError}
+      <Button onclick={() => load(true)}>Retry</Button>
+    {/if}
+    {#if contextOnly || selected}
+      <Button disabled={saving} onclick={close}>{contextOnly ? 'Cancel' : 'Back to catalog'}</Button>
     {:else if filtered.length}
       <small class="keys">↑ ↓ Navigate · Enter Select · Esc Close</small>
     {/if}

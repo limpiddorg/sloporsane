@@ -158,15 +158,16 @@ confirmed conversation. Each profile remembers its own session ID on this device
 An incomplete switch does not replace it. **New chat** clears it. If the saved
 conversation is unavailable, retry, choose another conversation or start a new one.
 
-Tap the reasoning level below the model in the composer to choose a level directly.
-The menu marks the current level and does not load the model catalogue.
-Tap the model instead to open **Model & context**. Tap the model
-name to search the catalogue. Adjust **Context budget** with the slider or enter
-the exact token count. If the provider doesn't advertise a maximum, use the field
-instead. **Save** applies the model and context changes without sending the draft.
-For the current model, tap **Thinking** for the same choices or release the slider
-to save a level. The daemon remembers it for this conversation and as the default for new
-chats. Resuming another conversation restores its own choice without changing that default.
+Tap either line of the model and reasoning control in the composer to open
+**Model & reasoning**. Release the **Thinking** slider to save a level without
+loading the model catalogue. Tap the model name in the panel to search the catalogue.
+
+Choosing a model opens **Context budget** before anything changes. To edit only the
+current model's limit, tap the context counts or percentage above the draft. Use the
+slider when a maximum is available, enter an exact token count, or leave the field
+blank for the provider default. **Save** applies the selection without sending the
+draft. The daemon remembers it for this conversation and as the default for new chats.
+Resuming another conversation restores its own choice without changing that default.
 
 An unsent draft and its attachments are kept in memory for their original session.
 Switching away and back restores any queued message as a draft, not as a send.

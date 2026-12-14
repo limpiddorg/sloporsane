@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlin.math.roundToInt
@@ -119,10 +120,10 @@ internal fun DiscussionScreen(
     val extras = if (state.queued != null || state.uncertainSend) 1 else 0
     val emptyChat = state.sessionId.isEmpty() && state.unavailableSession.isEmpty() && !state.implementationView &&
         !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
-    val bottom = 1 + rows.size + extras + if (liveCompaction || !state.latest) 1 else 0
+    val endIndex = 1 + rows.size + extras + if (liveCompaction) 1 else 0
     // Measure the last viewport straight away instead of composing the oldest messages and then jumping.
-    val list = key(state.sessionId) { rememberLazyListState(initialFirstVisibleItemIndex = if (state.latest) bottom - 1 else 0) }
-    FollowLatest(list, state.latest, if (liveCompaction) "pending:compaction" else rows.lastOrNull()?.key, bottom - 1, forceJump)
+    val list = key(state.sessionId) { rememberLazyListState(initialFirstVisibleItemIndex = if (state.latest) endIndex else 0) }
+    FollowLatest(list, state.latest, if (liveCompaction) "pending:compaction" else rows.lastOrNull()?.key, endIndex, forceJump)
 
     LaunchedEffect(markdown, state.detailsEpoch) {
         // Let the first viewport draw before preparing the rest of this history page for scrolling.
@@ -264,7 +265,9 @@ internal fun DiscussionScreen(
                         } }
                     }
                 }
-                if (!state.latest) item(key = "later") {
+                // Scrolling to a message aligns its start, which can leave several screens below it.
+                if (state.latest) item(key = "history-end") { Spacer(Modifier.height(0.dp)) }
+                else item(key = "later") {
                     TextButton(onClick = { page("after") }, enabled = state.sessionReady) { Text("Later messages") }
                 }
             }
@@ -274,7 +277,7 @@ internal fun DiscussionScreen(
                     colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = SelectedSurface,
                         contentColor = MaterialTheme.colorScheme.onSurface),
                     onClick = {
-                        if (state.latest) scope.launch { list.animateScrollToItem(bottom - 1) }
+                        if (state.latest) scope.launch { list.animateScrollToItem(endIndex) }
                         else page("latest")
                     },
                     enabled = state.latest || state.sessionReady,
@@ -441,6 +444,8 @@ internal fun PaceDialog(close: () -> Unit, select: (String) -> Unit) {
     }, confirmButton = { TextButton(onClick = close) { Text("Cancel") } })
 }
 
+private enum class ModelPanel { PREFERENCES, CONTEXT }
+
 @Composable
 private fun Composer(state: MobileState, controller: MobileController, answer: String, skillsScreen: () -> Unit, modeModifier: Modifier,
                      currentDraft: () -> Draft, draftFocused: MutableState<Boolean>, onEdit: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
@@ -452,8 +457,10 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
     val keyboard = LocalSoftwareKeyboardController.current
     val canChangeModel = state.sessionReady && !state.archive
     val focus = LocalFocusManager.current
-    var modelSettings by remember(state.endpoint, state.sessionId, canChangeModel) { mutableStateOf(false) }
-    var thinking by remember(state.endpoint, state.sessionId, state.info["provider"], state.info["model"], canChangeModel) { mutableStateOf(false) }
+    var modelPanel by remember(state.endpoint, state.sessionId, state.info["provider"], state.info["model"], canChangeModel) {
+        mutableStateOf<ModelPanel?>(null)
+    }
+    fun openPanel(panel: ModelPanel) { focus.clearFocus(); modelPanel = panel }
     var editPreview by remember(draft.text) { mutableStateOf(false) }
     val attachment = rememberAttachments { result -> result.onSuccess(controller::addImage).onFailure { controller.error(it.message ?: "Could not read the image.") } }
     val enabled = state.canCompose
@@ -533,7 +540,9 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                         keyboard?.show()
                     })
                 }.padding(4.dp)) {
-                    ComposerContext(state, waitSeconds, draft.blank) { controller.task { controller.navigateTurn(true) } }
+                    ComposerContext(state, waitSeconds, draft.blank, onContext = { openPanel(ModelPanel.CONTEXT) }) {
+                        controller.task { controller.navigateTurn(true) }
+                    }
                     val textStyle = MaterialTheme.typography.bodyLarge
                     BasicTextField(input, {
                         input = it
@@ -595,10 +604,7 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                             },
                         ) { Text(if (slop) "Slop" else "Sane") }
                         Box(Modifier.weight(1f).wrapContentWidth(Alignment.End)) {
-                            AgentContext(state.info, showUsage = false, selectable = canChangeModel,
-                                onModel = { focus.clearFocus(); modelSettings = true },
-                                onReasoning = { focus.clearFocus(); thinking = true })
-                            if (thinking) ReasoningMenu(state, controller) { thinking = false }
+                            AgentContext(state.info, showUsage = false, selectable = canChangeModel) { openPanel(ModelPanel.PREFERENCES) }
                         }
                         if (state.busy) {
                             IconButton(onClick = onSend, enabled = !disabledSend,
@@ -623,7 +629,11 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
             }
         }
     }
-    if (modelSettings) ModelSettingsSheet(state, controller, close = { modelSettings = false })
+    when (modelPanel) {
+        ModelPanel.PREFERENCES -> ModelSettingsSheet(state, controller) { modelPanel = null }
+        ModelPanel.CONTEXT -> ContextBudgetDialog(state, controller, close = { modelPanel = null })
+        null -> Unit
+    }
     if (quote) AlertDialog(onDismissRequest = { quote = false }, title = { Text("Quote last answer") }, text = {
         Column(Modifier.heightIn(max = 390.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             answer.lines().filter(String::isNotBlank).forEach { line ->
@@ -655,17 +665,12 @@ private fun VerticalArrow(modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun AgentContext(info: Record, showUsage: Boolean = true, selectable: Boolean = false,
-                          onModel: () -> Unit = {}, onReasoning: () -> Unit = {}) {
-    val hasModel = info.str("model").isNotEmpty() && info.str("provider").isNotEmpty()
-    fun target(label: String, action: () -> Unit) = if (!selectable) Modifier else Modifier.fillMaxWidth()
-        .heightIn(min = 26.dp).clickable(role = Role.Button, onClickLabel = label, onClick = action).padding(horizontal = 6.dp)
-    Column(if (selectable) Modifier.width(IntrinsicSize.Max) else Modifier, horizontalAlignment = Alignment.Start) {
-        Box(target("Change model and context", onModel), contentAlignment = Alignment.CenterStart) {
-            Text(info.str("model").ifEmpty { "No model" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
-        }
-        Row(if (hasModel) target("Choose reasoning level", onReasoning) else target("Change model and context", onModel),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+internal fun AgentContext(info: Record, showUsage: Boolean = true, selectable: Boolean = false, onClick: () -> Unit = {}) {
+    val target = if (!selectable) Modifier else Modifier.width(IntrinsicSize.Max).heightIn(min = 48.dp)
+        .clickable(role = Role.Button, onClickLabel = "Change model and reasoning", onClick = onClick).padding(horizontal = 6.dp)
+    Column(target, verticalArrangement = Arrangement.Center) {
+        Text(info.str("model").ifEmpty { "No model" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             val secondary = MaterialTheme.colorScheme.onSurfaceVariant
             BrainIcon(secondary)
             Text(reasoningLabel(info.str("reasoning")).ifEmpty { "Default" }, Modifier.weight(1f, fill = false),
@@ -677,10 +682,12 @@ internal fun AgentContext(info: Record, showUsage: Boolean = true, selectable: B
 }
 
 @Composable
-private fun ComposerContext(state: MobileState, waitSeconds: Int, draftBlank: Boolean, redo: () -> Unit) {
+private fun ComposerContext(state: MobileState, waitSeconds: Int, draftBlank: Boolean, onContext: () -> Unit, redo: () -> Unit) {
     val usage = remember(state.info) { contextUsage(state.info) }
+    val editable = state.sessionReady && !state.archive && state.info.str("provider").isNotEmpty() && state.info.str("model").isNotEmpty()
     val showRedo = !state.implementationView && state.sessionId.isNotBlank() && state.info.flag("can_redo")
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    // Keep the draft's expanded touch bounds from clipping the context button for accessibility.
+    Box(Modifier.fillMaxWidth().zIndex(1f), contentAlignment = Alignment.Center) {
         Text(androidx.compose.ui.text.buildAnnotatedString {
             append(usage.counts)
             if (usage.counts != "-") {
@@ -688,8 +695,10 @@ private fun ComposerContext(state: MobileState, waitSeconds: Int, draftBlank: Bo
                 append(" [${usage.percentage}]")
                 pop()
             }
-        }, Modifier.fillMaxWidth().padding(horizontal = if (showRedo || waitSeconds > 0) 36.dp else 0.dp)
-            .semantics { contentDescription = "Context usage: $usage" },
+        }, Modifier.padding(horizontal = if (showRedo || waitSeconds > 0) 36.dp else 0.dp)
+            .then(if (editable) Modifier.clickable(role = Role.Button, onClickLabel = "Set context limit", onClick = onContext) else Modifier)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .semantics { contentDescription = if (usage.counts == "-") "Context usage unavailable" else "Context usage: $usage" },
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center, fontFamily = FontFamily.Monospace, maxLines = 1)
         if (waitSeconds > 0) {

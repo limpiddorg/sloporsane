@@ -232,6 +232,8 @@
   }
   function receiveState(next: LiveState) {
     const id = next.session?.id ?? '';
+    if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
+        id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
     // A refused attachment can still be retried here, but must not trap a reload.
     if (next.sessionLost) rememberSession('');
     else if (next.connected && !next.restoring) rememberSession(id);
@@ -740,7 +742,7 @@
     </form>
   </ConnectionDialog>
   {#if feature === 'mcps'}<McpsDialog {connection} initialAuth={live.mcpAuth} onclose={() => feature = ''} />
-  {:else if feature === 'model'}<ModelsDialog {connection} info={live.info} onclose={() => feature = ''} />
+  {:else if feature === 'model' || feature === 'context'}<ModelsDialog {connection} info={live.info} editContext={feature === 'context'} onclose={() => feature = ''} />
   {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
   {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
@@ -915,9 +917,12 @@
                 <form class="chat-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
                    <div class="composer-location">
                      {@render sendTimer()}
-                     <span class="chat-context-usage statistics" aria-label="Context usage" title="Latest provider context / effective limit. Excludes later additions and unsent input. A dash means unavailable.">
-                       {#if context.counts}{context.counts} <strong>[{context.percent}]</strong>{:else}-{/if}
-                     </span>
+                     <button type="button" class="chat-context-usage statistics" aria-label="Context usage" aria-haspopup="dialog"
+                       aria-describedby="context-measurement"
+                       title="Set context limit. Latest provider context / effective limit. Excludes later additions and unsent input. A dash means unavailable."
+                       disabled={!ready || !live.info.provider || !live.info.model} onclick={() => feature = 'context'}>
+                       <span id="context-measurement">{#if context.counts}{context.counts} <strong>[{context.percent}]</strong>{:else}-{/if}</span>
+                     </button>
                       {#if live.session && !implementing && live.info.can_redo}
                        <button type="button" class="icon-control redo-turn" aria-label="Redo last turn" title="Restore the next undone turn without replaying tools" disabled={!canNavigateTurn} onclick={() => navigateTurn('redo')}><Icon name="redo" size="sm" /></button>
                      {/if}
