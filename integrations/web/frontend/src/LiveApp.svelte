@@ -172,7 +172,9 @@
     const parts = records.flatMap(record => record.content ?? []), completed = new Set(parts.filter(part => part.type === 'tool_result').map(part => part.callId));
     return parts.filter(part => part.type === 'tool_call' && part.toolName === 'wait' && !completed.has(part.callId));
   });
-  let generating = $derived(!frozenDiscussion && !archived && !page.hasNewer && live.connected && !live.restoring &&
+  const liveTail = $derived(!frozenDiscussion && !archived && !page.hasNewer && live.connected);
+  const compaction = $derived(live.summary?.kind === 'compaction' ? live.summary : null);
+  let generating = $derived(liveTail && !live.restoring &&
     (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question && !waiting.length);
   let canSend = $derived(ready && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
@@ -871,7 +873,7 @@
                fileKey={!managedView && !frozenDiscussion && !archived && live.connected && !live.restoring ? live.fileKey : undefined}
                permissions={frozenDiscussion ? {} : live.activityPermissions}
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
-                 groupAssistant bundleActivities={!frozenDiscussion} {generating} startedAt={live.startedAt}
+               groupAssistant bundleActivities={!frozenDiscussion} {generating} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
               sessionId={frozenDiscussion ? live.info.discussion_id : live.session?.id ?? ''}
                readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective}
                turnActions={!implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
@@ -882,7 +884,7 @@
             <div class="composer-host chat-composer-host">
               <div class="composer-notices">{@render status()}
               {#if composer.queued}<div aria-label="Pending message"><StatusBox><Disclosure title="Pending message"><p class="plain-message">{composer.queued.text}</p><p>{composer.queued.attachments.length} attachments</p></Disclosure>{#snippet actions()}<Button variant="ghost" disabled={!ready} onclick={recallQueued}>Restore pending draft</Button>{/snippet}</StatusBox></div>{/if}
-                {#if working && !live.permission && !live.question && !generating}<StatusBox inline={!live.summary && !live.retry && !waiting.length} title={live.summary ? live.summary.kind === 'recap' ? 'Conversation Recap' : 'Compaction' : undefined}>
+              {#if working && !live.permission && !live.question && !generating && !compaction}<StatusBox inline={!live.summary && !live.retry && !waiting.length} title={live.summary ? 'Conversation Recap' : undefined}>
                 {#if live.summary}<span>Working{live.summary.attempt > 1 ? ` · ${live.summary.attempt} / ${live.summary.limit}` : ''}…</span>
                 {:else if live.retry}<RetryStatus retry={live.retry} />
                 {:else if waiting.length}{#each waiting as item}<WaitStatus status={item.arguments?.status || 'Waiting for external operation'} />{/each}
