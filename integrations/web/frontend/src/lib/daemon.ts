@@ -247,7 +247,7 @@ export class DaemonConnection {
     if (sending && state.outgoing) return Promise.reject(new Error('Wait for the current message to be accepted.'));
     if (type === 'message.queue' || type === 'message.unqueue')
       fields = { ...fields, sessionId: state.session?.id ?? '', afterRequestId: this.executionRequest };
-    const requestId = `${this.epoch}:${++this.sequence}`;
+    const requestId = `${type.startsWith('voice.') ? 'voice:' : ''}${this.epoch}:${++this.sequence}`;
     if (resuming) this.restoreRequest = requestId;
     if (blockingHistory) this.blockingHistory = requestId;
     if (review) { this.reviewRequest = requestId; state.reviewPending = true; this.publish(); }
@@ -256,12 +256,17 @@ export class DaemonConnection {
     return new Promise<Payload>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
+        if (type === 'voice.transcribe') {
+          void this.request('voice.abort').catch(() => {});
+          reject(new Error('Transcription timed out. Try a shorter recording or a smaller model.'));
+          return;
+        }
         this.failHistory(requestId, 'History transfer timed out.');
         // Navigation may already have changed files. Never leave a stale usable
         // history after an incomplete transfer, and never retry the mutation.
         if (navigation || type === 'session.fork') { state.connected = false; this.socket?.close(); this.publish(); }
         reject(new Error('No acknowledgement. Inspect the session before retrying; the request may have been accepted.'));
-      }, 120000);
+      }, type === 'voice.transcribe' ? 30 * 60 * 1000 : 120000);
       // Retain only the prompt identity for acknowledgement, never its entered values.
       const questionId = ['question.reply', 'question.reject', 'bash_prompt.reply', 'bash_prompt.reject'].includes(type) ? fields.questionId : undefined;
       this.pending.set(requestId, { type, questionId, resolve, reject, timer });
@@ -370,6 +375,15 @@ export class DaemonConnection {
   receive(event: Payload) {
     if (!event || typeof event.type !== 'string') throw new Error('Invalid daemon event.');
     const type = event.type;
+    // Voice is a private composer operation, not a chat or queue event.
+    if (type.startsWith('voice.') || (type === 'request.failed' && event.requestId?.startsWith('voice:'))) {
+      if (event.info?.voice) {
+        this.state.info = { ...this.state.info, voice: event.info.voice };
+        this.publish();
+      }
+      this.settle(event);
+      return;
+    }
     // Never publish preview bytes to chat subscribers, even after a timeout.
     if (type === 'workspace.image') {
       if (this.pending.get(event.requestId)?.type === type) this.settle(event);

@@ -82,6 +82,11 @@ Its API, private storage and limits are described in
 [`docs/git-snapshots.md`](docs/git-snapshots.md). It powers `/undo` and `/redo`,
 with an editing-tool journal for ignored files or files outside the repository.
 These downloads require network access during the first configuration.
+The daemon statically links whisper.cpp v1.8.4 and its ggml backend via
+`src/daemon/cmake/whisper.cmake`. Model weights are not part of the build or the
+distribution. The TUI captures input through miniaudio; browsers use MediaRecorder.
+The `daemon-voice` CTest checks the [voice protocol](docs/daemon-protocol.md#voice-dictation)
+without a microphone, network or credentials.
 Bash parsing uses Tree-sitter 0.25.10 and the Bash grammar 0.25.0,
 downloaded and statically compiled through `src/agent-runtime/cmake/tree_sitter.cmake`.
 

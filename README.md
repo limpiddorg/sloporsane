@@ -31,6 +31,12 @@ a native host relay reaches the same Unix daemon, sessions and credentials as th
 terminal interface. Plain `sos` does not require Docker. See
 [the web integration](integrations/web/README.md) for launch and development options.
 
+For **voice dictation**, open `/voice` in Discussion or Settings → Voice on the web.
+Download Whisper Base or Turbo Q5 and select **Use**. Models live on the connected
+daemon and are shared by its clients. Press **F8** in a draft to record, then **F8**
+again to transcribe or **Escape** to discard. The text is editable and never sent
+automatically. [Where audio goes](docs/daemon-protocol.md#voice-dictation).
+
 ## Why SOS
 
 You can vibe code with SOS, but it's built for reading the implementation, not skipping it:

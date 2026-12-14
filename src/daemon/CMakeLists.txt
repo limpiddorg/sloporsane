@@ -11,6 +11,7 @@ FetchContent_MakeAvailable(asio)
 include("${PROJECT_SOURCE_DIR}/cmake/boost.cmake")
 find_package(Threads REQUIRED)
 include(cmake/sqlite.cmake)
+include(cmake/whisper.cmake)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 add_library(sos-asio INTERFACE)
@@ -26,7 +27,7 @@ target_link_libraries(daemon-transport PRIVATE Boost::headers OpenSSL::Crypto)
 
 add_library(daemon-sessions STATIC ${DAEMON_SESSION_SOURCES})
 target_link_libraries(daemon-sessions PUBLIC daemon-transport sos::agent-runtime)
-target_link_libraries(daemon-sessions PRIVATE OpenSSL::Crypto sos-sqlite)
+target_link_libraries(daemon-sessions PRIVATE OpenSSL::Crypto sos-sqlite whisper)
 
 add_executable(sosd ${DAEMON_SOURCES})
 target_link_libraries(sosd PRIVATE daemon-sessions)

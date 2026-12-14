@@ -25,6 +25,7 @@ class ImplementationRevisionPlan(Vertical):
     #revision-plan-accept, #revision-plan-back { height: 1; min-height: 1;
         min-width: 0; width: auto; border: none; padding: 0 1; }
     #revision-plan-heading { height: 1; text-align: center; color: $title-md; }
+    #revision-plan-composer { height: auto; background: $input-background; }
     #revision-plan-input { height: auto; max-height: 8; border: none; background: $input-background; }
     """
 
@@ -48,7 +49,9 @@ class ImplementationRevisionPlan(Vertical):
             with Vertical(id="revision-plan-discussion"):
                 yield ImplementationReviewChat(id="revision-plan-chat", classes="conversation-history")
                 yield AgentInfoBar(id="revision-plan-agent-info")
-                yield RevisionPlanInput(id="revision-plan-input")
+                with Horizontal(id="revision-plan-composer"):
+                    yield RevisionPlanInput(id="revision-plan-input")
+                    yield Button("F8 Mic", classes="dictate", compact=True)
             with Vertical(id="revision-plan-document"):
                 with StableScroll(id="revision-plan-scroll"):
                     yield ResponseMarkdown("")
@@ -75,6 +78,8 @@ class ImplementationRevisionPlan(Vertical):
         self.post_message(self.Discuss(event.text))
 
     def on_button_pressed(self, event):
+        if event.button.has_class("dictate"):
+            return
         event.stop()
         if event.button.id == "revision-plan-accept":
             self.post_message(self.Accept())
