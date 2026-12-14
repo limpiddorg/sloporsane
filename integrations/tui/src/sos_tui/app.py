@@ -35,6 +35,7 @@ from .images import ImagePaste, check_budget
 from .config import BACKGROUND_COLOR, TEXT_COLOR, INPUT_BACKGROUND_COLOR, CONTENT_BACKGROUND_COLOR, CODE_BACKGROUND_COLOR, QUOTE_BACKGROUND_COLOR, MODE_COLORS, TITLE_MD, BOLD_MD, MISC_MD, DEPTH_MD, SLOP_COLOR, MUTED_COLOR
 from .config import SCROLLBAR_HOVER_COLOR, SCROLLBAR_HOVER_BACKGROUND_COLOR
 from .message_input import MessageInput
+from .voice import VoiceScreen
 from .command_suggestions import CommandSuggestions
 from .skill_details import SkillDetails
 from .slash_commands import COMMANDS
@@ -95,6 +96,7 @@ class SosApp(App[None]):
     TITLE = "sloporsane"
     BINDINGS = [Binding("ctrl+q", "quit", "Quit"),
                 Binding("f2", "choose_daemon", "Daemon"),
+                Binding("f8", "dictate", "Dictate"),
                 Binding("slash", "implementation_slash", "Review commands", show=False, priority=True),
                 Binding("e,E", "implementation_explanation", "Diff explanation", show=False, priority=True),
                 Binding("ctrl+c", "clear_or_quit", "Clear or quit", show=False, priority=True),
@@ -199,6 +201,8 @@ class SosApp(App[None]):
     .conversation-history .tool-code { background: $code-background; padding: 0 1; }
     .conversation-history ToolView ResponseMarkdown { padding: 0; }
     #composer { height: auto; min-height: 1; background: $input-background; }
+    .dictate { display: none; dock: right; height: 1; width: auto; min-width: 0; border: none;
+        padding: 0 1; color: $muted; background: $input-background; }
     #mode-indicator { dock: left; width: 1; height: 100%; }
     #message { height: 1; border: none; padding: 0 0 0 1; margin: 0;
                background: $input-background; color: $foreground;
@@ -349,6 +353,7 @@ class SosApp(App[None]):
                     yield indicator
                     yield MessageInput(placeholder="Write a message and press Enter", id="message", disabled=False,
                                         compact=True, highlight_cursor_line=False, suggestions=suggestions)
+                    yield Button("F8 Mic", classes="dictate", compact=True)
             yield DiscussionPreview()
             yield ObjectiveWorkspace()
             yield ImplementationPlanWorkspace()
@@ -536,8 +541,10 @@ class SosApp(App[None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         workspace = self.query_one(ImplementationWorkspace) if self.is_mounted else None
         inspecting = workspace is not None and workspace.display and not workspace.revision_page_visible and not isinstance(self.screen, ModalScreen)
-        if action == "request_cancel" and isinstance(self.screen, (UpdateScreen, DecisionModelScreen)):
+        if action == "request_cancel" and isinstance(self.screen, (UpdateScreen, DecisionModelScreen, VoiceScreen)):
             return False
+        if action == "dictate":
+            return not isinstance(self.screen, ModalScreen) and isinstance(self.focused, MessageInput)
         if action == "implementation_slash":
             return inspecting and not isinstance(self.focused, MessageInput)
         if action == "implementation_explanation":
@@ -958,7 +965,24 @@ class SosApp(App[None]):
             self.append_chat("Cancel failed", str(error), f"bold {SLOP_COLOR}")
             self.set_status("Working…")
 
+    async def action_dictate(self, entry: MessageInput | None = None) -> None:
+        entry = entry or self.focused
+        if (not self.connected or self.implementation.discussion_preview or isinstance(self.screen, ModalScreen)
+                or not isinstance(entry, MessageInput) or entry.read_only or entry.disabled or self.history_rendering
+                or self.history_loads or self.editing_external or self.runtime_info.get("implementation_archive")):
+            return
+        voice = self.runtime_info.get("voice", {})
+        if voice.get("version") != 1:
+            self.notify("This daemon does not support dictation.", severity="warning")
+            return
+        entry.focus()
+        await self.push_screen(VoiceScreen(entry if voice.get("model") else None))
+
     async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.has_class("dictate"):
+            event.stop()
+            await self.action_dictate(event.button.parent.query_one(MessageInput))
+            return
         if event.button.id == "remote-retry-button":
             event.stop()
             if self.remote_retry_panel is not None and not event.button.disabled and not self.connected:
@@ -1518,6 +1542,13 @@ class SosApp(App[None]):
         })
 
     def handle_event(self, event: dict[str, Any], *, publish_status: bool = True) -> None:
+        if (event["type"].startswith("voice.") or str(event.get("requestId", "")).startswith("voice:")):
+            if voice := event.get("info", {}).get("voice"):
+                self.runtime_info["voice"] = voice
+            for screen in self.screen_stack:
+                if isinstance(screen, VoiceScreen):
+                    screen.receive(event)
+            return
         if event["type"] == "sessions.changed":
             screen = self.resume_screen
             if screen is not None and screen in self.screen_stack and not screen.attaching:
@@ -2122,6 +2153,9 @@ class SosApp(App[None]):
                 self.update_workspace_path()
             self.update_agent_info(client.info)
             self.update_agent_info(configured)
+            for button in self.query(".dictate"):
+                button.can_focus = False
+                button.display = client.info.get("voice", {}).get("version") == 1
             self.reasoning_request = None
             self.connected = True
             self.starting = False
@@ -2141,6 +2175,13 @@ class SosApp(App[None]):
             raise
         except (OSError, ValueError, KeyError, TypeError) as error:
             retry_remote = remote and self.connected and isinstance(error, OSError)
+            for button in self.query(".dictate"):
+                button.display = False
+            for screen in self.screen_stack:
+                if isinstance(screen, VoiceScreen):
+                    screen.stop_capture()
+                    screen.pending = ""
+                    screen.notice("Daemon disconnected. Esc to close.")
             self.query_one(ImplementationWorkspace).show_loading(False)
             self.history_window.invalidate()
             self.connected = False
@@ -2409,6 +2450,13 @@ class SosApp(App[None]):
             self.set_status("Ready" if self.connected else "Disconnected")
 
     async def open_settings_command(self, command, entry):
+        if command == "/voice":
+            if self.runtime_info.get("voice", {}).get("version") != 1:
+                self.notify("This daemon does not support dictation.", severity="warning")
+            else:
+                entry.text = ""
+                await self.push_screen(VoiceScreen())
+            return True
         settings = {
             "/permissions": ("permissions_screen", lambda: PermissionsScreen(self.runtime_info)),
             "/model": ("model_screen", lambda: ModelScreen(self.runtime_info)),

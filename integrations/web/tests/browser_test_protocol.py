@@ -1,6 +1,7 @@
 """Opt-in Playwright tests of production input, approvals, review and reconnection."""
 
 import asyncio
+import base64
 import json
 from pathlib import Path
 import re
@@ -34,7 +35,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.history_ready.set()
         self.addCleanup(self.history_ready.set)
         self.session = {'id': 'a' * 32, 'title': 'Bash prompt test', 'mode': 'sane'}
-        self.daemon = await asyncio.start_unix_server(self.accept, path=path)
+        self.daemon = await asyncio.start_unix_server(self.accept, path=path, limit=16 * 1024 * 1024)
         self.addAsyncCleanup(self.stop_daemon)
         self.native = NativeWebServer(self.directory / 'native', path, self.directory)
         self.addAsyncCleanup(self.native.cleanup)
@@ -135,6 +136,69 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 request = await self.events.get()
                 if request['type'] == kind:
                     return request
+
+    async def record_voice(self, draft):
+        # Exercise the browser's real MediaRecorder and resampler without a device.
+        await self.page.evaluate('''() => {
+          navigator.mediaDevices.getUserMedia = async () => {
+            const audio = new AudioContext(), source = audio.createOscillator(), output = audio.createMediaStreamDestination();
+            source.connect(output); source.start(); await audio.resume();
+            window.mic = output.stream.getAudioTracks()[0];
+            return output.stream;
+          };
+        }''')
+        await draft.press('F8')
+        await expect(self.page.get_by_role('button', name='Stop and transcribe')).to_be_visible()
+        await expect(self.page.get_by_label('Microphone level')).to_have_js_property('value', 1)
+        await self.page.keyboard.press('F8')
+        request = await self.next_request('voice.transcribe')
+        self.assertEqual(request['model'], 'base')
+        pcm = base64.b64decode(request['pcm'], validate=True)
+        self.assertTrue(any(pcm) and len(pcm) % 2 == 0 and len(pcm) <= 1920000)
+        self.assertEqual(await self.page.evaluate('window.mic.readyState'), 'ended')
+        return request['requestId']
+
+    async def test_voice_settings_and_literal_dictation(self):
+        voice = {'version': 1, 'model': '', 'name': '', 'language': 'auto', 'cloud': False}
+        await self.emit({'type': 'execution.completed', 'info': {'voice': voice}})
+        await self.page.get_by_role('button', name='Set up dictation').click()
+        request = await self.next_request('voice.get')
+        model = {'id': 'base', 'name': 'Whisper Base', 'bytes': 147951465, 'installed': True, 'cloud': False}
+        catalog = {'type': 'voice.state', 'models': [model], 'downloading': '', 'received': 0, 'downloadError': ''}
+        await self.emit(dict(catalog, requestId=request['requestId'], info={'voice': voice}))
+        await self.page.get_by_role('button', name='Use', exact=True).click()
+        select = await self.next_request('voice.select')
+        self.assertEqual((select['model'], select['language']), ('base', 'auto'))
+        voice.update(model='base', name='Whisper Base')
+        await self.emit(dict(catalog, requestId=select['requestId'], info={'voice': voice}))
+        await expect(self.page.get_by_text('Active', exact=True)).to_be_visible()
+        await self.page.get_by_role('button', name='Close settings').click()
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        request_id = await self.record_voice(draft)
+        await self.emit({'type': 'voice.transcribed', 'requestId': request_id, 'text': '/new'})
+        await expect(draft).to_have_value('/new')
+        self.assertFalse(any(r['type'] in ('message.send', 'session.new') for r in self.requests))
+        await draft.press('Enter')
+        self.assertEqual((await self.next_request('message.send'))['text'], '/new')
+
+    async def test_voice_cancel_and_late_results_keep_the_review_draft(self):
+        review = await self.open_review()
+        voice = {'version': 1, 'model': 'base', 'name': 'Whisper Base', 'language': 'auto', 'cloud': False}
+        await self.emit({'type': 'session.updated', 'info': {'voice': voice, 'implementation_view': True}})
+        draft = review.get_by_label('Review draft', exact=True)
+        await draft.fill('keep this')
+        request_id = await self.record_voice(draft)
+        await self.page.keyboard.press('Escape')
+        abort = await self.next_request('voice.abort')
+        await self.emit({'type': 'voice.aborted', 'requestId': abort['requestId']})
+        await self.emit({'type': 'voice.transcribed', 'requestId': request_id, 'text': 'cancelled'})
+        await expect(draft).to_have_value('keep this')
+        request_id = await self.record_voice(draft)
+        await draft.fill('edited')
+        await self.emit({'type': 'voice.transcribed', 'requestId': request_id, 'text': 'stale'})
+        await expect(self.page.get_by_text('The draft changed. Dictation discarded.', exact=True)).to_be_visible()
+        await expect(draft).to_have_value('edited')
+        self.assertFalse(any(r['type'] == 'implementation.review' for r in self.requests))
 
     async def send_history(self, request_id, session, records, *, info=None, writer=None, purpose='page'):
         header = {'requestId': request_id, 'sessionId': session['id'], 'messageCount': len(records)}

@@ -277,6 +277,17 @@ class MessageInput(TextArea):
             return
         super()._watch_selection(previous, selection)
 
+    def insert_dictation(self, text: str) -> None:
+        """Keep speech editable and literal, never a path attachment or command."""
+        offset = self.document.get_index_from_location(self.cursor_location)
+        if offset and not self.text[offset - 1].isspace():
+            text = " " + text
+        if offset < len(self.text) and not self.text[offset].isspace():
+            text += " "
+        self.history.checkpoint()
+        self.edit(PasteEdit(Edit(text, self.cursor_location, self.cursor_location, False), pasted=True))
+        self.history.checkpoint()
+
     def paste_text(self, text: str) -> None:
         if self.read_only or self.disabled:
             return

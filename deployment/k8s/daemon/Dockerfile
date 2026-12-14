@@ -16,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --user-group --home-dir /data/home sos
 COPY --from=build /src/build-ai/bin/sosd /usr/local/bin/sosd
+COPY --from=build /src/build-ai/_deps/whisper-src/LICENSE /usr/local/share/licenses/whisper.cpp/LICENSE
 COPY deployment/k8s/daemon/launch.py /usr/local/lib/sos/launch.py
 ENV HOME=/data/home TMPDIR=/tmp PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 ENV PATH="${PATH}:${HOME}/.local/bin"

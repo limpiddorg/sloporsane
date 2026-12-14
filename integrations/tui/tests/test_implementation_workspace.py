@@ -3253,6 +3253,29 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry.text, "Keep this draft/")
         self.assertTrue(entry.has_focus)
 
+    async def test_review_microphone_keeps_dictated_command_in_review_draft(self):
+        self.app.runtime_info["voice"] = {"version": 1, "model": "base", "name": "Whisper Base", "cloud": False}
+        await self.pilot.press("slash")
+        entry = self.workspace.query_one(ReviewInput)
+        entry.text = ""
+        button = self.workspace.query_one("#implementation-review-composer .dictate")
+        button.can_focus = False
+        button.display = True
+        await self.pilot.pause()
+        with patch("sos_tui.voice.Microphone") as microphone:
+            microphone.return_value.data = b"\x00\x01"
+            microphone.return_value.level = 1
+            await self.pilot.click(button)
+            await self.pilot.press("f8")
+        request = self.app.client.send.call_args.args[0]
+        self.assertEqual(request["type"], "voice.transcribe")
+        self.app.handle_event({"type": "voice.transcribed", "requestId": request["requestId"], "text": "/model"})
+        await self.pilot.pause()
+        self.assertEqual(entry.text, "/model")
+        self.assertFalse(entry.command_text)
+        self.assertEqual(self.app.query_one("#message", MessageInput).text, "")
+        self.app.client.send.assert_awaited_once()
+
     async def test_review_native_commands_use_review_composer_and_reject_unsafe_commands(self):
         await self.pilot.press("slash")
         entry = self.workspace.query_one(ReviewInput)

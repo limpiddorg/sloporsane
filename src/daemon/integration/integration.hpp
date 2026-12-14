@@ -9,6 +9,7 @@
 #include "../config.hpp"
 #include "../permissions/permission_manager.hpp"
 #include "../providers/provider_connection.hpp"
+#include "../voice/voice.hpp"
 #include "../mcp/management.hpp"
 #include "../mcp/oauth.hpp"
 #include "question_state.hpp"
@@ -79,6 +80,7 @@ struct IntegrationRequest {
     bool cancelApplied = false; // Internal; never read from client JSON.
     bool blockedBySummary = false;
     std::optional<ProviderRequest> providerRequest;
+    std::optional<voice::Request> voiceRequest;
     std::optional<mcp::ManagementRequest> mcpRequest;
     bool invalidMcp = false; // Internal parse failure, never read from the wire.
     std::size_t remoteQueueCharge = 0;
@@ -102,7 +104,8 @@ public:
         SessionTitleGenerator titleGenerator, ReasoningEffortsLoader reasoningEffortsLoader = {},
         IntegrationHealthSettings health = {}, std::shared_ptr<ProviderConnections> providers = {},
         CompactionService::ProviderFactory summaryProvider = {}, BtwProviderFactory btwProvider = {},
-        std::shared_ptr<mcp::Connections> mcps = {}, std::filesystem::path remoteWorkspace = {});
+        std::shared_ptr<mcp::Connections> mcps = {}, std::filesystem::path remoteWorkspace = {},
+        voice::Service* voiceService = nullptr);
     asio::awaitable<void> run(std::optional<SessionRegistry::InterruptedTurn> recovery = {});
     ~Integration();
     void close(bool restarting = false);
@@ -116,6 +119,7 @@ private:
     struct SessionsChanged {};
     struct Reattach { std::weak_ptr<IntegrationPeer> source; IntegrationRequest request; bool live; };
     struct Ping { std::weak_ptr<IntegrationPeer> source; };
+    struct Dictation { std::weak_ptr<IntegrationPeer> source; nlohmann::json result; };
     struct McpRestored { std::vector<std::string> errors; bool hasServers = false; };
     struct BtwRun {
         std::shared_ptr<Session> owner;
@@ -135,7 +139,8 @@ private:
         nlohmann::json arguments;
         std::shared_ptr<std::promise<nlohmann::json>> result;
     };
-    using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach>;
+    using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, Dictation>;
+    nlohmann::json handleVoice(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleWorkspace(const WorkspaceRequest& request);
     asio::awaitable<nlohmann::json> workspaceFile(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> autoPlan(const IntegrationRequest& request);

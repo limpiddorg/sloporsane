@@ -171,6 +171,9 @@ def main():
             ready = receive_message(stream)
             check_ready(ready)
             assert Path(ready["info"]["workspace"]) == Path.cwd().resolve(), ready
+            send_message(client, {"type": "voice.get", "requestId": "remote-voice"})
+            voice = receive_message(stream)
+            assert voice["type"] == "voice.state" and voice["info"]["voice"] == ready["info"]["voice"], voice
             send_message(client, request)
             assert receive_message(stream)["sessions"] == inventory["sessions"]
             attach(client, stream)

@@ -1,4 +1,5 @@
 find_program(UV_EXECUTABLE NAMES uv REQUIRED)
+FetchContent_GetProperties(whisper SOURCE_DIR WHISPER_SOURCE_DIR)
 
 set(SOS_VERSION "dev" CACHE STRING "SOS release version, or dev to disable update checks")
 if(NOT SOS_VERSION MATCHES "^(dev|v?[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?)$")
@@ -27,6 +28,7 @@ add_custom_command(
         "${UV_EXECUTABLE}" sync --project "${WEB_SOURCE_DIR}" --group build --locked
     COMMAND "${CMAKE_COMMAND}" -E env
         "SOSD_BINARY=$<TARGET_FILE:sosd>" "SOS_TUI_SOURCE=${TUI_SOURCE_DIR}"
+        "SOS_WHISPER_LICENSE=${WHISPER_SOURCE_DIR}/LICENSE"
         "SOS_WEB_SOURCE=${WEB_SOURCE_DIR}" "SOS_WEB_NATIVE_BINARY=$<TARGET_FILE:sos-web-native>"
         "SOS_WEB_IMAGE_FILE=${CMAKE_CURRENT_BINARY_DIR}/WEB_IMAGE"
         "SOS_VERSION_FILE=${CMAKE_CURRENT_BINARY_DIR}/VERSION"
@@ -39,6 +41,7 @@ add_custom_command(
     DEPENDS sosd sos-web-native "${CMAKE_CURRENT_BINARY_DIR}/VERSION" "${CMAKE_CURRENT_BINARY_DIR}/WEB_IMAGE" ${TUI_SOURCES} ${WEB_SOURCES}
         "${TUI_SOURCE_DIR}/pyproject.toml" "${WEB_SOURCE_DIR}/pyproject.toml" "${WEB_SOURCE_DIR}/uv.lock"
         "${CMAKE_CURRENT_SOURCE_DIR}/sos.spec" "${CMAKE_CURRENT_SOURCE_DIR}/entrypoint.py" "${PROJECT_SOURCE_DIR}/LICENSE"
+        "${WHISPER_SOURCE_DIR}/LICENSE"
     COMMENT "Building standalone SOS with TUI, native Docker launcher and shared daemon"
     USES_TERMINAL
     VERBATIM

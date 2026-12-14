@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <stdexcept>
+#include <stop_token>
 
 struct IntegrationHealthSettings {
     std::chrono::milliseconds interval = daemon_config::INTEGRATION_PING_INTERVAL;
@@ -16,6 +17,7 @@ struct IntegrationHealthSettings {
 };
 
 class Integration;
+namespace voice { class Service; }
 
 // Transport lifetime is independent of the session worker and its mailbox.
 class IntegrationPeer : public std::enable_shared_from_this<IntegrationPeer> {
@@ -38,6 +40,8 @@ public:
     bool wantsSessionUpdates() const { return kind == "web" || watchSessions; }
     bool pingDue() const { return due; }
     std::weak_ptr<Integration> owner;
+    voice::Service* voiceService = nullptr;
+    std::stop_source dictation{std::nostopstate};
     asio::awaitable<std::optional<nlohmann::json>> receive() { return channel->receive(); }
     asio::awaitable<void> send(nlohmann::json message) {
         // WebSocket writes already have a deadline. An unread Unix socket must
@@ -53,6 +57,7 @@ public:
     void close() {
         if (closed) return;
         closed = true;
+        dictation.request_stop();
         timer.cancel();
         channel->close();
     }

@@ -2,6 +2,7 @@
   import { tick, untrack, onMount, onDestroy, type Snippet } from 'svelte';
   import Button from './Button.svelte';
   import Composer from './Composer.svelte';
+  import Dictation from './Dictation.svelte';
   import SafeContent from './SafeContent.svelte';
   import LiveConversation from './LiveConversation.svelte';
   import ReadingPane from './ReadingPane.svelte';
@@ -24,7 +25,8 @@
   import ExecutionTiming from './ExecutionTiming.svelte';
   import StatusBox from './StatusBox.svelte';
   import type { DaemonConnection, LiveState, Payload } from './daemon';
-  let { state: live, connection, onerror, initialInspection, oncommand, onfinish, status, sendTimer, blockSend, attention, blocked = false, help = $bindable([]), drafts = $bindable({}), focused, memory = new Map<string, Payload>(), positions = new Map<string, number>(), reviewPositions = new Map<string, ReadingPosition>() }: {
+  let { state: live, connection, onerror, initialInspection, oncommand, onfinish, onvoice, literal = $bindable({}), status, sendTimer, blockSend, attention, blocked = false, help = $bindable([]), drafts = $bindable({}), focused, memory = new Map<string, Payload>(), positions = new Map<string, number>(), reviewPositions = new Map<string, ReadingPosition>() }: {
+    onvoice: () => void; literal?: Record<string, boolean>;
     state: LiveState; connection: DaemonConnection; onerror: (message: string) => void;
     initialInspection?: { substep: number; diff: number; review?: boolean };
     oncommand: (name: string) => void; help?: KeyHint[]; drafts?: Record<string, string>; focused?: HTMLElement;
@@ -88,7 +90,10 @@
   let revisionPreparing = $derived(current?.status === 'revising');
   let draftKey = $derived(`${live.session?.id}/${revisionPlanning ? 'revision' : 'step'}/${selected}`);
   let draft = $derived(drafts[draftKey] ?? '');
-  function setDraft(value: string, key = draftKey) { drafts = { ...drafts, [key]: value }; }
+  function setDraft(value: string, key = draftKey) {
+    drafts = { ...drafts, [key]: value };
+    if (!value) delete literal[key];
+  }
   let reviewThread = $derived(revisionPlanning ? live.revisionReview : live.review?.step === selected ? live.review : null);
   let reviewRunning = $derived(reviewThread?.status === 'running');
   let reviewBusy = $derived(live.reviewPending || reviewSending || reviewRunning);
@@ -270,7 +275,7 @@
     const text = draft, key = draftKey;
     // Review is an independent read-only branch, not the construction awaiting approval.
     if (!text.trim() || !ready || !canReview || revisionPreparing) return;
-    const command = parseCommand(text, live.info, true);
+    const command = literal[key] ? {} : parseCommand(text, live.info, true);
     if (command.error) { onerror(command.error); return; }
     if (command.local) { setDraft('', key); oncommand(command.local); return; }
     if (reviewBusy || blockSend?.()) return;
@@ -590,11 +595,17 @@
         {#if reviewThread?.error || reviewThread?.status === 'failed'}<StatusBox error>{reviewThread?.error || 'Review failed. You can try again.'}</StatusBox>
         {:else if reviewThread?.status === 'interrupted'}<StatusBox>Review interrupted. You can continue the discussion.</StatusBox>{/if}
       </div>
-      <CommandSuggestions bind:this={suggestions} bind:value={() => draft, setDraft} bind:open={suggestionsOpen} info={live.info} target="live-review-draft" review />
+      <CommandSuggestions bind:this={suggestions} bind:value={() => draft, setDraft} bind:open={suggestionsOpen} info={live.info} target="live-review-draft" review literal={literal[draftKey]} />
       <Composer id="live-review-draft" label="Review draft" bind:value={() => draft, setDraft} disabled={!live.connected || live.restoring} mode={null} hint="" busy={reviewBusy}
         busyLabel={reviewRunning ? 'Reviewing…' : 'Sending…'} submitDisabled={!ready || !canReview || revisionPreparing || !draft.trim()}
         onkeydown={reviewKey} onsubmit={review}>
         {#snippet secondaryActions()}
+          {#if live.info.voice?.version === 1 && live.connected && !live.restoring && !blocked && canReview && !revisionPreparing}
+            {#key draftKey}
+              <Dictation {connection} voice={live.info.voice} target="live-review-draft" onsettings={onvoice} {onerror}
+                oninsert={(value, asText) => { setDraft(value); literal[draftKey] ||= asText; }} />
+            {/key}
+          {/if}
           {@render sendTimer?.()}
           {#if reviewBusy}<Button variant="ghost" disabled={!ready} aria-label="Cancel review response" onclick={() => action('implementation.review.cancel')}>Stop</Button>{/if}
         {/snippet}

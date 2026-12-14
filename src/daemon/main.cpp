@@ -59,7 +59,7 @@ asio::awaitable<void> acceptConnections(asio::io_context& io, Server& server,
     SessionRegistry& registry, Connections& connections, asio::steady_timer& initialIdle,
     const bool& stopping, std::shared_ptr<ProviderConnections> providers,
     std::shared_ptr<mcp::Connections> mcps, std::size_t& nextId,
-    const std::filesystem::path& remoteWorkspace) {
+    const std::filesystem::path& remoteWorkspace, voice::Service& voiceService) {
     while (!stopping) {
         auto socket = asChannel(co_await server.accept());
         if (!socket) co_return;
@@ -75,7 +75,7 @@ asio::awaitable<void> acceptConnections(asio::io_context& io, Server& server,
         initialIdle.cancel();
         auto connection = std::make_shared<Integration>(io, std::move(socket), registry, SessionTitleGenerator{},
             Integration::ReasoningEffortsLoader{}, IntegrationHealthSettings{}, providers,
-             CompactionService::ProviderFactory{}, Integration::BtwProviderFactory{}, mcps, remoteWorkspace);
+             CompactionService::ProviderFactory{}, Integration::BtwProviderFactory{}, mcps, remoteWorkspace, &voiceService);
         const auto id = ++nextId;
         connections.emplace(id, connection);
         registry.retainExecution(connection); // Count it before run() gets its first turn.
@@ -153,7 +153,9 @@ int main(int argc, char* argv[]) {
         }
         asio::io_context io;
         ServerSocket server(io, socketPath);
-        auto providers = std::make_shared<ProviderConnections>();
+        auto auth = std::make_shared<AuthStore>();
+        auto providers = std::make_shared<ProviderConnections>(auth);
+        voice::Service voiceService(io, auth);
         auto mcps = std::make_shared<mcp::Connections>();
         SessionRegistry registry(argc > first + 1 ? std::filesystem::path(argv[first + 1]) : PathResolution::sessionsDirectory(),
             [providers, mcps](const SessionInfo& info) { return createAgent(info, *providers, *mcps); });
@@ -175,6 +177,7 @@ int main(int argc, char* argv[]) {
         const auto stop = [&] {
             if (stopping) return;
             stopping = true;
+            voiceService.stop();
             mcps->cancelAll();
             initialIdle.cancel();
             server.close();
@@ -184,12 +187,14 @@ int main(int argc, char* argv[]) {
             closeConnections(connections);
             signals.cancel();
         };
-        if (!persistent) registry.onExecutionsDrained([&] {
-            if (!stopping) {
+        if (!persistent) {
+            voiceService.downloadFinished = [&] {
+                if (stopping || registry.hasExecutions() || voiceService.downloading()) return;
                 std::cout << "[sosd] No integrations remain; shutting down" << std::endl;
                 stop();
-            }
-        });
+            };
+            registry.onExecutionsDrained(voiceService.downloadFinished);
+        }
         if (!persistent) initialIdle.async_wait([&](const asio::error_code& error) {
             if (!error && connections.empty()) {
                 std::cout << "[sosd] No integration connected; shutting down" << std::endl;
@@ -232,9 +237,9 @@ int main(int argc, char* argv[]) {
             }
         }
         asio::co_spawn(io, acceptConnections(io, server, registry, connections, initialIdle, stopping, providers, mcps,
-             nextId, remoteWorkspace), listenerFinished);
+             nextId, remoteWorkspace, voiceService), listenerFinished);
         if (remote) asio::co_spawn(io, acceptConnections(io, *remote, registry, connections, initialIdle, stopping,
-              providers, mcps, nextId, remoteWorkspace), listenerFinished);
+              providers, mcps, nextId, remoteWorkspace, voiceService), listenerFinished);
         io.run();
         return exitCode;
     } catch (const std::exception& error) {
