@@ -6,7 +6,6 @@
 #include <agent-runtime/tools/fs/common.hpp>
 #include <agent-runtime/common/path_resolution.hpp>
 #include <gtest/gtest.h>
-#include <chrono>
 #include <cstdlib>
 #include <fstream>
 
@@ -17,7 +16,11 @@ protected:
     fs::path directory, repo;
     std::optional<std::string> oldData;
     void SetUp() override {
-        directory = fs::current_path() / "build-ai" / ("agent-worktree-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const auto root = fs::current_path() / "build-ai";
+        fs::create_directories(root);
+        auto pattern = (root / "agent-worktree-XXXXXX").string();
+        ASSERT_NE(mkdtemp(pattern.data()), nullptr);
+        directory = pattern;
         repo = directory / "repo";
         fs::create_directories(repo);
         if (const auto* data = std::getenv("XDG_DATA_HOME")) oldData = data;
