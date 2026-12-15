@@ -31,7 +31,7 @@ class DeleteScreen(DialogScreen):
                 yield Static(line, markup=False)
             with Horizontal(id=f"{self.kind}-delete-actions"):
                 yield Button("Cancel", id=f"{self.kind}-delete-cancel", classes="selected-action")
-                yield Button("Delete" if self.kind == "session" else "Validate", id=f"{self.kind}-delete-validate")
+                yield Button("Validate" if self.kind == "worktree" else "Delete", id=f"{self.kind}-delete-validate")
             yield Static("←/→ Action · Enter Confirm · Esc Cancel", classes="popup-status")
 
     def action_select_action(self, action):

@@ -19,9 +19,6 @@ set(DAEMON_TRANSPORT_SOURCES
 )
 
 set(DAEMON_SESSION_SOURCES
-    voice/voice.hpp
-    voice/voice.cpp
-    voice/transcription.cpp
     session/agent_worktree.hpp
     session/agent_worktree.cpp
     session/worktree_listing.hpp

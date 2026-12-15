@@ -58,16 +58,28 @@ kotlin {
 
 android {
     namespace = "org.limpidd.sos.mobile"
+    ndkVersion = "27.2.12479018"
+    providers.gradleProperty("sosNdkPath").orNull?.let { ndkPath = it }
+    externalNativeBuild.cmake {
+        path = file("../voice/CMakeLists.txt")
+        version = providers.gradleProperty("sosCmakeVersion").getOrElse("3.22.1")
+        providers.gradleProperty("sosBuildDir").orNull?.let { buildStagingDirectory = file("$it-native") }
+    }
     compileSdk = 35
     defaultConfig {
         applicationId = "org.limpidd.sos.mobile"
         minSdk = 26
+        externalNativeBuild.cmake {
+            arguments += listOf("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON", "-DANDROID_STL=c++_static")
+            providers.gradleProperty("sosTranscribeSource").orNull?.let { arguments += "-DFETCHCONTENT_SOURCE_DIR_TRANSCRIBE=$it" }
+        }
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0-dev"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     sourceSets["main"].manifest.srcFile("src/androidMain/AndroidManifest.xml")
+    sourceSets["main"].assets.srcDir("src/androidMain/assets")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

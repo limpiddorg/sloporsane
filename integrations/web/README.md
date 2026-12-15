@@ -157,20 +157,6 @@ state. Never enter real credentials in a fixture.
 - Step review and revised-plan discussion keep separate histories and show their own running, failed or interrupted status, including after reconnect. Send stays unavailable until the response ends, while the next draft remains editable. Review drafts stay in page memory per session, step and discussion purpose, so closing the panel or switching Discussion/Implement does not discard them. Reload still discards unsent data.
 - A failed revision acceptance retains its revised-plan discussion and draft, with an explicit, confirmed retry of acceptance. It never reopens an already accepted planning workspace or automatically retries construction. Prepared revisions cannot be declined or receive another review message until acceptance succeeds.
 
-## Voice dictation
-
-Open Settings → Voice or use `/voice` in Discussion. Download a Whisper model,
-then select **Use**. Models and language preferences belong to the connected
-daemon, not the browser. Closing Settings does not cancel a download. Cloud
-options use the selected provider's API key, not OAuth, and send audio to that
-provider. On-daemon models never fall back to cloud transcription.
-
-Use the microphone button or F8 in an editable draft. Allow microphone access
-on localhost or HTTPS. Stop to transcribe (automatic after 60 seconds), or
-press Escape to discard. Hiding the page stops an active recording. The result
-is inserted at the cursor for editing, not sent to chat. See the
-[voice protocol](../../docs/daemon-protocol.md#voice-dictation).
-
 ## Keyboard
 
 The compact bottom help line follows the workspace, focused control, suggestions
@@ -181,7 +167,6 @@ Native controls keep their own activation and focus behavior.
 | Context | Keys | Action |
 | --- | --- | --- |
 | Discussion composer | Enter / Shift+Enter or Ctrl+J | Send / newline; IME composition never sends |
-| Discussion, Planning or Review draft | F8 / Escape | Start or finish dictation / discard it |
 | Idle Discussion composer | Tab | Toggle Sane/Slop after daemon acknowledgement |
 | Command suggestions | Tab / Shift+Tab / ↑ / ↓ | Choose a suggestion; Enter inserts it, Escape dismisses it |
 | Workspace image viewer | + / −, arrows, 0, Escape | Zoom, pan, fit the image, close the viewer |

@@ -11,8 +11,6 @@ struct PathResolution {
     static std::filesystem::path cacheDirectory();
     static std::filesystem::path reasoningCacheFile();
     static std::filesystem::path modelCacheDirectory();
-    static std::filesystem::path voiceModelsDirectory();
-    static std::filesystem::path voiceConfigFile();
     static std::filesystem::path binDirectory();
     static std::filesystem::path authFile();
     static std::filesystem::path daemonTokenFile();

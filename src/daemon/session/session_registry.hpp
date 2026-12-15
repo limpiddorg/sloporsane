@@ -46,7 +46,6 @@ public:
     void retainExecution(std::shared_ptr<Integration> context);
     void releaseExecution(const Integration* context);
     void closeExecutions();
-    bool hasExecutions() const { return !executions.empty(); }
     void onExecutionsDrained(std::function<void()> callback) { drained = std::move(callback); }
     std::shared_ptr<Integration> sessionExecution(const std::string& sessionId, const Integration* exclude) const;
     bool isLoading(const std::string& sessionId) const { return loading.contains(sessionId); }

@@ -323,22 +323,6 @@ function navigationConnection(t) {
   return { connection, sent };
 }
 
-test('transcripts and late voice failures stay out of chat and its subscribers', async t => {
-  const { connection, sent } = navigationConnection(t);
-  const events = [];
-  connection.subscribe(event => events.push(event));
-  const voice = { version: 1, model: 'base', language: 'fr', cloud: false };
-  const pending = connection.request('voice.transcribe', { model: 'base', pcm: 'AQA=' });
-  const result = { type: 'voice.transcribed', requestId: sent[0].requestId, text: 'private draft', info: { voice } };
-  connection.receive(result);
-  assert.deepEqual(await pending, result);
-  assert.deepEqual(connection.state.info.voice, voice);
-  connection.receive({ type: 'request.failed', requestId: result.requestId, error: 'Cancelled' });
-  assert.deepEqual(events, []);
-  assert.deepEqual(connection.state.messages, [record]);
-  assert.equal(connection.state.error, '');
-});
-
 test('image bytes and preview failures reach only the matching viewer', async t => {
   const { connection, sent } = navigationConnection(t);
   const events = [];

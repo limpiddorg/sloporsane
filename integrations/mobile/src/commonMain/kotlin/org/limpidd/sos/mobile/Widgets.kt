@@ -155,13 +155,16 @@ internal fun Field(label: String, value: String, change: (String) -> Unit, secre
         label = if (search) null else ({ Text(label) }), placeholder = if (search) ({ Muted(label) }) else null,
         enabled = enabled, isError = isError, singleLine = lines == 1, minLines = lines,
         shape = if (lines == 1) RoundedCornerShape(50) else RoundedCornerShape(20.dp),
-        colors = TextFieldDefaults.colors(focusedContainerColor = WorkspaceBottom, unfocusedContainerColor = WorkspaceBottom,
-            disabledContainerColor = WorkspaceBottom, errorContainerColor = WorkspaceBottom,
-            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-            disabledIndicatorColor = Color.Transparent, errorIndicatorColor = Color.Transparent),
+        colors = fieldColors(),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = if (secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else keyboardOptions)
 }
+
+@Composable
+internal fun fieldColors() = TextFieldDefaults.colors(focusedContainerColor = WorkspaceBottom, unfocusedContainerColor = WorkspaceBottom,
+    disabledContainerColor = WorkspaceBottom, errorContainerColor = WorkspaceBottom,
+    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+    disabledIndicatorColor = Color.Transparent, errorIndicatorColor = Color.Transparent)
 
 @Composable
 internal fun Folding(title: String, caption: String = "", enabled: Boolean = true, color: Color = MaterialTheme.colorScheme.onSurface,

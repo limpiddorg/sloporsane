@@ -62,17 +62,6 @@ complete the browser callback there. OpenAI device authorization and API keys
 can be configured remotely. An already-authorized MCP connection can be used
 remotely without opening another browser flow.
 
-For [voice dictation](daemon-protocol.md#voice-dictation), the microphone stays on
-the client. Even with an on-daemon model, recordings cross the connection to
-`sosd`. Use TLS and keep audio payloads out of proxy logs. Allow WebSocket
-messages of at least 2.6 MB for one-minute recordings. All authenticated clients
-share the selected model and language. Persist `$XDG_DATA_HOME/sos/models/voice`
-and `$XDG_CONFIG_HOME/sos/voice.json` across restarts. Downloads require access to
-Hugging Face and its file delivery hosts. Start with Base and an explicit language
-on CPU-only hosts. Auto-detection costs an additional encoder pass and Turbo Q5
-can take several minutes even for a short clip. The in-memory model and inference
-buffers require more RAM than the download size.
-
 ## Credentials
 
 Run the daemon as a dedicated OS account. An authenticated integration has the

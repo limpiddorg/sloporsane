@@ -38,7 +38,7 @@ Integration::Integration(asio::io_context& io, ConnectionSocket connection, Sess
 Integration::Integration(asio::io_context& io, std::unique_ptr<MessageChannel> connection, SessionRegistry& registry,
     SessionTitleGenerator titleGenerator, ReasoningEffortsLoader reasoningEffortsLoader, IntegrationHealthSettings health,
     std::shared_ptr<ProviderConnections> providers, CompactionService::ProviderFactory summaryProvider, BtwProviderFactory btwProvider,
-    std::shared_ptr<mcp::Connections> mcps, std::filesystem::path remoteWorkspace, voice::Service* voiceService)
+    std::shared_ptr<mcp::Connections> mcps, std::filesystem::path remoteWorkspace)
     : io(io),
       peer(connection ? std::make_shared<IntegrationPeer>(io.get_executor(), std::move(connection), health) : nullptr),
       registry(registry), titleGenerator(std::move(titleGenerator)),
@@ -57,7 +57,6 @@ Integration::Integration(asio::io_context& io, std::unique_ptr<MessageChannel> c
         peer->launchWorkspace = permissions->root();
     }
     if (peer) {
-        peer->voiceService = voiceService;
         peers.push_back(peer);
         permissionOwner = peer;
     }
@@ -100,7 +99,6 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["shared_sessions"] = true;
     result["send_wait_ms"] = attachment ? registry.sendWait(attachment->family, viewer).count() : 0;
     result["message_queue"] = true;
-    if (viewer && viewer->voiceService) result["voice"] = viewer->voiceService->info();
     result["permission_model"] = providers ? providers->permissionModelInfo() : nlohmann::json(nullptr);
     result["reasoning"] = selected.reasoning;
     const auto levels = cachedReasoningLevels(selected);
@@ -265,10 +263,10 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
         try { request = json->get<IntegrationRequest>(); }
         catch (const std::exception&) {
             const auto type = json->value("type", "");
-            if (!type.starts_with("mcp.") && type != "permissions.select" && !type.starts_with("bash_prompt.") && !type.starts_with("voice.")) throw;
+            if (!type.starts_with("mcp.") && type != "permissions.select" && !type.starts_with("bash_prompt.")) throw;
             // Never echo parse diagnostics that could contain a credential.
             request = IntegrationRequest{};
-            request.type = type.starts_with("voice.") ? "voice.invalid" : type == "permissions.select" ? "permissions.invalid" :
+            request.type = type == "permissions.select" ? "permissions.invalid" :
                 type.starts_with("bash_prompt.") ? "bash_prompt.invalid" : "mcp.invalid";
             request.requestId = json->value("requestId", "");
             request.invalidMcp = type.starts_with("mcp.");
@@ -277,7 +275,7 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
         if (request.type == "integration.pong") { source->acknowledge(request.pingId); continue; }
         request.remoteSource = source;
         const bool defer = source->isRemote() || source->joining || self->reattaching || self->peers.size() > 1;
-        if (defer || request.voiceRequest) {
+        if (defer) {
             constexpr std::size_t MAX_QUEUE_CHARGE = 2 * daemon_config::MAX_FRAME_BYTES;
             request.remoteQueueCharge = json->dump().size() + 4096;
             if (request.remoteQueueCharge > MAX_QUEUE_CHARGE - self->queuedRemoteRequestBytes) {
@@ -356,35 +354,8 @@ void Integration::subscribe() {
     });
 }
 
-nlohmann::json Integration::handleVoice(const IntegrationRequest& request) {
-    auto* service = peer->voiceService;
-    if (!service || !request.voiceRequest || request.requestId.empty()) throw std::invalid_argument("Invalid voice request");
-    if (request.type == "voice.abort") {
-        peer->dictation.request_stop();
-        return {{"type", "voice.aborted"}, {"requestId", request.requestId}};
-    }
-    if (request.type != "voice.transcribe") {
-        auto reply = service->settings(request.type, *request.voiceRequest);
-        reply["requestId"] = request.requestId;
-        return reply;
-    }
-    peer->dictation = service->transcribe(*request.voiceRequest,
-        [source = std::weak_ptr(peer), id = request.requestId](std::string text, std::string error) {
-            auto destination = source.lock();
-            if (!destination) return;
-            if (auto owner = destination->owner.lock()) {
-                nlohmann::json result{{"requestId", id}};
-                if (error.empty()) result.update({{"type", "voice.transcribed"}, {"text", std::move(text)}});
-                else result.update({{"type", "request.failed"}, {"error", std::move(error)}});
-                owner->events->push(Dictation{source, std::move(result)});
-            }
-        });
-    return nullptr;
-}
-
 asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& request) {
     using nlohmann::json;
-    if (request.type.starts_with("voice.")) co_return handleVoice(request);
     if (request.type == "permissions.invalid") throw std::invalid_argument("Invalid AI Check settings; check the configuration fields and version");
     if (request.type == "bash_prompt.invalid") throw std::invalid_argument("Invalid Bash prompt reply");
     if (request.invalidMcp) throw std::invalid_argument("Invalid MCP request; check the configuration fields");
@@ -1578,10 +1549,6 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
     // Agent events must still be drained and persisted after disconnect.
     if (const auto* agent = std::get_if<AgentUpdate>(&event)) co_return co_await recordAgentEvent(*agent);
     if (closing) co_return nullptr;
-    if (auto* dictation = std::get_if<Dictation>(&event)) {
-        if (auto source = dictation->source.lock()) co_await sendTo(source, std::move(dictation->result));
-        co_return nullptr;
-    }
     if (auto* restored = std::get_if<McpRestored>(&event)) {
         mcpRestoring = false;
         if (!restored->hasServers && restored->errors.empty()) co_return nullptr;

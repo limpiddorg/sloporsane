@@ -1,7 +1,12 @@
-"""Exercise the composer with a simulated microphone, not the host audio device."""
+"""Local dictation without access to the host microphone, models or credentials."""
 
 from array import array
-import base64
+import asyncio
+import hashlib
+from io import BytesIO
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -9,87 +14,117 @@ from textual.widgets import OptionList
 
 from sos_tui.app import SosApp
 from sos_tui.message_input import MessageInput
-from sos_tui.voice import VoiceScreen
+from sos_tui.voice import VoiceScreen, catalog, model_file, preferences
+from sos_tui.worktree_delete_screen import DeleteScreen
+from dialog_fixture import row_text
 
 
 class VoiceTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict('os.environ', XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root)))
+        self.model = dict(catalog()['models'][0], bytes=3, sha256=hashlib.sha256(b'abc').hexdigest())
+        self.enterContext(patch('sos_tui.voice.catalog', return_value={'models': [self.model], 'source': 'https://huggingface.co/'}))
+        self.path = model_file(self.model)
+        self.path.parent.mkdir(parents=True)
+        self.path.write_bytes(b'abc')
+        preferences().write_text(json.dumps({'model': 'base'}))
         self.app = SosApp()
-        self.enterContext(patch.object(self.app, "listen"))
+        self.enterContext(patch.object(self.app, 'listen'))
         self.pilot = await self.enterAsyncContext(self.app.run_test(size=(90, 28)))
         self.app.connected = True
-        self.app.session_id = "s"
+        self.app.session_id = 's'
         self.send = self.app.client.send = AsyncMock()
-        self.voice = {"version": 1, "model": "base", "name": "Whisper Base", "cloud": False, "language": "auto"}
-        self.app.runtime_info["voice"] = self.voice
-        self.entry = self.app.query_one("#message", MessageInput)
+        self.entry = self.app.query_one('#message', MessageInput)
         self.entry.disabled = False
         self.entry.focus()
-        self.device = self.enterContext(patch("miniaudio.CaptureDevice")).return_value
-        self.device.backend = "test"
-        self.device.start.side_effect = lambda capture: capture.send(array("h", [1024, -1024]))
+        self.device = self.enterContext(patch('miniaudio.CaptureDevice')).return_value
+        self.device.backend = 'test'
+        self.device.start.side_effect = lambda capture: capture.send(array('h', [1024, -1024]))
+        self.transcribe = self.enterContext(patch('sos_tui.voice.transcribe', return_value='my words'))
         await self.pilot.pause()
 
-    def reply(self, kind, **fields):
-        request = self.send.call_args.args[0]
-        self.app.handle_event({"type": kind, "requestId": request["requestId"], "info": {"voice": self.voice}, **fields})
+    async def test_voice_picker_shows_current_settings_and_confirms_removal(self):
+        self.entry.text = '/voice'
+        await self.pilot.press('enter')
+        screen = self.app.screen
+        self.assertIsInstance(screen, VoiceScreen)
+        listing = screen.query_one('.popup-picker > .popup-list', OptionList)
+        self.assertTrue(row_text(listing.get_option('base').prompt).endswith('Current'))
+        await self.pilot.press('delete')
+        self.assertIs(self.app.screen, screen)
+        await self.pilot.press('down', 'enter')
+        self.assertTrue(row_text(listing.get_option('language').prompt).endswith('French'))
+        self.assertEqual(json.loads(preferences().read_text())['language'], 'fr')
+        await self.pilot.press('down', 'enter', 'up', 'up')
+        self.assertTrue(row_text(listing.get_option('base').prompt).endswith('Installed'))
+        self.assertIn('Del Delete', str(screen.query_one('#voice-help').content))
+        await self.pilot.press('delete')
+        self.assertIsInstance(self.app.screen, DeleteScreen)
+        await self.pilot.press('enter')
+        self.assertTrue(self.path.exists())
+        await self.pilot.press('delete', 'right', 'enter')
+        self.assertFalse(self.path.exists())
+        self.assertIn('Enter Download', str(screen.query_one('#voice-help').content))
+        self.device.start.assert_not_called()
+        self.send.assert_not_awaited()
 
     async def test_f8_inserts_once_at_cursor_as_one_undoable_edit(self):
-        self.entry.text = "before after"
+        self.entry.text = 'before after'
         self.entry.move_cursor((0, 6))
-        await self.pilot.press("f8")
+        await self.pilot.press('f8')
         self.assertIsInstance(self.app.screen, VoiceScreen)
-        self.send.assert_not_awaited()
-        await self.pilot.press("f8")
+        self.assertIn('F8 Stop', str(self.app.screen.query_one('#voice-help').content))
+        await self.pilot.press('f8')
         self.device.close.assert_called_once()
-        request = self.send.call_args.args[0]
-        self.assertEqual(request["type"], "voice.transcribe")
-        self.assertEqual(request["model"], "base")
-        self.assertEqual(base64.b64decode(request["pcm"]), b"\x00\x04\x00\xfc")
-        self.reply("voice.transcribed", text="my words")
-        await self.pilot.pause()
-        self.assertEqual(self.entry.text, "before my words after")
+        self.transcribe.assert_awaited_once_with(self.model, 'auto', b'\x00\x04\x00\xfc')
+        self.assertEqual(self.entry.text, 'before my words after')
         self.assertIs(self.app.focused, self.entry)
         self.entry.action_undo()
-        self.assertEqual(self.entry.text, "before after")
-        self.send.assert_awaited_once()
-
-    async def test_escape_discards_recording_and_aborts_only_pending_dictation(self):
-        self.entry.text = "keep this"
-        await self.pilot.press("f8", "escape")
-        self.device.close.assert_called_once()
+        self.assertEqual(self.entry.text, 'before after')
         self.send.assert_not_awaited()
-        await self.pilot.press("f8", "f8", "escape")
-        self.assertEqual([call.args[0]["type"] for call in self.send.await_args_list], ["voice.transcribe", "voice.abort"])
-        self.assertEqual(self.entry.text, "keep this")
+
+    async def test_escape_discards_recording_and_cancels_local_inference(self):
+        self.entry.text = 'keep this'
+        await self.pilot.press('f8', 'escape')
+        self.device.close.assert_called_once()
+        self.transcribe.assert_not_awaited()
+        self.transcribe.side_effect = self.wait_for_cancel
+        await self.pilot.press('f8', 'f8')
+        self.assertEqual(str(self.app.screen.query_one('#voice-help').content), 'Esc Cancel')
+        await self.pilot.press('escape')
+        self.assertEqual(self.entry.text, 'keep this')
         self.assertNotIsInstance(self.app.screen, VoiceScreen)
+        self.send.assert_not_awaited()
+
+    async def wait_for_cancel(self, *_):
+        await asyncio.Event().wait()
 
     async def test_dictated_command_is_text_and_stale_response_is_discarded(self):
-        await self.pilot.press("f8", "f8")
-        self.reply("voice.transcribed", text="/new")
-        await self.pilot.pause()
-        self.assertEqual(self.entry.text, "/new")
+        self.transcribe.return_value = '/new'
+        await self.pilot.press('f8', 'f8')
+        self.assertEqual(self.entry.text, '/new')
         self.assertFalse(self.entry.command_text)
-        self.send.assert_awaited_once()
-        await self.pilot.press("f8", "f8")
-        self.app.session_id = "different"
-        self.reply("voice.transcribed", text="wrong session")
-        await self.pilot.press("escape")
-        self.assertEqual(self.entry.text, "/new")
+        async def change_session(*_):
+            self.app.session_id = 'different'
+            return 'wrong session'
+        self.transcribe.side_effect = change_session
+        await self.pilot.press('f8', 'f8', 'escape')
+        self.assertEqual(self.entry.text, '/new')
+        self.send.assert_not_awaited()
 
-    async def test_settings_offer_a_daemon_download_without_opening_the_mic(self):
-        self.voice.update(model="", name="")
-        self.entry.text = "/voice"
-        await self.pilot.press("enter")
-        self.assertEqual(self.send.call_args.args[0]["type"], "voice.get")
-        model = {"id": "base", "name": "Whisper Base", "bytes": 147951465, "installed": False, "cloud": False}
-        self.reply("voice.state", models=[model], downloading="", received=0, downloadError="")
-        await self.pilot.pause()
-        self.assertIsInstance(self.app.focused, OptionList)
-        await self.pilot.press("enter")
-        request = self.send.call_args.args[0]
-        self.assertEqual((request["type"], request["model"]), ("voice.download", "base"))
-        self.reply("voice.state", models=[model], downloading="base", received=120, downloadError="")
-        await self.pilot.press("escape")
+    async def test_missing_model_requires_explicit_verified_download_before_recording(self):
+        self.path.unlink()
+        with patch('sos_tui.voice.urlopen', side_effect=[BytesIO(b'bad'), BytesIO(b'abc')]) as fetch:
+            await self.pilot.press('f8')
+            self.assertIsInstance(self.app.focused, OptionList)
+            fetch.assert_not_called()
+            await self.pilot.press('enter')
+            await self.app.workers.wait_for_complete()
+            self.assertFalse(self.path.exists())
+            await self.pilot.press('enter')
+            await self.app.workers.wait_for_complete()
+            self.assertEqual(self.path.read_bytes(), b'abc')
+            self.assertEqual(self.app.screen.model, self.model)
         self.device.start.assert_not_called()
-        self.assertEqual(self.entry.text, "")
+        self.send.assert_not_awaited()

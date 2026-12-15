@@ -9,6 +9,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -263,7 +265,7 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
                     ReviewConversation(state, controller, "Revise the candidate plan", revisionId, revisionRunning, online && !action.busy,
                         target = ReviewDraftTarget(state.endpoint, state.sessionId, version, "revision-plan"), onSettings = onSettings,
                         skills = false, close = { showRevision = false }, candidate = revisedPlan, acceptRevision = ::rework,
-                        onAccepted = { text -> sendReview("pending-revision", "implementation.revision.review", "text" to text) })
+                        onAccepted = { text, _ -> sendReview("pending-revision", "implementation.revision.review", "text" to text) })
                 }
                 if (shown.isNotEmpty()) when (page) {
                     "plan" -> Panel { Section("Accepted implementation plan"); Markdown(shown.str("accepted_plan_markdown")) }
@@ -306,10 +308,9 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
                             ReviewConversation(state, controller, "Read-only step review", reviewId, reviewRunning, online && !action.busy,
                                 target = ReviewDraftTarget(state.endpoint, state.sessionId, version, current.str("identity")),
                                 onSettings = onSettings, skills = true, close = { reviewing = false },
-                                selection = zone?.let { "${it.path} · hunk ${it.index + 1}" }.orEmpty(), onAccepted = { text ->
+                                selection = zone?.let { "${it.path} · hunk ${it.index + 1}" }.orEmpty(), onAccepted = { text, invocations ->
                                     val fields = mutableListOf<Pair<String, Any?>>("step" to actualIndex, "substep" to if (item == StepSummary) parts.size else item, "text" to text)
                                     if (zone != null) fields += listOf("path" to zone.path, "hunk" to zone.index)
-                                    val invocations = skillChain(text, state.info.items("skills"))
                                     if (invocations.isNotEmpty()) fields += "skills" to invocations
                                     sendReview("pending-step", "implementation.review", *fields.toTypedArray())
                                 })
@@ -419,10 +420,13 @@ private fun LoadReviewThread(state: MobileState, controller: MobileController, b
 private fun ReviewConversation(state: MobileState, controller: MobileController, title: String, branch: String, running: Boolean,
                                enabled: Boolean, onSettings: (Screen) -> Unit, skills: Boolean, target: ReviewDraftTarget,
                                close: () -> Unit, selection: String = "", candidate: String = "", acceptRevision: (() -> Unit)? = null,
-                               onAccepted: suspend (String) -> Unit) {
+                               onAccepted: suspend (String, List<Record>) -> Unit) {
     val drafts by controller.reviewDrafts.collectAsState()
-    val draft = drafts[target].orEmpty()
-    fun edit(text: String) = controller.editReviewDraft(target, text)
+    val current = drafts[target] ?: Draft()
+    val draft = current.text
+    var input by remember(target) { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+    LaunchedEffect(draft) { if (input.text != draft) input = TextFieldValue(draft, TextRange(draft.length)) }
+    fun edit(text: String) = controller.editReviewDraft(target, current.copy(text = text))
     val send = remember(target) { LoadState<Unit>() }
     val thread = state.threads[branch]
     val ready = enabled && !running && !send.busy && (branch.isEmpty() || thread != null)
@@ -453,8 +457,16 @@ private fun ReviewConversation(state: MobileState, controller: MobileController,
                 else if (running && !rows.lastOrNull().compactionStarted) Progress("Reviewing…")
                 Failure(thread?.branch?.str("error").orEmpty())
                 Failure(send.error)
-                Field("Review question or request", draft, ::edit, lines = 2, modifier = Modifier.heightIn(max = 132.dp))
-                if (skills && draft.trimStart().startsWith('/')) {
+                val dictation = if (enabled) rememberDictation(state, controller, current, input, target) { value, commands ->
+                    input = value
+                    controller.editReviewDraft(target, Draft(value.text, commands = commands))
+                } else null
+                if (dictation?.recording != null) dictation.LiveDraft(input)
+                else TextField(input, { input = it; edit(it.text) }, Modifier.fillMaxWidth().heightIn(max = 132.dp),
+                    label = { Text("Review question or request") }, minLines = 2, colors = fieldColors(),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                if (!current.commands) Muted("Literal text · slash actions disabled")
+                if (dictation?.recording == null && current.commands && skills && draft.trimStart().startsWith('/')) {
                     val leading = draft.trimStart().takeWhile { !it.isWhitespace() }
                     val suggestions = state.info.items("skills").filter { "/${it.str("name")}" !in nativeCommands && "/${it.str("name")}".startsWith(leading) }.take(4)
                     if (suggestions.isNotEmpty()) FlowActions {
@@ -463,18 +475,20 @@ private fun ReviewConversation(state: MobileState, controller: MobileController,
                         })
                     }
                 }
-                FlowActions {
+                if (dictation?.recording == null) FlowActions {
+                    dictation?.Button()
                     Button(onClick = {
                         val trimmed = draft.trim()
-                        val command = trimmed.takeWhile { !it.isWhitespace() }
+                        val command = if (current.commands) trimmed.takeWhile { !it.isWhitespace() } else ""
+                        val invocations = if (current.commands && skills) skillChain(draft, state.info.items("skills")) else emptyList()
                         val settings = mapOf("/connect" to Screen.PROVIDERS, "/model" to Screen.MODELS, "/permissions" to Screen.PERMISSIONS, "/mcps" to Screen.MCPS)
                         if (command in settings && command == trimmed) { edit(""); onSettings(settings.getValue(command)) }
-                        else if (command.startsWith('/') && (!skills || command in nativeCommands || skillChain(draft, state.info.items("skills")).isEmpty())) {
+                        else if (command.startsWith('/') && (command in nativeCommands || invocations.isEmpty())) {
                             send.error = "This command is not available in read-only review."
                         } else controller.task { send.run {
                             require(controller.state.value.canUseImplementation(state)) { "This implementation is no longer attached." }
-                            onAccepted(draft)
-                            if (controller.reviewDrafts.value[target] == draft) edit("")
+                            onAccepted(draft, invocations)
+                            if (controller.reviewDrafts.value[target] == current) edit("")
                         } }
                     }, enabled = ready && draft.isNotBlank()) { Text("Send to review") }
                     if (running) TextButton(onClick = {

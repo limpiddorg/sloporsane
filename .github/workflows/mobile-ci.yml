@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'integrations/mobile/**'
+      - 'integrations/voice/**'
       - 'src/agent-runtime/**'
       - 'src/daemon/**'
       - 'CMakeLists.txt'
@@ -12,6 +13,7 @@ on:
     branches: [main]
     paths:
       - 'integrations/mobile/**'
+      - 'integrations/voice/**'
       - 'src/agent-runtime/**'
       - 'src/daemon/**'
       - 'CMakeLists.txt'
@@ -40,7 +42,7 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1'
       - name: Build the remote daemon fixture
         run: |
           sudo apt-get update

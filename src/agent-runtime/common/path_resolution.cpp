@@ -20,8 +20,6 @@ std::filesystem::path PathResolution::configDirectory() { return xdgDirectory("X
 std::filesystem::path PathResolution::cacheDirectory() { return xdgDirectory("XDG_CACHE_HOME", ".cache"); }
 std::filesystem::path PathResolution::reasoningCacheFile() { return cacheDirectory() / "reasoning-levels.json"; }
 std::filesystem::path PathResolution::modelCacheDirectory() { return cacheDirectory() / "models"; }
-std::filesystem::path PathResolution::voiceModelsDirectory() { return dataDirectory() / "models/voice"; }
-std::filesystem::path PathResolution::voiceConfigFile() { return configDirectory() / "voice.json"; }
 std::filesystem::path PathResolution::binDirectory() { return home() / ".local/bin"; }
 std::filesystem::path PathResolution::authFile() { return dataDirectory() / "auth.json"; }
 std::filesystem::path PathResolution::daemonTokenFile() { return dataDirectory() / "daemon-token-digests"; }

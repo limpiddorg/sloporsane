@@ -38,14 +38,14 @@ test('completion replaces only the token at the cursor, including prose and skil
   assert.equal(completionAt('path/file', 9, info), null);
 });
 test('worktree and turn navigation stay local and reject arguments', () => {
-  for (const name of ['worktree', 'undo', 'redo', 'voice']) {
+  for (const name of ['worktree', 'undo', 'redo']) {
     assert.deepEqual(parseCommand(`/${name}`, info), { local: name });
     assert.deepEqual(commandSuggestions(`/${name}`, info), [name]);
     assert.match(parseCommand(`/${name} extra`, info).error, /does not accept arguments/);
   }
 });
 test('review rejects native session commands and preserves plain discussion', () => {
-  for (const command of ['new', 'resume', 'undo', 'redo', 'compact', 'worktree', 'btw', 'daemon', 'recap', 'voice']) {
+  for (const command of ['new', 'resume', 'undo', 'redo', 'compact', 'worktree', 'btw', 'daemon', 'recap']) {
     assert.match(parseCommand(`/${command}`, info, true).error, /not available during review/);
   }
   assert.deepEqual(parseCommand('/model', info, true), { local: 'model' });

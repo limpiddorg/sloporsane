@@ -971,12 +971,8 @@ class SosApp(App[None]):
                 or not isinstance(entry, MessageInput) or entry.read_only or entry.disabled or self.history_rendering
                 or self.history_loads or self.editing_external or self.runtime_info.get("implementation_archive")):
             return
-        voice = self.runtime_info.get("voice", {})
-        if voice.get("version") != 1:
-            self.notify("This daemon does not support dictation.", severity="warning")
-            return
         entry.focus()
-        await self.push_screen(VoiceScreen(entry if voice.get("model") else None))
+        await self.push_screen(VoiceScreen(entry))
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.has_class("dictate"):
@@ -1542,13 +1538,6 @@ class SosApp(App[None]):
         })
 
     def handle_event(self, event: dict[str, Any], *, publish_status: bool = True) -> None:
-        if (event["type"].startswith("voice.") or str(event.get("requestId", "")).startswith("voice:")):
-            if voice := event.get("info", {}).get("voice"):
-                self.runtime_info["voice"] = voice
-            for screen in self.screen_stack:
-                if isinstance(screen, VoiceScreen):
-                    screen.receive(event)
-            return
         if event["type"] == "sessions.changed":
             screen = self.resume_screen
             if screen is not None and screen in self.screen_stack and not screen.attaching:
@@ -2155,7 +2144,7 @@ class SosApp(App[None]):
             self.update_agent_info(configured)
             for button in self.query(".dictate"):
                 button.can_focus = False
-                button.display = client.info.get("voice", {}).get("version") == 1
+                button.display = True
             self.reasoning_request = None
             self.connected = True
             self.starting = False
@@ -2178,9 +2167,8 @@ class SosApp(App[None]):
             for button in self.query(".dictate"):
                 button.display = False
             for screen in self.screen_stack:
-                if isinstance(screen, VoiceScreen):
-                    screen.stop_capture()
-                    screen.pending = ""
+                if isinstance(screen, VoiceScreen) and screen.entry:
+                    screen.cancel()
                     screen.notice("Daemon disconnected. Esc to close.")
             self.query_one(ImplementationWorkspace).show_loading(False)
             self.history_window.invalidate()
@@ -2451,11 +2439,8 @@ class SosApp(App[None]):
 
     async def open_settings_command(self, command, entry):
         if command == "/voice":
-            if self.runtime_info.get("voice", {}).get("version") != 1:
-                self.notify("This daemon does not support dictation.", severity="warning")
-            else:
-                entry.text = ""
-                await self.push_screen(VoiceScreen())
+            entry.text = ""
+            await self.push_screen(VoiceScreen())
             return True
         settings = {
             "/permissions": ("permissions_screen", lambda: PermissionsScreen(self.runtime_info)),

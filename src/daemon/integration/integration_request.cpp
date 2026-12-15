@@ -3,9 +3,7 @@
 void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     json.at("type").get_to(request.type);
     request.requestId = json.value("requestId", "");
-    if (request.type.starts_with("voice.")) {
-        request.voiceRequest = json.get<voice::Request>();
-    } else if (request.type == "workspace.file") {
+    if (request.type == "workspace.file") {
         json.at("sessionId").get_to(request.sessionId);
         json.at("path").get_to(request.repositoryPath);
         if (request.repositoryPath.size() > 4096 || !json.at("offset").is_number_unsigned())

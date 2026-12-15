@@ -22,5 +22,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sos_tui"]
-artifacts = ["src/sos_tui/bin/sosd"]
+artifacts = ["src/sos_tui/bin/sosd", "src/sos_tui/bin/sos-voice"]
 infer_tag = true
+
+[tool.hatch.build.targets.wheel.force-include]
+"../voice/catalog/whisper.json" = "sos_tui/whisper.json"

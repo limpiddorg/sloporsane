@@ -29,43 +29,6 @@ with the accepted turn, not a copy of the input or a permission grant.
 MCP field validation failures instead return a generic `request.failed` without
 echoing credential-bearing parse diagnostics or closing the connection.
 
-## Voice dictation
-
-`info.voice` advertises `{version: 1, model, name, cloud, language}`. An empty
-model means off (the default). Clients without this capability must not record.
-The preference is daemon-wide, independent of sessions and chat providers.
-All requests require `requestId`; replies and errors are private to the requesting
-connection. No session or active turn is required.
-
-| Request | Fields | Result |
-| --- | --- | --- |
-| `voice.get` | none | `voice.state` |
-| `voice.download`, `voice.cancel`, `voice.delete` | `model` (local ID) | `voice.state` |
-| `voice.select` | `model` (empty to disable), `language` (`auto` or Whisper language code) | `voice.state` |
-| `voice.transcribe` | `model` observed at recording start, `pcm` | `voice.transcribed` with `text`, or `request.failed` |
-| `voice.abort` | none | `voice.aborted`; requests cancellation of this connection's pending transcription only |
-
-`voice.state` includes `info.voice`, `models` (`id`, `name`, `bytes`, `installed`,
-`cloud`), `downloading` (ID or empty), `received` (bytes), and `downloadError`.
-Poll `voice.get` while downloading. A single download continues after disconnect;
-the local daemon waits for it before idle shutdown. `base` and `large-v3-turbo-q5_0`
-download from a pinned Hugging Face revision to `$XDG_DATA_HOME/sos/models/voice`.
-The daemon verifies size and SHA-256 before atomic installation and again before
-loading. Select only installed models. Switch or disable before deleting the active
-one. The choice is saved in `$XDG_CONFIG_HOME/sos/voice.json`. Weights load on
-first use and are released after two idle minutes.
-
-The integration captures a maximum of 60 seconds and sends one standard base64
-string of signed little-endian 16-bit mono samples at 16 kHz, without a header
-(at most 1,920,000 bytes before encoding). `sosd` processes one recording at a
-time and refuses a mismatched model, including a switch to cloud by another
-client. On-daemon inference never falls back to cloud. Only the explicit `openai`
-and `openrouter` choices forward audio, as an in-memory WAV over HTTPS using the
-corresponding `/connect` API key. Cancellation cannot recall data already sent.
-SOS does not save audio or add transcription results to history. Clients must
-discard stale or cancelled replies and insert successful text into the original
-draft without invoking commands, skills or automatic submission.
-
 ## Bash prompts
 
 In Slop and Sane Discussion, a `bash_prompt` tool call applies the normal Bash

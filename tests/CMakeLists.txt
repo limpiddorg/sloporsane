@@ -36,10 +36,6 @@ add_test(NAME daemon-service-transport COMMAND "${Python3_EXECUTABLE}" "${CMAKE_
     $<TARGET_FILE:sosd> $<TARGET_FILE:session-fixture>)
 set_tests_properties(daemon-service-transport PROPERTIES TIMEOUT 55)
 
-add_test(NAME daemon-voice COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/daemon_voice_test.py"
-    $<TARGET_FILE:sosd>)
-set_tests_properties(daemon-voice PROPERTIES TIMEOUT 30)
-
 add_test(NAME daemon-session-recovery COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/daemon_recovery_test.py"
     $<TARGET_FILE:sosd>)
 set_tests_properties(daemon-session-recovery PROPERTIES TIMEOUT 45)

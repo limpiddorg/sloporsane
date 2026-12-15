@@ -1,4 +1,5 @@
 find_program(UV_EXECUTABLE NAMES uv REQUIRED)
+add_subdirectory("${PROJECT_SOURCE_DIR}/integrations/voice" "${PROJECT_BINARY_DIR}/voice" EXCLUDE_FROM_ALL)
 FetchContent_GetProperties(whisper SOURCE_DIR WHISPER_SOURCE_DIR)
 
 set(SOS_VERSION "dev" CACHE STRING "SOS release version, or dev to disable update checks")
@@ -24,11 +25,14 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${TUI_BUNDLE_DIR}"
     COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:sosd>" "${TUI_BUNDLE_DIR}/sosd.new"
     COMMAND "${CMAKE_COMMAND}" -E rename "${TUI_BUNDLE_DIR}/sosd.new" "${TUI_BUNDLE_DIR}/sosd"
+    COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:sos-voice>" "${TUI_BUNDLE_DIR}/sos-voice.new"
+    COMMAND "${CMAKE_COMMAND}" -E rename "${TUI_BUNDLE_DIR}/sos-voice.new" "${TUI_BUNDLE_DIR}/sos-voice"
     COMMAND "${CMAKE_COMMAND}" -E env "UV_PROJECT_ENVIRONMENT=${WEB_ENV}" "PYTHONDONTWRITEBYTECODE=1"
         "${UV_EXECUTABLE}" sync --project "${WEB_SOURCE_DIR}" --group build --locked
     COMMAND "${CMAKE_COMMAND}" -E env
         "SOSD_BINARY=$<TARGET_FILE:sosd>" "SOS_TUI_SOURCE=${TUI_SOURCE_DIR}"
         "SOS_WHISPER_LICENSE=${WHISPER_SOURCE_DIR}/LICENSE"
+        "SOS_VOICE_BINARY=$<TARGET_FILE:sos-voice>"
         "SOS_WEB_SOURCE=${WEB_SOURCE_DIR}" "SOS_WEB_NATIVE_BINARY=$<TARGET_FILE:sos-web-native>"
         "SOS_WEB_IMAGE_FILE=${CMAKE_CURRENT_BINARY_DIR}/WEB_IMAGE"
         "SOS_VERSION_FILE=${CMAKE_CURRENT_BINARY_DIR}/VERSION"
@@ -38,7 +42,8 @@ add_custom_command(
         "${CMAKE_CURRENT_SOURCE_DIR}/sos.spec"
     COMMAND "${CMAKE_COMMAND}" -E chdir "${TUI_DIST_DIR}"
         "${CMAKE_COMMAND}" -E tar cfz "${TUI_ARCHIVE}" --format=gnutar sos
-    DEPENDS sosd sos-web-native "${CMAKE_CURRENT_BINARY_DIR}/VERSION" "${CMAKE_CURRENT_BINARY_DIR}/WEB_IMAGE" ${TUI_SOURCES} ${WEB_SOURCES}
+    DEPENDS sosd sos-web-native sos-voice "${PROJECT_SOURCE_DIR}/integrations/voice/catalog/whisper.json"
+        "${CMAKE_CURRENT_BINARY_DIR}/VERSION" "${CMAKE_CURRENT_BINARY_DIR}/WEB_IMAGE" ${TUI_SOURCES} ${WEB_SOURCES}
         "${TUI_SOURCE_DIR}/pyproject.toml" "${WEB_SOURCE_DIR}/pyproject.toml" "${WEB_SOURCE_DIR}/uv.lock"
         "${CMAKE_CURRENT_SOURCE_DIR}/sos.spec" "${CMAKE_CURRENT_SOURCE_DIR}/entrypoint.py" "${PROJECT_SOURCE_DIR}/LICENSE"
         "${WHISPER_SOURCE_DIR}/LICENSE"

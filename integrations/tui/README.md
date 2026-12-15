@@ -116,19 +116,22 @@ Protocol moves to **7**: rebuild TUI and daemon together, then close old integra
 ### Voice dictation
 
 Open `/voice` in Discussion, or press F8 in an editable draft before setup.
-Select a local model and press Enter to download it to the connected daemon.
-Enter again during a download cancels it. When installed, choose **Use**.
+Choose Whisper Base (60 MB), Small (190 MB, recommended) or Turbo (574 MB).
+Enter downloads and selects the model locally. Enter again during a download
+cancels it. For an installed model, choose **Use**.
 Select Language to cycle through automatic detection and language hints. Disable
 dictation or switch models before pressing Delete on an installed model.
-These settings are shared by all clients of this daemon.
+The TUI stores models in `$XDG_DATA_HOME/sos/tui/voice` and settings in
+`$XDG_CONFIG_HOME/sos/tui-voice.json`, independent of the selected daemon.
 
 Press F8 in Discussion, Planning or Review to start recording. F8 again stops and
 transcribes; the recording also stops at 60 seconds. Escape discards the recording
 or cancels a pending transcription. Check the editable text before submitting it.
 The microphone must be available to the process running the TUI, not to `sosd`.
-On macOS, grant microphone access to the terminal. With a remote daemon, audio
-travels to that host even for a local model. Cloud options additionally send audio
-to the selected provider using its `/connect` API key, not OAuth.
+On macOS, grant microphone access to the terminal. With SSH the TUI runs on
+the SSH host, not the terminal emulator's machine. Audio is piped in memory to
+the local `sos-voice` helper, never to the daemon or a transcription provider.
+For development, build the `build-tui` target to populate `src/sos_tui/bin`.
 
 ### Provider connections
 

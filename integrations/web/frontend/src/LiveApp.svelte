@@ -24,8 +24,6 @@
   import { RecapIdle } from './lib/recap-idle';
   import ModePicker from './lib/ModePicker.svelte';
   import Icon from './lib/ui/Icon.svelte';
-  import Dictation from './lib/Dictation.svelte';
-  import VoiceSettings from './lib/VoiceSettings.svelte';
   import IconMenu from './lib/ui/IconMenu.svelte';
   import AgentStatus from './lib/ui/AgentStatus.svelte';
   import Sidebar from './lib/ui/Sidebar.svelte';
@@ -117,7 +115,6 @@
   let idleSession = '';
   // Review drafts belong to the page, not the conditionally mounted Implement tab.
   let reviewDrafts = $state<Record<string, string>>({});
-  let reviewLiteral = $state<Record<string, boolean>>({});
   let mode = $state<'sane' | 'slop'>('sane');
   let modeChange = $state<Promise<boolean> | null>(null);
   let tab = $state<'discussion' | 'implement'>('discussion');
@@ -590,7 +587,6 @@
       openDaemonDialog();
     } else if (name === 'connect') openSettings('providers');
     else if (name === 'permissions') openSettings('permissions');
-    else if (name === 'voice') openSettings('voice');
     else if (['model', 'mcps', 'resume'].includes(name)) feature = name;
     else if (name === 'btw') {
       if (!live.session) { error = 'Start a principal conversation before using /btw.'; return false; }
@@ -772,7 +768,7 @@
     </header>
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="Settings sections">
-        {#each [{ id: 'general', label: 'General' }, { id: 'permissions', label: 'Permissions' }, { id: 'providers', label: 'Providers' }, { id: 'voice', label: 'Voice' }] as section}
+        {#each [{ id: 'general', label: 'General' }, { id: 'permissions', label: 'Permissions' }, { id: 'providers', label: 'Providers' }] as section}
           <button type="button" aria-current={settingsSection === section.id ? 'page' : undefined}
             aria-controls="settings-content" onclick={() => settingsPage(section.id)}>{section.label}</button>
         {/each}
@@ -790,9 +786,6 @@
               <Button disabled={!ready} onclick={() => { settingsDialog.close(); feature = 'mcps'; }}>MCP servers<Icon name="chevronRight" size="sm" /></Button>
             </div>
           </section>
-        {:else if settings && settingsSection === 'voice'}
-          {#if live.connected && !live.restoring && live.info.voice?.version === 1}<VoiceSettings {connection} />
-          {:else}<p class="secondary">Connect to a daemon that supports dictation to manage voice settings.</p>{/if}
         {:else if settings && settingsSection === 'permissions'}
           {#if ready}<PermissionsDialog inline {connection} info={live.info} onclose={() => settingsDialog.close()} />
           {:else}<p class="secondary">Permissions are unavailable while SOS is reconnecting or busy.</p>{/if}
@@ -890,7 +883,7 @@
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
     <div class="workspace-body" id="workspace-panel" role={implementing ? 'tabpanel' : undefined} aria-labelledby={implementing ? `workspace-tab-${tab}` : undefined}>
       {#if implementing && tab === 'implement' && live.implementation}
-        {#key live.session?.id}<LiveImplementation bind:this={inspection} bind:help={implementationHelp} bind:drafts={reviewDrafts} bind:literal={reviewLiteral} onvoice={() => openSettings('voice')} {focused} state={live} {connection} {initialInspection} status={implementationStatus} {sendTimer} {blockSend} {attention} {reviewPositions} blocked={updateBlocked} memory={inspectionMemory} positions={inspectionPositions} oncommand={localCommand} onfinish={discussion} onerror={message => error = message} />{/key}
+        {#key live.session?.id}<LiveImplementation bind:this={inspection} bind:help={implementationHelp} bind:drafts={reviewDrafts} {focused} state={live} {connection} {initialInspection} status={implementationStatus} {sendTimer} {blockSend} {attention} {reviewPositions} blocked={updateBlocked} memory={inspectionMemory} positions={inspectionPositions} oncommand={localCommand} onfinish={discussion} onerror={message => error = message} />{/key}
       {:else}
         <div class="discussion-column" class:empty-home={home}>
           {#if home}<div class="home-intro" aria-live="polite"><p>{mode === 'sane' ? 'Build together, step by step.' : 'Describe it. Let SOS build.'}</p></div>
@@ -957,12 +950,6 @@
                     { label: 'Add files', disabled: readingFiles, onselect: () => fileInput?.click() },
                     { label: 'MCP servers', onselect: () => feature = 'mcps' },
                   ]}><Icon name="plus" size="lg" /></IconMenu>
-                  {#if live.info.voice?.version === 1 && live.connected && !live.restoring && !live.navigating && !frozenDiscussion && !archived && !updateBlocked}
-                    {#key composer}
-                      <Dictation {connection} voice={live.info.voice} target="live-draft" onsettings={() => openSettings('voice')}
-                        onerror={message => error = message} oninsert={(value, literal) => { composer.text = value; composer.literal ||= literal; }} />
-                    {/key}
-                  {/if}
                   <ModePicker mode={implementing ? 'sane' : mode} disabled={!ready || live.running || implementing} selecting={!!modeChange} onselect={changeMode} />
                   </div>
                   <div class="composer-toolbar-end">

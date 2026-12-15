@@ -162,6 +162,21 @@ Tap either line of the model and reasoning control in the composer to open
 **Model & reasoning**. Release the **Thinking** slider to save a level without
 loading the model catalogue. Tap the model name in the panel to search the catalogue.
 
+On Android, open **Settings → Voice** to download Nemotron 3.5 Q4 (496 MB) from
+Hugging Face. It detects the language automatically and processes 320 ms blocks.
+**Voice dictation** is on by default. Turn it off to hide the microphone without
+removing the model. Use the trash icon to delete the download.
+Tap the microphone next to Send to start recording immediately. If the model is
+missing, the microphone opens **Voice** settings instead. The model and audio stay on your
+phone, independent of any daemon. Text appears as you speak; dimmed words are
+provisional and can change. Tap **Stop** or record up to 60 seconds to finish
+the last phrase. Only the final text is inserted in your draft, including in
+review, without sending it. Cancel or leave the app to discard the dictation.
+The model stays in memory for 90 seconds of inactivity, not the recording.
+Building the Android app requires
+NDK 27.2.12479018 and CMake 3.22.1. CMake downloads the pinned transcribe.cpp source,
+not the weights, at first configuration.
+
 Choosing a model opens **Context budget** before anything changes. To edit only the
 current model's limit, tap the context counts or percentage above the draft. Use the
 slider when a maximum is available, enter an exact token count, or leave the field

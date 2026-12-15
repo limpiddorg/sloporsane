@@ -31,11 +31,12 @@ a native host relay reaches the same Unix daemon, sessions and credentials as th
 terminal interface. Plain `sos` does not require Docker. See
 [the web integration](integrations/web/README.md) for launch and development options.
 
-For **voice dictation**, open `/voice` in Discussion or Settings → Voice on the web.
-Download Whisper Base or Turbo Q5 and select **Use**. Models live on the connected
-daemon and are shared by its clients. Press **F8** in a draft to record, then **F8**
-again to transcribe or **Escape** to discard. The text is editable and never sent
-automatically. [Where audio goes](docs/daemon-protocol.md#voice-dictation).
+For **local dictation**, press **F8** in the terminal or tap the microphone in
+the Android app. Android uses Nemotron 3.5 Q4 streaming (496 MB). The terminal
+offers Whisper Base (60 MB), Small (190 MB, recommended) and Turbo (574 MB).
+The first download needs internet access.
+Recording and transcription happen on that device, not on the daemon. Review
+the resulting draft before sending it. Audio is never uploaded.
 
 ## Why SOS
 
