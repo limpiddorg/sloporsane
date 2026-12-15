@@ -1019,6 +1019,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 button = app.query_one("#mode-button")
                 self.assertEqual(button.region.right, width)
                 self.assertEqual(button.region.width, min(AgentInfoBar.BUTTON_WIDTH, width - 1))
+                self.assertGreater(app.query_one("#message").content_size.width, 0)
+                if width in (12, 100):
+                    self.assertEqual(app.query_one("#composer .dictate").display, width == 100)
             app.update_agent_info({"last_turn_used_context": 1249, "total_context": 10000})
             self.assertEqual(str(percent.render()), "[12%]")
             app.update_agent_info({"last_turn_used_context": 0, "total_context": 10000})

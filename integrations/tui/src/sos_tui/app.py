@@ -94,6 +94,7 @@ class UserTurnView:
 class SosApp(App[None]):
     busy = reactive(False, init=False, repaint=False)
     TITLE = "sloporsane"
+    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (32, "-with-mic")]
     BINDINGS = [Binding("ctrl+q", "quit", "Quit"),
                 Binding("f2", "choose_daemon", "Daemon"),
                 Binding("f8", "dictate", "Dictate"),
@@ -203,6 +204,7 @@ class SosApp(App[None]):
     #composer { height: auto; min-height: 1; background: $input-background; }
     .dictate { display: none; dock: right; height: 1; width: auto; min-width: 0; border: none;
         padding: 0 1; color: $muted; background: $input-background; }
+    Screen.-with-mic .dictate.connected { display: block; }
     #mode-indicator { dock: left; width: 1; height: 100%; }
     #message { height: 1; border: none; padding: 0 0 0 1; margin: 0;
                background: $input-background; color: $foreground;
@@ -2144,7 +2146,7 @@ class SosApp(App[None]):
             self.update_agent_info(configured)
             for button in self.query(".dictate"):
                 button.can_focus = False
-                button.display = True
+                button.add_class("connected")
             self.reasoning_request = None
             self.connected = True
             self.starting = False
@@ -2165,7 +2167,7 @@ class SosApp(App[None]):
         except (OSError, ValueError, KeyError, TypeError) as error:
             retry_remote = remote and self.connected and isinstance(error, OSError)
             for button in self.query(".dictate"):
-                button.display = False
+                button.remove_class("connected")
             for screen in self.screen_stack:
                 if isinstance(screen, VoiceScreen) and screen.entry:
                     screen.cancel()
