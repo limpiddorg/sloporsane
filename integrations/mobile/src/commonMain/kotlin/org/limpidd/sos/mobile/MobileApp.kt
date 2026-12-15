@@ -40,6 +40,12 @@ internal enum class Screen(val title: String) {
 
 @Composable
 internal fun MobileApp(controller: MobileController) {
+    // Settings, discussion and review must see the same local model selection.
+    CompositionLocalProvider(LocalMicrophone provides rememberMicrophone()) { MobileContent(controller) }
+}
+
+@Composable
+private fun MobileContent(controller: MobileController) {
     val live = controller.state.collectAsState()
     // Only the composer reads the draft, and only the discussion reads incoming records.
     val draft by remember(live) { derivedStateOf(structuralEqualityPolicy()) { live.value.draft } }

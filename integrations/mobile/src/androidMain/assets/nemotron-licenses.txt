@@ -1,0 +1,40 @@
+NVIDIA Nemotron 3.5 ASR Streaming 0.6B, OpenMDW-1.1
+https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b
+https://openmdw.ai/license/1-1/
+
+Modifications: handy-computer converted
+https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b at commit
+24b151a to GGUF for transcribe.cpp
+(https://github.com/handy-computer/transcribe.cpp). Conversion repackages the
+weights, renaming and re-laying-out tensors; the quantized files (Q8_0, Q6_K,
+Q5_K_M, Q4_K_M) also store them at reduced numeric precision. The weights were
+not retrained or fine-tuned.
+
+transcribe.cpp, ggml, Silero VAD and miniz
+
+MIT License
+
+Copyright (c) 2026 The transcribe.cpp authors
+Copyright (c) 2023-2026 The ggml authors
+Copyright (c) 2020-present Silero Team
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

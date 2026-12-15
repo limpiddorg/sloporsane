@@ -2,6 +2,8 @@
 
 package org.limpidd.sos.mobile
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -11,6 +13,48 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class MobileControllerTest {
+    @Test
+    fun transcriptionIsPrivateAndInsertsAfterSelectionWithoutSubmitting() = runTest {
+        withController { controller, (wire) ->
+            controller.editDraft("one three")
+            runCurrent()
+            val target = controller.state.value
+            val result = controller.dictate(target, target.draft, null) { " two " }
+            val input = TextFieldValue(target.draft.text, TextRange(3, 0))
+            assertEquals(TextFieldValue("one two three", TextRange(7)), input.insertDictation(result))
+            assertEquals(target.draft, controller.state.value.draft)
+            assertTrue(controller.state.value.records.isEmpty())
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun backgroundCancelsLocalInferenceAndLateResultsCannotChangeReviewDrafts() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            runCurrent()
+            val target = controller.state.value
+            val review = ReviewDraftTarget(target.endpoint, target.sessionId, 1, "step")
+            val original = Draft("/model", commands = false)
+            controller.editReviewDraft(review, original)
+            val cancelled = async { controller.dictate(target, original, review) { kotlinx.coroutines.awaitCancellation() } }
+            runCurrent()
+            controller.foreground(false)
+            runCurrent()
+            assertTrue(cancelled.isCancelled)
+            controller.foreground(true)
+            val edited = original.copy(text = "/model notes")
+            assertFailsWith<IllegalStateException> {
+                controller.dictate(target, original, review) {
+                    controller.editReviewDraft(review, edited)
+                    "ignored"
+                }
+            }
+            assertEquals(edited, controller.reviewDrafts.value[review])
+            wire.assertNoRequest()
+        }
+    }
+
     @Test
     fun coldStartReopensOnlyTheLastConfirmedConversationAndNewChatClearsIt() = runTest {
         val storage = MemoryStorage()

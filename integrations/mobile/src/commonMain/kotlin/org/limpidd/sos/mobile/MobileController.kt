@@ -41,7 +41,8 @@ internal class MobileController(
     private var idleSince = TimeSource.Monotonic.markNow()
     private var didRecap = false
     private val parkedInput = mutableMapOf<DraftTarget, UnsentInput>()
-    private val reviewInput = MutableStateFlow<Map<ReviewDraftTarget, String>>(emptyMap())
+    private var dictation: Job? = null
+    private val reviewInput = MutableStateFlow<Map<ReviewDraftTarget, Draft>>(emptyMap())
     val reviewDrafts = reviewInput.asStateFlow()
     private val delays = listOf(0L, 2L, 5L, 10L, 15L, 15L, 15L, 15L, 15L, 15L)
 
@@ -75,6 +76,7 @@ internal class MobileController(
     fun foreground(value: Boolean) {
         val resumed = value && !foreground
         foreground = value
+        if (!value) dictation?.cancel()
         idleSince = TimeSource.Monotonic.markNow()
         if (!resumed || s.connected || s.endpoints.selected.isEmpty() || connectionCandidate?.isActive == true) return
         // Wake a pending retry instead of racing the existing connection worker.
@@ -429,6 +431,7 @@ internal class MobileController(
     }
 
     private fun failInFlight() {
+        dictation?.cancel()
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
         historyRequests.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -458,6 +461,28 @@ internal class MobileController(
             return withTimeoutOrNull(120_000) { deferred.await() }
                 ?: throw ConnectionFailure("The daemon did not confirm the request. Check the current state before retrying.")
         } finally { replies.remove(id) }
+    }
+
+    suspend fun dictate(target: MobileState, draft: Draft, review: ReviewDraftTarget?, localTranscription: suspend () -> String): String = coroutineScope {
+        val source = connection
+        fun checkTarget() {
+            ensureActive()
+            check(foreground && source != null && source === connection && s.sessionReady && !s.archive &&
+                s.endpoint == target.endpoint && s.sessionId == target.sessionId && s.info.str("workspace") == target.info.str("workspace") &&
+                (if (review == null) s.canCompose && s.draft == draft else review.endpoint == s.endpoint &&
+                    review.session == s.sessionId && (reviewInput.value[review] ?: Draft()) == draft)) {
+                "The draft changed. Dictation discarded."
+            }
+        }
+        checkTarget()
+        check(dictation == null) { "A dictation is already in progress." }
+        dictation = coroutineContext.job
+        try {
+            val text = localTranscription().trim()
+            checkTarget()
+            check(text.isNotEmpty()) { "No speech detected." }
+            text
+        } finally { dictation = null }
     }
 
     private fun requireModelTarget(target: MobileState) {
@@ -678,8 +703,8 @@ internal class MobileController(
     }
 
     fun editDraft(text: String, commands: Boolean = true) = update { it.copy(draft = it.draft.copy(text = text, commands = commands)) }
-    fun editReviewDraft(target: ReviewDraftTarget, text: String) {
-        reviewInput.update { if (text.isEmpty()) it - target else it + (target to text) }
+    fun editReviewDraft(target: ReviewDraftTarget, draft: Draft) {
+        reviewInput.update { if (draft.text.isEmpty()) it - target else it + (target to draft) }
     }
     fun addImage(asset: ImageAsset) {
         val draft = s.draft.copy(images = s.draft.images + asset)

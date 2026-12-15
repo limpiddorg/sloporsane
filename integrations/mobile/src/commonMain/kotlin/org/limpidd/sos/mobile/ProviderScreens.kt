@@ -127,7 +127,7 @@ internal fun ProvidersScreen(state: MobileState, controller: MobileController, d
             }
         }
         SettingsGroup {
-            SettingsRow(ChatIcon.Plus, Coral, "Add custom provider", "OpenAI-compatible endpoint",
+            SettingsRow("Add custom provider", "OpenAI-compatible endpoint",
                 Modifier.fillMaxWidth().clickable(enabled = interactive, role = Role.Button) { action.error = ""; creating = true })
         }
         Muted("Credentials are saved only on the daemon host.", Modifier.padding(horizontal = 4.dp))
@@ -327,7 +327,7 @@ internal fun ModelSettingsSheet(state: MobileState, controller: MobileController
     SettingsPanel("Model & reasoning", close, canClose = { !saving.busy }) {
         val provider = state.info.str("provider")
         SettingsGroup {
-            SettingsRow(ChatIcon.Layers, Coral, state.info.str("model").ifBlank { "Choose a model" },
+            SettingsRow(state.info.str("model").ifBlank { "Choose a model" },
                 providerNames[provider] ?: provider.ifBlank { "No provider" },
                 Modifier.fillMaxWidth().clickable(enabled = !saving.busy, role = Role.Button, onClickLabel = "Change model") { choosing = true })
         }

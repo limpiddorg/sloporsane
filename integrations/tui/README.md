@@ -113,6 +113,26 @@ generations do not restart automatically. BTW context is not automatically
 compacted in this version: exceeding the window is reported in the branch.
 Protocol moves to **7**: rebuild TUI and daemon together, then close old integrations.
 
+### Voice dictation
+
+Open `/voice` in Discussion, or press F8 in an editable draft before setup.
+Choose Whisper Base (60 MB), Small (190 MB, recommended) or Turbo (574 MB).
+Enter downloads and selects the model locally. Enter again during a download
+cancels it. For an installed model, choose **Use**.
+Select Language to cycle through automatic detection and language hints. Disable
+dictation or switch models before pressing Delete on an installed model.
+The TUI stores models in `$XDG_DATA_HOME/sos/tui/voice` and settings in
+`$XDG_CONFIG_HOME/sos/tui-voice.json`, independent of the selected daemon.
+
+Press F8 in Discussion, Planning or Review to start recording. F8 again stops and
+transcribes; the recording also stops at 60 seconds. Escape discards the recording
+or cancels a pending transcription. Check the editable text before submitting it.
+The microphone must be available to the process running the TUI, not to `sosd`.
+On macOS, grant microphone access to the terminal. With SSH the TUI runs on
+the SSH host, not the terminal emulator's machine. Audio is piped in memory to
+the local `sos-voice` helper, never to the daemon or a transcription provider.
+For development, build the `build-tui` target to populate `src/sos_tui/bin`.
+
 ### Provider connections
 
 On first launch, use `/connect`: OpenRouter with API key; OpenAI with API key,
@@ -530,7 +550,8 @@ history intact. Canceled/failed turns are covered unless a hard crash prevented
 final-state verification. See [limits](../../docs/git-snapshots.md).
 
 A leading `/` shows commands above the composer alphabetically: `/btw`, `/compact`,
-`/connect`, `/model`, `/new`, `/permissions`, `/recap`, `/redo`, `/resume`, `/undo`.
+`/connect`, `/daemon`, `/mcps`, `/model`, `/new`, `/permissions`, `/recap`, `/redo`,
+`/resume`, `/undo`, `/voice`, `/worktree`.
 Prefix filtering applies (`/mo` shows only `/model`). Initially nothing is selected,
 even with one result. Up/down selects without leaving input; Tab selects first
 if none, then advances/wraps. Shift+Tab does the reverse: last if none, then

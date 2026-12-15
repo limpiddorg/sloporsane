@@ -31,6 +31,13 @@ a native host relay reaches the same Unix daemon, sessions and credentials as th
 terminal interface. Plain `sos` does not require Docker. See
 [the web integration](integrations/web/README.md) for launch and development options.
 
+For **local dictation**, press **F8** in the terminal or tap the microphone in
+the Android app. Android uses Nemotron 3.5 Q4 streaming (496 MB). The terminal
+offers Whisper Base (60 MB), Small (190 MB, recommended) and Turbo (574 MB).
+The first download needs internet access.
+Recording and transcription happen on that device, not on the daemon. Review
+the resulting draft before sending it. Audio is never uploaded.
+
 ## Why SOS
 
 You can vibe code with SOS, but it's built for reading the implementation, not skipping it:

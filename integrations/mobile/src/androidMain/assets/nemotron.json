@@ -1,0 +1,8 @@
+{
+  "id": "nemotron",
+  "name": "Nemotron 3.5 Q4",
+  "source": "https://huggingface.co/handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf/resolve/53ce288f69326b415aeef030cfcb02a08a8096dd/",
+  "file": "nemotron-3.5-asr-streaming-0.6b-Q4_K_M.gguf",
+  "bytes": 495831520,
+  "sha256": "41c99fa5fb6f3d35f68e79adc3e755eca2232a8d921178bd647b71194792b8fd"
+}

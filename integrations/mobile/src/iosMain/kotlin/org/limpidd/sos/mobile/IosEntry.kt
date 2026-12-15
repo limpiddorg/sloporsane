@@ -33,6 +33,8 @@ import platform.posix.memcpy
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
+@Composable internal actual fun rememberMicrophone(): Microphone? = null
+
 internal actual fun daemonHttpClient(): HttpClient = HttpClient(Darwin) {
     followRedirects = false
     expectSuccess = false

@@ -10,12 +10,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
@@ -99,6 +101,23 @@ class MobileUiTest {
         compose.onNodeWithText("Daemon URL").assertIsDisplayed()
         compose.onNodeWithText("Daemon token", useUnmergedTree = true).assertIsDisplayed()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password)).assertIsDisplayed()
+    }
+
+    @Test
+    fun localVoiceSettingsAreAvailableBeforeConnecting() {
+        compose.onNodeWithContentDescription("Open conversations").performClick()
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithText("Voice").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText("Whisper", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Nemotron 3.5 Q4").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Automatic").assertHasNoClickAction()
+        compose.onNodeWithText("Voice dictation").assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithContentDescription("Close Voice").performScrollTo().performClick()
+        compose.onNodeWithText("Dictation off").assertIsDisplayed()
+        compose.onNodeWithText("Voice").performClick()
+        compose.onNodeWithText("Voice dictation").assertIsOff().performClick().assertIsOn()
+        compose.onNodeWithContentDescription("Close Voice").performScrollTo().performClick()
+        compose.onNodeWithText("Settings").assertIsDisplayed()
     }
 
     @Test

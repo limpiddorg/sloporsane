@@ -8,7 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -23,6 +23,12 @@ import androidx.compose.ui.window.DialogProperties
 
 @Composable
 internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen) -> Unit) {
+    val voice = LocalMicrophone.current?.voice
+    var showVoice by remember { mutableStateOf(false) }
+    if (showVoice && voice != null) {
+        VoiceSettings(voice) { showVoice = false }
+        return
+    }
     val available = state.sessionReady && !state.busy
     val threshold = state.info.int("permission_confidence").takeIf { state.info.int("permission_check_version") == 1 }
     val policy = when (state.info.str("permission_mode")) {
@@ -42,17 +48,26 @@ internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen)
             fun link(page: Screen) = Modifier.fillMaxWidth().clickable(enabled = available, role = Role.Button) {
                 close(); open(page)
             }.alpha(if (available) 1f else .55f)
-            SettingsRow(ChatIcon.Plug, Lagoon, Screen.MCPS.title, if (workspace.isBlank()) "Connections and tools" else "Tools for $workspace", link(Screen.MCPS))
-            SettingsDivider(inset = true)
-            SettingsRow(ChatIcon.Shield, Sand, Screen.PERMISSIONS.title, policy, link(Screen.PERMISSIONS))
-            SettingsDivider(inset = true)
-            SettingsRow(ChatIcon.Layers, Coral, Screen.PROVIDERS.title, provider.ifBlank { "API keys and sign-in" }, link(Screen.PROVIDERS))
+            SettingsRow(Screen.MCPS.title, if (workspace.isBlank()) "Connections and tools" else "Tools for $workspace", link(Screen.MCPS))
+            SettingsDivider()
+            SettingsRow(Screen.PERMISSIONS.title, policy, link(Screen.PERMISSIONS))
+            SettingsDivider()
+            SettingsRow(Screen.PROVIDERS.title, provider.ifBlank { "API keys and sign-in" }, link(Screen.PROVIDERS))
         }
         if (!available) Muted(when {
-            !state.connected -> "Connect a daemon to access settings."
-            state.busy -> "Settings are available when the current turn finishes."
-            else -> "Open a conversation or start a new chat to access settings."
+            !state.connected -> "Connect a daemon to access these settings."
+            state.busy -> "These settings are available when the current turn finishes."
+            else -> "Open a conversation or start a new chat to access these settings."
         })
+        if (voice != null) SettingsGroup {
+            val detail = when {
+                !voice.enabled -> "Dictation off"
+                voice.installed -> voice.name
+                else -> "Set up local dictation"
+            }
+            SettingsRow("Voice", detail,
+                Modifier.fillMaxWidth().clickable(role = Role.Button) { showVoice = true })
+        }
     }
 }
 
@@ -65,9 +80,7 @@ internal fun SettingsPanel(title: String, close: () -> Unit, canClose: () -> Boo
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                 IconButton(onClick = close, enabled = canClose(), modifier = Modifier.semantics { contentDescription = "Close $title" }) {
-                    Box(Modifier.size(32.dp).background(WorkspaceBottom, CircleShape), contentAlignment = Alignment.Center) {
-                        ChatIcon.Close.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    ChatIcon.Close.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(20.dp))
                 }
             }
             content()
@@ -77,32 +90,37 @@ internal fun SettingsPanel(title: String, close: () -> Unit, canClose: () -> Boo
 
 @Composable
 internal fun SettingsGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, color = WorkspaceBottom,
+    Surface(modifier.fillMaxWidth(), shape = CompactShape, color = WorkspaceBottom,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = .06f))) {
         Column(content = content)
     }
 }
 
 @Composable
-internal fun SettingsDivider(inset: Boolean = false) {
-    HorizontalDivider(Modifier.padding(start = if (inset) 64.dp else 16.dp, end = 16.dp),
+internal fun SettingsDivider() {
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp),
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = .09f))
 }
 
 @Composable
-internal fun SettingsRow(icon: ChatIcon, tint: Color, title: String, detail: String, modifier: Modifier,
+internal fun SettingsRow(title: String, detail: String, modifier: Modifier,
                          trailing: @Composable () -> Unit = { Chevron(MaterialTheme.colorScheme.onSurfaceVariant, -90f) }) {
-    Row(modifier.padding(horizontal = 16.dp, vertical = 15.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+    Row(modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(36.dp).background(tint.copy(alpha = .11f), CompactShape), contentAlignment = Alignment.Center) {
-            icon.Draw(tint, Modifier.size(20.dp))
-        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Muted(detail)
         }
         trailing()
     }
+}
+
+@Composable
+internal fun SettingsSwitch(checked: Boolean, enabled: Boolean = true) {
+    Switch(checked = checked, enabled = enabled, onCheckedChange = null, colors = SwitchDefaults.colors(
+        checkedTrackColor = MaterialTheme.colorScheme.primary, checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+        uncheckedTrackColor = WorkspaceBottom, uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant))
 }
 
 @Composable

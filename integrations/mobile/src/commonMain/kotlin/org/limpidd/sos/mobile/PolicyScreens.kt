@@ -1,13 +1,10 @@
 package org.limpidd.sos.mobile
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -65,14 +62,14 @@ internal fun PoliciesScreen(state: MobileState, controller: MobileController, do
             else -> "Allow at $threshold% or higher. Tap to edit."
         }
         SettingsGroup(Modifier.selectableGroup()) {
-            PolicyOption(ChatIcon.Shield, Sand, "Ask before", "Review each request yourself.",
+            PolicyOption("Ask before", "Review each request yourself.",
                 selected == "ask", enabled) { set("ask") }
-            SettingsDivider(inset = true)
-            PolicyOption(ChatIcon.Sparkles, Mint, "AI Check", checkDetail, selected == "auto", enabled && checkAvailable) {
+            SettingsDivider()
+            PolicyOption("AI Check", checkDetail, selected == "auto", enabled && checkAvailable) {
                 action.error = ""; editing = true
             }
-            SettingsDivider(inset = true)
-            PolicyOption(ChatIcon.Warning, Rose, "Danger", "Skip approval prompts for eligible actions.",
+            SettingsDivider()
+            PolicyOption("Danger", "Skip approval prompts for eligible actions.",
                 selected == "danger", enabled) { confirmDanger = true }
         }
         Muted("This policy applies in both Sane and Slop. Implementation and review restrictions always take priority.", Modifier.padding(horizontal = 4.dp))
@@ -93,13 +90,11 @@ internal fun PoliciesScreen(state: MobileState, controller: MobileController, do
 }
 
 @Composable
-private fun PolicyOption(icon: ChatIcon, tint: Color, title: String, detail: String, selected: Boolean, enabled: Boolean, choose: () -> Unit) {
-    val modifier = Modifier.fillMaxWidth().background(if (selected) tint.copy(alpha = .07f) else Color.Transparent)
+private fun PolicyOption(title: String, detail: String, selected: Boolean, enabled: Boolean, choose: () -> Unit) {
+    val modifier = Modifier.fillMaxWidth()
         .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = choose).alpha(if (enabled) 1f else .6f)
-    SettingsRow(icon, tint, title, detail, modifier) {
-        if (selected) Box(Modifier.size(21.dp).background(tint, CircleShape), contentAlignment = Alignment.Center) {
-            ChatIcon.Check.Draw(Ink, Modifier.size(15.dp))
-        } else Spacer(Modifier.size(21.dp).border(1.dp, MaterialTheme.colorScheme.outline, CircleShape))
+    SettingsRow(title, detail, modifier) {
+        RadioButton(selected = selected, onClick = null, enabled = enabled)
     }
 }
 
@@ -119,10 +114,10 @@ private fun AiCheckPanel(current: Record, action: LoadState<Record>, close: () -
             Column(Modifier.padding(16.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Minimum allow probability", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    Text("$threshold%", color = if (threshold == 0) Sand else Mint, style = MaterialTheme.typography.titleLarge)
+                    Text("$threshold%", color = if (threshold == 0) Sand else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge)
                 }
                 Slider(value = threshold.toFloat(), onValueChange = { threshold = it.roundToInt() }, valueRange = 0f..100f, steps = 99,
-                    enabled = !action.busy, colors = SliderDefaults.colors(thumbColor = Mint, activeTrackColor = Mint,
+                    enabled = !action.busy, colors = SliderDefaults.colors(
                         inactiveTrackColor = SelectedSurface, activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent),
                     modifier = Modifier.semantics { contentDescription = "Minimum allow probability"; stateDescription = "$threshold%" })
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -130,7 +125,7 @@ private fun AiCheckPanel(current: Record, action: LoadState<Record>, close: () -
                 }
             }
             SettingsDivider()
-            SettingsRow(ChatIcon.Sparkles, Mint, "Change model",
+            SettingsRow("Change model",
                 if (hasConfig) "API: $api\nModel: ${draft.str("model")}" else "Choose a decision model and enter its API key.",
                 Modifier.fillMaxWidth().clickable(enabled = !action.busy, role = Role.Button) { choosing = true })
         }
@@ -241,11 +236,7 @@ internal fun McpsScreen(state: MobileState, controller: MobileController) {
         if (notice.isNotBlank()) Muted(notice)
         listing.value?.items("issues")?.forEach { Failure("${it.str("scope")} · ${it.str("name")}: ${it.str("message")}") }
         if (listing.value != null && servers.isEmpty()) SettingsGroup {
-            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChatIcon.Plug.Draw(Lagoon, Modifier.size(28.dp))
-                Text("No servers in this workspace", style = MaterialTheme.typography.titleMedium)
-            }
+            Text("No servers in this workspace", Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium)
         }
         if (servers.isNotEmpty()) {
             SettingsGroup {
@@ -326,9 +317,7 @@ internal fun McpServer(server: Record, interactive: Boolean, onConnection: () ->
                 .semantics { contentDescription = "Tools for $name" },
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Tools", style = MaterialTheme.typography.labelLarge)
-                Switch(checked = enabled, enabled = interactive, onCheckedChange = null, colors = SwitchDefaults.colors(
-                    checkedTrackColor = Lagoon, checkedThumbColor = Ink, uncheckedTrackColor = WorkspaceBottom,
-                    uncheckedBorderColor = MaterialTheme.colorScheme.outline, uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant))
+                SettingsSwitch(enabled, enabled = interactive)
             }
         }
     }
