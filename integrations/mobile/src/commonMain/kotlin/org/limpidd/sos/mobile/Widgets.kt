@@ -295,9 +295,10 @@ internal fun codeLine(line: String, diff: Boolean): AnnotatedString = buildAnnot
     }
 }
 
-private val inlineMd = Regex("!?\\[([^\\]]+)]\\(([^\\s)]+)(?: \\\"[^\\\"]*\\\")?\\)|`([^`]+)`|\\*\\*([^*]+)\\*\\*|__([^_]+)__|\\*([^*]+)\\*|_([^_]+)_|~~([^~]+)~~")
+internal const val LinkOrCode = "!?\\[([^\\]]+)]\\(([^\\s)]+)(?: \\\"[^\\\"]*\\\")?\\)|`([^`]+)`"
+private val inlineMd = Regex("$LinkOrCode|\\*\\*([^*]+)\\*\\*|__([^_]+)__|\\*([^*]+)\\*|_([^_]+)_|~~([^~]+)~~")
 
-private fun inlineText(text: String): AnnotatedString = buildAnnotatedString {
+internal fun inlineText(text: String): AnnotatedString = buildAnnotatedString {
     var start = 0
     inlineMd.findAll(text).forEach { match ->
         append(text.substring(start, match.range.first))
@@ -372,16 +373,16 @@ private fun MarkdownBlock(node: ASTNode, source: String) {
         MarkdownElementTypes.CODE_BLOCK -> CodeBlock(text.lines().joinToString("\n") { it.removePrefix("    ") })
         else -> when {
             node.type.toString().contains("ATX_") || node.type.toString().contains("SETEXT_") ->
-                SelectionContainer { Text(remember(text) { inlineText(text.trimStart('#', ' ').substringBefore('\n')) },
+                SelectionContainer { MarkdownText(text.trimStart('#', ' ').substringBefore('\n'),
                     color = if (text.startsWith("###")) SosColors.onSurfaceVariant else SosColors.onSurface, style = MaterialTheme.typography.titleMedium) }
             node.type == MarkdownElementTypes.BLOCK_QUOTE -> Panel(color = Ink) {
-                Text(remember(text) { inlineText(text.lines().joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }) },
+                MarkdownText(text.lines().joinToString("\n") { it.trimStart().removePrefix(">").trimStart() },
                     color = SosColors.onSurfaceVariant)
             }
             node.type == MarkdownElementTypes.LINK_DEFINITION -> Unit
             node.type.toString().contains("HORIZONTAL_RULE") -> HorizontalDivider()
             node.type.toString().contains("TABLE") -> CodeBlock(text, "Table")
-            else -> SelectionContainer { Text(remember(text) { inlineText(text) }, style = MaterialTheme.typography.bodyMedium) }
+            else -> SelectionContainer { MarkdownText(text, style = MaterialTheme.typography.bodyMedium) }
         }
     }
 }

@@ -31,6 +31,7 @@ export default {
   optimizeDeps: { include: ['highlight.js/lib/common'] },
   resolve: { alias: [...svelteAliases,
     { find: 'highlight.js', replacement: join(dependencies, 'highlight.js') },
+    { find: 'katex', replacement: join(dependencies, 'katex') },
     { find: '@lucide/svelte', replacement: join(dependencies, '@lucide/svelte/dist/lucide-svelte.js') },
     { find: '@fontsource-variable/dm-sans', replacement: join(dependencies, '@fontsource-variable/dm-sans') },
     { find: 'markdown-it', replacement: join(dependencies, 'markdown-it/dist/markdown-it.js') }] },
@@ -51,7 +52,7 @@ export default {
     {
       name: 'sos-design-licenses',
       generateBundle() {
-        const packages = ['@fontsource-variable/dm-sans', '@lucide/svelte', 'highlight.js'];
+        const packages = ['@fontsource-variable/dm-sans', '@lucide/svelte', 'highlight.js', 'katex'];
         this.emitFile({ type: 'asset', fileName: 'assets/design-system-licenses.txt',
           source: packages.map(name => `${name}\n\n${readFileSync(join(dependencies, name, 'LICENSE'), 'utf8')}`).join('\n\n') });
       },
@@ -83,5 +84,6 @@ export default {
   server: { host: '127.0.0.1', port: 5173, strictPort: true,
     fs: { allow: [frontend, dependencies] } },
   preview: { host: '127.0.0.1', port: 5173, strictPort: true },
-  build: { outDir: join(build, 'web-dist'), emptyOutDir: true },
+  // The host's font-src policy only allows same-origin URLs, not data URIs.
+  build: { outDir: join(build, 'web-dist'), emptyOutDir: true, assetsInlineLimit: file => file.endsWith('.woff2') ? false : undefined },
 };
