@@ -46,6 +46,7 @@ struct IntegrationRequest {
     bool historyAll = false;
     bool implementationSummaries = false;
     bool watchSessions = false;
+    std::string knownCatalogVersion;
     std::string integrationKind = "unknown";
     std::uint64_t detailGeneration = 0;
     std::int64_t detailBoundary = 0;

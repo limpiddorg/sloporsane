@@ -140,7 +140,50 @@
   let renameTitle = $state('');
   const pinsKey = 'sos.web.pinnedSessions';
   let pinnedSessions = $state.raw(readPins());
-  const sidebarSessions = $derived(searchSessions(live.sessions, sessionQuery, pinnedSessions));
+  const catalog = $derived(live.sessions);
+  const sidebarSessions = $derived(searchSessions(catalog, sessionQuery, pinnedSessions));
+  let pullHint = $state('');
+  function pullSessions(node: HTMLElement) {
+    let start: Touch | undefined;
+    let armed = false, refreshing = false;
+    function cancel() {
+      start = undefined; armed = false;
+      if (!refreshing) pullHint = '';
+    }
+    function begin(event: TouchEvent) {
+      cancel();
+      const target = event.target as Element;
+      if (refreshing || !live.connected || event.touches.length !== 1 || target.closest('input, [role="menu"]')) return;
+      // Pinned and Conversations scroll independently. Never take over a scroll back to the top.
+      if (node.scrollTop > 0 || (target.closest('nav')?.scrollTop ?? 0) > 0) return;
+      start = event.touches[0];
+    }
+    function move(event: TouchEvent) {
+      if (!start) return;
+      if (event.touches.length !== 1) return cancel();
+      const dx = event.touches[0].clientX - start.clientX;
+      const dy = event.touches[0].clientY - start.clientY;
+      if (!pullHint && Math.max(Math.abs(dx), Math.abs(dy)) <= 8) return;
+      if (dy < 0 || Math.abs(dx) > Math.max(8, dy)) return cancel();
+      if (event.cancelable) event.preventDefault();
+      armed = dy >= 64;
+      pullHint = armed ? 'Release to refresh' : dy > 8 ? 'Pull to refresh' : '';
+    }
+    async function end() {
+      if (!armed) return cancel();
+      cancel(); refreshing = true; pullHint = 'Refreshing…';
+      try { await connection.refreshSessions(); }
+      catch (failure) { if (live.connected) error = String(failure); }
+      finally { refreshing = false; pullHint = ''; }
+    }
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    node.addEventListener('touchstart', begin, { signal, passive: true });
+    node.addEventListener('touchmove', move, { signal, passive: false });
+    node.addEventListener('touchcancel', cancel, { signal });
+    node.addEventListener('touchend', end, { signal });
+    return { destroy: () => listeners.abort() };
+  }
   let settingsDialog: HTMLDialogElement;
   let readingFiles = $state(false);
   let fileInput = $state<HTMLInputElement>();
@@ -817,7 +860,8 @@
       <Icon name="newChat" />
       <span class="sidebar-label">New chat</span>
     </Button>
-    <div class="sidebar-sessions">
+    <div class="sidebar-sessions" use:pullSessions>
+      {#if pullHint}<span class="session-refresh" role="status">{pullHint}</span>{/if}
       {#snippet sessionRow(session: Payload, pinned: boolean)}
         {@const current = session.id === (live.info.discussion_id || live.session?.id)}
         {@const activity = live.sessionActivity[session.id]}
