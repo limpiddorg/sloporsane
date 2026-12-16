@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -178,7 +179,7 @@ internal fun CompactionDrawer(mode: String, row: MessageRow? = null, attempt: St
     TimelineHeader(mode, active, expanded, SlopModeColor, { expanded = !expanded }) {
         Text("Compaction", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = SlopModeColor)
         if (active) {
-            InlineHelm(SlopModeColor)
+            LoadingBuoy(SlopModeColor)
             if (attempt.isNotBlank()) Text(attempt, style = MaterialTheme.typography.bodySmall, color = SlopModeColor)
         }
     }
@@ -202,10 +203,19 @@ private fun MessageFooter(metadata: Record) {
 }
 
 @Composable
-internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
+internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openImage: ((String) -> Unit)? = null,
+                         actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
-        record.flag("recap") -> Panel { Text("Conversation Recap", color = Lagoon); Markdown(row.text, markdown) }
+        record.flag("recap") -> Surface(
+            shape = CompactShape, color = Slate, contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, Lagoon.copy(alpha = 0.25f)),
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Conversation Recap", color = Lagoon, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Markdown(row.text, markdown)
+            }
+        }
         row.drawer -> CompactionDrawer(row.mode, row, markdown = markdown)
         row.key.startsWith("review-integrated-") -> Muted("Previous review incorporated")
         record.str("role") == "user" -> {
@@ -245,7 +255,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, actio
         else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (record["implementation_plan"] is JsonObject) Muted("Implementation plan")
             else MessageAuthor("Assistant", row.mode)
-            Markdown(row.text, markdown)
+            Markdown(row.text, markdown, openImage.takeIf { record.str("role") == "assistant" })
             if (row.lastPart) {
                 MessageFooter(record.obj("metadata"))
                 objective()

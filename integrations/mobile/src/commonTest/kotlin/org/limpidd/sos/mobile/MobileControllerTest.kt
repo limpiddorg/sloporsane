@@ -673,6 +673,27 @@ class MobileControllerTest {
     }
 
     @Test
+    fun newChatDetachesWithoutCancellingTheRunningTurn() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            val sent = firstMessage(controller, wire)
+            wire.reply(sent, "message.accepted", "session" to session("s1"))
+            runCurrent()
+            assertTrue(controller.state.value.busy)
+            assertTrue(controller.state.value.canStartNew)
+            controller.task { controller.freshSession() }
+            runCurrent()
+            assertFalse(controller.state.value.canStartNew)
+            wire.reply(wire.take("session.new"), "session.reset")
+            runCurrent()
+            assertEquals("", controller.state.value.sessionId)
+            assertFalse(controller.state.value.busy)
+            assertTrue(controller.state.value.canCompose)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun switchingSessionsRestoresQueuedInputAsDraftOnlyInItsOriginalSession() = runTest {
         withController { controller, (wire) ->
             connectSession(controller, wire)

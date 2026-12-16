@@ -323,6 +323,7 @@ void SessionJournal::publishInfo() const {
     stream << Json(*metadata).dump(2) << '\n';
     stream.close();
     std::filesystem::rename(temporary, target);
+    if (metadata->discussionId.empty()) invalidateCatalog();
 }
 
 const std::vector<Message>& SessionJournal::summaries(core::CancellationCheck cancelled) const {

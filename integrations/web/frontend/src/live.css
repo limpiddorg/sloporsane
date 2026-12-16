@@ -12,7 +12,8 @@
 .tag-chips .control > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .session-search { flex: 1; min-width: 0; padding: var(--space-2) var(--control-padding-x); min-height: var(--control-height-compact); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text-primary); font-size: var(--text-control); }
 .session-search-empty { padding: var(--space-2) var(--control-padding-x); font-size: var(--text-description); }
-.sidebar-sessions { display: flex; flex-direction: column; gap: var(--space-2); flex: 1; min-height: 0; overflow-x: hidden; }
+.sidebar-sessions { display: flex; flex-direction: column; gap: var(--space-2); flex: 1; min-height: 0; overflow-x: hidden; overscroll-behavior-y: contain; position: relative; }
+.session-refresh { position: absolute; top: 0; align-self: center; padding: var(--space-2) var(--space-3); background: var(--color-surface); border-radius: var(--radius-sm); font-size: var(--text-description); pointer-events: none; z-index: 1; }
 .sidebar-sessions nav { padding: 0; min-height: var(--menu-item-height); overflow-x: hidden; }
 .sidebar-sessions .pinned-sessions { flex: 0 1 auto; max-height: 33%; }
 .recent-session { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--menu-item-height); padding: var(--space-2) var(--control-padding-x); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-primary); font-size: var(--text-control); text-align: left; white-space: nowrap; }

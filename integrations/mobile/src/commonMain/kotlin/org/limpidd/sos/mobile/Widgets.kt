@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
@@ -295,20 +296,29 @@ internal fun codeLine(line: String, diff: Boolean): AnnotatedString = buildAnnot
     }
 }
 
-private val inlineMd = Regex("!?\\[([^\\]]+)]\\(([^\\s)]+)(?: \\\"[^\\\"]*\\\")?\\)|`([^`]+)`|\\*\\*([^*]+)\\*\\*|__([^_]+)__|\\*([^*]+)\\*|_([^_]+)_|~~([^~]+)~~")
+private val inlineMd = Regex("!?\\[([^\\]]*)]\\(([^\\s)]+)(?: \\\"[^\\\"]*\\\")?\\)|`([^`]+)`|\\*\\*([^*]+)\\*\\*|__([^_]+)__|\\*([^*]+)\\*|_([^_]+)_|~~([^~]+)~~")
 
-private fun inlineText(text: String): AnnotatedString = buildAnnotatedString {
+internal fun inlineText(text: String, openImage: ((String) -> Unit)? = null): AnnotatedString = buildAnnotatedString {
     var start = 0
     inlineMd.findAll(text).forEach { match ->
         append(text.substring(start, match.range.first))
         val group = match.groupValues
         when {
-            group[1].isNotEmpty() -> if (safeLink(group[2])) {
-                withLink(LinkAnnotation.Url(group[2], TextLinkStyles(style = SpanStyle(color = SosColors.onSurface,
-                    textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)))) { append(group[1]) }
-            } else append(group[1])
+            group[2].isNotEmpty() -> {
+                val style = TextLinkStyles(style = SpanStyle(color = SosColors.onSurface, textDecoration = TextDecoration.Underline))
+                val path = workspaceImagePath(group[2])
+                when {
+                    safeLink(group[2]) -> withLink(LinkAnnotation.Url(group[2], style)) { append(group[1]) }
+                    path != null && openImage != null -> withLink(LinkAnnotation.Clickable(path, style) { openImage(path) }) {
+                        append(group[1].ifBlank { path.substringAfterLast('/') })
+                    }
+                    else -> append(group[1])
+                }
+            }
             group[3].isNotEmpty() -> withStyle(SpanStyle(background = Color(0xFF111313), fontFamily = FontFamily.Monospace)) { append(group[3]) }
-            group[4].isNotEmpty() || group[5].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(group[4].ifEmpty { group[5] }) }
+            group[4].isNotEmpty() || group[5].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                append(inlineText(group[4].ifEmpty { group[5] }, openImage))
+            }
             group[6].isNotEmpty() || group[7].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(group[6].ifEmpty { group[7] }) }
             group[8].isNotEmpty() -> withStyle(SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough)) { append(group[8]) }
         }
@@ -351,14 +361,14 @@ internal class MarkdownCache {
 }
 
 @Composable
-internal fun Markdown(text: String, cache: MarkdownCache? = null) {
+internal fun Markdown(text: String, cache: MarkdownCache? = null, openImage: ((String) -> Unit)? = null) {
     val ast = remember(text, cache) { runCatching { (cache ?: MarkdownCache()).parse(text) }.getOrNull() }
     if (ast == null) SelectionContainer { Text(text) }
-    else Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { ast.children.forEach { MarkdownBlock(it, text) } }
+    else Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { ast.children.forEach { MarkdownBlock(it, text, openImage) } }
 }
 
 @Composable
-private fun MarkdownBlock(node: ASTNode, source: String) {
+private fun MarkdownBlock(node: ASTNode, source: String, openImage: ((String) -> Unit)?) {
     val text = remember(node, source) { source.substring(node.startOffset, node.endOffset).trimEnd() }
     if (text.isBlank()) return
     when (node.type) {
@@ -372,16 +382,16 @@ private fun MarkdownBlock(node: ASTNode, source: String) {
         MarkdownElementTypes.CODE_BLOCK -> CodeBlock(text.lines().joinToString("\n") { it.removePrefix("    ") })
         else -> when {
             node.type.toString().contains("ATX_") || node.type.toString().contains("SETEXT_") ->
-                SelectionContainer { Text(remember(text) { inlineText(text.trimStart('#', ' ').substringBefore('\n')) },
+                SelectionContainer { Text(remember(text, openImage) { inlineText(text.trimStart('#', ' ').substringBefore('\n'), openImage) },
                     color = if (text.startsWith("###")) SosColors.onSurfaceVariant else SosColors.onSurface, style = MaterialTheme.typography.titleMedium) }
             node.type == MarkdownElementTypes.BLOCK_QUOTE -> Panel(color = Ink) {
-                Text(remember(text) { inlineText(text.lines().joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }) },
+                Text(remember(text, openImage) { inlineText(text.lines().joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }, openImage) },
                     color = SosColors.onSurfaceVariant)
             }
             node.type == MarkdownElementTypes.LINK_DEFINITION -> Unit
             node.type.toString().contains("HORIZONTAL_RULE") -> HorizontalDivider()
             node.type.toString().contains("TABLE") -> CodeBlock(text, "Table")
-            else -> SelectionContainer { Text(remember(text) { inlineText(text) }, style = MaterialTheme.typography.bodyMedium) }
+            else -> SelectionContainer { Text(remember(text, openImage) { inlineText(text, openImage) }, style = MaterialTheme.typography.bodyMedium) }
         }
     }
 }

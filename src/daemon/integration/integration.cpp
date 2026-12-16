@@ -454,8 +454,18 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     }
     if (request.type == "session.list") {
         if (request.watchSessions) peer->watchSessions = true;
-        co_return json{{"type", "session.listed"}, {"requestId", request.requestId}, {"sessions", listSessions(*peer)},
-            {"activity", registry.sessionActivity()}};
+        json result{{"type", "session.listed"}, {"requestId", request.requestId}, {"activity", registry.sessionActivity()}};
+        // Sample before reading so a concurrent publication cannot be missed on the next check.
+        if (peer->terminalSessionId.empty()) {
+            const auto version = registry.catalogVersion();
+            result["catalogVersion"] = version;
+            if (request.knownCatalogVersion == version) {
+                result["unchanged"] = true;
+                co_return result;
+            }
+        }
+        result["sessions"] = listSessions(*peer);
+        co_return result;
     }
     if (request.type == "session.preview") {
         historyCancellation = std::make_shared<std::atomic<bool>>(false);
@@ -1569,7 +1579,9 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
             if (client->joining || !client->wantsSessionUpdates()) continue;
             if (catalogChanged) {
                 // Terminal opening times belong only to the requesting terminal.
+                update.erase("catalogVersion");
                 try {
+                    if (client->terminalSessionId.empty()) update["catalogVersion"] = registry.catalogVersion();
                     update["sessions"] = listSessions(*client);
                     if (update.dump().size() >= daemon_config::MAX_FRAME_BYTES) update.erase("sessions");
                 } catch (const std::exception&) { update.erase("sessions"); }

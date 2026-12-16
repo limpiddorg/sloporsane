@@ -167,6 +167,7 @@ internal data class MobileState(
     val sessionReady get() = connected && !historyBusy && unavailableSession.isEmpty()
     val canCompose get() = sessionReady && !archive && !constructing &&
         (implementationView || info.str("active_implementation_id").isEmpty())
+    val canStartNew get() = canCompose || (connected && !historyBusy && unavailableSession.isNotEmpty())
     val latest get() = !page.flag("hasNewer")
     val canNavigateTurn get() = canCompose && !implementationView && sessionId.isNotBlank() && !busy && queued == null &&
         unconfirmed == null && threads.values.none { it.branch.str("status") == "running" }
