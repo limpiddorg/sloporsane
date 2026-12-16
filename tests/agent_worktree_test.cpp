@@ -293,11 +293,16 @@ TEST_F(AgentWorktreeTest, MeasuresIgnoredBuildArtifactsWithoutFollowingDirectory
     fs_tools::writeText(target / ".gitignore", "build/\n");
     fs::create_directory(target / "build");
     fs::create_directory_symlink(repo, target / "link");
-    const auto before = AgentWorktree::diskBytes(target);
+    const auto before = AgentWorktree::diskUsage(target);
+    EXPECT_FALSE(before.partial);
     fs_tools::writeText(repo / "outside", std::string(8192, 'x'));
-    EXPECT_EQ(AgentWorktree::diskBytes(target), before);
+    EXPECT_EQ(AgentWorktree::diskUsage(target).bytes, before.bytes);
     fs_tools::writeText(target / "build/output", std::string(8192, 'x'));
-    EXPECT_GT(AgentWorktree::diskBytes(target), before);
+    const auto after = AgentWorktree::diskUsage(target);
+    EXPECT_GT(after.bytes, before.bytes);
+    fs::create_hard_link(target / "build/output", target / "build/another name");
+    EXPECT_EQ(AgentWorktree::diskUsage(target).bytes, after.bytes);
+    EXPECT_THROW(AgentWorktree::diskUsage(target / "missing"), std::runtime_error);
 }
 
 TEST_F(AgentWorktreeTest, RejectsPrimaryOpenedDirtyAndLockedWorktreeDeletion) {

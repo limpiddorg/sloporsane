@@ -117,7 +117,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                         await self.emit({'type': 'request.failed', 'requestId': request_id, 'error': 'History refused before its header'}, writer)
                         continue
                     session, records = self.histories.get(request.get('sessionId'), (self.session, self.history_records))
-                    await self.send_history(request_id, session, records, writer=writer)
+                    info = {'discussion_id': session['id']} if kind == 'session.attach' else None
+                    await self.send_history(request_id, session, records, info=info, writer=writer)
                 elif kind == 'permission.reply':
                     await self.emit({'type': 'permission.resolved', 'requestId': request_id,
                                       'permissionId': request['permissionId']}, writer)
@@ -245,6 +246,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         pin = row.get_by_role('button', name='Pin session: Older chat')
         await row.hover()
         await pin.click()
+        unaffected = page.locator('.recent-session').filter(has_text='Recent chat')
+        await expect(unaffected).to_be_disabled()
+        await expect(unaffected).to_have_css('opacity', '1')
+        await expect(page.get_by_role('button', name='New chat', exact=True)).to_have_css('opacity', '1')
         await self.confirm_pin(older, True)
         await expect(headings).to_have_text(['Pinned', 'Conversations'])
         await expect(pinned).to_have_text(['Older chat'])
@@ -711,7 +716,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(row).to_be_enabled()
         await expect(row).to_have_accessible_description('Working')
         await self.check_buoy(row, color='rgb(129, 216, 208)')
-        self.assertEqual(left, await title.evaluate('node => node.getBoundingClientRect().left'))
+        await expect(row.locator('.session-signal')).to_have_css('margin-right', '0px')
+        self.assertEqual(left + 36, await title.evaluate('node => node.getBoundingClientRect().left'))
         await expect(title).to_have_css('color', 'rgb(230, 237, 243)')
         await expect(title).to_have_css('background-image', 'none')
         await self.emit({'type': 'sessions.changed', 'activity': {
@@ -728,7 +734,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(anchor).not_to_have_css('mask-position', '0% 0%')
         await page.emulate_media(reduced_motion='reduce')
         await expect(anchor).to_have_css('mask-position', '0% 0%')
-        self.assertEqual(left, await title.evaluate('node => node.getBoundingClientRect().left'))
+        self.assertEqual(left + 36, await title.evaluate('node => node.getBoundingClientRect().left'))
         del sessions[2]['unseenCompletion']
         await self.emit({'type': 'sessions.changed', 'activity': {}, 'catalogChanged': True, 'sessions': sessions})
         await expect(row.locator('..')).not_to_have_attribute('data-activity', 'unseen')
@@ -736,6 +742,25 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(left, await title.evaluate('node => node.getBoundingClientRect().left'))
         await search.clear()
         await expect(titles).to_have_text(['Fix sidebar', 'Fix settings', self.session['title']])
+
+    async def test_temporary_sail_waits_for_catalog_removal_and_cancels_on_reattachment(self):
+        other = dict(self.session, id='b' * 32, title='Temporary', ephemeral=True)
+        row = self.page.locator('.recent-session').filter(has_text='Temporary')
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other], 'activity': {}})
+        await expect(row).to_have_accessible_description('Temporary chat')
+        await self.emit({'type': 'sessions.changed', 'activity': {other['id']: {'expiresInMs': 13000}}})
+        sail = row.locator('.session-sail')
+        await expect(sail).to_have_css('background-color', 'rgb(178, 191, 204)')
+        await expect(sail).to_have_css('mask-image', re.compile(r'session_sail.*\.png'))
+        await expect(sail).not_to_have_css('mask-position', '0% 0%')
+        await self.emit({'type': 'sessions.changed', 'activity': {other['id']: {'openedBy': 'mobile'}}})
+        await expect(sail).to_have_count(0)
+        await expect(row.locator('svg')).to_have_count(1)
+        await self.emit({'type': 'sessions.changed', 'activity': {other['id']: {'expiresInMs': 100}}})
+        await expect(sail).to_have_css('mask-position', '100% 100%')
+        await expect(row).to_be_enabled()
+        await self.emit({'type': 'sessions.changed', 'activity': {}, 'catalogChanged': True, 'sessions': [self.session]})
+        await expect(row).to_have_count(0)
 
     async def test_sane_activity_bundles_keep_details_boundaries_and_weighted_throughput(self):
         page = self.page
@@ -1062,15 +1087,50 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(self.page.locator('[data-message-id="user/activity/0"] button').first).to_have_attribute('aria-expanded', 'true')
         await expect(groups.last).to_have_attribute('aria-expanded', 'false')
 
+    async def test_switch_to_split_assistant_reply_replaces_the_previous_conversation(self):
+        page = self.page
+        other = dict(self.session, id='b' * 32, title='Split reply')
+        self.histories[other['id']] = (other, [
+            {'id': 'reply', 'role': 'assistant', 'textPart': 0, 'content': [{'type': 'text', 'text': 'First part'}]},
+            {'id': 'activity', 'role': 'activity', 'count': 1, 'content': [], 'kinds': ['reasoning']},
+            {'id': 'reply', 'role': 'assistant', 'textPart': 2, 'content': [{'type': 'text', 'text': 'Last part'}]},
+        ])
+        await self.emit({'type': 'harness.message_arrived', 'sessionId': self.session['id'], 'messages': [
+            {'id': 'old', 'role': 'user', 'content': [{'type': 'text', 'text': 'Previous conversation'}]}]})
+        await expect(page.get_by_text('Previous conversation', exact=True)).to_be_visible()
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other]})
+        await page.locator('.recent-session').filter(has_text=other['title']).click()
+        await expect(page.locator('.session-title')).to_have_text(other['title'])
+        await expect(page.get_by_text('Previous conversation', exact=True)).to_have_count(0)
+        await expect(page.locator('[data-message-id="reply"]')).to_have_count(2)
+        await self.emit({'type': 'provider.message_arrived', 'sessionId': other['id'], 'messages': [
+            {'id': 'live', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Next reply'}]}]})
+        await expect(page.get_by_text('Next reply', exact=True)).to_be_visible()
+        await expect(page.get_by_text('First part', exact=True)).to_be_visible()
+        await expect(page.get_by_text('Last part', exact=True)).to_be_visible()
+
     async def test_sidebar_switch_does_not_dim_other_sessions(self):
         page = self.page
         self.history_records = [{'id': 'old', 'role': 'user', 'content': [{'type': 'text', 'text': 'Current page'}]}]
         await self.emit({'type': 'execution.completed'})
         await expect(page.get_by_text('Current page', exact=True)).to_be_visible()
         other = dict(self.session, id='b' * 32, title='Another session')
+        shared = dict(self.session, id='c' * 32, title='Shared session')
+        unread = dict(self.session, id='d' * 32, title='Unread session', unseenCompletion=True)
         self.histories[other['id']] = (other, [dict(self.history_records[0], id='new')])
-        await self.emit({'type': 'session.listed', 'sessions': [self.session, other],
-                         'activity': {self.session['id']: {'openedBy': 'web', 'working': False}}})
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other, shared, unread],
+                         'info': {'shared_sessions': True, 'temporary_chats': True},
+                         'activity': {self.session['id']: {'openedBy': 'web', 'working': False},
+                                      shared['id']: {'openedBy': 'tui', 'working': True}}})
+        # A normal loop visits frame zero, but never clears the inline mask position.
+        signals = page.locator('.session-signal [style*="mask-position"]')
+        await expect(signals).to_have_count(2)
+        await signals.evaluate_all('''nodes => nodes.forEach(node => {
+            node.dataset.continuous = 'true';
+            new MutationObserver(() => {
+                if (!node.style.maskPosition) delete node.dataset.continuous;
+            }).observe(node, {attributeFilter: ['style']});
+        })''')
         mode = page.locator('.chat-composer .mode-pill').first
         await expect(mode).to_be_enabled()
         send = page.get_by_role('button', name='Send', exact=True)
@@ -1081,7 +1141,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.next_request('session.attach')
             current = page.locator('.recent-session[aria-current="page"]')
             await expect(current).to_be_disabled()
+            await expect(page.get_by_label('Discussion draft', exact=True)).to_be_disabled()
+            await expect(current).to_contain_text(self.session['title'])
             await expect(current).to_have_css('opacity', '1')
+            await expect(page.locator('.recent-session').filter(has_text=shared['title'])).to_have_css('opacity', '1')
+            await expect(page.locator('.temporary-chat')).to_have_css('opacity', '1')
+            await expect(page.locator('.conversation-actions')).to_have_css('opacity', '1')
             await expect(mode).to_be_disabled()
             await expect(mode).to_have_css('opacity', '1')
             await expect(send).to_have_css('opacity', disabled_opacity)
@@ -1091,10 +1156,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         finally:
             self.history_ready.set()
         await expect(page.locator('[data-message-id="new"]')).to_be_visible()
+        await expect(current).to_contain_text(other['title'])
+        await expect(page.locator('.session-signal [data-continuous]')).to_have_count(2)
         previous = page.locator('.recent-session').filter(has_text=self.session['title'])
         await expect(previous).to_have_css('opacity', '1')
         await self.emit({'type': 'sessions.changed', 'activity': {
-            self.session['id']: {'openedBy': 'tui', 'working': False}}})
+            self.session['id']: {'openedBy': 'tui', 'working': False}}, 'info': {'shared_sessions': False}})
         await expect(previous).to_be_disabled()
         await expect(previous).to_have_css('opacity', disabled_opacity)
 
@@ -2252,7 +2319,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await dialog.get_by_label('Worktree name', exact=True).fill('first-worktree')
         await dialog.get_by_role('button', name='Create', exact=True).click()
         create = await self.next_request('worktree.create')
-        await draft.evaluate("node => { node.value = 'Keep draft'; node.dispatchEvent(new Event('input', {bubbles:true})); }")
+        await dialog.get_by_role('button', name='Close').click()
+        await expect(dialog).to_have_count(0)
+        await draft.fill('Keep draft')
         self.session = {'id': 'w' * 32, 'title': 'First worktree', 'mode': 'slop'}
         self.refuse_history = True
         await self.emit({'type': 'worktree.switched', 'requestId': create['requestId'], 'sessionId': self.session['id']})

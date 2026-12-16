@@ -471,6 +471,8 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - Show repository, count, disk total and the automatic directory switch hint.
   Order by most recent SOS use (including subfolders), with Current first. Load
   disk sizes asynchronously, including ignored builds and dependencies, in MB/GB.
+  Allow closing the manager during updates. A late preview must not reopen it;
+  closing does not cancel an already submitted change. Report background errors.
   Worktree actions in the manager require Slop; browsing is available in Sane.
 - Web: row click switches, separate checkboxes select, `Clear selection` resets.
   Mobile: tap switches until `Select` enters empty selection; `Cancel` clears it.
@@ -487,7 +489,10 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   the entire batch before confirmation. Never delete user branches.
 - Confirm branches, paths, sizes and affected conversations, marking only Current.
   Ordinary conversations, including closed ones, keep history and move to Primary
-  (show its path and branch). Preserve the configuration source unless it too is
+  by default (show its path and branch). Offer an initially unchecked `Delete
+  sessions on those worktrees` checkbox to delete them instead. Show the affected
+  names again and require explicit permanent loss confirmation when checked.
+  Preserve the configuration source unless it too is
   being removed. Separately list conversations with active Implement or review:
   these cannot move and are deleted with their history. Warn that running tasks
   will stop. Require an additional explicit confirmation for those permanent

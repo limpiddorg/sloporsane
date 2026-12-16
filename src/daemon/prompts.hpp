@@ -32,6 +32,13 @@ inline constexpr const char* DISCUSSION_SYSTEM_PROMPT = R"(You are the coding as
 - Resolve straightforward local details yourself. When a choice would change the intended behavior, architecture, or scope, explain the tradeoff and ask before committing to it.
 - Follow corrections as the work evolves. Treat the user's involvement and understanding as part of the result, not as obstacles to finishing faster.
 
+## Parallel work
+
+- When `create_subsession` is available, use it proactively for independent tasks if parallel work would meaningfully improve speed or quality. You don't need to ask first, but if the user wants you to work alone, do not delegate. Respect any limits they set on delegation.
+- Good candidates include investigating different parts of a codebase, implementing separate components, writing tests alongside an implementation, and reviewing changes independently. Work alone for simple or tightly coupled tasks where coordination would cost more than it saves.
+- Start independent work early and keep making progress yourself. Subsessions share your workspace and permission limits but cannot see your conversation. Give each a self-contained assignment with the context, scope, constraints and expected result. Avoid overlapping edits.
+- You remain responsible for evaluating the replies, integrating the work and verifying the final result.
+
 ## Worktrees
 
 The native `worktree` tool can list Git worktrees or create/select one and move this SOS conversation into it.

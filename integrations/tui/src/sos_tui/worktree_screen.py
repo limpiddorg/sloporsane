@@ -71,6 +71,7 @@ class WorktreeScreen(DialogScreen):
         self.entries = []
         self.marked = set()
         self.sizes = {}
+        self.estimates = set()
         self.choice = 0
         self.size_request = None
 
@@ -98,28 +99,41 @@ class WorktreeScreen(DialogScreen):
         if self.pending or self.finished:
             return
         self.pending = True
-        self.query_one(OptionList).disabled = True
         self.query_one(Input).disabled = True
         self.update_actions()
-        self.query_one('#worktree-status', Static).update('Loading worktrees…' if payload['type'] == 'worktree.list' else 'Updating worktrees…')
+        self.query_one('#worktree-status', Static).update('Loading worktrees… · Esc Close' if payload['type'] == 'worktree.list' else 'Updating worktrees… · Esc Close')
         self.post_message(self.Requested(self, payload))
 
     def disk_size(self, paths):
-        if any(path not in self.sizes for path in paths):
-            return '…'
-        if any(self.sizes[path] is None for path in paths):
-            return 'N/A'
-        total = sum(self.sizes[path] for path in paths)
-        return f'{total / 1e9:.1f} GB' if total >= 1e9 else f'{(total + 999999) // 1000000} MB'
+        values = [self.sizes[path] for path in paths if self.sizes.get(path) is not None]
+        if paths and not values:
+            return '…' if any(path not in self.sizes for path in paths) else 'N/A'
+        total = sum(values)
+        label = f'{total / 1e9:.1f} GB' if total >= 1e9 else f'{(total + 999999) // 1000000} MB'
+        return '≈' + label if len(values) != len(paths) or self.estimates.intersection(paths) else label
+
+    def measure(self, scan=''):
+        self.size_request = None
+        self.post_message(self.Requested(self, {'type': 'worktree.sizes', 'progressive': True, 'scan': scan}))
 
     def receive(self, event):
         kind = event['type']
         if kind == 'worktree.sizes' or self.size_request and event.get('requestId') == self.size_request:
-            self.sizes = event.get('sizes', {item['path']: None for item in self.entries})
+            if kind == 'worktree.sizes':
+                self.sizes = event['sizes']
+                self.estimates = set(event.get('partial', ())).union(event.get('cached', ()))
+                if event.get('scan'):
+                    self.measure(event['scan'])
+            if not event.get('scan'):
+                for item in self.entries:
+                    self.sizes.setdefault(item['path'], None)
+            if event.get('error'):
+                self.notify(event['error'], title='Disk usage', severity='warning', markup=False)
             self.populate(self.index())
+            if isinstance(self.app.screen, WorktreeDeleteScreen):
+                self.app.screen.refresh_sizes(self.disk_size)
             return
         self.pending = False
-        self.query_one(OptionList).disabled = False
         self.query_one(Input).disabled = False
         if kind == 'worktree.switched':
             self.action_back(close=True)
@@ -132,7 +146,7 @@ class WorktreeScreen(DialogScreen):
             self.choice = 0
             self.marked.clear()
             self.populate(next((i for i, item in enumerate(self.entries) if item['current']), -1))
-            self.post_message(self.Requested(self, {'type': 'worktree.sizes'}))
+            self.measure()
         self.update_actions()
         (self.query_one(Input) if self.creating else self.query_one(OptionList)).focus()
         self.help_line()
@@ -143,18 +157,24 @@ class WorktreeScreen(DialogScreen):
         elif kind == 'worktree.deleted':
             self.query_one('#worktree-status', Static).update(f"{event['deleted']} deleted · {self.result_summary} · Esc Close")
 
-    def review(self, plan, warning=False):
+    def review(self, plan, warning=False, delete_sessions=False):
         paths = [target['path'] for target in plan['targets']]
+        screen = WorktreeDeleteScreen(plan, self.disk_size, warning, delete_sessions)
         def answer(confirmed):
             if not confirmed:
                 return
-            if plan['requiresLoss'] and not warning:
-                self.review(plan, True)
+            delete = screen.delete_sessions
+            if (plan['requiresLoss'] or delete) and not warning:
+                self.review(plan, True, delete)
                 return
-            moved = sum(not c['remove'] for c in plan['conversations'])
+            moved = sum(not delete and not c['remove'] for c in plan['conversations'])
+            removed = len(plan['conversations']) - moved
             self.result_summary = f'{self.disk_size(paths)} freed · {moved} moved to Primary'
-            self.request({'type': 'worktree.remove', 'paths': paths, 'confirmation': plan['confirmation'], 'acceptLoss': warning})
-        self.app.push_screen(WorktreeDeleteScreen(plan, self.disk_size, warning), answer)
+            if removed:
+                self.result_summary += f' · {removed} sessions deleted'
+            self.request({'type': 'worktree.remove', 'paths': paths, 'confirmation': plan['confirmation'],
+                          'acceptLoss': warning, 'deleteSessions': delete})
+        self.app.push_screen(screen, answer)
 
     def index(self):
         i = self.query_one(OptionList).highlighted
@@ -194,6 +214,8 @@ class WorktreeScreen(DialogScreen):
         self.update_actions()
 
     def action_mark(self):
+        if self.pending:
+            return
         index = self.index()
         if self.selecting and index >= 0 and self.entries[index].get('selectable'):
             self.marked.symmetric_difference_update([self.entries[index]['path']])
@@ -262,8 +284,8 @@ class WorktreeScreen(DialogScreen):
             self.request({'type': 'worktree.create', 'name': event.value.strip()})
 
     def action_back(self, close=False):
-        if self.pending and self.entries:
-            return
+        if self.pending:
+            close = True
         if self.selecting and not close:
             self.change_mode()
         elif self.creating and not close:

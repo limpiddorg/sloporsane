@@ -39,11 +39,16 @@ class MobileControllerTest {
 
     @Test
     fun worktreeSizesDistinguishPendingUnavailableAndLargeCheckouts() {
-        val sizes = obj("a" to 920_000_000L, "b" to 4_100_000_000L, "c" to null)
+        val values = obj("a" to 920_000_000L, "b" to 4_100_000_000L, "c" to null)
+        val sizes = obj("sizes" to values)
         assertEquals("920 MB", worktreeSize(listOf("a"), sizes))
         assertEquals("5.0 GB", worktreeSize(listOf("a", "b"), sizes))
         assertEquals("N/A", worktreeSize(listOf("c"), sizes))
-        assertEquals("…", worktreeSize(listOf("d"), sizes))
+        assertEquals("…", worktreeSize(listOf("d"), obj("sizes" to values, "scan" to "1")))
+        assertEquals("N/A", worktreeSize(listOf("d"), sizes))
+        assertEquals("≈920 MB", worktreeSize(listOf("a", "c", "d"), sizes))
+        assertEquals("≈920 MB", worktreeSize(listOf("a"), obj("sizes" to values, "partial" to listOf("a"))))
+        assertEquals("≈4.1 GB", worktreeSize(listOf("b"), obj("sizes" to values, "cached" to listOf("b"))))
         assertEquals("sos/feature", obj("branch" to "refs/heads/sos/feature").branchLabel())
     }
 
@@ -546,6 +551,19 @@ class MobileControllerTest {
             runCurrent()
             assertEquals(listOf(first, second, Endpoint("Office", first.url)), Endpoints.load(storage).saved)
         } finally { controller.close() }
+    }
+
+    @Test
+    fun temporaryCountdownIsReplacedByEveryActivitySnapshot() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            wire.emit("sessions.changed", "activity" to obj("temp" to obj("expiresInMs" to 5000)))
+            runCurrent()
+            assertTrue(controller.state.value.sessionExpiries.getValue("temp").hasNotPassedNow())
+            wire.emit("sessions.changed", "activity" to obj("temp" to obj("openedBy" to "web")))
+            runCurrent()
+            assertTrue(controller.state.value.sessionExpiries.isEmpty())
+        }
     }
 
     @Test

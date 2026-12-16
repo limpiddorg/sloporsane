@@ -10,7 +10,11 @@ public:
     explicit AgentWorktree(const std::filesystem::path& workspace);
     nlohmann::json list() const;
     nlohmann::json deletionPlan(const std::vector<std::string>& paths) const;
-    static std::uintmax_t diskBytes(const std::filesystem::path& path);
+    struct DiskUsage {
+        std::uintmax_t bytes;
+        bool partial;
+    };
+    static DiskUsage diskUsage(const std::filesystem::path& path, const std::function<void()>& checkCancelled = {});
     void removeConfirmed(const nlohmann::json& target) const;
     std::filesystem::path create(const std::string& name) const;
     std::filesystem::path select(const std::filesystem::path& path) const;

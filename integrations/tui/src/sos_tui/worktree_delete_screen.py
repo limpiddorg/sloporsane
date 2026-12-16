@@ -2,7 +2,7 @@
 from textual.binding import Binding
 from textual import events, on
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Static
+from textual.widgets import Button, Checkbox, Static
 from .dialog_screen import DialogScreen
 from .config import MISC_MD, TITLE_MD
 from rich.text import Text
@@ -30,7 +30,7 @@ class DeleteScreen(DialogScreen):
         with Vertical(classes="popup-dialog"):
             yield Static(getattr(self, 'heading', f"Delete {self.kind}"), classes="popup-heading")
             for line in self.lines:
-                yield Static(line, markup=False)
+                yield line if isinstance(line, (Checkbox, Static)) else Static(line, markup=False)
             with Horizontal(id=f"{self.kind}-delete-actions"):
                 yield Button("Cancel", id=f"{self.kind}-delete-cancel", classes="selected-action")
                 yield Button("Validate" if self.kind == "worktree" else "Delete", id=f"{self.kind}-delete-validate")
@@ -58,9 +58,20 @@ class DeleteScreen(DialogScreen):
 
 
 class WorktreeDeleteScreen(DeleteScreen):
-    DEFAULT_CSS = 'WorktreeDeleteScreen .popup-dialog { overflow-y: auto; }'
+    DEFAULT_CSS = '''
+    WorktreeDeleteScreen .popup-dialog { overflow-y: auto; }
+    WorktreeDeleteScreen Checkbox { border: none; padding: 0; height: 1; background: transparent; }
+    '''
+    BINDINGS = [Binding('space', 'toggle_sessions', show=False, priority=True)]
 
-    def __init__(self, plan, size, warning):
+    def refresh_sizes(self, size):
+        for line, paths, prefix, suffix in self.size_lines:
+            line.update(prefix + size(paths) + suffix)
+
+    def __init__(self, plan, size, warning, delete_sessions=False):
+        self.size_lines = []
+        self.delete_sessions = delete_sessions
+        self.toggle = None
         targets = plan['targets']
         moving = [c for c in plan['conversations'] if not c['remove']]
         removing = [c for c in plan['conversations'] if c['remove']]
@@ -75,22 +86,40 @@ class WorktreeDeleteScreen(DeleteScreen):
             if dirty:
                 lines.append(Text('Uncommitted changes will be permanently lost:', TITLE_MD))
                 lines.extend(f"{branch(item)} · {item['path']}" for item in dirty)
-            if removing:
-                lines.append(Text('Active Implement: these conversations and their implementation history will be permanently deleted:', TITLE_MD))
+            if delete_sessions:
+                lines.append(Text('These sessions and their history will be permanently deleted:', TITLE_MD))
+                lines.extend(map(conversation, moving))
         else:
             self.heading = f"Delete {len(targets)} worktree{'s' if len(targets) != 1 else ''}?"
             if plan.get('changed'):
                 lines.append(Text('The selection changed. Review the updated list.', TITLE_MD))
-            lines.append(f"{size([item['path'] for item in targets])} on disk. Git branches will be kept.")
+            total = Static(markup=False)
+            self.size_lines.append((total, [item['path'] for item in targets], '', ' on disk. Git branches will be kept.'))
+            lines.append(total)
             for item in targets:
-                lines.extend([f"{branch(item)} · {size([item['path']])}", item['path']])
+                label = Static(markup=False)
+                self.size_lines.append((label, [item['path']], f'{branch(item)} · ', ''))
+                lines.extend([label, item['path']])
+            self.refresh_sizes(size)
             if moving:
                 primary = plan['primary']
-                lines.append(f"Move {len(moving)} to Primary · {branch(primary)} · {primary['path']}")
+                self.toggle = Checkbox('Delete sessions on those worktrees', id='delete-sessions')
+                self.move_label = f"Move {len(moving)} to Primary · {branch(primary)} · {primary['path']}"
+                lines.extend([self.toggle, Static(self.move_label, id='session-impact', markup=False)])
                 lines.extend(map(conversation, moving))
-            if removing:
-                lines.append('Delete conversations with active implementations:')
+        if removing:
+            lines.append(Text('Active Implement: these sessions cannot move and will be permanently deleted with their history:', TITLE_MD))
         lines.extend(map(conversation, removing))
         if any(c['running'] for c in plan['conversations']):
             lines.append(Text('Running tasks in affected conversations will be stopped.', TITLE_MD))
         super().__init__('worktree', *lines)
+
+    def action_toggle_sessions(self):
+        if self.toggle is not None:
+            self.toggle.toggle()
+
+    def on_checkbox_changed(self, event):
+        self.delete_sessions = event.value
+        self.query_one('#session-impact', Static).update(
+            Text('These sessions and their history will be permanently deleted:', TITLE_MD) if event.value else self.move_label)
+        self.action_select_action('cancel')

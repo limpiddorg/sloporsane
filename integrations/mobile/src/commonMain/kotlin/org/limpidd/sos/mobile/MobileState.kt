@@ -122,6 +122,7 @@ internal data class MobileState(
     val connectionLabel: String = "Not connected",
     val info: Record = emptyRecord,
     val sessionActivity: Record = emptyRecord,
+    val sessionExpiries: Map<String, TimeMark> = emptyMap(),
     val catalogRevision: Long = 0,
     val catalogUpdate: Record? = null,
     val sendDeadline: TimeMark? = null,

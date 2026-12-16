@@ -10,11 +10,12 @@
     selectable?: boolean; opened?: boolean; lastUsed?: number; locked?: boolean; dirty?: boolean };
   type Conversation = { id: string; title: string; current: boolean; running: boolean; remove: boolean };
   type Plan = { targets: Tree[]; primary: Tree; conversations: Conversation[]; changed: boolean; requiresLoss: boolean; confirmation: string };
-  let { connection, info, mode, onclose }: { connection: DaemonConnection; info: Payload; mode: string; onclose: () => void } = $props();
+  let { connection, info, mode, onclose, onerror }: { connection: DaemonConnection; info: Payload; mode: string; onclose: () => void; onerror?: (message: string) => void } = $props();
   let dialog: HTMLDialogElement;
   let entries = $state<Tree[]>([]);
   let selected = $state<string[]>([]);
-  let sizes = $state<Record<string, number | null>>({});
+  let measurement = $state<Payload>({});
+  let sizeError = $state('');
   let name = $state('');
   let creating = $state(false);
   let busy = $state(false);
@@ -23,13 +24,15 @@
   let notice = $state('');
   let plan = $state<Plan>();
   let warning = $state(false);
+  let deleteSessions = $state(false);
+  let disposed = false;
   let writable = $derived(mode === 'slop' && !info.implementation_archive);
   let switchable = $derived(writable && !info.implementation_view && !info.active_implementation_id && !info.execution_workspace && !info.execution_model);
-  let moving = $derived(plan?.conversations.filter(c => !c.remove) ?? []);
+  let ordinary = $derived(plan?.conversations.filter(c => !c.remove) ?? []);
   let deleting = $derived(plan?.conversations.filter(c => c.remove) ?? []);
   let repository = $derived(entries.find(e => e.primary)?.path.split('/').pop());
   let generation = 0;
-  onMount(() => { dialog.showModal(); void request('worktree.list'); return () => { generation++; }; });
+  onMount(() => { dialog.showModal(); void request('worktree.list'); return () => { disposed = true; generation++; }; });
   function branch(item: Tree) { return item.branch?.replace(/^refs\/heads\//, '') || 'detached'; }
   function status(item: Tree) {
     return [item.current && 'Current', item.primary && 'Primary', item.external && 'External', !item.current && item.opened && 'Open in another session', item.locked && 'Git locked'].filter(Boolean).join(' · ');
@@ -44,44 +47,67 @@
     return minutes < 2880 ? 'Yesterday' : `${Math.floor(minutes / 1440)} days ago`;
   }
   function size(paths: string[]) {
-    if (paths.some(path => sizes[path] === null)) return 'Unavailable';
-    if (paths.some(path => sizes[path] === undefined)) return '…';
-    const n = paths.reduce((sum, path) => sum + (sizes[path] ?? 0), 0);
-    return n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.ceil(n / 1e6)} MB`;
+    const sizes: Record<string, number | null> = measurement.sizes ?? {};
+    const known = paths.filter(path => sizes[path] != null);
+    const pending = !sizeError && (!measurement.sizes || measurement.scan);
+    if (paths.length && !known.length) return pending && paths.some(path => sizes[path] === undefined) ? '…' : 'Unavailable';
+    const n = known.reduce((sum, path) => sum + sizes[path]!, 0);
+    const incomplete = known.length !== paths.length || known.some(path => measurement.partial?.includes(path) || measurement.cached?.includes(path));
+    return (incomplete ? '≈' : '') + (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.ceil(n / 1e6)} MB`);
+  }
+  async function measure(current: number) {
+    sizeError = '';
+    try {
+      let scan: string | undefined;
+      do {
+        const reply = await connection.request('worktree.sizes', { progressive: true, scan });
+        if (generation !== current) return;
+        measurement = reply;
+        scan = reply.scan;
+      } while (scan);
+    } catch (failure) {
+      if (generation === current) sizeError = String(failure);
+    }
   }
   function close() {
-    if (changing) return;
-    if (plan || creating) { plan = undefined; creating = warning = false; name = error = ''; return; }
+    if (!busy && (plan || creating)) { plan = undefined; creating = warning = false; name = error = ''; return; }
     dialog.close(); onclose();
   }
   async function request(type: string, fields: Payload = {}) {
     if (busy) return;
+    const moved = deleteSessions ? 0 : ordinary.length;
+    const removed = deleting.length + (deleteSessions ? ordinary.length : 0);
+    if (type === 'worktree.remove') plan = undefined;
     busy = true; changing = type !== 'worktree.list'; error = notice = '';
     try {
       const result = await connection.request(type, fields);
-      if (!dialog.isConnected) return;
+      if (disposed) {
+        if (result.error) onerror?.(result.error);
+        if (result.changed) onerror?.('Worktrees changed. Nothing was deleted. Review the selection again.');
+        return;
+      }
       if (result.type === 'worktree.switched') { dialog.close(); onclose(); return; }
       if (result.type === 'worktree.previewed') {
-        plan = result as Plan; warning = false; busy = false;
+        plan = result as Plan; deleteSessions = warning = false; busy = false;
         await tick(); dialog.querySelector<HTMLButtonElement>('#cancel-delete')?.focus(); return;
       }
       if (result.type === 'worktree.deleted') {
-        notice = `${result.deleted} deleted · ${size(selected.slice(0, result.deleted))} freed · ${moving.length} conversations moved to Primary`;
+        notice = `${result.deleted} deleted · ${size(selected.slice(0, result.deleted))} freed · ${moved} moved to Primary` + (removed ? ` · ${removed} sessions deleted` : '');
         error = result.error; selected = []; plan = undefined; warning = false;
       }
       entries = result.worktrees;
-      const current = ++generation;
-      void connection.request('worktree.sizes').then(response => {
-        if (generation === current) sizes = response.sizes ?? {};
-      }).catch(() => { if (generation === current) sizes = Object.fromEntries(entries.map(e => [e.path, null])); });
-    } catch (failure) { error = String(failure); plan = undefined; warning = false; }
+      void measure(++generation);
+    } catch (failure) {
+      if (disposed) { if (changing && type !== 'worktree.preview') onerror?.(String(failure)); return; }
+      error = String(failure); plan = undefined; warning = false;
+    }
     finally { busy = changing = false; }
   }
   async function confirm() {
     if (!plan) return;
-    if (!warning && plan.requiresLoss) {
+    if (!warning && (plan.requiresLoss || deleteSessions)) {
       warning = true; await tick(); dialog.querySelector<HTMLButtonElement>('#cancel-delete')?.focus();
-    } else await request('worktree.remove', { paths: selected, confirmation: plan.confirmation, acceptLoss: warning });
+    } else await request('worktree.remove', { paths: selected, confirmation: plan.confirmation, acceptLoss: warning, deleteSessions });
   }
 </script>
 
@@ -98,21 +124,23 @@
         <h3>Discard uncommitted changes?</h3><p>Uncommitted changes in these worktrees will be permanently lost.</p>
         {#each plan.targets.filter(t => t.dirty) as target}<strong>{branch(target)}</strong><p class="secondary">{target.path}</p>{/each}
       {/if}
-      {#if deleting.length}
-        <h3>Delete conversations with active implementations?</h3>
-        <p>These conversations cannot move to Primary. Their implementation history will also be permanently deleted.</p>
-      {/if}
     {:else}
       {#if plan.changed}<p role="alert">The selection changed. Review the updated list before deleting.</p>{/if}
       <p class="secondary">{size(selected)} on disk. Git branches will be kept.</p>
       {#each plan.targets as item}<div class="detail"><span>{size([item.path])}</span><strong>{branch(item)}</strong><div class="secondary">{item.path}</div></div>{/each}
-      {#if moving.length}
-        <h3>{moving.length} conversation{moving.length === 1 ? '' : 's'} will move to <span class="tag">Primary</span></h3>
-        <p class="secondary">{branch(plan.primary)} · {plan.primary.path}</p>
-        {#each moving as item}<div class="conversation">{item.title}{#if item.current}<span class="tag">Current</span>{/if}</div>{/each}
+      {#if ordinary.length}
+        <label class="delete-sessions"><input type="checkbox" bind:checked={deleteSessions} />Delete sessions on those worktrees</label>
       {:else}<p class="secondary">No conversations will move.</p>{/if}
-      {#if deleting.length}<h3>{deleting.length} conversation{deleting.length === 1 ? '' : 's'} will be deleted with their active implementations</h3>{/if}
     {/if}
+    {#if ordinary.length && (!warning || deleteSessions)}
+      {#if deleteSessions}<h3>These sessions and their history will be permanently deleted:</h3>
+      {:else}
+        <h3>{ordinary.length} conversation{ordinary.length === 1 ? '' : 's'} will move to <span class="tag">Primary</span></h3>
+        <p class="secondary">{branch(plan.primary)} · {plan.primary.path}</p>
+      {/if}
+      {#each ordinary as item}<div class="conversation">{item.title}{#if item.current}<span class="tag">Current</span>{/if}</div>{/each}
+    {/if}
+    {#if deleting.length}<h3>Sessions with active implementations cannot move and will be permanently deleted with their history:</h3>{/if}
     {#each deleting as item}<div class="conversation">{item.title}{#if item.current}<span class="tag">Current</span>{/if}</div>{/each}
     {#if plan.conversations.some(c => c.running)}<p class="tag">Running tasks in affected conversations will be stopped.</p>{/if}
     <footer><Button id="cancel-delete" disabled={busy} onclick={close}>Cancel</Button>{@render trash(warning ? 'Confirm permanent deletion' : 'Confirm deletion', confirm)}</footer>
@@ -121,7 +149,7 @@
       <h2 id="tree-heading">New worktree</h2>
       <label for="worktree-name">Worktree name</label><input id="worktree-name" bind:value={name} disabled={busy} />
       <p class="secondary">Create {name ? `sos/${name}` : 'a branch'} from committed HEAD and switch to it. Local changes are not copied.</p>
-      <footer><Button disabled={busy} onclick={close}>Cancel</Button><Button variant="primary" type="submit" disabled={busy || !switchable || !name.trim()}>Create</Button></footer>
+      <footer><Button onclick={close}>{busy ? 'Close' : 'Cancel'}</Button><Button variant="primary" type="submit" disabled={busy || !switchable || !name.trim()}>Create</Button></footer>
     </form>
   {:else}
     <header><div><h2 id="tree-heading">Worktrees</h2>
@@ -138,16 +166,18 @@
           {:else}<Icon name="lock" size="sm" />{/if}
           <button class="grid" title={item.path} disabled={busy || !switchable} onclick={() => request('worktree.switch', { path: item.path })}>
             <span class="branch"><Icon name="branch" size="sm" />{branch(item)}<span class="tag">{status(item)}</span></span>
-            <span class="secondary">{age(item)}</span><span>{size([item.path])}</span>
+            <span class="secondary">{age(item)}</span><span title={measurement.errors?.[item.path]}>{size([item.path])}</span>
           </button>
         </div>
       {/each}
     </div>
+    {#if sizeError}<p role="status">Disk usage: {sizeError}</p>{/if}
     <footer>
       {#if selected.length}<strong>{selected.length} selected · {size(selected)}</strong>
         <Button variant="ghost" disabled={busy} onclick={() => selected = []}>Clear selection</Button>
         {@render trash('Delete selected worktrees', () => request('worktree.preview', { paths: selected }))}
-      {:else}<span class="secondary">{notice || 'Primary and external worktrees are protected.'}</span><Button disabled={changing} onclick={close}>Close</Button>{/if}
+      {:else}<span class="secondary">{notice || 'Primary and external worktrees are protected.'}</span>{/if}
+      {#if busy || !selected.length}<Button onclick={close}>Close</Button>{/if}
     </footer>
   {/if}
   {#if busy}<p role="status">{changing ? 'Updating workspace…' : 'Loading worktrees…'}</p>{/if}
@@ -174,7 +204,8 @@
   .columns { padding: var(--space-3) var(--space-4) var(--space-3) var(--space-10); background: var(--color-inspection); color: var(--color-text-secondary); font-size: var(--text-description); }
   .rows { max-height: 48dvh; overflow: auto; }
   .row { padding-inline: var(--space-4); }
-  .row input { margin: 0; flex: none; width: 1rem; height: 1rem; accent-color: var(--color-text-primary); }
+  .delete-sessions { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-5); cursor: pointer; }
+  input[type=checkbox] { margin: 0; flex: none; width: 1rem; height: 1rem; accent-color: var(--color-text-primary); }
   .row button { min-width: 0; flex: 1; background: none; color: inherit; border: 0; padding: var(--space-5) 0; }
   .row:hover { background: var(--color-hover); }
   .row.marked { background: var(--color-selected); }

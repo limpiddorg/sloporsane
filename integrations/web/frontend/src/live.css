@@ -55,13 +55,14 @@
 .sidebar-sessions .pinned-sessions { flex: 0 1 auto; max-height: 33%; }
 .recent-session { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--menu-item-height); padding: var(--space-2) var(--control-padding-x); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-primary); font-size: var(--text-control); text-align: left; white-space: nowrap; }
 .recent-session-row { display: flex; align-items: center; }
-/* A pending attach locks navigation without dimming the outgoing conversation. */
+/* Temporary request locks should not dim the sidebar or the outgoing conversation. */
 .switching-session .native-workspace .session-lock:is(:disabled, [aria-disabled='true'], .pace-choice),
 .recent-session-row.departing .recent-session:disabled,
-.recent-session-row.departing:not([data-activity]) .icon-control:disabled,
-.switching-session .sidebar-action:disabled,
-.switching-session .recent-session:disabled:not(.open-elsewhere),
-.switching-session .recent-session-row:not([data-activity='working'], [data-activity='waiting'], :has(.open-elsewhere)) .icon-control:disabled { opacity: 1; cursor: progress; }
+.recent-session-row.departing .icon-control:disabled:not(.unsupported),
+.sidebar-busy .new-chat-actions button:disabled,
+.sidebar-busy .conversation-actions:disabled,
+.sidebar-busy .recent-session:disabled:not(.exclusive),
+.sidebar-busy .recent-session-row:not(:has(.open-elsewhere)) .icon-control:disabled:not(.unsupported) { opacity: 1; cursor: progress; }
 .recent-session-row .recent-session { min-width: 0; }
 .recent-session-row .icon-control { flex: none; }
 .recent-session-row .ds-menu { width: calc(var(--menu-width) / 2); }
@@ -78,11 +79,11 @@
 .recent-session-row:not(.departing) .recent-session.open-elsewhere { color: var(--color-text-secondary); }
 .recent-session[aria-current='page'] { background: var(--color-selected); }
 .pending-session-title { display: grid; place-items: center; min-height: var(--menu-item-height); border-radius: var(--radius-sm); background: var(--color-selected); color: var(--color-text-secondary); }
-/* Reserve the buoy footprint even when idle. Square frames extend into the row padding. */
-.session-signal { display: grid; place-content: center; flex: 0 0 32px; min-width: 0; height: 24px; color: var(--color-info); }
-.session-sprite { width: 32px; height: 32px; mask-size: 1000% 2000%; mask-repeat: no-repeat; }
-[data-activity='unseen'] .session-sprite { background: var(--color-attention); mask-image: url('./assets/session_anchor.png'); }
-[data-activity='waiting'] .session-sprite { background: var(--color-tool); mask-image: url('./assets/session_hand.png'); }
+.session-signal { display: grid; place-content: center; flex: none; width: 32px; height: 24px; color: var(--color-info); }
+.signal-icon { grid-area: 1 / 1; display: grid; place-content: center; }
+.session-sail { width: 36px; height: 36px; background: var(--color-text-secondary); mask: url('./assets/session_sail.png') 0 0 / 2000% 3000% no-repeat; }
+.session-sprite { width: 32px; height: 32px; mask-size: 1000% 2000%; mask-repeat: no-repeat; background: var(--color-tool); mask-image: url('./assets/session_hand.png'); }
+.session-sprite.anchor { background: var(--color-attention); mask-image: url('./assets/session_anchor.png'); }
 .selectable-session { cursor: pointer; gap: var(--space-3); position: relative; }
 .recent-session.selectable-session:has(:checked) { background: var(--color-selected); }
 .selectable-session + .selectable-session { margin-top: var(--space-1); }

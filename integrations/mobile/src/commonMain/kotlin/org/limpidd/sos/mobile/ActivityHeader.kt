@@ -119,22 +119,37 @@ internal fun LoadingBuoy(color: Color, modifier: Modifier = Modifier.size(32.dp,
     AnimatedSignal(Res.drawable.d8, color, modifier, active)
 
 @Composable
-internal fun AnimatedSignal(resource: DrawableResource, color: Color, modifier: Modifier, active: Boolean) {
+internal fun AnimatedSignal(resource: DrawableResource, color: Color, modifier: Modifier, active: Boolean, expiry: TimeMark? = null) {
     // The lowest density qualifier prevents Compose from downsampling the cached atlas.
     val sheet = imageResource(resource)
-    val cell = IntSize(sheet.width / 10, sheet.height / 20)
+    val columns = if (expiry == null) 10 else 20
+    val rows = if (expiry == null) 20 else 30
+    val cell = IntSize(sheet.width / columns, sheet.height / rows)
     val tint = remember(color) { ColorFilter.tint(color) }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     var visible by remember { mutableStateOf(false) }
-    val running = active && visible && lifecycle.isAtLeast(Lifecycle.State.RESUMED) && !LocalReducedMotion.current
-    val frame = remember(running) { mutableIntStateOf(0) }
-    if (running) LaunchedEffect(Unit) {
-        val start = withFrameNanos { it }
-        while (true) withFrameNanos { frame.intValue = buoyFrame(it - start) }
+    val reduced = LocalReducedMotion.current
+    val running = active && visible && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    val frame = remember(running, reduced, expiry) {
+        mutableIntStateOf(expiry?.let { sailFrame(-it.elapsedNow().inWholeMilliseconds, reduced) } ?: 0)
+    }
+    if (running) LaunchedEffect(frame) {
+        if (expiry != null) {
+            val step = if (reduced) 1000L else 50L
+            while (true) {
+                val remaining = -expiry.elapsedNow().inWholeMilliseconds
+                frame.intValue = sailFrame(remaining, reduced)
+                if (remaining <= 0) break
+                delay((remaining - 1) % step + 1)
+            }
+        } else if (!reduced) {
+            val start = withFrameNanos { it }
+            while (true) withFrameNanos { frame.intValue = buoyFrame(it - start) }
+        }
     }
     Canvas(modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }.graphicsLayer()) {
         val i = frame.intValue
-        val source = IntOffset(i % 10 * cell.width, i / 10 * cell.height)
+        val source = IntOffset(i % columns * cell.width, i / columns * cell.height)
         val fit = minOf(size.width / cell.width, size.height / cell.height)
         translate(center.x - cell.width * fit / 2, center.y - cell.height * fit / 2) {
             scale(fit, pivot = Offset.Zero) {
@@ -142,4 +157,11 @@ internal fun AnimatedSignal(resource: DrawableResource, color: Color, modifier: 
             }
         }
     }
+}
+
+// One atlas row per second. Reduced motion samples only the first pose of each row.
+internal fun sailFrame(remaining: Long, reduced: Boolean): Int {
+    if (remaining <= 0) return 599
+    val elapsed = 30000 - remaining.coerceAtMost(30000).toInt()
+    return if (reduced) elapsed / 1000 * 20 else elapsed / 50
 }

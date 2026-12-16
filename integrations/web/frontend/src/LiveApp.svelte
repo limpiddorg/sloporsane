@@ -43,6 +43,7 @@
   import { confirmAction } from './lib/ui/confirmation.svelte';
   import { modal } from './lib/ui/overlays';
   import { loop, resize } from './lib/ui/motion';
+  import { expireRow, sail, signalMotion, swapSignal } from './lib/ui/sessionMotion';
   import wordmark from './assets/logomark-white.png';
   import ReadingPane from './lib/ReadingPane.svelte';
   import SafeContent from './lib/SafeContent.svelte';
@@ -444,6 +445,8 @@
   }
   function receiveState(next: LiveState) {
     const id = next.session?.id ?? '';
+    // The bridge can finish a switch while disconnected, without navigate() completing here.
+    if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
         id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
     // A refused attachment can still be retried here, but must not trap a reload.
@@ -609,7 +612,6 @@
     if (result) {
       if (source.text === previousDraft) { source.text = ''; source.literal = false; }
       if (source.attachments === previousAttachments) source.attachments = [];
-      preview = []; previewLoaded = false;
       mode = live.session?.mode ?? 'sane'; tab = live.info.implementation_view ? 'implement' : 'discussion';
     }
     return !!result;
@@ -944,7 +946,8 @@
 <svelte:document onvisibilitychange={foreground} />
 <svelte:window onkeydown={keydown} onbeforeunload={beforeUnload} onpagehide={pageHide} onpageshow={pageShow}
   onfocus={foreground} onfocusin={event => focused = event.target as HTMLElement} />
-<main class="native-shell live-shell" class:switching-session={switchingSession}>
+<main class="native-shell live-shell" class:switching-session={switchingSession}
+  class:sidebar-busy={live.connected && !updateBlocked && (!ready || readingFiles)}>
   <ConfirmDialog />
   {#if batchNotice}
     <div class="selection-notice"><Toast message={batchNotice} onclose={() => batchNotice = ''} /></div>
@@ -1030,8 +1033,8 @@
   {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
   {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
-  {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} />{/if}
-  {#if foldersOpen}<FolderDialog {connection} {workspace} {mode} onclose={() => foldersOpen = false} />{/if}
+  {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} onerror={message => error = message} />{/if}
+  {#if foldersOpen}<FolderDialog {connection} {workspace} {mode} onclose={() => foldersOpen = false} onerror={message => error = message} />{/if}
   {#if walkthroughOpen}<WalkthroughDialog {connection} onclose={() => walkthroughOpen = false} />{/if}
   <dialog bind:this={settingsDialog} use:modal class="settings-dialog" aria-labelledby="settings-title"
     onbeforetoggle={event => { if (event.newState === 'closed') settings = false; }}
@@ -1127,12 +1130,14 @@
         {@const current = session.id === (live.info.discussion_id || live.session?.id)}
         {@const activity = live.sessionActivity[session.id]}
         {@const openElsewhere = !current && !!activity?.openedBy}
+        {@const exclusive = openElsewhere && !live.info.shared_sessions}
         {@const active = !!activity?.working || (current && working)}
         {@const unseen = !current && !openElsewhere && session.unseenCompletion}
         {@const waiting = activity?.waitingFor === 'permission' ? 'Approval needed' : activity?.waitingFor === 'question' ? 'Reply needed' : activity?.waitingFor === 'bash_prompt' ? 'Input needed' : ''}
-        {@const signal = waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : undefined}
+        {@const expiry = session.ephemeral && !openElsewhere && !current ? activity?.expiry : undefined}
+        {@const signal = waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : expiry != null ? 'sail' : undefined}
         {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', waiting || (active ? 'Working' : '')].filter(Boolean).join(' · ')}
-        {@const description = [session.ephemeral ? 'Temporary chat' : '', status || (unseen ? 'Finished while away' : '')].filter(Boolean).join(' · ')}
+        {@const description = [session.ephemeral ? 'Temporary chat' : '', status || (unseen ? 'Finished while away' : signal === 'sail' ? 'Deletion countdown' : '')].filter(Boolean).join(' · ')}
         {@const title = session.title || 'Untitled session'}
         {#if selecting}
           <label class="recent-session-row recent-session selectable-session" class:open-elsewhere={openElsewhere} title={status || title}>
@@ -1143,24 +1148,32 @@
           </label>
         {:else}
         <div class="recent-session-row" class:pinned class:departing={openElsewhere && activity === departingActivity}
-          data-activity={signal}>
-          <button class="recent-session" class:open-elsewhere={openElsewhere}
-            disabled={!canSwitch || readingFiles || (openElsewhere && !live.info.shared_sessions)} title={[session.title, description].filter(Boolean).join(' · ')}
+          data-activity={signal} out:expireRow|global={() => !catalog.some(item => item.id === session.id)}>
+          <button class="recent-session" class:open-elsewhere={openElsewhere} class:exclusive
+            disabled={!canSwitch || readingFiles || exclusive} title={[session.title, description].filter(Boolean).join(' · ')}
             aria-describedby={description ? `session-status-${session.id}` : undefined}
             aria-current={current ? 'page' : undefined}
             onclick={() => current ? sidebarOpen = false : navigate(session.id)}>
-            <span class="session-signal" aria-hidden="true">
-              {#if signal === 'working'}
-                <LoadingBuoy active={live.connected} />
-              {:else if signal}
-                <span class="session-sprite" use:loop={{ kind: 'buoy', active: live.connected }}></span>
-              {/if}
-            </span>
+            {#if signal}
+              <span class="session-signal" aria-hidden="true" in:signalMotion out:signalMotion>
+                {#key signal}
+                  <span class="signal-icon" in:swapSignal={-8} out:swapSignal={10}>
+                    {#if signal === 'working'}
+                      <LoadingBuoy active={live.connected} />
+                    {:else if signal === 'sail'}
+                      <span class="session-sail" use:sail={{ expiry: expiry!, active: live.connected }}></span>
+                    {:else}
+                      <span class="session-sprite" class:anchor={signal === 'unseen'} use:loop={{ kind: 'buoy', active: live.connected }}></span>
+                    {/if}
+                  </span>
+                {/key}
+              </span>
+            {/if}
             {#if session.ephemeral}<Icon name="temporaryChat" size="sm" />{/if}
             <span class="recent-session-title">{session.title}</span>
           </button>
           {#if description}<span hidden id={`session-status-${session.id}`}>{description}</span>{/if}
-          <button id={`session-pin-${session.id}`} class="icon-control pin-session" type="button"
+          <button id={`session-pin-${session.id}`} class="icon-control pin-session" class:unsupported={!live.info.session_pins} type="button"
             title={!live.info.session_pins ? 'Update the daemon to pin conversations' : pinned ? 'Unpin session' : 'Pin session'}
             disabled={!ready || !live.info.session_pins || openElsewhere}
             aria-label={`Pin session: ${title}`} aria-pressed={pinned}

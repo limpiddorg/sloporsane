@@ -2,6 +2,7 @@
 #include "../session/agent_worktree.hpp"
 #include "../transport/await_future.hpp"
 #include <algorithm>
+#include <asio/co_spawn.hpp>
 
 namespace {
 using nlohmann::json;
@@ -14,28 +15,28 @@ bool affected(const std::vector<std::string>& paths, const fs::path& workspace) 
 struct Reservation {
     SessionRegistry& registry;
     const std::vector<std::string>& paths;
-    ~Reservation() { for (const auto& path : paths) registry.endWorktreeDeletion(path); }
+    bool transferred = false;
+    ~Reservation() { if (!transferred) for (const auto& path : paths) registry.endWorktreeDeletion(path); }
 };
 }
 
-void Integration::collectImpact(json& plan, const std::vector<std::string>& paths) const {
+asio::awaitable<void> Integration::collectImpact(json& plan, const std::vector<std::string>& paths) const {
+    const auto sessions = co_await registry.worktreeSessions(true);
     auto& conversations = plan["conversations"] = json::array();
     const auto activity = registry.sessionActivity();
-    for (const auto& info : registry.list(true)) {
+    for (const auto& info : sessions) {
         if (!affected(paths, info.workspace)) continue;
         if (registry.isLoading(info.id)) throw std::logic_error("Session is loading; retry shortly");
         registry.requireCheckoutIdle(info.id);
-        if (!info.activeImplementationId.empty()) {
-            for (const auto& branch : info.implementationIds) {
-                registry.requireCheckoutIdle(branch);
-                if (registry.isLoading(branch) || registry.inspect(branch).discussionId != info.id)
-                    throw std::logic_error("Cannot safely delete this implementation");
-            }
+        for (const auto& branch : info.implementationIds) {
+            registry.requireCheckoutIdle(branch);
+            if (registry.isLoading(branch) || registry.inspect(branch).discussionId != info.id)
+                throw std::logic_error("Cannot safely delete this implementation");
         }
         const bool running = activity.contains(info.id) && activity.at(info.id).value("working", false);
         conversations.push_back({{"id", info.id}, {"title", info.title.empty() ? info.id : info.title},
             {"workspace", info.workspace.string()}, {"current", ownsFamily(info.id)}, {"running", running},
-            {"implementation", info.activeImplementationId}, {"remove", !info.activeImplementationId.empty()}});
+            {"implementation", info.activeImplementationId}, {"history", info.implementationIds}, {"remove", !info.activeImplementationId.empty()}});
     }
     std::sort(conversations.begin(), conversations.end(), [](const json& a, const json& b) {
         if (a.at("current") != b.at("current")) return a.at("current").get<bool>();
@@ -46,16 +47,16 @@ void Integration::collectImpact(json& plan, const std::vector<std::string>& path
     plan["workspace"] = currentWorkspace().string();
 }
 
-asio::awaitable<json> Integration::manageDeletion(const IntegrationRequest& request) {
-    const auto sender = peer;
+asio::awaitable<json> Integration::manageDeletion(IntegrationRequest request, std::shared_ptr<IntegrationPeer> sender) {
     if (!sender || sender->mode != ExecutionMode::SLOP || viewingArchive) throw std::logic_error("Delete worktrees in Slop, not Sane");
     const auto& paths = request.worktreePaths;
     const auto source = currentWorkspace();
     auto inspect = std::async(std::launch::async, [source, paths] { return AgentWorktree(source).deletionPlan(paths); });
     co_await awaitFuture(inspect);
     auto plan = inspect.get();
-    collectImpact(plan, paths);
-    if (closing || sender->owner.lock().get() != this) throw std::logic_error("Conversation is no longer attached");
+    co_await collectImpact(plan, paths);
+    if (closing || sender->owner.lock().get() != this || currentWorkspace() != source || sender->mode != ExecutionMode::SLOP || viewingArchive)
+        throw std::logic_error("Conversation changed. Review the selection again.");
     const bool committing = request.type == "worktree.remove";
     if (!committing || request.confirmation != std::to_string(sender->previewSequence) || sender->worktreePreview != plan) {
         sender->worktreePreview = plan;
@@ -65,7 +66,8 @@ asio::awaitable<json> Integration::manageDeletion(const IntegrationRequest& requ
         plan["requestId"] = request.requestId;
         co_return plan;
     }
-    if (plan.at("requiresLoss").get<bool>() && !request.acceptLoss) throw std::logic_error("Confirm permanent loss before deletion");
+    if ((request.deleteSessions || plan.at("requiresLoss").get<bool>()) && !request.acceptLoss)
+        throw std::logic_error("Confirm permanent loss before deletion");
     sender->worktreePreview = nullptr;
     registry.reserveWorktrees(paths);
     Reservation reservation{registry, paths};
@@ -112,13 +114,13 @@ asio::awaitable<json> Integration::manageDeletion(const IntegrationRequest& requ
     if (checked.at("targets") != plan.at("targets") || checked.at("primary") != plan.at("primary"))
         throw std::logic_error("Git state changed. Review the selection again.");
     json finalPlan = checked;
-    collectImpact(finalPlan, paths);
+    co_await collectImpact(finalPlan, paths);
     for (auto& item : plan["conversations"]) item["running"] = false;
     if (finalPlan != plan || closing || sender->owner.lock().get() != this)
         throw std::logic_error("Conversation state changed. Review the selection again.");
     for (const auto& item : conversations) {
         const auto id = item.at("id").get<std::string>();
-        const bool remove = item.at("remove").get<bool>();
+        const bool remove = request.deleteSessions || item.at("remove").get<bool>();
         auto owner = registry.familyExecution(id, nullptr);
         if (remove && owner) {
             owner->saveSession();
@@ -148,7 +150,29 @@ asio::awaitable<json> Integration::manageDeletion(const IntegrationRequest& requ
     }
     for (const auto& workspace : registry.openedWorkspaces())
         if (affected(paths, workspace)) throw std::logic_error("A worktree is still in use");
-    auto remove = std::async(std::launch::async, [primary, targets = plan.at("targets")] {
+    // The conversation is usable again. Keep the paths reserved, not the mailbox,
+    // while Git removes potentially large build and dependency directories.
+    asio::co_spawn(io, removeWorktrees(primary, plan.at("targets")),
+        [self = shared_from_this(), sender, paths, id = request.requestId](std::exception_ptr error, json result) {
+            for (const auto& path : paths) self->registry.endWorktreeDeletion(path);
+            const auto owner = sender->owner.lock();
+            if (!owner) return;
+            if (error) {
+                try { std::rethrow_exception(error); }
+                catch (const std::exception& failure) {
+                    result = {{"type", "request.failed"}, {"error", "Conversation changes were saved. Check worktrees: " + std::string(failure.what())}};
+                }
+            }
+            result["requestId"] = id;
+            result["workspace"] = owner->currentWorkspace().string();
+            owner->events->push(WorktreeReply{sender, std::move(result)});
+        });
+    reservation.transferred = true;
+    co_return nullptr;
+}
+
+asio::awaitable<json> Integration::removeWorktrees(fs::path primary, json targets) {
+    auto remove = std::async(std::launch::async, [primary, targets = std::move(targets)] {
         AgentWorktree worktrees(primary);
         std::size_t deleted = 0;
         std::string error;
@@ -163,9 +187,7 @@ asio::awaitable<json> Integration::manageDeletion(const IntegrationRequest& requ
     });
     co_await awaitFuture(remove);
     auto result = remove.get();
-    result["requestId"] = request.requestId;
-    result["workspace"] = currentWorkspace().string();
     result["type"] = "worktree.deleted";
-    annotateWorktrees(result["worktrees"], currentWorkspace());
+    co_await annotateWorktrees(result["worktrees"], currentWorkspace());
     co_return result;
 }

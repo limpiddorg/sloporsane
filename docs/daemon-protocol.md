@@ -114,6 +114,14 @@ Workspace controls and `/worktree` use these additive protocol-7 requests:
   and `lastUsed` (Unix milliseconds, zero if unknown). Missing flags are false.
   The list excludes internal Implement checkouts. `worktree.sizes` returns `sizes`
   keyed by absolute path in allocated bytes, or null where measurement failed.
+  With `progressive: true`, each reply is a snapshot. While it contains a `scan`
+  string, repeat the request with that token on the same connection for the next
+  snapshot (on progress or after five seconds). Missing paths are pending.
+  Starting another progressive scan replaces the previous token, not the shared
+  measurements. Without `progressive`, a single final reply is returned as before.
+  `partial` lists paths with incomplete `du -sk` subtotals; `cached` lists previous
+  values shown during refresh or after failure. `errors` maps failed paths to
+  messages. Clients mark estimates and incomplete totals with `≈`.
 - `worktree.create` with `name` creates from committed HEAD and moves the conversation.
 - `worktree.switch` with absolute `path` selects a registered worktree of the same repository.
 - `worktree.preview` takes a nonempty array of absolute `paths`. Slop only. Primary,
@@ -122,11 +130,13 @@ Workspace controls and `/worktree` use these additive protocol-7 requests:
   (`id`, `title`, `workspace`, `current`, `running`, `implementation`, `remove`),
   `requiresLoss`, `changed` and a connection-specific `confirmation` string.
 - `worktree.remove` repeats the paths and confirmation after user validation.
-  Send `acceptLoss: true` only after a second confirmation of dirty files or
-  removal of active Implement families. A stale preview returns a replacement
+  Optional `deleteSessions: true` deletes all previewed conversations and their
+  histories instead of relocating ordinary ones. It defaults to false. Send
+  `acceptLoss: true` only after a second confirmation of this option, dirty files
+  or removal of active Implement families. A stale preview returns a replacement
   `worktree.previewed` with `changed: true`; restart validation. The daemon
-  reserves targets, drains running work and moves ordinary sessions to Primary
-  before Git removal. Other clients receive `session.updated` or `session.reset`
+  reserves targets, drains running work and moves or deletes sessions
+  before background Git removal. Clients may receive `session.updated` or `session.reset`
   with updated `info`. Only explicitly confirmed dirty targets use force.
   `worktree.deleted` includes `deleted` (count in request order), `error` (empty
   on success), refreshed `worktrees`, current `workspace` and `info`. Git branches
@@ -1584,6 +1594,10 @@ while loading), or `null` if there is none. It is not a lock. `working` is indep
 a detached execution remains resumable while its work continues. An optional
 `waitingFor` field distinguishes `permission`, `question` and `bash_prompt`
 without exposing the prompt or its contents to clients only watching the list.
+For an idle, detached temporary chat with a pending expiry, `expiresInMs` gives
+the remaining grace period at snapshot time, including on an unchanged list.
+Clients count down locally from each snapshot, cancel on omission, and wait
+for catalog removal before animating deletion. Expiry never requires polling.
 
 When `daemon.ready.info.session_watch` is true, the Textual picker sends
 `session.list` with `watch: true` to receive `sessions.changed` until it closes

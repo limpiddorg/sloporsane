@@ -410,6 +410,8 @@ void SessionRegistry::scheduleExpiry(const SessionInfo& discussion) {
         catch (const std::exception& failure) {
             std::cerr << "[sosd] Cannot expire temporary chat " << id << ": " << failure.what() << '\n';
         }
+        // A protected or temporarily reserved family may survive the timeout.
+        publishSessionActivity();
         notifyDrained();
     });
 }
@@ -554,6 +556,34 @@ std::string SessionRegistry::catalogVersion() const {
     return catalogId + ":" + std::to_string(SessionJournal::catalogRevision());
 }
 
+asio::awaitable<std::vector<SessionInfo>> SessionRegistry::worktreeSessions(bool authoritative) const {
+    // Never open the entire catalog on the daemon thread or recreate an expired journal.
+    auto scan = std::async(std::launch::async, [root = directory, authoritative] {
+        std::map<std::string, SessionInfo> saved;
+        for (const auto& entry : fs::directory_iterator(root)) {
+            const auto id = entry.path().filename().string();
+            if (!validId(id) || !entry.is_directory()) continue;
+            if (!authoritative) {
+                try { saved.emplace(id, readInfo(entry.path() / "info.json")); continue; }
+                catch (const std::exception&) { /* Fall back to the journal. */ }
+            }
+            auto info = SessionJournal(entry.path(), {}, true).info();
+            if (!info || info->id != id) throw std::runtime_error("Invalid session metadata");
+            saved.emplace(id, std::move(*info));
+        }
+        return saved;
+    });
+    co_await awaitFuture(scan);
+    auto saved = scan.get();
+    // Only the owner thread may inspect live sessions, including new attachments.
+    for (const auto& [id, weak] : active)
+        if (auto session = weak.lock()) saved[id] = session->getInfo();
+    std::vector<SessionInfo> result;
+    for (auto& [id, info] : saved)
+        if (info.discussionId.empty()) result.push_back(std::move(info));
+    co_return result;
+}
+
 std::vector<SessionInfo> SessionRegistry::list(bool authoritative) const {
     std::vector<SessionInfo> result;
     for (const auto& entry : fs::directory_iterator(directory)) {
@@ -650,6 +680,9 @@ std::map<std::string, SessionRegistry::SessionActivity> SessionRegistry::collect
             result[id].working = true;
             result[id].waitingFor = context->waitingFor();
         }
+    // Compare steady deadlines, not a ticking duration, when deciding whether to publish.
+    for (const auto& [id, timer] : expiryTimers)
+        if (!result.contains(id)) result[id].expiry = timer->expiry();
     return result;
 }
 
@@ -659,6 +692,10 @@ nlohmann::json SessionRegistry::sessionActivity() const {
         result[id] = {{"openedBy", status.openedBy.empty() ? nlohmann::json(nullptr) : nlohmann::json(status.openedBy)},
             {"working", status.working}};
         if (!status.waitingFor.empty()) result[id]["waitingFor"] = status.waitingFor;
+        if (status.expiry) {
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(*status.expiry - Clock::now());
+            result[id]["expiresInMs"] = std::max(left, std::chrono::milliseconds::zero()).count();
+        }
     }
     return result;
 }

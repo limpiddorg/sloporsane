@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.random.Random
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
 internal class MobileController(
@@ -624,10 +625,14 @@ internal class MobileController(
         when (kind) {
             "session.listed", "sessions.changed" -> update {
                 val activity = event.obj("activity")
+                val received = TimeSource.Monotonic.markNow()
+                val expiries = activity.keys.mapNotNull { id ->
+                    activity.obj(id).long("expiresInMs")?.let { id to (received + it.milliseconds) }
+                }.toMap()
                 if (kind == "sessions.changed" && event.flag("catalogChanged")) {
-                    it.copy(sessionActivity = activity, catalogRevision = it.catalogRevision + 1,
+                    it.copy(sessionActivity = activity, sessionExpiries = expiries, catalogRevision = it.catalogRevision + 1,
                         catalogUpdate = event.takeIf { it["sessions"] is JsonArray })
-                } else it.copy(sessionActivity = activity)
+                } else it.copy(sessionActivity = activity, sessionExpiries = expiries)
             }
             "session.renamed" -> if (event.str("sessionId") == s.sessionId) update {
                 it.copy(session = JsonObject(it.session + obj("title" to event.str("title"))))

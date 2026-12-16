@@ -332,7 +332,7 @@ class SosApp(App[None]):
         self.mcps_screen: McpsScreen | None = None
         self.mcps_requests: dict[str, McpsScreen] = {}
         self.worktree_screen: WorktreeScreen | None = None
-        self.worktree_requests: dict[str, WorktreeScreen] = {}
+        self.worktree_requests: dict[str, tuple[WorktreeScreen, bool]] = {}
         self.walkthrough_requests: dict[str, WalkthroughScreen] = {}
         self.model_requests: dict[str, ModelScreen] = {}
         self.permissions_screen: PermissionsScreen | None = None
@@ -1737,8 +1737,11 @@ class SosApp(App[None]):
             if self.screen is walkthrough:
                 walkthrough.receive(event)
             return
-        worktree_screen = self.worktree_requests.pop(event.get("requestId", ""), None)
-        if worktree_screen is not None:
+        worktree_request = self.worktree_requests.pop(event.get("requestId", ""), None)
+        if worktree_request is not None:
+            worktree_screen, measuring = worktree_request
+            if measuring and event['requestId'] != worktree_screen.size_request:
+                return
             if kind == "worktree.deleted" and event.get("info"):
                 self.handle_event({"type": "session.updated", "info": event["info"]}, publish_status=False)
             if kind == "worktree.switched":
@@ -1747,6 +1750,10 @@ class SosApp(App[None]):
                 self.observe_session(self.session_id, event["info"].get("discussion_id", ""))
             if self.worktree_screen is worktree_screen and not worktree_screen.finished:
                 worktree_screen.receive(event)
+            elif kind == 'worktree.previewed' and event.get('changed'):
+                self.notify('Worktrees changed. Nothing was deleted. Review the selection again.', severity='warning')
+            elif event.get('error') and not measuring:
+                self.notify(event['error'], title='Worktrees', severity='error', markup=False)
             return
         mcps_screen = self.mcps_requests.pop(event.get("requestId", ""), None)
         if mcps_screen is not None:
@@ -2583,8 +2590,9 @@ class SosApp(App[None]):
             return
         self.request_number += 1
         request_id = str(self.request_number)
-        self.worktree_requests[request_id] = event.screen
-        if event.payload['type'] == 'worktree.sizes':
+        measuring = event.payload['type'] == 'worktree.sizes'
+        self.worktree_requests[request_id] = (event.screen, measuring)
+        if measuring:
             event.screen.size_request = request_id
         try:
             await self.client.send({**event.payload, "requestId": request_id})
