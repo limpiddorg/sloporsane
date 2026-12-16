@@ -164,7 +164,7 @@ internal class MobileController(
                 try {
                     val previous = s.endpoints.saved.find { it.id == id }
                     val saved = profile.copy(pins = previous?.pins.orEmpty(), lastSession = previous?.lastSession.orEmpty(),
-                        tags = previous?.tags.orEmpty())
+                        legacyTags = previous?.legacyTags.orEmpty())
                     val config = Endpoints(id, s.endpoints.saved.filterNot { it.id == id } + saved)
                     val original = if (target.changed) storage.token(id) else null
                     if (target.changed) storage.saveToken(id, target.access.encode())
@@ -214,16 +214,30 @@ internal class MobileController(
         if (revoked != true) update { it.copy(notice = "Could not confirm device removal. Check the SOS Mobile keys in the portal.") }
     }
 
-    fun setPinned(endpoint: String, id: String, pinned: Boolean) = updateProfile(endpoint) {
-        it.copy(pins = if (pinned) it.pins + id else it.pins - id)
+    suspend fun setPinned(endpoint: String, id: String, pinned: Boolean, ifUnset: Boolean = false) {
+        check(s.endpoint == endpoint) { "Daemon changed. Try again." }
+        ask("session.set_pinned", "sessionId" to id, "pinned" to pinned, "ifUnset" to ifUnset)
+        if (s.endpoints.saved.any { it.id == endpoint && id in it.pins }) {
+            updateProfile(endpoint) { it.copy(pins = it.pins - id) }.join()
+        }
     }
 
-    fun setTags(endpoint: String, id: String, tags: Set<String>) = updateProfile(endpoint) {
-        it.copy(tags = if (tags.isEmpty()) it.tags - id else it.tags + (id to tags))
+    suspend fun setTags(endpoint: String, id: String, tags: Set<String>) {
+        check(s.endpoint == endpoint) { "Daemon changed. Try again." }
+        ask("session.set_tags", "sessionId" to id, "tags" to tags)
+        if (s.endpoints.saved.any { it.id == endpoint && id in it.legacyTags }) {
+            updateProfile(endpoint) { it.copy(legacyTags = it.legacyTags - id) }
+        }
+    }
+
+    suspend fun addTags(endpoint: String, id: String, tags: Set<String>) {
+        check(s.endpoint == endpoint) { "Daemon changed. Try again." }
+        // Unlike an individual Save this does not accept or discard local drafts.
+        ask("session.add_tags", "sessionId" to id, "tags" to tags)
     }
 
     fun forgetConversation(endpoint: String, id: String) = updateProfile(endpoint) {
-        it.copy(pins = it.pins - id, tags = it.tags - id)
+        it.copy(pins = it.pins - id, legacyTags = it.legacyTags - id)
     }
 
     private fun updateProfile(endpoint: String, change: (Endpoint) -> Endpoint) = task {
@@ -635,7 +649,8 @@ internal class MobileController(
             "subsessions.updated" -> if (event.str("sessionId") == s.sessionId) update { state ->
                 val summary = event.obj("subsessions")
                 state.copy(records = state.records.map { record ->
-                    if (record.str("role") == "user" && record.str("id") == summary.str("turn"))
+                    if (record.obj("subsessions").str("turn") == summary.str("turn") ||
+                        record.str("role") == "user" && record.str("id") == summary.str("turn"))
                         JsonObject(record + ("subsessions" to summary)) else record
                 })
             }
@@ -964,14 +979,17 @@ internal class MobileController(
         }
     }
 
-    suspend fun freshSession() {
+    suspend fun freshSession(temporary: Boolean = false) {
         require(s.canStartNew) { "Cannot start a new chat in the current state." }
-        resetSession()
+        require(!temporary || s.info.flag("temporary_chats")) { "This daemon does not support temporary chats." }
+        resetSession(temporary)
     }
 
-    private suspend fun resetSession() {
+    private suspend fun resetSession(temporary: Boolean = false) {
         update { it.copy(historyBusy = true) }
-        try { ask("session.new") } finally { update { it.copy(historyBusy = false) } }
+        try {
+            if (temporary) ask("session.new", "ephemeral" to true) else ask("session.new")
+        } finally { update { it.copy(historyBusy = false) } }
     }
 
     suspend fun deleteSession(endpoint: String, id: String) {

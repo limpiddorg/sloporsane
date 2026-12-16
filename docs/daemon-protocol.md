@@ -680,7 +680,13 @@ In Discussion the parent can call `create_subsession(name, message)`,
 Creation and follow-up return an ID without blocking the parent. Up to eight
 delegates can work concurrently. Only the parent has these tools. Each delegate
 has a separate conversation and uses the turn's workspace, model and permission
-policy. A follow-up requires an idle delegate. The parent receives replies
+policy. A delegate runs in Slop even for a Sane parent, but cannot exceed the
+parent's permissions. A Sane Discussion therefore delegates read-only work.
+The harness identifies the parent session by title and explains who is speaking.
+`message` is the first ordinary parent message, not a system prompt. It should
+briefly explain the situation and make the request in the parent's own words.
+Delegates do not see the parent's transcript.
+A follow-up requires an idle delegate. The parent receives replies
 between generations, not as Activity entries. Ending a generation without
 tools while replies are outstanding waits for a reply and continues the turn.
 Cancelling the parent cancels outstanding work. Reading or closing a reader
@@ -693,6 +699,15 @@ or compaction), and `items` contains `id`, `name`, `messages`, `duration_ms`,
 `running` and `revision` per child. Advance running clocks from the received
 duration. The header's `duration_ms` measures the union of active intervals
 in the turn, not the sum of child durations. Do not mount an empty drawer.
+
+`drawers` partitions `items` by child `ids`. Each entry carries `after` (the
+projected message or Activity ID), `running`, `messages` and `duration_ms`
+for just that drawer, counting overlapping work once. Finished children keep
+their position; running children follow the turn tail. A new parent record can
+therefore trigger `subsessions.updated` without changing child revisions.
+When a page starts mid-turn, the first retained message carries the summary
+with the original `turn` for `Read`. Render only anchors on the current page.
+Older saved summaries without `drawers` belong under the first visible Activity.
 
 `session.subsession` takes the attached `sessionId`, `anchor` (turn), `groupId`
 (child ID) and optional nonnegative `offset` (records already received).
@@ -848,7 +863,7 @@ A missed pong, EOF or `integration.close` detaches the client without cancelling
 an active session turn. The daemon saves the result or waits for user input.
 `session.attach` restores the live turn and any pending prompt. Use
 `execution.cancel` to interrupt the turn explicitly.
-When the last integration and detached turn have finished, the local daemon stops accepting,
+When the last integration, detached turn and temporary chat expiry timer have finished, the local daemon stops accepting,
 removes its socket and exits. At startup it allows 30 seconds for a first
 connection. These durations live in `daemon/config.hpp`.
 
@@ -1565,6 +1580,35 @@ Rename the current Discussion or a detached Discussion, even during execution:
 Response: `session.renamed` with `sessionId` and the saved single-line `title`.
 Blank titles are rejected. Renaming preserves history and activity timestamps.
 
+With `info.session_tags`, replace the tags of a Discussion under the same rules as rename:
+
+```json
+{"type":"session.set_tags","requestId":"tags-1","sessionId":"32-character-hex-id","tags":["web","urgent"]}
+```
+
+Response: `session.tagged` with `sessionId` and `tags`. Send `[]` to clear them.
+`session.add_tags` takes the same fields but only appends missing tags to the
+latest saved list. The response includes the complete list. The limit applies
+after merging. Clients issue one request per selected Discussion so each edit
+is checked and acknowledged independently.
+The daemon accepts up to 64 distinct nonempty tags of at most 128 UTF-8 bytes each,
+without ASCII whitespace or control characters. Clients lowercase words before saving.
+Tags are stored in the session journal, not message history. Older sessions default to
+`[]`. Both `session.listed` and watched `sessions.changed` catalogs include `tags` per
+Discussion so clients can suggest and filter tags across the current daemon.
+
+With `info.session_pins`, set a Discussion's pin under the same rules as rename:
+
+```json
+{"type":"session.set_pinned","requestId":"pin-1","sessionId":"32-character-hex-id","pinned":true}
+```
+
+Response: `session.pinned` with `sessionId` and the saved boolean `pinned`. An absent
+`pinned` in session metadata means unpinned with no recorded choice. Legacy clients'
+local pins can be imported with `ifUnset: true`; this never overrides a saved choice,
+including an explicit unpin. Changes are persisted and published to catalog watchers
+without changing activity timestamps, tags or title.
+
 Delete a saved Discussion after explicit client confirmation:
 
 ```json
@@ -1942,6 +1986,23 @@ Unix `kind: "web"` clients return to the launch workspace from `integration.conf
 workspace. For web and remote clients, a stale `message.send.workspace` cannot
 override this directory. No worktree is created or removed. A saved session resumes
 in its own last workspace; a missing directory fails explicitly without falling back elsewhere.
+
+When `info.temporary_chats` is true, `session.new` accepts `"ephemeral":true`.
+The Web sidebar and mobile drawer offer **New temporary chat** beside **New chat**.
+Both clients show the deletion conditions at the start of the scrollable
+discussion, including before the first message is sent.
+`info.ephemeral` identifies the draft and the attached conversation. The first
+session creation persists `ephemeral: true` in session metadata, including list
+and history responses. Ordinary `session.new` resets this choice. Existing
+sessions without the field are permanent.
+
+The daemon deletes a temporary Discussion and its linked Implement histories
+after 30 seconds idle with no integration attached and no unread completion
+or pending input. A list subscription is not an attachment. Switching away
+does not stop work. A detached completion stays available until opened, then
+the last detach starts a fresh grace period. A restart also grants a fresh
+window to reconnect to orphaned temporary chats. Expiry publishes a catalog
+change and never deletes workspace files, worktrees or independent forks.
 
 ### List and set reasoning levels
 

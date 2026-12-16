@@ -61,6 +61,7 @@ private fun MobileContent(controller: MobileController) {
         }
     }
     var screen by remember { mutableStateOf(Screen.HOME) }
+    val reading = remember(screen, state.endpoint, state.sessionId) { mutableStateOf<Pair<String, String>?>(null) }
     var confirm by remember { mutableStateOf<ActionConfirmation?>(null) }
     var sideText by remember { mutableStateOf("") }
     var sideId by remember { mutableStateOf("") }
@@ -85,9 +86,9 @@ private fun MobileContent(controller: MobileController) {
                 "Unsent messages stay with this conversation as a draft. Switching does not cancel the current turn.", "Switch", action)
         } else action()
     }
-    fun openNew() {
+    fun openNew(temporary: Boolean = false) {
         if (!state.connected && state.sessionId.isEmpty() && state.unavailableSession.isEmpty()) closeDrawer()
-        else switchConversation { controller.task { controller.freshSession(); closeDrawer() } }
+        else switchConversation { controller.task { controller.freshSession(temporary); closeDrawer() } }
     }
     fun openSession(session: Record) {
         val current = controller.state.value
@@ -142,7 +143,9 @@ private fun MobileContent(controller: MobileController) {
 
     SosTheme {
         LaunchedEffect(screen) { if (screen != Screen.BTW) { sideId = ""; sideText = "" } }
-        PlatformBack(screen != Screen.HOME || drawerVisible) { if (drawerVisible) closeDrawer() else home() }
+        PlatformBack(screen != Screen.HOME || drawerVisible || reading.value != null) {
+            if (drawerVisible) closeDrawer() else if (reading.value != null) reading.value = null else home()
+        }
         LaunchedEffect(screen, drawerVisible) {
             if (!drawerVisible) showDaemons = false
             controller.discussionVisible(screen == Screen.HOME && !drawerVisible)
@@ -181,7 +184,8 @@ private fun MobileContent(controller: MobileController) {
             scrimColor = Color.Black.copy(alpha = 0.55f),
         ) {
             val background = MaterialTheme.colorScheme.background
-            val discussion = screen == Screen.HOME && !(state.implementationView && state.constructing)
+            val discussion = screen == Screen.HOME && !(state.implementationView && state.constructing) ||
+                screen == Screen.PARENT && reading.value != null
             val settingsPage = screen == Screen.MCPS || screen == Screen.PERMISSIONS || screen == Screen.PROVIDERS
             Scaffold(
                 // Material's closed drawer can snap back on a slow rightward drag. Handle opening
@@ -232,7 +236,7 @@ private fun MobileContent(controller: MobileController) {
                                         onPickSkills = { go(Screen.SKILLS) }, onConnect = ::openDaemon, onSessions = ::openDrawer, incomingSkill = insertSkill,
                                         consumeSkill = { insertSkill = "" }, locate = locate, consumeLocate = { locate = null },
                                         animateWaves = !drawerVisible && !state.connecting && !state.restoring && state.connectionError.isEmpty(),
-                                        waveAtlas = waveAtlas,
+                                        waveAtlas = waveAtlas, reading = reading,
                                         currentDraft = { draft }, currentRecords = { records }, onWorktrees = { go(Screen.WORKTREES) }, onFolders = { go(Screen.FOLDERS) },
                                         modeModifier = Modifier.onGloballyPositioned { modeButton = it })
                                 }
@@ -247,7 +251,7 @@ private fun MobileContent(controller: MobileController) {
                             Screen.BTW -> SideConversationScreen(state, controller, sideId, sideText) { anchor, pageAnchor ->
                                 locate = anchor to pageAnchor; home()
                             }
-                            Screen.PARENT -> ParentScreen(state, controller, ::home)
+                            Screen.PARENT -> ParentScreen(state, controller, ::home, reading, ::openDrawer)
                             Screen.ABOUT -> AboutScreen()
                         }
                     }

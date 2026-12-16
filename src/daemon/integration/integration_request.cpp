@@ -182,6 +182,13 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     } else if (request.type == "session.rename") {
         json.at("sessionId").get_to(request.sessionId);
         json.at("title").get_to(request.text);
+    } else if (request.type == "session.set_tags" || request.type == "session.add_tags") {
+        json.at("sessionId").get_to(request.sessionId);
+        json.at("tags").get_to(request.tags);
+    } else if (request.type == "session.set_pinned") {
+        json.at("sessionId").get_to(request.sessionId);
+        json.at("pinned").get_to(request.pinned);
+        request.pinIfUnset = json.value("ifUnset", false);
     } else if (request.type == "session.attach" || request.type == "session.preview" || request.type == "session.delete") {
         json.at("sessionId").get_to(request.sessionId);
         if (request.type == "session.delete") request.stopRunning = json.value("stopRunning", false);
@@ -212,6 +219,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("pingId").get_to(request.pingId);
     } else if (request.type == "session.new") {
         request.workspace = json.value("workspace", "");
+        request.ephemeral = json.value("ephemeral", false);
     } else if (request.type == "integration.configure" || request.type == "mode.set") {
         request.mode = parseExecutionMode(json.at("mode").get<std::string>());
         if (request.type == "integration.configure") {

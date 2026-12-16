@@ -17,7 +17,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -26,6 +25,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -83,6 +83,7 @@ internal fun DiscussionScreen(
     modeModifier: Modifier = Modifier,
     currentDraft: () -> Draft = { state.draft },
     currentRecords: () -> List<Record> = { state.records },
+    reading: MutableState<Pair<String, String>?> = remember { mutableStateOf(null) },
 ) {
     var showStop by remember { mutableStateOf(false) }
     var pace by remember(state.sessionId) { mutableStateOf<(String) -> Unit>({}) }
@@ -97,17 +98,16 @@ internal fun DiscussionScreen(
     val turnStart = remember(state.sessionId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
-    val subsessions = remember(projected) { subsessionGroups(projected) }
-    var reading by remember(state.sessionId) { mutableStateOf<Pair<String, String>?>(null) }
-    SubsessionReader(reading, subsessions, state, controller, state.sessionId) { reading = null }
+    val subsessions = rememberSubsessions(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
     val openImage = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
         androidx.compose.runtime.key(state.endpoint, state.sessionId, state.info.str("workspace")) {
             workspaceImageViewer(controller, state.sessionId)
         }
     } else null
-    val rows = remember(projected, generating, outgoing, state.mode) {
-        if (outgoing == null && (!generating || projected.lastOrNull() is ActivityRow)) return@remember projected
+    val waiting = subsessions[projected.lastOrNull()?.key]?.summary?.flag("running") == true
+    val rows = remember(projected, generating, outgoing, state.mode, waiting) {
+        if (outgoing == null && (!generating || waiting || projected.lastOrNull() is ActivityRow)) return@remember projected
         buildList(projected.size + 2) {
             addAll(projected)
             if (outgoing != null) add(MessageRow("outgoing:local", outgoing.text,
@@ -206,14 +206,20 @@ internal fun DiscussionScreen(
             controller.task { controller.navigateTurn(false, anchor) }
         }
     }
+    val parentHistory = rememberSaveableStateHolder()
+    reading.value?.let { selection ->
+        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, openImage) { reading.value = null }
+        return
+    }
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f).widthIn(max = 832.dp).fillMaxWidth().clipToBounds()) {
-            LazyColumn(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
+            parentHistory.ParentTimeline(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = menuHeight, bottom = if (state.latest) 36.dp else 56.dp)) {
                 item(key = "header") {
                     val reconnect = !state.connected && !state.connecting
                     val older = state.page.flag("hasOlder")
-                    if (emptyChat) Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                    val temporary = state.info.flag("ephemeral") && !state.implementationView && !older
+                    if (emptyChat && !temporary) Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             androidx.compose.foundation.Image(painterResource(Res.drawable.logo_white), "SOS", Modifier.size(135.dp), alpha = .17f)
                             if (reconnect) Muted("Open the menu to connect a daemon.")
@@ -238,6 +244,14 @@ internal fun DiscussionScreen(
                         }
                         if (older) TextButton(onClick = { page("before") }, enabled = state.sessionReady) { Text("Earlier messages") }
                     }
+                    if (temporary) Column(Modifier.padding(bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            ChatIcon.TemporaryChat.Draw(MaterialTheme.colorScheme.onSurface, Modifier.size(17.dp))
+                            Text("Temporary chat", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text("Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row is ActivityRow }) { index, row ->
                     TimelineGap(rows.getOrNull(index - 1), row)
@@ -246,9 +260,14 @@ internal fun DiscussionScreen(
                             val parent = !state.implementationView
                             if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openImage = openImage, actions = {
                                 val id = row.record.str("id")
-                                if (parent && !state.archive && state.sessionId.isNotBlank() && id.isNotBlank()) {
-                                    TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
-                                    TurnButton(ChatIcon.Fork, "Fork from this turn", state.canNavigateTurn) { controller.task { controller.forkTurn(id) } }
+                                if (parent && !state.archive) {
+                                    if (state.sessionId.isBlank() || id.isBlank()) {
+                                        // Keep the outgoing message at its confirmed height until turn actions appear.
+                                        Spacer(Modifier.height(TurnButtonSize))
+                                    } else {
+                                        TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
+                                        TurnButton(ChatIcon.Fork, "Fork from this turn", state.canNavigateTurn) { controller.task { controller.forkTurn(id) } }
+                                    }
                                 }
                             }) {
                                 if (parent) ObjectiveAt(row.record.str("id"), state, controller) { id ->
@@ -259,9 +278,9 @@ internal fun DiscussionScreen(
                         is ActivityRow -> {
                             ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
                                 details = controller::activity, turnStart = turnStart)
-                            subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading = selection } }
                         }
                     }
+                    subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading.value = selection } }
                     if (row is MessageRow && row.lastPart) {
                         val anchor = row.record.str("id")
                         for (thread in state.threads.values.filter { !it.branch.flag("review") && it.branch.str("anchor") in listOf(row.key, anchor) }) {
@@ -389,9 +408,11 @@ private fun ChatStatus(label: String) {
     }
 }
 
+private val TurnButtonSize = 36.dp
+
 @Composable
 private fun TurnButton(icon: ChatIcon, label: String, enabled: Boolean, action: () -> Unit) {
-    IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(36.dp).semantics { contentDescription = label },
+    IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(TurnButtonSize).semantics { contentDescription = label },
         colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
         icon.Draw(LocalContentColor.current)
     }

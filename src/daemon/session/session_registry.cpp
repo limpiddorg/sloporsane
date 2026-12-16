@@ -67,6 +67,8 @@ SessionInfo implementationInfo(const SessionInfo& discussion, const Implementati
     info.implementationIds.clear();
     info.activeImplementationId.clear();
     info.terminalOpenings.clear();
+    info.tags.clear();
+    info.pinned.reset();
     info.mode = ExecutionMode::SANE;
     // A planning branch retains usage and opaque history for the same model.
     info.providerContextStart = snapshot.contextBoundary;
@@ -322,31 +324,107 @@ std::string SessionRegistry::renameSession(const std::string& id, std::string ti
         throw std::invalid_argument("Enter a non-empty, single-line session title");
     title.erase(title.find_last_not_of(' ') + 1);
     title.erase(0, title.find_first_not_of(' '));
-    if (!validId(id)) throw std::invalid_argument("Invalid session id");
-    requireCheckoutIdle(id);
-    const auto path = directory / id;
-    if (fs::is_symlink(path) || fs::is_symlink(path / "session.sqlite"))
-        throw std::logic_error("Cannot rename a linked session");
-    if (loading.contains(id) || (attachments.contains(id) && !attachments.at(id).expired() &&
-        (!current || current->getInfo().id != id)))
-        throw std::logic_error("Session is open elsewhere or busy");
-    // Rename the live object even when detached, so the next checkpoint keeps the title.
-    if (auto live = active.contains(id) ? active.at(id).lock() : nullptr) {
-        live->rename(title);
-    } else {
-        // Avoid resume: editing metadata requires neither a workspace nor recovery of pending calls.
-        if (!fs::is_regular_file(path / "session.sqlite")) throw std::runtime_error("Session not found");
-        auto journal = std::make_shared<SessionJournal>(path);
-        const auto info = journal->info();
-        if (!info || info->id != id) throw std::runtime_error("Session metadata not found");
-        Session saved(*info, path, factory, std::move(journal));
-        saved.rename(title);
-    }
+    auto session = editableSession(id, current);
+    session->updateLabels(title, session->getInfo().tags, session->getInfo().pinned);
     publishSessionActivity(true);
     return title;
 }
 
+std::vector<std::string> SessionRegistry::setTags(const std::string& id, std::vector<std::string> tags, Session* current, bool append) {
+    constexpr std::size_t MAX_TAGS = 64, MAX_TAG_BYTES = 128;
+    if (tags.size() > MAX_TAGS) throw std::invalid_argument("Use at most 64 tags per conversation");
+    std::set<std::string> seen;
+    for (const auto& tag : tags) {
+        if (tag.empty() || tag.size() > MAX_TAG_BYTES || !seen.insert(tag).second ||
+            std::ranges::any_of(tag, [](unsigned char c) { return c <= 32 || c == 127; }))
+            throw std::invalid_argument("Use distinct single-word tags of up to 128 bytes");
+    }
+    auto session = editableSession(id, current);
+    if (append) {
+        // Merge against the latest metadata, not a client's potentially stale catalog.
+        auto merged = session->getInfo().tags;
+        for (const auto& tag : tags) {
+            if (!std::ranges::contains(merged, tag)) merged.push_back(tag);
+        }
+        if (merged.size() > MAX_TAGS) throw std::invalid_argument("Use at most 64 tags per conversation");
+        if (merged.size() == session->getInfo().tags.size()) return merged;
+        tags = std::move(merged);
+    }
+    session->updateLabels(session->getInfo().title, tags, session->getInfo().pinned);
+    publishSessionActivity(true);
+    return tags;
+}
+
+bool SessionRegistry::setPinned(const std::string& id, bool pinned, bool ifUnset, Session* current) {
+    auto session = editableSession(id, current);
+    const auto& info = session->getInfo();
+    if (ifUnset && info.pinned) return *info.pinned;
+    session->updateLabels(info.title, info.tags, pinned);
+    publishSessionActivity(true);
+    return pinned;
+}
+
+std::shared_ptr<Session> SessionRegistry::editableSession(const std::string& id, Session* current) {
+    if (!validId(id)) throw std::invalid_argument("Invalid session id");
+    requireCheckoutIdle(id);
+    const auto path = directory / id;
+    if (fs::is_symlink(path) || fs::is_symlink(path / "session.sqlite"))
+        throw std::logic_error("Cannot edit a linked session");
+    if (loading.contains(id) || (attachments.contains(id) && !attachments.at(id).expired() &&
+        (!current || current->getInfo().id != id)))
+        throw std::logic_error("Session is open elsewhere or busy");
+    // Edit the live object even when detached so the next checkpoint keeps the changes.
+    if (auto live = active.contains(id) ? active.at(id).lock() : nullptr) return live;
+    // Avoid resume: editing metadata requires neither a workspace nor recovery of pending calls.
+    if (!fs::is_regular_file(path / "session.sqlite")) throw std::runtime_error("Session not found");
+    auto journal = std::make_shared<SessionJournal>(path);
+    const auto info = journal->info();
+    if (!info || info->id != id) throw std::runtime_error("Session metadata not found");
+    return std::make_shared<Session>(*info, path, factory, std::move(journal));
+}
+
+void SessionRegistry::startExpiry(asio::io_context& io, std::chrono::milliseconds grace) {
+    expiryContext = &io;
+    expiryGrace = grace;
+    // Give clients the full reconnect window after a daemon restart, too.
+    try {
+        for (const auto& info : list()) scheduleExpiry(info);
+    } catch (const std::exception& error) {
+        std::cerr << "[sosd] Cannot scan temporary chats: " << error.what() << '\n';
+    }
+}
+
+void SessionRegistry::scheduleExpiry(const SessionInfo& discussion) {
+    if (!expiryContext || !discussion.ephemeral || !discussion.discussionId.empty()) return;
+    const auto& id = discussion.id;
+    expiryTimers.erase(id);
+    if (discussion.unseenCompletion || recoveredDrafts.contains(id)) return;
+    auto timer = std::make_shared<asio::steady_timer>(*expiryContext, expiryGrace);
+    expiryTimers[id] = timer;
+    timer->async_wait([this, id, pending = std::weak_ptr(timer)](const asio::error_code& error) {
+        // A reattachment or a later detach can invalidate even a queued timeout.
+        if (error || pending.expired()) return;
+        expiryTimers.erase(id);
+        try { removeFamily(id, true); }
+        catch (const std::exception& failure) {
+            std::cerr << "[sosd] Cannot expire temporary chat " << id << ": " << failure.what() << '\n';
+        }
+        notifyDrained();
+    });
+}
+
 void SessionRegistry::deleteSession(const std::string& id, bool closeImplementation) {
+    removeFamily(id, false, closeImplementation);
+}
+
+void SessionRegistry::removeFamily(const std::string& id, bool automatic, bool closeImplementation) {
+    if (automatic) {
+        if (familyExecution(id, nullptr)) return;
+        // A preview or failed cold attach can briefly reserve the journal without
+        // producing a live session that would restart the timer on detach.
+        if (loading.contains(id) || (attachments.contains(id) && !attachments.at(id).expired()))
+            return scheduleExpiry(inspect(id));
+    }
     const auto closedSession = [this](const std::string& key) {
         if (!validId(key)) throw std::invalid_argument("Invalid session id");
         requireCheckoutIdle(key);
@@ -359,11 +437,22 @@ void SessionRegistry::deleteSession(const std::string& id, bool closeImplementat
         return inspect(key);
     };
     const auto discussion = closedSession(id);
+    if (automatic && std::ranges::any_of(deletingWorktrees, [&](const auto& tree) {
+        return AgentWorktree::containsWorkspace(tree, discussion.workspace);
+    })) return scheduleExpiry(discussion);
     if (!closeImplementation) requireWorkspaceAvailable(discussion.workspace);
     if (!discussion.discussionId.empty()) throw std::logic_error("Delete the parent discussion instead");
+    const auto protectedSession = [this](const SessionInfo& info) {
+        return info.unseenCompletion || info.recovery || recoveredDrafts.contains(info.id);
+    };
+    if (automatic && (!discussion.ephemeral || protectedSession(discussion))) return;
     // Validate the entire family before removing anything. Forks are independent discussions.
-    for (const auto& branch : discussion.implementationIds)
-        if (closedSession(branch).discussionId != id) throw std::logic_error("Unrelated implementation");
+    for (const auto& branch : discussion.implementationIds) {
+        if (automatic && loading.contains(branch)) return scheduleExpiry(discussion);
+        const auto info = closedSession(branch);
+        if (info.discussionId != id) throw std::logic_error("Unrelated implementation");
+        if (automatic && protectedSession(info)) return;
+    }
     if (closeImplementation && !discussion.activeImplementationId.empty()) {
         const auto& activeId = discussion.activeImplementationId;
         if (closedSession(activeId).discussionId != id) throw std::logic_error("Unrelated implementation");
@@ -371,6 +460,7 @@ void SessionRegistry::deleteSession(const std::string& id, bool closeImplementat
     }
     for (const auto& branch : discussion.implementationIds) fs::remove_all(directory / branch);
     fs::remove_all(directory / id);
+    expiryTimers.erase(id);
     SessionJournal::invalidateCatalog();
     recoveredDrafts.erase(id);
     for (const auto& branch : discussion.implementationIds) recoveredDrafts.erase(branch);
@@ -493,10 +583,16 @@ void SessionRegistry::retainExecution(std::shared_ptr<Integration> context) {
 void SessionRegistry::releaseExecution(const Integration* context) {
     executions.erase(context);
     publishSessionActivity();
-    if (executions.empty() && drained) drained();
+    notifyDrained();
+}
+
+void SessionRegistry::notifyDrained() {
+    if (executions.empty() && !pendingExpiry() && drained) drained();
 }
 
 void SessionRegistry::closeExecutions() {
+    expiryContext = nullptr;
+    expiryTimers.clear();
     for (const auto& [key, context] : executions) context->close(true);
 }
 

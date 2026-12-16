@@ -528,6 +528,10 @@ export class DaemonConnection {
         this.state.sessions = event.sessions;
         this.catalogVersion = event.catalogVersion ?? '';
       } else if (event.catalogChanged) this.background('session.list');
+    } else if (type === 'session.pinned') {
+      this.state.sessions = this.state.sessions.map(item => item.id === event.sessionId ? { ...item, pinned: event.pinned } : item);
+    } else if (type === 'session.tagged') {
+      this.state.sessions = this.state.sessions.map(item => item.id === event.sessionId ? { ...item, tags: event.tags } : item);
     } else if (type === 'session.renamed') {
       this.state.sessions = this.state.sessions.map(item => item.id === event.sessionId ? { ...item, title: event.title } : item);
       const current = this.state.session;
@@ -623,7 +627,8 @@ export class DaemonConnection {
     }
     if (event.queueError) this.state.error = event.queueError;
     if (type === 'subsessions.updated' && event.sessionId === this.state.session?.id && event.subsessions) {
-      this.state.messages = this.state.messages.map(record => record.id === event.subsessions.turn && record.role === 'user'
+      this.state.messages = this.state.messages.map(record => record.subsessions?.turn === event.subsessions.turn ||
+        (record.id === event.subsessions.turn && record.role === 'user')
         ? { ...record, subsessions: event.subsessions } : record);
     }
     // The main conversation emits the saved user record separately from the send acknowledgement.

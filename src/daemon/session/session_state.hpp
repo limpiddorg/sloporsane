@@ -54,6 +54,10 @@ struct SessionInfo {
     std::filesystem::path configurationWorkspace;
     std::optional<TurnRecovery> recovery;
     std::map<std::string, std::uint64_t> workspaceVisits;
+    std::vector<std::string> tags;
+    // An explicit unpin must win over legacy pins imported from another device.
+    std::optional<bool> pinned;
+    bool ephemeral = false;
     std::filesystem::path configurationDirectory() const { return configurationWorkspace.empty() ? workspace : configurationWorkspace; }
     std::filesystem::path executionDirectory() const { return executionWorkspace.empty() ? workspace : executionWorkspace; }
 };

@@ -1402,9 +1402,11 @@ class SosApp(App[None]):
                 self.call_after_refresh(lambda: drawer.query_one(Collapsible.Contents).mount(ResponseMarkdown(text)))
                 self.running_compaction = None
             else:
-                chat.mount_live(ChatCollapsible(ResponseMarkdown(text), title="Compaction",
-                                                classes="compaction chat-message" + (" sane-compaction" if message.get("compaction", {}).get("mode") == "sane" else ""), collapsed=True,
-                                                collapsed_symbol="▸", expanded_symbol="▾"))
+                drawer = ChatCollapsible(ResponseMarkdown(text), title="Compaction",
+                                         classes="compaction chat-message" + (" sane-compaction" if message.get("compaction", {}).get("mode") == "sane" else ""), collapsed=True,
+                                         collapsed_symbol="▸", expanded_symbol="▾")
+                chat.mount_live(drawer)
+            chat.register_message(message, drawer)
             self.current_activity = None
             self.activity_after_text = False
             return

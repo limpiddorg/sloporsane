@@ -96,7 +96,11 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["permission_confidence"] = providers ? providers->permissionConfidence() : 80;
     result["permission_check_version"] = 1;
     result["session_watch"] = true;
+    result["session_tags"] = true;
+    result["session_pins"] = true;
     result["shared_sessions"] = true;
+    result["temporary_chats"] = true;
+    result["ephemeral"] = session ? info.ephemeral : temporaryDraft;
     result["send_wait_ms"] = attachment ? registry.sendWait(attachment->family, viewer).count() : 0;
     result["message_queue"] = true;
     result["permission_model"] = providers ? providers->permissionModelInfo() : nlohmann::json(nullptr);
@@ -328,7 +332,7 @@ void Integration::subscribe() {
                               durable = !registry.recoveryEpoch().empty()](AgentEvent event) {
         // Agent::append runs on the IO thread. Commit the request and its
         // recovery marker before acknowledging it or starting the worker.
-        const bool journaled = durable && executor.running_in_this_thread();
+        const bool journaled = durable && event.subsessionTurn.empty() && executor.running_in_this_thread();
         if (journaled) {
             auto active = owner.lock();
             if (!active) return;
@@ -452,6 +456,18 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         const auto title = registry.renameSession(request.sessionId, request.text, discussion ? discussion.get() : session.get());
         co_return json{{"type", "session.renamed"}, {"requestId", request.requestId},
             {"sessionId", request.sessionId}, {"title", title}};
+    }
+    if (request.type == "session.set_tags" || request.type == "session.add_tags") {
+        const auto tags = registry.setTags(request.sessionId, request.tags, discussion ? discussion.get() : session.get(),
+            request.type == "session.add_tags");
+        co_return json{{"type", "session.tagged"}, {"requestId", request.requestId},
+            {"sessionId", request.sessionId}, {"tags", tags}};
+    }
+    if (request.type == "session.set_pinned") {
+        const auto pinned = registry.setPinned(request.sessionId, request.pinned, request.pinIfUnset,
+            discussion ? discussion.get() : session.get());
+        co_return json{{"type", "session.pinned"}, {"requestId", request.requestId},
+            {"sessionId", request.sessionId}, {"pinned", pinned}};
     }
     if (request.type == "session.delete") {
         if (request.stopRunning) {
@@ -658,6 +674,9 @@ nlohmann::json Integration::listSessions(const IntegrationPeer& destination) con
     return result;
 }
 void Integration::detachSession() {
+    // A disconnected worker keeps its session until its last turn has finished saving.
+    if (session) registry.scheduleExpiry((discussion ? discussion : session)->getInfo());
+    temporaryDraft = false;
     queuedMessage.reset();
     turnRequestId.clear();
     turnCompleted = false;
@@ -705,6 +724,7 @@ nlohmann::json Integration::newSession(const IntegrationRequest& request) {
     }
     saveSession();
     detachSession();
+    temporaryDraft = request.ephemeral;
     idleWorkspace = workspace;
     permissions->setExecutionRoot(workspace);
     resetConversationDefaults();
@@ -1071,9 +1091,13 @@ asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request
         if (child) {
             record.erase("images");
             for (auto& part : record["content"]) part.erase("providerData");
-        } else if (record.value("role", "") == "user") {
-            auto summary = source->subsessionSummary(record.at("id"));
-            if (!summary.is_null()) record["subsessions"] = std::move(summary);
+        } else if (record.value("role", "") == "user" || (page.hasOlder && index == (draft ? 1 : 0))) {
+            // A long turn can start before this page. Carry its anchors on the
+            // first retained message without adding a synthetic history row.
+            const bool continuation = record.at("role") != "user";
+            auto summary = source->subsessionSummary(record.at("id"), continuation);
+            if (!summary.is_null() && (!continuation || summary.contains("drawers")))
+                record["subsessions"] = std::move(summary);
         }
         if (record.contains("activities")) for (auto& item : record["activities"]) {
             if (!item.contains("result")) continue;
@@ -1171,6 +1195,7 @@ asio::awaitable<nlohmann::json> Integration::nextReasoningEffort(const Integrati
 SessionInfo Integration::makeSessionInfo(const IntegrationRequest& request) {
     const auto selected = providerConnection.selection();
     SessionInfo info;
+    info.ephemeral = temporaryDraft;
     info.workspace = peer && peer->newSessionsUseLaunchWorkspace() && request.type == "message.send"
         ? currentWorkspace() : std::filesystem::path(request.workspace);
     info.model = selected.model;
