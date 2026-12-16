@@ -330,17 +330,9 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
     }
     deleting?.let { item ->
         Confirm("Delete ${item.str("title").ifBlank { "this conversation" }}?",
-            "This permanently deletes the conversation and its implementation history from the daemon.", "Delete", { deleting = null }) {
-            val id = item.str("id")
-            change {
-                if (state.discussionId == id) {
-                    check(!controller.state.value.busy) { "Wait for the current work to finish before deleting this conversation." }
-                    controller.freshSession()
-                }
-                check(controller.state.value.endpoint == state.endpoint) { "Daemon changed. Try again." }
-                controller.ask("session.delete", "sessionId" to id)
-                controller.forgetConversation(state.endpoint, id)
-            }
+            "Any running work in this conversation will stop. The conversation and its implementation history will be permanently deleted.",
+            "Delete", { deleting = null }) {
+            change { controller.deleteSession(state.endpoint, item.str("id")) }
         }
     }
 }

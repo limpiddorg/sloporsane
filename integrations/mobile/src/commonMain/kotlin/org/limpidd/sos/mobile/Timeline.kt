@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import kotlin.math.roundToInt
+import kotlin.time.TimeSource
 
 internal sealed interface TimelineRow { val key: String; val mode: String }
 internal data class MessageRow(override val key: String, val text: String, val record: Record, val lastPart: Boolean = true,
@@ -523,9 +524,25 @@ internal fun throughput(model: Record): String {
     return "${tenths / 10}.${tenths % 10} tok/s"
 }
 
+internal fun retryStatus(retry: Record, elapsedSeconds: Long): String {
+    val attempt = retry.int("attempt")?.takeIf { it > 0 } ?: return ""
+    val limit = retry.int("limit")?.let { "/$it" }.orEmpty()
+    val reason = retry.str("error").ifBlank { retry.str("reason") }
+    val seconds = (retry.long("seconds") ?: 0) - elapsedSeconds
+    val status = if (seconds > 0) "Retrying in ${seconds}s" else "Reconnecting…"
+    return "$reason Retry $attempt$limit · $status".trimStart()
+}
+
 @Composable
 internal fun RetryNotice(retry: Record) {
-    var seconds by remember(retry) { mutableStateOf((retry.long("delay_ms") ?: 0) / 1000) }
-    LaunchedEffect(retry) { while (seconds > 0) { delay(1_000); seconds-- } }
-    if (retry.isNotEmpty()) Progress("Connection problem · Retry ${retry.int("attempt") ?: "?"}/${retry.int("limit") ?: 10} · ${if (seconds > 0) "Retrying in ${seconds}s" else "Reconnecting…"}")
+    var elapsed by remember(retry) { mutableLongStateOf(0L) }
+    LaunchedEffect(retry) {
+        val start = TimeSource.Monotonic.markNow()
+        while (elapsed < (retry.long("seconds") ?: 0)) {
+            delay(1_000)
+            elapsed = start.elapsedNow().inWholeSeconds
+        }
+    }
+    val status = retryStatus(retry, elapsed)
+    if (status.isNotEmpty()) Progress(status)
 }

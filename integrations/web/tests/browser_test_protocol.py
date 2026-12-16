@@ -263,6 +263,24 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(pinned).to_have_text(['Second', 'First'])
         await expect(toggle).to_be_focused()
 
+    async def test_settings_are_available_without_stopping_the_running_session(self):
+        page = self.page
+        await page.get_by_role('button', name='Settings', exact=True).click()
+        settings = page.get_by_role('dialog', name='Settings', exact=True)
+        await settings.get_by_role('button', name='Providers').click()
+        request = await self.next_request('provider.list')
+        await self.emit({'type': 'provider.listed', 'requestId': request['requestId'], 'providers': [
+            {'id': 'openai', 'name': 'OpenAI', 'connected': True}]})
+        await settings.get_by_role('button', name=re.compile('OpenAI')).click()
+        await expect(settings.get_by_role('button', name='Select provider')).to_be_enabled()
+        await settings.get_by_role('button', name='Permissions').click()
+        await expect(settings.get_by_role('radio').first).to_be_enabled()
+        await settings.get_by_role('button', name='General').click()
+        await settings.get_by_role('button', name='MCP servers').click()
+        await self.next_request('mcp.list')
+        await expect(page).to_have_title('[Running] Bash prompt test · SOS')
+        self.assertFalse(any(item['type'] in ('execution.cancel', 'provider.select', 'session.new') for item in self.requests))
+
     async def test_sidebar_tags_survive_reload_and_combine_with_search(self):
         page = self.page
         older = {'id': 'b' * 32, 'title': 'Older chat', 'updatedAt': 10}
@@ -317,16 +335,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Remove filter: web').click()
         await expect(titles).to_have_text(['Recent chat'])
 
-    async def test_sidebar_rename_current_session(self):
+    async def test_sidebar_rename_running_session(self):
         row = self.page.locator('.recent-session-row')
         more = row.get_by_role('button', name='More actions: Bash prompt test')
         rename = row.get_by_role('menuitem', name='Rename')
         await expect(more).to_be_hidden()
         await row.hover()
-        await expect(more).to_be_disabled()
-        self.history_records = [{'id': 'reply', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Ready to rename'}]}]
-        await self.emit({'type': 'execution.completed'})
-        await expect(self.page.get_by_text('Ready to rename', exact=True)).to_be_visible()
         await expect(more).to_be_enabled()
         await expect(rename).to_have_count(0)
         await more.press('ArrowDown')
@@ -358,13 +372,33 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({**request, 'type': 'session.renamed'})
         await expect(row.locator('.recent-session-title')).to_have_text('New title')
         await expect(self.page.locator('.session-title')).to_have_text('New title')
+        await expect(self.page).to_have_title('[Running] New title · SOS')
         self.assertFalse(any(item['type'] in ('session.attach', 'session.new') for item in self.requests))
+
+    async def test_sidebar_delete_running_session_waits_for_reset(self):
+        row = self.page.locator('.recent-session-row')
+        await row.hover()
+        await row.get_by_role('button', name='More actions: Bash prompt test').click()
+        await row.get_by_role('menuitem', name='Delete').click()
+        dialog = self.page.get_by_role('dialog', name='Confirm action')
+        await expect(dialog).to_contain_text('will stop')
+        self.assertFalse(any(item['type'] in ('execution.cancel', 'session.new', 'session.delete') for item in self.requests))
+        await dialog.get_by_text('Continue').click()
+        reset = await self.next_request('session.new')
+        self.assertFalse(any(item['type'] == 'session.delete' for item in self.requests))
+        await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': {}})
+        delete = await self.next_request('session.delete')
+        self.assertEqual(delete['sessionId'], self.session['id'])
+        self.assertTrue(delete['stopRunning'])
+        await self.emit({**delete, 'type': 'session.deleted'})
+        await expect(row).to_have_count(0)
 
     async def test_sidebar_delete_requires_confirmation_without_switching(self):
         page = self.page
         await expect(page.locator('.recent-session-title')).to_have_text([self.session['title']])
         other = {'id': 'b' * 32, 'title': 'Old chat', 'updatedAt': 30}
-        await self.emit({'type': 'session.listed', 'sessions': [self.session, other], 'activity': {}})
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other],
+                         'activity': {other['id']: {'working': True, 'waitingFor': 'permission'}}})
         row = page.locator('.recent-session-row').filter(has_text='Old chat')
         await expect(row).to_be_visible()
         more = row.get_by_role('button', name='More actions: Old chat')
@@ -391,6 +425,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await dialog.get_by_text('Continue').click()
         request = await self.next_request('session.delete')
         self.assertEqual(request['sessionId'], other['id'])
+        self.assertTrue(request['stopRunning'])
         await self.emit({'type': 'session.deleted', 'requestId': request['requestId'], 'sessionId': other['id']})
         await expect(row).to_have_count(0)
         await expect(page.get_by_role('heading', name='Pinned')).to_have_count(0)

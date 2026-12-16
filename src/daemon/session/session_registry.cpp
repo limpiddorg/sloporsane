@@ -325,12 +325,13 @@ std::string SessionRegistry::renameSession(const std::string& id, std::string ti
     const auto path = directory / id;
     if (fs::is_symlink(path) || fs::is_symlink(path / "session.sqlite"))
         throw std::logic_error("Cannot rename a linked session");
-    if (current && current->getInfo().id == id) {
-        current->rename(title);
+    if (loading.contains(id) || (attachments.contains(id) && !attachments.at(id).expired() &&
+        (!current || current->getInfo().id != id)))
+        throw std::logic_error("Session is open elsewhere or busy");
+    // Rename the live object even when detached, so the next checkpoint keeps the title.
+    if (auto live = active.contains(id) ? active.at(id).lock() : nullptr) {
+        live->rename(title);
     } else {
-        if (loading.contains(id) || (active.contains(id) && !active.at(id).expired()) ||
-            (attachments.contains(id) && !attachments.at(id).expired()))
-            throw std::logic_error("Session is open elsewhere or busy");
         // Avoid resume: editing metadata requires neither a workspace nor recovery of pending calls.
         if (!fs::is_regular_file(path / "session.sqlite")) throw std::runtime_error("Session not found");
         auto journal = std::make_shared<SessionJournal>(path);
@@ -454,7 +455,10 @@ void SessionRegistry::closeExecutions() {
 
 std::shared_ptr<Integration> SessionRegistry::sessionExecution(const std::string& sessionId, const Integration* exclude) const {
     const auto info = inspect(sessionId);
-    const auto& family = info.discussionId.empty() ? info.id : info.discussionId;
+    return familyExecution(info.discussionId.empty() ? info.id : info.discussionId, exclude);
+}
+
+std::shared_ptr<Integration> SessionRegistry::familyExecution(const std::string& family, const Integration* exclude) const {
     for (const auto& [key, context] : executions)
         if (key != exclude && context->ownsFamily(family)) return context;
     return {};

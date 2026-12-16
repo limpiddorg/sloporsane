@@ -154,6 +154,15 @@ class HistoryEvidenceTest {
     }
 
     @Test
+    fun retryShowsTheDaemonDelayAndLimitWithoutInventingAttempts() {
+        val retry = obj("attempt" to 1, "limit" to 3, "seconds" to 30, "error" to "Busy", "reason" to "Overload")
+        assertEquals("Busy Retry 1/3 · Retrying in 29s", retryStatus(retry, 1))
+        assertEquals("Busy Retry 1/3 · Reconnecting…", retryStatus(retry, 30))
+        assertEquals("Offline Retry 2 · Reconnecting…", retryStatus(obj("attempt" to 2, "reason" to "Offline"), 0))
+        assertEquals("", retryStatus(obj("attempt" to 0, "limit" to 10), 0))
+    }
+
+    @Test
     fun activityRateUsesTheCompactUnit() {
         assertEquals("50.0 tok/s", throughput(obj("output_tokens" to 100, "duration_ms" to 2000)))
         assertEquals("", throughput(obj("output_tokens" to 100, "duration_ms" to 0)))
