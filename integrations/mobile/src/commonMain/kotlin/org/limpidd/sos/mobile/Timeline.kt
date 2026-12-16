@@ -202,7 +202,8 @@ private fun MessageFooter(metadata: Record) {
 }
 
 @Composable
-internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
+internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openImage: ((String) -> Unit)? = null,
+                         actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
         record.flag("recap") -> Panel { Text("Conversation Recap", color = Lagoon); Markdown(row.text, markdown) }
@@ -245,7 +246,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, actio
         else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (record["implementation_plan"] is JsonObject) Muted("Implementation plan")
             else MessageAuthor("Assistant", row.mode)
-            Markdown(row.text, markdown)
+            Markdown(row.text, markdown, openImage.takeIf { record.str("role") == "assistant" })
             if (row.lastPart) {
                 MessageFooter(record.obj("metadata"))
                 objective()
