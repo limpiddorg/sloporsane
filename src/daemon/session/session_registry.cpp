@@ -381,7 +381,48 @@ std::shared_ptr<Session> SessionRegistry::editableSession(const std::string& id,
     return std::make_shared<Session>(*info, path, factory, std::move(journal));
 }
 
+void SessionRegistry::startExpiry(asio::io_context& io, std::chrono::milliseconds grace) {
+    expiryContext = &io;
+    expiryGrace = grace;
+    // Give clients the full reconnect window after a daemon restart, too.
+    try {
+        for (const auto& info : list()) scheduleExpiry(info);
+    } catch (const std::exception& error) {
+        std::cerr << "[sosd] Cannot scan temporary chats: " << error.what() << '\n';
+    }
+}
+
+void SessionRegistry::scheduleExpiry(const SessionInfo& discussion) {
+    if (!expiryContext || !discussion.ephemeral || !discussion.discussionId.empty()) return;
+    const auto& id = discussion.id;
+    expiryTimers.erase(id);
+    if (discussion.unseenCompletion || recoveredDrafts.contains(id)) return;
+    auto timer = std::make_shared<asio::steady_timer>(*expiryContext, expiryGrace);
+    expiryTimers[id] = timer;
+    timer->async_wait([this, id, pending = std::weak_ptr(timer)](const asio::error_code& error) {
+        // A reattachment or a later detach can invalidate even a queued timeout.
+        if (error || pending.expired()) return;
+        expiryTimers.erase(id);
+        try { removeFamily(id, true); }
+        catch (const std::exception& failure) {
+            std::cerr << "[sosd] Cannot expire temporary chat " << id << ": " << failure.what() << '\n';
+        }
+        notifyDrained();
+    });
+}
+
 void SessionRegistry::deleteSession(const std::string& id) {
+    removeFamily(id, false);
+}
+
+void SessionRegistry::removeFamily(const std::string& id, bool automatic) {
+    if (automatic) {
+        if (familyExecution(id, nullptr)) return;
+        // A preview or failed cold attach can briefly reserve the journal without
+        // producing a live session that would restart the timer on detach.
+        if (loading.contains(id) || (attachments.contains(id) && !attachments.at(id).expired()))
+            return scheduleExpiry(inspect(id));
+    }
     const auto closedSession = [this](const std::string& key) {
         if (!validId(key)) throw std::invalid_argument("Invalid session id");
         requireCheckoutIdle(key);
@@ -395,11 +436,20 @@ void SessionRegistry::deleteSession(const std::string& id) {
     };
     const auto discussion = closedSession(id);
     if (!discussion.discussionId.empty()) throw std::logic_error("Delete the parent discussion instead");
+    const auto protectedSession = [this](const SessionInfo& info) {
+        return info.unseenCompletion || info.recovery || recoveredDrafts.contains(info.id);
+    };
+    if (automatic && (!discussion.ephemeral || protectedSession(discussion))) return;
     // Validate the entire family before removing anything. Forks are independent discussions.
-    for (const auto& branch : discussion.implementationIds)
-        if (closedSession(branch).discussionId != id) throw std::logic_error("Unrelated implementation");
+    for (const auto& branch : discussion.implementationIds) {
+        if (automatic && loading.contains(branch)) return scheduleExpiry(discussion);
+        const auto info = closedSession(branch);
+        if (info.discussionId != id) throw std::logic_error("Unrelated implementation");
+        if (automatic && protectedSession(info)) return;
+    }
     for (const auto& branch : discussion.implementationIds) fs::remove_all(directory / branch);
     fs::remove_all(directory / id);
+    expiryTimers.erase(id);
     SessionJournal::invalidateCatalog();
     recoveredDrafts.erase(id);
     for (const auto& branch : discussion.implementationIds) recoveredDrafts.erase(branch);
@@ -483,10 +533,16 @@ void SessionRegistry::retainExecution(std::shared_ptr<Integration> context) {
 void SessionRegistry::releaseExecution(const Integration* context) {
     executions.erase(context);
     publishSessionActivity();
-    if (executions.empty() && drained) drained();
+    notifyDrained();
+}
+
+void SessionRegistry::notifyDrained() {
+    if (executions.empty() && !pendingExpiry() && drained) drained();
 }
 
 void SessionRegistry::closeExecutions() {
+    expiryContext = nullptr;
+    expiryTimers.clear();
     for (const auto& [key, context] : executions) context->close(true);
 }
 

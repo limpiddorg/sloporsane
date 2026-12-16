@@ -56,6 +56,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     json["execution_workspace"] = info.executionWorkspace.string();
     json["configuration_workspace"] = info.configurationWorkspace.string();
     if (info.unseenCompletion) json["unseenCompletion"] = true;
+    if (info.ephemeral) json["ephemeral"] = true;
     json["auto_plan_pace"] = info.autoPlanPace;
     json["auto_plan_error"] = info.autoPlanError;
     json["tags"] = info.tags;
@@ -83,6 +84,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     json.at("terminalOpenings").get_to(info.terminalOpenings);
     info.lastOpenedAt = json.value("lastOpenedAt", std::uint64_t{0});
     info.unseenCompletion = json.value("unseenCompletion", false);
+    info.ephemeral = json.value("ephemeral", false);
     for (const auto& opening : info.terminalOpenings)
         info.lastOpenedAt = std::max(info.lastOpenedAt, opening.lastOpenedAt);
     json.at("discussion_id").get_to(info.discussionId);

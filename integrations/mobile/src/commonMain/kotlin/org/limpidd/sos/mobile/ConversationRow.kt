@@ -220,7 +220,8 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
     }
     val working = waiting == null && (activity.flag("working") || busy)
     val unseen = !current && !elsewhere && !working && waiting == null && item.flag("unseenCompletion")
-    val status = listOfNotNull(if (elsewhere) "Open in ${activity.str("openedBy")}" else null,
+    val temporary = item.flag("ephemeral")
+    val status = listOfNotNull(if (temporary) "Temporary chat" else null, if (elsewhere) "Open in ${activity.str("openedBy")}" else null,
         waiting ?: when { working -> "Working"; unseen -> "Finished while away"; else -> null }).joinToString(" · ")
     val canOpen = !saving && (!elsewhere || shared)
     val canEdit = !saving && !elsewhere
@@ -252,7 +253,8 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
             if (status.isNotEmpty()) stateDescription = status
         }
             .clickable(enabled = canOpen, onClick = open), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, Modifier.weight(1f).padding(start = 12.dp).sessionHighlight(if (working) shimmer else null),
+            if (temporary) ChatIcon.TemporaryChat.Draw(secondary, Modifier.padding(start = 12.dp).size(16.dp))
+            Text(title, Modifier.weight(1f).padding(start = if (temporary) 6.dp else 12.dp).sessionHighlight(if (working) shimmer else null),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                 color = when { working -> Lagoon; elsewhere -> secondary; else -> MaterialTheme.colorScheme.onSurface })
             IconToggleButton(pinned, { togglePin?.invoke() }, Modifier.semantics {

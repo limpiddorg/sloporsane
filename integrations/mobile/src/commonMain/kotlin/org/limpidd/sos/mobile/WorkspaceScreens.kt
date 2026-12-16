@@ -195,7 +195,7 @@ private fun DaemonSelector(state: MobileState, controller: MobileController, exp
 @Composable
 internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileState, controller: MobileController,
                                  showDaemons: Boolean, expandDaemons: (Boolean) -> Unit, connected: () -> Unit,
-                                 fresh: () -> Unit, select: (Record) -> Unit, settings: (Screen) -> Unit) {
+                                 fresh: (Boolean) -> Unit, select: (Record) -> Unit, settings: (Screen) -> Unit) {
     val listing = remember(state.endpoint, state.connected) { LoadState<ConversationIndex>() }
     val endpoint = state.endpoints.saved.find { it.id == state.endpoint }
     val watch = state.info.flag("session_watch")
@@ -302,10 +302,16 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 Text("${checked.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 TextButton(onClick = { selecting = false; checked = emptySet() }, enabled = !saving) { Text("Cancel") }
             }
-        } else TextButton(onClick = fresh, modifier = Modifier.fillMaxWidth(), enabled = (state.canStartNew || offlineHome) && !saving,
-            shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
-            NewChatIcon()
-            Text("New chat", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
+        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { fresh(false) }, modifier = Modifier.weight(1f), enabled = (state.canStartNew || offlineHome) && !saving,
+                shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
+                NewChatIcon()
+                Text("New chat", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
+            }
+            if (state.info.flag("temporary_chats")) IconButton(onClick = { fresh(true) }, enabled = state.canStartNew && !saving,
+                modifier = Modifier.semantics { contentDescription = "New temporary chat" }) {
+                ChatIcon.TemporaryChat.Draw(LocalContentColor.current, Modifier.size(19.dp))
+            }
         }
         if (open) Failure(state.failure, controller::clearError)
         if (open && listing.busy && listing.value == null) Progress("Loading conversations…")

@@ -767,6 +767,29 @@ class MobileControllerTest {
     }
 
     @Test
+    fun temporaryChatOnlyAppliesToTheSelectedConversation() = runTest {
+        withController { controller, (wire) ->
+            wire.emit("execution.completed", "info" to obj("temporary_chats" to true))
+            runCurrent()
+            controller.task { controller.freshSession(temporary = true) }
+            runCurrent()
+            val temporary = wire.take("session.new")
+            assertTrue(temporary.flag("ephemeral"))
+            wire.reply(temporary, "session.reset", "info" to obj("ephemeral" to true))
+            runCurrent()
+            assertTrue(controller.state.value.info.flag("ephemeral"))
+            controller.task { controller.freshSession() }
+            runCurrent()
+            val ordinary = wire.take("session.new")
+            assertFalse(ordinary.containsKey("ephemeral"))
+            wire.reply(ordinary, "session.reset", "info" to obj("ephemeral" to false))
+            runCurrent()
+            assertFalse(controller.state.value.info.flag("ephemeral"))
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun newChatDetachesWithoutCancellingTheRunningTurn() = runTest {
         withController { controller, (wire) ->
             connectSession(controller, wire)

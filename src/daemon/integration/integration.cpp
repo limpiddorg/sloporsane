@@ -99,6 +99,8 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["session_tags"] = true;
     result["session_pins"] = true;
     result["shared_sessions"] = true;
+    result["temporary_chats"] = true;
+    result["ephemeral"] = session ? info.ephemeral : temporaryDraft;
     result["send_wait_ms"] = attachment ? registry.sendWait(attachment->family, viewer).count() : 0;
     result["message_queue"] = true;
     result["permission_model"] = providers ? providers->permissionModelInfo() : nlohmann::json(nullptr);
@@ -664,6 +666,9 @@ nlohmann::json Integration::listSessions(const IntegrationPeer& destination) con
     return result;
 }
 void Integration::detachSession() {
+    // A disconnected worker keeps its session until its last turn has finished saving.
+    if (session) registry.scheduleExpiry((discussion ? discussion : session)->getInfo());
+    temporaryDraft = false;
     queuedMessage.reset();
     turnRequestId.clear();
     turnCompleted = false;
@@ -711,6 +716,7 @@ nlohmann::json Integration::newSession(const IntegrationRequest& request) {
     }
     saveSession();
     detachSession();
+    temporaryDraft = request.ephemeral;
     idleWorkspace = workspace;
     permissions->setExecutionRoot(workspace);
     resetConversationDefaults();
@@ -1180,6 +1186,7 @@ asio::awaitable<nlohmann::json> Integration::nextReasoningEffort(const Integrati
 SessionInfo Integration::makeSessionInfo(const IntegrationRequest& request) {
     const auto selected = providerConnection.selection();
     SessionInfo info;
+    info.ephemeral = temporaryDraft;
     info.workspace = peer && peer->newSessionsUseLaunchWorkspace() && request.type == "message.send"
         ? currentWorkspace() : std::filesystem::path(request.workspace);
     info.model = selected.model;

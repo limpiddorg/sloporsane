@@ -843,7 +843,7 @@ A missed pong, EOF or `integration.close` detaches the client without cancelling
 an active session turn. The daemon saves the result or waits for user input.
 `session.attach` restores the live turn and any pending prompt. Use
 `execution.cancel` to interrupt the turn explicitly.
-When the last integration and detached turn have finished, the local daemon stops accepting,
+When the last integration, detached turn and temporary chat expiry timer have finished, the local daemon stops accepting,
 removes its socket and exits. At startup it allows 30 seconds for a first
 connection. These durations live in `daemon/config.hpp`.
 
@@ -1966,6 +1966,23 @@ Unix `kind: "web"` clients return to the launch workspace from `integration.conf
 workspace. For web and remote clients, a stale `message.send.workspace` cannot
 override this directory. No worktree is created or removed. A saved session resumes
 in its own last workspace; a missing directory fails explicitly without falling back elsewhere.
+
+When `info.temporary_chats` is true, `session.new` accepts `"ephemeral":true`.
+The Web sidebar and mobile drawer offer **New temporary chat** beside **New chat**.
+Both clients show the deletion conditions at the start of the scrollable
+discussion, including before the first message is sent.
+`info.ephemeral` identifies the draft and the attached conversation. The first
+session creation persists `ephemeral: true` in session metadata, including list
+and history responses. Ordinary `session.new` resets this choice. Existing
+sessions without the field are permanent.
+
+The daemon deletes a temporary Discussion and its linked Implement histories
+after 30 seconds idle with no integration attached and no unread completion
+or pending input. A list subscription is not an attachment. Switching away
+does not stop work. A detached completion stays available until opened, then
+the last detach starts a fresh grace period. A restart also grants a fresh
+window to reconnect to orphaned temporary chats. Expiry publishes a catalog
+change and never deletes workspace files, worktrees or independent forks.
 
 ### List and set reasoning levels
 
