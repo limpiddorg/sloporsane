@@ -2,8 +2,10 @@
 
 import asyncio
 from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
+import logging
 import secrets
 import ssl
 import time
@@ -17,10 +19,12 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from fastapi import WebSocketDisconnect
 import httpx
 from websockets.asyncio.client import connect
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
 
 MAX_FRAME = 16 * 1024 * 1024
+MAX_CONNECTIONS = 32
+LOGGER = logging.getLogger('uvicorn.error')
 PRIVATE_ORIGIN = 'http://127.0.0.1:8000'
 ASSETS = Path('/var/run/sos-web-assets')
 TLS = Path('/etc/sos-web-tls')
@@ -44,6 +48,16 @@ def issue_worker_certificate(host):
             'portal-ca.pem': (TLS / 'portal-ca.pem').read_text()}
 
 
+@dataclass
+class WebTab:
+    host: str
+    page: str | None
+    attempt: int
+    replacing: bool = False
+    closing: asyncio.Event = field(default_factory=asyncio.Event)
+    detached: asyncio.Event = field(default_factory=asyncio.Event)
+
+
 class ManagedWeb:
     def __init__(self):
         self.tls = ssl.create_default_context(cafile=str(TLS / 'workers-ca.pem'))
@@ -52,8 +66,7 @@ class ManagedWeb:
         self.sessions = {}
         self.tabs = defaultdict(dict)
         self.expiry_timers = {}
-        self.active = set()
-        self.slots = asyncio.Semaphore(32)
+        self.active = 0
 
     def sign_in(self, expires):
         now = time.time()
@@ -76,74 +89,118 @@ class ManagedWeb:
         if timer := self.expiry_timers.pop(key, None):
             timer.cancel()
         tabs = self.tabs.pop(key, {})
-        for _, closing in tabs.values():
-            closing.set()
+        for tab in tabs.values():
+            tab.closing.set()
         if tabs:
             async with httpx.AsyncClient(verify=self.tls, trust_env=False, timeout=3) as client:
-                await asyncio.gather(*(client.post(f'https://{host}:8444/managed/release', content=identity)
-                                       for identity, (host, _) in tabs.items()), return_exceptions=True)
+                await asyncio.gather(*(client.post(f'https://{tab.host}:8444/managed/release', content=identity)
+                                       for identity, tab in tabs.items()), return_exceptions=True)
 
-    async def open(self, socket, key, tab, worker):
+    async def open(self, socket, key, tab, worker, page, attempt):
         identity = str(uuid.uuid5(uuid.NAMESPACE_URL, f'{key}:{tab}'))
-        if self.slots.locked() or identity in self.active or (len(self.tabs.get(key, {})) >= 32 and identity not in self.tabs[key]):
-            await socket.close(code=1013)
-            return
-        self.active.add(identity)
-        closing = asyncio.Event()
-        try:
-            async with self.slots:
-                if not self.valid(key):
-                    await socket.close(code=1008)
-                    return
-                if key not in self.expiry_timers:
-                    self.expiry_timers[key] = asyncio.get_running_loop().call_later(
-                        max(0, self.sessions[key] - time.time()), lambda: asyncio.create_task(self.revoke(key)))
-                self.tabs[key][identity] = (worker.web_host, closing)
-                await socket.accept()
-                code = 1013
-                reason = 'The daemon web app is unavailable. Try again shortly.'
-                try:
-                    async with asyncio.timeout(max(0, self.sessions.get(key, 0) - time.time())):
-                        async with connect(f'wss://{worker.web_host}:8444/sos?client={identity}', ssl=self.tls,
-                                           origin=PRIVATE_ORIGIN, proxy=None, open_timeout=5, close_timeout=1,
-                                           max_size=MAX_FRAME, max_queue=4) as upstream:
-                            if closing.is_set():
-                                await asyncio.wait_for(upstream.send('{"type":"integration.close"}'), 2)
-                                raise ValueError('Portal session revoked during connection')
-                            tasks = [asyncio.create_task(self.from_browser(socket, upstream)),
-                                     asyncio.create_task(self.to_browser(socket, upstream)),
-                                     asyncio.create_task(closing.wait())]
-                            try:
-                                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                                for task in done:
-                                    task.result()
-                                if closing.is_set():
-                                    code, reason = 4401, 'Sign in again from the portal.'
-                            finally:
-                                for task in tasks:
-                                    task.cancel()
-                                await asyncio.gather(*tasks, return_exceptions=True)
-                except WebSocketDisconnect:
-                    return
-                except (TimeoutError, OSError, WebSocketException, ValueError):
-                    if not self.valid(key):
-                        code, reason = 4401, 'Sign in again from the portal.'
-                        await self.revoke(key)
-                if not self.valid(key):
-                    code, reason = 4401, 'Sign in again from the portal.'
-                try:
-                    await socket.close(code=code, reason=reason)
-                except (WebSocketDisconnect, OSError, RuntimeError):
-                    pass
-        finally:
-            self.active.discard(identity)
-            if self.tabs.get(key, {}).get(identity) == (worker.web_host, closing):
-                # The worker bounds detached integrations with a ten-second reload grace.
-                asyncio.get_running_loop().call_later(12, self.forget, key, identity, closing)
+        # Correlate retries without logging the browser or worker credentials.
+        trace = hashlib.sha256(identity.encode()).hexdigest()[:10]
 
-    def forget(self, key, identity, closing):
+        async def reject(reason, code=1013):
+            LOGGER.info('Managed WebSocket %s rejected: %s', trace, reason)
+            await socket.close(code=code)
+
+        previous = self.tabs.get(key, {}).get(identity)
+        if previous and previous.replacing:
+            return await reject('replacement in progress')
+        if previous and page and page == previous.page and attempt <= previous.attempt:
+            return await reject('stale attempt')
+        if previous and not previous.detached.is_set():
+            if not page or previous.page != page:
+                return await reject('duplicate tab')
+            # Stop the old pumps and wait for the worker close handshake, not the dead browser.
+            previous.replacing = True
+            previous.closing.set()
+            try:
+                await asyncio.wait_for(previous.detached.wait(), 8)
+            except TimeoutError:
+                return await reject('worker detach timeout')
+            finally:
+                previous.replacing = False
+        # No await between checking ownership/capacity and registering the new transport.
+        if not self.valid(key):
+            return await reject('session ended', 1008)
+        if self.active >= MAX_CONNECTIONS:
+            return await reject('portal connection limit')
+        if not previous and len(self.tabs.get(key, {})) >= MAX_CONNECTIONS:
+            return await reject('session tab limit')
+        expires = self.sessions[key]
+        if key not in self.expiry_timers:
+            self.expiry_timers[key] = asyncio.get_running_loop().call_later(
+                max(0, expires - time.time()), lambda: asyncio.create_task(self.revoke(key)))
+        current = WebTab(worker.web_host, page, attempt)
+        self.tabs[key][identity] = current
+        self.active += 1
+        started = time.monotonic()
+        outcome = 'interrupted'
+        try:
+            await socket.accept(subprotocol=f'sos.web.{page}.{attempt}' if page else None)
+            LOGGER.info('Managed WebSocket %s accepted', trace)
+            if not current.closing.is_set() and self.valid(key):
+                async with asyncio.timeout(max(0, expires - time.time())):
+                    outcome = await self.proxy(socket, key, identity, current)
+        except WebSocketDisconnect as error:
+            outcome = f'browser close code={error.code}'
+            return
+        except InvalidStatus as error:
+            outcome = f'worker handshake HTTP {error.response.status_code}'
+        except ConnectionClosed as error:
+            outcome = f'worker close code={error.rcvd.code if error.rcvd else 1006}'
+        except (OSError, WebSocketException, ValueError) as error:
+            outcome = type(error).__name__
+        finally:
+            self.active -= 1
+            current.detached.set()
+            if self.tabs.get(key, {}).get(identity) is current:
+                # The worker bounds detached integrations with a ten-second reload grace.
+                asyncio.get_running_loop().call_later(12, self.forget, key, identity, current)
+            if not self.valid(key):
+                outcome = 'session expired' if time.time() >= expires else 'session revoked'
+            elif current.closing.is_set():
+                outcome = 'replaced by reconnect'
+            LOGGER.info('Managed WebSocket %s ended after %.3fs: %s', trace, time.monotonic() - started, outcome)
+        if not self.valid(key):
+            code, reason = 4401, 'Sign in again from the portal.'
+            await self.revoke(key)
+        elif current.closing.is_set():
+            code, reason = 1000, 'Connection replaced.'
+        else:
+            code, reason = 1013, 'The daemon web app is unavailable. Try again shortly.'
+        try:
+            await asyncio.wait_for(socket.close(code=code, reason=reason), 2)
+        except (WebSocketDisconnect, OSError, RuntimeError):
+            pass
+
+    async def proxy(self, socket, key, identity, current):
+        async with connect(f'wss://{current.host}:8444/sos?client={identity}', ssl=self.tls,
+                           origin=PRIVATE_ORIGIN, proxy=None, open_timeout=5, close_timeout=1,
+                           max_size=MAX_FRAME, max_queue=4) as upstream:
+            if not self.valid(key):
+                await asyncio.wait_for(upstream.send('{"type":"integration.close"}'), 2)
+                return 'session ended during handshake'
+            if current.closing.is_set():
+                return 'replaced during handshake'
+            tasks = [asyncio.create_task(self.from_browser(socket, upstream)),
+                     asyncio.create_task(self.to_browser(socket, upstream)),
+                     asyncio.create_task(current.closing.wait())]
+            try:
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+                return f'worker close code={upstream.close_code}'
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+    def forget(self, key, identity, current):
         tabs = self.tabs.get(key)
-        if tabs and identity in tabs and tabs[identity][1] is closing:
+        if tabs and tabs.get(identity) is current:
             del tabs[identity]
             if not tabs:
                 self.tabs.pop(key, None)
