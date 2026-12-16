@@ -296,7 +296,8 @@ internal fun codeLine(line: String, diff: Boolean): AnnotatedString = buildAnnot
     }
 }
 
-private val inlineMd = Regex("!?\\[([^\\]]*)]\\(([^\\s)]+)(?: \\\"[^\\\"]*\\\")?\\)|`([^`]+)`|\\*\\*([^*]+)\\*\\*|__([^_]+)__|\\*([^*]+)\\*|_([^_]+)_|~~([^~]+)~~")
+internal const val LinkOrCode = "!?\\[([^\\]]*)]\\(([^\\s)]+)(?: \\\"[^\\\"]*\\\")?\\)|`([^`]+)`"
+private val inlineMd = Regex("$LinkOrCode|\\*\\*([^*]+)\\*\\*|__([^_]+)__|\\*([^*]+)\\*|_([^_]+)_|~~([^~]+)~~")
 
 internal fun inlineText(text: String, openImage: ((String) -> Unit)? = null): AnnotatedString = buildAnnotatedString {
     var start = 0
@@ -382,16 +383,16 @@ private fun MarkdownBlock(node: ASTNode, source: String, openImage: ((String) ->
         MarkdownElementTypes.CODE_BLOCK -> CodeBlock(text.lines().joinToString("\n") { it.removePrefix("    ") })
         else -> when {
             node.type.toString().contains("ATX_") || node.type.toString().contains("SETEXT_") ->
-                SelectionContainer { Text(remember(text, openImage) { inlineText(text.trimStart('#', ' ').substringBefore('\n'), openImage) },
+                SelectionContainer { MarkdownText(text.trimStart('#', ' ').substringBefore('\n'), openImage,
                     color = if (text.startsWith("###")) SosColors.onSurfaceVariant else SosColors.onSurface, style = MaterialTheme.typography.titleMedium) }
             node.type == MarkdownElementTypes.BLOCK_QUOTE -> Panel(color = Ink) {
-                Text(remember(text, openImage) { inlineText(text.lines().joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }, openImage) },
+                MarkdownText(text.lines().joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }, openImage,
                     color = SosColors.onSurfaceVariant)
             }
             node.type == MarkdownElementTypes.LINK_DEFINITION -> Unit
             node.type.toString().contains("HORIZONTAL_RULE") -> HorizontalDivider()
             node.type.toString().contains("TABLE") -> CodeBlock(text, "Table")
-            else -> SelectionContainer { Text(remember(text, openImage) { inlineText(text, openImage) }, style = MaterialTheme.typography.bodyMedium) }
+            else -> SelectionContainer { MarkdownText(text, openImage, style = MaterialTheme.typography.bodyMedium) }
         }
     }
 }

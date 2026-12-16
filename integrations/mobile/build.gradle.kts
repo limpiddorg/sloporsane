@@ -35,6 +35,7 @@ kotlin {
             implementation("io.ktor:ktor-client-core:3.1.3")
             implementation("io.ktor:ktor-client-websockets:3.1.3")
             implementation("org.jetbrains:markdown:0.7.3")
+            implementation("io.github.darriousliu:katex-core:0.3.1")
         }
         androidMain.dependencies {
             implementation("io.coil-kt:coil-compose:2.7.0")
