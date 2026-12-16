@@ -943,7 +943,8 @@
 <svelte:document onvisibilitychange={foreground} />
 <svelte:window onkeydown={keydown} onbeforeunload={beforeUnload} onpagehide={pageHide} onpageshow={pageShow}
   onfocus={foreground} onfocusin={event => focused = event.target as HTMLElement} />
-<main class="native-shell live-shell" class:switching-session={switchingSession}>
+<main class="native-shell live-shell" class:switching-session={switchingSession}
+  class:sidebar-busy={live.connected && !updateBlocked && (!ready || readingFiles)}>
   <ConfirmDialog />
   {#if batchNotice}
     <div class="selection-notice"><Toast message={batchNotice} onclose={() => batchNotice = ''} /></div>
@@ -1125,6 +1126,7 @@
         {@const current = session.id === (live.info.discussion_id || live.session?.id)}
         {@const activity = live.sessionActivity[session.id]}
         {@const openElsewhere = !current && !!activity?.openedBy}
+        {@const exclusive = openElsewhere && !live.info.shared_sessions}
         {@const active = !!activity?.working || (current && working)}
         {@const unseen = !current && !openElsewhere && session.unseenCompletion}
         {@const waiting = activity?.waitingFor === 'permission' ? 'Approval needed' : activity?.waitingFor === 'question' ? 'Reply needed' : activity?.waitingFor === 'bash_prompt' ? 'Input needed' : ''}
@@ -1143,8 +1145,8 @@
         {:else}
         <div class="recent-session-row" class:pinned class:departing={openElsewhere && activity === departingActivity}
           data-activity={signal} out:expireRow|global={() => !catalog.some(item => item.id === session.id)}>
-          <button class="recent-session" class:open-elsewhere={openElsewhere}
-            disabled={!canSwitch || readingFiles || (openElsewhere && !live.info.shared_sessions)} title={[session.title, description].filter(Boolean).join(' · ')}
+          <button class="recent-session" class:open-elsewhere={openElsewhere} class:exclusive
+            disabled={!canSwitch || readingFiles || exclusive} title={[session.title, description].filter(Boolean).join(' · ')}
             aria-describedby={description ? `session-status-${session.id}` : undefined}
             aria-current={current ? 'page' : undefined}
             onclick={() => current ? sidebarOpen = false : navigate(session.id)}>
@@ -1167,7 +1169,7 @@
             <span class="recent-session-title">{session.title}</span>
           </button>
           {#if description}<span hidden id={`session-status-${session.id}`}>{description}</span>{/if}
-          <button id={`session-pin-${session.id}`} class="icon-control pin-session" type="button"
+          <button id={`session-pin-${session.id}`} class="icon-control pin-session" class:unsupported={!live.info.session_pins} type="button"
             title={!live.info.session_pins ? 'Update the daemon to pin conversations' : pinned ? 'Unpin session' : 'Pin session'}
             disabled={!ready || !live.info.session_pins || openElsewhere}
             aria-label={`Pin session: ${title}`} aria-pressed={pinned}

@@ -246,6 +246,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         pin = row.get_by_role('button', name='Pin session: Older chat')
         await row.hover()
         await pin.click()
+        unaffected = page.locator('.recent-session').filter(has_text='Recent chat')
+        await expect(unaffected).to_be_disabled()
+        await expect(unaffected).to_have_css('opacity', '1')
+        await expect(page.get_by_role('button', name='New chat', exact=True)).to_have_css('opacity', '1')
         await self.confirm_pin(older, True)
         await expect(headings).to_have_text(['Pinned', 'Conversations'])
         await expect(pinned).to_have_text(['Older chat'])
@@ -1111,9 +1115,22 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'execution.completed'})
         await expect(page.get_by_text('Current page', exact=True)).to_be_visible()
         other = dict(self.session, id='b' * 32, title='Another session')
+        shared = dict(self.session, id='c' * 32, title='Shared session')
+        unread = dict(self.session, id='d' * 32, title='Unread session', unseenCompletion=True)
         self.histories[other['id']] = (other, [dict(self.history_records[0], id='new')])
-        await self.emit({'type': 'session.listed', 'sessions': [self.session, other],
-                         'activity': {self.session['id']: {'openedBy': 'web', 'working': False}}})
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other, shared, unread],
+                         'info': {'shared_sessions': True, 'temporary_chats': True},
+                         'activity': {self.session['id']: {'openedBy': 'web', 'working': False},
+                                      shared['id']: {'openedBy': 'tui', 'working': True}}})
+        # A normal loop visits frame zero, but never clears the inline mask position.
+        signals = page.locator('.session-signal [style*="mask-position"]')
+        await expect(signals).to_have_count(2)
+        await signals.evaluate_all('''nodes => nodes.forEach(node => {
+            node.dataset.continuous = 'true';
+            new MutationObserver(() => {
+                if (!node.style.maskPosition) delete node.dataset.continuous;
+            }).observe(node, {attributeFilter: ['style']});
+        })''')
         mode = page.locator('.chat-composer .mode-pill').first
         await expect(mode).to_be_enabled()
         send = page.get_by_role('button', name='Send', exact=True)
@@ -1127,6 +1144,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(page.get_by_label('Discussion draft', exact=True)).to_be_disabled()
             await expect(current).to_contain_text(self.session['title'])
             await expect(current).to_have_css('opacity', '1')
+            await expect(page.locator('.recent-session').filter(has_text=shared['title'])).to_have_css('opacity', '1')
+            await expect(page.locator('.temporary-chat')).to_have_css('opacity', '1')
+            await expect(page.locator('.conversation-actions')).to_have_css('opacity', '1')
             await expect(mode).to_be_disabled()
             await expect(mode).to_have_css('opacity', '1')
             await expect(send).to_have_css('opacity', disabled_opacity)
@@ -1137,10 +1157,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.history_ready.set()
         await expect(page.locator('[data-message-id="new"]')).to_be_visible()
         await expect(current).to_contain_text(other['title'])
+        await expect(page.locator('.session-signal [data-continuous]')).to_have_count(2)
         previous = page.locator('.recent-session').filter(has_text=self.session['title'])
         await expect(previous).to_have_css('opacity', '1')
         await self.emit({'type': 'sessions.changed', 'activity': {
-            self.session['id']: {'openedBy': 'tui', 'working': False}}})
+            self.session['id']: {'openedBy': 'tui', 'working': False}}, 'info': {'shared_sessions': False}})
         await expect(previous).to_be_disabled()
         await expect(previous).to_have_css('opacity', disabled_opacity)
 
