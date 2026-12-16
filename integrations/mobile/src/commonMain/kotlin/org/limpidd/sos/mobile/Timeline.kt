@@ -178,7 +178,7 @@ internal fun CompactionDrawer(mode: String, row: MessageRow? = null, attempt: St
     TimelineHeader(mode, active, expanded, SlopModeColor, { expanded = !expanded }) {
         Text("Compaction", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = SlopModeColor)
         if (active) {
-            InlineHelm(SlopModeColor)
+            LoadingBuoy(SlopModeColor)
             if (attempt.isNotBlank()) Text(attempt, style = MaterialTheme.typography.bodySmall, color = SlopModeColor)
         }
     }

@@ -2,8 +2,8 @@
   import type { Snippet } from 'svelte';
   import type { LiveState } from './daemon';
   import Button from './Button.svelte';
-  import Helm from './ui/Helm.svelte';
-  import { loop, resize } from './ui/motion';
+  import LoadingBuoy from './ui/LoadingBuoy.svelte';
+  import { resize } from './ui/motion';
   import { modal } from './ui/overlays';
 
   type Phase = LiveState['recovery'] | 'select';
@@ -48,7 +48,7 @@
     {#if view === 'select'}
       {@render children()}
     {:else if view}
-      <span class="helm" aria-hidden="true" use:loop={{ kind: 'helm', active: !!phase && pending }}><Helm /></span>
+      <LoadingBuoy dialog active={!!phase && pending} />
       <h2 aria-live="polite">{title}</h2>
       {#if !pending}
         <p role="alert" title={error}>{message}</p>
@@ -75,7 +75,6 @@
     background: radial-gradient(ellipse at center, color-mix(in srgb, var(--color-code) 70%, transparent), transparent 75%),
       color-mix(in srgb, var(--color-background) calc(var(--backdrop-opacity) * 100%), transparent);
   }
-  .helm { display: block; width: 50px; margin-inline: auto; color: var(--color-text-secondary); }
   .connection-dialog :global(h2) { font-size: 20px; text-wrap: balance; }
   .connection-dialog p { margin-top: var(--space-3); color: var(--color-text-secondary); overflow-wrap: anywhere; }
   .connection-actions { display: grid; margin-top: var(--space-7); gap: var(--control-padding-x); }

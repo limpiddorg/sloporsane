@@ -294,11 +294,11 @@ internal fun DiscussionScreen(
                 .padding(start = 6.dp, top = 4.dp)) {
                 ConversationMenu(onSessions)
                 if (state.historyBusy && !state.restoring) {
-                    var showHelm by remember { mutableStateOf(false) }
-                    LaunchedEffect(Unit) { kotlinx.coroutines.delay(300); showHelm = true }
-                    if (showHelm) Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                    var showBuoy by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) { kotlinx.coroutines.delay(300); showBuoy = true }
+                    if (showBuoy) Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
                         .semantics { contentDescription = "Loading history" }) {
-                        InlineHelm(MaterialTheme.colorScheme.onSurfaceVariant)
+                        LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(24.dp))
                     }
                 }
             }

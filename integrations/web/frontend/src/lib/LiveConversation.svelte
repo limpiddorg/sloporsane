@@ -5,7 +5,7 @@
   import LiveActivity from './LiveActivity.svelte';
   import ExecutionTiming from './ExecutionTiming.svelte';
   import Disclosure from './ui/Disclosure.svelte';
-  import InlineHelm from './ui/InlineHelm.svelte';
+  import LoadingBuoy from './ui/LoadingBuoy.svelte';
   import Icon from './ui/Icon.svelte';
   import RetryStatus from './RetryStatus.svelte';
   import ModeGlyph from './ModeGlyph.svelte';
@@ -96,7 +96,7 @@
   <Disclosure class="live-compaction">
     {#snippet title()}
       Compaction{#if !record && compaction}
-        <InlineHelm />
+        <LoadingBuoy />
         {#if compaction.attempt > 1}<span class="statistics">{compaction.attempt} / {compaction.limit}</span>{/if}
       {/if}
     {/snippet}
