@@ -310,6 +310,8 @@
   }
   function receiveState(next: LiveState) {
     const id = next.session?.id ?? '';
+    // The bridge can finish a switch while disconnected, without navigate() completing here.
+    if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
         id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
     // A refused attachment can still be retried here, but must not trap a reload.
@@ -475,7 +477,6 @@
     if (result) {
       if (source.text === previousDraft) { source.text = ''; source.literal = false; }
       if (source.attachments === previousAttachments) source.attachments = [];
-      preview = []; previewLoaded = false;
       mode = live.session?.mode ?? 'sane'; tab = live.info.implementation_view ? 'implement' : 'discussion';
     }
     return !!result;
