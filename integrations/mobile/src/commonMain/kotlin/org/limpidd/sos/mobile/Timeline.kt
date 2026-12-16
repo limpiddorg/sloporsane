@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -205,7 +206,15 @@ private fun MessageFooter(metadata: Record) {
 internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
-        record.flag("recap") -> Panel { Text("Conversation Recap", color = Lagoon); Markdown(row.text, markdown) }
+        record.flag("recap") -> Surface(
+            shape = CompactShape, color = Slate, contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, Lagoon.copy(alpha = 0.25f)),
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Conversation Recap", color = Lagoon, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Markdown(row.text, markdown)
+            }
+        }
         row.drawer -> CompactionDrawer(row.mode, row, markdown = markdown)
         row.key.startsWith("review-integrated-") -> Muted("Previous review incorporated")
         record.str("role") == "user" -> {
