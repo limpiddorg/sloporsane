@@ -74,6 +74,7 @@ from .terminal_identity import resolve_terminal_identity
 from .history_transfer import HistoryTransfer
 from .turn_navigation import TurnNavigation
 from .history_window import HistoryWindow
+from .subsessions import SubsessionReader
 from .history_viewport import HistoryActivity, HistoryViewport, turn_outcome_widget
 from .permission_card import PermissionCard
 from .question_screen import QuestionScreen
@@ -860,6 +861,9 @@ class SosApp(App[None]):
         self.active_info_bar().hide_confirmation("cancel")
 
     async def action_request_cancel(self) -> None:
+        if isinstance(self.screen, SubsessionReader):
+            self.screen.action_back()
+            return
         if isinstance(self.screen, DaemonScreen):
             self.screen.action_close()
             return
@@ -1883,6 +1887,13 @@ class SosApp(App[None]):
             self.observe_session(self.session_id, event["session"].get("discussion_id", ""))
             if self.queued_message and not self.queued_message.queue_id:
                 self.call_later(self.sync_queued_message)
+        elif kind == 'subsessions.updated' and event.get('sessionId') == self.session_id:
+            summary = event.get('subsessions')
+            if summary and summary.get('items'):
+                self.query_one(HistoryViewport).update_subsessions(summary)
+                for screen in self.screen_stack:
+                    if isinstance(screen, SubsessionReader):
+                        screen.sync(summary)
         elif kind in ("harness.message_arrived", "provider.message_arrived"):
             self.display_live_messages(event["messages"])
         elif kind == "execution.retry":

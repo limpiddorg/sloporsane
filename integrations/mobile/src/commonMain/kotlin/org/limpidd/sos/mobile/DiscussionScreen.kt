@@ -91,6 +91,9 @@ internal fun DiscussionScreen(
     val turnStart = remember(state.sessionId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
+    val subsessions = remember(projected) { subsessionGroups(projected) }
+    var reading by remember(state.sessionId) { mutableStateOf<Pair<String, String>?>(null) }
+    SubsessionReader(reading, subsessions, state, controller, state.sessionId) { reading = null }
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
     val openImage = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
         androidx.compose.runtime.key(state.endpoint, state.sessionId, state.info.str("workspace")) {
@@ -248,8 +251,11 @@ internal fun DiscussionScreen(
                                 }
                             }
                         }
-                        is ActivityRow -> ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
-                            details = controller::activity, turnStart = turnStart)
+                        is ActivityRow -> {
+                            ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
+                                details = controller::activity, turnStart = turnStart)
+                            subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading = selection } }
+                        }
                     }
                     if (row is MessageRow && row.lastPart) {
                         val anchor = row.record.str("id")

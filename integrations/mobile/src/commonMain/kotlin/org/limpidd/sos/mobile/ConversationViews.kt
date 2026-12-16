@@ -94,6 +94,9 @@ internal fun ParentScreen(state: MobileState, controller: MobileController, back
     }
     val result = page.value
     val rows = remember(result) { project(result?.messages.orEmpty()) }
+    val subsessions = remember(rows) { subsessionGroups(rows) }
+    var reading by remember(state.discussionId) { mutableStateOf<Pair<String, String>?>(null) }
+    SubsessionReader(reading, subsessions, state, controller, state.discussionId) { reading = null }
     val bounds = result?.page ?: emptyRecord
     fun load(direction: String, cursor: String = "") {
         scope.launch {
@@ -125,9 +128,12 @@ internal fun ParentScreen(state: MobileState, controller: MobileController, back
             TimelineGap(rows.getOrNull(index - 1), row)
             when (row) {
                 is MessageRow -> MessageCard(row) { ObjectiveAt(row.record.str("id"), parentState, controller, readonly = true) }
-                is ActivityRow -> ActivityCard(row, parentState, controller, mutable = false, details = { group, index ->
-                    preview[group to index] ?: controller.parentActivity(group, index).also { preview[group to index] = it }
-                })
+                is ActivityRow -> {
+                    ActivityCard(row, parentState, controller, mutable = false, details = { group, index ->
+                        preview[group to index] ?: controller.parentActivity(group, index).also { preview[group to index] = it }
+                    })
+                    subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading = selection } }
+                }
             }
         }
         if (bounds.flag("hasNewer")) item(key = "preview-later") {

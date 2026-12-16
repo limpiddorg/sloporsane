@@ -13,6 +13,7 @@ from textual.widgets import Input, OptionList
 from sos_tui.client import DaemonClient
 from sos_tui.app import SosApp
 from sos_tui.message_input import MessageInput
+from sos_tui.history_transfer import HistoryTransfer
 
 
 DAEMON = Path(__file__).resolve().parents[3] / "build-ai/bin/sosd"
@@ -72,6 +73,10 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
             if header.startswith("GET /v1/models "):
                 response = {"data": [{"id": "local-model"}]}
             elif header.startswith("POST /v1/chat/completions "):
+                if getattr(self, 'both_started', None) and body.get('tools') and not any(
+                        tool['function']['name'] == 'create_subsession' for tool in body['tools']):
+                    # The first delegate cannot return until the second one is actually generating.
+                    await asyncio.wait_for(self.both_started.wait(), 5)
                 response = self.generation_reply(body, responses=False)
             elif header.startswith("POST /v1/responses "):
                 response = self.generation_reply(body, responses=True)
@@ -130,6 +135,132 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_responses_tool_loop_compaction_restart_resume_and_delete(self):
         await self.exercise_provider("responses")
+
+    async def test_parallel_subsessions_follow_up_and_history(self):
+        self.both_started = asyncio.Barrier(2)
+        original = self.generation_reply
+        parent_requests = []
+        child_requests = []
+
+        def generate(body, *, responses):
+            if not body.get('tools'):
+                return original(body, responses=responses)
+            sequence = len(self.requests)
+            messages = body['messages']
+            calls = []
+            if any(tool['function']['name'] == 'create_subsession' for tool in body['tools']):
+                parent_requests.append(messages)
+                context = str(messages)
+                if len(parent_requests) == 1:
+                    calls = [('create_subsession', {'name': name, 'message': 'Inspect ' + name}) for name in ('Alpha', 'Beta')]
+                elif 'Resume delegation' in context and 'Check again' not in context:
+                    calls = [('send_message_to_subsession', {'id': 'sub_1', 'message': 'Check again'})]
+                elif 'Alpha result' in context and 'Beta result' in context and 'read_subsession' not in context:
+                    calls = [('read_subsession', {'id': 'sub_1', 'last_messages': 1}),
+                             ('send_message_to_subsession', {'id': 'sub_1', 'message': 'Follow up'})]
+                answer = 'Finished' if 'Follow-up result' in context else 'Waiting for replies.'
+            else:
+                child_requests.append(messages)
+                self.both_started = None
+                context = str(messages)
+                if 'Check again' in context:
+                    answer = 'Resumed result'
+                elif 'Follow up' in context:
+                    answer = 'Follow-up result'
+                elif 'Inspect Alpha' in context:
+                    if not any(m['role'] == 'tool' for m in messages):
+                        calls = [('read', {'filePath': str(self.root / 'sample.txt')})]
+                    answer = 'Alpha result'
+                else:
+                    if not any(m['role'] == 'tool' for m in messages):
+                        calls = [('write', {'filePath': str(self.root / 'not-allowed.txt'), 'content': 'Forbidden'})]
+                    answer = 'Beta result'
+            message = {'role': 'assistant', 'content': None if calls else answer}
+            if calls:
+                message['tool_calls'] = [{'id': f'call-{sequence}-{i}', 'type': 'function',
+                    'function': {'name': name, 'arguments': json.dumps(args)}} for i, (name, args) in enumerate(calls)]
+            return {'id': f'chat-{sequence}', 'choices': [{'message': message, 'finish_reason': 'tool_calls' if calls else 'stop'}]}
+
+        self.generation_reply = generate
+        created = await self.command({'type': 'provider.create', 'name': 'Local test', 'base_url': self.base_url})
+        await self.command({'type': 'provider.select', 'provider': created['created_provider']})
+        await self.client.send({'type': 'message.send', 'requestId': 'turn', 'text': 'Delegate', 'workspace': str(self.root), 'mode': 'sane'})
+        _, events = await self.receive_until(lambda event: event['type'] == 'execution.completed')
+        updates = [event['subsessions'] for event in events if event['type'] == 'subsessions.updated']
+        self.assertTrue(any(update['running'] for update in updates), str(events)[-1500:])
+        final = updates[-1]
+        self.assertFalse(final['running'])
+        self.assertEqual(final['messages'], 6, final)
+        self.assertEqual([row['messages'] for row in final['items']], [4, 2])
+        self.assertLessEqual(final['duration_ms'], sum(item['duration_ms'] for item in final['items']) + 2)
+        self.assertNotIn('A local tool result', str(parent_requests))
+        self.assertIn('Forbidden in Sane mode', str(child_requests))
+        self.assertFalse((self.root / 'not-allowed.txt').exists())
+        self.assertIn('A local tool result', str(child_requests))
+        snippets = [json.loads(m['content']) for m in parent_requests[-1] if m['role'] == 'tool' and '"messages"' in m['content']]
+        self.assertEqual(snippets[0]['messages'], [{'role': 'assistant', 'content': 'Alpha result'}])
+        self.assertIn('Follow-up result', str(parent_requests[-1]))
+        self.assertIn('Finished', str(events))
+        session = (await self.command({'type': 'session.list'}))['sessions'][0]['id']
+        await self.client.close()
+        await asyncio.wait_for(self.processes[-1].wait(), 5)
+        await self.start_daemon()
+
+        async def history(kind, **fields):
+            transfer = HistoryTransfer(await self.command(dict(type=kind, sessionId=session, **fields)))
+            while True:
+                event = await asyncio.wait_for(self.client.receive(), 5)
+                if event.get('requestId') == transfer.request_id and (page := transfer.accept(event)):
+                    return page['messages']
+
+        records = await history('session.attach')
+        self.assertEqual(next(row['subsessions'] for row in records if row['role'] == 'user'), final)
+        transcript = await history('session.subsession', anchor=final['turn'], groupId='sub_1')
+        self.assertIn('A local tool result', str(transcript))
+        self.assertNotIn('Beta result', str(transcript))
+        self.assertEqual([row['role'] for row in transcript], ['user', 'assistant', 'tool', 'assistant', 'user', 'assistant'])
+        delta = await history('session.subsession', anchor=final['turn'], groupId='sub_1', offset=5)
+        self.assertEqual(delta, transcript[5:])
+        await self.client.send({'type': 'message.send', 'requestId': 'resume', 'text': 'Resume delegation',
+                                'workspace': str(self.root), 'mode': 'sane'})
+        _, events = await self.receive_until(lambda event: event['type'] == 'execution.completed')
+        resumed = [event['subsessions'] for event in events if event['type'] == 'subsessions.updated'][-1]
+        self.assertIn('Follow-up result', str(child_requests[-1]))
+        self.assertIn('Resumed result', str(parent_requests[-1]))
+        self.assertNotEqual(resumed['turn'], final['turn'])
+        self.assertEqual(await history('session.subsession', anchor=final['turn'], groupId='sub_1'), transcript)
+        delta = await history('session.subsession', anchor=resumed['turn'], groupId='sub_1', offset=len(transcript))
+        self.assertEqual([row['role'] for row in delta], ['user', 'assistant'])
+
+    async def test_cancelling_parent_stops_subsession_awaiting_permission(self):
+        original = self.generation_reply
+        target = self.root / 'pending.txt'
+
+        def generate(body, *, responses):
+            if not body.get('tools') or any(item.get('type') == 'function_call_output' for item in body['input']):
+                return original(body, responses=responses)
+            parent = any(tool['name'] == 'create_subsession' for tool in body['tools'])
+            name, args = (('create_subsession', {'name': 'Writer', 'message': 'Write a file'}) if parent else
+                          ('write', {'filePath': str(target), 'content': 'pending'}))
+            return {'id': f'resp-{name}', 'status': 'completed', 'output': [
+                {'type': 'function_call', 'id': f'fc-{name}', 'call_id': f'call-{name}',
+                 'name': name, 'arguments': json.dumps(args)}]}
+
+        self.generation_reply = generate
+        created = await self.command({'type': 'provider.create', 'name': 'Local test', 'base_url': self.base_url,
+                                      'api_type': 'responses'})
+        await self.command({'type': 'provider.select', 'provider': created['created_provider']})
+        await self.command({'type': 'mode.set', 'mode': 'slop'})
+        await self.client.send({'type': 'message.send', 'requestId': 'turn', 'text': 'Delegate',
+                                'workspace': str(self.root), 'mode': 'slop'})
+        await self.receive_until(lambda event: event['type'] == 'permission.requested')
+        await self.client.send({'type': 'execution.cancel', 'requestId': 'cancel'})
+        _, events = await self.receive_until(lambda event: event['type'] == 'execution.cancelled')
+        self.assertIn('permission.dismissed', [event['type'] for event in events])
+        summary = [event['subsessions'] for event in events if event['type'] == 'subsessions.updated'][-1]
+        self.assertFalse(summary['running'])
+        self.assertFalse(summary['items'][0]['running'])
+        self.assertFalse(target.exists())
 
     async def exercise_provider(self, api_type=None):
         payload = {"type": "provider.create", "name": "Local test", "base_url": self.base_url, "key": "fake-key"}

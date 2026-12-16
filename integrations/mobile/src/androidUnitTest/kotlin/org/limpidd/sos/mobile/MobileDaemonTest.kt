@@ -98,6 +98,18 @@ class MobileDaemonTest {
                         reopened.close()
                     }
                     controller.freshSession()
+                    turn("Exercise subsessions")
+                    val summary = subsessionGroups(project(current().records)).values.single()
+                    assertFalse(summary.flag("running"))
+                    assertEquals(2, summary.int("messages"))
+                    val child = summary.items("items").single()
+                    assertEquals("Inspector", child.str("name"))
+                    val session = current().sessionId
+                    val transcript = controller.subsession(session, summary.str("turn"), child.str("id"), 0)
+                    assertEquals(listOf("Inspect the mobile fixture", "Inspection complete."), transcript.map { it.text() })
+                    assertEquals(transcript.drop(1), controller.subsession(session, summary.str("turn"), child.str("id"), 1))
+                    assertEquals(session, current().sessionId)
+                    controller.freshSession()
                     controller.setMode("slop").join()
                     controller.editDraft("Exercise remembered approval")
                     controller.submit()

@@ -724,6 +724,37 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await details.last.click()
         await expect(drawer.get_by_text('Live reasoning')).to_be_visible()
 
+    async def test_subsession_drawer_and_read_only_live_history(self):
+        user = {'id': 'user', 'role': 'user', 'content': [{'type': 'text', 'text': 'Original prompt'}]}
+        group = {'id': 'first', 'role': 'activity', 'content': [], 'count': 1, 'kinds': ['tools']}
+        await self.send_history('original', self.session, [user, group])
+        await expect(self.page.get_by_text('Original prompt')).to_be_visible()
+        drawer = self.page.get_by_role('button', name=re.compile('1 subsession'))
+        await expect(drawer).to_have_count(0)
+        async def update(running, count):
+            metrics = {'running': running, 'messages': count, 'duration_ms': 10000}
+            await self.emit({'type': 'subsessions.updated', 'sessionId': self.session['id'], 'subsessions': dict(metrics,
+                turn='user', items=[dict(metrics, id='sub_1', name='Analysis', revision=count)])})
+        await update(True, 1)
+        await drawer.click()
+        await self.page.get_by_role('button', name='Read', exact=True).click()
+        request = await self.next_request('session.subsession')
+        self.assertEqual((request['anchor'], request['groupId']), ('user', 'sub_1'))
+        parent = dict(user, id='prompt', content=[{'type': 'text', 'text': 'Investigate.'}])
+        await self.send_history(request['requestId'], self.session, [parent], purpose='subsession')
+        dialog = self.page.get_by_role('dialog', name='Analysis')
+        await expect(dialog.get_by_text('Investigate.')).to_be_visible()
+        await expect(dialog.get_by_role('textbox')).to_have_count(0)
+        await update(False, 2)
+        request = await self.next_request('session.subsession')
+        reply = dict(user, id='answer', role='assistant', content=[{'type': 'text', 'text': 'Finding.'}])
+        self.assertEqual(request['offset'], 1)
+        await self.send_history(request['requestId'], self.session, [reply], purpose='subsession')
+        await expect(dialog.get_by_text('Finding.')).to_be_visible()
+        await dialog.get_by_role('button', name='Back').click()
+        await expect(drawer).to_contain_text('10s • 2 messages')
+        await expect(self.page.get_by_text('Original prompt')).to_be_visible()
+
     async def test_long_activity_keeps_previous_messages_and_open_groups(self):
         user = {'id': 'user', 'role': 'user', 'content': [{'type': 'text', 'text': 'Original prompt'}]}
         first = {'id': 'first', 'role': 'assistant', 'content': [{'type': 'reasoning', 'text': 'Plan'}]}

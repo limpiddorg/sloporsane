@@ -622,6 +622,10 @@ export class DaemonConnection {
       this.state.startedAt = Date.now();
     }
     if (event.queueError) this.state.error = event.queueError;
+    if (type === 'subsessions.updated' && event.sessionId === this.state.session?.id && event.subsessions) {
+      this.state.messages = this.state.messages.map(record => record.id === event.subsessions.turn && record.role === 'user'
+        ? { ...record, subsessions: event.subsessions } : record);
+    }
     // The main conversation emits the saved user record separately from the send acknowledgement.
     if (Array.isArray(event.messages) && !this.state.page.hasNewer && !this.state.info.implementation_execution) {
       if (this.state.outgoing && type === 'harness.message_arrived' && event.messages.some(record => record.role === 'user')) {

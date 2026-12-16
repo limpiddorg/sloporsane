@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "subsessions.hpp"
 #include "../prompts.hpp"
 #include "../transport/await_future.hpp"
 
@@ -92,9 +93,9 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
         info.contextLimit = json.at("context_limit").get<std::uint64_t>();
 }
 
-Session::Session(SessionState state, std::filesystem::path directory)
+Session::Session(SessionState state, std::filesystem::path directory, SessionAgentFactory factory)
     : state(std::move(state)), directory(std::move(directory)), journal(std::make_shared<SessionJournal>(this->directory)),
-      displayHistory(journal) {
+      factory(std::move(factory)), displayHistory(journal) {
     if (!this->state.discussionAgent) throw std::invalid_argument("Session requires an agent");
     this->state.discussionAgent->setSessionId(this->state.info.id);
     contextLimit = this->state.info.contextLimit;
@@ -539,6 +540,13 @@ void Session::setWaitingForInput(bool waiting) {
 }
 void Session::setPermissionHandler(ToolPermissionHandler handler, const std::filesystem::path& root) {
     permissionHandler = std::move(handler);
+    // PermissionManager has a single interactive prompt per attached session.
+    if (permissionHandler) permissionHandler = [ask = permissionHandler, gate = std::make_shared<std::timed_mutex>()]
+        (const ToolPermissionRequest& request, const std::function<void()>& check) {
+            std::unique_lock lock(*gate, std::defer_lock);
+            while (!lock.try_lock_for(std::chrono::milliseconds(25))) check();
+            return ask(request, check);
+        };
     permissionRoot = root;
     if (agentReady()) state.discussionAgent->setPermissionHandler(permissionHandler, root);
 }
@@ -720,7 +728,9 @@ void Session::continueTurn() {
             "The daemon restarted during this turn. Continue the existing user request from the saved results. "
             "Interrupted tools may already have had effects. Check the current state before proceeding; "
             "never blindly repeat a command or assume an approval. Ask if the outcome cannot be verified."}}});
-    runAgent(std::chrono::steady_clock::now());
+    const auto& summaries = journal->summaries();
+    const auto user = std::find_if(summaries.rbegin(), summaries.rend(), [](const auto& m) { return m.role == MessageRole::USER; });
+    runAgent(std::chrono::steady_clock::now(), user == summaries.rend() ? "" : user->id);
 }
 
 void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chrono::steady_clock::time_point startedAt,
@@ -812,14 +822,31 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
     try {
         state.discussionAgent->append(message);
         appendSkillCalls(message.id, loadedSkills);
-        runAgent(startedAt);
+        runAgent(startedAt, message.id);
     } catch (...) {
         cancel();
         throw;
     }
 }
 
-void Session::runAgent(std::chrono::steady_clock::time_point startedAt) {
+nlohmann::json Session::subsessionSummary(const std::string& turn) const {
+    if (subsessions && subsessions->turn == turn) {
+        auto summary = subsessions->summary();
+        if (!summary.is_null()) return summary;
+    }
+    return journal->subsessionSummary(turn);
+}
+
+std::vector<Message> Session::subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const {
+    return journal->subsessionHistory(turn, id, offset);
+}
+
+void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId) {
+    if (factory && permissionHandler && state.info.discussionId.empty() && !userId.empty()) {
+        subsessions = std::make_shared<TurnSubsessions>(directory, state.info, userId, factory,
+            permissionHandler, eventHandler, *state.discussionAgent);
+        state.discussionAgent->setSubsessions(subsessions);
+    }
     executionReasoning = state.info.reasoning;
     prepareAutomaticCompaction();
     executionStartedAt = startedAt;

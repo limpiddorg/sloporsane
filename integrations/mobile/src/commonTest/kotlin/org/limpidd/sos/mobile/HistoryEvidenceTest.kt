@@ -7,6 +7,18 @@ import kotlin.test.*
 
 class HistoryEvidenceTest {
     @Test
+    fun subsessionsFollowOnlyTheirFirstVisibleActivity() {
+        val summary = obj("turn" to "u", "items" to listOf(obj("id" to "sub_1")))
+        val user = obj("id" to "u", "role" to "user", "subsessions" to summary)
+        val activity = obj("id" to "first", "role" to "activity", "count" to 1)
+        assertTrue(subsessionGroups(project(listOf(activity))).isEmpty())
+        val rows = project(listOf(user, obj("id" to "empty", "role" to "activity", "count" to 0),
+            textRecord("progress", "assistant", "Working"), activity, textRecord("answer", "assistant", "Result"),
+            obj("id" to "last", "role" to "activity", "count" to 2)))
+        assertEquals(mapOf("first" to summary), subsessionGroups(rows))
+    }
+
+    @Test
     fun outOfOrderResultsUpdateTheRightGroupWithoutChangingEarlierSnapshots() {
         val imported = obj("id" to "past", "role" to "activity", "activities" to listOf(obj("callId" to "old")))
         val calls = (1..200).map { obj("type" to "tool_call", "toolName" to "read", "callId" to "c$it") }

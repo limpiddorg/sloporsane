@@ -12,6 +12,7 @@ from textual.widget import AwaitMount, Widget
 from textual.widgets import Collapsible, Static
 
 from .history_window import HistoryWindow
+from .subsessions import SubsessionDrawer
 from .chat_collapsible import ChatCollapsible
 from .history_layout import HistoryLayout
 from .history_detail import ActivityDetailRequested, HistoryToolView, HistoryReasoning
@@ -389,6 +390,19 @@ class HistoryViewport(StableScroll):
         self.rendered.append(({"id": drawer.group_id, "role": "activity", "content": []}, drawer))
         self._grow_extent()
 
+    def update_subsessions(self, summary):
+        for drawer in self.query(SubsessionDrawer):
+            if drawer.summary['turn'] == summary['turn']:
+                drawer.sync(summary)
+                return
+        found = False
+        for record, widget in self.rendered:
+            if record['role'] == 'user':
+                found = record['id'] == summary['turn']
+            elif found and isinstance(widget, HistoryActivity) and widget.toggle.step_count:
+                self.mount(SubsessionDrawer(summary, self.window, self.send), after=widget)
+                return
+
     async def trim_live_window(self) -> None:
         if self.replacing or not self.window.latest:
             return
@@ -602,12 +616,23 @@ class HistoryViewport(StableScroll):
                         else ResponseMarkdown(text, classes="chat-message", generation=record.get("metadata") if last_text else None)))
             widgets = self.objective_widgets(rendered, result["session"]["id"])
             seen_activity = False
+            summary = None
+            drawers = {d.summary['turn']: d for d in self.query(SubsessionDrawer)} if same_session else {}
             for record, widget in rendered:
                 if record["role"] == "user" and not record.get("recap"):
                     seen_activity = False
+                    summary = record.get('subsessions')
                 elif isinstance(widget, HistoryActivity):
                     widget.activity_separator.display = seen_activity
                     seen_activity = True
+                    if summary and widget.toggle.step_count:
+                        child = drawers.get(summary['turn'])
+                        if child is None:
+                            child = SubsessionDrawer(summary, self.window, self.send)
+                        else:
+                            child.sync(summary)
+                        widgets.insert(widgets.index(widget) + 1, child)
+                        summary = None
             if preview is not None:
                 widgets.extend(preview)
             elif (not result.get("page", {}).get("hasNewer", False) and widgets

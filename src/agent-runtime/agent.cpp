@@ -423,6 +423,14 @@ void Agent::setToolSource(ToolSource source) {
     toolSource = std::move(source);
 }
 
+void Agent::setSubsessions(std::shared_ptr<Subsessions> sessions) {
+    std::lock_guard lock(mutex);
+    if (running) throw std::logic_error("Cannot replace running subsessions");
+    if (subsessions) for (auto& tool : subsessions->tools()) tools.remove(tool->getDefinition().id);
+    subsessions = std::move(sessions);
+    if (subsessions) for (auto& tool : subsessions->tools()) tools.add(std::move(tool));
+}
+
 void Agent::setFileMutationHandler(FileMutationHandler handler) {
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Cannot replace mutation handler while running");
@@ -611,8 +619,15 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 };
                 ModelInfo modelInfo;
                 bool loadModelInfo = true;
+                bool waiting = false;
                 for (;;) {
                     checkCancelled();
+                    // Deliver only between complete tool batches, never mid-generation.
+                    if (subsessions) for (auto& reply : subsessions->receive(waiting, checkCancelled)) {
+                        { std::lock_guard lock(mutex); conversation.append(reply); }
+                        notify({AgentEventType::HARNESS_MESSAGE_ARRIVED, {std::move(reply)}, {}});
+                    }
+                    waiting = false;
                     refreshProjectContext();
                     if (toolSource) {
                         auto replacement = toolSource([this] { return cancellationRequested.load(); });
@@ -693,13 +708,15 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         responseId = message.id;
                         for (const auto& content : message.content)
                             if (const auto* call = std::get_if<ToolCallContent>(&content)) calls.push_back(*call);
-                        if (calls.empty()) {
+                        waiting = calls.empty() && subsessions && subsessions->pending();
+                        if (calls.empty() && !waiting) {
                             finalMetadata = generationMetadata();
                             conversation.setLastGenerationMetadata(*finalMetadata);
                         }
                         completedMessage = message;
                     }
                     notify({AgentEventType::PROVIDER_MESSAGE_ARRIVED, {std::move(completedMessage)}, {}});
+                    if (waiting) continue;
                     if (calls.empty()) { checkCancelled(); break; }
 
                     bool stepSubmitted = false;
@@ -716,6 +733,8 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         auto mcpIdentity = nlohmann::json::object();
                         try {
                             checkCancelled();
+                            if ((call.toolName == "worktree" || call.toolName == "workspace") && subsessions && subsessions->pending())
+                                throw std::logic_error("Wait for subsessions before changing workspace");
                             if (stepSubmitted) throw std::logic_error("Tool not executed: step completion already ended execution. Submit completion last.");
                             auto context = toolContext;
                             const auto previousCheck = context.checkCancelled;
@@ -814,6 +833,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     }
                 }
             } catch (const Cancelled&) {
+                if (subsessions) subsessions->stop();
                 try {
                     Message interruption;
                     {
@@ -839,6 +859,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 return;
             } catch (...) {
                 const auto failure = std::current_exception();
+                if (subsessions) subsessions->stop();
                 std::string message = "Unknown execution failure";
                 std::string code;
                 try { std::rethrow_exception(failure); }
