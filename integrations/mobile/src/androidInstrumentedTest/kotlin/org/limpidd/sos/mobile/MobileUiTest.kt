@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -19,6 +20,7 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -41,6 +43,7 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.channels.Channel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -217,6 +220,54 @@ class MobileUiTest {
         compose.onNodeWithContentDescription("Search model or provider").assertDoesNotExist()
         compose.onNode(hasText("example-model") and hasText("fixture")).performClick()
         compose.onNodeWithContentDescription("Search model or provider").assertIsDisplayed()
+    }
+
+    @Test
+    fun thinkingSliderStaysInPlaceUntilTheDaemonConfirms() {
+        val info = obj("provider" to "fixture", "model" to "example-model", "reasoning" to "low",
+            "reasoning_levels" to listOf("low", "medium", "high"))
+        val storage = object : MobileStorage {
+            override fun preferences() = null
+            override fun savePreferences(value: String) = Unit
+            override fun token(endpoint: String) = null
+            override fun saveToken(endpoint: String, token: String?) = Unit
+        }
+        val replies = Channel<Record>(Channel.UNLIMITED)
+        val wire = object : WireConnection {
+            var request = emptyRecord
+            override suspend fun receive() = replies.receive()
+            override suspend fun send(payload: Record) { request = payload }
+            override suspend fun close(notify: Boolean) { replies.close() }
+        }
+        val controller = MobileController(storage, dial = { _, _ -> wire })
+        try {
+            replies.trySend(obj("type" to "daemon.ready", "protocolVersion" to 7, "info" to info))
+            compose.runOnIdle {
+                controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+                compose.activity.setContent {
+                    SosTheme { ModelSettingsSheet(controller.state.collectAsState().value, controller) {} }
+                }
+            }
+            val slider = compose.onNodeWithContentDescription("Thinking")
+            val bounds = slider.assertIsEnabled().getUnclippedBoundsInRoot()
+            val medium = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Medium")
+            slider.performTouchInput { click(center) }
+            slider.assertIsNotEnabled().assert(medium)
+            assertEquals(bounds, slider.getUnclippedBoundsInRoot())
+            compose.mainClock.advanceTimeBy(500)
+            compose.onNodeWithContentDescription("Saving…").assertIsDisplayed()
+            assertEquals(bounds, slider.getUnclippedBoundsInRoot())
+            compose.runOnIdle {
+                assertEquals("reasoning.set", wire.request.kind)
+                assertEquals("medium", wire.request.str("reasoning"))
+                replies.trySend(obj("type" to "reasoning.updated", "requestId" to wire.request.str("requestId"),
+                    "info" to obj("reasoning" to "medium")))
+            }
+            slider.assertIsEnabled().assert(medium)
+            assertEquals(bounds, slider.getUnclippedBoundsInRoot())
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
     }
 
     @Test
