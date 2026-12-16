@@ -1,5 +1,7 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -21,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.session_anchor
 import org.limpidd.sos.mobile.resources.session_hand
+import org.limpidd.sos.mobile.resources.session_sail
+import kotlin.time.TimeMark
 
 internal expect fun decomposeForSearch(value: String): String
 
@@ -173,10 +177,10 @@ internal fun TrashIcon() {
 
 internal enum class ConversationSignal(val description: String) {
     Approval("Approval needed"), Reply("Reply needed"), Input("Input needed"),
-    Working("Working"), Finished("Finished while away")
+    Working("Working"), Finished("Finished while away"), Sail("Deletion countdown")
 }
 
-internal fun conversationSignal(waitingFor: String, working: Boolean, unseen: Boolean) =
+internal fun conversationSignal(waitingFor: String, working: Boolean, unseen: Boolean, expiring: Boolean = false) =
     when (waitingFor) {
         "permission" -> ConversationSignal.Approval
         "question" -> ConversationSignal.Reply
@@ -184,9 +188,40 @@ internal fun conversationSignal(waitingFor: String, working: Boolean, unseen: Bo
         else -> when {
             working -> ConversationSignal.Working
             unseen -> ConversationSignal.Finished
+            expiring -> ConversationSignal.Sail
             else -> null
         }
     }
+
+@Composable
+private fun SignalSlot(signal: ConversationSignal?, expiry: TimeMark?, active: Boolean) {
+    @Composable fun icon(shown: ConversationSignal?, deadline: TimeMark?) {
+        Box(Modifier.size(if (shown == null) 12.dp else 48.dp, 36.dp), contentAlignment = Alignment.Center) {
+            when (shown) {
+                ConversationSignal.Working -> LoadingBuoy(Lagoon, active = active)
+                ConversationSignal.Finished -> AnimatedSignal(Res.drawable.session_anchor, Sand, Modifier.size(32.dp), active)
+                ConversationSignal.Sail -> AnimatedSignal(Res.drawable.session_sail, MaterialTheme.colorScheme.onSurfaceVariant,
+                    Modifier.size(36.dp), active, deadline)
+                null -> Unit
+                else -> AnimatedSignal(Res.drawable.session_hand, Coral, Modifier.size(32.dp), active)
+            }
+        }
+    }
+    if (!active || LocalReducedMotion.current) return icon(signal, expiry)
+    AnimatedContent(signal to expiry, contentKey = { it.first }, contentAlignment = Alignment.CenterStart,
+        transitionSpec = {
+            val enter = when {
+                initialState.first == null -> fadeIn(tween(255, 185)) + scaleIn(tween(480), .58f) +
+                    slideInHorizontally(tween(480)) { -it * 22 / 48 } + slideInVertically(tween(440, 100)) { it * 13 / 36 }
+                else -> fadeIn(tween(200)) + slideInVertically(tween(200)) { -it / 4 }
+            }
+            val exit = if (targetState.first == null) fadeOut(tween(125, 120)) + slideOutVertically(tween(245)) { it }
+                else fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 4 }
+            (enter togetherWith exit).using(SizeTransform(clip = false) { start, end ->
+                if (start.width > end.width) tween(180, 150) else tween(480)
+            })
+        }) { (shown, deadline) -> icon(shown, deadline) }
+}
 
 @Composable
 internal fun ConversationEllipsis() {
@@ -199,12 +234,12 @@ internal fun ConversationEllipsis() {
 @Composable
 internal fun ConversationRow(item: Record, activity: Record, current: Boolean, busy: Boolean, shared: Boolean, pinned: Boolean, saving: Boolean,
                              animate: Boolean, open: () -> Unit, togglePin: (() -> Unit)?, rename: () -> Unit,
-                             editTags: () -> Unit, delete: () -> Unit, checked: Boolean? = null) {
+                             editTags: () -> Unit, delete: () -> Unit, checked: Boolean? = null, expiry: TimeMark? = null) {
     val title = item.str("title").ifBlank { "Untitled conversation" }
     val elsewhere = !current && activity.str("openedBy").isNotEmpty()
-    val signal = conversationSignal(activity.str("waitingFor"), activity.flag("working") || busy,
-        !current && !elsewhere && item.flag("unseenCompletion"))
     val temporary = item.flag("ephemeral")
+    val signal = conversationSignal(activity.str("waitingFor"), activity.flag("working") || busy,
+        !current && !elsewhere && item.flag("unseenCompletion"), temporary && !current && !elsewhere && expiry != null)
     val status = listOfNotNull(if (temporary) "Temporary chat" else null, if (elsewhere) "Open in ${activity.str("openedBy")}" else null,
         signal?.description).joinToString(" · ")
     val canOpen = !saving && (!elsewhere || shared)
@@ -232,14 +267,7 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
             if (status.isNotEmpty()) stateDescription = status
         }
             .clickable(enabled = canOpen, onClick = open), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.padding(horizontal = 8.dp).size(32.dp), contentAlignment = Alignment.Center) {
-                when (signal) {
-                    ConversationSignal.Working -> LoadingBuoy(Lagoon, active = animate)
-                    ConversationSignal.Finished -> AnimatedSignal(Res.drawable.session_anchor, Sand, Modifier.fillMaxSize(), animate)
-                    null -> Unit
-                    else -> AnimatedSignal(Res.drawable.session_hand, Coral, Modifier.fillMaxSize(), animate)
-                }
-            }
+            SignalSlot(signal, expiry, animate)
             if (temporary) ChatIcon.TemporaryChat.Draw(secondary, Modifier.padding(end = 6.dp).size(16.dp))
             Text(title, Modifier.weight(1f),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,

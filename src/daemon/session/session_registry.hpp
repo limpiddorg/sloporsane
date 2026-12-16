@@ -102,6 +102,7 @@ private:
         std::string openedBy;
         bool working = false;
         std::string waitingFor;
+        std::optional<Clock::time_point> expiry;
         bool operator==(const SessionActivity&) const = default;
     };
     std::map<std::string, SessionActivity> collectSessionActivity() const;

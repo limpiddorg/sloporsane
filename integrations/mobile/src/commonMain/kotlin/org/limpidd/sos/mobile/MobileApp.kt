@@ -52,7 +52,8 @@ private fun MobileContent(controller: MobileController) {
     val records by remember(live) { derivedStateOf(structuralEqualityPolicy()) { live.value.records } }
     val state by remember(live) {
         derivedStateOf(structuralEqualityPolicy()) {
-            live.value.copy(draft = Draft(), records = emptyList(), sessionActivity = emptyRecord, catalogRevision = 0, catalogUpdate = null)
+            live.value.copy(draft = Draft(), records = emptyList(), sessionActivity = emptyRecord, sessionExpiries = emptyMap(),
+                catalogRevision = 0, catalogUpdate = null)
         }
     }
     val drawerState by remember(live) {

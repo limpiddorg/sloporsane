@@ -712,7 +712,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(row).to_be_enabled()
         await expect(row).to_have_accessible_description('Working')
         await self.check_buoy(row, color='rgb(129, 216, 208)')
-        self.assertEqual(left, await title.evaluate('node => node.getBoundingClientRect().left'))
+        await expect(row.locator('.session-signal')).to_have_css('margin-right', '0px')
+        self.assertEqual(left + 36, await title.evaluate('node => node.getBoundingClientRect().left'))
         await expect(title).to_have_css('color', 'rgb(230, 237, 243)')
         await expect(title).to_have_css('background-image', 'none')
         await self.emit({'type': 'sessions.changed', 'activity': {
@@ -729,7 +730,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(anchor).not_to_have_css('mask-position', '0% 0%')
         await page.emulate_media(reduced_motion='reduce')
         await expect(anchor).to_have_css('mask-position', '0% 0%')
-        self.assertEqual(left, await title.evaluate('node => node.getBoundingClientRect().left'))
+        self.assertEqual(left + 36, await title.evaluate('node => node.getBoundingClientRect().left'))
         del sessions[2]['unseenCompletion']
         await self.emit({'type': 'sessions.changed', 'activity': {}, 'catalogChanged': True, 'sessions': sessions})
         await expect(row.locator('..')).not_to_have_attribute('data-activity', 'unseen')
@@ -737,6 +738,25 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(left, await title.evaluate('node => node.getBoundingClientRect().left'))
         await search.clear()
         await expect(titles).to_have_text(['Fix sidebar', 'Fix settings', self.session['title']])
+
+    async def test_temporary_sail_waits_for_catalog_removal_and_cancels_on_reattachment(self):
+        other = dict(self.session, id='b' * 32, title='Temporary', ephemeral=True)
+        row = self.page.locator('.recent-session').filter(has_text='Temporary')
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other], 'activity': {}})
+        await expect(row).to_have_accessible_description('Temporary chat')
+        await self.emit({'type': 'sessions.changed', 'activity': {other['id']: {'expiresInMs': 13000}}})
+        sail = row.locator('.session-sail')
+        await expect(sail).to_have_css('background-color', 'rgb(178, 191, 204)')
+        await expect(sail).to_have_css('mask-image', re.compile(r'session_sail.*\.png'))
+        await expect(sail).not_to_have_css('mask-position', '0% 0%')
+        await self.emit({'type': 'sessions.changed', 'activity': {other['id']: {'openedBy': 'mobile'}}})
+        await expect(sail).to_have_count(0)
+        await expect(row.locator('svg')).to_have_count(1)
+        await self.emit({'type': 'sessions.changed', 'activity': {other['id']: {'expiresInMs': 100}}})
+        await expect(sail).to_have_css('mask-position', '100% 100%')
+        await expect(row).to_be_enabled()
+        await self.emit({'type': 'sessions.changed', 'activity': {}, 'catalogChanged': True, 'sessions': [self.session]})
+        await expect(row).to_have_count(0)
 
     async def test_sane_activity_bundles_keep_details_boundaries_and_weighted_throughput(self):
         page = self.page

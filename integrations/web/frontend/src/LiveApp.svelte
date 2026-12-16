@@ -42,6 +42,7 @@
   import { confirmAction } from './lib/ui/confirmation.svelte';
   import { modal } from './lib/ui/overlays';
   import { loop, resize } from './lib/ui/motion';
+  import { expireRow, sail, signalMotion, swapSignal } from './lib/ui/sessionMotion';
   import wordmark from './assets/logomark-white.png';
   import ReadingPane from './lib/ReadingPane.svelte';
   import SafeContent from './lib/SafeContent.svelte';
@@ -1127,9 +1128,10 @@
         {@const active = !!activity?.working || (current && working)}
         {@const unseen = !current && !openElsewhere && session.unseenCompletion}
         {@const waiting = activity?.waitingFor === 'permission' ? 'Approval needed' : activity?.waitingFor === 'question' ? 'Reply needed' : activity?.waitingFor === 'bash_prompt' ? 'Input needed' : ''}
-        {@const signal = waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : undefined}
+        {@const expiry = session.ephemeral && !openElsewhere && !current ? activity?.expiry : undefined}
+        {@const signal = waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : expiry != null ? 'sail' : undefined}
         {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', waiting || (active ? 'Working' : '')].filter(Boolean).join(' · ')}
-        {@const description = [session.ephemeral ? 'Temporary chat' : '', status || (unseen ? 'Finished while away' : '')].filter(Boolean).join(' · ')}
+        {@const description = [session.ephemeral ? 'Temporary chat' : '', status || (unseen ? 'Finished while away' : signal === 'sail' ? 'Deletion countdown' : '')].filter(Boolean).join(' · ')}
         {@const title = session.title || 'Untitled session'}
         {#if selecting}
           <label class="recent-session-row recent-session selectable-session" class:open-elsewhere={openElsewhere} title={status || title}>
@@ -1140,19 +1142,27 @@
           </label>
         {:else}
         <div class="recent-session-row" class:pinned class:departing={openElsewhere && activity === departingActivity}
-          data-activity={signal}>
+          data-activity={signal} out:expireRow|global={() => !catalog.some(item => item.id === session.id)}>
           <button class="recent-session" class:open-elsewhere={openElsewhere}
             disabled={!canSwitch || readingFiles || (openElsewhere && !live.info.shared_sessions)} title={[session.title, description].filter(Boolean).join(' · ')}
             aria-describedby={description ? `session-status-${session.id}` : undefined}
             aria-current={current ? 'page' : undefined}
             onclick={() => current ? sidebarOpen = false : navigate(session.id)}>
-            <span class="session-signal" aria-hidden="true">
-              {#if signal === 'working'}
-                <LoadingBuoy active={live.connected} />
-              {:else if signal}
-                <span class="session-sprite" use:loop={{ kind: 'buoy', active: live.connected }}></span>
-              {/if}
-            </span>
+            {#if signal}
+              <span class="session-signal" aria-hidden="true" in:signalMotion out:signalMotion>
+                {#key signal}
+                  <span class="signal-icon" in:swapSignal={-8} out:swapSignal={10}>
+                    {#if signal === 'working'}
+                      <LoadingBuoy active={live.connected} />
+                    {:else if signal === 'sail'}
+                      <span class="session-sail" use:sail={{ expiry: expiry!, active: live.connected }}></span>
+                    {:else}
+                      <span class="session-sprite" class:anchor={signal === 'unseen'} use:loop={{ kind: 'buoy', active: live.connected }}></span>
+                    {/if}
+                  </span>
+                {/key}
+              </span>
+            {/if}
             {#if session.ephemeral}<Icon name="temporaryChat" size="sm" />{/if}
             <span class="recent-session-title">{session.title}</span>
           </button>
