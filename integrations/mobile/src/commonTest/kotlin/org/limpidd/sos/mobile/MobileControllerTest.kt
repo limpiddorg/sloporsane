@@ -66,8 +66,6 @@ class MobileControllerTest {
             runCurrent()
             assertEquals("first", Endpoints.load(storage).saved.single().lastSession)
             connectSession(controller, wire)
-            controller.setPinned(controller.state.value.endpoint, "other", true).join()
-            controller.setTags(controller.state.value.endpoint, "other", splitTags("Web  urgent WEB ")).join()
             controller.editDraft("This text stays in memory")
             controller.task { controller.attach("unfinished") }
             runCurrent()
@@ -96,11 +94,6 @@ class MobileControllerTest {
             runCurrent()
             val profile = Endpoints.load(storage).saved.single()
             assertEquals("", profile.lastSession)
-            assertEquals(setOf("other"), profile.pins)
-            assertEquals(mapOf("other" to setOf("web", "urgent")), profile.tags)
-            reopened.forgetConversation(profile.id, "other").join()
-            val cleaned = Endpoints.load(storage).saved.single()
-            assertTrue(cleaned.tags.isEmpty() && cleaned.pins.isEmpty())
             wire.assertNoRequest()
         } finally { reopened.close() }
     }
@@ -334,17 +327,83 @@ class MobileControllerTest {
     }
 
     @Test
+    fun pinsComeFromDaemonAndLegacyPinsAreClearedOnlyAfterAck() = runTest {
+        val storage = MemoryStorage()
+        val profile = Endpoint("Fixture", "wss://daemon.test/sos", pins = setOf("old"))
+        storage.savePreferences(Endpoints(profile.id, listOf(profile)).encode())
+        withController(storage = storage) { controller, (wire) ->
+            val migrate = controller.task { controller.setPinned(profile.id, "old", true, ifUnset = true) }
+            runCurrent()
+            val request = wire.take("session.set_pinned")
+            assertEquals("old", request.str("sessionId"))
+            assertTrue(request.flag("pinned") && request.flag("ifUnset"))
+            assertEquals(setOf("old"), Endpoints.load(storage).saved.single().pins)
+            wire.reply(request, "session.pinned", "sessionId" to "old", "pinned" to false)
+            migrate.join()
+            val pin = controller.task { controller.setPinned(profile.id, "new", true) }
+            runCurrent()
+            val change = wire.take("session.set_pinned")
+            assertTrue(change.flag("pinned") && !change.flag("ifUnset"))
+            wire.reply(change, "session.pinned", "sessionId" to "new", "pinned" to true)
+            pin.join()
+            assertTrue(Endpoints.load(storage).saved.single().pins.isEmpty())
+            val sessions = listOf(obj("id" to "old", "pinned" to false), obj("id" to "new", "pinned" to true))
+            wire.emit("sessions.changed", "catalogChanged" to true, "sessions" to sessions)
+            runCurrent()
+            val index = ConversationIndex(controller.state.value.catalogUpdate!!.items("sessions"))
+            assertEquals(listOf(sessions[1]), index.Selection("", index.pins).page().pinned)
+        }
+    }
+
+    @Test
+    fun tagsAreSentToTheDaemonAndNotSavedInPreferences() = runTest {
+        val storage = MemoryStorage()
+        withController(storage = storage) { controller, (wire) ->
+            val endpoint = controller.state.value.endpoint
+            val save = controller.task { controller.setTags(endpoint, "s1", splitTags("Web  urgent WEB ")) }
+            runCurrent()
+            val request = wire.take("session.set_tags")
+            assertEquals("s1", request.str("sessionId"))
+            assertEquals(listOf("web", "urgent"), request.words("tags"))
+            wire.reply(request, "session.tagged", "sessionId" to "s1", "tags" to request.words("tags"))
+            save.join()
+            assertTrue(Endpoints.load(storage).saved.single().legacyTags.isEmpty())
+        }
+    }
+
+    @Test
+    fun addingTagsSendsOnlyNewWordsAndKeepsLocalDrafts() = runTest {
+        val storage = MemoryStorage()
+        val profile = Endpoint("Fixture", "wss://daemon.test/sos", legacyTags = mapOf("s1" to setOf("private")))
+        storage.savePreferences(Endpoints(profile.id, listOf(profile)).encode())
+        withController(storage = storage) { controller, (wire) ->
+            val added = splitTags("urgent Mobile urgent")
+            val save = controller.task { controller.addTags(profile.id, "s1", added) }
+            runCurrent()
+            val request = wire.take("session.add_tags")
+            assertEquals("s1", request.str("sessionId"))
+            assertEquals(listOf("urgent", "mobile"), request.words("tags"))
+            wire.reply(request, "session.tagged", "sessionId" to "s1", "tags" to listOf("web", "urgent", "mobile"))
+            save.join()
+            assertEquals(profile.legacyTags, Endpoints.load(storage).saved.single().legacyTags)
+            assertFailsWith<IllegalStateException> { controller.addTags("other", "s1", added) }
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun drawerRequiresAllTagsBeforePagingAndSearchingBothGroups() {
-        val sessions = List(30) { i -> obj("id" to "s$i", "title" to "Chat $i", "updatedAt" to i) }
-        val index = ConversationIndex(sessions)
         val pins = setOf("s1", "s2")
         val filter = setOf("web", "urgent")
         val tags = mapOf("s1" to filter, "s2" to setOf("web"), "s3" to filter, "s29" to setOf("urgent"))
-        val page = index.Selection("", pins, tags, filter).page()
+        val sessions = List(30) { i -> obj("id" to "s$i", "title" to "Chat $i", "updatedAt" to i, "tags" to tags["s$i"]) }
+        val index = ConversationIndex(sessions)
+        assertEquals(listOf("urgent", "web"), index.availableTags)
+        val page = index.Selection("", pins, filter).page()
         assertEquals(listOf(sessions[1]), page.pinned)
         assertEquals(listOf(sessions[3]), page.others)
         assertFalse(page.hasMore)
-        val searched = index.Selection("Chat 3", pins, tags, filter).page()
+        val searched = index.Selection("Chat 3", pins, filter).page()
         assertTrue(searched.pinned.isEmpty())
         assertEquals(listOf(sessions[3]), searched.others)
     }

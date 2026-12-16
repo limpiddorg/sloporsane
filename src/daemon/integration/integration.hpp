@@ -47,6 +47,9 @@ struct IntegrationRequest {
     bool historyAll = false;
     bool implementationSummaries = false;
     bool watchSessions = false;
+    std::vector<std::string> tags;
+    bool pinned = false;
+    bool pinIfUnset = false;
     bool stopRunning = false;
     bool ephemeral = false;
     std::string knownCatalogVersion;

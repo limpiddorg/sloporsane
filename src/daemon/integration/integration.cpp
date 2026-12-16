@@ -96,6 +96,8 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["permission_confidence"] = providers ? providers->permissionConfidence() : 80;
     result["permission_check_version"] = 1;
     result["session_watch"] = true;
+    result["session_tags"] = true;
+    result["session_pins"] = true;
     result["shared_sessions"] = true;
     result["temporary_chats"] = true;
     result["ephemeral"] = session ? info.ephemeral : temporaryDraft;
@@ -445,6 +447,18 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         const auto title = registry.renameSession(request.sessionId, request.text, discussion ? discussion.get() : session.get());
         co_return json{{"type", "session.renamed"}, {"requestId", request.requestId},
             {"sessionId", request.sessionId}, {"title", title}};
+    }
+    if (request.type == "session.set_tags" || request.type == "session.add_tags") {
+        const auto tags = registry.setTags(request.sessionId, request.tags, discussion ? discussion.get() : session.get(),
+            request.type == "session.add_tags");
+        co_return json{{"type", "session.tagged"}, {"requestId", request.requestId},
+            {"sessionId", request.sessionId}, {"tags", tags}};
+    }
+    if (request.type == "session.set_pinned") {
+        const auto pinned = registry.setPinned(request.sessionId, request.pinned, request.pinIfUnset,
+            discussion ? discussion.get() : session.get());
+        co_return json{{"type", "session.pinned"}, {"requestId", request.requestId},
+            {"sessionId", request.sessionId}, {"pinned", pinned}};
     }
     if (request.type == "session.delete") {
         if (request.stopRunning) {

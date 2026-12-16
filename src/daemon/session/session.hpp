@@ -26,7 +26,7 @@ public:
         std::shared_ptr<SessionJournal> journal);
 
     const SessionInfo& getInfo() const;
-    void rename(const std::string& title);
+    void updateLabels(const std::string& title, const std::vector<std::string>& tags, std::optional<bool> pinned);
     void setExecutionWorkspace(const std::filesystem::path& workspace);
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
     asio::awaitable<void> switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);

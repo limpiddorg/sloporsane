@@ -59,12 +59,16 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     if (info.ephemeral) json["ephemeral"] = true;
     json["auto_plan_pace"] = info.autoPlanPace;
     json["auto_plan_error"] = info.autoPlanError;
+    json["tags"] = info.tags;
+    if (info.pinned) json["pinned"] = *info.pinned;
 }
 
 void from_json(const nlohmann::json& json, SessionInfo& info) {
     if (json.at("version") != 1) throw std::invalid_argument("Unsupported session version");
     json.at("id").get_to(info.id);
     json.at("title").get_to(info.title);
+    info.tags = json.value("tags", std::vector<std::string>{});
+    info.pinned = json.contains("pinned") ? std::optional{json.at("pinned").get<bool>()} : std::nullopt;
     info.workspace = json.at("workspace").get<std::string>();
     info.executionWorkspace = json.at("execution_workspace").get<std::string>();
     info.configurationWorkspace = json.at("configuration_workspace").get<std::string>();
@@ -167,10 +171,12 @@ asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& work
     // The running worktree tool adopts its context on the worker; the UI is idle.
     if (!executing && agentReady()) state.discussionAgent->switchWorkspace(workspace, root);
 }
-void Session::rename(const std::string& title) {
-    if (!state.info.discussionId.empty()) throw std::logic_error("Rename the parent discussion instead");
+void Session::updateLabels(const std::string& title, const std::vector<std::string>& tags, std::optional<bool> pinned) {
+    if (!state.info.discussionId.empty()) throw std::logic_error("Edit the parent discussion instead");
     auto info = state.info;
     info.title = title;
+    info.tags = tags;
+    info.pinned = pinned;
     journal->save({}, info);
     state.info = std::move(info);
     publishInfo();

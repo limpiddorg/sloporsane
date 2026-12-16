@@ -8,6 +8,7 @@
   --color-text-secondary: #B2BFCC;
   --color-sane: var(--palette-mode-sane);
   --color-slop: var(--palette-mode-slop);
+  --color-tag: var(--palette-depth);
   --opacity-text-muted: 0.65;
   --opacity-disabled: 0.38;
   --opacity-hover: 0.045;

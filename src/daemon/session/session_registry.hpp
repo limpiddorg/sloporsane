@@ -42,6 +42,8 @@ public:
     asio::awaitable<std::string> previewAsync(const std::string& id, core::CancellationCheck cancelled = {});
     SessionInfo inspect(const std::string& id) const;
     std::string renameSession(const std::string& id, std::string title, Session* current);
+    std::vector<std::string> setTags(const std::string& id, std::vector<std::string> tags, Session* current, bool append = false);
+    bool setPinned(const std::string& id, bool pinned, bool ifUnset, Session* current);
     void deleteSession(const std::string& id);
     void startExpiry(asio::io_context& io, std::chrono::milliseconds grace = daemon_config::TEMPORARY_CHAT_GRACE);
     void scheduleExpiry(const SessionInfo& discussion);
@@ -77,6 +79,7 @@ private:
     asio::io_context* expiryContext = nullptr;
     std::chrono::milliseconds expiryGrace{};
     std::map<std::string, std::shared_ptr<asio::steady_timer>> expiryTimers;
+    std::shared_ptr<Session> editableSession(const std::string& id, Session* current);
     std::shared_ptr<Session> createJournal(SessionInfo info, std::vector<Message> snapshot);
     std::shared_ptr<Session> readSession(const std::string& id, std::optional<ProviderSelection> selection,
         core::CancellationCheck cancelled = {}) const;
