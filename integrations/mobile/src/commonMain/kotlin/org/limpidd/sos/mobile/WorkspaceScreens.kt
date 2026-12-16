@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
@@ -190,10 +191,18 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
     val watch = state.info.flag("session_watch")
     var query by remember(state.endpoint) { mutableStateOf("") }
     val pins = endpoint?.pins.orEmpty()
-    var limit by remember(listing, query) { mutableIntStateOf(ConversationBatchSize) }
+    val tags = endpoint?.tags.orEmpty()
+    val availableTags = remember(listing.value, tags) {
+        if (tags.isEmpty()) emptyList() else listing.value?.sessions.orEmpty().asSequence()
+            .mapNotNull { tags[it.str("id")] }.flatten().distinct().sorted().toList()
+    }
+    var tagFilter by remember(listing) { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(availableTags) { tagFilter = tagFilter.intersect(availableTags) }
+    var limit by remember(listing, query, tagFilter) { mutableIntStateOf(ConversationBatchSize) }
     var page by remember(listing) { mutableStateOf<ConversationPage?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var editing by remember(listing, open) { mutableStateOf<Record?>(null) }
+    var tagging by remember(listing, open) { mutableStateOf<String?>(null) }
     var deleting by remember(listing, open) { mutableStateOf<Record?>(null) }
     var saving by remember(listing) { mutableStateOf(false) }
     // Overlap the request and indexing with the slide, but don't lay out new rows until it settles.
@@ -213,9 +222,9 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             }
         }
     }
-    // Keep the prepared page across close/open. Only a changed catalog, search or pin set invalidates it.
+    // Keep the prepared page across close/open until the catalog or selection changes.
     listing.value?.let { index ->
-        val selection = remember(index, query, pins) { index.Selection(query, pins) }
+        val selection = remember(index, query, pins, tags, tagFilter) { index.Selection(query, pins, tags, tagFilter) }
         if (open) LaunchedEffect(selection, limit) {
             val count = limit
             page = withContext(Dispatchers.Default) { selection.page(count) }
@@ -272,7 +281,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                     ConversationRow(item, activity.obj(id), current, current && busy, shared, pinned,
                         changing, shimmer, { select(item) },
                         { controller.setPinned(endpointUrl, id, !pinned) },
-                        { editing = item }, { deleting = item })
+                        { editing = item }, { tagging = id }, { deleting = item })
                 }
             }
             if (pinned.isNotEmpty()) {
@@ -283,7 +292,15 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             if (!state.connected) item { Muted("Connect a daemon to see conversations.") }
             else {
                 item(key = "search") {
-                    Field("Search conversations", query, { query = it }, modifier = Modifier.padding(bottom = 8.dp), search = true)
+                    Column(Modifier.padding(bottom = 8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TagFilter(availableTags, tagFilter) { tag ->
+                                tagFilter = if (tag in tagFilter) tagFilter - tag else tagFilter + tag
+                            }
+                            Field("Search conversations", query, { query = it }, search = true)
+                        }
+                        TagChips(tagFilter, "Remove filter") { tagFilter -= it }
+                    }
                 }
                 rows(others, false)
                 if (page?.hasMore == true) item(key = "more-conversations") {
@@ -292,9 +309,15 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                     Spacer(Modifier.height(1.dp))
                 }
                 if (page != null && pinned.isEmpty() && others.isEmpty()) item {
-                    Muted(if (query.isBlank()) "No saved conversations" else "No matching conversations")
+                    Muted(if (query.isBlank() && tagFilter.isEmpty()) "No saved conversations" else "No matching conversations")
                 }
             }
+        }
+    }
+    tagging?.let { id ->
+        TagEditor(tags[id].orEmpty(), { tagging = null }) {
+            controller.setTags(state.endpoint, id, it)
+            tagging = null
         }
     }
     editing?.let { item ->
@@ -314,10 +337,55 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 if (state.discussionId == id) controller.freshSession()
                 check(controller.state.value.endpoint == state.endpoint) { "Daemon changed. Try again." }
                 controller.ask("session.delete", "sessionId" to id)
-                controller.setPinned(state.endpoint, id, false)
+                controller.forgetConversation(state.endpoint, id)
             }
         }
     }
+}
+
+@Composable
+private fun TagFilter(available: List<String>, active: Set<String>, toggle: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton({ expanded = true }, Modifier.semantics { contentDescription = "Filter by tags" }, enabled = available.isNotEmpty()) {
+            ChatIcon.Tag.Draw(LocalContentColor.current, Modifier.size(20.dp))
+        }
+        DropdownMenu(expanded, { expanded = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
+            for (tag in available) DropdownMenuItem(
+                text = { Text(tag, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.semantics { selected = tag in active },
+                trailingIcon = { if (tag in active) ChatIcon.Check.Draw(LocalContentColor.current) },
+                onClick = { expanded = false; toggle(tag) })
+        }
+    }
+}
+
+@Composable
+private fun TagChips(tags: Set<String>, label: String, remove: (String) -> Unit) {
+    if (tags.isNotEmpty()) FlowActions {
+        for (tag in tags) InputChip(selected = true, onClick = { remove(tag) },
+            modifier = Modifier.semantics { contentDescription = "$label: $tag" },
+            label = { Text(tag, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            trailingIcon = { ChatIcon.Close.Draw(LocalContentColor.current) })
+    }
+}
+
+@Composable
+private fun TagEditor(initial: Set<String>, close: () -> Unit, save: (Set<String>) -> Unit) {
+    var tags by remember { mutableStateOf(initial) }
+    var pending by remember { mutableStateOf("") }
+    AlertDialog(onDismissRequest = close, title = { Text("Tags") }, text = {
+        Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field("Add tags", pending, { value ->
+                val start = value.indexOfLast(Char::isWhitespace) + 1
+                if (start > 0) tags += splitTags(value.take(start))
+                pending = value.drop(start)
+            }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
+            Muted("Press Space after each tag.")
+            TagChips(tags, "Remove tag") { tags -= it }
+        }
+    }, dismissButton = { TextButton(close) { Text("Cancel") } },
+        confirmButton = { Button({ save(tags + splitTags(pending)) }) { Text("Save") } })
 }
 
 @Composable
