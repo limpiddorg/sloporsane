@@ -67,6 +67,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     info.workspace = json.at("workspace").get<std::string>();
     info.executionWorkspace = json.at("execution_workspace").get<std::string>();
     info.configurationWorkspace = json.at("configuration_workspace").get<std::string>();
+    if (json.contains("workspace_visits")) json.at("workspace_visits").get_to(info.workspaceVisits);
     json.at("model").get_to(info.model);
     json.at("createdAt").get_to(info.createdAt);
     json.at("updatedAt").get_to(info.updatedAt);
@@ -135,18 +136,22 @@ void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {
     if (agentReady()) state.discussionAgent->setWorkspaceHandler(workspaceHandler);
 }
 
-asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root) {
+asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root,
+    bool replacingSource) {
     if (!state.info.discussionId.empty() || !state.info.activeImplementationId.empty() || !state.info.executionWorkspace.empty())
         throw std::logic_error("Close the active Implement before switching worktrees");
     const auto previous = state.info;
     if (!std::filesystem::is_directory(workspace)) throw std::runtime_error("Worktree destination is unavailable");
     const auto oldRoot = permissionRoot;
-    auto job = std::async(std::launch::async, [files = turnFiles, workspace, root] {
-        if (files) files->switchWorkspace(workspace, root);
-    });
-    co_await awaitFuture(job);
-    job.get();
-    if (state.info.configurationWorkspace.empty()) state.info.configurationWorkspace = state.info.workspace;
+    if (turnFiles) {
+        auto job = std::async(std::launch::async, [files = turnFiles, workspace, root] { files->switchWorkspace(workspace, root); });
+        co_await awaitFuture(job);
+        job.get();
+    }
+    state.info.workspaceVisits[previous.workspace.string()] = now();
+    state.info.workspaceVisits[workspace.string()] = now();
+    if (replacingSource) state.info.configurationWorkspace = workspace;
+    else if (state.info.configurationWorkspace.empty()) state.info.configurationWorkspace = state.info.workspace;
     state.info.workspace = workspace;
     permissionRoot = root;
     preparedTurn.reset();
@@ -163,7 +168,8 @@ asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& work
         std::rethrow_exception(failure);
     }
     // The running worktree tool adopts its context on the worker; the UI is idle.
-    if (!executing && agentReady()) state.discussionAgent->switchWorkspace(workspace, root);
+    if (replacingSource) state.discussionAgent.reset();
+    else if (!executing && agentReady()) state.discussionAgent->switchWorkspace(workspace, root);
 }
 void Session::rename(const std::string& title) {
     if (!state.info.discussionId.empty()) throw std::logic_error("Rename the parent discussion instead");

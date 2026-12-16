@@ -4,6 +4,8 @@ from textual import events, on
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Static
 from .dialog_screen import DialogScreen
+from .config import MISC_MD, TITLE_MD
+from rich.text import Text
 
 
 class DeleteScreen(DialogScreen):
@@ -26,7 +28,7 @@ class DeleteScreen(DialogScreen):
 
     def compose(self):
         with Vertical(classes="popup-dialog"):
-            yield Static(f"Delete {self.kind}", classes="popup-heading")
+            yield Static(getattr(self, 'heading', f"Delete {self.kind}"), classes="popup-heading")
             for line in self.lines:
                 yield Static(line, markup=False)
             with Horizontal(id=f"{self.kind}-delete-actions"):
@@ -56,5 +58,39 @@ class DeleteScreen(DialogScreen):
 
 
 class WorktreeDeleteScreen(DeleteScreen):
-    def __init__(self, entry):
-        super().__init__("worktree", "Branch: " + entry.get("branch", "detached").removeprefix("refs/heads/"), entry["path"])
+    DEFAULT_CSS = 'WorktreeDeleteScreen .popup-dialog { overflow-y: auto; }'
+
+    def __init__(self, plan, size, warning):
+        targets = plan['targets']
+        moving = [c for c in plan['conversations'] if not c['remove']]
+        removing = [c for c in plan['conversations'] if c['remove']]
+        def branch(item):
+            return item.get('branch', 'detached').removeprefix('refs/heads/')
+        def conversation(item):
+            return Text.assemble((item['title'], MISC_MD), ('  Current' if item['current'] else '', TITLE_MD))
+        lines = []
+        if warning:
+            self.heading = 'Confirm permanent deletion'
+            dirty = [item for item in targets if item['dirty']]
+            if dirty:
+                lines.append(Text('Uncommitted changes will be permanently lost:', TITLE_MD))
+                lines.extend(f"{branch(item)} · {item['path']}" for item in dirty)
+            if removing:
+                lines.append(Text('Active Implement: these conversations and their implementation history will be permanently deleted:', TITLE_MD))
+        else:
+            self.heading = f"Delete {len(targets)} worktree{'s' if len(targets) != 1 else ''}?"
+            if plan.get('changed'):
+                lines.append(Text('The selection changed. Review the updated list.', TITLE_MD))
+            lines.append(f"{size([item['path'] for item in targets])} on disk. Git branches will be kept.")
+            for item in targets:
+                lines.extend([f"{branch(item)} · {size([item['path']])}", item['path']])
+            if moving:
+                primary = plan['primary']
+                lines.append(f"Move {len(moving)} to Primary · {branch(primary)} · {primary['path']}")
+                lines.extend(map(conversation, moving))
+            if removing:
+                lines.append('Delete conversations with active implementations:')
+        lines.extend(map(conversation, removing))
+        if any(c['running'] for c in plan['conversations']):
+            lines.append(Text('Running tasks in affected conversations will be stopped.', TITLE_MD))
+        super().__init__('worktree', *lines)

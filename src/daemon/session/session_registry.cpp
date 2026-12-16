@@ -1,5 +1,6 @@
 #include "session_registry.hpp"
 #include "agent_worktree.hpp"
+#include "implementation_worktree.hpp"
 #include "../integration/integration.hpp"
 #include "../prompts.hpp"
 #include "../transport/await_future.hpp"
@@ -222,6 +223,7 @@ std::shared_ptr<Session> SessionRegistry::createImplementation(Session& discussi
 }
 
 std::shared_ptr<Session> SessionRegistry::createJournal(SessionInfo info, std::vector<Message> snapshot) {
+    requireWorkspaceAvailable(info.workspace);
     info.createdAt = info.updatedAt = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     fs::path path;
@@ -344,7 +346,7 @@ std::string SessionRegistry::renameSession(const std::string& id, std::string ti
     return title;
 }
 
-void SessionRegistry::deleteSession(const std::string& id) {
+void SessionRegistry::deleteSession(const std::string& id, bool closeImplementation) {
     const auto closedSession = [this](const std::string& key) {
         if (!validId(key)) throw std::invalid_argument("Invalid session id");
         requireCheckoutIdle(key);
@@ -357,10 +359,16 @@ void SessionRegistry::deleteSession(const std::string& id) {
         return inspect(key);
     };
     const auto discussion = closedSession(id);
+    if (!closeImplementation) requireWorkspaceAvailable(discussion.workspace);
     if (!discussion.discussionId.empty()) throw std::logic_error("Delete the parent discussion instead");
     // Validate the entire family before removing anything. Forks are independent discussions.
     for (const auto& branch : discussion.implementationIds)
         if (closedSession(branch).discussionId != id) throw std::logic_error("Unrelated implementation");
+    if (closeImplementation && !discussion.activeImplementationId.empty()) {
+        const auto& activeId = discussion.activeImplementationId;
+        if (closedSession(activeId).discussionId != id) throw std::logic_error("Unrelated implementation");
+        if (fs::exists(directory / activeId / "worktree.sqlite")) ImplementationWorktree(directory / activeId).close();
+    }
     for (const auto& branch : discussion.implementationIds) fs::remove_all(directory / branch);
     fs::remove_all(directory / id);
     SessionJournal::invalidateCatalog();
@@ -383,7 +391,41 @@ void SessionRegistry::beginWorktreeDeletion(const fs::path& path) {
         if (AgentWorktree::containsWorkspace(target, workspace))
             throw std::logic_error("Worktree is opened in a session and cannot be deleted");
     }
+    // Legacy clients cannot confirm conversation relocation or data loss.
+    for (const auto& saved : list(true))
+        if (AgentWorktree::containsWorkspace(target, saved.workspace))
+            throw std::logic_error("Review affected conversations in the worktree manager before deleting");
     deletingWorktrees.insert(target);
+}
+
+void SessionRegistry::reserveWorktrees(const std::vector<std::string>& paths) {
+    for (const auto& path : paths) requireWorkspaceAvailable(path);
+    deletingWorktrees.insert(paths.begin(), paths.end());
+}
+
+std::vector<std::shared_ptr<Integration>> SessionRegistry::workspaceClients() const {
+    std::vector<std::shared_ptr<Integration>> clients;
+    for (const auto& [key, client] : executions) clients.push_back(client);
+    return clients;
+}
+
+asio::awaitable<void> SessionRegistry::moveDiscussion(const std::string& id, const fs::path& destination) {
+    requireCheckoutIdle(id);
+    if (loading.contains(id)) throw std::logic_error("Session is loading; retry shortly");
+    auto live = active[id].lock();
+    if (!live) {
+        // Do not resume a closed conversation or replay interrupted work.
+        auto journal = std::make_shared<SessionJournal>(directory / id);
+        live = std::make_shared<Session>(inspect(id), directory / id, factory, std::move(journal));
+    }
+    if (live->isExecuting()) throw std::logic_error("Conversation is still running");
+    // Keep the original skills and MCP source unless the user is deleting it.
+    const auto source = live->getInfo().configurationDirectory();
+    const bool replacingSource = std::ranges::any_of(deletingWorktrees, [&](const auto& tree) {
+        return AgentWorktree::containsWorkspace(tree, source);
+    });
+    co_await live->switchWorkspace(destination, destination, replacingSource);
+    publishSessionActivity(true);
 }
 
 void SessionRegistry::endWorktreeDeletion(const fs::path& path) { deletingWorktrees.erase(path); }
@@ -419,10 +461,15 @@ std::string SessionRegistry::catalogVersion() const {
     return catalogId + ":" + std::to_string(SessionJournal::catalogRevision());
 }
 
-std::vector<SessionInfo> SessionRegistry::list() const {
+std::vector<SessionInfo> SessionRegistry::list(bool authoritative) const {
     std::vector<SessionInfo> result;
     for (const auto& entry : fs::directory_iterator(directory)) {
         if (!entry.is_directory() || !validId(entry.path().filename().string())) continue;
+        // info.json is best-effort and can lag a committed workspace change.
+        if (authoritative) {
+            result.push_back(inspect(entry.path().filename().string()));
+            continue;
+        }
         try { result.push_back(readInfo(entry.path() / "info.json")); }
         catch (const std::exception&) {
             if (!fs::exists(entry.path() / "session.sqlite")) throw;
@@ -481,6 +528,7 @@ std::chrono::milliseconds SessionRegistry::sendWait(const std::string& family,
 std::shared_ptr<SessionRegistry::Attachment> SessionRegistry::claimAttachment(const std::string& sessionId,
     const std::shared_ptr<Attachment>& current, const std::string& integrationKind) {
     const auto info = inspect(sessionId);
+    requireWorkspaceAvailable(info.workspace);
     const auto& family = info.discussionId.empty() ? info.id : info.discussionId;
     std::erase_if(attachments, [](const auto& value) { return value.second.expired(); });
     auto& slot = attachments[family];

@@ -7,6 +7,7 @@
 #include "../providers/provider_selection.hpp"
 #include <cstdint>
 #include <filesystem>
+#include <map>
 
 struct TerminalOpening {
     std::string terminalSessionId;
@@ -52,6 +53,7 @@ struct SessionInfo {
     std::filesystem::path executionWorkspace;
     std::filesystem::path configurationWorkspace;
     std::optional<TurnRecovery> recovery;
+    std::map<std::string, std::uint64_t> workspaceVisits;
     std::filesystem::path configurationDirectory() const { return configurationWorkspace.empty() ? workspace : configurationWorkspace; }
     std::filesystem::path executionDirectory() const { return executionWorkspace.empty() ? workspace : executionWorkspace; }
 };

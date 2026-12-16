@@ -84,7 +84,7 @@ class MobileUiTest {
 
     @Test
     fun opensOnAnEmptyChatAndNewReturnsToIt() {
-        compose.onNodeWithText("Build together, step by step.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("SOS").assertIsDisplayed()
         compose.onNodeWithContentDescription("Context usage unavailable").assertIsDisplayed()
         compose.onNodeWithText("Message SOS").assertIsDisplayed()
         compose.onNodeWithContentDescription("Composer tools").assertIsDisplayed()
@@ -102,7 +102,7 @@ class MobileUiTest {
         compose.onNodeWithText("Daemon", substring = false).assertIsDisplayed()
         compose.onNodeWithText("Conversations").assertIsDisplayed()
         compose.onNodeWithText("New chat").performClick()
-        compose.onNodeWithText("Build together, step by step.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("SOS").assertIsDisplayed()
     }
 
     @Test
@@ -202,7 +202,7 @@ class MobileUiTest {
         compose.onNodeWithText("Disconnect").assertIsDisplayed()
     }
 
-    private fun showDiscussion(state: MobileState) {
+    private fun showDiscussion(state: MobileState, onFolders: () -> Unit = {}) {
         val activity = compose.activity
         compose.runOnIdle {
             val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
@@ -211,7 +211,7 @@ class MobileUiTest {
                 MaterialTheme(colorScheme = SosColors) {
                     DiscussionScreen(state, controller, command = { false }, onParent = {}, onSide = {}, onPickSkills = {},
                         onConnect = {}, onSessions = {}, incomingSkill = "", consumeSkill = {}, locate = null, consumeLocate = {},
-                        currentDraft = { live.value.draft })
+                        currentDraft = { live.value.draft }, onFolders = onFolders)
                 }
             }
         }
@@ -379,8 +379,9 @@ class MobileUiTest {
             obj("id" to "history-$index", "role" to "assistant",
                 "content" to listOf(obj("type" to "text", "text" to "History message $index")))
         }
+        var explorerOpened = false
         showDiscussion(MobileState(Endpoints(), connected = true, session = obj("id" to "fixture-discussion", "workspace" to "/previous-worktree"),
-            info = obj("workspace" to workspace), records = records, page = obj("total" to 60, "hasOlder" to true)))
+            info = obj("workspace" to workspace), records = records, page = obj("total" to 60, "hasOlder" to true))) { explorerOpened = true }
         val arrow = compose.onNodeWithContentDescription("Jump to latest messages")
         val path = compose.onNodeWithText(workspace)
         compose.onNodeWithText("History message 30").assertIsDisplayed()
@@ -392,8 +393,8 @@ class MobileUiTest {
         compose.onNodeWithText("Earlier messages").assertIsDisplayed()
         compose.onNodeWithText("Jump in history").assertDoesNotExist()
         path.assertIsDisplayed().performClick()
-        compose.onNodeWithText("Workspace path").assertIsDisplayed()
-        compose.onNodeWithText("Done").performClick()
+        compose.runOnIdle { assertTrue(explorerOpened) }
+        compose.onNodeWithContentDescription("SOS").assertDoesNotExist()
         arrow.assertIsDisplayed().performClick()
         compose.onNodeWithText("History message 30").assertIsDisplayed()
         arrow.assertDoesNotExist()

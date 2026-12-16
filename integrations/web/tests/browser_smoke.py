@@ -104,7 +104,7 @@ async def smoke(executable, *, native_only=False, image=None):
                         page.on('websocket', lambda ws: ws.on('framesent', lambda data: sent.append(json.loads(data))))
                         await page.goto(url)
                         await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled(timeout=20000)
-                        await expect(page.locator('.home-intro')).to_have_text('Build together, step by step.')
+                        await expect(page.locator('.home-intro img')).to_be_visible()
                         await expect(page.locator('.home-mark')).to_have_count(0)
                         for label in ('Discussion', 'Older messages', 'Newer messages', 'Latest', 'Refresh sessions'):
                             await expect(page.get_by_role('button', name=label, exact=True)).to_have_count(0)
@@ -124,7 +124,7 @@ async def smoke(executable, *, native_only=False, image=None):
                         await expect(mode_selector).to_have_text('Slop')
                         await expect(mode_selector).to_have_css('background-color', 'rgb(245, 29, 83)')
                         await expect(mode_selector).to_be_focused()
-                        await expect(page.locator('.home-intro')).to_have_text('Describe it. Let SOS build.')
+                        await expect(page.locator('.home-intro img')).to_be_visible()
                         await expect(page.get_by_role('menu', name='Mode', exact=True)).to_have_count(0)
                         await page.screenshot(path=str(artifacts / 'standalone-mode-toggle.png'), full_page=True)
                         await mode_selector.press('Space')

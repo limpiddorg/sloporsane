@@ -599,7 +599,7 @@ async def check_screens(page, url, artifacts):
 
     await select('Home · Sane / Slop')
     await page.get_by_role('switch', name='Slop mode', exact=True).click()
-    await expect(page.locator('.home-intro')).to_have_text('Describe it. Let SOS build.')
+    await expect(page.locator('.home-intro img')).to_be_visible()
     await page.get_by_label('Discussion draft', exact=True).fill('Keep this preview draft')
     await page.get_by_role('button', name='Send', exact=True).click()
     await expect(page.get_by_role('alert')).to_contain_text('Preview only. No action was executed')

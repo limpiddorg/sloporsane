@@ -89,6 +89,13 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                     await self.emit({'type': 'mode.updated', 'requestId': request_id, 'mode': request['mode']}, writer)
                 elif kind == 'worktree.list':
                     await self.emit({'type': 'worktree.listed', 'requestId': request_id, 'worktrees': self.worktrees}, writer)
+                elif kind == 'workspace.info':
+                    await self.emit({'type': kind, 'requestId': request_id, 'workspace': '/projects/main', 'repository': 'main', 'branch': 'main'}, writer)
+                elif kind == 'workspace.browse':
+                    await self.emit({'type': 'workspace.entries', 'requestId': request_id, 'path': request['path'],
+                                     'parent': '/projects', 'folders': ['docs'], 'files': ['README.md']}, writer)
+                elif kind == 'worktree.sizes':
+                    await self.emit({'type': kind, 'requestId': request_id, 'sizes': {}}, writer)
                 elif kind == 'worktree.switch':
                     await self.emit({'type': 'worktree.switched', 'requestId': request_id,
                                      'info': {'workspace': request['path']}}, writer)
@@ -998,7 +1005,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(usage).to_have_text('171 658 / 280 000 [61%]')
         await expect(usage).to_be_disabled()
         await expect(usage.locator('strong')).to_have_text('[61%]')
-        button = self.page.locator('.chat-composer + .chat-workspace')
+        button = self.page.locator('.chat-composer + .workspace-controls .chat-workspace').first
         await expect(button).to_have_attribute('title', path)
         await expect(button).to_contain_text('...')
         label = await button.inner_text()
@@ -1130,22 +1137,28 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_composer_workspace_opens_picker_and_selects_a_worktree(self):
         page = self.page
         root, target = '/projects/main', '/projects/worktree'
-        self.worktrees = [{'path': root, 'current': True}, {'path': target}]
+        self.worktrees = [{'path': root, 'current': True, 'primary': True}, {'path': target, 'branch': 'sos/test'}]
         await self.emit({'type': 'execution.completed', 'info': {'workspace': root}})
         workspace = page.get_by_role('button', name=f'Choose workspace: {root}', exact=True)
         dialog = page.get_by_role('dialog', name='Worktrees', exact=True)
-        select = dialog.get_by_role('button', name='Select', exact=True)
+        select = dialog.get_by_role('button', name='sos/test', exact=False)
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Keep this draft')
         await workspace.press('Enter')
+        folders = page.get_by_role('dialog', name='Choose workspace')
+        await expect(folders.get_by_role('button', name='README.md')).to_be_disabled()
+        await folders.get_by_role('button', name='docs').click()
+        await expect(folders.get_by_label('Folder path')).to_have_value(root + '/docs')
+        await folders.get_by_role('button', name='Cancel').click()
+        git = page.get_by_role('button', name='Open worktrees: main · main')
+        await git.click()
         await expect(select).to_be_disabled()
         await dialog.get_by_role('button', name='Close', exact=True).click()
-        await expect(workspace).to_be_focused()
+        await expect(git).to_be_focused()
         mode = page.get_by_role('switch', name='Slop mode', exact=True)
         await mode.click()
         await expect(mode).to_be_checked()
-        await workspace.click()
-        await dialog.get_by_label('Worktrees', exact=True).select_option(target)
+        await git.click()
         await select.click()
         await expect(dialog).to_have_count(0)
         await expect(page.get_by_role('button', name=f'Choose workspace: {target}', exact=True)).to_be_enabled()

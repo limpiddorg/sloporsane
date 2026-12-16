@@ -1727,6 +1727,8 @@ class SosApp(App[None]):
                 return
         worktree_screen = self.worktree_requests.pop(event.get("requestId", ""), None)
         if worktree_screen is not None:
+            if kind == "worktree.deleted" and event.get("info"):
+                self.handle_event({"type": "session.updated", "info": event["info"]}, publish_status=False)
             if kind == "worktree.switched":
                 self.session_id = event.get("sessionId", self.session_id)
                 self.handle_event({"type": "session.updated", "info": event["info"]}, publish_status=False)
@@ -1791,7 +1793,7 @@ class SosApp(App[None]):
             if self.permission_card is not None and self.permission_card.permission_id == event["permissionId"]:
                 self.clear_permission_card()
             return
-        if kind == "session.reset" and event.get("requestId") == self.new_request:
+        if kind == "session.reset" and (not event.get("requestId") or event.get("requestId") == self.new_request):
             self.reset_session(event)
             return
         if kind == "session.renamed" and "requestId" not in event:
@@ -2348,9 +2350,6 @@ class SosApp(App[None]):
         if await self.open_settings_command(command, entry):
             return
         if command == "/worktree":
-            if self.busy:
-                await self.show_input_error("Wait for the current execution to finish before using /worktree.", warning=True)
-                return
             if self.worktree_screen is None:
                 entry.text = ""
                 self.worktree_screen = WorktreeScreen()
@@ -2562,6 +2561,8 @@ class SosApp(App[None]):
         self.request_number += 1
         request_id = str(self.request_number)
         self.worktree_requests[request_id] = event.screen
+        if event.payload['type'] == 'worktree.sizes':
+            event.screen.size_request = request_id
         try:
             await self.client.send({**event.payload, "requestId": request_id})
         except (OSError, ValueError) as error:

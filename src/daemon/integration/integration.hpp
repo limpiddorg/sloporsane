@@ -62,6 +62,9 @@ struct IntegrationRequest {
     std::string branchId;
     std::string objectiveId;
     std::string worktreeName, worktreePath;
+    std::vector<std::string> worktreePaths;
+    std::string confirmation;
+    bool acceptLoss = false;
     std::vector<Image> images;
     bool hasImages = false;
     std::string workspace;
@@ -117,6 +120,8 @@ public:
 private:
     struct Disconnected {};
     struct SessionsChanged {};
+    struct WorkspaceChanged { bool reset; };
+    struct WorktreeSizes { std::weak_ptr<IntegrationPeer> source; nlohmann::json reply; };
     struct Reattach { std::weak_ptr<IntegrationPeer> source; IntegrationRequest request; bool live; };
     struct Ping { std::weak_ptr<IntegrationPeer> source; };
     struct McpRestored { std::vector<std::string> errors; bool hasServers = false; };
@@ -138,7 +143,12 @@ private:
         nlohmann::json arguments;
         std::shared_ptr<std::promise<nlohmann::json>> result;
     };
-    using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach>;
+    using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, WorkspaceChanged, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, WorktreeSizes>;
+    bool dispatching = false;
+    asio::awaitable<nlohmann::json> workspaceBrowser(const IntegrationRequest& request);
+    void measureWorktrees(const std::string& requestId);
+    asio::awaitable<nlohmann::json> manageDeletion(const IntegrationRequest& request);
+    void collectImpact(nlohmann::json& plan, const std::vector<std::string>& paths) const;
     asio::awaitable<nlohmann::json> handleWorkspace(const WorkspaceRequest& request);
     asio::awaitable<nlohmann::json> workspaceFile(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> autoPlan(const IntegrationRequest& request);
@@ -244,7 +254,7 @@ private:
         std::chrono::steady_clock::time_point startedAt) const;
     bool consumePreparationCancellation();
     void requireIdleSession() const;
-    asio::awaitable<void> stopExecution();
+    asio::awaitable<void> stopExecution(bool drainBtw = false);
     void saveSession();
     nlohmann::json listSessions(const IntegrationPeer& destination) const;
     void detachSession();

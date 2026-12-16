@@ -2,6 +2,10 @@
 
 package org.limpidd.sos.mobile
 
+import org.limpidd.sos.mobile.resources.Res
+import org.limpidd.sos.mobile.resources.logo_white
+import org.jetbrains.compose.resources.painterResource
+
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.CubicBezierEasing
@@ -75,6 +79,7 @@ internal fun DiscussionScreen(
     animateWaves: Boolean = true,
     waveAtlas: WaveAtlas = rememberWaveAtlas(),
     onWorktrees: () -> Unit = {},
+    onFolders: () -> Unit = {},
     modeModifier: Modifier = Modifier,
     currentDraft: () -> Draft = { state.draft },
     currentRecords: () -> List<Record> = { state.records },
@@ -127,7 +132,7 @@ internal fun DiscussionScreen(
     }
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
     val extras = if (state.queued != null || state.uncertainSend) 1 else 0
-    val emptyChat = state.sessionId.isEmpty() && state.unavailableSession.isEmpty() && !state.implementationView &&
+    val emptyChat = state.unavailableSession.isEmpty() && !state.implementationView &&
         !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
     val endIndex = 1 + rows.size + extras + if (liveCompaction) 1 else 0
     // Measure the last viewport straight away instead of composing the oldest messages and then jumping.
@@ -210,8 +215,7 @@ internal fun DiscussionScreen(
                     val older = state.page.flag("hasOlder")
                     if (emptyChat) Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(if (state.mode == "slop") "Describe it. Let SOS build." else "Build together, step by step.",
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Normal), textAlign = TextAlign.Center)
+                            androidx.compose.foundation.Image(painterResource(Res.drawable.logo_white), "SOS", Modifier.size(135.dp), alpha = .17f)
                             if (reconnect) Muted("Open the menu to connect a daemon.")
                         }
                     } else if (reconnect || older || state.unavailableSession.isNotEmpty() || state.implementationView ||
@@ -360,7 +364,7 @@ internal fun DiscussionScreen(
                 })
                 if (prompt == null && state.unavailableSession.isEmpty()) {
                     val workspace = state.info.str("workspace").ifEmpty { state.session.str("workspace") }
-                    if (workspace.isNotEmpty()) WorkspacePath(workspace, state.sessionReady && !state.busy && !state.implementationView, onWorktrees)
+                    if (workspace.isNotEmpty()) WorkspacePath(workspace, state, controller, onFolders, onWorktrees)
                 }
             }
         }
@@ -394,24 +398,29 @@ private fun TurnButton(icon: ChatIcon, label: String, enabled: Boolean, action: 
 }
 
 @Composable
-private fun WorkspacePath(path: String, canSwitch: Boolean, onWorktrees: () -> Unit) {
-    var showFullPath by remember(path) { mutableStateOf(false) }
-    Row(Modifier.padding(horizontal = 16.dp)
-        .clickable(role = Role.Button, onClickLabel = "Show full workspace path") { showFullPath = true }
-        .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        val color = MaterialTheme.colorScheme.onSurfaceVariant
-        ChatIcon.Folder.Draw(color, Modifier.size(15.dp))
-        LeadingEllipsisText(path, Modifier.weight(1f, fill = false),
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = color)
+private fun WorkspacePath(path: String, state: MobileState, controller: MobileController, onFolders: () -> Unit, onWorktrees: () -> Unit) {
+    val git = remember(path, state.endpoint) { LoadState<Record>() }
+    LaunchedEffect(git, state.sessionReady, state.busy) {
+        if (state.sessionReady && !state.busy) git.run { controller.ask("workspace.info") }
     }
-    if (showFullPath) AlertDialog(onDismissRequest = { showFullPath = false }, title = { Text("Workspace path") }, text = {
-        Column(Modifier.heightIn(max = 360.dp).verticalScrollCompat()) {
-            SelectionContainer { Text(path) }
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    val style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.weight(1f).clickable(enabled = state.sessionReady && !state.busy && !state.implementationView,
+            role = Role.Button, onClickLabel = "Choose workspace", onClick = onFolders).heightIn(min = 44.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            ChatIcon.Folder.Draw(color, Modifier.size(15.dp))
+            LeadingEllipsisText(path, Modifier.weight(1f), style = style, color = color)
         }
-    }, confirmButton = {
-        TextButton(onClick = { showFullPath = false; onWorktrees() }, enabled = canSwitch) { Text("Choose workspace") }
-    }, dismissButton = { TextButton(onClick = { showFullPath = false }) { Text("Done") } })
+        git.value?.takeIf { it.str("workspace") == path && it.str("branch").isNotEmpty() }?.let { repo ->
+            Row(Modifier.weight(1.2f).clickable(enabled = state.sessionReady && !state.archive, role = Role.Button,
+                onClickLabel = "Open worktrees", onClick = onWorktrees).heightIn(min = 44.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End)) {
+                ChatIcon.Branch.Draw(color, Modifier.size(15.dp))
+                LeadingEllipsisText("${repo.str("repository")} · ${repo.branchLabel()}", Modifier.weight(1f, fill = false), style = style, color = color)
+            }
+        }
+    }
 }
 
 @Composable

@@ -41,8 +41,8 @@ public:
     asio::awaitable<std::string> previewAsync(const std::string& id, core::CancellationCheck cancelled = {});
     SessionInfo inspect(const std::string& id) const;
     std::string renameSession(const std::string& id, std::string title, Session* current);
-    void deleteSession(const std::string& id);
-    std::vector<SessionInfo> list() const;
+    void deleteSession(const std::string& id, bool closeImplementation = false);
+    std::vector<SessionInfo> list(bool authoritative = false) const;
     std::string catalogVersion() const;
     void retainExecution(std::shared_ptr<Integration> context);
     void releaseExecution(const Integration* context);
@@ -64,6 +64,9 @@ public:
     std::vector<std::filesystem::path> openedWorkspaces() const;
     void requireWorkspaceAvailable(const std::filesystem::path& workspace) const;
     void beginWorktreeDeletion(const std::filesystem::path& path);
+    void reserveWorktrees(const std::vector<std::string>& paths);
+    std::vector<std::shared_ptr<Integration>> workspaceClients() const;
+    asio::awaitable<void> moveDiscussion(const std::string& id, const std::filesystem::path& destination);
     void endWorktreeDeletion(const std::filesystem::path& path);
     std::string lastUserMessage(const std::string& id, core::CancellationCheck cancelled = {}) const;
 

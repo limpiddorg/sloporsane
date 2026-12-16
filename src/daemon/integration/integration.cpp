@@ -356,6 +356,8 @@ void Integration::subscribe() {
 
 asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& request) {
     using nlohmann::json;
+    if (request.type != "execution.cancel" && request.type != "mcp.cancel")
+        registry.requireWorkspaceAvailable(currentWorkspace());
     if (request.type == "permissions.invalid") throw std::invalid_argument("Invalid AI Check settings; check the configuration fields and version");
     if (request.type == "bash_prompt.invalid") throw std::invalid_argument("Invalid Bash prompt reply");
     if (request.invalidMcp) throw std::invalid_argument("Invalid MCP request; check the configuration fields");
@@ -366,13 +368,20 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.type.starts_with("btw.")) co_return co_await handleBtw(request);
     if (request.blockedBySummary) throw std::logic_error("Wait for summary generation to finish");
     if (request.type == "workspace.file") co_return co_await workspaceFile(request);
-    if (request.type.starts_with("worktree.")) {
-        if ((session && session->isExecuting()) || preparingCancellation)
+    if (request.type == "worktree.sizes") {
+        measureWorktrees(request.requestId);
+        co_return nullptr;
+    }
+    if (request.type == "workspace.info" || request.type == "workspace.browse" || request.type == "workspace.mkdir")
+        co_return co_await workspaceBrowser(request);
+    if (request.type == "worktree.preview" || request.type == "worktree.remove") co_return co_await manageDeletion(request);
+    if (request.type.starts_with("worktree.") || request.type == "workspace.switch") {
+        if (request.type != "worktree.list" && ((session && session->isExecuting()) || preparingCancellation))
             throw std::logic_error("Wait for the current execution to finish before using worktrees");
         auto result = std::make_shared<std::promise<json>>();
         auto future = result->get_future();
-        const auto action = request.type.substr(9);
-        if (action != "list" && peer->mode != ExecutionMode::SLOP)
+        const auto action = request.type == "workspace.switch" ? "switch_directory" : request.type.substr(9);
+        if (action != "list" && action != "switch_directory" && peer->mode != ExecutionMode::SLOP)
             throw std::logic_error("Use the native worktree tool to create or switch in Sane; the picker requires Slop");
         if (action != "list") permissions->setMode(peer->mode);
         co_await handleWorkspace(WorkspaceRequest{{{"action", action}, {"name", request.worktreeName}, {"path", request.worktreePath}}, result});
@@ -617,15 +626,14 @@ void Integration::requireIdleSession() const {
     if (session && implementationRun && runSessionId == session->getInfo().id && implementationRun->status == "running")
         throw std::logic_error("Cancel implementation construction before switching sessions or providers");
 }
-asio::awaitable<void> Integration::stopExecution() {
+asio::awaitable<void> Integration::stopExecution(bool drainBtw) {
     if (!session || !session->isExecuting()) {
         if (implementationStopping && implementationRun && implementationRun->status == "running")
             implementationRun->stop("Implementation interrupted before the next substep");
-        co_return;
-    }
-    session->cancel();
+        if (!drainBtw || btwRuns.empty()) co_return;
+    } else session->cancel();
     std::deque<Event> deferred;
-    while (session->isExecuting()) {
+    while ((session && session->isExecuting()) || (drainBtw && !btwRuns.empty())) {
         auto event = co_await events->receive();
         if (std::holds_alternative<IntegrationRequest>(event)) deferred.push_back(std::move(event));
         else co_await sendReply(co_await dispatch(event));
@@ -730,6 +738,7 @@ asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequ
     // Join the existing mailbox instead of loading a second Session or replacing
     // its event handlers. History and subsequent events then share one ordering.
     if (auto target = fresh ? nullptr : registry.sessionExecution(request.sessionId, this)) {
+        registry.requireWorkspaceAvailable(target->currentWorkspace());
         if (target->replacingView) throw std::logic_error("Session is switching views. Try again shortly.");
         checkView(*target);
         auto lease = target->attachment ? target->attachment : registry.claimAttachment(request.sessionId, {}, peer->kind);
@@ -1583,6 +1592,15 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
     // Agent events must still be drained and persisted after disconnect.
     if (const auto* agent = std::get_if<AgentUpdate>(&event)) co_return co_await recordAgentEvent(*agent);
     if (closing) co_return nullptr;
+    if (auto* measured = std::get_if<WorktreeSizes>(&event)) {
+        if (auto client = measured->source.lock()) co_await sendTo(client, std::move(measured->reply));
+        co_return nullptr;
+    }
+    if (const auto* change = std::get_if<WorkspaceChanged>(&event)) {
+        for (const auto clients = peers; const auto& client : clients)
+            co_await sendTo(client, {{"type", change->reset ? "session.reset" : "session.updated"}, {"workspace", currentWorkspace().string()}});
+        co_return nullptr;
+    }
     if (auto* restored = std::get_if<McpRestored>(&event)) {
         mcpRestoring = false;
         if (!restored->hasServers && restored->errors.empty()) co_return nullptr;
@@ -1768,7 +1786,12 @@ asio::awaitable<void> Integration::run(std::optional<SessionRegistry::Interrupte
     while (!peers.empty() || (session && session->isExecuting()) || !btwRuns.empty() || !events->empty()) {
         auto event = co_await events->receive();
         if (!peer && !peers.empty() && !peers.front()->joining) peer = peers.front();
-        auto reply = co_await dispatch(event);
+        nlohmann::json reply;
+        {
+            dispatching = true;
+            struct Reset { bool& flag; ~Reset() { flag = false; } } reset{dispatching};
+            reply = co_await dispatch(event);
+        }
         registry.publishSessionActivity();
         co_await sendReply(std::move(reply));
     }
