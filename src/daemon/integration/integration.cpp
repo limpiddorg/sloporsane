@@ -372,25 +372,25 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.type.starts_with("btw.")) co_return co_await handleBtw(request);
     if (request.blockedBySummary) throw std::logic_error("Wait for summary generation to finish");
     if (request.type == "workspace.file") co_return co_await workspaceFile(request);
-    if (request.type == "worktree.sizes") {
-        measureWorktrees(request.requestId);
+    if (request.type == "worktree.sizes" || request.type == "worktree.preview" || request.type == "worktree.list") {
+        readWorktrees(request);
         co_return nullptr;
     }
     if (request.type == "workspace.info" || request.type == "workspace.browse" || request.type == "workspace.mkdir")
         co_return co_await workspaceBrowser(request);
-    if (request.type == "worktree.preview" || request.type == "worktree.remove") co_return co_await manageDeletion(request);
+    if (request.type == "worktree.remove") co_return co_await manageDeletion(request, peer);
     if (request.type.starts_with("worktree.") || request.type == "workspace.switch") {
-        if (request.type != "worktree.list" && ((session && session->isExecuting()) || preparingCancellation))
+        if ((session && session->isExecuting()) || preparingCancellation)
             throw std::logic_error("Wait for the current execution to finish before using worktrees");
         auto result = std::make_shared<std::promise<json>>();
         auto future = result->get_future();
         const auto action = request.type == "workspace.switch" ? "switch_directory" : request.type.substr(9);
-        if (action != "list" && action != "switch_directory" && peer->mode != ExecutionMode::SLOP)
+        if (action != "switch_directory" && peer->mode != ExecutionMode::SLOP)
             throw std::logic_error("Use the native worktree tool to create or switch in Sane; the picker requires Slop");
-        if (action != "list") permissions->setMode(peer->mode);
+        permissions->setMode(peer->mode);
         co_await handleWorkspace(WorkspaceRequest{{{"action", action}, {"name", request.worktreeName}, {"path", request.worktreePath}}, result});
         auto output = future.get();
-        output["type"] = action == "list" ? "worktree.listed" : action == "delete" ? "worktree.deleted" : "worktree.switched";
+        output["type"] = action == "delete" ? "worktree.deleted" : "worktree.switched";
         output["requestId"] = request.requestId;
         output["info"] = runtimeInfo();
         if (session) output["sessionId"] = session->getInfo().id;
@@ -1617,8 +1617,8 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
     // Agent events must still be drained and persisted after disconnect.
     if (const auto* agent = std::get_if<AgentUpdate>(&event)) co_return co_await recordAgentEvent(*agent);
     if (closing) co_return nullptr;
-    if (auto* measured = std::get_if<WorktreeSizes>(&event)) {
-        if (auto client = measured->source.lock()) co_await sendTo(client, std::move(measured->reply));
+    if (auto* response = std::get_if<WorktreeReply>(&event)) {
+        if (auto client = response->source.lock()) co_await sendTo(client, std::move(response->reply));
         co_return nullptr;
     }
     if (const auto* change = std::get_if<WorkspaceChanged>(&event)) {

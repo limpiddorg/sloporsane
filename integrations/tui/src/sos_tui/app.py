@@ -1737,6 +1737,10 @@ class SosApp(App[None]):
                 self.observe_session(self.session_id, event["info"].get("discussion_id", ""))
             if self.worktree_screen is worktree_screen and not worktree_screen.finished:
                 worktree_screen.receive(event)
+            elif kind == 'worktree.previewed' and event.get('changed'):
+                self.notify('Worktrees changed. Nothing was deleted. Review the selection again.', severity='warning')
+            elif event.get('error') and event.get('requestId') != worktree_screen.size_request:
+                self.notify(event['error'], title='Worktrees', severity='error', markup=False)
             return
         mcps_screen = self.mcps_requests.pop(event.get("requestId", ""), None)
         if mcps_screen is not None:

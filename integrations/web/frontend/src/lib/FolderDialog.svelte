@@ -4,7 +4,7 @@
   import Icon from './ui/Icon.svelte';
   import { modal } from './ui/overlays';
   import type { DaemonConnection, Payload } from './daemon';
-  let { connection, workspace, mode, onclose }: { connection: DaemonConnection; workspace: string; mode: string; onclose: () => void } = $props();
+  let { connection, workspace, mode, onclose, onerror }: { connection: DaemonConnection; workspace: string; mode: string; onclose: () => void; onerror: (message: string) => void } = $props();
   let dialog: HTMLDialogElement;
   let entries = $state<Payload>();
   let path = $state('');
@@ -13,21 +13,25 @@
   let busy = $state(false);
   let error = $state('');
   let list = $state<HTMLDivElement>();
-  onMount(() => { dialog.showModal(); void browse(workspace); });
+  let disposed = false;
+  onMount(() => { dialog.showModal(); void browse(workspace); return () => { disposed = true; }; });
   async function browse(target: string, type = 'workspace.browse') {
     if (busy || !target) return;
     busy = true; error = '';
     try {
       const reply = await connection.request(type, { path: target, ...(creating ? { name } : {}) });
+      if (disposed) return;
       if (reply.type === 'worktree.switched') { dialog.close(); onclose(); return; }
       entries = reply; path = reply.path; creating = false; name = '';
       if (list) list.scrollTop = 0;
-    } catch (failure) { error = String(failure); }
+    } catch (failure) {
+      if (disposed && type !== 'workspace.browse') onerror(String(failure));
+      else error = String(failure);
+    }
     finally { busy = false; }
   }
   function cancel() {
-    if (busy) return;
-    if (creating) { creating = false; name = ''; error = ''; }
+    if (creating && !busy) { creating = false; name = ''; error = ''; }
     else { dialog.close(); onclose(); }
   }
 </script>
@@ -38,7 +42,7 @@
     <p class="secondary">{path}/</p>
     <form onsubmit={e => { e.preventDefault(); void browse(path, 'workspace.mkdir'); }}>
       <input id="folder-name" aria-label="Folder name" placeholder="Folder name" bind:value={name} disabled={busy} />
-      <Button onclick={cancel} disabled={busy}>Cancel</Button>
+      <Button onclick={cancel}>{busy ? 'Close' : 'Cancel'}</Button>
       <Button type="submit" variant="primary" disabled={busy || !name.trim()}>Create</Button>
     </form>
   {:else}
@@ -57,7 +61,7 @@
       {#each entries?.files ?? [] as file}<button disabled><Icon name="file" />{file}</button>{/each}
       {#if entries && !entries.folders.length && !entries.files.length}<p class="secondary">This folder is empty.</p>{/if}
     </div>
-    <div class="dialog-actions"><Button onclick={cancel} disabled={busy}>Cancel</Button>
+    <div class="dialog-actions"><Button onclick={cancel}>{busy ? 'Close' : 'Cancel'}</Button>
       <Button variant="primary" disabled={busy || !entries || path !== entries.path} onclick={() => browse(path, 'workspace.switch')}>Select folder</Button></div>
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}

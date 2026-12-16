@@ -20,8 +20,8 @@ nlohmann::json btwBody(const BtwConversation& branch) {
 }
 }
 
-SessionJournal::SessionJournal(std::filesystem::path directory, core::CancellationCheck cancelled)
-    : directory(std::move(directory)), db(this->directory / "session.sqlite") {
+SessionJournal::SessionJournal(std::filesystem::path directory, core::CancellationCheck cancelled, bool readOnly)
+    : directory(std::move(directory)), db(this->directory / "session.sqlite", readOnly) {
     core::checkCancellation(cancelled);
     initialize(cancelled);
 }

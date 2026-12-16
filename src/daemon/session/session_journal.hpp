@@ -16,7 +16,7 @@
 // constructing a journal and reading an individual message do not load it.
 class SessionJournal {
 public:
-    explicit SessionJournal(std::filesystem::path directory, core::CancellationCheck cancelled = {});
+    explicit SessionJournal(std::filesystem::path directory, core::CancellationCheck cancelled = {}, bool readOnly = false);
     void append(const std::vector<Message>& messages, std::uint64_t updatedAt);
     void save(const std::vector<Message>& messages, const SessionInfo& info);
     std::optional<SessionInfo> info() const;

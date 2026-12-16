@@ -122,11 +122,13 @@ Workspace controls and `/worktree` use these additive protocol-7 requests:
   (`id`, `title`, `workspace`, `current`, `running`, `implementation`, `remove`),
   `requiresLoss`, `changed` and a connection-specific `confirmation` string.
 - `worktree.remove` repeats the paths and confirmation after user validation.
-  Send `acceptLoss: true` only after a second confirmation of dirty files or
-  removal of active Implement families. A stale preview returns a replacement
+  Optional `deleteSessions: true` deletes all previewed conversations and their
+  histories instead of relocating ordinary ones. It defaults to false. Send
+  `acceptLoss: true` only after a second confirmation of this option, dirty files
+  or removal of active Implement families. A stale preview returns a replacement
   `worktree.previewed` with `changed: true`; restart validation. The daemon
-  reserves targets, drains running work and moves ordinary sessions to Primary
-  before Git removal. Other clients receive `session.updated` or `session.reset`
+  reserves targets, drains running work and moves or deletes sessions
+  before background Git removal. Clients may receive `session.updated` or `session.reset`
   with updated `info`. Only explicitly confirmed dirty targets use force.
   `worktree.deleted` includes `deleted` (count in request order), `error` (empty
   on success), refreshed `worktrees`, current `workspace` and `info`. Git branches

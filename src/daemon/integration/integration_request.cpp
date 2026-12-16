@@ -17,6 +17,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("paths").get_to(request.worktreePaths);
         request.confirmation = json.value("confirmation", "");
         request.acceptLoss = json.value("acceptLoss", false);
+        request.deleteSessions = json.value("deleteSessions", false);
     } else if (request.type == "worktree.create") {
         json.at("name").get_to(request.worktreeName);
     } else if (request.type == "worktree.switch" || request.type == "worktree.delete") {

@@ -204,7 +204,8 @@ export class ScreenConnection extends DaemonConnection {
     ] };
     if (type === 'worktree.sizes') return { sizes: { '/preview/search': 3200000000, '/preview/workspaces/search-ui': 920000000, '/preview/workspaces/search-api': 4100000000 } };
     if (type === 'worktree.preview') return { type: 'worktree.previewed', targets: fields.paths.map((path: string) => ({ path, branch: 'sos/' + path.split('/').pop() })),
-      primary: { path: '/preview/search', branch: 'main' }, conversations: [], requiresLoss: false };
+      primary: { path: '/preview/search', branch: 'main' }, confirmation: 'preview',
+      conversations: [{ id: 'preview', title: 'Search layout', current: false, running: false, remove: false }], requiresLoss: false };
     if (type === 'session.activities' || type === 'session.activity_detail') {
       const group = this.state.messages.find(item => item.id === fields.groupId);
       if (!group?.activities) throw new Error('No recorded detail in this example.');

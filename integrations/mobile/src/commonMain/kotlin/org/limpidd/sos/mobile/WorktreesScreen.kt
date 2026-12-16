@@ -2,6 +2,7 @@ package org.limpidd.sos.mobile
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -59,6 +60,8 @@ internal fun WorktreesScreen(state: MobileState, controller: MobileController, h
     var selected by remember(listing) { mutableStateOf(setOf<String>()) }
     var plan by remember(listing) { mutableStateOf<Record?>(null) }
     var notice by remember { mutableStateOf("") }
+    var attached by remember(listing) { mutableStateOf(true) }
+    DisposableEffect(listing) { onDispose { attached = false } }
     val trees = listing.value?.items("worktrees").orEmpty()
     val repository = trees.firstOrNull { it.flag("primary") }?.str("path")?.substringAfterLast('/')
     val bytes = sizes.value ?: emptyRecord
@@ -70,19 +73,29 @@ internal fun WorktreesScreen(state: MobileState, controller: MobileController, h
     LaunchedEffect(listing.value) {
         if (listing.value != null) sizes.run { controller.ask("worktree.sizes").obj("sizes") }
     }
-    fun request(type: String, vararg fields: Pair<String, Any?>) {
+    fun request(type: String, vararg fields: Pair<String, Any?>, deleteSessions: Boolean = false) {
         if (!writable) return
         notice = ""
+        val conversations = plan?.items("conversations").orEmpty()
+        if (type == "remove") plan = null
         controller.task {
             operation.run {
-                val result = controller.ask("worktree.$type", *fields)
+                val result = if (type == "remove") controller.ask("worktree.remove", *fields, "deleteSessions" to deleteSessions)
+                    else controller.ask("worktree.$type", *fields)
+                if (!attached) {
+                    if (result.str("error").isNotEmpty()) controller.error(result.str("error"))
+                    if (result.flag("changed")) controller.error("Worktrees changed. Nothing was deleted. Review the selection again.")
+                    return@run result
+                }
                 when (result.kind) {
                     "worktree.switched" -> home()
                     "worktree.previewed" -> plan = result
                     "worktree.deleted" -> {
-                        val moved = plan?.items("conversations")?.count { !it.flag("remove") } ?: 0
+                        val moved = conversations.count { !deleteSessions && !it.flag("remove") }
+                        val removed = conversations.size - moved
                         notice = result.str("error").ifBlank {
-                            "${result.int("deleted")} deleted · ${worktreeSize(selected, bytes)} freed · $moved moved to Primary"
+                            "${result.int("deleted")} deleted · ${worktreeSize(selected, bytes)} freed · $moved moved to Primary" +
+                                if (removed > 0) " · $removed sessions deleted" else ""
                         }
                         plan = null; selected = emptySet(); selecting = false
                         listing.value = result
@@ -90,12 +103,12 @@ internal fun WorktreesScreen(state: MobileState, controller: MobileController, h
                 }
                 result
             }
-            if (operation.error.isNotEmpty()) plan = null
+            if (!attached && type != "preview" && operation.error.isNotEmpty()) controller.error(operation.error)
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = home, enabled = !operation.busy, modifier = Modifier.semantics { contentDescription = "Back" }) { ChatIcon.Back.Draw(LocalContentColor.current) }
+            IconButton(onClick = home, modifier = Modifier.semantics { contentDescription = "Back" }) { ChatIcon.Back.Draw(LocalContentColor.current) }
             Text("Worktrees", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = { selected = emptySet(); selecting = !selecting; operation.error = ""; notice = "" },
                 enabled = writable || (selecting && !operation.busy), shape = CompactShape,
@@ -151,21 +164,22 @@ internal fun WorktreesScreen(state: MobileState, controller: MobileController, h
         Spacer(Modifier.height(6.dp))
     }
     if (creating) NameSheet("New worktree", "Worktree name", name, { name = it }, operation, { creating = false; name = "" },
-        "Create from committed HEAD and switch to it. Uncommitted changes won’t be copied.") { request("create", "name" to name.trim()) }
+        "Create from committed HEAD and switch to it. Uncommitted changes won’t be copied.", closeWhileSaving = home) { request("create", "name" to name.trim()) }
     plan?.let { preview ->
-        DeletionSheet(preview, bytes, operation.busy, { plan = null }) { loss ->
-            request("remove", "paths" to selected.toList(), "confirmation" to preview.str("confirmation"), "acceptLoss" to loss)
+        DeletionSheet(preview, bytes, operation.busy, { plan = null }) { loss, deleteSessions ->
+            request("remove", "paths" to selected.toList(), "confirmation" to preview.str("confirmation"), "acceptLoss" to loss, deleteSessions = deleteSessions)
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DeletionSheet(plan: Record, sizes: Record, busy: Boolean, cancel: () -> Unit, confirm: (Boolean) -> Unit) {
+internal fun DeletionSheet(plan: Record, sizes: Record, busy: Boolean, cancel: () -> Unit, confirm: (Boolean, Boolean) -> Unit) {
     var warning by remember(plan) { mutableStateOf(false) }
+    var deleteSessions by remember(plan) { mutableStateOf(false) }
     val targets = plan.items("targets")
     val conversations = plan.items("conversations")
-    val moving = conversations.filterNot { it.flag("remove") }
+    val ordinary = conversations.filterNot { it.flag("remove") }
     val deleting = conversations.filter { it.flag("remove") }
     val primary = plan.obj("primary")
     ModalBottomSheet(onDismissRequest = { if (!busy) cancel() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Slate) {
@@ -178,24 +192,33 @@ private fun DeletionSheet(plan: Record, sizes: Record, busy: Boolean, cancel: ()
                     HorizontalDivider(); Row { Text(tree.branchLabel(), Modifier.weight(1f)); Muted(worktreeSize(listOf(tree.str("path")), sizes)) }
                     Muted(tree.str("path"))
                 }
-                if (moving.isNotEmpty()) {
-                    HorizontalDivider(); Text("${moving.size} will move to Primary", color = Sand)
-                    Muted("${primary.branchLabel()} · ${primary.str("path")}")
+                if (ordinary.isNotEmpty()) {
+                    HorizontalDivider()
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(deleteSessions, role = Role.Checkbox) { deleteSessions = it },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Checkbox(deleteSessions, null, colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.onSurface, checkmarkColor = Slate))
+                        Text("Delete sessions on those worktrees")
+                    }
                 } else Muted("No conversations will move.")
             } else if (targets.any { it.flag("dirty") }) {
                 Text("Discard uncommitted changes?", color = Sand)
                 Muted("Uncommitted changes in these worktrees will be permanently lost.")
                 targets.filter { it.flag("dirty") }.forEach { Text(it.branchLabel()); Muted(it.str("path")) }
             }
-            for (item in (if (warning) emptyList() else moving) + deleting) {
-                if (item == deleting.firstOrNull()) Text(if (warning) "These conversations and their implementation history will be permanently deleted." else "Delete conversations with active implementations:", color = Sand)
+            if (deleteSessions) Text("These sessions and their history will be permanently deleted:", color = Sand)
+            else if (!warning && ordinary.isNotEmpty()) {
+                Text("${ordinary.size} will move to Primary", color = Sand)
+                Muted("${primary.branchLabel()} · ${primary.str("path")}")
+            }
+            for (item in (if (warning && !deleteSessions) emptyList() else ordinary) + deleting) {
+                if (item == deleting.firstOrNull()) Text("Sessions with active implementations cannot move and will be permanently deleted with their history:", color = Sand)
                 Row { Text(item.str("title"), Modifier.weight(1f), color = Lagoon); if (item.flag("current")) Text("Current", color = Sand) }
             }
             if (conversations.any { it.flag("running") }) Text("Running tasks in affected conversations will be stopped.", color = Sand)
             Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = cancel, enabled = !busy) { Text("Cancel") }
                 DeleteButton(if (warning) "Confirm permanent deletion" else "Confirm deletion", !busy) {
-                    if (!warning && plan.flag("requiresLoss")) warning = true else confirm(warning)
+                    if (!warning && (deleteSessions || plan.flag("requiresLoss"))) warning = true else confirm(warning, deleteSessions)
                 }
             }
         }
@@ -204,13 +227,14 @@ private fun DeletionSheet(plan: Record, sizes: Record, busy: Boolean, cancel: ()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NameSheet(title: String, label: String, name: String, edit: (String) -> Unit, result: LoadState<Record>, cancel: () -> Unit, detail: String, create: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = { if (!result.busy) cancel() }, containerColor = Slate) {
+private fun NameSheet(title: String, label: String, name: String, edit: (String) -> Unit, result: LoadState<Record>, cancel: () -> Unit, detail: String, closeWhileSaving: (() -> Unit)? = null, create: () -> Unit) {
+    val dismiss = if (result.busy) closeWhileSaving else cancel
+    ModalBottomSheet(onDismissRequest = { dismiss?.invoke() }, containerColor = Slate) {
         Column(Modifier.padding(16.dp).imePadding().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, style = MaterialTheme.typography.titleLarge)
             Field(label, name, edit); Muted(detail); Failure(result.error)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = cancel, enabled = !result.busy) { Text("Cancel") }
+                TextButton(onClick = { dismiss?.invoke() }, enabled = dismiss != null) { Text(if (result.busy && dismiss != null) "Close" else "Cancel") }
                 Button(onClick = create, enabled = !result.busy && name.isNotBlank()) { Text("Create") }
             }
         }

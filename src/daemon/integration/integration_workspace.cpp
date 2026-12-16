@@ -68,24 +68,42 @@ asio::awaitable<json> measure(fs::path source) {
         return sizes;
     });
     co_await awaitFuture(task);
-    co_return task.get();
+    co_return json{{"type", "worktree.sizes"}, {"sizes", task.get()}};
 }
 }
 
-void Integration::measureWorktrees(const std::string& requestId) {
-    // Keep the mailbox free for switching, cancellation and heartbeat traffic.
-    if (peer->measuringWorktrees) throw std::logic_error("Worktree sizes are already being measured");
-    peer->measuringWorktrees = true;
-    asio::co_spawn(io, measure(currentWorkspace()), [sender = std::weak_ptr(peer), requestId](std::exception_ptr error, json sizes) {
-        auto client = sender.lock();
-        if (!client) return;
-        client->measuringWorktrees = false;
-        auto owner = client->owner.lock();
+asio::awaitable<json> Integration::listWorktrees(fs::path source) {
+    auto task = std::async(std::launch::async, [source] { return AgentWorktree(source).list(); });
+    co_await awaitFuture(task);
+    auto entries = task.get();
+    co_await annotateWorktrees(entries, source);
+    co_return json{{"workspace", source.string()}, {"worktrees", std::move(entries)}, {"switched", false}};
+}
+
+void Integration::readWorktrees(const IntegrationRequest& request) {
+    // Keep the mailbox free for chat, cancellation and heartbeats during disk scans.
+    const bool sizes = request.type == "worktree.sizes";
+    auto& pending = sizes ? peer->measuringWorktrees : peer->readingWorktrees;
+    if (pending) throw std::logic_error("Worktree request already in progress");
+    const auto source = currentWorkspace();
+    auto task = sizes ? measure(source) : request.type == "worktree.list" ? listWorktrees(source) : manageDeletion(request, peer);
+    pending = true;
+    asio::co_spawn(io, std::move(task), [self = shared_from_this(), client = peer, source, sizes, id = request.requestId](std::exception_ptr error, json result) {
+        (sizes ? client->measuringWorktrees : client->readingWorktrees) = false;
+        const auto owner = client->owner.lock();
         if (!owner) return;
-        json result{{"requestId", requestId}};
-        if (error) result.update({{"type", "request.failed"}, {"error", "Cannot measure worktrees"}});
-        else result.update({{"type", "worktree.sizes"}, {"sizes", std::move(sizes)}});
-        owner->events->push(WorktreeSizes{sender, std::move(result)});
+        try {
+            if (error) std::rethrow_exception(error);
+            if (!sizes && (self != owner || source != owner->currentWorkspace())) throw std::logic_error("Workspace changed. Reopen worktrees.");
+            if (result.contains("worktrees")) {
+                result["type"] = "worktree.listed";
+                if (self->session) result["sessionId"] = self->session->getInfo().id;
+            }
+        } catch (const std::exception& failure) {
+            result = {{"type", "request.failed"}, {"error", failure.what()}};
+        }
+        result["requestId"] = id;
+        owner->events->push(WorktreeReply{client, std::move(result)});
     });
 }
 
@@ -139,9 +157,8 @@ asio::awaitable<json> Integration::workspaceBrowser(const IntegrationRequest& re
     co_return response;
 }
 
-void Integration::annotateWorktrees(nlohmann::json& entries, const std::filesystem::path& current) const {
-    const auto opened = registry.openedWorkspaces();
-    const auto sessions = registry.list();
+namespace {
+void annotate(json& entries, const fs::path& current, const std::vector<SessionInfo>& sessions, const std::vector<fs::path>& opened) {
     std::erase_if(entries.get_ref<json::array_t&>(), [](const json& item) {
         return item.value("internal", false) || item.value("prunable", false) || item.value("bare", false);
     });
@@ -177,6 +194,14 @@ void Integration::annotateWorktrees(nlohmann::json& entries, const std::filesyst
         return a.at("lastUsed") > b.at("lastUsed");
     });
 }
+}
+
+asio::awaitable<void> Integration::annotateWorktrees(json& entries, const fs::path& current) const {
+    auto sessions = co_await registry.worktreeSessions(false);
+    auto task = std::async(std::launch::async, annotate, std::ref(entries), current, std::move(sessions), registry.openedWorkspaces());
+    co_await awaitFuture(task);
+    task.get();
+}
 
 asio::awaitable<nlohmann::json> Integration::deleteWorktree(const std::filesystem::path& source, const std::filesystem::path& path) {
     if (!path.is_absolute()) throw std::invalid_argument("Worktree path must be absolute");
@@ -193,7 +218,7 @@ asio::awaitable<nlohmann::json> Integration::deleteWorktree(const std::filesyste
         co_await awaitFuture(job);
         auto entries = job.get();
         registry.endWorktreeDeletion(target);
-        annotateWorktrees(entries, source);
+        co_await annotateWorktrees(entries, source);
         co_return nlohmann::json{{"worktrees", entries}, {"workspace", source.string()}, {"switched", false}};
     } catch (...) {
         registry.endWorktreeDeletion(target);
@@ -215,7 +240,11 @@ asio::awaitable<nlohmann::json> Integration::handleWorkspace(const WorkspaceRequ
             if (!btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before switching workspace");
         }
         const auto source = currentWorkspace();
-        if (action != "list") registry.requireWorkspaceAvailable(source);
+        if (action == "list") {
+            request.result->set_value(co_await listWorktrees(source));
+            co_return json{{"type", "session.updated"}, {"info", runtimeInfo()}};
+        }
+        registry.requireWorkspaceAvailable(source);
         if (action == "delete") {
             request.result->set_value(co_await deleteWorktree(source, request.arguments.at("path").get<std::string>()));
             co_return nlohmann::json{{"type", "session.updated"}, {"info", runtimeInfo()}};
@@ -229,7 +258,6 @@ asio::awaitable<nlohmann::json> Integration::handleWorkspace(const WorkspaceRequ
                 return nlohmann::json{{"workspace", target.string()}, {"permission_root", target.string()}, {"switched", true}};
             }
             AgentWorktree worktrees(workspace);
-            if (action == "list") return nlohmann::json{{"worktrees", worktrees.list()}, {"switched", false}};
             const auto target = action == "create" ? worktrees.create(arguments.at("name").get<std::string>()) :
                 worktrees.select(arguments.at("path").get<std::string>());
             return nlohmann::json{{"workspace", target.string()}, {"permission_root", target.string()}, {"switched", true}};
@@ -253,7 +281,6 @@ asio::awaitable<nlohmann::json> Integration::handleWorkspace(const WorkspaceRequ
             result["notice"] = "SOS now works in the selected workspace. Skills and MCP configuration stay inherited from the original workspace. Local changes were not copied. Commit, merge and push require separate Bash calls.";
         }
         result["workspace"] = session ? session->getInfo().workspace.string() : source.string();
-        if (action == "list") annotateWorktrees(result["worktrees"], source);
         request.result->set_value(result);
     } catch (...) { pendingWorkspace.clear(); request.result->set_exception(std::current_exception()); }
     co_return nlohmann::json{{"type", "session.updated"}, {"info", runtimeInfo()}};
