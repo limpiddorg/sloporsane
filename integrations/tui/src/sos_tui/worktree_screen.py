@@ -1,28 +1,59 @@
-"""Pick or create a Git worktree without replacing the conversation."""
+"""Switch worktrees, or explicitly enter batch selection."""
+from time import time
+from rich.table import Table
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import Button, Input, OptionList, Rule, Static
 from textual.widgets.option_list import Option
-from .config import TITLE_MD
-from .dialog_screen import DialogScreen, dialog_row
+from .config import TITLE_MD, INPUT_BACKGROUND_COLOR
+from .dialog_screen import DialogScreen
 from .worktree_delete_screen import WorktreeDeleteScreen
 
 
+def age(item):
+    if item.get('current'):
+        return 'Now'
+    if not item.get('lastUsed'):
+        return 'Never'
+    minutes = int((time() - item['lastUsed'] / 1000) // 60)
+    if minutes < 1:
+        return 'Just now'
+    if minutes < 60:
+        return f'{minutes} min ago'
+    if minutes < 1440:
+        return f'{minutes // 60} h ago'
+    return 'Yesterday' if minutes < 2880 else f'{minutes // 1440} days ago'
+
+
+def row(branch, status, last, size, marked=False):
+    table = Table.grid(expand=True, padding=(0, 1))
+    table.add_column(ratio=1, no_wrap=True, overflow='ellipsis')
+    table.add_column(width=24, no_wrap=True, overflow='ellipsis')
+    table.add_column(width=12, no_wrap=True)
+    table.add_column(width=9, justify='right', no_wrap=True)
+    table.add_row(Text(branch), Text(status, style=TITLE_MD), Text(last), Text(size),
+                  style=f'on {INPUT_BACKGROUND_COLOR}' if marked else '')
+    return table
+
+
 class WorktreeScreen(DialogScreen):
-    BINDINGS = [Binding("escape", "back", show=False, priority=True),
-                Binding("left", "select_action('select')", show=False, priority=True),
-                Binding("right", "select_action('delete')", show=False, priority=True),
-                Binding("enter", "confirm", show=False, priority=True)]
-    DEFAULT_CSS = """
-    WorktreeScreen #worktree-picker { margin: 1 0; }
-    WorktreeScreen #worktree-list { height: auto; max-height: 18; }
+    BINDINGS = [Binding('escape', 'back', show=False, priority=True),
+                Binding('left', 'choose(0)', show=False, priority=True),
+                Binding('right', 'choose(1)', show=False, priority=True),
+                Binding('space', 'mark', show=False, priority=True),
+                Binding('enter', 'confirm', show=False, priority=True)]
+    DEFAULT_CSS = '''
+    WorktreeScreen #worktree-picker { margin: 1 0 0 0; }
+    WorktreeScreen #worktree-list { height: auto; max-height: 45vh; }
     WorktreeScreen #worktree-name { margin: 1 0; }
-    WorktreeScreen #worktree-actions { height: 1; margin-bottom: 1; }
+    WorktreeScreen #worktree-actions { height: 1; margin: 1 0; }
+    WorktreeScreen #worktree-total { width: 1fr; text-align: right; }
     WorktreeScreen Button { margin-right: 1; }
     WorktreeScreen Button.selected-action { background: $depth-md !important; color: $foreground !important; }
-    """
+    '''
 
     class Requested(Message):
         def __init__(self, screen, payload):
@@ -36,149 +67,210 @@ class WorktreeScreen(DialogScreen):
 
     def __init__(self):
         super().__init__()
-        self.pending = False
-        self.pending_change = False
-        self.finished = False
-        self.paths = []
-        self.creating = False
+        self.pending = self.finished = self.creating = self.selecting = False
         self.entries = []
-        self.selected_action = "select"
+        self.marked = set()
+        self.sizes = {}
+        self.choice = 0
+        self.size_request = None
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="popup-dialog"):
-            yield Static("Worktrees", classes="popup-heading")
-            with Vertical(id="worktree-picker", classes="popup-picker"):
-                yield Static(dialog_row("Path", detail="Branch", status_width=25), id="worktree-columns", classes="popup-columns")
-                yield Rule(line_style="solid", classes="popup-separator")
-                yield OptionList(id="worktree-list", classes="popup-list")
-            with Horizontal(id="worktree-actions"):
-                yield Button("Select", id="worktree-select", classes="selected-action")
-                yield Button("Delete", id="worktree-delete")
-            yield Input(placeholder="Worktree name", id="worktree-name")
-            yield Static("Loading worktrees…", id="worktree-status", classes="popup-status", markup=False)
+        with Vertical(classes='popup-dialog'):
+            yield Static('Worktrees', classes='popup-heading', markup=False)
+            yield Static('Switching worktrees automatically updates your working directory.', classes='popup-status')
+            with Vertical(id='worktree-picker', classes='popup-picker'):
+                yield Static(row('Branch', 'Status', 'Last used ↓', 'Size'), id='worktree-columns', classes='popup-columns')
+                yield Rule(line_style='solid', classes='popup-separator')
+                yield OptionList(id='worktree-list', classes='popup-list')
+            yield Static('', id='worktree-path', classes='popup-status', markup=False)
+            with Horizontal(id='worktree-actions'):
+                yield Button('Switch', id='worktree-left')
+                yield Button('Select', id='worktree-right')
+                yield Static('', id='worktree-total')
+            yield Input(placeholder='Worktree name', id='worktree-name')
+            yield Static('', id='worktree-status', classes='popup-status', markup=False)
 
     def on_mount(self):
         self.query_one(Input).display = False
-        self.request({"type": "worktree.list"})
+        self.request({'type': 'worktree.list'})
 
     def request(self, payload):
         if self.pending or self.finished:
             return
         self.pending = True
-        self.pending_change = payload["type"] != "worktree.list"
         self.query_one(OptionList).disabled = True
         self.query_one(Input).disabled = True
         self.update_actions()
-        self.query_one("#worktree-status", Static).update(
-            "Deleting worktree…" if payload["type"] == "worktree.delete" else
-            "Switching worktree…" if self.pending_change else "Loading worktrees… · Esc Close")
+        self.query_one('#worktree-status', Static).update('Loading worktrees…' if payload['type'] == 'worktree.list' else 'Updating worktrees…')
         self.post_message(self.Requested(self, payload))
 
+    def disk_size(self, paths):
+        if any(path not in self.sizes for path in paths):
+            return '…'
+        if any(self.sizes[path] is None for path in paths):
+            return 'N/A'
+        total = sum(self.sizes[path] for path in paths)
+        return f'{total / 1e9:.1f} GB' if total >= 1e9 else f'{(total + 999999) // 1000000} MB'
+
     def receive(self, event):
+        kind = event['type']
+        if kind == 'worktree.sizes' or self.size_request and event.get('requestId') == self.size_request:
+            self.sizes = event.get('sizes', {item['path']: None for item in self.entries})
+            self.populate(self.index())
+            return
         self.pending = False
         self.query_one(OptionList).disabled = False
         self.query_one(Input).disabled = False
-        status = self.query_one("#worktree-status", Static)
-        if event["type"] == "worktree.switched":
+        if kind == 'worktree.switched':
             self.action_back(close=True)
-        elif event["type"] in ("worktree.listed", "worktree.deleted"):
-            listing = self.query_one(OptionList)
-            listing.clear_options()
-            entries = [item for item in event["worktrees"] if not item.get("bare") and not item.get("prunable")]
-            self.entries = entries
-            self.paths = [item["path"] for item in entries]
-            current = event["workspace"]
-            listing.add_option(Option("New…"))
-            for item in entries:
-                branch = item.get("branch", "detached").removeprefix("refs/heads/")
-                status_label = "Current" if item.get("current", item["path"] == current) else "Opened in another session" if item.get("opened") else ""
-                label = dialog_row(item["path"], status_label,
-                                   detail=branch, detail_style=TITLE_MD, status_width=25)
-                listing.add_option(Option(label))
-            listing.highlighted = next((index + 1 for index, item in enumerate(entries)
-                                        if item.get("current", item["path"] == current)), 0)
-            self.selected_action = "select"
-            status.update("↑/↓ Worktree · ←/→ Action · Enter Confirm · Esc Close")
-            listing.focus()
-        else:
-            status.update(event.get("error", "Worktree request failed") + " · Esc Back")
-            (self.query_one(Input) if self.creating else self.query_one(OptionList)).focus()
+            return
+        if kind in ('worktree.listed', 'worktree.deleted'):
+            self.entries = [item for item in event['worktrees'] if not item.get('bare') and not item.get('prunable')]
+            for item in self.entries:
+                item.setdefault('current', item['path'] == event['workspace'])
+            self.selecting = False
+            self.choice = 0
+            self.marked.clear()
+            self.populate(next((i for i, item in enumerate(self.entries) if item['current']), -1))
+            self.post_message(self.Requested(self, {'type': 'worktree.sizes'}))
+        self.update_actions()
+        (self.query_one(Input) if self.creating else self.query_one(OptionList)).focus()
+        self.help_line()
+        if kind == 'worktree.previewed':
+            self.review(event)
+        elif event.get('error'):
+            self.query_one('#worktree-status', Static).update(event['error'] + ' · Esc Back')
+        elif kind == 'worktree.deleted':
+            self.query_one('#worktree-status', Static).update(f"{event['deleted']} deleted · {self.result_summary} · Esc Close")
+
+    def review(self, plan, warning=False):
+        paths = [target['path'] for target in plan['targets']]
+        def answer(confirmed):
+            if not confirmed:
+                return
+            if plan['requiresLoss'] and not warning:
+                self.review(plan, True)
+                return
+            moved = sum(not c['remove'] for c in plan['conversations'])
+            self.result_summary = f'{self.disk_size(paths)} freed · {moved} moved to Primary'
+            self.request({'type': 'worktree.remove', 'paths': paths, 'confirmation': plan['confirmation'], 'acceptLoss': warning})
+        self.app.push_screen(WorktreeDeleteScreen(plan, self.disk_size, warning), answer)
+
+    def index(self):
+        i = self.query_one(OptionList).highlighted
+        return -1 if i is None else i - int(not self.selecting)
+
+    def populate(self, index):
+        listing = self.query_one(OptionList)
+        listing.clear_options()
+        if not self.selecting:
+            listing.add_option(Option('New…'))
+        paths = [item['path'] for item in self.entries]
+        repo = next((item['path'].split('/')[-1] for item in self.entries if item.get('primary')), '')
+        self.query_one('.popup-heading', Static).update(f'Worktrees   {repo} · {len(paths)} worktrees · {self.disk_size(paths)} on disk')
+        for item in self.entries:
+            path = item['path']
+            marked = path in self.marked
+            prefix = ('[x] ' if marked else '[ ] ' if item.get('selectable') else '    ') if self.selecting else ''
+            labels = [('current', 'Current'), ('primary', 'Primary'), ('external', 'External'),
+                      ('opened', 'Open in another session'), ('locked', 'Git locked')]
+            status = ' · '.join(label for key, label in labels if item.get(key))
+            branch = item.get('branch', 'detached').removeprefix('refs/heads/')
+            listing.add_option(Option(row(prefix + branch, status, age(item), self.disk_size([path]), marked)))
+        listing.highlighted = max(0, index + int(not self.selecting)) if listing.option_count else None
         self.update_actions()
 
-    def selected(self):
-        index = self.query_one(OptionList).highlighted
-        return self.entries[index - 1] if index is not None and 0 < index <= len(self.entries) else None
+    def help_line(self):
+        mode = 'Space Toggle · ' if self.selecting else ''
+        self.query_one('#worktree-status', Static).update(f'↑/↓ Worktree · {mode}←/→ Action · Enter Confirm · Esc ' + ('Cancel' if self.selecting else 'Close'))
 
     def check_action(self, action, parameters):
-        if action in ("select_action", "confirm"):
+        if action in ('choose', 'confirm', 'mark'):
             return not self.creating and not self.pending
         return super().check_action(action, parameters)
 
-    def action_select_action(self, action):
-        self.selected_action = action
+    def action_choose(self, choice):
+        self.choice = choice
         self.update_actions()
 
+    def action_mark(self):
+        index = self.index()
+        if self.selecting and index >= 0 and self.entries[index].get('selectable'):
+            self.marked.symmetric_difference_update([self.entries[index]['path']])
+            self.populate(index)
+            self.help_line()
+
     def update_actions(self):
-        item = self.selected()
-        self.query_one("#worktree-actions").display = not self.creating
-        for action in ("select", "delete"):
-            button = self.query_one(f"#worktree-{action}", Button)
-            button.set_class(self.selected_action == action, "selected-action")
-            button.disabled = self.pending or (action == "delete" and (item is None or not item.get("deletable", False)))
+        index = self.index()
+        for i, button in enumerate(self.query('#worktree-actions Button')):
+            button.label = (('Cancel', 'Delete') if self.selecting else ('Switch', 'Select'))[i]
+            button.set_class(self.choice == i, 'selected-action')
+            button.disabled = self.pending or (self.selecting and i == 1 and not self.marked)
+        path = self.entries[index]['path'] if 0 <= index < len(self.entries) else ''
+        self.query_one('#worktree-path', Static).update(path)
+        self.query_one('#worktree-total', Static).update(f'{len(self.marked)} selected · {self.disk_size(self.marked)}' if self.selecting else '')
 
     def on_option_list_option_highlighted(self, event):
         self.update_actions()
 
     def on_button_pressed(self, event):
         event.stop()
-        self.action_select_action("delete" if event.button.id == "worktree-delete" else "select")
+        self.action_choose(int(event.button.id == 'worktree-right'))
         self.action_confirm()
+
+    def change_mode(self):
+        index = self.index()
+        self.choice = 0
+        self.selecting = not self.selecting
+        self.marked.clear()
+        self.populate(index)
+        self.help_line()
+        self.query_one(OptionList).focus()
 
     def action_confirm(self):
         if self.pending or self.creating:
             return
-        index = self.query_one(OptionList).highlighted
-        if index is None:
-            return
-        if index == 0:
-            self.begin_creation()
-        elif self.selected_action == "delete":
-            item = self.selected()
-            if not item.get("deletable", False):
-                return
-            self.app.push_screen(WorktreeDeleteScreen(item), lambda confirmed: self.request(
-                {"type": "worktree.delete", "path": item["path"]}) if confirmed else None)
+        index = self.index()
+        if self.selecting and self.choice:
+            if self.marked:
+                self.request({'type': 'worktree.preview', 'paths': sorted(self.marked)})
+        elif self.selecting or self.choice:
+            self.change_mode()
+        elif index == -1:
+            self.creating = True
+            self.show_picker(False)
+            self.query_one(Input).focus()
+            self.query_one('#worktree-status', Static).update('Create from committed HEAD; local changes are not copied. Enter Create · Esc Back')
         else:
-            self.request({"type": "worktree.switch", "path": self.paths[index - 1]})
+            self.request({'type': 'worktree.switch', 'path': self.entries[index]['path']})
 
     def on_option_list_option_selected(self, event):
         event.stop()
-        self.action_confirm()
+        if self.selecting:
+            self.action_mark()
+        else:
+            self.action_confirm()
 
-    def begin_creation(self):
-        self.creating = True
-        self.query_one("#worktree-picker").display = False
-        self.query_one(Input).display = True
-        self.query_one(Input).focus()
-        self.update_actions()
-        self.query_one("#worktree-status", Static).update("Create from committed HEAD; local changes are not copied. Enter Create · Esc Back")
+    def show_picker(self, visible):
+        for selector in ('#worktree-picker', '#worktree-path', '#worktree-actions'):
+            self.query_one(selector).display = visible
+        self.query_one(Input).display = not visible
 
     def on_input_submitted(self, event):
         event.stop()
         if event.value.strip():
-            self.request({"type": "worktree.create", "name": event.value.strip()})
+            self.request({'type': 'worktree.create', 'name': event.value.strip()})
 
     def action_back(self, close=False):
-        if self.pending and self.pending_change:
+        if self.pending and self.entries:
             return
-        if self.creating and not close:
+        if self.selecting and not close:
+            self.change_mode()
+        elif self.creating and not close:
             self.creating = False
-            self.query_one(Input).display = False
-            self.query_one("#worktree-picker").display = True
+            self.show_picker(True)
             self.query_one(OptionList).focus()
-            self.selected_action = "select"
-            self.update_actions()
-            self.query_one("#worktree-status", Static).update("↑/↓ Worktree · ←/→ Action · Enter Confirm · Esc Close")
-            return
-        self.finished = True
-        self.post_message(self.Closed(self))
+            self.help_line()
+        else:
+            self.finished = True
+            self.post_message(self.Closed(self))

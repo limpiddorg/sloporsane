@@ -32,6 +32,9 @@ public:
     bool implementationSummaries = false; // Wire preference follows this peer across session handoffs.
     std::string kind = "unknown";
     std::string terminalSessionId;
+    nlohmann::json worktreePreview;
+    std::uint64_t previewSequence = 0;
+    bool measuringWorktrees = false;
     ExecutionMode mode = ExecutionMode::SANE;
     bool joining = false;
     bool watchSessions = false;

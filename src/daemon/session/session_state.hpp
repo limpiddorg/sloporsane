@@ -7,6 +7,7 @@
 #include "../providers/provider_selection.hpp"
 #include <cstdint>
 #include <filesystem>
+#include <map>
 
 struct TerminalOpening {
     std::string terminalSessionId;
@@ -52,6 +53,7 @@ struct SessionInfo {
     std::filesystem::path executionWorkspace;
     std::filesystem::path configurationWorkspace;
     std::optional<TurnRecovery> recovery;
+    std::map<std::string, std::uint64_t> workspaceVisits;
     std::vector<std::string> tags;
     // An explicit unpin must win over legacy pins imported from another device.
     std::optional<bool> pinned;

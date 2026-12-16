@@ -137,7 +137,10 @@
 .home-mark > .buoy-mark { position: absolute; inset: 0; margin: auto; width: min(var(--brand-home-size), 60%); height: 100%; max-height: var(--brand-home-size); }
 .buoy-mark { display: block; width: 100%; height: 100%; }
 .home-intro { display: grid; place-items: center; flex: 1; min-height: 0; padding: var(--space-7); text-align: center; }
-.home-intro p { margin: 0; color: var(--color-text-primary); font-size: clamp(var(--text-section), 2.4vw, var(--text-page)); line-height: var(--leading-page); font-weight: var(--font-weight-regular); }
+.home-intro img { width: min(11rem, 35vw, 22dvh); opacity: .17; filter: grayscale(1); }
+.workspace-controls { display: flex; align-items: center; min-width: 0; }
+.workspace-controls .git-workspace { flex: none; width: auto; max-width: 55%; padding-left: 0; }
+.git-workspace > span:last-child { text-overflow: ellipsis; }
 .live-shell .chat-composer-host { --composer-bottom-space: var(--space-7); width: 100%; padding: var(--space-5) 0 var(--composer-bottom-space); border: 0; }
 .composer-input-region { position: relative; isolation: isolate; }
 .composer-input-region, .composer-status { padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); }

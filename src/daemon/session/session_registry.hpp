@@ -44,11 +44,11 @@ public:
     std::string renameSession(const std::string& id, std::string title, Session* current);
     std::vector<std::string> setTags(const std::string& id, std::vector<std::string> tags, Session* current, bool append = false);
     bool setPinned(const std::string& id, bool pinned, bool ifUnset, Session* current);
-    void deleteSession(const std::string& id);
+    void deleteSession(const std::string& id, bool closeImplementation = false);
     void startExpiry(asio::io_context& io, std::chrono::milliseconds grace = daemon_config::TEMPORARY_CHAT_GRACE);
     void scheduleExpiry(const SessionInfo& discussion);
     bool pendingExpiry() const { return !expiryTimers.empty(); }
-    std::vector<SessionInfo> list() const;
+    std::vector<SessionInfo> list(bool authoritative = false) const;
     std::string catalogVersion() const;
     void retainExecution(std::shared_ptr<Integration> context);
     void releaseExecution(const Integration* context);
@@ -70,11 +70,14 @@ public:
     std::vector<std::filesystem::path> openedWorkspaces() const;
     void requireWorkspaceAvailable(const std::filesystem::path& workspace) const;
     void beginWorktreeDeletion(const std::filesystem::path& path);
+    void reserveWorktrees(const std::vector<std::string>& paths);
+    std::vector<std::shared_ptr<Integration>> workspaceClients() const;
+    asio::awaitable<void> moveDiscussion(const std::string& id, const std::filesystem::path& destination);
     void endWorktreeDeletion(const std::filesystem::path& path);
     std::string lastUserMessage(const std::string& id, core::CancellationCheck cancelled = {}) const;
 
 private:
-    void removeFamily(const std::string& id, bool automatic);
+    void removeFamily(const std::string& id, bool automatic, bool closeImplementation = false);
     void notifyDrained();
     asio::io_context* expiryContext = nullptr;
     std::chrono::milliseconds expiryGrace{};

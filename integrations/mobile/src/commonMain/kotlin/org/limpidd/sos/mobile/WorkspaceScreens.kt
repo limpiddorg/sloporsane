@@ -544,59 +544,6 @@ private fun TagEditor(initial: Set<String>, available: List<String>, legacy: Set
 }
 
 @Composable
-internal fun WorktreesScreen(state: MobileState, controller: MobileController) {
-    val result = remember(state.sessionId) { LoadState<Record>() }
-    val scope = rememberCoroutineScope()
-    var creating by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    var deleting by remember { mutableStateOf<Record?>(null) }
-    val available = state.connected && !state.busy && !state.historyBusy && !state.constructing && !state.archive
-    val writable = available && state.mode == "slop" && !state.implementationView
-    suspend fun list() = result.run { controller.ask("worktree.list") }
-    LaunchedEffect(available, state.sessionId) { if (available) list() }
-    fun request(type: String, vararg fields: Pair<String, Any?>) {
-        controller.task {
-            result.run {
-                val reply = controller.ask("worktree.$type", *fields)
-                if (reply.kind == "worktree.switched") {
-                    name = ""; creating = false
-                    controller.ask("worktree.list")
-                } else reply
-            }
-        }
-    }
-    ScreenColumn {
-        Section("Git worktrees", "Create from committed HEAD, switch, or remove a clean unused worktree. Files stay on the daemon host.")
-        if (!writable) Muted("The picker is read-only outside idle Slop Discussion.")
-        if (result.busy) Progress("Updating worktrees…")
-        Failure(result.error)
-        result.value?.items("worktrees")?.filterNot { it.flag("bare") || it.flag("prunable") }?.forEach { item -> key(item.str("path")) {
-            val path = item.str("path")
-            Panel {
-                Section(item.str("branch").removePrefix("refs/heads/").ifBlank { "Detached HEAD" }, path)
-                if (item.flag("current")) Text("Current", color = Rose)
-                else if (item.flag("opened")) Text("Opened in another session", color = Rose)
-                FlowActions {
-                    TextButton(onClick = { request("switch", "path" to path) }, enabled = writable && !result.busy && !item.flag("current")) { Text("Select") }
-                    TextButton(onClick = { deleting = item }, enabled = writable && !result.busy && item.flag("deletable")) { Text("Delete", color = Rose) }
-                }
-            }
-        } }
-        FlowActions {
-            Button(onClick = { creating = true }, enabled = writable && !result.busy) { Text("New worktree") }
-            TextButton(onClick = { scope.launch { list() } }, enabled = available && !result.busy) { Text("Refresh") }
-        }
-    }
-    if (creating) AlertDialog(onDismissRequest = { if (!result.busy) creating = false }, title = { Text("Create and switch worktree") }, text = {
-        Column { Field("Worktree name", name, { name = it }); Muted("Uncommitted changes will not be copied."); Failure(result.error) }
-    }, confirmButton = { Button(onClick = { request("create", "name" to name.trim()) }, enabled = name.isNotBlank() && writable && !result.busy) { Text("Create") } },
-        dismissButton = { TextButton(onClick = { creating = false }, enabled = !result.busy) { Text("Cancel") } })
-    deleting?.let { item -> Confirm("Delete worktree?", "${item.str("branch").removePrefix("refs/heads/")}\n${item.str("path")}\n\nThe branch is kept.", "Delete", { deleting = null }) {
-        if (writable) request("delete", "path" to item.str("path"))
-    } }
-}
-
-@Composable
 internal fun SkillsScreen(state: MobileState, insert: (String) -> Unit) {
     var search by remember { mutableStateOf("") }
     val catalog = state.info.items("skills").filter { "/${it.str("name")}" !in nativeCommands }.sortedBy { it.str("name") }

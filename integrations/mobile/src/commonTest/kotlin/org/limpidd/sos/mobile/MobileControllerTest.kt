@@ -15,6 +15,39 @@ import kotlin.test.*
 
 class MobileControllerTest {
     @Test
+    fun workspaceChangesKeepConversationAndDraftAndPreviewUsesAnArrayOfPaths() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            controller.editDraft("Keep this draft")
+            val paths = listOf("/repo/a", "/repo/b")
+            val preview = async { controller.ask("worktree.preview", "paths" to paths) }
+            runCurrent()
+            val request = wire.take("worktree.preview")
+            assertEquals(paths, request.words("paths"))
+            wire.reply(request, "worktree.previewed", "requiresLoss" to true)
+            runCurrent()
+            assertTrue(preview.await().flag("requiresLoss"))
+            wire.emit("session.updated", "info" to obj("workspace" to "/primary"))
+            runCurrent()
+            val state = controller.state.value
+            assertEquals("/primary", state.info.str("workspace"))
+            assertEquals("s1", state.sessionId)
+            assertEquals("Keep this draft", state.draft.text)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun worktreeSizesDistinguishPendingUnavailableAndLargeCheckouts() {
+        val sizes = obj("a" to 920_000_000L, "b" to 4_100_000_000L, "c" to null)
+        assertEquals("920 MB", worktreeSize(listOf("a"), sizes))
+        assertEquals("5.0 GB", worktreeSize(listOf("a", "b"), sizes))
+        assertEquals("N/A", worktreeSize(listOf("c"), sizes))
+        assertEquals("…", worktreeSize(listOf("d"), sizes))
+        assertEquals("sos/feature", obj("branch" to "refs/heads/sos/feature").branchLabel())
+    }
+
+    @Test
     fun transcriptionIsPrivateAndInsertsAfterSelectionWithoutSubmitting() = runTest {
         withController { controller, (wire) ->
             controller.editDraft("one three")

@@ -131,5 +131,6 @@ set(DAEMON_SESSION_SOURCES
     integration/integration_implementation.cpp
     integration/integration_revision.cpp
     integration/integration_workspace.cpp
+    integration/worktree_deletion.cpp
     integration/integration_recap.cpp
 )

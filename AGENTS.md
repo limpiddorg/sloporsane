@@ -55,6 +55,20 @@ steps.** The user's understanding and involvement are part of the result.
   without replacing it. Slop remains a legitimate choice for greater delegation.
 - Do not take future adoption for granted: it still needs to be validated through use.
 
+## Web and mobile design
+
+- Start from the closest existing interaction. Reuse its components, typography,
+  spacing, colors and icons. Keep counts and disk totals plain, without badges,
+  decorative success icons or size bars.
+- Match `Select` and selected rows to the active conversation surface, not the
+  Sane accent: `--color-selected` on web and 8% `onSurface` on mobile.
+- In the mobile worktree list, tapping switches worktrees. Only `Select` enters
+  selection mode, initially empty. Taps then toggle rows; `Cancel` clears the
+  selection and exits. No long press.
+- Use an accessible, icon-only trash action (`trash` on web, `TrashIcon` on
+  mobile) in Slop red on a 14% tint, 22% on hover, including in confirmations.
+  Use Sand for worktree statuses and MISC for impacted conversation names.
+
 ## Technical invariants
 
 - Separate construction, read-only review and human validation. Only the harness

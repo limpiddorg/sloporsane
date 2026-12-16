@@ -35,7 +35,7 @@ import kotlinx.coroutines.launch
 internal enum class Screen(val title: String) {
     HOME("Discussion"),
     PROVIDERS("Providers"), MODELS("Model & reasoning"), PERMISSIONS("Permissions"), MCPS("MCP servers"),
-    WORKTREES("Worktrees"), SKILLS("Skills"), BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),
+    WORKTREES("Worktrees"), FOLDERS("Choose workspace"), SKILLS("Skills"), BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),
 }
 
 @Composable
@@ -203,14 +203,14 @@ private fun MobileContent(controller: MobileController) {
                 contentWindowInsets = if (discussion) WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                     else WindowInsets.safeDrawing,
                 topBar = {
-                    if (!discussion) TopAppBar(
+                    if (!discussion && screen != Screen.WORKTREES) TopAppBar(
                         title = {
                             if (screen != Screen.HOME) Text(screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         },
                         navigationIcon = {
                             if (settingsPage) IconButton(onClick = ::home, modifier = Modifier.semantics { contentDescription = "Back" }) {
                                 ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
-                            } else if (screen != Screen.HOME) TextButton(onClick = ::home) { Text("Back") }
+                            } else if (screen != Screen.HOME) TextButton(onClick = ::home) { Text(if (screen == Screen.FOLDERS) "Cancel" else "Back") }
                             else ConversationMenu(::openDrawer)
                         },
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
@@ -237,7 +237,7 @@ private fun MobileContent(controller: MobileController) {
                                         consumeSkill = { insertSkill = "" }, locate = locate, consumeLocate = { locate = null },
                                         animateWaves = !drawerVisible && !state.connecting && !state.restoring && state.connectionError.isEmpty(),
                                         waveAtlas = waveAtlas, reading = reading,
-                                        currentDraft = { draft }, currentRecords = { records }, onWorktrees = { go(Screen.WORKTREES) },
+                                        currentDraft = { draft }, currentRecords = { records }, onWorktrees = { go(Screen.WORKTREES) }, onFolders = { go(Screen.FOLDERS) },
                                         modeModifier = Modifier.onGloballyPositioned { modeButton = it })
                                 }
                             }
@@ -245,7 +245,8 @@ private fun MobileContent(controller: MobileController) {
                             Screen.MODELS -> ModelsScreen(state, controller, ::home)
                             Screen.PERMISSIONS -> PoliciesScreen(state, controller, ::home)
                             Screen.MCPS -> McpsScreen(state, controller)
-                            Screen.WORKTREES -> WorktreesScreen(state, controller)
+                            Screen.WORKTREES -> WorktreesScreen(state, controller, ::home)
+                            Screen.FOLDERS -> FoldersScreen(state, controller, ::home)
                             Screen.SKILLS -> SkillsScreen(state) { insertSkill = it; home() }
                             Screen.BTW -> SideConversationScreen(state, controller, sideId, sideText) { anchor, pageAnchor ->
                                 locate = anchor to pageAnchor; home()

@@ -100,22 +100,42 @@ file in the current workspace, not a snapshot. Absolute paths, parent components
 symlinks, frozen views and Implement branches are rejected. The web bridge issues
 these requests only for file navigations and does not forward chunks into chat.
 
-Textual `/worktree` uses these additive protocol-7 client requests:
+Workspace controls and `/worktree` use these additive protocol-7 requests:
 
-- `worktree.list` returns `worktree.listed`, `worktrees`, the current `workspace`, and `info`.
+- `workspace.info` returns the conversation or launch `workspace` and, in Git,
+  `repository` and `branch`. `workspace.browse` with an absolute `path` returns
+  `workspace.entries` with canonical `path`, `parent`, `folders` and `files`.
+  `workspace.mkdir` adds a single `name` below `path` in Slop and returns the
+  new folder's entries. Neither changes the active workspace. `workspace.switch`
+  takes an existing absolute directory and returns `worktree.switched` like a
+  worktree switch, but accepts non-Git directories and is also available in Sane.
+- `worktree.list` returns `worktree.listed`, `worktrees`, `workspace` and `info`.
+  Rows include `primary`, `external`, `current`, `opened`, `locked`, `selectable`
+  and `lastUsed` (Unix milliseconds, zero if unknown). Missing flags are false.
+  The list excludes internal Implement checkouts. `worktree.sizes` returns `sizes`
+  keyed by absolute path in allocated bytes, or null where measurement failed.
 - `worktree.create` with `name` creates from committed HEAD and moves the conversation.
 - `worktree.switch` with absolute `path` selects a registered worktree of the same repository.
-- `worktree.delete` with absolute `path` removes a clean, unlocked, unused worktree, keeping its branch.
+- `worktree.preview` takes a nonempty array of absolute `paths`. Slop only. Primary,
+  external, internal, duplicate or Git-locked targets reject the entire batch.
+  `worktree.previewed` includes `targets` with `dirty`, `primary`, `conversations`
+  (`id`, `title`, `workspace`, `current`, `running`, `implementation`, `remove`),
+  `requiresLoss`, `changed` and a connection-specific `confirmation` string.
+- `worktree.remove` repeats the paths and confirmation after user validation.
+  Send `acceptLoss: true` only after a second confirmation of dirty files or
+  removal of active Implement families. A stale preview returns a replacement
+  `worktree.previewed` with `changed: true`; restart validation. The daemon
+  reserves targets, drains running work and moves ordinary sessions to Primary
+  before Git removal. Other clients receive `session.updated` or `session.reset`
+  with updated `info`. Only explicitly confirmed dirty targets use force.
+  `worktree.deleted` includes `deleted` (count in request order), `error` (empty
+  on success), refreshed `worktrees`, current `workspace` and `info`. Git branches
+  are retained. Earlier removals are not rolled back if a later target fails.
+- Legacy `worktree.delete` with absolute `path` and `deletable` are restricted to
+  unused, managed checkouts. Even closed conversations require the preview flow.
+  Legacy deletion never forces Git removal.
 
-Rows include `primary`, `current`, `opened`, and `deletable` flags (missing flags are false).
-`opened` covers all connected integrations, attached sessions and sessions being loaded
-in this daemon. The primary checkout and opened worktrees cannot be deleted.
-Deletion reserves the destination while Git runs so concurrent attach/switch/configure
-requests cannot start using it. It returns `worktree.deleted` with the refreshed
-`worktrees`, current `workspace`, and `info`. The client confirms deletion first;
-the daemon rechecks usage and Git refuses local changes or locks, without force.
-
-Create/switch return `worktree.switched`, `workspace`, `configuration_workspace`,
+Worktree create/switch return `worktree.switched`, `workspace`, `configuration_workspace`,
 `sessionId`, `info`, and a notice; every response echoes `requestId`. They require
 Slop, no active generation, summary, BTW or Implement. Listing is available in
 Sane. Before the first message, listing uses the configured launch workspace;

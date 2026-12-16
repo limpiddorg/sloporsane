@@ -4,6 +4,8 @@
   import WorkspaceWaves from './lib/WorkspaceWaves.svelte';
   import ModelPicker from './lib/ModelPicker.svelte';
   import WorktreeDialog from './lib/WorktreeDialog.svelte';
+  import FolderDialog from './lib/FolderDialog.svelte';
+  import buoy from './assets/logo-white.png';
   import PermissionsDialog from './lib/PermissionsDialog.svelte';
   import McpsDialog from './lib/McpsDialog.svelte';
   import ProvidersDialog from './lib/ProvidersDialog.svelte';
@@ -135,6 +137,9 @@
   let settingsSection = $state('general');
   let showKeyboardHelp = $state(true);
   let worktreesOpen = $state(false);
+  let foldersOpen = $state(false);
+  let gitLabel = $state('');
+  let gitPath = '';
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
   let sessionQuery = $state('');
@@ -248,9 +253,23 @@
     if (trigger instanceof HTMLElement) void tick().then(() => trigger.focus({ preventScroll: true }));
   }
   let page = $derived(frozenDiscussion ? previewPage : live.page);
-  let home = $derived(!live.session && !live.info.ephemeral && !implementing && !displayMessages.length);
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
+  let home = $derived(!live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
+  const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
+  $effect(() => {
+    const path = gitQuery;
+    if (!path) return;
+    let active = true;
+    if (path !== gitPath) gitLabel = '';
+    void connection.request('workspace.info').then(reply => {
+      if (active && reply.workspace === path) {
+        gitPath = path;
+        gitLabel = reply.branch ? `${reply.repository} · ${reply.branch.replace(/^refs\/heads\//, '')}` : '';
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  });
   const fileKey = $derived(live.connected && !live.restoring && !live.navigating && live.session && !implementing && !archived ? live.fileKey : undefined);
   function viewImage(path: string, trigger: HTMLElement) {
     if (fileKey && live.session) image = { path, trigger, sessionId: live.session.id, workspace, fileKey };
@@ -797,7 +816,7 @@
       return !!await request(`session.${name}`);
     } else if (name === 'new') return await navigate(null);
     else if (['worktree', 'undo', 'redo'].includes(name)) {
-      if (working || !ready) { error = `Wait for the current operation to finish before using /${name}.`; return false; }
+      if ((working && name !== 'worktree') || !ready) { error = `Wait for the current operation to finish before using /${name}.`; return false; }
       if (name === 'worktree') worktreesOpen = true;
       else return navigateTurn(name as 'undo' | 'redo', undefined, true);
     }
@@ -1006,6 +1025,7 @@
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
   {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
   {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} />{/if}
+  {#if foldersOpen}<FolderDialog {connection} {workspace} {mode} onclose={() => foldersOpen = false} />{/if}
   <dialog bind:this={settingsDialog} use:modal class="settings-dialog" aria-labelledby="settings-title"
     onbeforetoggle={event => { if (event.newState === 'closed') settings = false; }}
     onclose={() => { if (!settingsDialog.open) settings = false; }}
@@ -1206,7 +1226,7 @@
           {/key}
         {/if}
         <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
-          {#if home}<div class="home-intro" aria-live="polite"><p>{mode === 'sane' ? 'Build together, step by step.' : 'Describe it. Let SOS build.'}</p></div>
+          {#if home}<div class="home-intro"><img src={buoy} alt="" /></div>
           {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions} followLatest={!page.hasNewer}
             outgoingId={frozenDiscussion ? undefined : live.outgoing?.id}
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
@@ -1296,10 +1316,16 @@
                 </div>
                 {#if readingFiles}<span class="attachment-loading" role="status">Reading files…</span>{/if}
               </form>
+              <div class="workspace-controls">
               <button type="button" class="chat-workspace" aria-label={`Choose workspace: ${workspace || 'Workspace unavailable'}`} aria-haspopup="dialog"
-                title={workspace} disabled={!ready || working || implementing || !workspace} onclick={() => worktreesOpen = true}>
+                title={workspace} disabled={!ready || working || implementing || !workspace} onclick={() => foldersOpen = true}>
                 <Icon name="folder" size="sm" /><span use:workspaceLabel={workspace || 'Workspace unavailable'}></span>
               </button>
+              {#if gitLabel}<button type="button" class="chat-workspace git-workspace" aria-label={`Open worktrees: ${gitLabel}`} aria-haspopup="dialog"
+                title={gitLabel} disabled={!live.connected || live.restoring || live.navigating || archived} onclick={() => worktreesOpen = true}>
+                <Icon name="branch" size="sm" /><span>{gitLabel}</span>
+              </button>{/if}
+              </div>
               {/if}
               </div></div>
               </div>
