@@ -765,6 +765,12 @@ test('pull, foreground and reconnect share the catalog but always refresh activi
   await pull;
   assert.equal(connection.state.sessions, cached);
   assert.equal(connection.state.sessionActivity.s.working, true);
+  const before = performance.now();
+  socket.emit({ type: 'sessions.changed', activity: { s: { expiresInMs: 4800 } } });
+  const deadline = connection.state.sessionActivity.s.expiry;
+  assert.ok(deadline >= before + 4800 && deadline <= performance.now() + 4800);
+  socket.emit({ type: 'sessions.changed', activity: { s: { openedBy: 'mobile' } } });
+  assert.equal(connection.state.sessionActivity.s.expiry, undefined);
   socket.emit({ type: 'sessions.changed', catalogChanged: true, catalogVersion: 'two', sessions: [{ id: 'new' }], activity: {} });
   socket.end(); connection.foreground();
   restoreSnapshot(sockets[1])();

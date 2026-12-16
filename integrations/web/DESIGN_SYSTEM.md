@@ -119,11 +119,17 @@ one short line centered in the remaining space above the bottom composer:
 The text follows the acknowledged mode; changing modes never clears the draft.
 The earlier `Buoy.svelte` relief example remains development-only in the playground.
 
-Pinned and recent conversations reserve 32px before each title, even when idle.
+Pinned and recent titles start at the left when idle, slide 36px right over
+480ms to admit a signal, and return over 180ms as the signal dives away.
 Show one signal in priority order: a coral waving hand for requested input,
 the turquoise D8 buoy for work in progress, or a yellow Admiralty anchor for
 an unseen completion. All three use the buoy clock and its static first frame
 under reduced motion. Activity never tints the title or the row background.
+Temporary chats keep a dashed bubble next to the title. During the daemon's
+grace period a Mist Blue sailboat (`--color-text-secondary`) rides the D8 wave
+and sinks over the last five seconds. Its 20 × 30 atlas has one row per second.
+On confirmed catalog removal the row dissolves into particles and collapses.
+Reduced motion skips transitions and samples the countdown once per second.
 
 Only the main workspace receives a subtle background-to-lighter-bottom gradient
 (`--color-workspace-bottom`). The website's ASCII sea sits behind the composer at

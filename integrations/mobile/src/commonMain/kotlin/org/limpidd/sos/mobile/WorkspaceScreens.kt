@@ -214,6 +214,10 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
     LaunchedEffect(availableTags) { tagFilter = tagFilter.intersect(availableTags) }
     var limit by remember(listing, query, tagFilter) { mutableIntStateOf(ConversationBatchSize) }
     var page by remember(listing) { mutableStateOf<ConversationPage?>(null) }
+    var dissolving by remember(listing, open) { mutableStateOf(emptySet<String>()) }
+    val observedSails = remember(listing, open) { mutableSetOf<String>() }
+    if (open) SideEffect { observedSails.addAll(state.sessionExpiries.keys) }
+    val reduced = LocalReducedMotion.current
     var revision by remember { mutableIntStateOf(0) }
     var editing by remember(listing, open) { mutableStateOf<Record?>(null) }
     var tagging by remember(listing, open) { mutableStateOf<String?>(null) }
@@ -258,9 +262,25 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             }
         }
         val selection = remember(index, query, pins, tagFilter) { index.Selection(query, pins, tagFilter) }
-        if (open) LaunchedEffect(selection, limit) {
+        if (open) LaunchedEffect(selection, limit, reduced) {
             val count = limit
-            page = withContext(Dispatchers.Default) { selection.page(count) }
+            val previous = page
+            val candidates = if (previous != null && !reduced && !selecting && !saving && observedSails.isNotEmpty()) {
+                (previous.pinned + previous.others).map { it.str("id") }.intersect(observedSails)
+            } else emptySet()
+            // Only a missing catalog entry is a deletion, never a filter, pin or page change.
+            val (next, expired) = withContext(Dispatchers.Default) {
+                val missing = candidates.toMutableSet()
+                if (missing.isNotEmpty()) for (session in index.sessions) missing.remove(session.str("id"))
+                selection.page(count) to missing
+            }
+            if (expired.isNotEmpty()) {
+                dissolving = expired
+                delay(880)
+            }
+            observedSails.removeAll(expired)
+            dissolving = emptySet()
+            page = next
         }
     }
     fun change(action: suspend () -> Unit) {
@@ -325,6 +345,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         val shared = state.info.flag("shared_sessions")
         val endpointUrl = state.endpoint
         val activity = state.sessionActivity
+        val expiries = state.sessionExpiries
         val busy = state.busy
         val animate = open && state.connected
         val changing = saving || state.historyBusy
@@ -332,6 +353,10 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             fun androidx.compose.foundation.lazy.LazyListScope.rows(records: List<Record>, pinned: Boolean) {
                 items(records, key = { it.str("id") }, contentType = { "conversation" }) { item ->
                     val id = item.str("id")
+                    if (id in dissolving) {
+                        ExpiredConversation(item.str("title"))
+                        return@items
+                    }
                     val current = id == currentId
                     ConversationRow(item, activity.obj(id), current, current && busy, shared, pinned,
                         changing, animate, {
@@ -340,7 +365,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                         },
                         if (supportsPins) ({ change { controller.setPinned(endpointUrl, id, !pinned) } }) else null,
                         { editing = item }, { controller.clearError(); tagging = id }, { deleting = item },
-                        checked = if (selecting) id in checked else null)
+                        checked = if (selecting) id in checked else null, expiry = expiries[id])
                 }
             }
             if (pinned.isNotEmpty()) {

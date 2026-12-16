@@ -409,6 +409,8 @@ void SessionRegistry::scheduleExpiry(const SessionInfo& discussion) {
         catch (const std::exception& failure) {
             std::cerr << "[sosd] Cannot expire temporary chat " << id << ": " << failure.what() << '\n';
         }
+        // A protected or temporarily reserved family may survive the timeout.
+        publishSessionActivity();
         notifyDrained();
     });
 }
@@ -675,6 +677,9 @@ std::map<std::string, SessionRegistry::SessionActivity> SessionRegistry::collect
             result[id].working = true;
             result[id].waitingFor = context->waitingFor();
         }
+    // Compare steady deadlines, not a ticking duration, when deciding whether to publish.
+    for (const auto& [id, timer] : expiryTimers)
+        if (!result.contains(id)) result[id].expiry = timer->expiry();
     return result;
 }
 
@@ -684,6 +689,10 @@ nlohmann::json SessionRegistry::sessionActivity() const {
         result[id] = {{"openedBy", status.openedBy.empty() ? nlohmann::json(nullptr) : nlohmann::json(status.openedBy)},
             {"working", status.working}};
         if (!status.waitingFor.empty()) result[id]["waitingFor"] = status.waitingFor;
+        if (status.expiry) {
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(*status.expiry - Clock::now());
+            result[id]["expiresInMs"] = std::max(left, std::chrono::milliseconds::zero()).count();
+        }
     }
     return result;
 }

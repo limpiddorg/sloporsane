@@ -78,11 +78,11 @@
 .recent-session-row:not(.departing) .recent-session.open-elsewhere { color: var(--color-text-secondary); }
 .recent-session[aria-current='page'] { background: var(--color-selected); }
 .pending-session-title { display: grid; place-items: center; min-height: var(--menu-item-height); border-radius: var(--radius-sm); background: var(--color-selected); color: var(--color-text-secondary); }
-/* Reserve the buoy footprint even when idle. Square frames extend into the row padding. */
-.session-signal { display: grid; place-content: center; flex: 0 0 32px; min-width: 0; height: 24px; color: var(--color-info); }
-.session-sprite { width: 32px; height: 32px; mask-size: 1000% 2000%; mask-repeat: no-repeat; }
-[data-activity='unseen'] .session-sprite { background: var(--color-attention); mask-image: url('./assets/session_anchor.png'); }
-[data-activity='waiting'] .session-sprite { background: var(--color-tool); mask-image: url('./assets/session_hand.png'); }
+.session-signal { display: grid; place-content: center; flex: none; width: 32px; height: 24px; color: var(--color-info); }
+.signal-icon { grid-area: 1 / 1; display: grid; place-content: center; }
+.session-sail { width: 36px; height: 36px; background: var(--color-text-secondary); mask: url('./assets/session_sail.png') 0 0 / 2000% 3000% no-repeat; }
+.session-sprite { width: 32px; height: 32px; mask-size: 1000% 2000%; mask-repeat: no-repeat; background: var(--color-tool); mask-image: url('./assets/session_hand.png'); }
+.session-sprite.anchor { background: var(--color-attention); mask-image: url('./assets/session_anchor.png'); }
 .selectable-session { cursor: pointer; gap: var(--space-3); position: relative; }
 .recent-session.selectable-session:has(:checked) { background: var(--color-selected); }
 .selectable-session + .selectable-session { margin-top: var(--space-1); }

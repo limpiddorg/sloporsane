@@ -41,10 +41,13 @@ or off independently. In **Permissions**, **Ask before** applies directly and
 masked key in a draft until **Save** succeeds. **Providers** distinguishes the
 selected provider from other connected accounts.
 
-Conversation titles reserve a 32 dp slot on the left. A coral waving hand means
+Conversation titles slide 36 dp to make room for a signal. A coral waving hand means
 the daemon needs input, a turquoise buoy means work is in progress, and a yellow
 Admiralty anchor marks a completion while away. With reduced motion the icons
-stay on their first frame. A filled pin marks a pinned conversation. Pins and tags
+stay on their first frame. Temporary chats keep their dashed bubble. During
+the deletion grace period a Mist Blue sailboat counts down and sinks over the
+last five seconds. Reduced motion updates the seconds without continuous motion.
+Only removal from the daemon catalog dissolves the row. A filled pin marks a pinned conversation. Pins and tags
 are shared with the web app through the daemon. Older device pins are imported
 only when the daemon has no saved pin or unpin for that conversation.
 

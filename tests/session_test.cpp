@@ -413,6 +413,22 @@ TEST_F(SessionTest, TemporaryChatSurvivesReattachmentThenExpiresOnLastDisconnect
     EXPECT_FALSE(fs::exists(directory / "sessions" / id));
 }
 
+TEST_F(SessionTest, TemporaryCountdownUsesThePendingTimerAndHidesOnAttachment) {
+    asio::io_context io;
+    SessionRegistry registry(directory / "sessions", factory());
+    auto temporary = info();
+    temporary.ephemeral = true;
+    const auto id = registry.create(temporary)->getInfo().id;
+    registry.startExpiry(io, std::chrono::seconds(30));
+    const auto remaining = registry.sessionActivity().at(id).at("expiresInMs").get<int>();
+    EXPECT_GT(remaining, 0);
+    EXPECT_LE(remaining, 30000);
+    const auto lease = registry.claimAttachment(id, {}, "mobile");
+    const auto activity = registry.sessionActivity().at(id);
+    EXPECT_EQ(activity.at("openedBy"), "mobile");
+    EXPECT_FALSE(activity.contains("expiresInMs"));
+}
+
 TEST_F(SessionTest, TemporaryExpiryAfterRestartProtectsUnreadAndPermanentChats) {
     asio::io_context io;
     SessionRegistry registry(directory / "sessions", factory());
@@ -431,7 +447,12 @@ TEST_F(SessionTest, TemporaryExpiryAfterRestartProtectsUnreadAndPermanentChats) 
     unread->recordUnseenCompletion();
     unread.reset();
     registry.startExpiry(io, std::chrono::milliseconds(0));
+    const auto activity = registry.sessionActivity();
+    EXPECT_EQ(activity.at(idleId).at("expiresInMs"), 0);
+    EXPECT_FALSE(activity.contains(id));
+    EXPECT_FALSE(activity.contains(permanent));
     io.run();
+    EXPECT_FALSE(registry.sessionActivity().contains(idleId));
     EXPECT_FALSE(fs::exists(directory / "sessions" / idleId));
     EXPECT_FALSE(fs::exists(directory / "sessions" / branch));
     EXPECT_TRUE(registry.inspect(id).unseenCompletion);

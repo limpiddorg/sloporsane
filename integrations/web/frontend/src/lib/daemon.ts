@@ -12,7 +12,7 @@ export function recordKey(record: RecordMessage) {
 export interface Page { first: string; last: string; hasOlder: boolean; hasNewer: boolean }
 export interface ReviewThread { records: RecordMessage[]; step: number | null; status: string; error: string }
 export interface SideThread { branch: Payload; records: RecordMessage[]; retry?: Payload }
-export interface SessionActivity { openedBy: string | null; working: boolean; waitingFor?: 'permission' | 'question' | 'bash_prompt' }
+export interface SessionActivity { openedBy: string | null; working: boolean; waitingFor?: 'permission' | 'question' | 'bash_prompt'; expiry?: number }
 export interface LiveState {
   fileKey?: string;
   connected: boolean; restoring: boolean; navigating: boolean; running: boolean; error: string;
@@ -549,6 +549,11 @@ export class DaemonConnection {
       this.settle(event);
     } else if (type === 'session.listed' || type === 'sessions.changed') {
       this.state.sessionActivity = event.activity ?? {};
+      const received = performance.now();
+      for (const [id, activity] of Object.entries(this.state.sessionActivity)) {
+        const remaining = event.activity[id].expiresInMs;
+        if (typeof remaining === 'number') activity.expiry = received + remaining;
+      }
       if (Array.isArray(event.sessions)) {
         this.state.sessions = event.sessions;
         this.catalogVersion = event.catalogVersion ?? '';

@@ -549,6 +549,19 @@ class MobileControllerTest {
     }
 
     @Test
+    fun temporaryCountdownIsReplacedByEveryActivitySnapshot() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            wire.emit("sessions.changed", "activity" to obj("temp" to obj("expiresInMs" to 5000)))
+            runCurrent()
+            assertTrue(controller.state.value.sessionExpiries.getValue("temp").hasNotPassedNow())
+            wire.emit("sessions.changed", "activity" to obj("temp" to obj("openedBy" to "web")))
+            runCurrent()
+            assertTrue(controller.state.value.sessionExpiries.isEmpty())
+        }
+    }
+
+    @Test
     fun otherSendersUpdateTheDrawerWithoutConsumingOurDraft() = runTest {
         withController { controller, (wire) ->
             connectSession(controller, wire)

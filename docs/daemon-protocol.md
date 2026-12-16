@@ -1548,6 +1548,10 @@ while loading), or `null` if there is none. It is not a lock. `working` is indep
 a detached execution remains resumable while its work continues. An optional
 `waitingFor` field distinguishes `permission`, `question` and `bash_prompt`
 without exposing the prompt or its contents to clients only watching the list.
+For an idle, detached temporary chat with a pending expiry, `expiresInMs` gives
+the remaining grace period at snapshot time, including on an unchanged list.
+Clients count down locally from each snapshot, cancel on omission, and wait
+for catalog removal before animating deletion. Expiry never requires polling.
 
 When `daemon.ready.info.session_watch` is true, the Textual picker sends
 `session.list` with `watch: true` to receive `sessions.changed` until it closes
