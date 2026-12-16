@@ -937,9 +937,7 @@ internal class MobileController(
     }
 
     suspend fun freshSession() {
-        require((s.canCompose || (s.connected && !s.historyBusy && s.unavailableSession.isNotEmpty())) && !s.busy) {
-            "Wait for an idle Discussion before starting a new session."
-        }
+        require(s.canStartNew) { "Cannot start a new chat in the current state." }
         update { it.copy(historyBusy = true) }
         try { ask("session.new") } finally { update { it.copy(historyBusy = false) } }
     }
