@@ -96,6 +96,8 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["permission_confidence"] = providers ? providers->permissionConfidence() : 80;
     result["permission_check_version"] = 1;
     result["session_watch"] = true;
+    result["session_tags"] = true;
+    result["session_pins"] = true;
     result["shared_sessions"] = true;
     result["send_wait_ms"] = attachment ? registry.sendWait(attachment->family, viewer).count() : 0;
     result["message_queue"] = true;
@@ -444,7 +446,32 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         co_return json{{"type", "session.renamed"}, {"requestId", request.requestId},
             {"sessionId", request.sessionId}, {"title", title}};
     }
+    if (request.type == "session.set_tags" || request.type == "session.add_tags") {
+        const auto tags = registry.setTags(request.sessionId, request.tags, discussion ? discussion.get() : session.get(),
+            request.type == "session.add_tags");
+        co_return json{{"type", "session.tagged"}, {"requestId", request.requestId},
+            {"sessionId", request.sessionId}, {"tags", tags}};
+    }
+    if (request.type == "session.set_pinned") {
+        const auto pinned = registry.setPinned(request.sessionId, request.pinned, request.pinIfUnset,
+            discussion ? discussion.get() : session.get());
+        co_return json{{"type", "session.pinned"}, {"requestId", request.requestId},
+            {"sessionId", request.sessionId}, {"pinned", pinned}};
+    }
     if (request.type == "session.delete") {
+        if (request.stopRunning) {
+            auto target = registry.familyExecution(request.sessionId, this);
+            if (target && target->peers.empty()) {
+                // Only the detached owner can drain its worker events and finish saving the journal.
+                target->close();
+                asio::steady_timer timer(io);
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+                while (target->session && std::chrono::steady_clock::now() < deadline) {
+                    timer.expires_after(std::chrono::milliseconds(5));
+                    co_await timer.async_wait(asio::use_awaitable);
+                }
+            }
+        }
         registry.deleteSession(request.sessionId);
         co_return json{{"type", "session.deleted"}, {"requestId", request.requestId}, {"sessionId", request.sessionId}};
     }

@@ -28,7 +28,7 @@ from .implementation_proposal_card import ImplementationProposalCard
 from .implementation_revision_plan import ImplementationRevisionPlan, RevisionPlanInput
 from .response_markdown import ResponseMarkdown
 from .implementation_step_view import ImplementationStepView, substep_progress, UNNECESSARY_DESCRIPTION, performance_summary
-from .config import MISC_MD, TITLE_MD, BOLD_MD, ALGAE_MD, MUTED_COLOR
+from .config import MISC_MD, TITLE_MD, BOLD_MD, SANE_COLOR, MUTED_COLOR
 
 
 class ImplementationModeScreen(QuestionScreen):
@@ -658,7 +658,7 @@ class ImplementationWorkspace(Vertical):
         arrow = ("▾" if step in self.expanded else "▸") if expandable else " "
         done, total = substep_progress(built["substeps"])
         spinner = "|/-\\"[self.spinner]
-        style = ALGAE_MD if built["whole"]["reviewed"] else MISC_MD if active else "white" if expandable else MUTED_COLOR
+        style = SANE_COLOR if built["whole"]["reviewed"] else MISC_MD if active else "white" if expandable else MUTED_COLOR
         prompt = Text(f'{arrow} {step+1}. {plan["title"]}', style=style)
         if active:
             substep = self.state["work_substep"]
@@ -693,7 +693,7 @@ class ImplementationWorkspace(Vertical):
                     title = plan["substeps"][u]["title"] if u < len(built["substeps"]) else "Human validation"
                     rows.append((s, u))
                     skipped = u < len(built["substeps"]) and self.skipped(part)
-                    style = "dim strike" if skipped else ALGAE_MD if part["reviewed"] else MISC_MD if u == len(built["substeps"]) else "white"
+                    style = "dim strike" if skipped else SANE_COLOR if part["reviewed"] else MISC_MD if u == len(built["substeps"]) else "white"
                     prompt = SubstepTitle(f'  {title}', style=style)
                     if u < len(built["substeps"]) and (summary := performance_summary(part)):
                         prompt.append("\n" + summary, style=self.statistics_color((s, u)))
@@ -752,7 +752,7 @@ class ImplementationWorkspace(Vertical):
         reviewed = built["whole"]["reviewed"]
         text.append(plan["title"] + "\n\n", style=f"bold {BOLD_MD}")
         if include_overview:
-            text.append(self.bullet_description(built["whole"]["explanation"] or plan["objective"]) + "\n\n", style=ALGAE_MD if reviewed else "")
+            text.append(self.bullet_description(built["whole"]["explanation"] or plan["objective"]) + "\n\n", style=SANE_COLOR if reviewed else "")
         for index, (definition, part) in enumerate(zip(plan["substeps"], built["substeps"]), 1):
             skipped = part.get("unnecessary", False)
             if index > 1:
@@ -760,7 +760,7 @@ class ImplementationWorkspace(Vertical):
             text.append(f'{index}. {definition["title"]}\n',
                         style=f"bold {BOLD_MD}" + (" dim strike" if skipped else ""))
             explanation = UNNECESSARY_DESCRIPTION if skipped else self.bullet_description(part["explanation"])
-            text.append(explanation + "\n\n", style=ALGAE_MD if reviewed or part["reviewed"] else "")
+            text.append(explanation + "\n\n", style=SANE_COLOR if reviewed or part["reviewed"] else "")
         return text
 
     @staticmethod

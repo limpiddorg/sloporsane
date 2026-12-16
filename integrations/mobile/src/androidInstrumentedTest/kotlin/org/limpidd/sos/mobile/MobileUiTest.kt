@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -19,6 +20,7 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -29,6 +31,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
@@ -43,6 +46,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.channels.Channel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -138,7 +142,7 @@ class MobileUiTest {
     }
 
     @Test
-    fun settingsShowCurrentValuesButRequireAnIdleConnection() {
+    fun settingsAreAccessibleDuringExecutionButNotOfflineOrWhileLoading() {
         val info = obj("configuration_workspace" to "/repo/studio", "workspace" to "/repo/checkout",
             "permission_mode" to "auto", "permission_confidence" to 85, "permission_check_version" to 1,
             "provider" to "openai", "model" to "example-model")
@@ -150,8 +154,13 @@ class MobileUiTest {
         for (page in listOf(Screen.MCPS, Screen.PERMISSIONS, Screen.PROVIDERS)) {
             compose.onNodeWithText(page.title).assertIsNotEnabled()
         }
-        compose.runOnIdle { state.value = state.value.copy(connected = true, work = Work.RUNNING) }
+        compose.runOnIdle { state.value = state.value.copy(connected = true, historyBusy = true) }
         compose.onNodeWithText("Permissions").assertIsNotEnabled()
+        compose.runOnIdle { state.value = state.value.copy(historyBusy = false, work = Work.RUNNING) }
+        for (page in listOf(Screen.MCPS, Screen.PERMISSIONS, Screen.PROVIDERS)) {
+            compose.onNodeWithText(page.title).performClick()
+            compose.runOnIdle { assertEquals(page, opened) }
+        }
         compose.runOnIdle { state.value = state.value.copy(work = Work.IDLE) }
         compose.onNodeWithText("Tools for studio").assertIsDisplayed()
         compose.onNodeWithText("OpenAI · example-model").assertIsDisplayed()
@@ -228,6 +237,43 @@ class MobileUiTest {
     }
 
     @Test
+    fun firstMessageStaysInPlaceWhenTurnActionsAppear() {
+        val text = "First message"
+        val pending = MobileState(Endpoints(), connected = true, work = Work.SENDING, unconfirmed = Draft(text))
+        showDiscussion(pending)
+        val message = compose.onNodeWithText(text)
+        val bounds = message.assertIsDisplayed().getUnclippedBoundsInRoot()
+        compose.onNodeWithContentDescription("Undo this turn").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Fork from this turn").assertDoesNotExist()
+
+        val user = obj("id" to "u", "role" to "user", "metadata" to obj("mode" to pending.mode),
+            "content" to listOf(obj("type" to "text", "text" to text)))
+        showDiscussion(pending.copy(session = obj("id" to "first"), work = Work.RUNNING, unconfirmed = null, records = listOf(user)))
+        compose.onNodeWithContentDescription("Undo this turn").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Fork from this turn").assertIsDisplayed()
+        assertEquals(bounds, message.getUnclippedBoundsInRoot())
+    }
+
+    @Test
+    fun bashPromptReplacesDraftAndAdvancesOneFieldAtATime() {
+        val question = obj("type" to "bash_prompt.requested", "questionId" to "q1", "command" to "example \"\$TOKEN\" \"\$PATH\"",
+            "workdir" to "/example", "fields" to obj("TOKEN" to true, "PATH" to false))
+        showDiscussion(MobileState(Endpoints(), connected = true, question = question))
+        compose.onNodeWithText("Bash prompt").assertIsDisplayed()
+        compose.onNodeWithText("Input 1 of 2").assertIsDisplayed()
+        compose.onNodeWithText("Review").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Context usage unavailable").assertDoesNotExist()
+        val field = compose.onNode(hasSetTextAction())
+        field.assertIsFocused().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+        field.performTextInput("private-test-input")
+        field.performImeAction()
+        field.assertIsFocused().assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Password))
+        compose.onNodeWithText("Input 2 of 2").assertExists()
+        compose.onNodeWithText("PATH").assertIsDisplayed()
+        compose.onNodeWithText("Run command").performScrollTo().assertIsEnabled()
+    }
+
+    @Test
     fun pullingDownInEmptyHistoryDismissesFocusWithoutLosingTheDraft() {
         showDiscussion(MobileState(Endpoints(), connected = true))
         val composer = compose.onNode(hasSetTextAction())
@@ -253,6 +299,54 @@ class MobileUiTest {
         compose.onNodeWithContentDescription("Search model or provider").assertDoesNotExist()
         compose.onNode(hasText("example-model") and hasText("fixture")).performClick()
         compose.onNodeWithContentDescription("Search model or provider").assertIsDisplayed()
+    }
+
+    @Test
+    fun thinkingSliderStaysInPlaceUntilTheDaemonConfirms() {
+        val info = obj("provider" to "fixture", "model" to "example-model", "reasoning" to "low",
+            "reasoning_levels" to listOf("low", "medium", "high"))
+        val storage = object : MobileStorage {
+            override fun preferences() = null
+            override fun savePreferences(value: String) = Unit
+            override fun token(endpoint: String) = null
+            override fun saveToken(endpoint: String, token: String?) = Unit
+        }
+        val replies = Channel<Record>(Channel.UNLIMITED)
+        val wire = object : WireConnection {
+            var request = emptyRecord
+            override suspend fun receive() = replies.receive()
+            override suspend fun send(payload: Record) { request = payload }
+            override suspend fun close(notify: Boolean) { replies.close() }
+        }
+        val controller = MobileController(storage, dial = { _, _ -> wire })
+        try {
+            replies.trySend(obj("type" to "daemon.ready", "protocolVersion" to 7, "info" to info))
+            compose.runOnIdle {
+                controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+                compose.activity.setContent {
+                    SosTheme { ModelSettingsSheet(controller.state.collectAsState().value, controller) {} }
+                }
+            }
+            val slider = compose.onNodeWithContentDescription("Thinking")
+            val bounds = slider.assertIsEnabled().getUnclippedBoundsInRoot()
+            val medium = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Medium")
+            slider.performTouchInput { click(center) }
+            slider.assertIsNotEnabled().assert(medium)
+            assertEquals(bounds, slider.getUnclippedBoundsInRoot())
+            compose.mainClock.advanceTimeBy(500)
+            compose.onNodeWithContentDescription("Saving…").assertIsDisplayed()
+            assertEquals(bounds, slider.getUnclippedBoundsInRoot())
+            compose.runOnIdle {
+                assertEquals("reasoning.set", wire.request.kind)
+                assertEquals("medium", wire.request.str("reasoning"))
+                replies.trySend(obj("type" to "reasoning.updated", "requestId" to wire.request.str("requestId"),
+                    "info" to obj("reasoning" to "medium")))
+            }
+            slider.assertIsEnabled().assert(medium)
+            assertEquals(bounds, slider.getUnclippedBoundsInRoot())
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
     }
 
     @Test

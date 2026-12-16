@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -53,6 +54,16 @@ private val searchSpaces = Regex("\\s+")
 internal fun splitTags(value: String) = value.lowercase().split(searchSpaces).filter(String::isNotBlank).toSet()
 
 internal class ConversationIndex(val sessions: List<Record>) {
+    val pins = buildSet {
+        for (session in sessions) if (session.flag("pinned")) add(session.str("id"))
+    }
+    val tags = buildMap {
+        for (session in sessions) {
+            val words = session.words("tags")
+            if (words.isNotEmpty()) put(session.str("id"), words.toSet())
+        }
+    }
+    val availableTags = tags.values.flatten().distinct().sorted()
     // Decode each timestamp once. Both the bounded first page and the full order use the same keys.
     private val times = LongArray(sessions.size) { i ->
         sessions[i].str("lastUserMessageAt").toLongOrNull() ?: sessions[i].str("updatedAt").toLongOrNull() ?: 0L
@@ -68,8 +79,7 @@ internal class ConversationIndex(val sessions: List<Record>) {
     }
 
     // Scrolling only extends a view of the same ordered results.
-    inner class Selection(private val query: String, private val pins: Set<String>,
-                          private val tags: Map<String, Set<String>> = emptyMap(), private val filter: Set<String> = emptySet()) {
+    inner class Selection(private val query: String, private val pins: Set<String>, private val filter: Set<String> = emptySet()) {
         private val recent by lazy { firstPage(pins) }
         private val matches by lazy {
             val terms = if (query.isBlank()) emptyList() else query.searchKey().split(searchSpaces).filter(String::isNotEmpty)
@@ -189,9 +199,17 @@ private fun Modifier.sessionHighlight(phase: State<Float>?) = if (phase == null)
     }
 
 @Composable
+internal fun ConversationEllipsis() {
+    val color = LocalContentColor.current
+    Canvas(Modifier.size(20.dp)) {
+        for (i in -1..1) drawCircle(color, 1.6.dp.toPx(), center + Offset(i * 6.dp.toPx(), 0f))
+    }
+}
+
+@Composable
 internal fun ConversationRow(item: Record, activity: Record, current: Boolean, busy: Boolean, shared: Boolean, pinned: Boolean, saving: Boolean,
-                             shimmer: State<Float>?, open: () -> Unit, togglePin: () -> Unit, rename: () -> Unit,
-                             editTags: () -> Unit, delete: () -> Unit) {
+                             shimmer: State<Float>?, open: () -> Unit, togglePin: (() -> Unit)?, rename: () -> Unit,
+                             editTags: () -> Unit, delete: () -> Unit, checked: Boolean? = null) {
     val title = item.str("title").ifBlank { "Untitled conversation" }
     val elsewhere = !current && activity.str("openedBy").isNotEmpty()
     val waiting = when (activity.str("waitingFor")) {
@@ -205,7 +223,21 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
     val status = listOfNotNull(if (elsewhere) "Open in ${activity.str("openedBy")}" else null,
         waiting ?: when { working -> "Working"; unseen -> "Finished while away"; else -> null }).joinToString(" · ")
     val canOpen = !saving && (!elsewhere || shared)
-    val canEdit = !saving && !elsewhere && !working && waiting == null
+    val canEdit = !saving && !elsewhere
+    if (checked != null) {
+        Surface(shape = CompactShape, color = if (checked) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f) else Color.Transparent) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .toggleable(checked, enabled = !saving && (checked || !elsewhere), role = Role.Checkbox, onValueChange = { open() })
+                .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Checkbox(checked, onCheckedChange = null, enabled = !saving && (checked || !elsewhere),
+                    colors = CheckboxDefaults.colors(checkedColor = Color.White, checkmarkColor = Ink))
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+                    color = if (elsewhere) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+            }
+        }
+        return
+    }
     // Don't create an animated popup for every row when scrolling. Keep it through dismissal.
     var menu by remember(item.str("id"), canEdit) { mutableStateOf<Boolean?>(null) }
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
@@ -223,19 +255,22 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
             Text(title, Modifier.weight(1f).padding(start = 12.dp).sessionHighlight(if (working) shimmer else null),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                 color = when { working -> Lagoon; elsewhere -> secondary; else -> MaterialTheme.colorScheme.onSurface })
-            IconToggleButton(pinned, { togglePin() }, Modifier.semantics {
-                contentDescription = if (pinned) "Unpin session: $title" else "Pin session: $title"
-            }) { DrawerGlyph(pin, if (pinned) MaterialTheme.colorScheme.onSurface else secondary.copy(alpha = 0.7f), filled = pinned) }
+            IconToggleButton(pinned, { togglePin?.invoke() }, Modifier.semantics {
+                contentDescription = when {
+                    togglePin == null -> "Update the daemon to pin conversations"
+                    pinned -> "Unpin session: $title"
+                    else -> "Pin session: $title"
+                }
+            }, enabled = canEdit && togglePin != null) {
+                DrawerGlyph(pin, if (pinned) MaterialTheme.colorScheme.onSurface else secondary.copy(alpha = 0.7f), filled = pinned)
+            }
             Box {
                 IconButton({ menu = true }, Modifier.semantics { contentDescription = "More actions: $title" }, enabled = canEdit) {
-                    val color = LocalContentColor.current
-                    Canvas(Modifier.size(20.dp)) {
-                        for (i in -1..1) drawCircle(color, 1.6.dp.toPx(), center + Offset(i * 6.dp.toPx(), 0f))
-                    }
+                    ConversationEllipsis()
                 }
                 menu?.let { expanded -> DropdownMenu(expanded, { menu = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
                     DropdownMenuItem({ Text("Rename") }, { menu = false; rename() })
-                    DropdownMenuItem({ Text("Tags") }, { menu = false; editTags() })
+                    DropdownMenuItem({ Text("Tags") }, { menu = false; editTags() }, trailingIcon = { ChatIcon.Tag.Draw(Depth) })
                     DropdownMenuItem({ Text("Delete", color = Rose) }, { menu = false; delete() })
                 } }
             }

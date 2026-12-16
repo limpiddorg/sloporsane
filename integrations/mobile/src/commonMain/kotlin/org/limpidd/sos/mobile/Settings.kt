@@ -29,7 +29,7 @@ internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen)
         VoiceSettings(voice) { showVoice = false }
         return
     }
-    val available = state.sessionReady && !state.busy
+    val available = state.sessionReady
     val threshold = state.info.int("permission_confidence").takeIf { state.info.int("permission_check_version") == 1 }
     val policy = when (state.info.str("permission_mode")) {
         "ask" -> "Ask before"
@@ -56,7 +56,7 @@ internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen)
         }
         if (!available) Muted(when {
             !state.connected -> "Connect a daemon to access these settings."
-            state.busy -> "These settings are available when the current turn finishes."
+            state.historyBusy -> "Loading conversation…"
             else -> "Open a conversation or start a new chat to access these settings."
         })
         if (voice != null) SettingsGroup {

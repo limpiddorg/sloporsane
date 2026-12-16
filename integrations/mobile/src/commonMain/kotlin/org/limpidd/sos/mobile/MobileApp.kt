@@ -221,7 +221,7 @@ private fun MobileContent(controller: MobileController) {
                 Column(frame.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().clipToBounds()) {
                     if (state.failure.isNotEmpty() && !drawerVisible) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { Failure(state.failure, controller::clearError) }
                     if (state.notice.isNotEmpty()) Box(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) { Muted(state.notice) }
-                    if ((state.permission.isNotEmpty() || state.question.isNotEmpty()) && !state.historyBusy) HumanRequests(state, controller)
+                    if (!state.historyBusy && state.bashPrompt == null && (state.permission.isNotEmpty() || state.question.isNotEmpty())) HumanRequests(state, controller)
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         when (screen) {
                             Screen.HOME -> if (state.implementationView && state.constructing) {
@@ -283,8 +283,7 @@ private fun ConnectionDialog(state: MobileState, controller: MobileController, s
                 LoadingBuoy(secondary, Modifier.size(50.dp), active = pending)
                 Text(when {
                     state.restoring -> "Restoring your conversation"
-                    state.connecting && !state.waitingToReconnect -> state.connectionLabel
-                    state.connecting -> "Connecting to your daemon"
+                    state.connecting -> state.connectionLabel
                     else -> "Connection lost"
                 }, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
                 if (!pending) {
@@ -293,10 +292,6 @@ private fun ConnectionDialog(state: MobileState, controller: MobileController, s
                     OutlinedButton(onClick = { controller.dismissConnectionError(); select() },
                         modifier = Modifier.fillMaxWidth(), shape = CompactShape) { Text("Select or add a daemon") }
                 } else if (state.connecting) {
-                    if (state.waitingToReconnect) {
-                        Text(state.connectionLabel, color = secondary)
-                        Button(onClick = controller::retry, modifier = Modifier.fillMaxWidth(), shape = CompactShape) { Text("Retry now") }
-                    }
                     TextButton(onClick = controller::cancelConnect) { Text("Cancel") }
                 }
             }
@@ -323,8 +318,7 @@ private fun HumanRequests(state: MobileState, controller: MobileController) {
     val permission = state.permission
     val question = state.question
     var reviewing by remember(state.endpoint, state.sessionId, permission.str("permissionId"), question.str("questionId")) { mutableStateOf(false) }
-    val label = if (permission.isNotEmpty()) "Approval required · ${permission.str("tool")}" else
-        if (question.kind == "bash_prompt.requested") "Bash input required" else "Question from SOS"
+    val label = if (permission.isNotEmpty()) "Approval required · ${permission.str("tool")}" else "Question from SOS"
     Box(Modifier.padding(horizontal = 12.dp, vertical = 5.dp)) {
         Panel(color = Ink) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -359,24 +353,6 @@ private fun HumanRequests(state: MobileState, controller: MobileController) {
                     Button(onClick = { controller.replyPermission(permission.str("permissionId"), "yes") }, enabled = !state.answering) { Text("Yes") }
                 }
             }, properties = DialogProperties(usePlatformDefaultWidth = false), modifier = Modifier.fillMaxWidth(0.94f))
-    } else if (question.kind == "bash_prompt.requested") {
-        val fields = question.obj("fields")
-        val values = remember(question.str("questionId")) { mutableStateMapOf<String, String>() }
-        val valid = values.values.all { '\u0000' !in it && it.encodeToByteArray().size <= 4096 }
-        AlertDialog(onDismissRequest = { reviewing = false }, title = { Text("Bash prompt") }, text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                CodeBlock(visibleControls(question.str("command")), "Bash")
-                Muted(visibleControls(question.str("workdir")))
-                fields.keys.forEach { field ->
-                    Field(if (fields.flag(field)) "$field (secret)" else field, values[field].orEmpty(), { values[field] = it }, secret = fields.flag(field))
-                }
-                Muted("The model does not see prompt values in the command, but can see them if the command prints them.")
-                if (!valid) Failure("Each value must be at most 4 KiB and contain no null bytes.")
-            }
-        }, confirmButton = { Button(onClick = { controller.replyQuestion(question.str("questionId"), values = obj(*fields.keys.map { it to values[it].orEmpty() }.toTypedArray())) },
-            enabled = valid && !state.answering) { Text("Send values") } }, dismissButton = {
-            TextButton(onClick = { controller.replyQuestion(question.str("questionId")) }, enabled = !state.answering) { Text("Reject") }
-        })
     } else if (question.isNotEmpty()) {
         AlertDialog(onDismissRequest = { reviewing = false }, title = { Text("Question from SOS") }, text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {

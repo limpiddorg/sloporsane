@@ -8,7 +8,7 @@ from textual.message import Message
 from textual.widgets import Button, Collapsible, Static
 
 from .chat_collapsible import ChatCollapsible
-from .config import ALGAE_MD, BACKGROUND_COLOR, DEPTH_MD, MUTED_COLOR, SANE_COLOR, SLOP_COLOR, TEXT_COLOR
+from .config import BACKGROUND_COLOR, DEPTH_MD, MUTED_COLOR, SANE_COLOR, SLOP_COLOR, TEXT_COLOR
 from .history_detail import ActivityDetailRequested
 from .tool_view import format_arguments, tool_display_name, permission_suffix, styled_tool_title
 
@@ -23,7 +23,7 @@ class CompactActionButton(Button):
         border: none; padding: 0 1; }}
     CompactActionButton.-style-default, CompactActionButton.-style-default:hover,
     CompactActionButton.-style-default:focus, CompactActionButton.-style-default:disabled {{
-        background: {APPROVAL_BACKGROUND}; color: {ALGAE_MD};
+        background: {APPROVAL_BACKGROUND}; color: {SANE_COLOR};
         background-tint: transparent; tint: transparent; text-style: bold; text-opacity: 1; opacity: 1;
     }}
     CompactActionButton.-style-default:hover {{ background: {APPROVAL_HOVER_BACKGROUND}; }}

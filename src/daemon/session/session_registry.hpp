@@ -41,6 +41,8 @@ public:
     asio::awaitable<std::string> previewAsync(const std::string& id, core::CancellationCheck cancelled = {});
     SessionInfo inspect(const std::string& id) const;
     std::string renameSession(const std::string& id, std::string title, Session* current);
+    std::vector<std::string> setTags(const std::string& id, std::vector<std::string> tags, Session* current, bool append = false);
+    bool setPinned(const std::string& id, bool pinned, bool ifUnset, Session* current);
     void deleteSession(const std::string& id);
     std::vector<SessionInfo> list() const;
     std::string catalogVersion() const;
@@ -49,6 +51,7 @@ public:
     void closeExecutions();
     void onExecutionsDrained(std::function<void()> callback) { drained = std::move(callback); }
     std::shared_ptr<Integration> sessionExecution(const std::string& sessionId, const Integration* exclude) const;
+    std::shared_ptr<Integration> familyExecution(const std::string& family, const Integration* exclude) const;
     bool isLoading(const std::string& sessionId) const { return loading.contains(sessionId); }
     std::shared_ptr<Attachment> claimAttachment(const std::string& sessionId,
         const std::shared_ptr<Attachment>& current = {}, const std::string& integrationKind = "unknown");
@@ -67,6 +70,7 @@ public:
     std::string lastUserMessage(const std::string& id, core::CancellationCheck cancelled = {}) const;
 
 private:
+    std::shared_ptr<Session> editableSession(const std::string& id, Session* current);
     std::shared_ptr<Session> createJournal(SessionInfo info, std::vector<Message> snapshot);
     std::shared_ptr<Session> readSession(const std::string& id, std::optional<ProviderSelection> selection,
         core::CancellationCheck cancelled = {}) const;

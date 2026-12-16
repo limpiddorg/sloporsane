@@ -27,8 +27,9 @@ internal data class PortalAccount(val origin: String, val username: String) {
     val address = origin.removePrefix("https://")
 }
 
+// Device-only pins and tags from earlier clients are retained until migrated.
 internal data class Endpoint(val directName: String, val url: String, val pins: Set<String> = emptySet(), val portal: PortalAccount? = null,
-                            val lastSession: String = "", val tags: Map<String, Set<String>> = emptyMap()) {
+                            val lastSession: String = "", val legacyTags: Map<String, Set<String>> = emptyMap()) {
     val name = portal?.username?.replaceFirstChar { it.uppercase() } ?: directName
     val label = portal?.let { "$name (${it.address})" } ?: name
 
@@ -40,7 +41,7 @@ internal data class Endpoints(val selected: String = "", val saved: List<Endpoin
     fun encode() = obj("selected" to selected, "saved" to saved.map {
         obj("name" to it.directName, "url" to it.url, "pins" to it.pins.toList(),
             "portal" to it.portal?.origin, "username" to it.portal?.username, "lastSession" to it.lastSession,
-            "tags" to Json.encodeToJsonElement(it.tags))
+            "tags" to Json.encodeToJsonElement(it.legacyTags))
     }).toString()
 
     companion object {
@@ -165,6 +166,7 @@ internal data class MobileState(
     val needsSwitchConfirmation get() = busy && (!draft.blank || queued != null || unconfirmed != null)
     val compacting get() = automaticCompaction || work == Work.COMPACT
     val sessionReady get() = connected && !historyBusy && unavailableSession.isEmpty()
+    val bashPrompt get() = question.takeIf { it.kind == "bash_prompt.requested" }
     val canCompose get() = sessionReady && !archive && !constructing &&
         (implementationView || info.str("active_implementation_id").isEmpty())
     val canStartNew get() = canCompose || (connected && !historyBusy && unavailableSession.isNotEmpty())

@@ -345,7 +345,7 @@ def create_app(settings=None, workloads=None):
         document = (ASSETS / 'index.html').read_text(encoding='utf-8')
         binding = managed_web.binding(request.session['sid'])
         return HTMLResponse(document.replace('</head>',
-            f'<meta name="sos-managed" content="{binding}"></head>', 1))
+            f'<meta name="sos-managed" content="{binding}" data-reconnect="1"></head>', 1))
 
     @app.get('/assets/{name}', include_in_schema=False)
     def web_asset(name: str, request: Request):
@@ -359,21 +359,36 @@ def create_app(settings=None, workloads=None):
 
     @app.websocket('/webapp/ws')
     async def web_socket(socket: WebSocket):
+        # Uvicorn logs the handshake URL even with --no-access-log.
+        params = socket.query_params
+        socket.scope['query_string'] = b''
+        rejection = 'authentication or host'
         try:
             worker = web_worker(socket)
+            rejection = 'origin'
             if socket.headers.getlist('origin') != [portal_url]:
                 raise ValueError
             key = socket.session['sid']
-            fields = socket.query_params.multi_items()
-            if len(fields) != 2 or set(socket.query_params) != {'client', 'view'}:
+            rejection = 'tab or session binding'
+            if len(params.multi_items()) != 2 or set(params) != {'client', 'view'}:
                 raise ValueError
-            tab = socket.query_params['client']
-            if str(UUID(tab)) != tab or not hmac.compare_digest(socket.query_params['view'].encode(), managed_web.binding(key).encode()):
+            tab = params['client']
+            if str(UUID(tab)) != tab or not hmac.compare_digest(params['view'].encode(), managed_web.binding(key).encode()):
                 raise ValueError
+            rejection = 'reconnect protocol'
+            protocols = socket.scope['subprotocols']
+            page, attempt = None, 0
+            if protocols:
+                protocol, = protocols
+                match = re.fullmatch(r'sos\.web\.([0-9a-f-]{36})\.([1-9][0-9]{0,9})', protocol)
+                if not match or str(UUID(match[1])) != match[1]:
+                    raise ValueError
+                page, attempt = match[1], int(match[2])
         except (HTTPException, ValueError):
+            LOGGER.warning('Managed WebSocket rejected: %s', rejection)
             await socket.close(code=1008)
             return
-        await managed_web.open(socket, key, tab, worker)
+        await managed_web.open(socket, key, tab, worker, page, attempt)
 
     @app.get('/api/daemon', response_model=Dashboard,
              responses={401: {'model': ErrorResponse}, 503: {'model': ErrorResponse}})

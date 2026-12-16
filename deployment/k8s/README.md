@@ -85,6 +85,32 @@ package settings. If the anonymous installation check has already failed because
 the packages were private, rerun the failed jobs after changing visibility. No
 separate Helm repository or `helm repo add` is needed.
 
+## Development images
+
+In GitHub Actions, choose **Publish dev images** → **Run workflow** on `main`.
+It uses the repository's `GITHUB_TOKEN` to publish Linux AMD64 and ARM64 images
+to the same public GHCR packages. It does not create a Git tag, GitHub release
+or Helm chart, or connect to a cluster.
+
+The run summary lists a `dev-<short SHA>` tag shared by all three images. Use
+that tag to pin a build or roll back. The floating `dev` tag is updated only
+after all three commit tags have been verified. With `IfNotPresent`, a node
+may reuse a cached `dev` image even after a restart.
+
+To opt in with a compatible chart, override the three image values together
+in your own Helm values file. Replace `abcdef0` with the seven characters from
+the run summary:
+
+```yaml
+images:
+  portal: ghcr.io/limpiddorg/sos-remote-portal:dev-abcdef0
+  daemon: ghcr.io/limpiddorg/sos-remote-daemon:dev-abcdef0
+  web: ghcr.io/limpiddorg/sos-web:dev-abcdef0
+```
+
+Helm does not upgrade existing workers. Update their daemon and web images
+explicitly when ready to interrupt active runs.
+
 ## Lifecycle and isolation
 
 ### Mobile connections
@@ -141,6 +167,12 @@ namespace. The browser opens **Open webapp** below **Terminal** in a new tab at
 browser certificate is required. The portal uses the signed-in account to select
 the worker. Logout and session expiry close the web integrations for that login;
 this can stop active web work, but does not revoke external Integration Keys.
+
+Preserve `Sec-WebSocket-Protocol` on `/webapp/ws`. The page uses a random
+in-memory ID and increasing attempt number to replace its own stale connection
+without allowing a duplicated tab to displace it. Portal logs correlate attempts
+with an opaque ID and report rejection reasons, connection lifetimes and close
+codes. Keep WebSocket headers and query strings out of ingress logs.
 
 Use the matching release versions of `images.portal`, `images.web`, and the daemon
 images. For a worker created before managed web, choose a compatible daemon image

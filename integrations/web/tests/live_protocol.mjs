@@ -499,7 +499,7 @@ function reconnectingConnection(t, savedSession = '') {
     static OPEN = 1;
     readyState = 1;
     sent = [];
-    constructor(url) { this.url = url; sockets.push(this); }
+    constructor(url, protocol) { this.url = url; this.protocol = protocol; sockets.push(this); }
     send(value) { this.sent.push(JSON.parse(value)); }
     close() { this.readyState = 3; }
     end(code = 1006) { this.readyState = 3; this.onclose?.({ code }); }
@@ -514,6 +514,27 @@ function reconnectingConnection(t, savedSession = '') {
   connection.connect('same-tab', false, savedSession);
   return { connection, sockets };
 }
+
+test('managed retries identify only the original page and order attempts outside the URL', t => {
+  const previous = globalThis.document;
+  const meta = { content: 'binding', dataset: { reconnect: '1' } };
+  globalThis.document = { querySelector: () => meta };
+  t.after(() => { globalThis.document = previous; });
+  const { sockets } = reconnectingConnection(t);
+  const first = sockets[0];
+  assert.match(first.protocol, /^sos\.web\.[0-9a-f-]{36}\.1$/);
+  assert.equal(first.url, 'ws://127.0.0.1:8000/webapp/ws?client=same-tab&view=binding');
+  first.end(); t.mock.timers.tick(1000);
+  assert.equal(sockets[1].protocol, first.protocol.slice(0, -1) + '2');
+  assert.equal(sockets[1].url, first.url);
+  const duplicate = new DaemonConnection(() => {});
+  t.after(() => duplicate.close());
+  duplicate.connect('same-tab');
+  assert.notEqual(sockets[2].protocol, first.protocol);
+  delete meta.dataset.reconnect;
+  sockets[1].end(); t.mock.timers.tick(2000);
+  assert.equal(sockets[3].protocol, undefined);
+});
 
 function restoreSnapshot(socket, info = {}, live = {}) {
   socket.emit({ type: 'daemon.ready', protocolVersion: 7, session: header.session, info, live });

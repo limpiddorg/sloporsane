@@ -33,13 +33,16 @@ import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.d8
 import kotlin.time.TimeMark
 
+internal fun Record.isSkillActivity(tool: String = str("toolName")) =
+    tool == "skill" || str("user_skill").isNotEmpty() || str("skill_script").isNotEmpty()
+
 internal fun activityKinds(group: Record, items: List<Record>) = buildSet {
     addAll(group.words("kinds"))
     for (item in items) {
         add(when {
             item.str("kind") == "reasoning" -> "reasoning"
             item.str("toolName") == "read" -> "read"
-            item.str("toolName") == "skill" || item.flag("user_skill") || item.flag("skill_script") -> "skill"
+            item.isSkillActivity() -> "skill"
             else -> "tools"
         })
         val metadata = item.obj("result").obj("metadata")
@@ -78,7 +81,7 @@ internal fun ActivityHeader(active: Boolean, expanded: Boolean, count: Int, kind
         fun markerColor(kind: String) = when (kind) {
             "reasoning" -> Lagoon
             "read" -> Sand
-            "skill" -> SaneModeColor
+            "skill" -> Mint
             "refused" -> SlopModeColor
             else -> Coral
         }

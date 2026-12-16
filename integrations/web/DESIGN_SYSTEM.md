@@ -34,7 +34,8 @@ roles rather than mode colors for ordinary actions, success or errors.
 | --- | --- |
 | Background / surface / control | `#181B1B` / `#242A31` / `#303A48` |
 | Primary / secondary text | `#E6EDF3` / `#B2BFCC` |
-| Sane / Slop | `#05B07D` / `#F51D53`, reserved for mode and workflow identity |
+| Sane / Slop | `#05B07D` / `#F51D53` |
+| Skills / success | Algae `#8AD4A1` / Sane green `#05B07D` |
 | Activity / progress | TUI coral tools, turquoise reasoning/progress, yellow reads, algae skills, red refused-action indicators |
 | Radius | 0, 2, **10**, 12, 14, 18px; full radius for circular indicators and the segmented pace pill |
 | Space | 0, 2, 4, 8, 12, 16, 20, 24, 32, 40, 48px |
@@ -52,7 +53,8 @@ Borders are neutral and low contrast; keyboard
 focus has its own stronger outline. Disabled controls retain their shape and use
 an explicit disabled state, not a dashed alternate design.
 
-Sane and Slop are not success/failure colors. Diff additions/removals use separate
+Success shares Sane green through its own role. Use it on dark surfaces, not on
+input, selected or pressed control fills. Diff additions/removals use separate
 semantic roles derived from the palette, retain their `+`/`-` signs, and never rely
 on color alone. Error messages have text and an alert role. Implementation selection
 uses a muted blue surface; selected step numbers are yellow, active numbers turquoise,

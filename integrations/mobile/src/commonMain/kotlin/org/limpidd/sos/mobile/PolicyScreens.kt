@@ -294,7 +294,7 @@ internal fun McpServer(server: Record, interactive: Boolean, onConnection: () ->
     val connected = state == "connected"
     val enabled = config.flag("enabled")
     val (status, tint) = when (state) {
-        "connected" -> "Connected" to Mint
+        "connected" -> "Connected" to SaneModeColor
         "connecting" -> "Connecting…" to Lagoon
         "needs_trust" -> "Approval needed" to Sand
         "needs_auth" -> "Sign-in needed" to Sand

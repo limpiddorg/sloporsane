@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlin.random.Random
 import kotlin.time.TimeSource
 
 internal class MobileController(
@@ -44,7 +45,6 @@ internal class MobileController(
     private var dictation: Job? = null
     private val reviewInput = MutableStateFlow<Map<ReviewDraftTarget, Draft>>(emptyMap())
     val reviewDrafts = reviewInput.asStateFlow()
-    private val delays = listOf(0L, 2L, 5L, 10L, 15L, 15L, 15L, 15L, 15L, 15L)
 
     private data class Reply(val kind: String, val result: CompletableDeferred<Record>)
     private data class DraftTarget(val endpoint: String, val session: String, val workspace: String)
@@ -164,7 +164,7 @@ internal class MobileController(
                 try {
                     val previous = s.endpoints.saved.find { it.id == id }
                     val saved = profile.copy(pins = previous?.pins.orEmpty(), lastSession = previous?.lastSession.orEmpty(),
-                        tags = previous?.tags.orEmpty())
+                        legacyTags = previous?.legacyTags.orEmpty())
                     val config = Endpoints(id, s.endpoints.saved.filterNot { it.id == id } + saved)
                     val original = if (target.changed) storage.token(id) else null
                     if (target.changed) storage.saveToken(id, target.access.encode())
@@ -214,16 +214,30 @@ internal class MobileController(
         if (revoked != true) update { it.copy(notice = "Could not confirm device removal. Check the SOS Mobile keys in the portal.") }
     }
 
-    fun setPinned(endpoint: String, id: String, pinned: Boolean) = updateProfile(endpoint) {
-        it.copy(pins = if (pinned) it.pins + id else it.pins - id)
+    suspend fun setPinned(endpoint: String, id: String, pinned: Boolean, ifUnset: Boolean = false) {
+        check(s.endpoint == endpoint) { "Daemon changed. Try again." }
+        ask("session.set_pinned", "sessionId" to id, "pinned" to pinned, "ifUnset" to ifUnset)
+        if (s.endpoints.saved.any { it.id == endpoint && id in it.pins }) {
+            updateProfile(endpoint) { it.copy(pins = it.pins - id) }.join()
+        }
     }
 
-    fun setTags(endpoint: String, id: String, tags: Set<String>) = updateProfile(endpoint) {
-        it.copy(tags = if (tags.isEmpty()) it.tags - id else it.tags + (id to tags))
+    suspend fun setTags(endpoint: String, id: String, tags: Set<String>) {
+        check(s.endpoint == endpoint) { "Daemon changed. Try again." }
+        ask("session.set_tags", "sessionId" to id, "tags" to tags)
+        if (s.endpoints.saved.any { it.id == endpoint && id in it.legacyTags }) {
+            updateProfile(endpoint) { it.copy(legacyTags = it.legacyTags - id) }
+        }
+    }
+
+    suspend fun addTags(endpoint: String, id: String, tags: Set<String>) {
+        check(s.endpoint == endpoint) { "Daemon changed. Try again." }
+        // Unlike an individual Save this does not accept or discard local drafts.
+        ask("session.add_tags", "sessionId" to id, "tags" to tags)
     }
 
     fun forgetConversation(endpoint: String, id: String) = updateProfile(endpoint) {
-        it.copy(pins = it.pins - id, tags = it.tags - id)
+        it.copy(pins = it.pins - id, legacyTags = it.legacyTags - id)
     }
 
     private fun updateProfile(endpoint: String, change: (Endpoint) -> Endpoint) = task {
@@ -301,6 +315,7 @@ internal class MobileController(
 
     fun dismissConnectionError() {
         retryCandidate = null
+        if (s.waitingToReconnect) worker?.cancel()
         update { it.copy(connectionError = "") }
     }
 
@@ -358,12 +373,15 @@ internal class MobileController(
     }
 
     private suspend fun runConnection(target: Target, first: WireConnection, firstInfo: Record) {
+        fun resumeId() = s.sessionId.ifEmpty { preparingSession }.ifEmpty { s.unavailableSession }.ifEmpty {
+            s.endpoints.saved.find { it.id == s.endpoint }?.lastSession.orEmpty()
+        }
         var wire = first
         var info = firstInfo
+        var retryCeilingMs = 1_000L
         while (currentCoroutineContext().isActive) {
-            val resume = s.sessionId.ifEmpty { preparingSession }.ifEmpty { s.unavailableSession }.ifEmpty {
-                s.endpoints.saved.find { it.id == s.endpoint }?.lastSession.orEmpty()
-            }
+            val connectedAt = TimeSource.Monotonic.markNow()
+            val resume = resumeId()
             connection = wire
             update { it.copy(connected = true, connecting = false, connectionLabel = "Connected", info = if (resume.isEmpty()) info else it.info,
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
@@ -406,24 +424,30 @@ internal class MobileController(
                 } else restore?.cancel()
             }
             if (!failure.retryable) { connectionStopped(failure.message.orEmpty()); return }
+            // Match web recovery: keep backing off across short-lived connections.
+            if (connectedAt.elapsedNow().inWholeSeconds >= 10) retryCeilingMs = 1_000L
+            val label = if (resumeId().isEmpty()) "Connecting to your daemon" else "Restoring your conversation"
+            update { it.copy(connecting = true, connectionLabel = label) }
             var next: Pair<WireConnection, Record>? = null
-            var lastError = failure.message.orEmpty()
-            for ((index, seconds) in delays.withIndex()) {
-                update { it.copy(connecting = true, waitingToReconnect = seconds > 0, connectionLabel = "Reconnecting · ${index + 1}/${delays.size}") }
-                if (seconds > 0) {
-                    val wait = CompletableDeferred<Unit>()
-                    reconnectWait = wait
-                    try { withTimeoutOrNull(seconds * 1_000) { wait.await() } }
-                    finally {
-                        reconnectWait = null
-                        update { it.copy(waitingToReconnect = false) }
-                    }
+            while (next == null) {
+                val wait = CompletableDeferred<Unit>()
+                reconnectWait = wait
+                val delayMs = Random.nextLong(retryCeilingMs / 2, retryCeilingMs)
+                retryCeilingMs = minOf(30_000L, retryCeilingMs * 2)
+                try { withTimeoutOrNull(delayMs) { wait.await() } }
+                finally {
+                    reconnectWait = null
+                    update { it.copy(waitingToReconnect = false) }
                 }
-                try { next = open(target); break }
-                catch (e: CancellationException) { throw e }
-                catch (e: ConnectionFailure) { lastError = e.message.orEmpty(); if (!e.retryable) break }
+                currentCoroutineContext().ensureActive()
+                update { it.copy(connecting = true, connectionError = "", connectionLabel = label) }
+                try { next = open(target) }
+                catch (e: ConnectionFailure) {
+                    connectionStopped(e.message.orEmpty())
+                    if (!e.retryable) return
+                    update { it.copy(waitingToReconnect = true) }
+                }
             }
-            if (next == null) { connectionStopped(lastError); return }
             if (target.changed) {
                 try { storage.saveToken(target.profile.id, target.access.encode()); target.changed = false }
                 catch (_: Exception) {
@@ -957,8 +981,21 @@ internal class MobileController(
 
     suspend fun freshSession() {
         require(s.canStartNew) { "Cannot start a new chat in the current state." }
+        resetSession()
+    }
+
+    private suspend fun resetSession() {
         update { it.copy(historyBusy = true) }
         try { ask("session.new") } finally { update { it.copy(historyBusy = false) } }
+    }
+
+    suspend fun deleteSession(endpoint: String, id: String) {
+        val source = connection
+        check(source != null && s.endpoint == endpoint && !s.historyBusy && id.isNotBlank()) { "Conversation unavailable. Try again." }
+        if (s.discussionId == id) resetSession()
+        check(connection === source) { "Daemon changed. Try again." }
+        ask("session.delete", "sessionId" to id, "stopRunning" to true)
+        forgetConversation(endpoint, id)
     }
 
     suspend fun loadPage(direction: String, anchor: String? = null, clean: Boolean = false) {

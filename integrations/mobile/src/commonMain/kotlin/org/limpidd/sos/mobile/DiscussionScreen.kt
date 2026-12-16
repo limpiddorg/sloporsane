@@ -88,7 +88,8 @@ internal fun DiscussionScreen(
     val outgoing = state.unconfirmed.takeIf { state.latest && !state.archive }
     val running = state.latest && !state.archive && (state.work == Work.RUNNING || outgoing != null)
     val liveCompaction = state.latest && !state.archive && state.connected && !state.restoring && state.compacting
-    val generating = running && !liveCompaction
+    val prompt = state.bashPrompt
+    val generating = running && !liveCompaction && prompt == null
     val turnStart = remember(state.sessionId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
@@ -246,9 +247,14 @@ internal fun DiscussionScreen(
                             val parent = !state.implementationView
                             if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openImage = openImage, actions = {
                                 val id = row.record.str("id")
-                                if (parent && !state.archive && state.sessionId.isNotBlank() && id.isNotBlank()) {
-                                    TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
-                                    TurnButton(ChatIcon.Fork, "Fork from this turn", state.canNavigateTurn) { controller.task { controller.forkTurn(id) } }
+                                if (parent && !state.archive) {
+                                    if (state.sessionId.isBlank() || id.isBlank()) {
+                                        // Keep the outgoing message at its confirmed height until turn actions appear.
+                                        Spacer(Modifier.height(TurnButtonSize))
+                                    } else {
+                                        TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
+                                        TurnButton(ChatIcon.Fork, "Fork from this turn", state.canNavigateTurn) { controller.task { controller.forkTurn(id) } }
+                                    }
                                 }
                             }) {
                                 if (parent) ObjectiveAt(row.record.str("id"), state, controller) { id ->
@@ -333,17 +339,22 @@ internal fun DiscussionScreen(
                 }
             }
         }
-        if (!state.archive && !state.compacting && (state.retry.isNotEmpty() || state.busy && !generating)) {
+        if (prompt == null && !state.archive && !state.compacting && (state.retry.isNotEmpty() || state.busy && !generating)) {
             Box(Modifier.widthIn(max = 832.dp).padding(horizontal = 16.dp, vertical = 4.dp)) {
                 if (state.retry.isNotEmpty()) RetryNotice(state.retry) else ChatStatus(state.work.label)
             }
         }
         // Keep the wave layer visible, but never let scrolling messages show through below the fade.
         Box(Modifier.fillMaxWidth().background(WorkspaceBottom)) {
-            if (!state.archive) WorkspaceWaves(Modifier.matchParentSize(), animateWaves && !expandDraft && !showStop && !choosingPace, waveAtlas)
+            if (!state.archive) WorkspaceWaves(Modifier.matchParentSize(), animateWaves && prompt == null && !expandDraft && !showStop && !choosingPace, waveAtlas)
             Column(Modifier.widthIn(max = 832.dp).fillMaxWidth().align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
                 if (state.archive) Box(Modifier.padding(16.dp)) { Muted("Archived implementation · Read only") }
+                else if (prompt != null) key(state.endpoint, state.sessionId, prompt.str("questionId")) {
+                    BashPrompt(prompt, enabled = state.sessionReady && !state.answering) { values ->
+                        controller.replyQuestion(prompt.str("questionId"), values = values)
+                    }
+                }
                 else Composer(state, controller, lastAnswer, onPickSkills, modeModifier, currentDraft, draftFocused, onEdit = { expandDraft = true }, onStop = { showStop = true }, onSend = {
                     val draft = currentDraft()
                     if (!draft.commands || !command(draft.text)) {
@@ -357,7 +368,7 @@ internal fun DiscussionScreen(
                         }
                     }
                 })
-                if (state.unavailableSession.isEmpty()) {
+                if (prompt == null && state.unavailableSession.isEmpty()) {
                     val workspace = state.info.str("workspace").ifEmpty { state.session.str("workspace") }
                     if (workspace.isNotEmpty()) WorkspacePath(workspace, state.sessionReady && !state.busy && !state.implementationView, onWorktrees)
                 }
@@ -384,9 +395,11 @@ private fun ChatStatus(label: String) {
     }
 }
 
+private val TurnButtonSize = 36.dp
+
 @Composable
 private fun TurnButton(icon: ChatIcon, label: String, enabled: Boolean, action: () -> Unit) {
-    IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(36.dp).semantics { contentDescription = label },
+    IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(TurnButtonSize).semantics { contentDescription = label },
         colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
         icon.Draw(LocalContentColor.current)
     }
@@ -436,7 +449,7 @@ internal fun ObjectiveAt(message: String, state: MobileState, controller: Mobile
     val plan = state.info.items("objective_plans").find { it.str("id") == id } ?: return
     val branch = state.info.items("implementation_branches").find { it.str("objective_id") == id }
     Panel(color = MaterialTheme.colorScheme.primaryContainer) {
-        Folding(if (turn.flag("updated")) "Objective plan · updated" else "Objective plan", color = Mint) {
+        Folding(if (turn.flag("updated")) "Objective plan · updated" else "Objective plan", color = SaneModeColor) {
             Markdown(plan.text())
             if (plan.str("objective_stack").isNotBlank()) { Section("Stack"); Markdown(plan.str("objective_stack")) }
             if (!readonly && branch == null) FlowActions {
@@ -527,7 +540,8 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                 for ((name, hint) in matches) SuggestionChip(onClick = {
                     val tail = input.text.drop(input.selection.end).takeWhile { it.isLetterOrDigit() || it in "_-" }.length
                     replace("$name ", suggestionStart, input.selection.end + tail)
-                }, label = { Text(listOf(name, hint).filter(String::isNotBlank).joinToString(" "), maxLines = 1) })
+                }, label = { Text(listOf(name, hint).filter(String::isNotBlank).joinToString(" "), maxLines = 1,
+                    color = if (name in nativeCommands) Color.Unspecified else Mint) })
             }
             if (!recording && draft.images.isNotEmpty()) FlowActions {
                 draft.images.forEachIndexed { index, asset ->

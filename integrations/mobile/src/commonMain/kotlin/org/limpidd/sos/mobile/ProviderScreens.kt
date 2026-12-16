@@ -97,7 +97,7 @@ internal fun ProvidersScreen(state: MobileState, controller: MobileController, d
                 val custom = provider.flag("custom")
                 val (status, tint) = when {
                     active && connected -> "Selected" to Lagoon
-                    connected -> "Connected" to Mint
+                    connected -> "Connected" to SaneModeColor
                     else -> "Not connected" to MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 val detail = buildList {
@@ -246,18 +246,29 @@ private fun ReasoningPicker(state: MobileState, controller: MobileController, sa
         if (!enabled || level == current) { preview = null; return }
         scope.launch {
             saving.run { controller.selectReasoning(state, level) }
-            preview = null
+            // On success, remember resets the preview when the confirmed level reaches Compose.
+            if (saving.error.isNotEmpty()) preview = null
         }
     }
     val selected = preview ?: current
     val label = reasoningLabel(selected).ifEmpty { "Default" }
+    val colors = SliderDefaults.colors(inactiveTrackColor = SelectedSurface)
+    // Lock input without flashing the disabled palette or resizing the bottom sheet.
+    val sliderColors = if (saving.busy) colors.copy(
+        disabledThumbColor = colors.thumbColor, disabledActiveTrackColor = colors.activeTrackColor,
+        disabledInactiveTrackColor = colors.inactiveTrackColor, disabledActiveTickColor = colors.activeTickColor,
+        disabledInactiveTickColor = colors.inactiveTickColor,
+    ) else colors
+    var showSaving by remember(saving.busy) { mutableStateOf(false) }
+    if (saving.busy) LaunchedEffect(Unit) { delay(400); showSaving = true }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            BrainIcon(MaterialTheme.colorScheme.onSurfaceVariant)
+            if (showSaving) CircularProgressIndicator(Modifier.size(14.dp).semantics { contentDescription = "Saving…" }, strokeWidth = 2.dp)
+            else BrainIcon(MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Thinking", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             Text(label, style = MaterialTheme.typography.titleSmall)
         }
-        Slider(value = levels.indexOf(selected).coerceAtLeast(0).toFloat(), colors = SliderDefaults.colors(inactiveTrackColor = SelectedSurface),
+        Slider(value = levels.indexOf(selected).coerceAtLeast(0).toFloat(), colors = sliderColors,
             valueRange = 0f..levels.lastIndex.coerceAtLeast(1).toFloat(), steps = (levels.size - 2).coerceAtLeast(0),
             enabled = enabled, modifier = Modifier.semantics { contentDescription = "Thinking"; stateDescription = label },
             onValueChange = { preview = levels[it.roundToInt()] },
@@ -333,7 +344,6 @@ internal fun ModelSettingsSheet(state: MobileState, controller: MobileController
         }
         if (state.busy && state.info.str("execution_model").isNotEmpty()) Muted("In use: ${state.info.str("execution_model")} · ${reasoningLabel(state.info.str("execution_reasoning"))}")
         ReasoningPicker(state, controller, saving)
-        if (saving.busy) Progress("Saving…")
         Failure(saving.error)
     }
 }

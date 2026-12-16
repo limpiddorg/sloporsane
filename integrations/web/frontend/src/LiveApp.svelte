@@ -11,9 +11,9 @@
   import ResumeDialog from './lib/ResumeDialog.svelte';
   import ConnectionDialog from './lib/ConnectionDialog.svelte';
   import { searchSessions } from './lib/session-search';
-  import { readTags, saveTags, splitTags, tagsKey } from './lib/session-tags';
+  import { legacyTags, forgetLegacyTags, splitTags } from './lib/session-tags';
   import BtwDialog from './lib/BtwDialog.svelte';
-  import BashPromptDialog from './lib/BashPromptDialog.svelte';
+  import BashPrompt from './lib/BashPrompt.svelte';
   import PermissionCard from './lib/PermissionCard.svelte';
   import AttachmentDialog from './lib/AttachmentDialog.svelte';
   import ImageViewer from './lib/ImageViewer.svelte';
@@ -26,6 +26,7 @@
   import ModePicker from './lib/ModePicker.svelte';
   import Icon from './lib/ui/Icon.svelte';
   import IconMenu from './lib/ui/IconMenu.svelte';
+  import Toast from './lib/ui/Toast.svelte';
   import AgentStatus from './lib/ui/AgentStatus.svelte';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
@@ -141,19 +142,33 @@
   let renameId = '';
   let renameTitle = $state('');
   const pinsKey = 'sos.web.pinnedSessions';
-  let pinnedSessions = $state.raw(readPins());
+  const legacyPins = readPins();
+  const attemptedImports = new Set<string>();
+  let importingPin = $state(false);
   const catalog = $derived(live.sessions);
-  let sessionTags = $state.raw(readTags());
+  const pinnedSessions = $derived(live.info.session_pins
+    ? new Set<string>(catalog.filter(session => session.pinned).map(session => session.id)) : legacyPins);
   let tagFilter = $state<string[]>([]);
-  const availableTags = $derived([...new Set(catalog.flatMap(session => sessionTags.get(session.id) ?? []))].sort());
+  let filterInput = $state<HTMLInputElement>();
+  let filtering = $state(false);
+  let filterText = $state('');
+  let selecting = $state(false);
+  let selected = $state<string[]>([]);
+  let deletingSelection: HTMLDialogElement;
+  let batchNotice = $state('');
+  let batchError = $state('');
+  const selectionLabel = $derived(`${selected.length} conversation${selected.length === 1 ? '' : 's'}`);
+  const availableTags = $derived([...new Set<string>(catalog.flatMap(session => session.tags ?? []))].sort());
   const filteredSessions = $derived(!tagFilter.length ? catalog : catalog.filter(session =>
-    tagFilter.every(tag => sessionTags.get(session.id)?.includes(tag))));
+    tagFilter.every(tag => session.tags?.includes(tag))));
   const sidebarSessions = $derived(searchSessions(filteredSessions, sessionQuery, pinnedSessions));
   let tagsDialog: HTMLDialogElement;
   let tagInput: HTMLInputElement;
-  let taggingId = '';
+  let taggingId = $state('');
   let draftTags = $state<string[]>([]);
   let pendingTag = $state('');
+  let hasLocalTags = $state(false);
+  let tagError = $state('');
   let pullHint = $state('');
   function pullSessions(node: HTMLElement) {
     let start: Touch | undefined;
@@ -203,6 +218,7 @@
   let implementationHelp = $state<KeyHint[]>([]);
   let focused = $state<HTMLElement>();
   let suggestions = $state<CommandSuggestions>();
+  let bashPrompt = $state<BashPrompt>();
   let suggestionsOpen = $state(false);
   const positions = new Map();
   const reviewPositions = new Map();
@@ -211,6 +227,7 @@
   let updateBlocked = $derived(updating(update) || (update.phase === 'completed' && update.current?.replace(/^v/, '') !== __SOS_VERSION__.replace(/^v/, '')));
   let canSwitch = $derived(live.connected && !live.restoring && !live.navigating && !busy && !updateBlocked);
   let ready = $derived(canSwitch && !sending);
+  const canEditSelection = $derived(ready && !readingFiles && selected.length > 0);
   let implementing = $derived(!!live.info.implementation_view);
   let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
   let frozenDiscussion = $derived(implementing && tab === 'discussion');
@@ -278,26 +295,66 @@
     } catch { /* Missing or invalid preferences must not block the sidebar. */ }
     return new Set();
   }
-  function setPinned(id: string, pinned: boolean) {
-    if (pinnedSessions.has(id) === pinned) return;
-    const next = new Set(pinnedSessions);
-    if (pinned) next.add(id); else next.delete(id);
-    pinnedSessions = next;
-    try { localStorage.setItem(pinsKey, JSON.stringify([...next])); }
-    catch { /* Keep pins usable on this page if browser storage is unavailable. */ }
+  function forgetLegacyPin(id: string) {
+    if (!legacyPins.delete(id)) return;
+    const remaining = readPins();
+    if (!remaining.delete(id)) return;
+    try {
+      if (remaining.size) localStorage.setItem(pinsKey, JSON.stringify([...remaining]));
+      else localStorage.removeItem(pinsKey);
+    } catch { /* The daemon's saved choice takes precedence on the next visit. */ }
   }
-  async function togglePin(id: string) {
-    setPinned(id, !pinnedSessions.has(id));
+  $effect(() => {
+    if (!legacyPins.size || !ready || !live.info.session_pins || importingPin) return;
+    for (const { id, pinned } of catalog) {
+      if (!legacyPins.has(id)) continue;
+      if (typeof pinned === 'boolean') { forgetLegacyPin(id); continue; }
+      if (attemptedImports.has(id)) continue;
+      if (live.sessionActivity[id]?.openedBy && id !== (live.info.discussion_id || live.session?.id)) continue;
+      attemptedImports.add(id);
+      importingPin = true;
+      void connection.request('session.set_pinned', { sessionId: id, pinned: true, ifUnset: true })
+        .catch(failure => error = String(failure)).finally(() => importingPin = false);
+      break;
+    }
+  });
+  async function togglePin(id: string, pinned: boolean) {
+    if (!await request('session.set_pinned', { sessionId: id, pinned: !pinned })) return;
     // Moving between lists replaces the focused button.
     await tick();
     document.getElementById(`session-pin-${id}`)?.focus();
   }
-  function toggleFilter(tag: string) {
-    tagFilter = tagFilter.includes(tag) ? tagFilter.filter(t => t !== tag) : [...tagFilter, tag];
+  async function showFilter() {
+    filtering = true;
+    await tick();
+    filterInput?.focus();
   }
-  function editTags(id: string) {
-    taggingId = id;
-    draftTags = sessionTags.get(id) ?? [];
+  function applyFilter(words: string[]) {
+    if (!words.length) return;
+    const matches = new Set(tagFilter);
+    for (const word of words) {
+      const match = availableTags.find(tag => tag.toLowerCase() === word.toLowerCase());
+      if (!match) return;
+      matches.add(match);
+    }
+    tagFilter = [...matches];
+    filtering = false;
+    filterText = '';
+  }
+  function selectMode(enabled: boolean) {
+    selecting = enabled;
+    filtering = false;
+    filterText = '';
+    selected = [];
+    batchError = '';
+    batchNotice = '';
+  }
+  function editTags(session?: Payload) {
+    taggingId = session?.id ?? '';
+    const saved: string[] = session?.tags ?? [];
+    draftTags = session ? [...new Set([...saved, ...legacyTags(session.id)])] : [];
+    hasLocalTags = draftTags.length > saved.length;
+    tagError = '';
     pendingTag = '';
     tagsDialog.showModal();
     tagInput.focus();
@@ -307,11 +364,50 @@
     pendingTag = words.pop() ?? '';
     if (words.length) draftTags = splitTags([...draftTags, ...words].join(' '));
   }
-  function submitTags(event: SubmitEvent) {
+  async function submitTags(event: SubmitEvent) {
     event.preventDefault();
-    sessionTags = saveTags(sessionTags, taggingId, splitTags([...draftTags, pendingTag].join(' ')));
+    if (!ready || !live.info.session_tags) return;
+    tagError = '';
+    const tags = splitTags([...draftTags, pendingTag].join(' '));
+    if (!taggingId) {
+      if (tags.length && selected.length) await applySelection({ tags });
+      return;
+    }
+    const reply = await request('session.set_tags', { sessionId: taggingId, tags });
+    if (!reply) { tagError = error || 'Could not save tags.'; return; }
+    forgetLegacyTags(taggingId);
     tagsDialog.close();
   }
+  async function applySelection(action: 'delete' | { tags: string[] }) {
+    if (!canEditSelection) return;
+    const ids = selected;
+    const label = selectionLabel;
+    batchError = '';
+    if (action === 'delete') {
+      deletingSelection.close();
+      const current = live.info.discussion_id || live.session?.id;
+      if (ids.includes(current) && !await navigate(null)) return;
+    }
+    // Acknowledge one conversation at a time. On failure keep the unfinished IDs for retry.
+    for (const id of ids) {
+      const reply = action === 'delete' ? await request('session.delete', { sessionId: id, stopRunning: true })
+        : await request('session.add_tags', { sessionId: id, tags: action.tags });
+      if (!reply) {
+        batchError = `${selected.length} remaining. ${error || 'Could not update conversations.'}`;
+        if (action !== 'delete') tagError = batchError;
+        return;
+      }
+      selected = selected.filter(other => other !== id);
+    }
+    if (action !== 'delete') tagsDialog.close();
+    selectMode(false);
+    batchNotice = action === 'delete' ? `Deleted ${label}` : `Added ${action.tags.map(tag => `“${tag}”`).join(', ')} to ${label}`;
+  }
+  $effect(() => {
+    if (!selecting || busy || !live.connected) return;
+    const ids = new Set(catalog.map(session => session.id));
+    if (selected.some(id => !ids.has(id))) selected = selected.filter(id => ids.has(id));
+  });
   $effect(() => {
     if (tagFilter.some(tag => !availableTags.includes(tag))) tagFilter = tagFilter.filter(tag => availableTags.includes(tag));
   });
@@ -361,8 +457,8 @@
     updates.resume(); start(); void updates.poll();
     const unsubscribe = connection.subscribe(event => {
       if (event.type === 'session.deleted') {
-        setPinned(event.sessionId, false);
-        if (sessionTags.has(event.sessionId)) sessionTags = saveTags(sessionTags, event.sessionId, []);
+        forgetLegacyPin(event.sessionId);
+        forgetLegacyTags(event.sessionId);
         if (taggingId === event.sessionId) tagsDialog.close();
       }
       if (event.code === 'send_cooldown') pulse++;
@@ -508,9 +604,9 @@
     void request('session.rename', { sessionId: renameId, title });
   }
   async function deleteSession(id: string, title: string) {
-    if (!await confirmAction(`Permanently delete “${title || 'Untitled session'}” and its implementation history? Project files will be kept.`)) return;
+    if (!await confirmAction(`Permanently delete “${title || 'Untitled session'}” and its implementation history? Any running work in this conversation will stop. Project files will be kept.`)) return;
     if (id === (live.info.discussion_id || live.session?.id) && !await navigate(null)) return;
-    await request('session.delete', { sessionId: id });
+    await request('session.delete', { sessionId: id, stopRunning: true });
   }
   async function send() {
     if (modeChange) {
@@ -770,6 +866,12 @@
       return;
     }
     if (event.ctrlKey && event.key === 'q') { event.preventDefault(); if (!event.repeat) void disconnect(); return; }
+    if (event.key === 'Escape' && (selecting || filtering)) {
+      event.preventDefault();
+      if (!busy) selectMode(false);
+      return;
+    }
+    if (target.closest('.session-sidebar') && event.key === 'Enter') return;
     if (image && event.key === 'Escape') { event.preventDefault(); closeImage(); return; }
     if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-image]'))) return;
     if (child) {
@@ -780,6 +882,10 @@
       return;
     }
     if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
+    if (live.question?.type === 'bash_prompt.requested') {
+      if (event.key === 'Escape' && !event.ctrlKey) { event.preventDefault(); bashPrompt?.cancel(); }
+      return;
+    }
     if (live.permission || live.question) {
       const card = document.querySelector(live.permission ? '[aria-label="Permission requested"]' : '[aria-label="Question"]');
       if (!ready || editable(target) || event.ctrlKey) return;
@@ -811,13 +917,20 @@
 
 <svelte:document onvisibilitychange={foreground} />
 <svelte:window onkeydown={keydown} onbeforeunload={beforeUnload} onpagehide={pageHide} onpageshow={pageShow}
-  onstorage={event => {
-    if (event.key === pinsKey || event.key === null) pinnedSessions = readPins();
-    if (event.key === tagsKey || event.key === null) sessionTags = readTags();
-  }}
   onfocus={foreground} onfocusin={event => focused = event.target as HTMLElement} />
 <main class="native-shell live-shell" class:switching-session={switchingSession}>
   <ConfirmDialog />
+  {#if batchNotice}
+    <div class="selection-notice"><Toast message={batchNotice} onclose={() => batchNotice = ''} /></div>
+  {/if}
+  <dialog bind:this={deletingSelection} use:modal class="ds-modal selection-delete" aria-labelledby="delete-selection-title">
+    <h2 id="delete-selection-title">Delete {selectionLabel}?</h2>
+    <p>Any running work will stop. The selected conversations and their implementation history will be permanently deleted. Project files will be kept.</p>
+    <div class="dialog-actions">
+      <Button onclick={() => deletingSelection.close()}>Cancel</Button>
+      <Button class="delete-confirm" disabled={!canEditSelection} onclick={() => applySelection('delete')}>Delete</Button>
+    </div>
+  </dialog>
   {#snippet tagChips(tags: string[], label: string, remove: (tag: string) => void)}
     {#if tags.length}
       <div class="tag-chips">
@@ -827,16 +940,34 @@
       </div>
     {/if}
   {/snippet}
-  <dialog bind:this={tagsDialog} use:modal class="ds-modal" aria-label="Tags">
+  {#snippet tagSuggestions(chosen: string[], pending: string, add: (tag: string) => void, filter = false)}
+    {@const options = availableTags.filter(tag => !chosen.includes(tag) && tag.toLowerCase().startsWith(pending.toLowerCase()))}
+    {#if options.length}
+      <div class="tag-chips tag-suggestions" role="group" aria-label="Suggested tags">
+        {#each options as tag (tag)}
+          <Button variant="ghost" aria-label={`Add tag: ${tag}`} onclick={() => add(tag)}><span>{tag}</span><Icon name="plus" size="xs" /></Button>
+        {/each}
+      </div>
+    {:else if filter}
+      <p class="session-search-empty secondary" role="status">No matching tags</p>
+    {/if}
+  {/snippet}
+  <dialog bind:this={tagsDialog} use:modal class="ds-modal tag-editor" aria-labelledby="tags-title" oncancel={event => { if (busy) event.preventDefault(); }}>
     <form class="daemon-form" onsubmit={submitTags}>
-      <h2>Tags</h2>
-      <label>Add tags <input bind:this={tagInput} autocomplete="off" autocapitalize="none" spellcheck="false"
-        bind:value={() => pendingTag, typeTags} /></label>
-      <p class="secondary">Press Space after each tag.</p>
-      {@render tagChips(draftTags, 'Remove tag', tag => draftTags = draftTags.filter(t => t !== tag))}
-      <div>
-        <Button type="submit">Save</Button>
-        <Button onclick={() => tagsDialog.close()}>Cancel</Button>
+      <h2 id="tags-title">{taggingId ? 'Tags' : `Tag ${selectionLabel}`}</h2>
+      <fieldset disabled={busy}>
+        <label>Add tags <input bind:this={tagInput} autocomplete="off" autocapitalize="none" spellcheck="false"
+          bind:value={() => pendingTag, typeTags} /></label>
+        <p class="secondary">Press Space after each tag.{!taggingId ? ' Existing tags will be kept.' : ''}</p>
+        {@render tagChips(draftTags, 'Remove tag', tag => draftTags = draftTags.filter(t => t !== tag))}
+        {#if hasLocalTags}<p class="secondary">Includes tags from this browser. Save to share them on this daemon.</p>{/if}
+        {@render tagSuggestions(draftTags, pendingTag, tag => { draftTags = [...draftTags, tag]; pendingTag = ''; tagInput.focus(); })}
+      </fieldset>
+      {#if !live.info.session_tags}<p role="alert">Update the daemon to save tags.</p>
+      {:else if tagError}<p role="alert">{tagError}</p>{/if}
+      <div class="dialog-actions">
+        <Button disabled={busy} onclick={() => tagsDialog.close()}>Cancel</Button>
+        <Button type="submit" disabled={!ready || !live.info.session_tags || (!taggingId && (!selected.length || (!draftTags.length && !pendingTag.trim())))}>{taggingId ? 'Save' : 'Apply'}</Button>
       </div>
     </form>
   </dialog>
@@ -874,11 +1005,6 @@
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
   {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
   {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} />{/if}
-  {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
-    {#key `${live.question.sessionId}/${live.question.questionId}`}
-      <BashPromptDialog prompt={live.question} {connection} disabled={!ready} />
-    {/key}
-  {/if}
   <dialog bind:this={settingsDialog} use:modal class="settings-dialog" aria-labelledby="settings-title"
     onbeforetoggle={event => { if (event.newState === 'closed') settings = false; }}
     onclose={() => { if (!settingsDialog.open) settings = false; }}
@@ -940,10 +1066,24 @@
         <Icon name="link" size="sm" /><span class="portal-status-label">{portalStatus}</span>
       </div>
     {/if}
-    <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canSwitch || readingFiles} onclick={() => navigate(null)}>
-      <Icon name="newChat" />
-      <span class="sidebar-label">New chat</span>
-    </Button>
+    {#if selecting}
+      <div class="selection-actions">
+        <span aria-live="polite">{selected.length} selected</span>
+        <div class="selection-tools">
+          <button class="icon-control selection-tag" aria-label="Tag selected conversations" title="Tag selected conversations"
+            disabled={!canEditSelection || !live.info.session_tags} onclick={() => editTags()}><Icon name="tag" /></button>
+          <button class="icon-control selection-trash" aria-label="Delete selected conversations" title="Delete selected conversations"
+            disabled={!canEditSelection} onclick={() => deletingSelection.showModal()}><Icon name="trash" /></button>
+        </div>
+        <button class="icon-control selection-cancel" aria-label="Cancel selection" title="Cancel selection" disabled={busy} onclick={() => selectMode(false)}><Icon name="close" /><span>Cancel</span></button>
+      </div>
+      {#if batchError}<p class="selection-error" role="alert">{batchError}</p>{/if}
+    {:else}
+      <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canSwitch || readingFiles} onclick={() => navigate(null)}>
+        <Icon name="newChat" />
+        <span class="sidebar-label">New chat</span>
+      </Button>
+    {/if}
     <div class="sidebar-sessions" use:pullSessions>
       {#if pullHint}<span class="session-refresh" role="status">{pullHint}</span>{/if}
       {#snippet sessionRow(session: Payload, pinned: boolean)}
@@ -956,6 +1096,14 @@
         {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', waiting || (active ? 'Working' : '')].filter(Boolean).join(' · ')}
         {@const description = status || (unseen ? 'Finished while away' : '')}
         {@const title = session.title || 'Untitled session'}
+        {#if selecting}
+          <label class="recent-session-row recent-session selectable-session" class:open-elsewhere={openElsewhere} title={status || title}>
+            <input type="checkbox" disabled={!ready || readingFiles || (openElsewhere && !selected.includes(session.id))} checked={selected.includes(session.id)}
+              onchange={event => selected = event.currentTarget.checked ? [...selected, session.id] : selected.filter(id => id !== session.id)} />
+            <span class="selection-check"><Icon name="check" size="sm" /></span>
+            <span class="recent-session-title">{title}</span>
+          </label>
+        {:else}
         <div class="recent-session-row" class:pinned class:departing={openElsewhere && activity === departingActivity}
           data-activity={waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : undefined}>
           <button class="recent-session" class:open-elsewhere={openElsewhere}
@@ -966,16 +1114,19 @@
             <span class="recent-session-title">{session.title}</span>
           </button>
           {#if description}<span hidden id={`session-status-${session.id}`}>{description}</span>{/if}
-          <button id={`session-pin-${session.id}`} class="icon-control pin-session" type="button" title={pinned ? 'Unpin session' : 'Pin session'}
+          <button id={`session-pin-${session.id}`} class="icon-control pin-session" type="button"
+            title={!live.info.session_pins ? 'Update the daemon to pin conversations' : pinned ? 'Unpin session' : 'Pin session'}
+            disabled={!ready || !live.info.session_pins || openElsewhere}
             aria-label={`Pin session: ${title}`} aria-pressed={pinned}
-            onclick={() => togglePin(session.id)}><Icon name="pin" size="sm" /></button>
+            onclick={() => togglePin(session.id, pinned)}><Icon name="pin" size="sm" /></button>
           <IconMenu class="more-session" label={`More actions: ${title}`} title={status || 'More actions'} align="end" side={pinned ? 'top' : 'bottom'}
-            disabled={!ready || readingFiles || openElsewhere || active} items={[
+            disabled={!ready || readingFiles || openElsewhere} items={[
               { label: 'Rename', icon: 'pencil', onselect: () => editTitle(session.id, session.title ?? '') },
-              { label: 'Tags', icon: 'tag', onselect: () => editTags(session.id) },
+              { label: 'Tags', icon: 'tag', onselect: () => editTags(session) },
               { label: 'Delete', icon: 'trash', danger: true, onselect: () => deleteSession(session.id, session.title) },
-            ]}><Icon name="more" /></IconMenu>
+          ]}><Icon name="more" /></IconMenu>
         </div>
+        {/if}
       {/snippet}
       {#if sidebarSessions.pinned.length}
         <h2 class="recents-heading" id="pinned-heading">Pinned</h2>
@@ -987,13 +1138,27 @@
       {/if}
       <h2 class="recents-heading" id="recents-heading">Conversations</h2>
       <div class="session-filters">
-        <IconMenu class="tag-filter" label="Filter by tags" title="Filter by tags" disabled={!availableTags.length}
-          items={availableTags.map(tag => ({ label: tag, icon: tagFilter.includes(tag) ? 'check' : undefined, onselect: () => toggleFilter(tag) }))}>
-          <Icon name="tag" />
-        </IconMenu>
         <input class="session-search" type="search" aria-label="Search conversations" placeholder="Search conversations" bind:value={sessionQuery} />
+        {#if !selecting}
+          <IconMenu class="conversation-actions" label="Conversation actions" title="Conversation actions" align="end" disabled={!ready}
+            items={[
+              { label: 'Filter by tag', icon: 'tag', onselect: showFilter },
+              { label: 'Select', icon: 'select', onselect: () => selectMode(true) },
+            ]}><Icon name="more" /></IconMenu>
+        {/if}
       </div>
-      {@render tagChips(tagFilter, 'Remove filter', toggleFilter)}
+      {#if filtering}
+        <form class="session-filters tag-editor" onsubmit={event => { event.preventDefault(); applyFilter(splitTags(filterText)); }}>
+          <input class="session-search" bind:this={filterInput} aria-label="Filter by tag" placeholder="Filter by tag" autocapitalize="none" autocomplete="off" spellcheck="false"
+            value={filterText} oninput={event => {
+              filterText = event.currentTarget.value;
+              if (/\s$/.test(filterText)) applyFilter(splitTags(filterText));
+            }} />
+          <button type="button" class="icon-control" aria-label="Clear tag filter" onclick={() => { filtering = false; filterText = ''; tagFilter = []; }}><Icon name="close" /></button>
+        </form>
+        {@render tagSuggestions(tagFilter, filterText, tag => applyFilter([tag]), true)}
+      {/if}
+      {@render tagChips(tagFilter, 'Remove filter', tag => tagFilter = tagFilter.filter(t => t !== tag))}
       <nav class="recent-sessions" aria-labelledby="recents-heading">
         {#each sidebarSessions.conversations as session (session.id)}
           {@render sessionRow(session, false)}
@@ -1058,6 +1223,11 @@
               <div class="composer-input-region">
                <WorkspaceWaves active={working && !live.permission && !live.question && !live.retry && live.connected} />
               <div class="ds-resize" use:resize><div class="ds-resize-content">
+                {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
+                  {#key `${live.question.sessionId}/${live.question.questionId}`}
+                    <BashPrompt bind:this={bashPrompt} prompt={live.question} {connection} disabled={!ready} />
+                  {/key}
+                {:else}
                 <form class="chat-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
                    <div class="composer-location">
                      {@render sendTimer()}
@@ -1113,6 +1283,7 @@
                 title={workspace} disabled={!ready || working || implementing || !workspace} onclick={() => worktreesOpen = true}>
                 <Icon name="folder" size="sm" /><span use:workspaceLabel={workspace || 'Workspace unavailable'}></span>
               </button>
+              {/if}
               </div></div>
               </div>
             </div>

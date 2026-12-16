@@ -223,7 +223,7 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
                         val inspected = page == "step" && index == actualIndex
                         val active = !archived && index == workStep && stage == "running"
                         FilterChip(inspected, onClick = { select(index); showRevision = false }, enabled = !action.busy,
-                            label = { Text("${index + 1}. ${plan.str("title")}", color = when { whole.flag("reviewed") -> Mint; inspected || whole.flag("complete") || active -> MaterialTheme.colorScheme.onSurface; else -> MaterialTheme.colorScheme.onSurfaceVariant }) },
+                            label = { Text("${index + 1}. ${plan.str("title")}", color = when { whole.flag("reviewed") -> SaneModeColor; inspected || whole.flag("complete") || active -> MaterialTheme.colorScheme.onSurface; else -> MaterialTheme.colorScheme.onSurfaceVariant }) },
                             modifier = Modifier.fillMaxWidth())
                         if (whole.flag("complete")) Muted(performance(whole), Modifier.padding(start = 16.dp))
                         if (active) Muted(if (builtStep.flag("preparing")) "Preparing" else "${builtStep.items("substeps").count { it.flag("finalized") }}/${plan.items("substeps").size} finalized · ${duration(elapsed)}",
@@ -292,7 +292,7 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
                             Folding("Substep recap") {
                                 definition.items("substeps").forEachIndexed { index, plan ->
                                     val part = parts.getOrNull(index) ?: emptyRecord
-                                    Text("${index + 1}. ${plan.str("title")}", color = if (part.flag("reviewed")) Mint else MaterialTheme.colorScheme.onSurface)
+                                    Text("${index + 1}. ${plan.str("title")}", color = if (part.flag("reviewed")) SaneModeColor else MaterialTheme.colorScheme.onSurface)
                                     Markdown(part.str("explanation").ifBlank { if (part.skipped()) "No remaining change to validate." else plan.str("intention") })
                                 }
                             }
@@ -471,7 +471,7 @@ private fun ReviewConversation(state: MobileState, controller: MobileController,
                     val suggestions = state.info.items("skills").filter { "/${it.str("name")}" !in nativeCommands && "/${it.str("name")}".startsWith(leading) }.take(4)
                     if (suggestions.isNotEmpty()) FlowActions {
                         for (skill in suggestions) SuggestionChip(onClick = { edit(draft.replaceFirst(leading, "/${skill.str("name")} ")) }, label = {
-                            Text(listOf("/${skill.str("name")}", skill.str("argument-hint")).filter(String::isNotBlank).joinToString(" "))
+                            Text(listOf("/${skill.str("name")}", skill.str("argument-hint")).filter(String::isNotBlank).joinToString(" "), color = Mint)
                         })
                     }
                 }

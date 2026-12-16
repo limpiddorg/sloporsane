@@ -1551,7 +1551,7 @@ so a late preview cannot replace the current selection's text.
 The last user message is located through a disposable persistent index; preview
 may create or repair that index, but never truncates the authoritative journal.
 
-Rename the current idle Discussion or a closed Discussion without attaching:
+Rename the current Discussion or a detached Discussion, even during execution:
 
 ```json
 {"type":"session.rename","requestId":"rename-1","sessionId":"32-character-hex-id","title":"My chat"}
@@ -1559,6 +1559,35 @@ Rename the current idle Discussion or a closed Discussion without attaching:
 
 Response: `session.renamed` with `sessionId` and the saved single-line `title`.
 Blank titles are rejected. Renaming preserves history and activity timestamps.
+
+With `info.session_tags`, replace the tags of a Discussion under the same rules as rename:
+
+```json
+{"type":"session.set_tags","requestId":"tags-1","sessionId":"32-character-hex-id","tags":["web","urgent"]}
+```
+
+Response: `session.tagged` with `sessionId` and `tags`. Send `[]` to clear them.
+`session.add_tags` takes the same fields but only appends missing tags to the
+latest saved list. The response includes the complete list. The limit applies
+after merging. Clients issue one request per selected Discussion so each edit
+is checked and acknowledged independently.
+The daemon accepts up to 64 distinct nonempty tags of at most 128 UTF-8 bytes each,
+without ASCII whitespace or control characters. Clients lowercase words before saving.
+Tags are stored in the session journal, not message history. Older sessions default to
+`[]`. Both `session.listed` and watched `sessions.changed` catalogs include `tags` per
+Discussion so clients can suggest and filter tags across the current daemon.
+
+With `info.session_pins`, set a Discussion's pin under the same rules as rename:
+
+```json
+{"type":"session.set_pinned","requestId":"pin-1","sessionId":"32-character-hex-id","pinned":true}
+```
+
+Response: `session.pinned` with `sessionId` and the saved boolean `pinned`. An absent
+`pinned` in session metadata means unpinned with no recorded choice. Legacy clients'
+local pins can be imported with `ifUnset: true`; this never overrides a saved choice,
+including an explicit unpin. Changes are persisted and published to catalog watchers
+without changing activity timestamps, tags or title.
 
 Delete a saved Discussion after explicit client confirmation:
 
@@ -1568,9 +1597,13 @@ Delete a saved Discussion after explicit client confirmation:
 
 Response: `session.deleted` with `sessionId`. The daemon removes the Discussion
 and its linked implementation histories, not independent forks or worktrees.
-It refuses open, loading or busy sessions and direct deletion of a child branch.
-For the current idle conversation, clients first wait for `session.reset` from
-`session.new`. A failed deletion does not automatically reattach the session.
+It refuses open or loading sessions and direct deletion of a child branch.
+For the current conversation, clients first wait for `session.reset` from
+`session.new`. By default, busy sessions are refused. After confirming that
+running work will stop, clients can include `"stopRunning":true` to cancel a
+detached execution and wait for it to finish saving before deletion. Another
+attached client still prevents deletion. A failed deletion does not automatically
+reattach the session.
 
 Attach to an existing session, cancelling and saving an active principal if needed:
 
