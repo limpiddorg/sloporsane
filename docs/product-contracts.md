@@ -67,15 +67,28 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   its last K text messages. These actions appear in the parent's Activity;
   incoming replies do not. Deliver replies between generations, never by
   interrupting the parent.
-- In Discussion, place a separate, initially collapsed drawer below the turn's
-  first Activity only when there are subsessions. Opening one drawer must not
-  toggle the other. Use Activity's loading indicator on the header only while at
-  least one reply is outstanding, never on individual rows.
-- Show live totals such as `3 subsessions • 10s • 18 messages`. Count overlapping
-  work once. Each row has its assigned name, active duration, message count and
-  `Read`. Resume clocks on follow-up; exclude idle time and tool traffic.
-- `Read` opens the live Parent/Assistant conversation with its own Activities,
-  without a composer or cancellation controls. `Back` returns to the parent.
+- Subsessions work in Slop on creation and follow-up. They still obey the
+  parent's permission limits, including read-only Sane Discussion. The harness
+  identifies the parent session by title and keeps this context across compaction.
+  The parent explains the situation and makes its request in a free-form first
+  message, not through system instructions or new permissions.
+- In Discussion, keep running subsessions together at the bottom of the turn,
+  below new messages and Activities. Finished children stay in their drawer
+  where they stopped. Split a mixed drawer when the turn advances, preserving
+  expansion on both halves. A follow-up moves that child back to the live group
+  without duplicating it within the turn. Never show an empty drawer.
+- Drawers start collapsed and toggle independently. Each has its own totals.
+  Show Activity's indicator beside `Subsessions` while any child in that drawer
+  runs and beside each running name in the indented list.
+- Show live totals such as `Subsessions • 3 subsessions • 10s • 18 messages`.
+  Count overlapping work once. Each row has its assigned name, active duration,
+  message count and `Read`. Resume clocks on follow-up; exclude idle time and tool traffic.
+- `Read` replaces the conversation with the live Parent/Assistant history, using
+  the same messages, Activities and indicators, without a composer or cancellation
+  controls. Show a separate bottom-right indicator only while the child runs.
+  Keep the title and `Back` visible while scrolling. On mobile keep the menu next
+  to `Back`, with a left-aligned single-line title below them over the fade.
+  `Back` restores the parent's position, open drawer, updated counters and draft.
   Historical readers stop at their parent turn, even after later follow-ups.
 
 ## AI Check
@@ -422,15 +435,41 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   Identifier derives from canonical shared Git directory, shared across worktrees
   but distinct across clones. Do not move/rename existing worktrees or clean them
   automatically. A PR triggers no special switch or warning.
-- `/worktree` selection and deletion are Slop-only. List and `New…`: Enter
-  selects/creates, Escape returns/closes. Select default on left, Delete on right.
-  Exceptional deletion confirmation: branch/location only, Cancel selected on left,
-  Validate on right; left/right chooses, Enter executes, Escape cancels.
-- Forbid deleting the main checkout and destinations used by integrations or
-  attached/loading sessions; show Current / Opened in another session in coral.
-  Recheck and reserve in the daemon. Do not force dirty/locked removal or delete
-  branches. Closed sessions do not block, but a missing destination blocks resume
-  without silent fallback.
+- Web and mobile show the centered grayscale SOS logo at 17% opacity instead of
+  marketing copy until the first message. Below the composer, the left path opens
+  a folder explorer, not the worktree manager. Browse with an absolute path, parent
+  or subfolders; files are disabled. `New folder` requires Slop. Only `Select folder`
+  moves the conversation. Show the branch icon and `repo · branch` on the right
+  only in Git repositories. It opens the same manager as `/worktree`.
+- Show repository, count, disk total and the automatic directory switch hint.
+  Order by most recent SOS use (including subfolders), with Current first. Load
+  disk sizes asynchronously, including ignored builds and dependencies, in MB/GB.
+  Worktree actions in the manager require Slop; browsing is available in Sane.
+- Web: row click switches, separate checkboxes select, `Clear selection` resets.
+  Mobile: tap switches until `Select` enters empty selection; `Cancel` clears it.
+  Show protected rows with locks, plain selected count/space and an accessible
+  trash icon. Use dialogs on web and bottom sheets on mobile.
+- TUI: `New…` first, `Switch` / `Select`, no checkboxes in normal mode. Show the
+  full focused path below the table. `Select` hides New and starts empty with
+  `Cancel` / `Delete`. Space toggles rows, arrows navigate and choose actions,
+  Enter confirms, Escape backs out. DEPTH focus, gray marked rows. Confirmations
+  default to Cancel on the left with Validate on the right.
+- Primary is Git's primary checkout regardless of branch. External checkouts are
+  outside the repository-specific SOS storage. Both are switchable but protected.
+  Current and `Open in another session` are not protections. A Git lock blocks
+  the entire batch before confirmation. Never delete user branches.
+- Confirm branches, paths, sizes and affected conversations, marking only Current.
+  Ordinary conversations, including closed ones, keep history and move to Primary
+  (show its path and branch). Preserve the configuration source unless it too is
+  being removed. Separately list conversations with active Implement or review:
+  these cannot move and are deleted with their history. Warn that running tasks
+  will stop. Require an additional explicit confirmation for those permanent
+  deletions and any staged, unstaged or untracked changes, together.
+- Change nothing before final consent. Recheck impacts and permissions in the
+  daemon, reserve destinations against concurrent opens, stop and drain tasks,
+  persist moves and notify attached clients. Reconfirm changed risks, never force
+  a locked target, and report partial failures. A manually removed workspace still
+  blocks resume without silent fallback.
 - Implement uses `$XDG_DATA_HOME/sos/worktrees/`, separate from user workspaces.
   Baseline reproduces local state only on the SOS branch, without stash or user
   branch/index changes. Storage commits have no hooks/signing. Human validation

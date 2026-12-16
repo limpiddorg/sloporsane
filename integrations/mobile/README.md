@@ -44,7 +44,16 @@ selected provider from other connected accounts.
 Conversation titles reserve a 32 dp slot on the left. A coral waving hand means
 the daemon needs input, a turquoise buoy means work is in progress, and a yellow
 Admiralty anchor marks a completion while away. With reduced motion the icons
-stay on their first frame. A filled pin marks a pinned conversation.
+stay on their first frame. A filled pin marks a pinned conversation. Pins and tags
+are shared with the web app through the daemon. Older device pins are imported
+only when the daemon has no saved pin or unpin for that conversation.
+
+Use the three dots beside **Search conversations** to **Filter by tag** or
+**Select**. Every active tag must match. In selection mode, tapping a row toggles
+it without opening it. The count includes pinned conversations and selections
+hidden by search. Use the blue tag at the bottom to add tags without replacing
+existing ones, or the red trash icon to review and confirm permanent deletion.
+If an edit fails, only unfinished conversations remain selected.
 
 Activity and Compaction headers have a 32 dp minimum height on mobile. They stack
 without extra gaps within a turn. Ordinary messages and new turns keep 12 dp of

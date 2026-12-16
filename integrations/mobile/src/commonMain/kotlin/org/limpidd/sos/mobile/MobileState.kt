@@ -27,8 +27,9 @@ internal data class PortalAccount(val origin: String, val username: String) {
     val address = origin.removePrefix("https://")
 }
 
+// Device-only pins and tags from earlier clients are retained until migrated.
 internal data class Endpoint(val directName: String, val url: String, val pins: Set<String> = emptySet(), val portal: PortalAccount? = null,
-                            val lastSession: String = "", val tags: Map<String, Set<String>> = emptyMap()) {
+                            val lastSession: String = "", val legacyTags: Map<String, Set<String>> = emptyMap()) {
     val name = portal?.username?.replaceFirstChar { it.uppercase() } ?: directName
     val label = portal?.let { "$name (${it.address})" } ?: name
 
@@ -40,7 +41,7 @@ internal data class Endpoints(val selected: String = "", val saved: List<Endpoin
     fun encode() = obj("selected" to selected, "saved" to saved.map {
         obj("name" to it.directName, "url" to it.url, "pins" to it.pins.toList(),
             "portal" to it.portal?.origin, "username" to it.portal?.username, "lastSession" to it.lastSession,
-            "tags" to Json.encodeToJsonElement(it.tags))
+            "tags" to Json.encodeToJsonElement(it.legacyTags))
     }).toString()
 
     companion object {
@@ -226,7 +227,13 @@ internal data class HistoryWindow(val records: List<Record>, val page: Record) {
         val bounds = JsonObject(page - setOf("start", "end", "total") + obj(
             "first" to first.orEmpty(), "last" to anchors.lastOrNull().orEmpty(),
             "hasOlder" to (page.flag("hasOlder") || trim > 0), "hasNewer" to false))
-        return HistoryWindow(if (trim == 0) combined else combined.drop(trim), bounds)
+        if (trim == 0) return HistoryWindow(combined, bounds)
+        val retained = combined.drop(trim).toMutableList()
+        if (retained.first().str("role") != "user") {
+            val parent = combined.subList(0, trim).lastOrNull { it.str("role") == "user" || "subsessions" in it }
+            parent?.get("subsessions")?.let { retained[0] = JsonObject(retained.first() + ("subsessions" to it)) }
+        }
+        return HistoryWindow(retained, bounds)
     }
 }
 

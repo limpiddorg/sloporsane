@@ -1,10 +1,16 @@
 #include "integration.hpp"
 #include "../session/agent_worktree.hpp"
+#include "../snapshots/git_snapshot.hpp"
 #include "../transport/await_future.hpp"
+#include <asio/co_spawn.hpp>
 #include <fcntl.h>
 #include <openssl/evp.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
+
+namespace fs = std::filesystem;
+using nlohmann::json;
 
 namespace {
 nlohmann::json readWorkspaceChunk(const std::filesystem::path& root, const std::string& path, std::uint64_t offset) {
@@ -49,18 +55,127 @@ asio::awaitable<nlohmann::json> Integration::workspaceFile(const IntegrationRequ
     co_return result;
 }
 
+namespace {
+asio::awaitable<json> measure(fs::path source) {
+    auto task = std::async(std::launch::async, [source] {
+        auto sizes = json::object();
+        for (const auto& entry : AgentWorktree(source).list()) {
+            if (entry.value("bare", false) || entry.value("prunable", false) || entry.value("internal", false)) continue;
+            const auto folder = entry.at("path").get<std::string>();
+            try { sizes[folder] = AgentWorktree::diskBytes(folder); }
+            catch (const std::exception&) { sizes[folder] = nullptr; }
+        }
+        return sizes;
+    });
+    co_await awaitFuture(task);
+    co_return task.get();
+}
+}
+
+void Integration::measureWorktrees(const std::string& requestId) {
+    // Keep the mailbox free for switching, cancellation and heartbeat traffic.
+    if (peer->measuringWorktrees) throw std::logic_error("Worktree sizes are already being measured");
+    peer->measuringWorktrees = true;
+    asio::co_spawn(io, measure(currentWorkspace()), [sender = std::weak_ptr(peer), requestId](std::exception_ptr error, json sizes) {
+        auto client = sender.lock();
+        if (!client) return;
+        client->measuringWorktrees = false;
+        auto owner = client->owner.lock();
+        if (!owner) return;
+        json result{{"requestId", requestId}};
+        if (error) result.update({{"type", "request.failed"}, {"error", "Cannot measure worktrees"}});
+        else result.update({{"type", "worktree.sizes"}, {"sizes", std::move(sizes)}});
+        owner->events->push(WorktreeSizes{sender, std::move(result)});
+    });
+}
+
+asio::awaitable<json> Integration::workspaceBrowser(const IntegrationRequest& request) {
+    const auto source = currentWorkspace();
+    if (source.empty()) throw std::logic_error("No current workspace");
+    if (request.type == "workspace.mkdir" && (peer->mode != ExecutionMode::SLOP ||
+        (session && (!session->getInfo().discussionId.empty() || !session->getInfo().activeImplementationId.empty()))))
+        throw std::logic_error("Creating folders requires Slop and no active Implement");
+    if (request.type == "workspace.mkdir") registry.requireWorkspaceAvailable(request.worktreePath);
+    auto task = std::async(std::launch::async, [source, action = request.type, path = request.worktreePath, name = request.worktreeName] {
+        json result{{"workspace", source.string()}};
+        if (action == "workspace.info") {
+            result["type"] = action;
+            const auto discovered = GitSnapshot::discover(source);
+            if (!discovered) return result;
+            const auto entries = AgentWorktree(source).list();
+            result["repository"] = fs::path(entries.front().at("path").get<std::string>()).filename().string();
+            const auto root = fs::canonical(*discovered);
+            for (const auto& entry : entries) {
+                if (entry.value("bare", false) || entry.value("prunable", false) || entry.value("internal", false)) continue;
+                const auto folder = entry.at("path").get<std::string>();
+                if (fs::weakly_canonical(folder) == root) result["branch"] = entry.value("branch", "detached");
+            }
+            return result;
+        }
+        if (path.find('\0') != path.npos || (!path.empty() && !fs::path(path).is_absolute()))
+            throw std::invalid_argument("Enter an absolute directory path");
+        auto folder = fs::canonical(path.empty() ? source : fs::path(path));
+        if (action == "workspace.mkdir") {
+            if (name.empty() || name == "." || name == ".." || name.find('/') != name.npos || name.find('\0') != name.npos)
+                throw std::invalid_argument("Enter a single folder name");
+            folder /= name;
+            if (!fs::create_directory(folder)) throw std::invalid_argument("Folder already exists");
+        }
+        std::vector<std::string> folders, files;
+        for (const auto& entry : fs::directory_iterator(folder)) {
+            std::error_code error;
+            auto& names = entry.is_directory(error) ? folders : files;
+            names.push_back(entry.path().filename().string());
+        }
+        std::ranges::sort(folders);
+        std::ranges::sort(files);
+        return json{{"type", "workspace.entries"}, {"path", folder.string()}, {"parent", folder.parent_path().string()},
+            {"folders", folders}, {"files", files}};
+    });
+    co_await awaitFuture(task);
+    auto response = task.get();
+    response["requestId"] = request.requestId;
+    if (response.dump().size() > daemon_config::MAX_FRAME_BYTES / 2) throw std::runtime_error("Directory too large to display");
+    co_return response;
+}
+
 void Integration::annotateWorktrees(nlohmann::json& entries, const std::filesystem::path& current) const {
     const auto opened = registry.openedWorkspaces();
+    const auto sessions = registry.list();
+    std::erase_if(entries.get_ref<json::array_t&>(), [](const json& item) {
+        return item.value("internal", false) || item.value("prunable", false) || item.value("bare", false);
+    });
+    fs::path closest;
+    for (const auto& entry : entries) {
+        const auto path = fs::weakly_canonical(entry.at("path").get<std::string>());
+        if (AgentWorktree::containsWorkspace(path, current) && path.native().size() > closest.native().size()) closest = path;
+    }
     for (auto& entry : entries) {
         const auto path = std::filesystem::weakly_canonical(entry.at("path").get<std::string>());
         bool used = false;
         for (const auto& workspace : opened) {
             if (AgentWorktree::containsWorkspace(path, workspace)) used = true;
         }
-        entry["opened"] = used;
-        entry["current"] = AgentWorktree::containsWorkspace(path, current);
-        entry["deletable"] = !entry.value("primary", false) && !used && !entry.value("current", false);
+        std::uint64_t last = 0;
+        bool saved = false;
+        for (const auto& info : sessions) {
+            if (AgentWorktree::containsWorkspace(path, info.workspace)) {
+                saved = true;
+                last = std::max({last, info.updatedAt, info.lastOpenedAt});
+            }
+            for (const auto& [folder, when] : info.workspaceVisits)
+                if (when > last && AgentWorktree::containsWorkspace(path, folder)) last = when;
+        }
+        entry["lastUsed"] = last;
+        entry["opened"] = used && path != closest;
+        entry["current"] = path == closest;
+        entry["selectable"] = !entry.value("primary", false) && !entry.value("external", false);
+        entry["deletable"] = entry.value("selectable", false) && !saved && !used && path != closest && !entry.value("locked", false);
     }
+    std::stable_sort(entries.begin(), entries.end(), [](const json& a, const json& b) {
+        if (a.at("current") != b.at("current")) return a.at("current").get<bool>();
+        return a.at("lastUsed") > b.at("lastUsed");
+    });
 }
 
 asio::awaitable<nlohmann::json> Integration::deleteWorktree(const std::filesystem::path& source, const std::filesystem::path& path) {
@@ -100,6 +215,7 @@ asio::awaitable<nlohmann::json> Integration::handleWorkspace(const WorkspaceRequ
             if (!btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before switching workspace");
         }
         const auto source = currentWorkspace();
+        if (action != "list") registry.requireWorkspaceAvailable(source);
         if (action == "delete") {
             request.result->set_value(co_await deleteWorktree(source, request.arguments.at("path").get<std::string>()));
             co_return nlohmann::json{{"type", "session.updated"}, {"info", runtimeInfo()}};
@@ -107,7 +223,7 @@ asio::awaitable<nlohmann::json> Integration::handleWorkspace(const WorkspaceRequ
         auto job = std::async(std::launch::async, [workspace = source, arguments = request.arguments, action] {
             if (action == "switch_directory") {
                 const auto path = std::filesystem::path(arguments.at("path").get<std::string>());
-                if (!path.is_absolute()) throw std::invalid_argument("Workspace path must be absolute");
+                if (!path.is_absolute() || path.native().find('\0') != std::string::npos) throw std::invalid_argument("Workspace path must be absolute");
                 const auto target = std::filesystem::canonical(path);
                 if (!std::filesystem::is_directory(target)) throw std::invalid_argument("Workspace destination must be an existing directory");
                 return nlohmann::json{{"workspace", target.string()}, {"permission_root", target.string()}, {"switched", true}};

@@ -4,9 +4,25 @@
 #include <agent-runtime/common/path_resolution.hpp>
 #include <openssl/sha.h>
 #include <string_view>
+#include <set>
+#include <sys/stat.h>
 
 extern char** environ;
 namespace fs = std::filesystem;
+
+namespace {
+std::string fingerprint(const std::string& value, std::size_t bytes = SHA256_DIGEST_LENGTH) {
+    unsigned char hash[SHA256_DIGEST_LENGTH];
+    SHA256(reinterpret_cast<const unsigned char*>(value.data()), value.size(), hash);
+    constexpr char HEX[] = "0123456789abcdef";
+    std::string result;
+    for (std::size_t i = 0; i < bytes; ++i) {
+        result += HEX[hash[i] >> 4];
+        result += HEX[hash[i] & 15];
+    }
+    return result;
+}
+}
 
 AgentWorktree::AgentWorktree(const fs::path& workspace) {
     const auto found = GitSnapshot::discover(workspace);
@@ -44,10 +60,72 @@ nlohmann::json AgentWorktree::list() const {
         else if (field == "detached") entry["detached"] = true;
         else if (field == "bare") entry["bare"] = true;
         else if (field.starts_with("prunable")) entry["prunable"] = true;
+        else if (field == "locked" || field.starts_with("locked ")) entry["locked"] = true;
     }
     if (!entry.is_null()) entries.push_back(entry);
-    if (!entries.empty()) entries.front()["primary"] = true;
+    if (entries.empty()) throw std::runtime_error("No primary worktree");
+    entries.front()["primary"] = true;
+    const auto storage = repositoryStorageDirectory(entries.front().at("path").get<std::string>());
+    const auto internal = PathResolution::worktreesDirectory();
+    for (auto& item : entries) {
+        const fs::path path = item.at("path").get<std::string>();
+        const auto canonical = fs::weakly_canonical(path);
+        item["internal"] = !item.value("primary", false) && containsWorkspace(internal, canonical);
+        item["external"] = !item.value("primary", false) &&
+            (canonical.parent_path() != fs::weakly_canonical(storage) || fs::is_symlink(storage) || fs::is_symlink(path));
+    }
     return entries;
+}
+
+std::uintmax_t AgentWorktree::diskBytes(const fs::path& path) {
+    std::uintmax_t bytes = 0;
+    for (const auto& file : fs::recursive_directory_iterator(path)) {
+        struct stat info{};
+        if (::lstat(file.path().c_str(), &info)) throw std::runtime_error("Cannot measure worktree");
+        bytes += static_cast<std::uintmax_t>(info.st_blocks) * 512;
+    }
+    return bytes;
+}
+
+nlohmann::json AgentWorktree::deletionPlan(const std::vector<std::string>& paths) const {
+    const auto entries = list();
+    const auto& primary = entries.front();
+    if (paths.empty() || primary.value("bare", false)) throw std::invalid_argument("Select a worktree with an available Primary");
+    const auto home = fs::canonical(primary.at("path").get<std::string>());
+    if (!fs::is_directory(home) || AgentWorktree(home).root != home)
+        throw std::runtime_error("Primary is unavailable");
+    auto targets = nlohmann::json::array();
+    std::set<fs::path> seen;
+    for (const auto& path : paths) {
+        if (path.find('\0') != path.npos || !fs::path(path).is_absolute() || fs::canonical(path) != path || !seen.insert(path).second)
+            throw std::invalid_argument("Invalid or duplicate worktree path");
+        const auto it = std::find_if(entries.begin(), entries.end(), [&](const auto& item) { return item.at("path") == path; });
+        if (it == entries.end() || it->value("primary", false) || it->value("external", true) || it->value("internal", false) ||
+            it->value("bare", false) || it->value("prunable", false) || containsWorkspace(path, home))
+            throw std::logic_error("Only linked worktrees in this repository’s SOS storage can be deleted");
+        if (it->value("locked", false))
+            throw std::runtime_error("This worktree is locked by Git. Unlock it in Git before deleting it.\n" + path);
+        for (const auto& other : entries)
+            if (other.at("path") != path && containsWorkspace(path, other.at("path").get<std::string>()))
+                throw std::logic_error("This directory contains another worktree");
+        targets.push_back(*it);
+    }
+    for (auto& target : targets) {
+        const auto path = target.at("path").get<std::string>();
+        const auto status = git({"--no-optional-locks", "-C", path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"});
+        target["dirty"] = !status.empty();
+        // A newly untracked or staged path changes the risk even if already dirty.
+        if (!status.empty()) target["statusFingerprint"] = fingerprint(status);
+    }
+    return {{"primary", primary}, {"targets", targets}};
+}
+
+void AgentWorktree::removeConfirmed(const nlohmann::json& target) const {
+    const auto path = target.at("path").get<std::string>();
+    if (deletionPlan({path}).at("targets").front() != target) throw std::logic_error("Worktree changed. Review the selection again.");
+    // A single --force never overrides a Git lock. Never remove the user branch.
+    if (target.at("dirty").get<bool>()) git({"worktree", "remove", "--force", path});
+    else git({"worktree", "remove", path});
 }
 
 bool AgentWorktree::containsWorkspace(const fs::path& worktree, const fs::path& workspace) {
@@ -58,9 +136,7 @@ bool AgentWorktree::containsWorkspace(const fs::path& worktree, const fs::path& 
 
 void AgentWorktree::remove(const fs::path& path, const std::vector<fs::path>& opened) const {
     const auto target = select(path);
-    const auto entries = list();
-    if (fs::weakly_canonical(entries.front().at("path").get<std::string>()) == target)
-        throw std::logic_error("The primary checkout cannot be deleted");
+    deletionPlan({target.string()});
     for (const auto& workspace : opened) {
         if (containsWorkspace(target, workspace))
             throw std::logic_error("Worktree is opened in a session and cannot be deleted");
@@ -73,24 +149,17 @@ fs::path AgentWorktree::select(const fs::path& path) const {
     if (!path.is_absolute()) throw std::invalid_argument("Worktree path must be absolute");
     const auto target = fs::canonical(path);
     for (const auto& entry : list()) {
-        if (entry.value("bare", false) || entry.value("prunable", false)) continue;
+        if (entry.value("bare", false) || entry.value("prunable", false) || entry.value("internal", false)) continue;
         if (fs::weakly_canonical(entry.at("path").get<std::string>()) == target) return target;
     }
     throw std::invalid_argument("Destination must be a registered worktree of the same repository");
 }
 
-fs::path AgentWorktree::repositoryStorageDirectory() const {
+fs::path AgentWorktree::repositoryStorageDirectory(const fs::path& primary) const {
     // Shared by all worktrees of this checkout, but distinct for separate clones.
     const auto common = fs::canonical(root / git({"rev-parse", "--git-common-dir"})).string();
-    unsigned char hash[SHA256_DIGEST_LENGTH];
-    SHA256(reinterpret_cast<const unsigned char*>(common.data()), common.size(), hash);
-    constexpr char HEX[] = "0123456789abcdef";
-    std::string identifier;
-    for (std::size_t i = 0; i < 8; ++i) {
-        identifier += HEX[hash[i] >> 4];
-        identifier += HEX[hash[i] & 15];
-    }
-    auto label = fs::path(list().front().at("path").get<std::string>()).filename().string();
+    const auto identifier = fingerprint(common, 8);
+    auto label = primary.filename().string();
     for (auto& c : label) {
         if (std::string_view("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_").find(c) == std::string_view::npos)
             c = '-';
@@ -104,7 +173,9 @@ fs::path AgentWorktree::create(const std::string& name) const {
         name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != std::string::npos)
         throw std::invalid_argument("Worktree name must contain 1-64 ASCII letters, digits, underscores or hyphens, without a leading hyphen");
     const auto head = git({"rev-parse", "--verify", "HEAD^{commit}"});
-    const auto destination = fs::weakly_canonical(repositoryStorageDirectory() / name);
+    const auto storage = repositoryStorageDirectory(list().front().at("path").get<std::string>());
+    if (fs::is_symlink(storage) || fs::is_symlink(storage / name)) throw std::runtime_error("Invalid worktree storage");
+    const auto destination = fs::weakly_canonical(storage / name);
     const auto relative = destination.lexically_relative(root);
     if (!relative.empty() && *relative.begin() != "..")
         throw std::runtime_error("Worktree storage must be outside the source repository");

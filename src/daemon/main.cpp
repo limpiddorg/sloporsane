@@ -191,7 +191,7 @@ int main(int argc, char* argv[]) {
             }
         });
         if (!persistent) initialIdle.async_wait([&](const asio::error_code& error) {
-            if (!error && connections.empty()) {
+            if (!error && connections.empty() && !registry.pendingExpiry()) {
                 std::cout << "[sosd] No integration connected; shutting down" << std::endl;
                 stop();
             }
@@ -231,6 +231,7 @@ int main(int argc, char* argv[]) {
                 });
             }
         }
+        registry.startExpiry(io);
         asio::co_spawn(io, acceptConnections(io, server, registry, connections, initialIdle, stopping, providers, mcps,
              nextId, remoteWorkspace), listenerFinished);
         if (remote) asio::co_spawn(io, acceptConnections(io, *remote, registry, connections, initialIdle, stopping,

@@ -9,7 +9,14 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         if (request.repositoryPath.size() > 4096 || !json.at("offset").is_number_unsigned())
             throw std::invalid_argument("Invalid workspace file request");
         json.at("offset").get_to(request.fileOffset);
-    } else if (request.type == "worktree.list") {
+    } else if (request.type == "worktree.list" || request.type == "worktree.sizes" || request.type == "workspace.info") {
+    } else if (request.type == "workspace.browse" || request.type == "workspace.mkdir" || request.type == "workspace.switch") {
+        request.worktreePath = json.value("path", "");
+        request.worktreeName = json.value("name", "");
+    } else if (request.type == "worktree.preview" || request.type == "worktree.remove") {
+        json.at("paths").get_to(request.worktreePaths);
+        request.confirmation = json.value("confirmation", "");
+        request.acceptLoss = json.value("acceptLoss", false);
     } else if (request.type == "worktree.create") {
         json.at("name").get_to(request.worktreeName);
     } else if (request.type == "worktree.switch" || request.type == "worktree.delete") {
@@ -175,6 +182,13 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     } else if (request.type == "session.rename") {
         json.at("sessionId").get_to(request.sessionId);
         json.at("title").get_to(request.text);
+    } else if (request.type == "session.set_tags" || request.type == "session.add_tags") {
+        json.at("sessionId").get_to(request.sessionId);
+        json.at("tags").get_to(request.tags);
+    } else if (request.type == "session.set_pinned") {
+        json.at("sessionId").get_to(request.sessionId);
+        json.at("pinned").get_to(request.pinned);
+        request.pinIfUnset = json.value("ifUnset", false);
     } else if (request.type == "session.attach" || request.type == "session.preview" || request.type == "session.delete") {
         json.at("sessionId").get_to(request.sessionId);
         if (request.type == "session.delete") request.stopRunning = json.value("stopRunning", false);
@@ -205,6 +219,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("pingId").get_to(request.pingId);
     } else if (request.type == "session.new") {
         request.workspace = json.value("workspace", "");
+        request.ephemeral = json.value("ephemeral", false);
     } else if (request.type == "integration.configure" || request.type == "mode.set") {
         request.mode = parseExecutionMode(json.at("mode").get<std::string>());
         if (request.type == "integration.configure") {

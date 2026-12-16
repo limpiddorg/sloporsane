@@ -116,6 +116,50 @@ TEST_F(AgentWorktreeTest, RemovesCleanWorktreeButKeepsItsBranch) {
     EXPECT_FALSE(git(repo, {"show-ref", "--verify", "refs/heads/sos/delete"}).empty());
 }
 
+TEST_F(AgentWorktreeTest, ReviewsWholeBatchAndKeepsBranchesAfterExplicitLoss) {
+    AgentWorktree manager(repo);
+    const auto first = manager.create("first");
+    const auto second = manager.create("second");
+    const auto manual = directory / "external";
+    git(repo, {"worktree", "add", "--detach", manual.string()});
+    git(repo, {"switch", "-c", "different-primary"});
+    EXPECT_THROW(manager.deletionPlan({first.string(), manual.string()}), std::logic_error);
+    EXPECT_THROW(manager.deletionPlan({repo.string()}), std::logic_error);
+    EXPECT_THROW(manager.deletionPlan({first.string(), first.string()}), std::invalid_argument);
+    const auto plan = AgentWorktree(first).deletionPlan({first.string(), second.string()});
+    EXPECT_EQ(plan.at("primary").at("branch"), "refs/heads/different-primary");
+    fs_tools::writeText(second / "untracked", "unsaved");
+    EXPECT_THROW(manager.removeConfirmed(plan.at("targets")[1]), std::logic_error);
+    git(repo, {"worktree", "lock", "--reason", "reserved", second.string()});
+    EXPECT_THROW(manager.deletionPlan({first.string(), second.string()}), std::runtime_error);
+    EXPECT_TRUE(fs::exists(first));
+    git(repo, {"worktree", "unlock", second.string()});
+    const auto reviewed = manager.deletionPlan({first.string(), second.string()});
+    EXPECT_TRUE(reviewed.at("targets")[1].at("dirty"));
+    fs_tools::writeText(second / "another", "new risk");
+    git(second, {"add", "another"});
+    EXPECT_THROW(manager.removeConfirmed(reviewed.at("targets")[1]), std::logic_error);
+    git(second, {"reset", "--", "another"});
+    fs::remove(second / "another");
+    for (const auto& target : reviewed.at("targets")) manager.removeConfirmed(target);
+    EXPECT_FALSE(fs::exists(first));
+    EXPECT_FALSE(fs::exists(second));
+    EXPECT_TRUE(fs::exists(manual));
+    EXPECT_FALSE(git(repo, {"show-ref", "--verify", "refs/heads/sos/second"}).empty());
+}
+
+TEST_F(AgentWorktreeTest, MeasuresIgnoredBuildArtifactsWithoutFollowingDirectoryLinks) {
+    const auto target = AgentWorktree(repo).create("sizing");
+    fs_tools::writeText(target / ".gitignore", "build/\n");
+    fs::create_directory(target / "build");
+    fs::create_directory_symlink(repo, target / "link");
+    const auto before = AgentWorktree::diskBytes(target);
+    fs_tools::writeText(repo / "outside", std::string(8192, 'x'));
+    EXPECT_EQ(AgentWorktree::diskBytes(target), before);
+    fs_tools::writeText(target / "build/output", std::string(8192, 'x'));
+    EXPECT_GT(AgentWorktree::diskBytes(target), before);
+}
+
 TEST_F(AgentWorktreeTest, RejectsPrimaryOpenedDirtyAndLockedWorktreeDeletion) {
     AgentWorktree worktrees(repo);
     const auto target = worktrees.create("protected");

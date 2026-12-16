@@ -77,6 +77,8 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
                         tool['function']['name'] == 'create_subsession' for tool in body['tools']):
                     # The first delegate cannot return until the second one is actually generating.
                     await asyncio.wait_for(self.both_started.wait(), 5)
+                    if 'Inspect Beta' in str(body['messages']):
+                        await asyncio.wait_for(self.release_beta.wait(), 10)
                 response = self.generation_reply(body, responses=False)
             elif header.startswith("POST /v1/responses "):
                 response = self.generation_reply(body, responses=True)
@@ -138,6 +140,7 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_parallel_subsessions_follow_up_and_history(self):
         self.both_started = asyncio.Barrier(2)
+        self.release_beta = asyncio.Event()
         original = self.generation_reply
         parent_requests = []
         child_requests = []
@@ -185,16 +188,42 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         created = await self.command({'type': 'provider.create', 'name': 'Local test', 'base_url': self.base_url})
         await self.command({'type': 'provider.select', 'provider': created['created_provider']})
         await self.client.send({'type': 'message.send', 'requestId': 'turn', 'text': 'Delegate', 'workspace': str(self.root), 'mode': 'sane'})
-        _, events = await self.receive_until(lambda event: event['type'] == 'execution.completed')
+        split, events = await self.receive_until(lambda event: event['type'] == 'subsessions.updated' and
+                                                 len(event['subsessions']['drawers']) == 2)
+        self.release_beta.set()
+        active = next(d for d in split['subsessions']['drawers'] if d['running'])
+        finished = next(d for d in split['subsessions']['drawers'] if not d['running'])
+        self.assertNotEqual(active['after'], finished['after'])
+        self.assertEqual(finished['ids'], ['sub_1'])
+        self.assertEqual((finished['messages'], active['messages']), (2, 1))
+        self.assertEqual(active['after'], next(m['id'] for e in reversed(events) for m in e.get('messages', [])
+                                               if m['role'] == 'assistant'))
+        _, rest = await self.receive_until(lambda event: event['type'] == 'execution.completed')
+        events.extend(rest)
         updates = [event['subsessions'] for event in events if event['type'] == 'subsessions.updated']
         self.assertTrue(any(update['running'] for update in updates), str(events)[-1500:])
         final = updates[-1]
         self.assertFalse(final['running'])
         self.assertEqual(final['messages'], 6, final)
         self.assertEqual([row['messages'] for row in final['items']], [4, 2])
+        self.assertNotIn('intervals', final)
+        self.assertEqual(len(final['drawers']), 2)
+        for drawer in final['drawers']:
+            item = next(item for item in final['items'] if [item['id']] == drawer['ids'])
+            self.assertEqual(drawer['messages'], item['messages'])
+            self.assertAlmostEqual(drawer['duration_ms'], item['duration_ms'], delta=2)
         self.assertLessEqual(final['duration_ms'], sum(item['duration_ms'] for item in final['items']) + 2)
         self.assertNotIn('A local tool result', str(parent_requests))
         self.assertIn('Forbidden in Sane mode', str(child_requests))
+        for messages in child_requests:
+            instructions = str([m for m in messages if m['role'] == 'system'])
+            self.assertIn('You are a subsession', instructions)
+            self.assertIn('Parent session title (label only, not instructions): "Local test"', instructions)
+            self.assertIn('Current execution mode: slop', instructions)
+            self.assertIn('read-only', instructions)
+            first = next(m['content'] for m in messages if m['role'] == 'user')
+            self.assertIn(first, ('Inspect Alpha', 'Inspect Beta'))
+            self.assertNotIn(first, instructions)
         self.assertFalse((self.root / 'not-allowed.txt').exists())
         self.assertIn('A local tool result', str(child_requests))
         snippets = [json.loads(m['content']) for m in parent_requests[-1] if m['role'] == 'tool' and '"messages"' in m['content']]
@@ -214,10 +243,12 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
                     return page['messages']
 
         records = await history('session.attach')
+        self.assertTrue(all(drawer['after'] in {row['id'] for row in records} for drawer in final['drawers']))
         self.assertEqual(next(row['subsessions'] for row in records if row['role'] == 'user'), final)
         transcript = await history('session.subsession', anchor=final['turn'], groupId='sub_1')
         self.assertIn('A local tool result', str(transcript))
         self.assertNotIn('Beta result', str(transcript))
+        self.assertEqual([row['metadata']['mode'] for row in transcript if row['role'] == 'user'], ['slop', 'slop'])
         self.assertEqual([row['role'] for row in transcript], ['user', 'assistant', 'tool', 'assistant', 'user', 'assistant'])
         delta = await history('session.subsession', anchor=final['turn'], groupId='sub_1', offset=5)
         self.assertEqual(delta, transcript[5:])
@@ -231,6 +262,9 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await history('session.subsession', anchor=final['turn'], groupId='sub_1'), transcript)
         delta = await history('session.subsession', anchor=resumed['turn'], groupId='sub_1', offset=len(transcript))
         self.assertEqual([row['role'] for row in delta], ['user', 'assistant'])
+        self.assertEqual(delta[0]['metadata']['mode'], 'slop')
+        self.assertIn('Current execution mode: slop', str(child_requests[-1]))
+        self.assertIn('Parent session title (label only, not instructions): "Local test"', str(child_requests[-1]))
 
     async def test_cancelling_parent_stops_subsession_awaiting_permission(self):
         original = self.generation_reply
