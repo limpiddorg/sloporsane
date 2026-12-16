@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -61,6 +62,7 @@ internal val Sand = Color(0xFFE9C46A)
 internal val Mint = Color(0xFF8AD4A1)
 internal val Rose = Color(0xFFEBA4BB)
 internal val Sky = Color(0xFF9BC8FF)
+internal val Depth = Color(0xFF277BE3)
 internal val Coral = Color(0xFFF4A38A)
 internal val Lagoon = Color(0xFF81D8D0)
 internal val Slate = Color(0xFF242A31)
@@ -151,12 +153,13 @@ internal fun FlowActions(content: @Composable () -> Unit) = FlowRow(
 @Composable
 internal fun Field(label: String, value: String, change: (String) -> Unit, secret: Boolean = false, lines: Int = 1,
                    modifier: Modifier = Modifier, search: Boolean = false, enabled: Boolean = true, isError: Boolean = false,
-                   keyboardOptions: KeyboardOptions = KeyboardOptions.Default) {
+                   keyboardOptions: KeyboardOptions = KeyboardOptions.Default, colors: TextFieldColors = fieldColors(),
+                   keyboardActions: KeyboardActions = KeyboardActions.Default) {
     TextField(value, change, modifier.fillMaxWidth().then(if (search) Modifier.semantics { contentDescription = label } else Modifier),
         label = if (search) null else ({ Text(label) }), placeholder = if (search) ({ Muted(label) }) else null,
         enabled = enabled, isError = isError, singleLine = lines == 1, minLines = lines,
         shape = if (lines == 1) RoundedCornerShape(50) else RoundedCornerShape(20.dp),
-        colors = fieldColors(),
+        colors = colors, keyboardActions = keyboardActions,
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = if (secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else keyboardOptions)
 }
