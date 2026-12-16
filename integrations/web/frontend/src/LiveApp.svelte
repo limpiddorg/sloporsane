@@ -13,7 +13,7 @@
   import { searchSessions } from './lib/session-search';
   import { readTags, saveTags, splitTags, tagsKey } from './lib/session-tags';
   import BtwDialog from './lib/BtwDialog.svelte';
-  import BashPromptDialog from './lib/BashPromptDialog.svelte';
+  import BashPrompt from './lib/BashPrompt.svelte';
   import PermissionCard from './lib/PermissionCard.svelte';
   import AttachmentDialog from './lib/AttachmentDialog.svelte';
   import ImageViewer from './lib/ImageViewer.svelte';
@@ -202,6 +202,7 @@
   let implementationHelp = $state<KeyHint[]>([]);
   let focused = $state<HTMLElement>();
   let suggestions = $state<CommandSuggestions>();
+  let bashPrompt = $state<BashPrompt>();
   let suggestionsOpen = $state(false);
   const positions = new Map();
   const reviewPositions = new Map();
@@ -759,6 +760,10 @@
     if (image && event.key === 'Escape') { event.preventDefault(); closeImage(); return; }
     if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-image]'))) return;
     if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
+    if (live.question?.type === 'bash_prompt.requested') {
+      if (event.key === 'Escape' && !event.ctrlKey) { event.preventDefault(); bashPrompt?.cancel(); }
+      return;
+    }
     if (live.permission || live.question) {
       const card = document.querySelector(live.permission ? '[aria-label="Permission requested"]' : '[aria-label="Question"]');
       if (!ready || editable(target) || event.ctrlKey) return;
@@ -853,11 +858,6 @@
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
   {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
   {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} />{/if}
-  {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
-    {#key `${live.question.sessionId}/${live.question.questionId}`}
-      <BashPromptDialog prompt={live.question} {connection} disabled={!ready} />
-    {/key}
-  {/if}
   <dialog bind:this={settingsDialog} use:modal class="settings-dialog" aria-labelledby="settings-title"
     onbeforetoggle={event => { if (event.newState === 'closed') settings = false; }}
     onclose={() => { if (!settingsDialog.open) settings = false; }}
@@ -1029,6 +1029,11 @@
               <div class="composer-input-region">
                <WorkspaceWaves active={working && !live.permission && !live.question && !live.retry && live.connected} />
               <div class="ds-resize" use:resize><div class="ds-resize-content">
+                {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
+                  {#key `${live.question.sessionId}/${live.question.questionId}`}
+                    <BashPrompt bind:this={bashPrompt} prompt={live.question} {connection} disabled={!ready} />
+                  {/key}
+                {:else}
                 <form class="chat-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
                    <div class="composer-location">
                      {@render sendTimer()}
@@ -1084,6 +1089,7 @@
                 title={workspace} disabled={!ready || working || implementing || !workspace} onclick={() => worktreesOpen = true}>
                 <Icon name="folder" size="sm" /><span use:workspaceLabel={workspace || 'Workspace unavailable'}></span>
               </button>
+              {/if}
               </div></div>
               </div>
             </div>

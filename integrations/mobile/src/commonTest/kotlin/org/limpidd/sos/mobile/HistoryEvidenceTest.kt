@@ -186,6 +186,7 @@ class HistoryEvidenceTest {
         fun result(meta: Record) = obj("result" to obj("isError" to true, "metadata" to meta))
         val title = toolTitle("bash", result(obj("exit" to 1)), obj("mainCommand" to "git"), listOf(vote, vote))
         assertEquals("bash • AI 97.5% • Completed", title.prefix.text)
+        assertEquals(listOf(SaneModeColor, SaneModeColor), title.prefix.spanStyles.map { it.item.color })
         assertEquals(" • git", title.label)
         assertEquals(1, title.exit)
         val timeout = toolTitle("wait", result(obj("exit" to 1, "timedOut" to true)), emptyRecord, emptyList())
@@ -202,6 +203,8 @@ class HistoryEvidenceTest {
             obj("toolName" to "bash", "permissions" to listOf(obj("decision" to "ai_refused"))))
         assertEquals(setOf("tools", "read"), activityKinds(summary, emptyList()))
         assertEquals(setOf("tools", "read", "reasoning", "skill", "refused"), activityKinds(summary, items))
+        val script = obj("toolName" to "bash", "skill_script" to "check-api")
+        assertEquals(setOf("skill"), activityKinds(emptyRecord, listOf(script)))
     }
 
     @Test

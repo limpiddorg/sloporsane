@@ -77,10 +77,12 @@
 {#if open}
   <div class="command-suggestions ds-menu" role="listbox" aria-label="Commands" {id} use:popup>
     {#each options as option, index}<button type="button" role="option" tabindex="-1" id={`${id}-${index}`} aria-selected={selected === index}
-      onmousedown={event => event.preventDefault()} onclick={() => choose(index)}>{quote ? option.slice(0, 180) : `/${option}`}
-        {#if !quote}{@const entry = (info.skills ?? []).find((item: Payload) => item.name === option && !nativeCommands.includes(item.name))}
-          {#if entry}<span class="secondary"> {entry['argument-hint'] ?? ''} · Skill</span>{/if}{/if}</button>{/each}
-    {#if skill}<div class="skill-help" role="presentation"><strong>{skill.name}</strong><p>{skill.description}</p>
+      onmousedown={event => event.preventDefault()} onclick={() => choose(index)}>
+        {#if quote}{option.slice(0, 180)}{:else}
+          {@const entry = (info.skills ?? []).find((item: Payload) => item.name === option && !nativeCommands.includes(item.name))}
+          {#if entry}<span class="skill-name">/{option} {entry['argument-hint'] ?? ''} · Skill</span>{:else}/{option}{/if}
+        {/if}</button>{/each}
+    {#if skill}<div class="skill-help" role="presentation"><strong class="skill-name">{skill.name}</strong><p>{skill.description}</p>
       <p class="secondary">Source: {skill.source} {skill.license ? `· License: ${skill.license}` : ''}</p>
       {#if skill.compatibility}<p>{skill.compatibility}</p>{/if}
       <ol>{#each [...new Set([...(skill.arguments ?? []), ...Object.keys(skill['argument-descriptions'] ?? {})])] as argument}<li>{argument}: {skill['argument-descriptions']?.[argument] ?? ''}</li>{/each}</ol>

@@ -7,11 +7,10 @@
   --color-text-primary: var(--palette-text);
   --color-text-secondary: #B2BFCC;
   --color-sane: var(--palette-mode-sane);
-  --color-sane-text: color-mix(in srgb, var(--color-sane) 60%, var(--color-text-primary));
   --color-slop: var(--palette-mode-slop);
   --opacity-text-muted: 0.65;
   --opacity-disabled: 0.38;
-  --opacity-hover: 0.05;
+  --opacity-hover: 0.045;
   --opacity-pressed: 0.09;
   --opacity-selected: 0.08;
   --opacity-status-background: 0.10;
@@ -25,7 +24,8 @@
   --color-code: color-mix(in srgb, var(--color-background) 72%, black);
   --color-link: var(--color-text-primary);
   --color-info: var(--palette-misc);
-  --color-success: var(--color-sane-text);
+  --color-skill: var(--palette-algae);
+  --color-success: var(--color-sane);
   --color-attention: var(--palette-title);
   --color-tool: var(--palette-bold);
   --color-refused: var(--palette-mode-slop);
@@ -33,7 +33,7 @@
   --color-step-selected: color-mix(in srgb, var(--palette-depth) 24%, var(--color-background));
   --color-button: color-mix(in srgb, var(--color-control) 35%, var(--color-surface));
   --color-error: color-mix(in srgb, var(--color-slop) 35%, var(--color-text-primary));
-  --color-added: color-mix(in srgb, var(--color-sane) 35%, var(--color-text-primary));
+  --color-added: var(--palette-algae);
   --color-removed: color-mix(in srgb, var(--color-slop) 35%, var(--color-text-primary));
   --color-added-surface: color-mix(in srgb, var(--color-sane) 10%, var(--color-code));
   --color-removed-surface: color-mix(in srgb, var(--color-slop) 10%, var(--color-code));

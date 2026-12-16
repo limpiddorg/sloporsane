@@ -335,7 +335,7 @@ private fun RefusalCard(importedGroup: String?, item: Record, state: MobileState
     val id = meta.str("refused_message_id")
     val approved = state.manualApprovals[id] ?: meta.flag("manually_approved")
     val score = meta.items("permissions").lastOrNull { it.str("decision") == "ai_refused" }?.let(::confidence)
-    Folding("${toolName(item)} · ${score?.let { "Confidence $it" } ?: "Confidence unavailable"}${if (approved) " · Manually approved" else ""}", color = if (approved) Mint else Rose, compact = true) {
+    Folding("${toolName(item)} · ${score?.let { "Confidence $it" } ?: "Confidence unavailable"}${if (approved) " · Manually approved" else ""}", color = if (approved) SaneModeColor else Rose, compact = true) {
         val detail = toolDetail(importedGroup, item, state, loader)
         val action = detail?.obj("result")?.obj("metadata")?.obj("refused_action") ?: emptyRecord
         if (detail != null) {
@@ -382,7 +382,7 @@ private fun ToolItem(importedGroup: String?, item: Record, state: MobileState, l
     }
     val color = when {
         metadata.str("refused_message_id").isNotEmpty() -> SlopModeColor
-        tool == "skill" || item.flag("skill_script") -> Accepted
+        item.isSkillActivity(tool) -> Mint
         else -> Coral
     }
     Folding(title.prefix.text, color = color, compact = true, header = { ToolHeading(title, color, Modifier.weight(1f)) }) {
@@ -422,7 +422,6 @@ private fun toolDetail(importedGroup: String?, item: Record, state: MobileState,
     return detail.value
 }
 
-private val Accepted = Color(0xFF5FC8AC)
 private val shells = setOf("bash", "bash_prompt", "wait")
 internal data class ToolTitle(val prefix: androidx.compose.ui.text.AnnotatedString, val label: String, val exit: Int?)
 
@@ -453,7 +452,7 @@ internal fun toolTitle(tool: String, item: Record, args: Record, votes: List<Rec
             "yes", "no", "always", "manually_approved" -> (if (decision == "no") "Human Refused" else "Human") + score?.let { " (AI $it)" }.orEmpty()
             else -> return@mapNotNull null
         }
-        text to if (decision == "no" || decision == "ai_refused") SlopModeColor else Accepted
+        text to if (decision == "no" || decision == "ai_refused") SlopModeColor else SaneModeColor
     }.distinct()
     val prefix = buildAnnotatedString {
         val server = meta.str("mcp_server").ifEmpty { item.str("mcp_server") }
@@ -470,7 +469,7 @@ internal fun toolTitle(tool: String, item: Record, args: Record, votes: List<Rec
         }
         if (status.isNotEmpty()) {
             append(if (permissions.isEmpty()) " · " else " • ")
-            val color = when (status) { "Completed" -> Accepted; "Failed" -> SlopModeColor; else -> Color.Unspecified }
+            val color = when (status) { "Completed" -> SaneModeColor; "Failed" -> SlopModeColor; else -> Color.Unspecified }
             withStyle(SpanStyle(color = color)) { append(status) }
         }
     }
@@ -489,7 +488,7 @@ private fun ToolHeading(title: ToolTitle, color: Color, modifier: Modifier) {
             }
             title.exit?.let { exit ->
                 Text(" · ", color = color)
-                Text("Exit code $exit", color = if (exit == 0) Accepted else SlopModeColor, maxLines = 1)
+                Text("Exit code $exit", color = if (exit == 0) SaneModeColor else SlopModeColor, maxLines = 1)
             }
         }
     }

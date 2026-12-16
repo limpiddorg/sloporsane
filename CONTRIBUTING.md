@@ -532,7 +532,7 @@ The lower area remains the immutable journal.
 The row displays `tool_name • Confidence X%` in Slop, or `Confidence unavailable`
 for older refusals and verification errors. The `Approve` button becomes
 `Revoke approval` after approval; ` -> Manually approved` is appended to the title,
-entirely in Algae, without changing the historical score. Revoking removes the
+in Sane green, without changing the historical score. Revoking removes the
 suffix and returns the title to Slop. The button is created only when expanded
 and removed when collapsed; empty context/error fields are hidden.
 The button emits `permission.manual`: the daemon retrieves arguments from the

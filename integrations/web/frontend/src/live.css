@@ -189,7 +189,7 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 .live-objective { border-top: var(--border-width) solid var(--border-subtle); margin-block: var(--space-5); }
 .live-objective.updated { border-color: var(--color-sane); }
 .live-objective > .ds-disclosure-toggle { color: var(--color-text-secondary); }
-.live-objective.updated > .ds-disclosure-toggle { color: var(--color-sane-text); }
+.live-objective.updated > .ds-disclosure-toggle { color: var(--color-sane); }
 .live-objective .ds-disclosure-body { border-left: var(--space-1) solid var(--color-sane); background: color-mix(in srgb, var(--color-sane) 5%, var(--color-background)); }
 .live-diff { margin-block: var(--space-3); }
 .conversation-record > div.conversation-message:has(+ .live-activity),
@@ -201,7 +201,7 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 .activity-dot { width: var(--agent-dot-size); height: var(--agent-dot-size); border-radius: var(--radius-xs); background: var(--color-tool); }
 .activity-dot[data-kind='reasoning'] { background: var(--color-info); }
 .activity-dot[data-kind='read'] { background: var(--color-attention); }
-.activity-dot[data-kind='skill'] { background: var(--color-sane); }
+.activity-dot[data-kind='skill'] { background: var(--color-skill); }
 .activity-dot[data-kind='refused'] { background: var(--color-refused); }
 .live-activity .ds-disclosure-toggle { min-height: var(--activity-row-height); padding-block: var(--space-1); font-size: var(--text-description); line-height: var(--leading-description); }
 :is(.live-activity, .live-compaction) > .ds-disclosure-toggle { min-height: var(--activity-row-height); padding-block: 0; padding-inline-start: var(--activity-indent, 0px); font-size: var(--text-subsection); line-height: var(--leading-subsection); }
@@ -220,7 +220,7 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 .live-activity :is(.activity-tool, .activity-skill, .activity-error, .activity-approved) > .ds-disclosure-toggle { font-weight: var(--font-weight-regular); }
 .activity-reasoning > .ds-disclosure-toggle { color: var(--color-info); }
 .activity-tool > .ds-disclosure-toggle { color: var(--color-tool); }
-.activity-skill > .ds-disclosure-toggle { color: var(--color-success); }
+.activity-skill > .ds-disclosure-toggle, .skill-name { color: var(--color-skill); }
 .live-activity .ds-code { margin-block: var(--space-2); }
 .live-activity .ds-code > header { padding-block: 0; background: var(--color-inspection); font-size: var(--text-metadata); }
 .live-activity .ds-code .control { min-height: var(--activity-row-height); padding-block: 0; font-size: var(--text-metadata); }

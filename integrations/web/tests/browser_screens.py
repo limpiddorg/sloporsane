@@ -233,24 +233,32 @@ async def check_screens(page, url, artifacts):
     group = page.get_by_role('button', name='Activity · 6 steps', exact=True)
     # All dots are present before detail is loaded, using summary/in-memory flags.
     colors = {'tools': 'rgb(244, 163, 138)', 'reasoning': 'rgb(129, 216, 208)', 'read': 'rgb(233, 196, 106)',
-              'skill': 'rgb(5, 176, 125)', 'refused': 'rgb(245, 29, 83)'}
+              'skill': 'rgb(138, 212, 161)', 'refused': 'rgb(245, 29, 83)'}
     for kind, color in colors.items():
         await expect(group.locator(f'[data-kind="{kind}"]')).to_have_css('background-color', color)
+    invoked = page.locator('.user-message .skill-name')
+    await expect(invoked).to_have_text('/check-api')
+    await expect(invoked).to_have_css('color', colors['skill'])
     await group.press('Enter')
     await expect(page.locator('.activity-read')).to_be_visible()
     assert (await page.locator('.activity-read').bounding_box())['height'] <= 26
     await expect(page.locator('.activity-read')).to_have_css('color', colors['read'])
     await expect(page.get_by_role('button', name='grep · Completed • max_results', exact=True)).to_have_css('color', colors['tools'])
-    await expect(page.get_by_role('button', name='skill · check-api · Completed', exact=True)).to_be_visible()
+    skill = page.get_by_role('button', name='skill · check-api · Completed', exact=True)
+    await expect(skill).to_have_css('color', colors['skill'])
+    await expect(skill.get_by_text('Completed', exact=True)).to_have_css('color', 'rgb(5, 176, 125)')
     bash = page.get_by_role('button', name='bash • AI 100% • Completed • python · Exit code 0', exact=True)
     await expect(page.get_by_role('button', name='bash • Confidence 62%', exact=True)).to_be_visible()
     await expect(page.get_by_role('button', name='bash • AI 62% • Failed • git', exact=True)).to_be_visible()
     await expect(bash).to_have_css('color', colors['tools'])
+    for label in ('AI 100%', 'Completed', 'Exit code 0'):
+        await expect(bash.get_by_text(label, exact=True)).to_have_css('color', 'rgb(5, 176, 125)')
     reasoning = page.get_by_role('button', name='Reasoning', exact=True)
     await expect(reasoning).to_have_css('color', colors['reasoning'])
     await reasoning.press('Enter')
     await expect(page.get_by_text('Inspect the existing search behavior before changing it.', exact=True)).to_be_visible()
     await bash.click()
+    await expect(page.get_by_text('Exit code: 0', exact=True)).to_have_css('color', 'rgb(5, 176, 125)')
     await expect(page.locator('.live-activity pre[aria-label="Result"]')).to_contain_text('Synthetic test output')
     assert (await page.locator('.live-activity pre[aria-label="Result"]').bounding_box())['height'] <= 241
     await screenshot('activity-expanded.png')
