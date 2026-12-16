@@ -1,7 +1,7 @@
 import hljs from 'highlight.js/lib/common';
 
 export const escapeCode = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-const languages: Record<string, string> = { js: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python',
+const languages: Record<string, string> = { js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python',
   cpp: 'cpp', hpp: 'cpp', c: 'c', h: 'c', rs: 'rust', go: 'go', sh: 'bash', bash: 'bash', html: 'xml', svelte: 'xml', xml: 'xml',
   css: 'css', json: 'json', yml: 'yaml', yaml: 'yaml', md: 'markdown', java: 'java', rb: 'ruby', sql: 'sql', diff: 'diff' };
 export function highlightLines(text: string, path: string): string[] {

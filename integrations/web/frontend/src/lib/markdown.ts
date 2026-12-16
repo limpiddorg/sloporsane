@@ -6,10 +6,13 @@ markdown.validateLink = value => {
   try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password; }
   catch { return false; }
 };
-markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
+markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
+  if (env.offline) return '<span class="offline-link">';
   tokens[index].attrSet('target', '_blank'); tokens[index].attrSet('rel', 'noopener noreferrer');
   return renderer.renderToken(tokens, index, options);
 };
+markdown.renderer.rules.link_close = (tokens, index, options, env, renderer) =>
+  env.offline ? '</span>' : renderer.renderToken(tokens, index, options);
 markdown.renderer.rules.image = (tokens, index) => markdown.utils.escapeHtml(`[Image: ${tokens[index].content}]`);
 
 // Only live conversation replies opt into workspace links. Never render a raw
@@ -72,6 +75,7 @@ export function renderMarkdown(text: string, workspace?: { files?: string }): st
   if (!workspace) return markdown.render(text);
   return (workspace.files ? conversation : portal).render(text, { files: workspace.files });
 }
+export function renderOfflineMarkdown(text: string): string { return markdown.render(text, { offline: true }); }
 export function plainMarkdown(text: string): string {
   return markdown.parse(text, {}).filter(token => ['inline', 'fence', 'code_block'].includes(token.type)).map(token =>
     token.children ? token.children.map(part => ['text', 'code_inline', 'image'].includes(part.type) ? part.content :
