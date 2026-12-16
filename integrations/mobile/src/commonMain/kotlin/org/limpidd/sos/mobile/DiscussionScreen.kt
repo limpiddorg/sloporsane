@@ -242,9 +242,14 @@ internal fun DiscussionScreen(
                             val parent = !state.implementationView
                             if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openImage = openImage, actions = {
                                 val id = row.record.str("id")
-                                if (parent && !state.archive && state.sessionId.isNotBlank() && id.isNotBlank()) {
-                                    TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
-                                    TurnButton(ChatIcon.Fork, "Fork from this turn", state.canNavigateTurn) { controller.task { controller.forkTurn(id) } }
+                                if (parent && !state.archive) {
+                                    if (state.sessionId.isBlank() || id.isBlank()) {
+                                        // Keep the outgoing message at its confirmed height until turn actions appear.
+                                        Spacer(Modifier.height(TurnButtonSize))
+                                    } else {
+                                        TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
+                                        TurnButton(ChatIcon.Fork, "Fork from this turn", state.canNavigateTurn) { controller.task { controller.forkTurn(id) } }
+                                    }
                                 }
                             }) {
                                 if (parent) ObjectiveAt(row.record.str("id"), state, controller) { id ->
@@ -385,9 +390,11 @@ private fun ChatStatus(label: String) {
     }
 }
 
+private val TurnButtonSize = 36.dp
+
 @Composable
 private fun TurnButton(icon: ChatIcon, label: String, enabled: Boolean, action: () -> Unit) {
-    IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(36.dp).semantics { contentDescription = label },
+    IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(TurnButtonSize).semantics { contentDescription = label },
         colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
         icon.Draw(LocalContentColor.current)
     }
