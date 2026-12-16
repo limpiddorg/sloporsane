@@ -41,9 +41,10 @@ or off independently. In **Permissions**, **Ask before** applies directly and
 masked key in a draft until **Save** succeeds. **Providers** distinguishes the
 selected provider from other connected accounts.
 
-Working conversation titles share a turquoise shimmer. With reduced motion they
-stay turquoise. A yellow row marks a completion while away, and a red row means
-the daemon needs input. A filled pin marks a pinned conversation.
+Conversation titles reserve a 32 dp slot on the left. A coral waving hand means
+the daemon needs input, a turquoise buoy means work is in progress, and a yellow
+Admiralty anchor marks a completion while away. With reduced motion the icons
+stay on their first frame. A filled pin marks a pinned conversation.
 
 Activity and Compaction headers have a 32 dp minimum height on mobile. They stack
 without extra gaps within a turn. Ordinary messages and new turns keep 12 dp of

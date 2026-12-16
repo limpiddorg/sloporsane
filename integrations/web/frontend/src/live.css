@@ -40,36 +40,11 @@
 .recent-session:hover:not(:disabled) { background: var(--color-hover); }
 .recent-session-row:not(.departing) .recent-session.open-elsewhere { color: var(--color-text-secondary); }
 .recent-session[aria-current='page'] { background: var(--color-selected); }
-/* One inherited phase keeps newly active rows in sync with the rest of the list. */
-@property --session-phase { syntax: '<percentage>'; inherits: true; initial-value: 100%; }
-@keyframes session-shimmer { to { --session-phase: 0%; } }
-.recent-session-row[data-activity='working'] .recent-session-title {
-  color: var(--color-info);
-}
-.recent-session-row[data-activity='unseen'] {
-  --session-tint: color-mix(in srgb, var(--color-attention) 18%, transparent);
-}
-.recent-session-row[data-activity='waiting'] {
-  --session-tint: color-mix(in srgb, var(--color-slop) 24%, transparent);
-}
-.recent-session-row:is([data-activity='waiting'], [data-activity='unseen']) {
-  border-radius: var(--radius-sm);
-  background-color: var(--session-tint);
-}
-.recent-session-row:is([data-activity='waiting'], [data-activity='unseen']) .recent-session:is(:hover:not(:disabled), [aria-current='page']) {
-  background: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .sidebar-sessions:has([data-activity='working']) { animation: session-shimmer 3s linear infinite; }
-  .recent-session-row[data-activity='working'] .recent-session-title {
-    background-color: currentColor;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-image: linear-gradient(110deg, transparent 34%, white 50%, transparent 66%);
-    background-size: 300% 100%;
-    background-position: var(--session-phase) 0;
-  }
-}
+/* Reserve the buoy footprint even when idle. Square frames extend into the row padding. */
+.session-signal { display: grid; place-content: center; flex: 0 0 32px; min-width: 0; height: 24px; color: var(--color-info); }
+.session-sprite { width: 32px; height: 32px; mask-size: 1000% 2000%; mask-repeat: no-repeat; }
+[data-activity='unseen'] .session-sprite { background: var(--color-attention); mask-image: url('./assets/session_anchor.png'); }
+[data-activity='waiting'] .session-sprite { background: var(--color-tool); mask-image: url('./assets/session_hand.png'); }
 .settings-toggle { margin-top: var(--space-4); color: var(--color-text-secondary); }
 .live-shell .native-workspace { position: relative; isolation: isolate; background: linear-gradient(to bottom, var(--color-background), var(--color-workspace-bottom)); }
 .live-shell, .live-shell .workspace-body { overflow: hidden; }
