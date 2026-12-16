@@ -2,7 +2,13 @@
 // Dynamic payloads (tool arguments, runtime metadata) remain opaque JSON at this boundary.
 import { restoredDraft } from './attachments';
 export type Payload = Record<string, any>;
-export interface RecordMessage extends Payload { id: string; role: string; content: Payload[]; liveReply?: boolean }
+export interface RecordMessage extends Payload {
+  id: string; role: string; content: Payload[]; textPart?: number; legacyPart?: number; liveReply?: boolean;
+}
+// Text on either side of an Activity shares a message ID. Keep the ID unchanged for daemon requests.
+export function recordKey(record: RecordMessage) {
+  return `${record.id}:${record.textPart ?? record.legacyPart ?? ''}`;
+}
 export interface Page { first: string; last: string; hasOlder: boolean; hasNewer: boolean }
 export interface ReviewThread { records: RecordMessage[]; step: number | null; status: string; error: string }
 export interface SideThread { branch: Payload; records: RecordMessage[]; retry?: Payload }
@@ -34,6 +40,7 @@ export function emptyState(): LiveState {
 // A transfer is committed only after all correlated parts and the declared count match.
 export class HistoryTransfer {
   records: RecordMessage[] = [];
+  private legacyParts = new Map<string, number>();
   private parts: string[] = [];
   private part = 0;
   private bytes = 0;
@@ -52,6 +59,12 @@ export class HistoryTransfer {
       const record = JSON.parse(this.parts.join(''));
       if (!record || typeof record.id !== 'string' || typeof record.role !== 'string' || !Array.isArray(record.content))
         throw new Error('Invalid history record.');
+      // Older daemons omit textPart. Number repeated fragments within each message, not the page.
+      if (record.role === 'assistant' && record.textPart == null) {
+        const index = this.legacyParts.get(record.id) ?? 0;
+        if (index) record.legacyPart = index;
+        this.legacyParts.set(record.id, index + 1);
+      }
       this.records.push(record); this.parts = []; this.part = 0;
     }
   }
@@ -385,6 +398,13 @@ export class DaemonConnection {
     this.state.startedAt = live.startedAt ?? 0;
     this.state.providerAuth = live.providerAuth ?? null; this.state.mcpAuth = live.mcpAuth ?? null;
   }
+  private updateInfo(info: Payload | undefined) {
+    if (!info) return;
+    this.state.info = info;
+    const wait = info.send_wait_ms;
+    if (typeof wait === 'number') this.state.sendDeadline = wait > 0 ? performance.now() + wait : 0;
+    if (info.execution_model || info.auto_plan_running) this.state.running = true;
+  }
   receive(event: Payload) {
     if (!event || typeof event.type !== 'string') throw new Error('Invalid daemon event.');
     const type = event.type;
@@ -394,6 +414,12 @@ export class DaemonConnection {
       return;
     }
     if (type === 'integration.ping') { this.socket?.send(JSON.stringify({ type: 'integration.pong', pingId: event.pingId })); return; }
+    const terminal = ['execution.completed', 'execution.cancelled', 'execution.failed'].includes(type);
+    // A first send can be cancelled during preparation, before session.created names it.
+    const firstCancel = type === 'execution.cancelled' && !this.state.session && event.requestId === this.executionRequest;
+    if ((terminal || Array.isArray(event.messages)) && event.sessionId && event.sessionId !== this.state.session?.id && !firstCancel) {
+      this.settle(event); return;
+    }
     if (type === 'daemon.ready') {
       if (event.protocolVersion !== 7) throw new Error('Unsupported daemon protocol.');
       this.state.fileKey = event.fileKey;
@@ -408,6 +434,7 @@ export class DaemonConnection {
         this.restoreLive({});
       } else {
         if (this.state.session?.id !== event.session?.id) {
+          this.state.messages = []; this.state.page = emptyState().page;
           this.state.activityPermissions = {};
           this.state.threads = {}; this.state.versions = [];
           this.state.review = this.state.revisionReview = null;
@@ -422,16 +449,12 @@ export class DaemonConnection {
       // Only a visible tab may reclaim a lost attachment. A retained bridge restores itself.
       else if (this.resumeId && (typeof document === 'undefined' || !document.hidden)) this.resumeSession();
     }
-    if (event.info) {
-      this.state.info = event.info;
-      const wait = event.info.send_wait_ms;
-      if (typeof wait === 'number') this.state.sendDeadline = wait > 0 ? performance.now() + wait : 0;
-    }
+    // The header describes the destination, but the previous conversation is still on screen.
+    if (type !== 'session.attach_started' && type !== 'session.history_chunk' && type !== 'session.attached') this.updateInfo(event.info);
     if (type === 'auth.started') this.state.providerAuth = event;
     if (type === 'auth.saved' || type === 'auth.cancelled') this.state.providerAuth = null;
     if (type === 'mcp.cancelled') this.state.mcpAuth = null;
     if (type === 'mcp.oauth_started') this.state.mcpAuth = { ...this.state.mcpAuth, url: event.url, instructions: event.instructions };
-    if (this.state.info.execution_model || this.state.info.auto_plan_running) this.state.running = true;
     if (type === 'session.attach_started' || type === 'btw.started') {
       if (this.transfers.size >= 16) throw new Error('Too many history transfers.');
       if (this.transfers.has(event.requestId)) throw new Error('Duplicate history transfer.');
@@ -448,8 +471,9 @@ export class DaemonConnection {
       }
       // Refreshing the displayed conversation keeps input available; only a missing or different history blocks it.
       const replacing = event.sessionId !== this.state.session?.id || !this.state.messages.length;
+      const target = event.info ?? this.state.info;
       if (type === 'session.attach_started' && (event.purpose ?? 'page') === 'page' && replacing &&
-          !(this.state.info.implementation_view && event.sessionId === this.state.info.discussion_id)) {
+          !(target.implementation_view && event.sessionId === target.discussion_id)) {
         this.state.restoring = true; this.blockingHistory ||= event.requestId;
       }
     } else if (type === 'session.history_chunk' || type === 'btw.chunk') {
@@ -475,6 +499,7 @@ export class DaemonConnection {
       }
       this.finishHistory(event.requestId);
       event = { ...event, records, header: transfer.header };
+      if (type === 'session.attached') this.updateInfo(event.info ?? transfer.header.info);
       if (type === 'btw.finished') {
         const branch = transfer.header.branch;
         if (branch?.review && event.sessionId === this.state.session?.id) {
@@ -611,7 +636,7 @@ export class DaemonConnection {
       }
       if (event.requestId === this.state.summary?.requestId) this.state.summary = null;
     }
-    if (['execution.completed', 'execution.cancelled', 'execution.failed'].includes(type)) {
+    if (terminal) {
       this.state.running = false; this.state.permission = this.state.question = this.state.retry = null;
       this.state.activityPermissions = {};
       this.state.outgoing = null;
@@ -636,12 +661,12 @@ export class DaemonConnection {
       if (this.state.outgoing && type === 'harness.message_arrived' && event.messages.some(record => record.role === 'user')) {
         this.state.outgoing = null; this.state.running = true;
       }
-      const messages = new Map(this.state.messages.map(item => [item.id, item]));
+      const messages = new Map(this.state.messages.map(item => [recordKey(item), item]));
       for (const record of event.messages) {
         if (record.role === 'system') continue;
         const liveReply = record.role === 'assistant' && !record.compaction && !record.recap && !record.turn_outcome &&
           record.content.some((part: Payload) => part.type === 'text' && part.text?.trim());
-        messages.set(record.id, liveReply ? { ...record, liveReply } : record);
+        messages.set(recordKey(record), liveReply ? { ...record, liveReply } : record);
       }
       // The daemon pages visible history, not raw events. A single Activity can
       // contain more than a page of calls and results. Keep the current window

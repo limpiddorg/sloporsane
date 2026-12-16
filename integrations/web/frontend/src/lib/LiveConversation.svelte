@@ -15,7 +15,7 @@
   import { activityEntries, activityRows, type ActivitySource } from './activity';
   import { appear } from './ui/motion';
   import { renderMarkdown, textContent } from './markdown';
-  import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
+  import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
   import type { Mode } from './protocol';
   let { records, info = {}, connection, sessionId, fileKey, onimage, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
     compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {}, child = false, onread }: {
@@ -124,7 +124,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Delegate clicks from native links and buttons in rendered Markdown.) -->
 <div class="conversation" onclick={viewImage}>
-  {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${row.record.id}`)}
+  {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${recordKey(row.record)}`)}
     {@const record = row.record}
     {@const subsessions = discussion.drawers.get(row)}
     {@const active = generating && discussion.activeId === record.id}
@@ -135,7 +135,7 @@
     {@const plan = turn && (info.objective_plans ?? []).find((item: Payload) => item.id === turn.objective_id)}
     {@const branch = plan && (info.implementation_branches ?? []).find((item: Payload) => item.objective_id === plan.id)}
     <div class="conversation-record" class:turn-start={record.role === 'user'} class:turn-has-mode={!!row.mode} data-message-id={row.sources.length ? record.id : undefined}
-      aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
+      data-text-part={record.textPart ?? record.legacyPart} aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
       {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant</strong></div>{/if}
       {#if record.compaction}
         {@render compactionDrawer(record)}
@@ -196,7 +196,7 @@
         <div class:btw-nested={!thread.branch.standalone} data-btw-id={thread.branch.id}>
           <Disclosure title={`${thread.branch.id} · ${thread.branch.status}`} open={expandedThreads.includes(thread.branch.id)}
             onchange={open => expandedThreads = open ? [...expandedThreads, thread.branch.id] : expandedThreads.filter(id => id !== thread.branch.id)}>
-            {#each thread.records as message (message.id)}<article><strong>{message.role === 'user' ? 'You' : thread.branch.id}</strong>
+            {#each thread.records as message (recordKey(message))}<article><strong>{message.role === 'user' ? 'You' : thread.branch.id}</strong>
               {#if message.role === 'user'}<p class="plain-message">{textContent(message)}</p>{:else}<SafeContent html={renderMarkdown(textContent(message), message.role === 'assistant' ? workspace : undefined)} />{/if}
             </article>{/each}
             {#if thread.branch.error}<p role="alert">{thread.branch.error}</p>{/if}

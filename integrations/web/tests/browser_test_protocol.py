@@ -117,7 +117,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                         await self.emit({'type': 'request.failed', 'requestId': request_id, 'error': 'History refused before its header'}, writer)
                         continue
                     session, records = self.histories.get(request.get('sessionId'), (self.session, self.history_records))
-                    await self.send_history(request_id, session, records, writer=writer)
+                    info = {'discussion_id': session['id']} if kind == 'session.attach' else None
+                    await self.send_history(request_id, session, records, info=info, writer=writer)
                 elif kind == 'permission.reply':
                     await self.emit({'type': 'permission.resolved', 'requestId': request_id,
                                       'permissionId': request['permissionId']}, writer)
@@ -1062,6 +1063,28 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(self.page.locator('[data-message-id="user/activity/0"] button').first).to_have_attribute('aria-expanded', 'true')
         await expect(groups.last).to_have_attribute('aria-expanded', 'false')
 
+    async def test_switch_to_split_assistant_reply_replaces_the_previous_conversation(self):
+        page = self.page
+        other = dict(self.session, id='b' * 32, title='Split reply')
+        self.histories[other['id']] = (other, [
+            {'id': 'reply', 'role': 'assistant', 'textPart': 0, 'content': [{'type': 'text', 'text': 'First part'}]},
+            {'id': 'activity', 'role': 'activity', 'count': 1, 'content': [], 'kinds': ['reasoning']},
+            {'id': 'reply', 'role': 'assistant', 'textPart': 2, 'content': [{'type': 'text', 'text': 'Last part'}]},
+        ])
+        await self.emit({'type': 'harness.message_arrived', 'sessionId': self.session['id'], 'messages': [
+            {'id': 'old', 'role': 'user', 'content': [{'type': 'text', 'text': 'Previous conversation'}]}]})
+        await expect(page.get_by_text('Previous conversation', exact=True)).to_be_visible()
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other]})
+        await page.locator('.recent-session').filter(has_text=other['title']).click()
+        await expect(page.locator('.session-title')).to_have_text(other['title'])
+        await expect(page.get_by_text('Previous conversation', exact=True)).to_have_count(0)
+        await expect(page.locator('[data-message-id="reply"]')).to_have_count(2)
+        await self.emit({'type': 'provider.message_arrived', 'sessionId': other['id'], 'messages': [
+            {'id': 'live', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Next reply'}]}]})
+        await expect(page.get_by_text('Next reply', exact=True)).to_be_visible()
+        await expect(page.get_by_text('First part', exact=True)).to_be_visible()
+        await expect(page.get_by_text('Last part', exact=True)).to_be_visible()
+
     async def test_sidebar_switch_does_not_dim_other_sessions(self):
         page = self.page
         self.history_records = [{'id': 'old', 'role': 'user', 'content': [{'type': 'text', 'text': 'Current page'}]}]
@@ -1081,6 +1104,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.next_request('session.attach')
             current = page.locator('.recent-session[aria-current="page"]')
             await expect(current).to_be_disabled()
+            await expect(page.get_by_label('Discussion draft', exact=True)).to_be_disabled()
+            await expect(current).to_contain_text(self.session['title'])
             await expect(current).to_have_css('opacity', '1')
             await expect(mode).to_be_disabled()
             await expect(mode).to_have_css('opacity', '1')
@@ -1091,6 +1116,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         finally:
             self.history_ready.set()
         await expect(page.locator('[data-message-id="new"]')).to_be_visible()
+        await expect(current).to_contain_text(other['title'])
         previous = page.locator('.recent-session').filter(has_text=self.session['title'])
         await expect(previous).to_have_css('opacity', '1')
         await self.emit({'type': 'sessions.changed', 'activity': {
