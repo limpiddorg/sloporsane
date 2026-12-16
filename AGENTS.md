@@ -36,7 +36,7 @@ and returns control. The product's Slop mode does not change this agreement.
 - Communicate in French, directly and briefly. Code, comments and application text
   remain in English. Explain actual changes and checks, distinguish uncertainties,
   then wait for the next instruction.
-- Do not delegate to subagents, commit or push without an explicit request.
+- Do not commit or push without an explicit request.
 - Commit messages: `type(scope): description`, with lowercase type and scope
   and an English description. Possible types: `fix`, `feature`, `tests`, `docs`,
   `build`, `ci`, `refactor`, `chore`, according to the intent of the change.
