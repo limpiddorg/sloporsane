@@ -218,6 +218,24 @@ class MobileUiTest {
     }
 
     @Test
+    fun firstMessageStaysInPlaceWhenTurnActionsAppear() {
+        val text = "First message"
+        val pending = MobileState(Endpoints(), connected = true, work = Work.SENDING, unconfirmed = Draft(text))
+        showDiscussion(pending)
+        val message = compose.onNodeWithText(text)
+        val bounds = message.assertIsDisplayed().getUnclippedBoundsInRoot()
+        compose.onNodeWithContentDescription("Undo this turn").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Fork from this turn").assertDoesNotExist()
+
+        val user = obj("id" to "u", "role" to "user", "metadata" to obj("mode" to pending.mode),
+            "content" to listOf(obj("type" to "text", "text" to text)))
+        showDiscussion(pending.copy(session = obj("id" to "first"), work = Work.RUNNING, unconfirmed = null, records = listOf(user)))
+        compose.onNodeWithContentDescription("Undo this turn").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Fork from this turn").assertIsDisplayed()
+        assertEquals(bounds, message.getUnclippedBoundsInRoot())
+    }
+
+    @Test
     fun bashPromptReplacesDraftAndAdvancesOneFieldAtATime() {
         val question = obj("type" to "bash_prompt.requested", "questionId" to "q1", "command" to "example \"\$TOKEN\" \"\$PATH\"",
             "workdir" to "/example", "fields" to obj("TOKEN" to true, "PATH" to false))
