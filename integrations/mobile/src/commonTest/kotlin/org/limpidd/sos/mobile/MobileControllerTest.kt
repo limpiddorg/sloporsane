@@ -765,6 +765,22 @@ class MobileControllerTest {
     }
 
     @Test
+    fun onlyTheFirstSendHasAPendingTitle() = runTest {
+        withController { controller, (wire) ->
+            assertFalse(controller.state.value.pendingTitle)
+            val sent = firstMessage(controller, wire)
+            assertTrue(controller.state.value.pendingTitle)
+            wire.reply(sent, "session.created", "session" to session("s1"))
+            runCurrent()
+            assertFalse(controller.state.value.pendingTitle)
+            wire.emit("execution.completed")
+            runCurrent()
+            firstMessage(controller, wire)
+            assertFalse(controller.state.value.pendingTitle)
+        }
+    }
+
+    @Test
     fun acknowledgedRejectionRestoresAttachmentsAndQueueInOrder() = runTest {
         withController { controller, (wire) ->
             val image = ImageAsset("fixture.png", "image/png", "AAAA", 3)
@@ -782,6 +798,7 @@ class MobileControllerTest {
             assertFalse(state.uncertainSend)
             assertNull(state.queued)
             assertNull(state.unconfirmed)
+            assertFalse(state.pendingTitle)
             wire.assertNoRequest()
         }
     }

@@ -158,6 +158,7 @@ internal data class MobileState(
     val connectingInEditor: Boolean = false,
 ) {
     val sessionId get() = session.str("id")
+    val pendingTitle get() = sessionId.isEmpty() && unconfirmed != null
     val discussionId get() = info.str("discussion_id").ifEmpty { session.str("discussion_id") }.ifEmpty { sessionId }
     val implementationView get() = info.flag("implementation_view")
     val archive get() = info.flag("implementation_archive")
