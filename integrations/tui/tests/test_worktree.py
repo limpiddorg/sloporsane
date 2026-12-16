@@ -117,9 +117,35 @@ class WorktreeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent['type'], 'worktree.remove')
         self.assertEqual(self.sent['confirmation'], 'reviewed')
         self.assertTrue(self.sent['acceptLoss'])
+        self.assertFalse(self.sent['deleteSessions'])
         await self.reply({'type': 'worktree.deleted', 'workspace': '/repo', 'worktrees': self.trees[1:3], 'deleted': 2})
         self.assertFalse(self.screen.selecting)
         self.assertEqual(self.screen.query_one(OptionList).option_count, 3)
+
+    async def test_optional_session_loss_and_close_during_removal(self):
+        await self.select_batch()
+        await self.preview()
+        self.assertFalse(self.app.screen.query_one('#delete-sessions').value)
+        await self.pilot.press('space')
+        self.assertIn('permanently deleted', str(self.app.screen.query_one('#session-impact', Static).content))
+        await self.pilot.press('right', 'enter')
+        self.assertEqual(self.sent['type'], 'worktree.preview')
+        self.assertEqual(self.app.screen.heading, 'Confirm permanent deletion')
+        self.assertFalse(self.app.screen.query('#delete-sessions'))
+        await self.pilot.press('right', 'enter')
+        self.assertTrue(self.sent['deleteSessions'])
+        self.assertTrue(self.sent['acceptLoss'])
+        await self.pilot.press('escape')
+        self.assertIsNone(self.app.worktree_screen)
+        await self.reply({'type': 'worktree.deleted', 'info': {'workspace': '/repo'}, 'deleted': 2})
+        self.assertEqual(self.app.workspace, '/repo')
+
+    async def test_escape_during_preview_ignores_late_confirmation(self):
+        await self.select_batch()
+        await self.pilot.press('escape')
+        self.assertIsNone(self.app.worktree_screen)
+        await self.reply({'type': 'worktree.previewed'})
+        self.assertNotIsInstance(self.app.screen, WorktreeDeleteScreen)
 
     async def test_cancel_then_clear_selection(self):
         await self.select_batch()

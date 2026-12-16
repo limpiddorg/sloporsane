@@ -2198,7 +2198,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await dialog.get_by_label('Worktree name', exact=True).fill('first-worktree')
         await dialog.get_by_role('button', name='Create', exact=True).click()
         create = await self.next_request('worktree.create')
-        await draft.evaluate("node => { node.value = 'Keep draft'; node.dispatchEvent(new Event('input', {bubbles:true})); }")
+        await dialog.get_by_role('button', name='Close').click()
+        await expect(dialog).to_have_count(0)
+        await draft.fill('Keep draft')
         self.session = {'id': 'w' * 32, 'title': 'First worktree', 'mode': 'slop'}
         self.refuse_history = True
         await self.emit({'type': 'worktree.switched', 'requestId': create['requestId'], 'sessionId': self.session['id']})

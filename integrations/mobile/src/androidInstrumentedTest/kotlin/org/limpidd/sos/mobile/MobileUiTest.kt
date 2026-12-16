@@ -60,6 +60,24 @@ class MobileUiTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun deletingWorktreeSessionsIsOptInAndNeedsLossConfirmation() {
+        val plan = obj("targets" to listOf(obj("path" to "/repo/test")), "primary" to obj("path" to "/repo"),
+            "conversations" to listOf(obj("title" to "Search layout", "remove" to false)))
+        var confirmed = false
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme { DeletionSheet(plan, emptyRecord, false, {}) { loss, delete -> confirmed = loss && delete } }
+            }
+        }
+        compose.onNodeWithText("Delete sessions on those worktrees").assertIsOff().performClick()
+        compose.onNodeWithContentDescription("Confirm deletion").performScrollTo().performClick()
+        compose.runOnIdle { assertFalse(confirmed) }
+        compose.onNodeWithText("Search layout").assertExists()
+        compose.onNodeWithContentDescription("Confirm permanent deletion").performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(confirmed) }
+    }
+
+    @Test
     fun markdownLaysOutMathButKeepsCodeAndInvalidLatexLiteral() {
         compose.runOnIdle {
             compose.activity.setContent {

@@ -1028,8 +1028,8 @@
   {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
   {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
-  {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} />{/if}
-  {#if foldersOpen}<FolderDialog {connection} {workspace} {mode} onclose={() => foldersOpen = false} />{/if}
+  {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} onerror={message => error = message} />{/if}
+  {#if foldersOpen}<FolderDialog {connection} {workspace} {mode} onclose={() => foldersOpen = false} onerror={message => error = message} />{/if}
   <dialog bind:this={settingsDialog} use:modal class="settings-dialog" aria-labelledby="settings-title"
     onbeforetoggle={event => { if (event.newState === 'closed') settings = false; }}
     onclose={() => { if (!settingsDialog.open) settings = false; }}

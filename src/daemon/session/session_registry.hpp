@@ -49,6 +49,7 @@ public:
     void scheduleExpiry(const SessionInfo& discussion);
     bool pendingExpiry() const { return !expiryTimers.empty(); }
     std::vector<SessionInfo> list(bool authoritative = false) const;
+    asio::awaitable<std::vector<SessionInfo>> worktreeSessions(bool authoritative) const;
     std::string catalogVersion() const;
     void retainExecution(std::shared_ptr<Integration> context);
     void releaseExecution(const Integration* context);
