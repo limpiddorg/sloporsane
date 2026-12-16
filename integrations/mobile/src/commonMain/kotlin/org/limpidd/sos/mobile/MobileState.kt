@@ -162,6 +162,7 @@ internal data class MobileState(
     val needsSwitchConfirmation get() = busy && (!draft.blank || queued != null || unconfirmed != null)
     val compacting get() = automaticCompaction || work == Work.COMPACT
     val sessionReady get() = connected && !historyBusy && unavailableSession.isEmpty()
+    val bashPrompt get() = question.takeIf { it.kind == "bash_prompt.requested" }
     val canCompose get() = sessionReady && !archive && !constructing &&
         (implementationView || info.str("active_implementation_id").isEmpty())
     val latest get() = !page.flag("hasNewer")

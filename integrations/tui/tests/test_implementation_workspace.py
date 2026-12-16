@@ -3177,7 +3177,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
             show_zone.assert_not_called()
 
     async def test_step_menu_colors_follow_construction_and_validation_state(self):
-        from sos_tui.config import ALGAE_MD, MISC_MD, MUTED_COLOR
+        from sos_tui.config import SANE_COLOR, MISC_MD, MUTED_COLOR
         value = state()
         self.workspace.apply_state(value)
         self.assertEqual(str(self.workspace.step_prompt(0).style), "white")
@@ -3192,14 +3192,14 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         value["steps"][0]["substeps"][0]["reviewed"] = True
         self.workspace.expanded.add(0)
         self.workspace.apply_state(value)
-        self.assertEqual(str(self.workspace.step_prompt(0).style), ALGAE_MD)
+        self.assertEqual(str(self.workspace.step_prompt(0).style), SANE_COLOR)
         option = self.workspace.query_one(OptionList).get_option_at_index(1)
         self.assertNotIn("[x]", option.prompt.plain)
         self.assertNotIn("[ ]", option.prompt.plain)
-        self.assertEqual(str(option.prompt.style), ALGAE_MD)
+        self.assertEqual(str(option.prompt.style), SANE_COLOR)
 
-    async def test_reviewed_step_content_keeps_normal_colors_but_summary_is_algae(self):
-        from sos_tui.config import ALGAE_MD
+    async def test_reviewed_step_content_keeps_normal_colors_but_summary_is_sane_green(self):
+        from sos_tui.config import SANE_COLOR
         value = state()
         value["steps"][0]["substeps"][0]["reviewed"] = True
         value["steps"][0]["whole"]["reviewed"] = True
@@ -3209,8 +3209,8 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         title = timeline.rows[0][1].render()
         description = timeline.rows[0][3].render()
         for text in (title, description, timeline.overview.render()):
-            self.assertFalse(any(ALGAE_MD.lower() in str(span.style).lower() for span in text.spans))
-        self.assertIn(ALGAE_MD, str(self.workspace.summary(0).spans))
+            self.assertFalse(any(SANE_COLOR.lower() in str(span.style).lower() for span in text.spans))
+        self.assertIn(SANE_COLOR, str(self.workspace.summary(0).spans))
 
     async def test_review_suggestions_are_visible_and_take_priority_over_tab_and_escape(self):
         self.app.runtime_info["skills"] = [{"name": "zebra", "description": "Review skill"}]
@@ -3358,7 +3358,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(listing.scroll_y, 0)
 
     async def test_individual_validation_refreshes_sidebar_color_without_changing_title(self):
-        from sos_tui.config import ALGAE_MD
+        from sos_tui.config import SANE_COLOR
         value = state()
         self.workspace.expanded.add(0)
         self.workspace.apply_state(value)
@@ -3370,7 +3370,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.workspace.apply_state(value)
         self.assertFalse(value["steps"][0]["whole"]["reviewed"])
         self.assertEqual(listing.get_option_at_index(1).prompt.plain, before)
-        self.assertEqual(str(listing.get_option_at_index(1).prompt.style), ALGAE_MD)
+        self.assertEqual(str(listing.get_option_at_index(1).prompt.style), SANE_COLOR)
 
     async def test_short_context_window_extends_until_bottom_is_reachable(self):
         value = state()
@@ -3450,7 +3450,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Global-only result", self.workspace.summary(0).plain)
 
     async def test_human_validation_titles_stay_coral_and_only_validated_content_turns_green(self):
-        from sos_tui.config import ALGAE_MD, BOLD_MD
+        from sos_tui.config import SANE_COLOR, BOLD_MD
         from rich.style import Style
         value = state()
         plan, built = value["plan"]["steps"][0], value["steps"][0]
@@ -3467,7 +3467,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 style = text.get_style_at_offset(self.app.console, text.plain.index(title))
                 self.assertEqual(style.color, Style(color=BOLD_MD).color)
             content = text.get_style_at_offset(self.app.console, text.plain.index("Concrete substep"))
-            self.assertEqual(content.color, Style(color=ALGAE_MD).color if reviewed else None)
+            self.assertEqual(content.color, Style(color=SANE_COLOR).color if reviewed else None)
 
     async def test_full_progress_reflects_during_validation_and_stops_when_finished(self):
         value = state()

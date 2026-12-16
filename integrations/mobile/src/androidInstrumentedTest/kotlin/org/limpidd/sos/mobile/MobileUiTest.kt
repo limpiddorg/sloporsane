@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
@@ -189,6 +191,25 @@ class MobileUiTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun bashPromptReplacesDraftAndAdvancesOneFieldAtATime() {
+        val question = obj("type" to "bash_prompt.requested", "questionId" to "q1", "command" to "example \"\$TOKEN\" \"\$PATH\"",
+            "workdir" to "/example", "fields" to obj("TOKEN" to true, "PATH" to false))
+        showDiscussion(MobileState(Endpoints(), connected = true, question = question))
+        compose.onNodeWithText("Bash prompt").assertIsDisplayed()
+        compose.onNodeWithText("Input 1 of 2").assertIsDisplayed()
+        compose.onNodeWithText("Review").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Context usage unavailable").assertDoesNotExist()
+        val field = compose.onNode(hasSetTextAction())
+        field.assertIsFocused().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+        field.performTextInput("private-test-input")
+        field.performImeAction()
+        field.assertIsFocused().assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Password))
+        compose.onNodeWithText("Input 2 of 2").assertExists()
+        compose.onNodeWithText("PATH").assertIsDisplayed()
+        compose.onNodeWithText("Run command").performScrollTo().assertIsEnabled()
     }
 
     @Test

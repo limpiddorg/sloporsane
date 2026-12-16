@@ -108,7 +108,9 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   permissions. Preserve labels and grep/glob patterns in lightweight summaries,
   without reading old bodies.
 - `bash_prompt` is available in Slop and Sane Discussion, not Implement or review.
-  Apply Bash permissions before opening the dialog. Show the command template in
+  Apply Bash permissions before prompting. On web and mobile, replace the composer
+  directly with the prompt, without a Review step or modal. Restore the existing
+  draft when the prompt closes. Show the command template in
   a box one to five lines high, scrollable if needed, with the muted directory
   path just below. Show one single-line input at a time, labeled with the same
   name as its reference in the command. Add a Slop-colored `(secret)` marker and
@@ -255,7 +257,7 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   Preserve chronological details, messages, compaction and substep boundaries,
   original history and lazy summary identities. Menu-wide statistics stay unchanged.
 - Active step in MISC: line below title with `[completed/total]`, the first two
-  current-substep words, `...` and spinner. Validated steps Algae, future steps
+  current-substep words, `...` and spinner. Validated steps Sane green, future steps
   muted, built/unvalidated steps white. Validation green only in menu/Human
   validation recap. Construction Validate/Cancel use DEPTH; chat Cancel uses Sane,
   with black centered Sane label outside generation.
@@ -451,6 +453,7 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   shell quoting without execution. Missing indices literal, missing aliases empty;
   without a placeholder receiving text, append `ARGUMENTS: ...`.
 - Activity: `skill · name · status` live/resumed, without opening arguments to read the name.
+  Skill markers and titles use Algae; approvals and successful outcomes use Sane green.
 - Chat: color the leading `/skill` tokens actually invoked in Algae, not arguments
   or plain-text references. Preserve the color on resume using the recorded names,
   independently of the current catalog.

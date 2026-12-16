@@ -189,7 +189,7 @@ def result_widgets(tool: str, arguments: dict[str, Any], result: dict[str, Any])
             output = re.sub(r"\n\n<shell_metadata>\n.*?</shell_metadata>$", "", output, flags=re.DOTALL)
         status = "Timed out" if metadata.get("timedOut") else f"Exit code: {metadata.get('exit', 'unknown')}"
         failed = metadata.get("timedOut") or metadata.get("exit") not in (None, 0)
-        widgets.append(Static(Text(status, style=SLOP_COLOR if failed else ALGAE_MD)))
+        widgets.append(Static(Text(status, style=SLOP_COLOR if failed else SANE_COLOR)))
         widgets.append(Static(Text(output), classes="tool-code"))
     elif tool in ("glob", "grep"):
         if tool == "grep":

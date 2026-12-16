@@ -222,7 +222,7 @@ internal fun Copy(text: String, label: String = "Copy") {
     IconButton(onClick = { clipboard.setText(AnnotatedString(text)); copied = true }, enabled = text.isNotEmpty(),
         modifier = Modifier.semantics { contentDescription = if (copied) "Copied" else label },
         colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
-        if (copied) ChatIcon.Check.Draw(Mint) else ChatIcon.Copy.Draw(LocalContentColor.current)
+        if (copied) ChatIcon.Check.Draw(SaneModeColor) else ChatIcon.Copy.Draw(LocalContentColor.current)
     }
 }
 
@@ -283,7 +283,7 @@ internal fun codeLine(line: String, diff: Boolean): AnnotatedString = buildAnnot
         codeToken.findAll(line).forEach { match ->
             append(line.substring(offset, match.range.first))
             val color = when {
-                match.value.startsWith('"') || match.value.startsWith('\'') -> Color(0xFF97D8CA)
+                match.value.startsWith('"') || match.value.startsWith('\'') -> Mint
                 match.value.trimStart().startsWith('#') || match.value.startsWith("//") -> SosColors.onSurfaceVariant
                 match.value.firstOrNull()?.isDigit() == true -> Sand
                 else -> Lagoon

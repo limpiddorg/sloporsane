@@ -31,6 +31,15 @@
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
   const clockStart = $derived(generating ? startedAt || Date.now() : 0);
   const workspace = $derived(onimage && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
+  function invokedPrefix(text: string, names: string[] = []) {
+    let end = 0;
+    for (const name of names) {
+      const token = /^\s*\/(\S+)/.exec(text.slice(end));
+      if (token?.[1] !== name) break;
+      end += token[0].length;
+    }
+    return end;
+  }
   function viewImage(event: MouseEvent) {
     const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-image]');
     if (!trigger?.dataset.workspaceImage || !onimage || event.defaultPrevented) return;
@@ -139,7 +148,10 @@
               </div>
             {/if}
             {#if textContent(record)}
-              {#if record.role === 'user'}<p class="plain-message">{textContent(record)}</p>
+              {#if record.role === 'user'}
+                {@const text = textContent(record)}
+                {@const end = invokedPrefix(text, record.metadata?.invoked_skills)}
+                <p class="plain-message">{#if end}<span class="skill-name">{text.slice(0, end)}</span>{/if}{text.slice(end)}</p>
               {:else}<SafeContent html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined)} />{/if}
             {/if}
             {#if record.images?.length}

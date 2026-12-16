@@ -7,7 +7,7 @@ from sos_tui.app import SosApp
 from sos_tui.message_input import MessageInput
 from textual.widgets import Button
 
-from sos_tui.config import ALGAE_MD, BOLD_MD, DEPTH_MD, MUTED_COLOR, SANE_COLOR, SLOP_COLOR, TEXT_COLOR
+from sos_tui.config import BOLD_MD, DEPTH_MD, MUTED_COLOR, SANE_COLOR, SLOP_COLOR, TEXT_COLOR
 from sos_tui.history_viewport import HistoryActivity, HistoryViewport
 from sos_tui.manual_approval import APPROVAL_BACKGROUND, APPROVAL_HOVER_BACKGROUND, ManualApprovalView
 from sos_tui.tool_view import ToolView
@@ -251,7 +251,7 @@ class ManualApprovalTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(button.region.height, 1)
             self.assertEqual(button.content_region.height, 1)
 
-        for approved, foreground in ((False, ALGAE_MD), (True, SLOP_COLOR)):
+        for approved, foreground in ((False, SANE_COLOR), (True, SLOP_COLOR)):
             self.row.set_approved(approved)
             self.app.set_focus(None)
             await self.pilot.hover(self.drawer.toggle)

@@ -96,7 +96,9 @@ function snapshot(id: string): LiveState {
   if (id === 'archive') state.info.implementation_archive = true;
   if (id === 'slop-long') state.info = { ...state.info, last_turn_used_context: 171658, total_context: 280000 };
   if (id === 'activity') {
-    state.messages = [{ id: 'activity-all', role: 'activity', content: [], count: 6, activities: [
+    state.messages = [{ id: 'activity-request', role: 'user', metadata: { invoked_skills: ['check-api'] },
+      content: [{ type: 'text', text: '/check-api /search' }] },
+      { id: 'activity-all', role: 'activity', content: [], count: 6, activities: [
       { kind: 'reasoning', text: 'Inspect the existing search behavior before changing it.' },
       { kind: 'tool', toolName: 'read', arguments: { filePath: '/preview/search/src/search.py' }, result: { isError: false } },
       { kind: 'tool', toolName: 'grep', arguments: { pattern: 'max_results', path: '/preview/search' }, result: { output: 'src/search.py:12: max_results = 100' } },

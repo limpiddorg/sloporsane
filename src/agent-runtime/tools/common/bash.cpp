@@ -111,18 +111,15 @@ ToolDefinition BashPromptTool::getDefinition() const {
     auto definition = BashTool::getDefinition();
     definition.id = "bash_prompt";
     definition.description =
-        "Ask the user for input in a blocking dialog, then run Bash without seeing their reply. Use sparingly: "
-        "when building or configuring something, normally prepare the setup and tell the user what values to supply and where, "
-        "without opening the dialog. Use it when the user explicitly asks you to apply the values now (including after a handoff), "
-        "or when the input is the only thing blocking a small action they directly requested. "
-        "If a prompt is warranted, open it near the start of the turn, ideally immediately or after at most one or two essential checks. "
-        "Do not interrupt an ongoing build or implementation with a late unsolicited prompt; explain what is missing and where to supply it instead. "
-        "The dialog shows the exact command and directory. Use inputs as a map from uppercase names to {hidden: true or false}. "
-        "Reference each input by its exact name, using quoted expansions such as \"$TOKEN\" or \"${TOKEN}\". "
-        "Never evaluate inputs as code. Hidden values are masked in the dialog and not included in the command shown to the model. "
-        "Stdout and stderr are returned normally, so do not print or save secrets. "
-        "Bash permissions still apply. In Sane, use prompts only with read-only commands, for example "
-        "grep -F -e \"$PATTERN\" -- file. Escape cancels the turn.";
+        "Run Bash with input from a blocking dialog. If a direct request requires a missing value with no safe default, "
+        "open the dialog promptly without asking for confirmation in chat. For example, if the user asks you to log in "
+        "to a CLI and needs a token, prompt for it immediately. "
+        "During setup or implementation, prepare the configuration and explain what goes where instead of interrupting. "
+        "The dialog shows the command and directory. Escape cancels the turn. "
+        "Map uppercase input names to {hidden: true or false}. Quote expansions like \"$TOKEN\"; never evaluate input as code. "
+        "Never request secrets in chat. Mask them with hidden: true and prefer stdin. "
+        "The model sees output, not replies. Never print or save secrets. "
+        "Bash permissions apply. Sane: read-only commands only.";
     definition.parameters["properties"]["inputs"] = {{"type", "object"}, {"minProperties", 1}, {"maxProperties", 8},
         {"additionalProperties", {{"type", "object"}, {"properties", {{"hidden", {{"type", "boolean"}}}}},
             {"required", {"hidden"}}, {"additionalProperties", false}}}};

@@ -97,7 +97,7 @@ internal fun ProvidersScreen(state: MobileState, controller: MobileController, d
                 val custom = provider.flag("custom")
                 val (status, tint) = when {
                     active && connected -> "Selected" to Lagoon
-                    connected -> "Connected" to Mint
+                    connected -> "Connected" to SaneModeColor
                     else -> "Not connected" to MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 val detail = buildList {

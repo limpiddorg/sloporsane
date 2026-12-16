@@ -152,8 +152,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         command = 'grep -F -e "$FIRST" -- "$SECOND"'
         await self.emit({'type': 'bash_prompt.requested', 'sessionId': self.session['id'], 'questionId': identity,
                          'command': command, 'workdir': str(self.directory), 'fields': {'FIRST': True, 'SECOND': False}})
-        dialog = self.page.get_by_role('dialog', name='Bash prompt', exact=True)
+        dialog = self.page.locator('.composer-input-region').get_by_role('form', name='Bash prompt', exact=True)
         await expect(dialog).to_be_visible()
+        await expect(self.page.get_by_role('dialog', name='Bash prompt')).to_have_count(0)
+        await expect(self.page.get_by_label('Discussion draft', exact=True)).to_have_count(0)
         await expect(dialog.get_by_label('Command template')).to_have_text(command)
         await expect(dialog.get_by_label('Working directory')).to_have_text(str(self.directory))
         return dialog
@@ -1788,10 +1790,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await self.emit({'type': 'implementation.updated', 'requestId': request['requestId'], 'implementation': self.implementation})
         await expect(step).to_have_attribute('aria-expanded', 'false')
         await expect(step).to_have_attribute('data-state', 'reviewed')
-        await expect(step.locator('span').last).to_have_css('color', await self.page.evaluate('''() => {
-            const probe = document.createElement('span'); probe.style.color = 'var(--color-sane-text)'; document.body.append(probe);
-            const resolved = getComputedStyle(probe).color; probe.remove(); return resolved;
-        }'''))
+        await expect(step.locator('span').last).to_have_css('color', 'rgb(5, 176, 125)')
         next_step = self.page.get_by_role('button', name='2. Next step', exact=True)
         await expect(next_step).to_have_attribute('aria-pressed', 'true')
         await expect(next_step).to_be_focused()
@@ -2147,6 +2146,22 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(review.get_by_role('button', name='Send', exact=True)).to_be_in_viewport()
             self.assertGreater((await reader.bounding_box())['height'], 80)
             self.assertTrue(await self.page.evaluate('scrollY === 0 && document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight === innerHeight'))
+
+    async def test_bash_prompt_replaces_composer_without_overwriting_draft(self):
+        await self.page.set_viewport_size({'width': 360, 'height': 640})
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Keep this draft')
+        prompt = await self.prompt()
+        await expect(prompt.get_by_text('Input 1 of 2')).to_be_visible()
+        await expect(prompt.get_by_label('FIRST', exact=True)).to_be_focused()
+        await prompt.get_by_label('FIRST', exact=True).fill('private-test-input')
+        await prompt.get_by_role('button', name='Continue').click()
+        await expect(prompt.get_by_text('Input 2 of 2')).to_be_visible()
+        await expect(prompt.get_by_label('SECOND', exact=True)).to_have_value('')
+        await prompt.get_by_role('button', name='Cancel').click()
+        self.assertNotIn('values', await self.next_request('bash_prompt.reject'))
+        await expect(draft).to_have_value('Keep this draft')
+        await expect(draft).to_be_focused()
 
     async def test_reload_restores_the_prompt_without_values_and_reply_is_not_chat(self):
         dialog = await self.prompt()
