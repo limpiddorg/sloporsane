@@ -880,6 +880,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         ]})
         await expect(conversation.locator('.live-activity')).to_have_count(2)
         await expect(conversation.get_by_role('button', name='Activity · 3 steps • 50.0 tok/s', exact=True)).to_have_attribute('aria-expanded', 'true')
+        for header in await conversation.locator('.live-activity > button').all():
+            await expect(header.locator('.step-count')).to_have_css('font-size', '12px')
+            await expect(header.locator('.statistics')).to_have_css('font-size', '12px')
         await expect(conversation.get_by_role('button', name='Reasoning', exact=True)).to_have_count(3)
         await expect(conversation.locator('[data-message-id="reply"]').get_by_text('Done.', exact=True)).to_be_visible()
         await expect(conversation.locator('[data-message-id="lazy-summary"]')).to_have_count(1)
