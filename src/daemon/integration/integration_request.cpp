@@ -9,7 +9,10 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         if (request.repositoryPath.size() > 4096 || !json.at("offset").is_number_unsigned())
             throw std::invalid_argument("Invalid workspace file request");
         json.at("offset").get_to(request.fileOffset);
-    } else if (request.type == "worktree.list" || request.type == "worktree.sizes" || request.type == "workspace.info") {
+    } else if (request.type == "worktree.sizes") {
+        request.progressiveSizes = json.value("progressive", false);
+        request.sizeScan = json.value("scan", "");
+    } else if (request.type == "worktree.list" || request.type == "workspace.info") {
     } else if (request.type == "workspace.browse" || request.type == "workspace.mkdir" || request.type == "workspace.switch") {
         request.worktreePath = json.value("path", "");
         request.worktreeName = json.value("name", "");

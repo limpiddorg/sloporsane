@@ -70,6 +70,8 @@ struct IntegrationRequest {
     std::string confirmation;
     bool acceptLoss = false;
     bool deleteSessions = false;
+    bool progressiveSizes = false;
+    std::string sizeScan;
     std::vector<Image> images;
     bool hasImages = false;
     std::string workspace;

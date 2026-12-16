@@ -64,7 +64,12 @@ class WorktreeDeleteScreen(DeleteScreen):
     '''
     BINDINGS = [Binding('space', 'toggle_sessions', show=False, priority=True)]
 
+    def refresh_sizes(self, size):
+        for line, paths, prefix, suffix in self.size_lines:
+            line.update(prefix + size(paths) + suffix)
+
     def __init__(self, plan, size, warning, delete_sessions=False):
+        self.size_lines = []
         self.delete_sessions = delete_sessions
         self.toggle = None
         targets = plan['targets']
@@ -88,9 +93,14 @@ class WorktreeDeleteScreen(DeleteScreen):
             self.heading = f"Delete {len(targets)} worktree{'s' if len(targets) != 1 else ''}?"
             if plan.get('changed'):
                 lines.append(Text('The selection changed. Review the updated list.', TITLE_MD))
-            lines.append(f"{size([item['path'] for item in targets])} on disk. Git branches will be kept.")
+            total = Static(markup=False)
+            self.size_lines.append((total, [item['path'] for item in targets], '', ' on disk. Git branches will be kept.'))
+            lines.append(total)
             for item in targets:
-                lines.extend([f"{branch(item)} · {size([item['path']])}", item['path']])
+                label = Static(markup=False)
+                self.size_lines.append((label, [item['path']], f'{branch(item)} · ', ''))
+                lines.extend([label, item['path']])
+            self.refresh_sizes(size)
             if moving:
                 primary = plan['primary']
                 self.toggle = Checkbox('Delete sessions on those worktrees', id='delete-sessions')

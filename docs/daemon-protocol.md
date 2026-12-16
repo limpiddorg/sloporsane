@@ -114,6 +114,14 @@ Workspace controls and `/worktree` use these additive protocol-7 requests:
   and `lastUsed` (Unix milliseconds, zero if unknown). Missing flags are false.
   The list excludes internal Implement checkouts. `worktree.sizes` returns `sizes`
   keyed by absolute path in allocated bytes, or null where measurement failed.
+  With `progressive: true`, each reply is a snapshot. While it contains a `scan`
+  string, repeat the request with that token on the same connection for the next
+  snapshot (on progress or after five seconds). Missing paths are pending.
+  Starting another progressive scan replaces the previous token, not the shared
+  measurements. Without `progressive`, a single final reply is returned as before.
+  `partial` lists paths with incomplete `du -sk` subtotals; `cached` lists previous
+  values shown during refresh or after failure. `errors` maps failed paths to
+  messages. Clients mark estimates and incomplete totals with `≈`.
 - `worktree.create` with `name` creates from committed HEAD and moves the conversation.
 - `worktree.switch` with absolute `path` selects a registered worktree of the same repository.
 - `worktree.preview` takes a nonempty array of absolute `paths`. Slop only. Primary,

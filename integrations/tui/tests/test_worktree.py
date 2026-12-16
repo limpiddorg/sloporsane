@@ -29,6 +29,13 @@ class WorktreeTest(unittest.IsolatedAsyncioTestCase):
                       {'path': '/bare', 'bare': True}]
         await self.reply({'type': 'worktree.listed', 'workspace': '/active', 'worktrees': self.trees})
         self.assertEqual(self.sent['type'], 'worktree.sizes')
+        self.assertTrue(self.sent['progressive'])
+        await self.reply({'type': 'worktree.sizes', 'scan': '1', 'sizes': {'/active': 2700000000, '/repo': None}, 'partial': ['/active']})
+        self.assertEqual(self.sent['scan'], '1')
+        self.assertEqual(self.screen.disk_size(['/active', '/repo', '/other']), '≈2.7 GB')
+        self.assertEqual(self.screen.disk_size(['/active']), '≈2.7 GB')
+        self.assertEqual(self.screen.disk_size(['/repo']), 'N/A')
+        self.assertEqual(self.screen.disk_size(['/other']), '…')
         await self.reply({'type': 'worktree.sizes', 'sizes': {'/active': 2700000000, '/repo': 1000000, '/external': 1000000, '/other': 900000000}})
 
     @property

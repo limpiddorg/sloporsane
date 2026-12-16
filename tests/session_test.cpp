@@ -1177,6 +1177,36 @@ TEST_F(SessionTest, WorktreeDeletionCanExplicitlyRemoveCurrentAndClosedSessionsA
     }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
 }
 
+TEST_F(SessionTest, WorktreeSizesCanReopenDuringScanAndReuseResults) {
+    prepareImplementationRepository();
+    const auto target = AgentWorktree(directory).create("measured");
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "slop"}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "worktree.sizes"}, {"requestId", "first"}, {"progressive", true}});
+        co_await client.send({{"type", "worktree.sizes"}, {"requestId", "reopen"}, {"progressive", true}});
+        auto first = co_await receiveEvent(client);
+        auto current = co_await receiveEvent(client);
+        if (first.at("requestId") == "reopen") first.swap(current);
+        EXPECT_EQ(first.at("type"), "worktree.sizes") << first.dump();
+        EXPECT_EQ(current.at("requestId"), "reopen");
+        while (current.contains("scan")) {
+            co_await client.send({{"type", "worktree.sizes"}, {"progressive", true}, {"scan", current.at("scan")}});
+            current = co_await receiveEvent(client);
+        }
+        EXPECT_EQ(current.at("type"), "worktree.sizes") << current.dump();
+        EXPECT_TRUE(current.at("errors").empty());
+        EXPECT_GT(current.at("sizes").at(directory.string()).get<std::uint64_t>(), 0u);
+        EXPECT_GT(current.at("sizes").at(target.string()).get<std::uint64_t>(), 0u);
+        co_await client.send({{"type", "worktree.sizes"}, {"progressive", true}});
+        const auto repeated = co_await receiveEvent(client);
+        EXPECT_FALSE(repeated.contains("scan"));
+        EXPECT_EQ(repeated.at("sizes"), current.at("sizes"));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
+}
+
 TEST_F(SessionTest, FolderNavigationAndChangedWorktreeLossRequireFreshConsent) {
     prepareImplementationRepository();
     const auto target = AgentWorktree(directory).create("review");

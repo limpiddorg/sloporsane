@@ -14,7 +14,8 @@
   let dialog: HTMLDialogElement;
   let entries = $state<Tree[]>([]);
   let selected = $state<string[]>([]);
-  let sizes = $state<Record<string, number | null>>({});
+  let measurement = $state<Payload>({});
+  let sizeError = $state('');
   let name = $state('');
   let creating = $state(false);
   let busy = $state(false);
@@ -46,10 +47,27 @@
     return minutes < 2880 ? 'Yesterday' : `${Math.floor(minutes / 1440)} days ago`;
   }
   function size(paths: string[]) {
-    if (paths.some(path => sizes[path] === null)) return 'Unavailable';
-    if (paths.some(path => sizes[path] === undefined)) return '…';
-    const n = paths.reduce((sum, path) => sum + (sizes[path] ?? 0), 0);
-    return n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.ceil(n / 1e6)} MB`;
+    const sizes: Record<string, number | null> = measurement.sizes ?? {};
+    const known = paths.filter(path => sizes[path] != null);
+    const pending = !sizeError && (!measurement.sizes || measurement.scan);
+    if (paths.length && !known.length) return pending && paths.some(path => sizes[path] === undefined) ? '…' : 'Unavailable';
+    const n = known.reduce((sum, path) => sum + sizes[path]!, 0);
+    const incomplete = known.length !== paths.length || known.some(path => measurement.partial?.includes(path) || measurement.cached?.includes(path));
+    return (incomplete ? '≈' : '') + (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.ceil(n / 1e6)} MB`);
+  }
+  async function measure(current: number) {
+    sizeError = '';
+    try {
+      let scan: string | undefined;
+      do {
+        const reply = await connection.request('worktree.sizes', { progressive: true, scan });
+        if (generation !== current) return;
+        measurement = reply;
+        scan = reply.scan;
+      } while (scan);
+    } catch (failure) {
+      if (generation === current) sizeError = String(failure);
+    }
   }
   function close() {
     if (!busy && (plan || creating)) { plan = undefined; creating = warning = false; name = error = ''; return; }
@@ -78,10 +96,7 @@
         error = result.error; selected = []; plan = undefined; warning = false;
       }
       entries = result.worktrees;
-      const current = ++generation;
-      void connection.request('worktree.sizes').then(response => {
-        if (generation === current) sizes = response.sizes ?? {};
-      }).catch(() => { if (generation === current) sizes = Object.fromEntries(entries.map(e => [e.path, null])); });
+      void measure(++generation);
     } catch (failure) {
       if (disposed) { if (changing && type !== 'worktree.preview') onerror?.(String(failure)); return; }
       error = String(failure); plan = undefined; warning = false;
@@ -151,11 +166,12 @@
           {:else}<Icon name="lock" size="sm" />{/if}
           <button class="grid" title={item.path} disabled={busy || !switchable} onclick={() => request('worktree.switch', { path: item.path })}>
             <span class="branch"><Icon name="branch" size="sm" />{branch(item)}<span class="tag">{status(item)}</span></span>
-            <span class="secondary">{age(item)}</span><span>{size([item.path])}</span>
+            <span class="secondary">{age(item)}</span><span title={measurement.errors?.[item.path]}>{size([item.path])}</span>
           </button>
         </div>
       {/each}
     </div>
+    {#if sizeError}<p role="status">Disk usage: {sizeError}</p>{/if}
     <footer>
       {#if selected.length}<strong>{selected.length} selected · {size(selected)}</strong>
         <Button variant="ghost" disabled={busy} onclick={() => selected = []}>Clear selection</Button>
