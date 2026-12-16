@@ -66,6 +66,7 @@ class MobileControllerTest {
             assertEquals("first", Endpoints.load(storage).saved.single().lastSession)
             connectSession(controller, wire)
             controller.setPinned(controller.state.value.endpoint, "other", true).join()
+            controller.setTags(controller.state.value.endpoint, "other", splitTags("Web  urgent WEB ")).join()
             controller.editDraft("This text stays in memory")
             controller.task { controller.attach("unfinished") }
             runCurrent()
@@ -95,6 +96,10 @@ class MobileControllerTest {
             val profile = Endpoints.load(storage).saved.single()
             assertEquals("", profile.lastSession)
             assertEquals(setOf("other"), profile.pins)
+            assertEquals(mapOf("other" to setOf("web", "urgent")), profile.tags)
+            reopened.forgetConversation(profile.id, "other").join()
+            val cleaned = Endpoints.load(storage).saved.single()
+            assertTrue(cleaned.tags.isEmpty() && cleaned.pins.isEmpty())
             wire.assertNoRequest()
         } finally { reopened.close() }
     }
@@ -292,6 +297,22 @@ class MobileControllerTest {
         assertEquals(listOf("d", "b"), rest.map { it.str("id") })
         assertTrue(index.Selection("missing", setOf("a")).page().pinned.isEmpty())
         assertEquals(listOf("b"), index.Selection("", setOf("b")).page().pinned.map { it.str("id") })
+    }
+
+    @Test
+    fun drawerRequiresAllTagsBeforePagingAndSearchingBothGroups() {
+        val sessions = List(30) { i -> obj("id" to "s$i", "title" to "Chat $i", "updatedAt" to i) }
+        val index = ConversationIndex(sessions)
+        val pins = setOf("s1", "s2")
+        val filter = setOf("web", "urgent")
+        val tags = mapOf("s1" to filter, "s2" to setOf("web"), "s3" to filter, "s29" to setOf("urgent"))
+        val page = index.Selection("", pins, tags, filter).page()
+        assertEquals(listOf(sessions[1]), page.pinned)
+        assertEquals(listOf(sessions[3]), page.others)
+        assertFalse(page.hasMore)
+        val searched = index.Selection("Chat 3", pins, tags, filter).page()
+        assertTrue(searched.pinned.isEmpty())
+        assertEquals(listOf(sessions[3]), searched.others)
     }
 
     @Test
@@ -649,6 +670,27 @@ class MobileControllerTest {
         assertTrue(running.copy(queued = Draft("Queued")).needsSwitchConfirmation)
         assertTrue(running.copy(work = Work.SENDING, unconfirmed = Draft("Sending")).needsSwitchConfirmation)
         assertFalse(running.copy(work = Work.IDLE, draft = Draft("Keep me")).needsSwitchConfirmation)
+    }
+
+    @Test
+    fun newChatDetachesWithoutCancellingTheRunningTurn() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            val sent = firstMessage(controller, wire)
+            wire.reply(sent, "message.accepted", "session" to session("s1"))
+            runCurrent()
+            assertTrue(controller.state.value.busy)
+            assertTrue(controller.state.value.canStartNew)
+            controller.task { controller.freshSession() }
+            runCurrent()
+            assertFalse(controller.state.value.canStartNew)
+            wire.reply(wire.take("session.new"), "session.reset")
+            runCurrent()
+            assertEquals("", controller.state.value.sessionId)
+            assertFalse(controller.state.value.busy)
+            assertTrue(controller.state.value.canCompose)
+            wire.assertNoRequest()
+        }
     }
 
     @Test

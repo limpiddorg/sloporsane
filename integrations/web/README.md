@@ -134,6 +134,7 @@ state. Never enter real credentials in a fixture.
 
 ## Live workflows
 
+- Pull down at the top of Pinned or Conversations and release to refresh saved sessions. Returning to the app also checks for changes. The browser keeps the list in page memory and checks its version on refresh or reconnect. A fresh page or changed catalog loads the full metadata list so search and pins still cover every conversation.
 - Pin a conversation to move it from Conversations to Pinned above it. Click its filled pin to move it back. Search filters both lists, each ordered by the most recent user message. Pinned is hidden when empty. Pins are local to this browser and site; only conversation IDs are stored. The three-dot menu offers Rename and Delete, with confirmation before deletion.
 - Resume real sessions from single-line Recents, Resume session or `/resume`, with workspace grouping, last-activity dates, search and a read-only last-request preview. The collapsed sidebar keeps only icons; the active session title appears in a padded pill above the workspace. History windows load at scroll boundaries, preserving the visible message across overlapping pages. Create a session on the first accepted message and select Sane/Slop.
 - Start from a quiet mode-specific home line and bottom composer over a restrained animated ASCII sea. Enter sends; Shift+Enter inserts a newline. During execution, the send control becomes Cancel. The colored text-only Sane/Slop button is the toggle, with Click/Enter/Space support; it waits for daemon acknowledgement before updating. Mode changes stay disabled during execution and Implement.
@@ -266,8 +267,9 @@ Returning to a tab checks the connection and retries immediately if a reconnect
 is pending. If the bridge retained the session, it restores the conversation and
 live state itself, using `session.attach` for pending follow-ups. Otherwise, even
 after a full reload, the visible tab automatically requests `session.attach` for
-the same conversation. The centered connection dialog shows a moving helm while
-connecting or restoring. If recovery fails, the helm stops and `Retry` is available.
+the same conversation. The centered connection dialog shows the D8 buoy while
+connecting or restoring. With reduced motion or on failure, the buoy stays on
+its first frame. If recovery fails, `Retry` is available.
 The standalone app also offers `Select or add a daemon`. In the portal, `Retry`
 returns to sign-in if the portal reports an expired session. No disconnected
 mutation is replayed.

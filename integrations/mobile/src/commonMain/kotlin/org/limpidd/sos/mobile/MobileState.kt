@@ -28,7 +28,7 @@ internal data class PortalAccount(val origin: String, val username: String) {
 }
 
 internal data class Endpoint(val directName: String, val url: String, val pins: Set<String> = emptySet(), val portal: PortalAccount? = null,
-                            val lastSession: String = "") {
+                            val lastSession: String = "", val tags: Map<String, Set<String>> = emptyMap()) {
     val name = portal?.username?.replaceFirstChar { it.uppercase() } ?: directName
     val label = portal?.let { "$name (${it.address})" } ?: name
 
@@ -39,7 +39,8 @@ internal data class Endpoint(val directName: String, val url: String, val pins: 
 internal data class Endpoints(val selected: String = "", val saved: List<Endpoint> = emptyList()) {
     fun encode() = obj("selected" to selected, "saved" to saved.map {
         obj("name" to it.directName, "url" to it.url, "pins" to it.pins.toList(),
-            "portal" to it.portal?.origin, "username" to it.portal?.username, "lastSession" to it.lastSession)
+            "portal" to it.portal?.origin, "username" to it.portal?.username, "lastSession" to it.lastSession,
+            "tags" to Json.encodeToJsonElement(it.tags))
     }).toString()
 
     companion object {
@@ -51,7 +52,9 @@ internal data class Endpoints(val selected: String = "", val saved: List<Endpoin
                         PortalAccount(normalizedPortal(it), item.str("username").also { name -> require(name.isNotBlank()) })
                     }
                     val directName = if (portal == null) item.str("name") else ""
-                    Endpoint(directName, normalizedEndpoint(item.str("url")), item.words("pins").toSet(), portal, item.str("lastSession"))
+                    val tags = item.obj("tags")
+                    Endpoint(directName, normalizedEndpoint(item.str("url")), item.words("pins").toSet(), portal, item.str("lastSession"),
+                        tags.keys.associateWith { tags.words(it).toSet() })
                 }.getOrNull()
             }
             Endpoints(stored.str("selected"), saved)
@@ -165,6 +168,7 @@ internal data class MobileState(
     val bashPrompt get() = question.takeIf { it.kind == "bash_prompt.requested" }
     val canCompose get() = sessionReady && !archive && !constructing &&
         (implementationView || info.str("active_implementation_id").isEmpty())
+    val canStartNew get() = canCompose || (connected && !historyBusy && unavailableSession.isNotEmpty())
     val latest get() = !page.flag("hasNewer")
     val canNavigateTurn get() = canCompose && !implementationView && sessionId.isNotBlank() && !busy && queued == null &&
         unconfirmed == null && threads.values.none { it.branch.str("status") == "running" }

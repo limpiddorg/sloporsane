@@ -33,6 +33,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -40,6 +41,7 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -54,6 +56,21 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MobileUiTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun markdownLaysOutMathButKeepsCodeAndInvalidLatexLiteral() {
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme { Markdown("Value \\(x^2\\), `\$x\$`, \\(\\invalidcommand\\)\n\\[\n\\frac{1}{2}\n\\]") }
+            }
+        }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("Value", substring = true).assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val boxes = layouts.single().placeholderRects.filterNotNull()
+        assertEquals(2, boxes.size)
+        assertTrue(boxes[1].top > boxes[0].top)
+    }
 
     @Test
     fun swipeOpensAndClosesConversationsWithoutTheMenuButton() {

@@ -50,6 +50,8 @@ internal data class ConversationPage(val pinned: List<Record>, val others: List<
 
 private val searchSpaces = Regex("\\s+")
 
+internal fun splitTags(value: String) = value.lowercase().split(searchSpaces).filter(String::isNotBlank).toSet()
+
 internal class ConversationIndex(val sessions: List<Record>) {
     // Decode each timestamp once. Both the bounded first page and the full order use the same keys.
     private val times = LongArray(sessions.size) { i ->
@@ -65,26 +67,28 @@ internal class ConversationIndex(val sessions: List<Record>) {
         }
     }
 
-    // One selection per query and pin set. Scrolling only extends a view of the same ordered results.
-    inner class Selection(private val query: String, private val pins: Set<String>) {
+    // Scrolling only extends a view of the same ordered results.
+    inner class Selection(private val query: String, private val pins: Set<String>,
+                          private val tags: Map<String, Set<String>> = emptyMap(), private val filter: Set<String> = emptySet()) {
         private val recent by lazy { firstPage(pins) }
         private val matches by lazy {
             val terms = if (query.isBlank()) emptyList() else query.searchKey().split(searchSpaces).filter(String::isNotEmpty)
             val pinned = mutableListOf<Record>()
             val others = mutableListOf<Record>()
             for (i in ordered) {
+                val session = sessions[i]
+                if (filter.isNotEmpty() && tags[session.str("id")]?.containsAll(filter) != true) continue
                 if (terms.isNotEmpty()) {
                     val entry = searchable[i]
                     if (!terms.all { entry.title.matchesTerm(it) || entry.workspace.matchesTerm(it) }) continue
                 }
-                val session = sessions[i]
                 if (session.str("id") in pins) pinned += session else others += session
             }
             pinned to others
         }
 
         fun page(limit: Int = ConversationBatchSize): ConversationPage {
-            if (limit == ConversationBatchSize && query.isBlank()) return recent
+            if (limit == ConversationBatchSize && query.isBlank() && filter.isEmpty()) return recent
             val (pinned, others) = matches
             return ConversationPage(pinned, others.subList(0, minOf(limit, others.size)), others.size > limit)
         }
@@ -186,7 +190,8 @@ private fun Modifier.sessionHighlight(phase: State<Float>?) = if (phase == null)
 
 @Composable
 internal fun ConversationRow(item: Record, activity: Record, current: Boolean, busy: Boolean, shared: Boolean, pinned: Boolean, saving: Boolean,
-                             shimmer: State<Float>?, open: () -> Unit, togglePin: () -> Unit, rename: () -> Unit, delete: () -> Unit) {
+                             shimmer: State<Float>?, open: () -> Unit, togglePin: () -> Unit, rename: () -> Unit,
+                             editTags: () -> Unit, delete: () -> Unit) {
     val title = item.str("title").ifBlank { "Untitled conversation" }
     val elsewhere = !current && activity.str("openedBy").isNotEmpty()
     val waiting = when (activity.str("waitingFor")) {
@@ -230,6 +235,7 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
                 }
                 menu?.let { expanded -> DropdownMenu(expanded, { menu = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
                     DropdownMenuItem({ Text("Rename") }, { menu = false; rename() })
+                    DropdownMenuItem({ Text("Tags") }, { menu = false; editTags() })
                     DropdownMenuItem({ Text("Delete", color = Rose) }, { menu = false; delete() })
                 } }
             }

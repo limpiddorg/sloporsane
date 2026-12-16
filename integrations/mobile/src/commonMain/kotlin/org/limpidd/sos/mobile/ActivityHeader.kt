@@ -1,6 +1,5 @@
 package org.limpidd.sos.mobile
 
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,17 +13,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
+import org.jetbrains.compose.resources.imageResource
+import org.limpidd.sos.mobile.resources.Res
+import org.limpidd.sos.mobile.resources.d8
 import kotlin.time.TimeMark
 
 internal fun Record.isSkillActivity(tool: String = str("toolName")) =
@@ -71,7 +77,7 @@ internal fun ActivityHeader(active: Boolean, expanded: Boolean, count: Int, kind
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     TimelineHeader(mode, active, expanded, color, toggle) {
         Muted("Activity")
-        if (active) InlineHelm(color)
+        if (active) LoadingBuoy(color)
         fun markerColor(kind: String) = when (kind) {
             "reasoning" -> Lagoon
             "read" -> Sand
@@ -104,35 +110,31 @@ private fun ActivityMetrics(count: Int, group: Record, turnStart: TimeMark?, col
     Text("· $steps" + if (metrics.isBlank()) "" else " • $metrics", color = color, style = MaterialTheme.typography.bodySmall)
 }
 
-// Match the web Helm.svelte viewBox and motion.ts. Keep the angles unwrapped for full spins.
+private val BuoyCell = IntSize(128, 96)
+
+internal fun buoyFrame(elapsedNanos: Long): Int =
+    ((elapsedNanos % 2_500_000_000L) * 200 / 2_500_000_000L).toInt()
+
 @Composable
-internal fun InlineHelm(color: Color, modifier: Modifier = Modifier.size(24.dp), spinning: Boolean = true) {
-    val spoke = remember { PathParser().parsePathString(
-        "M-2.8 -9 L-3.5 -31 Q-5 -32 -3 -34 C-2 -38 -5 -40 -4.5 -44 C-4 -50 4 -50 4.5 -44 C5 -40 2 -38 3 -34 Q5 -32 3.5 -31 L2.8 -9Z"
-    ).toPath() }
-    val angle = if (!spinning || LocalReducedMotion.current) null else {
-        val motion = remember {
-            val swing = CubicBezierEasing(.36f, 0f, .64f, 1f)
-            val spin = CubicBezierEasing(.43f, 0f, .56f, 1f)
-            infiniteRepeatable(keyframes<Float> {
-                durationMillis = 4320
-                -8f at 0 using swing
-                16f at 460 using swing
-                -28f at 1080 using spin
-                368f at 2160 using swing
-                344f at 2620 using swing
-                388f at 3240 using spin
-                -8f at 4320
-            })
-        }
-        rememberInfiniteTransition(label = "Helm").animateFloat(-8f, -8f, motion, label = "Rotation")
+internal fun LoadingBuoy(color: Color, modifier: Modifier = Modifier.size(32.dp, 24.dp), active: Boolean = true) {
+    // The lowest density qualifier prevents Compose from downsampling the cached atlas.
+    val sheet = imageResource(Res.drawable.d8)
+    val tint = remember(color) { ColorFilter.tint(color) }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    var visible by remember { mutableStateOf(false) }
+    val running = active && visible && lifecycle.isAtLeast(Lifecycle.State.RESUMED) && !LocalReducedMotion.current
+    val frame = remember(running) { mutableIntStateOf(0) }
+    if (running) LaunchedEffect(Unit) {
+        val start = withFrameNanos { it }
+        while (true) withFrameNanos { frame.intValue = buoyFrame(it - start) }
     }
-    Canvas(modifier.graphicsLayer { rotationZ = angle?.value ?: 0f }) {
-        translate(center.x, center.y) {
-            scale(size.width / 100f, pivot = Offset.Zero) {
-                repeat(8) { rotate(it * 45f, pivot = Offset.Zero) { drawPath(spoke, color) } }
-                drawCircle(color, 30f, Offset.Zero, style = Stroke(8f))
-                drawCircle(color, 8f, Offset.Zero, style = Stroke(8f))
+    Canvas(modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }.graphicsLayer()) {
+        val i = frame.intValue
+        val source = IntOffset(i % 10 * BuoyCell.width, i / 10 * BuoyCell.height)
+        val fit = minOf(size.width / BuoyCell.width, size.height / BuoyCell.height)
+        translate(center.x - BuoyCell.width * fit / 2, center.y - BuoyCell.height * fit / 2) {
+            scale(fit, pivot = Offset.Zero) {
+                drawImage(sheet, srcOffset = source, srcSize = BuoyCell, dstSize = BuoyCell, colorFilter = tint)
             }
         }
     }
