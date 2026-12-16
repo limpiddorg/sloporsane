@@ -169,6 +169,8 @@
   const filteredSessions = $derived(!tagFilter.length ? catalog : catalog.filter(session =>
     tagFilter.every(tag => session.tags?.includes(tag))));
   const sidebarSessions = $derived(searchSessions(filteredSessions, sessionQuery, pinnedSessions));
+  const hasSessionFilters = $derived(sessionQuery.trim() !== '' || tagFilter.length > 0);
+  const pendingTitle = $derived(!live.session && !!live.outgoing && !hasSessionFilters && !selecting);
   let tagsDialog: HTMLDialogElement;
   let tagInput: HTMLInputElement;
   let taggingId = $state('');
@@ -1200,11 +1202,16 @@
       {/if}
       {@render tagChips(tagFilter, 'Remove filter', tag => tagFilter = tagFilter.filter(t => t !== tag))}
       <nav class="recent-sessions" aria-labelledby="recents-heading">
+        {#if pendingTitle}
+          <div class="pending-session-title" role="status" aria-label="Generating title">
+            <LoadingBuoy active={live.connected} />
+          </div>
+        {/if}
         {#each sidebarSessions.conversations as session (session.id)}
           {@render sessionRow(session, false)}
         {:else}
-          {#if !sidebarSessions.pinned.length}
-            <p class="session-search-empty secondary">{sessionQuery.trim() || tagFilter.length ? 'No matching conversations' : 'No saved conversations'}</p>
+          {#if !pendingTitle && !sidebarSessions.pinned.length}
+            <p class="session-search-empty secondary">{hasSessionFilters ? 'No matching conversations' : 'No saved conversations'}</p>
           {/if}
         {/each}
       </nav>

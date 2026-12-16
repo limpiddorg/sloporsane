@@ -364,14 +364,23 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                         TagChips(tagFilter, "Remove filter") { tagFilter -= it }
                     }
                 }
+                val hasFilters = query.isNotBlank() || tagFilter.isNotEmpty()
+                val pendingTitle = state.pendingTitle && !hasFilters && !selecting
+                if (pendingTitle) item(key = "pending-title") {
+                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .08f), CompactShape)
+                        .semantics { contentDescription = "Generating title" }, contentAlignment = Alignment.Center) {
+                        LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, active = animate)
+                    }
+                }
                 rows(others, false)
                 if (page?.hasMore == true) item(key = "more-conversations") {
                     // LazyColumn only composes this footer as the user approaches the end.
                     if (open && limit == others.size) LaunchedEffect(others.size) { limit += ConversationBatchSize }
                     Spacer(Modifier.height(1.dp))
                 }
-                if (page != null && pinned.isEmpty() && others.isEmpty()) item {
-                    Muted(if (query.isBlank() && tagFilter.isEmpty()) "No saved conversations" else "No matching conversations")
+                if (!pendingTitle && page != null && pinned.isEmpty() && others.isEmpty()) item {
+                    Muted(if (hasFilters) "No matching conversations" else "No saved conversations")
                 }
             }
         }
