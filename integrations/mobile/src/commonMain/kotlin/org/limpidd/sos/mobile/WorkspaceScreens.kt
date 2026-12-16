@@ -1,29 +1,39 @@
 package org.limpidd.sos.mobile
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.painterResource
@@ -190,13 +200,17 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
     val endpoint = state.endpoints.saved.find { it.id == state.endpoint }
     val watch = state.info.flag("session_watch")
     var query by remember(state.endpoint) { mutableStateOf("") }
-    val pins = endpoint?.pins.orEmpty()
-    val tags = endpoint?.tags.orEmpty()
-    val availableTags = remember(listing.value, tags) {
-        if (tags.isEmpty()) emptyList() else listing.value?.sessions.orEmpty().asSequence()
-            .mapNotNull { tags[it.str("id")] }.flatten().distinct().sorted().toList()
-    }
+    val supportsPins = state.info.flag("session_pins")
+    val legacyPins = endpoint?.pins.orEmpty()
+    val availableTags = listing.value?.availableTags.orEmpty()
     var tagFilter by remember(listing) { mutableStateOf(emptySet<String>()) }
+    var filtering by remember(listing, open) { mutableStateOf(false) }
+    var selecting by remember(listing, open) { mutableStateOf(false) }
+    var checked by remember(listing, open) { mutableStateOf(emptySet<String>()) }
+    var confirmDelete by remember(listing, open) { mutableStateOf(false) }
+    var notice by remember(listing, open) { mutableStateOf("") }
+    val count = "${checked.size} conversation${if (checked.size == 1) "" else "s"}"
+    LaunchedEffect(notice) { if (notice.isNotEmpty()) { delay(3000); notice = "" } }
     LaunchedEffect(availableTags) { tagFilter = tagFilter.intersect(availableTags) }
     var limit by remember(listing, query, tagFilter) { mutableIntStateOf(ConversationBatchSize) }
     var page by remember(listing) { mutableStateOf<ConversationPage?>(null) }
@@ -205,6 +219,12 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
     var tagging by remember(listing, open) { mutableStateOf<String?>(null) }
     var deleting by remember(listing, open) { mutableStateOf<Record?>(null) }
     var saving by remember(listing) { mutableStateOf(false) }
+    LaunchedEffect(listing.value, saving) {
+        if (checked.isNotEmpty() && !saving) {
+            checked = checked.intersect(listing.value?.sessions.orEmpty().map { it.str("id") })
+            if (checked.isEmpty()) { confirmDelete = false; tagging = null }
+        }
+    }
     // Overlap the request and indexing with the slide, but don't lay out new rows until it settles.
     if (visible && state.connected) {
         val revisionAtOpen = remember(listing, watch, revision) { state.catalogRevision }
@@ -224,7 +244,20 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
     }
     // Keep the prepared page across close/open until the catalog or selection changes.
     listing.value?.let { index ->
-        val selection = remember(index, query, pins, tags, tagFilter) { index.Selection(query, pins, tags, tagFilter) }
+        val pins = if (supportsPins) index.pins else legacyPins
+        if (open && supportsPins && legacyPins.isNotEmpty()) {
+            val attempted = remember(listing) { mutableSetOf<String>() }
+            LaunchedEffect(index, state.sessionActivity, legacyPins) {
+                for (session in index.sessions) {
+                    val id = session.str("id")
+                    if (id !in legacyPins || id in attempted) continue
+                    if (id != state.discussionId && state.sessionActivity.obj(id).str("openedBy").isNotEmpty()) continue
+                    attempted.add(id)
+                    controller.task { controller.setPinned(state.endpoint, id, true, ifUnset = true) }.join()
+                }
+            }
+        }
+        val selection = remember(index, query, pins, tagFilter) { index.Selection(query, pins, tagFilter) }
         if (open) LaunchedEffect(selection, limit) {
             val count = limit
             page = withContext(Dispatchers.Default) { selection.page(count) }
@@ -233,7 +266,21 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
     fun change(action: suspend () -> Unit) {
         saving = true
         controller.task {
-            try { action(); if (!watch) revision++ } finally { saving = false }
+            try { action() } finally { if (!watch) revision++; saving = false }
+        }
+    }
+    fun applySelection(message: String, edit: suspend (String) -> Unit) {
+        val ids = checked
+        if (ids.isEmpty() || saving) return
+        controller.clearError()
+        change {
+            for (id in ids) {
+                edit(id)
+                checked -= id
+            }
+            tagging = null
+            selecting = false
+            notice = message
         }
     }
     val offlineHome = !state.connected && !state.busy && !state.historyBusy &&
@@ -250,7 +297,12 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         }
         DaemonSelector(state, controller, open && showDaemons, expandDaemons, connected)
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-        TextButton(onClick = fresh, modifier = Modifier.fillMaxWidth(), enabled = (state.canStartNew || offlineHome) && !saving,
+        if (selecting) {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${checked.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = { selecting = false; checked = emptySet() }, enabled = !saving) { Text("Cancel") }
+            }
+        } else TextButton(onClick = fresh, modifier = Modifier.fillMaxWidth(), enabled = (state.canStartNew || offlineHome) && !saving,
             shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
             NewChatIcon()
             Text("New chat", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
@@ -278,9 +330,13 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                     val id = item.str("id")
                     val current = id == currentId
                     ConversationRow(item, activity.obj(id), current, current && busy, shared, pinned,
-                        changing, shimmer, { select(item) },
-                        { controller.setPinned(endpointUrl, id, !pinned) },
-                        { editing = item }, { tagging = id }, { deleting = item })
+                        changing, shimmer, {
+                            if (!selecting) select(item)
+                            else checked = if (id in checked) checked - id else checked + id
+                        },
+                        if (supportsPins) ({ change { controller.setPinned(endpointUrl, id, !pinned) } }) else null,
+                        { editing = item }, { controller.clearError(); tagging = id }, { deleting = item },
+                        checked = if (selecting) id in checked else null)
                 }
             }
             if (pinned.isNotEmpty()) {
@@ -293,10 +349,13 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 item(key = "search") {
                     Column(Modifier.padding(bottom = 8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TagFilter(availableTags, tagFilter) { tag ->
-                                tagFilter = if (tag in tagFilter) tagFilter - tag else tagFilter + tag
+                            Field("Search conversations", query, { query = it }, modifier = Modifier.weight(1f), search = true)
+                            if (!selecting) ConversationActions(!changing, { filtering = true }) {
+                                notice = ""; filtering = false; selecting = true
                             }
-                            Field("Search conversations", query, { query = it }, search = true)
+                        }
+                        if (filtering) {
+                            TagFilter(availableTags, tagFilter) { updated -> tagFilter = updated; filtering = false }
                         }
                         TagChips(tagFilter, "Remove filter") { tagFilter -= it }
                     }
@@ -312,11 +371,50 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 }
             }
         }
+        if (selecting) {
+            val enabled = checked.isNotEmpty() && !changing
+            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .1f))
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(32.dp, Alignment.CenterHorizontally)) {
+                FilledIconButton({ controller.clearError(); tagging = "" }, enabled = enabled && state.info.flag("session_tags"),
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = "Tag selected conversations" }, shape = CompactShape,
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Depth.copy(alpha = .1f), contentColor = Depth)) {
+                    ChatIcon.Tag.Draw(LocalContentColor.current, Modifier.size(24.dp))
+                }
+                FilledIconButton({ confirmDelete = true }, enabled = enabled,
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = "Delete selected conversations" }, shape = CompactShape,
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = SlopModeColor.copy(alpha = .1f), contentColor = SlopModeColor)) {
+                    TrashIcon()
+                }
+            }
+        }
+        if (notice.isNotEmpty()) Snackbar(containerColor = Slate, contentColor = MaterialTheme.colorScheme.onSurface) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChatIcon.Check.Draw(Depth)
+                Text(notice, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
+    if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false }, title = { Text("Delete $count?") },
+        text = { Text("Any running work will stop. The selected conversations and their implementation history will be permanently deleted. Project files will be kept.") },
+        dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel") } },
+        confirmButton = {
+            Button({
+                confirmDelete = false
+                applySelection("Deleted $count") { controller.deleteSession(state.endpoint, it) }
+            }, enabled = checked.isNotEmpty() && !saving && !state.historyBusy,
+                colors = ButtonDefaults.buttonColors(containerColor = SlopModeColor, contentColor = Ink)) { Text("Delete") }
+        })
     tagging?.let { id ->
-        TagEditor(tags[id].orEmpty(), { tagging = null }) {
-            controller.setTags(state.endpoint, id, it)
-            tagging = null
+        val initial = listing.value?.tags?.get(id).orEmpty()
+        val legacy = endpoint?.legacyTags?.get(id).orEmpty() - initial
+        TagEditor(initial, availableTags, legacy, state.info.flag("session_tags"), saving, state.failure,
+            if (selecting) count else null, { tagging = null }) { tags ->
+            if (selecting) {
+                applySelection("Added ${tags.joinToString { "“$it”" }} to $count") { controller.addTags(state.endpoint, it, tags) }
+            } else change {
+                controller.setTags(state.endpoint, id, tags)
+                tagging = null
+            }
         }
     }
     editing?.let { item ->
@@ -338,48 +436,105 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
 }
 
 @Composable
-private fun TagFilter(available: List<String>, active: Set<String>, toggle: (String) -> Unit) {
+private fun ConversationActions(enabled: Boolean, filter: () -> Unit, select: () -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        IconButton({ expanded = true }, Modifier.semantics { contentDescription = "Filter by tags" }, enabled = available.isNotEmpty()) {
-            ChatIcon.Tag.Draw(LocalContentColor.current, Modifier.size(20.dp))
+        IconButton({ expanded = true }, Modifier.semantics { contentDescription = "Conversation actions" }, enabled = enabled) {
+            ConversationEllipsis()
         }
         DropdownMenu(expanded, { expanded = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
-            for (tag in available) DropdownMenuItem(
-                text = { Text(tag, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                modifier = Modifier.semantics { selected = tag in active },
-                trailingIcon = { if (tag in active) ChatIcon.Check.Draw(LocalContentColor.current) },
-                onClick = { expanded = false; toggle(tag) })
+            DropdownMenuItem({ Text("Filter by tag") }, { expanded = false; filter() }, leadingIcon = { ChatIcon.Tag.Draw(Depth) })
+            DropdownMenuItem({ Text("Select") }, { expanded = false; select() }, leadingIcon = { ChatIcon.Select.Draw(LocalContentColor.current) })
         }
     }
+}
+
+@Composable
+private fun TagFilter(available: List<String>, active: Set<String>, apply: (Set<String>) -> Unit) {
+    var pending by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    fun submit() {
+        val words = splitTags(pending)
+        if (words.isEmpty()) return
+        val matches = words.map { word -> available.find { it.equals(word, ignoreCase = true) } ?: return }
+        apply(active + matches)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Field("Filter by tag", pending, { value ->
+            pending = value
+            if (value.lastOrNull()?.isWhitespace() == true) submit()
+        }, search = true, modifier = Modifier.weight(1f).focusRequester(focus).border(1.dp, Depth, CircleShape),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submit() }), colors = fieldColors().copy(cursorColor = Depth))
+        IconButton({ apply(emptySet()) }, Modifier.semantics { contentDescription = "Clear tag filter" }) {
+            ChatIcon.Close.Draw(LocalContentColor.current)
+        }
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    TagSuggestions(available, active, pending, filtering = true) { apply(active + it) }
+}
+
+@Composable
+private fun TagChip(tag: String, action: String, selected: Boolean, enabled: Boolean = true, click: () -> Unit) {
+    val background = MaterialTheme.colorScheme.background
+    val text = MaterialTheme.colorScheme.onSurface
+    InputChip(selected = selected, onClick = click, enabled = enabled,
+        modifier = Modifier.semantics { contentDescription = "$action: $tag" },
+        colors = InputChipDefaults.inputChipColors(
+            containerColor = Depth.copy(alpha = .09f).compositeOver(background), labelColor = text,
+            selectedContainerColor = Depth.copy(alpha = .24f).compositeOver(background), selectedLabelColor = text),
+        border = BorderStroke(1.dp, if (selected) Depth else Depth.copy(alpha = .45f).compositeOver(background)),
+        label = { Text(tag, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        trailingIcon = { if (selected) ChatIcon.Close.Draw(text) else ChatIcon.Plus.Draw(Depth) })
 }
 
 @Composable
 private fun TagChips(tags: Set<String>, label: String, remove: (String) -> Unit) {
     if (tags.isNotEmpty()) FlowActions {
-        for (tag in tags) InputChip(selected = true, onClick = { remove(tag) },
-            modifier = Modifier.semantics { contentDescription = "$label: $tag" },
-            label = { Text(tag, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            trailingIcon = { ChatIcon.Close.Draw(LocalContentColor.current) })
+        for (tag in tags) TagChip(tag, label, selected = true) { remove(tag) }
     }
 }
 
 @Composable
-private fun TagEditor(initial: Set<String>, close: () -> Unit, save: (Set<String>) -> Unit) {
-    var tags by remember { mutableStateOf(initial) }
+private fun TagSuggestions(available: List<String>, tags: Set<String>, pending: String, enabled: Boolean = true,
+                           filtering: Boolean = false, add: (String) -> Unit) {
+    val matches = available.filter { it !in tags && it.startsWith(pending, ignoreCase = true) }
+    if (filtering && matches.isEmpty()) Muted("No matching tags")
+    FlowActions {
+        for (tag in matches) TagChip(tag, "Add tag", selected = false, enabled = enabled) { add(tag) }
+    }
+}
+
+@Composable
+private fun TagEditor(initial: Set<String>, available: List<String>, legacy: Set<String>, supported: Boolean,
+                      saving: Boolean, failure: String, selection: String?, close: () -> Unit, save: (Set<String>) -> Unit) {
+    var tags by remember { mutableStateOf(initial + legacy) }
     var pending by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = close, title = { Text("Tags") }, text = {
+    var focused by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = { if (!saving) close() }, title = { Text(if (selection == null) "Tags" else "Tag $selection") }, text = {
         Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Field("Add tags", pending, { value ->
                 val start = value.indexOfLast(Char::isWhitespace) + 1
                 if (start > 0) tags += splitTags(value.take(start))
                 pending = value.drop(start)
-            }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
-            Muted("Press Space after each tag.")
-            TagChips(tags, "Remove tag") { tags -= it }
+            }, enabled = !saving, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                modifier = Modifier.onFocusChanged { focused = it.isFocused }
+                    .then(if (focused) Modifier.border(1.dp, Depth, CircleShape) else Modifier),
+                colors = fieldColors().copy(cursorColor = Depth))
+            Muted(if (selection == null) "Press Space after each tag." else "Press Space after each tag. Existing tags will be kept.")
+            TagChips(tags, "Remove tag") { if (!saving) tags -= it }
+            if (legacy.isNotEmpty()) Muted("Includes tags from this device. Save to share them on this daemon.")
+            TagSuggestions(available, tags, pending, !saving) { tags += it; pending = "" }
+            Failure(if (supported) failure else "Update the daemon to save tags.")
         }
-    }, dismissButton = { TextButton(close) { Text("Cancel") } },
-        confirmButton = { Button({ save(tags + splitTags(pending)) }) { Text("Save") } })
+    }, dismissButton = { TextButton(close, enabled = !saving) { Text("Cancel") } },
+        confirmButton = {
+            Button({ save(tags + splitTags(pending)) },
+                enabled = supported && !saving && (selection == null || tags.isNotEmpty() || pending.isNotBlank()),
+                colors = ButtonDefaults.buttonColors(containerColor = Depth, contentColor = Color.White)) {
+                Text(if (selection == null) "Save" else "Apply")
+            }
+        })
 }
 
 @Composable

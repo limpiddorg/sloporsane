@@ -528,6 +528,10 @@ export class DaemonConnection {
         this.state.sessions = event.sessions;
         this.catalogVersion = event.catalogVersion ?? '';
       } else if (event.catalogChanged) this.background('session.list');
+    } else if (type === 'session.pinned') {
+      this.state.sessions = this.state.sessions.map(item => item.id === event.sessionId ? { ...item, pinned: event.pinned } : item);
+    } else if (type === 'session.tagged') {
+      this.state.sessions = this.state.sessions.map(item => item.id === event.sessionId ? { ...item, tags: event.tags } : item);
     } else if (type === 'session.renamed') {
       this.state.sessions = this.state.sessions.map(item => item.id === event.sessionId ? { ...item, title: event.title } : item);
       const current = this.state.session;

@@ -393,6 +393,82 @@ TEST_F(SessionTest, AttachmentLeaseCoversDiscussionAndImplementation) {
     EXPECT_THROW(registry.claimAttachment(discussion->getInfo().id), std::logic_error);
 }
 
+TEST_F(SessionTest, TagsPersistAcrossRegistryRestartAndReachCatalogWatchers) {
+    std::string id;
+    {
+        SessionRegistry writer(directory / "sessions", factory());
+        auto session = writer.create(info());
+        id = session->getInfo().id;
+        writer.setTags(id, {"web"}, session.get());
+        writer.renameSession(id, "Tagged", session.get());
+    }
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("session_tags"));
+        co_await client.send({{"type", "session.list"}, {"watch", true}});
+        const auto initial = co_await receiveEvent(client);
+        EXPECT_EQ(initial.at("sessions").at(0).at("tags"), json::array({"web"}));
+        co_await client.send({{"type", "session.set_tags"}, {"sessionId", id}, {"tags", json::array({"two words"})}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "request.failed");
+        const auto tags = json::array({"web", "urgent"});
+        co_await client.send({{"type", "session.set_tags"}, {"sessionId", id}, {"tags", tags}});
+        const auto saved = co_await receiveEvent(client);
+        EXPECT_EQ(saved.at("type"), "session.tagged");
+        EXPECT_EQ(saved.at("tags"), tags);
+        const auto changed = co_await receiveEvent(client);
+        EXPECT_EQ(changed.at("type"), "sessions.changed");
+        EXPECT_NE(changed.at("catalogVersion"), initial.at("catalogVersion"));
+        EXPECT_EQ(changed.at("sessions").at(0).at("tags"), tags);
+        EXPECT_EQ(changed.at("sessions").at(0).at("updatedAt"), initial.at("sessions").at(0).at("updatedAt"));
+        co_await client.send({{"type", "session.add_tags"}, {"sessionId", id}, {"tags", json::array({"urgent", "mobile"})}});
+        const auto merged = json::array({"web", "urgent", "mobile"});
+        const auto added = co_await receiveEvent(client);
+        EXPECT_EQ(added.at("type"), "session.tagged");
+        EXPECT_EQ(added.at("tags"), merged);
+        EXPECT_EQ((co_await receiveEvent(client)).at("sessions").at(0).at("tags"), merged);
+        co_await client.send({{"type", "integration.close"}});
+    });
+    SessionRegistry reader(directory / "sessions", factory());
+    EXPECT_EQ(reader.inspect(id).tags, (std::vector<std::string>{"web", "urgent", "mobile"}));
+    std::vector<std::string> tooMany;
+    for (int i = 0; i < 62; ++i) tooMany.push_back(std::to_string(i));
+    EXPECT_THROW(reader.setTags(id, tooMany, nullptr, true), std::invalid_argument);
+    EXPECT_EQ(reader.inspect(id).tags.size(), 3u);
+    reader.setTags(id, {}, nullptr);
+    EXPECT_TRUE(reader.inspect(id).tags.empty());
+    EXPECT_EQ(reader.inspect(id).title, "Tagged");
+}
+
+TEST_F(SessionTest, PinChangesSurviveRestartAndLegacyImportsRespectUnpin) {
+    SessionRegistry writer(directory / "sessions", factory());
+    const auto id = writer.create(info())->getInfo().id;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("session_pins"));
+        co_await client.send({{"type", "session.list"}, {"watch", true}});
+        const auto initial = co_await receiveEvent(client);
+        EXPECT_FALSE(initial.at("sessions").at(0).contains("pinned"));
+        co_await client.send({{"type", "session.set_pinned"}, {"sessionId", id}, {"pinned", true}, {"ifUnset", true}});
+        const auto saved = co_await receiveEvent(client);
+        EXPECT_EQ(saved.at("type"), "session.pinned");
+        EXPECT_TRUE(saved.at("pinned"));
+        const auto changed = co_await receiveEvent(client);
+        EXPECT_EQ(changed.at("type"), "sessions.changed");
+        EXPECT_NE(changed.at("catalogVersion"), initial.at("catalogVersion"));
+        EXPECT_TRUE(changed.at("sessions").at(0).at("pinned"));
+        EXPECT_EQ(changed.at("sessions").at(0).at("updatedAt"), initial.at("sessions").at(0).at("updatedAt"));
+        co_await client.send({{"type", "integration.close"}});
+    });
+    SessionRegistry reader(directory / "sessions", factory());
+    auto live = reader.load(id);
+    reader.setTags(id, {"web"}, live.get());
+    reader.renameSession(id, "Pinned", live.get());
+    EXPECT_EQ(live->getInfo().pinned, true);
+    EXPECT_FALSE(reader.setPinned(id, false, false, live.get()));
+    live.reset();
+    EXPECT_FALSE(reader.setPinned(id, true, true, nullptr));
+    EXPECT_EQ(reader.inspect(id).pinned, false);
+    EXPECT_EQ(reader.inspect(id).tags, (std::vector<std::string>{"web"}));
+}
+
 TEST_F(SessionTest, ConditionalSessionListTracksCreationRenameAndDeletion) {
     SessionRegistry writer(directory / "sessions", factory());
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
@@ -553,6 +629,25 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
         EXPECT_EQ((co_await receiveEvent(local)).at("type"), "session.attached");
         co_await activityEvent(id, "web", false);
         EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "session.attached");
+        // Drain the catalog updates queued by both attachments before editing.
+        co_await local.send({{"type", "session.list"}});
+        EXPECT_EQ((co_await receiveWebEvent(local)).at("type"), "session.listed");
+        // A remote tag edit reaches the web sidebar without a manual refresh or reattach.
+        const auto tags = json::array({"shared"});
+        co_await remote.send({{"type", "session.set_tags"}, {"sessionId", id}, {"tags", tags}});
+        EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "session.tagged");
+        const auto update = co_await receiveEvent(local);
+        EXPECT_EQ(update.at("type"), "sessions.changed");
+        EXPECT_TRUE(std::ranges::any_of(update.at("sessions"), [&](const auto& item) {
+            return item.at("id") == id && item.at("tags") == tags;
+        }));
+        co_await remote.send({{"type", "session.set_pinned"}, {"sessionId", id}, {"pinned", true}});
+        EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "session.pinned");
+        const auto pins = co_await receiveEvent(local);
+        EXPECT_EQ(pins.at("type"), "sessions.changed");
+        EXPECT_TRUE(std::ranges::any_of(pins.at("sessions"), [&](const auto& item) {
+            return item.at("id") == id && item.value("pinned", false) && item.at("tags") == tags;
+        }));
         // A remote viewer uses the saved workspace, not the local sender's launch root.
         co_await remote.send({{"type", "workspace.file"}, {"sessionId", id}, {"path", "note.txt"}, {"offset", 0}, {"requestId", "private"}});
         EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "workspace.file_chunk");
