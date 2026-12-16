@@ -277,8 +277,7 @@ private fun ConnectionDialog(state: MobileState, controller: MobileController, s
                 InlineHelm(secondary, Modifier.size(50.dp), spinning = pending)
                 Text(when {
                     state.restoring -> "Restoring your conversation"
-                    state.connecting && !state.waitingToReconnect -> state.connectionLabel
-                    state.connecting -> "Connecting to your daemon"
+                    state.connecting -> state.connectionLabel
                     else -> "Connection lost"
                 }, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
                 if (!pending) {
@@ -287,10 +286,6 @@ private fun ConnectionDialog(state: MobileState, controller: MobileController, s
                     OutlinedButton(onClick = { controller.dismissConnectionError(); select() },
                         modifier = Modifier.fillMaxWidth(), shape = CompactShape) { Text("Select or add a daemon") }
                 } else if (state.connecting) {
-                    if (state.waitingToReconnect) {
-                        Text(state.connectionLabel, color = secondary)
-                        Button(onClick = controller::retry, modifier = Modifier.fillMaxWidth(), shape = CompactShape) { Text("Retry now") }
-                    }
                     TextButton(onClick = controller::cancelConnect) { Text("Cancel") }
                 }
             }

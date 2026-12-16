@@ -48,6 +48,7 @@ public:
     void closeExecutions();
     void onExecutionsDrained(std::function<void()> callback) { drained = std::move(callback); }
     std::shared_ptr<Integration> sessionExecution(const std::string& sessionId, const Integration* exclude) const;
+    std::shared_ptr<Integration> familyExecution(const std::string& family, const Integration* exclude) const;
     bool isLoading(const std::string& sessionId) const { return loading.contains(sessionId); }
     std::shared_ptr<Attachment> claimAttachment(const std::string& sessionId,
         const std::shared_ptr<Attachment>& current = {}, const std::string& integrationKind = "unknown");

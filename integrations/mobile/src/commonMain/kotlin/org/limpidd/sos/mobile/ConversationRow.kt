@@ -200,7 +200,7 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
     val status = listOfNotNull(if (elsewhere) "Open in ${activity.str("openedBy")}" else null,
         waiting ?: when { working -> "Working"; unseen -> "Finished while away"; else -> null }).joinToString(" · ")
     val canOpen = !saving && (!elsewhere || shared)
-    val canEdit = !saving && !elsewhere && !working && waiting == null
+    val canEdit = !saving && !elsewhere
     // Don't create an animated popup for every row when scrolling. Keep it through dismissal.
     var menu by remember(item.str("id"), canEdit) { mutableStateOf<Boolean?>(null) }
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant

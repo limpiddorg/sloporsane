@@ -1498,7 +1498,7 @@ so a late preview cannot replace the current selection's text.
 The last user message is located through a disposable persistent index; preview
 may create or repair that index, but never truncates the authoritative journal.
 
-Rename the current idle Discussion or a closed Discussion without attaching:
+Rename the current Discussion or a detached Discussion, even during execution:
 
 ```json
 {"type":"session.rename","requestId":"rename-1","sessionId":"32-character-hex-id","title":"My chat"}
@@ -1515,9 +1515,13 @@ Delete a saved Discussion after explicit client confirmation:
 
 Response: `session.deleted` with `sessionId`. The daemon removes the Discussion
 and its linked implementation histories, not independent forks or worktrees.
-It refuses open, loading or busy sessions and direct deletion of a child branch.
-For the current idle conversation, clients first wait for `session.reset` from
-`session.new`. A failed deletion does not automatically reattach the session.
+It refuses open or loading sessions and direct deletion of a child branch.
+For the current conversation, clients first wait for `session.reset` from
+`session.new`. By default, busy sessions are refused. After confirming that
+running work will stop, clients can include `"stopRunning":true` to cancel a
+detached execution and wait for it to finish saving before deletion. Another
+attached client still prevents deletion. A failed deletion does not automatically
+reattach the session.
 
 Attach to an existing session, cancelling and saving an active principal if needed:
 

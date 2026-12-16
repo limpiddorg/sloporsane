@@ -46,6 +46,7 @@ struct IntegrationRequest {
     bool historyAll = false;
     bool implementationSummaries = false;
     bool watchSessions = false;
+    bool stopRunning = false;
     std::string integrationKind = "unknown";
     std::uint64_t detailGeneration = 0;
     std::int64_t detailBoundary = 0;

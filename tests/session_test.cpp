@@ -589,6 +589,8 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
             EXPECT_TRUE(event.at("activity").at(other).at("working"));
             break;
         }
+        co_await local.send({{"type", "session.delete"}, {"sessionId", other}, {"stopRunning", true}});
+        EXPECT_EQ((co_await receiveWebEvent(local)).at("type"), "request.failed");
         co_await remote.send({{"type", "integration.close"}});
         while (co_await remote.receive()) {}
         co_await activityEvent(other, nullptr, true);
@@ -6938,16 +6940,51 @@ TEST_F(SessionTest, NewAndAttachLetTheDetachedPrincipalFinish) {
             const auto listed = co_await receiveEvent(client);
             EXPECT_EQ(listed.at("activity").at(original).at("openedBy"), nullptr);
             EXPECT_TRUE(listed.at("activity").at(original).at("working"));
+            co_await client.send({{"type", "session.rename"}, {"sessionId", original}, {"title", "Background"}});
+            EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.renamed");
             release.set_value();
             co_await client.send({{"type", "integration.close"}});
         }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500));
         SessionJournal journal(directory / "sessions" / original);
+        EXPECT_EQ(journal.info()->title, "Background");
         EXPECT_NE(json(journal.readAll()).dump().find("Completed in the background"), std::string::npos);
         const auto messages = journal.readAll();
         EXPECT_EQ(std::count_if(messages.begin(), messages.end(), [](const Message& message) {
             return message.role == MessageRole::USER && json(message).dump().find("Detached follow-up") != std::string::npos;
         }), 1);
     }
+}
+
+TEST_F(SessionTest, RunningConversationCanBeRenamedAndExplicitlyStoppedForDeletion) {
+    provider->waitForCancellation = true;
+    auto entered = provider->entered.get_future();
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "message.send"}, {"text", "Work"}, {"workspace", directory.string()}});
+        const auto id = (co_await receiveEvent(client)).at("session").at("id").get<std::string>();
+        co_await awaitFuture(entered);
+        co_await client.send({{"type", "session.rename"}, {"requestId", "rename"}, {"sessionId", id}, {"title", "Running"}});
+        for (;;) {
+            const auto event = co_await receiveEvent(client);
+            if (event.value("requestId", "") != "rename") continue;
+            EXPECT_EQ(event.at("type"), "session.renamed");
+            break;
+        }
+        co_await client.send({{"type", "session.new"}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.reset");
+        co_await client.send({{"type", "session.delete"}, {"sessionId", id}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "request.failed");
+        co_await client.send({{"type", "session.list"}});
+        const auto listed = co_await receiveEvent(client);
+        EXPECT_TRUE(listed.at("activity").at(id).at("working"));
+        EXPECT_EQ(listed.at("sessions").at(0).at("title"), "Running");
+        co_await client.send({{"type", "session.delete"}, {"sessionId", id}, {"stopRunning", true}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.deleted");
+        EXPECT_FALSE(fs::exists(directory / "sessions" / id));
+        co_await client.send({{"type", "integration.close"}});
+    });
 }
 
 TEST_F(SessionTest, SettingsAndProviderConnectionAreAvailableWhilePrincipalRuns) {

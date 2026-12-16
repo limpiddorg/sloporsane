@@ -176,6 +176,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("title").get_to(request.text);
     } else if (request.type == "session.attach" || request.type == "session.preview" || request.type == "session.delete") {
         json.at("sessionId").get_to(request.sessionId);
+        if (request.type == "session.delete") request.stopRunning = json.value("stopRunning", false);
     } else if (request.type == "session.fork" || request.type == "session.undo") {
         request.anchor = json.value("anchor", "");
         if (request.type == "session.fork" || json.contains("anchor")) {

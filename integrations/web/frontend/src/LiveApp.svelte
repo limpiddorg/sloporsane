@@ -413,9 +413,9 @@
     void request('session.rename', { sessionId: renameId, title });
   }
   async function deleteSession(id: string, title: string) {
-    if (!await confirmAction(`Permanently delete “${title || 'Untitled session'}” and its implementation history? Project files will be kept.`)) return;
+    if (!await confirmAction(`Permanently delete “${title || 'Untitled session'}” and its implementation history? Any running work in this conversation will stop. Project files will be kept.`)) return;
     if (id === (live.info.discussion_id || live.session?.id) && !await navigate(null)) return;
-    await request('session.delete', { sessionId: id });
+    await request('session.delete', { sessionId: id, stopRunning: true });
   }
   async function send() {
     if (modeChange) {
@@ -842,7 +842,7 @@
             aria-label={`Pin session: ${title}`} aria-pressed={pinned}
             onclick={() => togglePin(session.id)}><Icon name="pin" size="sm" /></button>
           <IconMenu class="more-session" label={`More actions: ${title}`} title={status || 'More actions'} align="end"
-            disabled={!ready || readingFiles || openElsewhere || active} items={[
+            disabled={!ready || readingFiles || openElsewhere} items={[
               { label: 'Rename', icon: 'pencil', onselect: () => editTitle(session.id, session.title ?? '') },
               { label: 'Delete', icon: 'trash', danger: true, onselect: () => deleteSession(session.id, session.title) },
             ]}><Icon name="more" /></IconMenu>

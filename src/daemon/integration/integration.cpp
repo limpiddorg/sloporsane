@@ -445,6 +445,19 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
             {"sessionId", request.sessionId}, {"title", title}};
     }
     if (request.type == "session.delete") {
+        if (request.stopRunning) {
+            auto target = registry.familyExecution(request.sessionId, this);
+            if (target && target->peers.empty()) {
+                // Only the detached owner can drain its worker events and finish saving the journal.
+                target->close();
+                asio::steady_timer timer(io);
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+                while (target->session && std::chrono::steady_clock::now() < deadline) {
+                    timer.expires_after(std::chrono::milliseconds(5));
+                    co_await timer.async_wait(asio::use_awaitable);
+                }
+            }
+        }
         registry.deleteSession(request.sessionId);
         co_return json{{"type", "session.deleted"}, {"requestId", request.requestId}, {"sessionId", request.sessionId}};
     }

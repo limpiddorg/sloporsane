@@ -121,7 +121,7 @@ class MobileUiTest {
     }
 
     @Test
-    fun settingsShowCurrentValuesButRequireAnIdleConnection() {
+    fun settingsAreAccessibleDuringExecutionButNotOfflineOrWhileLoading() {
         val info = obj("configuration_workspace" to "/repo/studio", "workspace" to "/repo/checkout",
             "permission_mode" to "auto", "permission_confidence" to 85, "permission_check_version" to 1,
             "provider" to "openai", "model" to "example-model")
@@ -133,8 +133,13 @@ class MobileUiTest {
         for (page in listOf(Screen.MCPS, Screen.PERMISSIONS, Screen.PROVIDERS)) {
             compose.onNodeWithText(page.title).assertIsNotEnabled()
         }
-        compose.runOnIdle { state.value = state.value.copy(connected = true, work = Work.RUNNING) }
+        compose.runOnIdle { state.value = state.value.copy(connected = true, historyBusy = true) }
         compose.onNodeWithText("Permissions").assertIsNotEnabled()
+        compose.runOnIdle { state.value = state.value.copy(historyBusy = false, work = Work.RUNNING) }
+        for (page in listOf(Screen.MCPS, Screen.PERMISSIONS, Screen.PROVIDERS)) {
+            compose.onNodeWithText(page.title).performClick()
+            compose.runOnIdle { assertEquals(page, opened) }
+        }
         compose.runOnIdle { state.value = state.value.copy(work = Work.IDLE) }
         compose.onNodeWithText("Tools for studio").assertIsDisplayed()
         compose.onNodeWithText("OpenAI · example-model").assertIsDisplayed()

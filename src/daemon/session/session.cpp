@@ -166,7 +166,6 @@ asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& work
 }
 void Session::rename(const std::string& title) {
     if (!state.info.discussionId.empty()) throw std::logic_error("Rename the parent discussion instead");
-    if (executing) throw std::logic_error("Wait for execution before renaming this session");
     auto info = state.info;
     info.title = title;
     journal->save({}, info);

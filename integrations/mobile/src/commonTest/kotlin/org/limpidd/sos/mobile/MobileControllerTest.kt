@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
@@ -155,7 +156,7 @@ class MobileControllerTest {
             assertEquals(1, attempts)
             controller.foreground(false)
             first.drop()
-            runCurrent()
+            advanceTimeBy(1_000)
             assertFalse(controller.state.value.connected)
             assertEquals(2, attempts)
             controller.foreground(true)
@@ -197,8 +198,9 @@ class MobileControllerTest {
             controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
             runCurrent()
             first.drop()
-            runCurrent()
+            advanceTimeBy(1_000)
             assertTrue(controller.state.value.waitingToReconnect)
+            assertEquals("Temporary outage", controller.state.value.connectionError)
             next.emit("daemon.ready", "protocolVersion" to 7, "info" to emptyRecord)
             controller.foreground(false)
             controller.foreground(true)
@@ -211,6 +213,38 @@ class MobileControllerTest {
             controller.disconnect().join()
             controller.close()
         }
+    }
+
+    @Test
+    fun temporaryOutageRetriesPastTenAttemptsWithoutACounter() = runTest {
+        val first = TestWire()
+        val resumed = TestWire()
+        val attempts = mutableListOf<Long>()
+        val controller = MobileController(MemoryStorage(), dispatcher = StandardTestDispatcher(testScheduler), dial = { _, _ ->
+            attempts += testScheduler.currentTime
+            when (attempts.size) {
+                1 -> first
+                13 -> resumed
+                else -> throw ConnectionFailure("Temporary outage")
+            }
+        })
+        try {
+            first.emit("daemon.ready", "protocolVersion" to 7, "info" to emptyRecord)
+            resumed.emit("daemon.ready", "protocolVersion" to 7, "info" to emptyRecord)
+            controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+            runCurrent()
+            first.drop()
+            runCurrent()
+            assertEquals("Connecting to your daemon", controller.state.value.connectionLabel)
+            advanceTimeBy(360_000)
+            assertTrue(controller.state.value.connected)
+            assertEquals("", controller.state.value.connectionError)
+            assertEquals(13, attempts.size)
+            attempts.zipWithNext().forEachIndexed { index, (previous, next) ->
+                val ceiling = minOf(30_000L, 1_000L shl index)
+                assertTrue(next - previous in ceiling / 2 until ceiling)
+            }
+        } finally { controller.close() }
     }
 
     @Test
@@ -250,7 +284,7 @@ class MobileControllerTest {
     fun failedReconnectionUsesRecoveryInsteadOfTheErrorBanner() = runTest {
         withController { controller, (first) ->
             first.drop()
-            runCurrent()
+            advanceTimeBy(1_000)
             assertEquals("Test daemon unavailable", controller.state.value.connectionError)
             assertEquals("", controller.state.value.failure)
             controller.dismissConnectionError()
@@ -544,7 +578,7 @@ class MobileControllerTest {
             controller.submit()
             controller.editDraft("Next draft")
             first.drop()
-            runCurrent()
+            advanceTimeBy(1_000)
             val attach = second.take("session.attach")
             assertEquals("s1", attach.str("sessionId"))
             assertFalse(controller.state.value.canCompose)
@@ -589,7 +623,7 @@ class MobileControllerTest {
             assertEquals("", controller.state.value.sessionId)
             assertEquals("First message", controller.state.value.unconfirmed?.text)
             first.drop()
-            runCurrent()
+            advanceTimeBy(1_000)
             val attach = second.take("session.attach")
             assertEquals("s1", attach.str("sessionId"))
             second.history(attach, session("s1"), listOf(textRecord("m1", "user", sent.str("text"))))
@@ -609,6 +643,7 @@ class MobileControllerTest {
             first.failNextWrite = true
             firstMessage(controller, first)
             assertTrue(first.closed)
+            advanceTimeBy(1_000)
             assertTrue(controller.state.value.connected)
             assertEquals("First message", controller.state.value.draft.text)
             assertTrue(controller.state.value.uncertainSend)
@@ -697,7 +732,7 @@ class MobileControllerTest {
             connectSession(controller, first)
             controller.editDraft("Only for the original workspace")
             first.drop()
-            runCurrent()
+            advanceTimeBy(1_000)
             assertTrue(controller.state.value.restoring)
             second.reply(second.take("session.attach"), "request.failed", "error" to "Session is attached elsewhere.")
             runCurrent()
@@ -728,6 +763,36 @@ class MobileControllerTest {
             assertEquals("Only for the original workspace", controller.state.value.draft.text)
             assertNull(controller.state.value.queued)
             second.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun deleteStopsOnlyTheSelectedConversationAfterDetachingIfCurrent() = runTest {
+        withController { controller, (wire) ->
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("s1"), emptyList(), live = obj("executing" to true))
+            runCurrent()
+            wire.finishBtwList()
+            val endpoint = controller.state.value.endpoint
+            for (id in listOf("other", "s1")) {
+                assertTrue(controller.state.value.busy)
+                controller.task { controller.deleteSession(endpoint, id) }
+                runCurrent()
+                if (id == "s1") {
+                    val reset = wire.take("session.new")
+                    wire.assertNoRequest()
+                    wire.reply(reset, "session.reset")
+                    runCurrent()
+                }
+                val delete = wire.take("session.delete")
+                assertEquals(id, delete.str("sessionId"))
+                assertTrue(delete.flag("stopRunning"))
+                wire.reply(delete, "session.deleted", "sessionId" to id)
+                runCurrent()
+            }
+            assertEquals("", controller.state.value.sessionId)
+            assertFalse(controller.state.value.busy)
         }
     }
 
