@@ -1269,6 +1269,44 @@ Sane restrictions override them. A once-approved external directory is reused
 only within that same tool call. Approval state is not restored from conversation
 history, unlike the explicit manual session grants above. Bash analysis uses Tree-sitter and conservative rules, not an OS sandbox.
 
+### Walkthrough
+
+Send `type: "walkthrough"` and a `requestId` from an idle discussion at the Git
+root. Results are private replies (`walkthrough.result` with the same request ID,
+or `request.failed`). The command never appends a conversation message.
+
+| `action` | Input | Result |
+| --- | --- | --- |
+| `list` | none | Current `branch`, suggested `target`, `entries` (`id`, `version`, `title`) and optional `resume` (entry plus `base`) for the last updated walkthrough on this branch |
+| `history` | Optional `query` (literal message search or commit hash); `offset` and previous `head` as `base` for more results | Up to 30 reachable `commits` (`hash`, `date`, `subject`), `head`, `more` |
+| `preview` | Same range as `generate`, or `id` and latest `version` as for `update` | `preview` with `base`, `subject`, cumulative `commits`, `files`, `added`, `removed`, `unchanged` and `confirmation` |
+| `generate` | `scope`: `branch` with target `base`, `since` with starting `base`, or `local` | `document` at version 1 |
+| `open` | numeric `id`, optional numeric `version` (latest by default) | Saved `document`, without calling the provider |
+| `update` | numeric `id`, latest `version`, optional confirmed starting commit `base` | New `document`, or the existing one with `unchanged: true` |
+
+`history` and `preview` do not invoke a provider or save a revision. Repeat the
+preview request with `action` changed to `generate` or `update` and echo its
+`confirmation`. A changed branch, HEAD, base or local tree invalidates the
+preview. For Continue, omit `base` unless explicitly reconfirming the starting
+commit after a history change. Detached HEAD has no automatic suggestion.
+
+The repository key is the canonical common Git directory. Linked worktrees
+share versions; separate clones do not. `document` contains `id`, `version`,
+`branch`, `head`, `base`, snapshot `tree`, `files` (path to patch), `truncated`
+and `content` (title, overview, how, blocks, insights, decisions). Treat these
+as untrusted data. Render with the client's bundled reader, not remote scripts.
+PNG and JPEG previews are embedded from the snapshot with a combined 512 KiB
+budget. The Git comparison limit is 600 KiB. The reader indicates when the
+model saw only a prefix of a diff; the saved full patch is unaffected.
+
+The daemon keeps `walkthrough.sqlite` in the session storage directory and
+pins trees in private snapshot storage. It observes authorized tool mutations,
+including before/after differences for shell commands, independently of undo.
+Generation sends the selected provider the changes, bounded code excerpts and
+matching request context across sessions, not the current chat history. Broken
+or ambiguous fingerprint chains are skipped. Neither `list` nor `open` requires
+an active provider. No additional HTTP listener or public link is created.
+
 ### Conversation recap
 
 `{"type":"session.recap","requestId":"recap-1"}` requires an attached, idle

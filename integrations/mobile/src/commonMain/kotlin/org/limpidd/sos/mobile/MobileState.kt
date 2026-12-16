@@ -176,7 +176,7 @@ internal data class MobileState(
         unconfirmed == null && threads.values.none { it.branch.str("status") == "running" }
 }
 
-internal val nativeCommands = setOf("/daemon", "/new", "/resume", "/connect", "/model", "/permissions", "/mcps", "/worktree", "/btw", "/recap", "/compact", "/undo", "/redo", "/about")
+internal val nativeCommands = setOf("/daemon", "/new", "/resume", "/connect", "/model", "/permissions", "/mcps", "/worktree", "/walkthrough", "/btw", "/recap", "/compact", "/undo", "/redo", "/about")
 
 internal fun skillChain(text: String, catalog: List<Record>): List<Record> {
     val leading = leadingSkills(text, catalog)

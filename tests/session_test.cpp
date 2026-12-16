@@ -5713,6 +5713,38 @@ TEST_F(SessionTest, RecapsPersistAtMultipleHistoryPositionsButNeverReachAgentOrC
     EXPECT_TRUE(session->getHistory()[3].recap);
 }
 
+TEST_F(SessionTest, WalkthroughUsesIsolatedProviderAndReturnsSavedRevisionOverTransport) {
+    prepareImplementationRepository();
+    std::ofstream(directory / "feature") << "new result\n";
+    auto summary = std::make_shared<ProviderState>();
+    summary->responseText = R"({"title":"Feature","overview":"New result","how":"Constant","blocks":[],"decisions":[],"insights":[]})";
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "message.send"}, {"text", "Unrelated private message"}, {"workspace", directory.string()}});
+        while ((co_await receiveEvent(client)).at("type") != "execution.completed") {}
+        co_await client.send({{"type", "walkthrough"}, {"action", "history"}, {"offset", 0}});
+        const auto history = co_await receiveEvent(client);
+        const auto base = history.at("commits").at(0).at("hash");
+        co_await client.send({{"type", "walkthrough"}, {"action", "preview"}, {"scope", "since"}, {"base", base}});
+        const auto preview = co_await receiveEvent(client);
+        EXPECT_TRUE(summary->inputs.empty());
+        co_await client.send({{"type", "walkthrough"}, {"requestId", "create"}, {"action", "generate"},
+                              {"scope", "since"}, {"base", base}, {"confirmation", preview.at("preview").at("confirmation")}});
+        const auto created = co_await receiveEvent(client);
+        EXPECT_EQ(created.at("type"), "walkthrough.result") << created.dump();
+        EXPECT_EQ(created.at("requestId"), "create");
+        EXPECT_EQ(summary->toolCount, 0);
+        EXPECT_EQ(summary->inputs.size(), 1);
+        EXPECT_FALSE(summary->inputs.at(0).dump().contains("Unrelated private message"));
+        EXPECT_EQ(provider->inputs.size(), 1);
+        co_await client.send({{"type", "walkthrough"}, {"action", "open"}, {"id", 1}, {"version", 1}});
+        const auto opened = co_await receiveEvent(client);
+        EXPECT_EQ(opened.at("document"), created.at("document"));
+        EXPECT_EQ(summary->inputs.size(), 1);
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, [summary](const SessionInfo&) { return std::make_unique<TestProvider>(summary); }, std::chrono::seconds(10));
+}
+
 TEST_F(SessionTest, IntegrationRecapIsPersistedAndDoesNotContinueTheAgent) {
     auto summary = std::make_shared<ProviderState>();
     summary->responseText = "UNIQUE USER RECAP";

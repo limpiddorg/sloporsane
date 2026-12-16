@@ -1,7 +1,7 @@
 import type { Payload } from './daemon';
 
 // Native commands must never accidentally become ordinary model instructions.
-export const nativeCommands = ['worktree', 'mcps', 'btw', 'compact', 'connect', 'daemon', 'model', 'new', 'permissions', 'recap', 'resume', 'undo', 'redo'];
+export const nativeCommands = ['worktree', 'walkthrough', 'mcps', 'btw', 'compact', 'connect', 'daemon', 'model', 'new', 'permissions', 'recap', 'resume', 'undo', 'redo'];
 export const localCommands = nativeCommands;
 export function commandSuggestions(text: string, info: Payload, review = false) {
   if (!/^\s*\/[^\s]*$/.test(text)) return [];

@@ -68,6 +68,7 @@ from .tool_view import ReadView, ToolView
 from .turn_activity import ActivityToggle, TurnActivity
 from .resume_screen import RenameSessionScreen, ResumeScreen
 from .worktree_screen import WorktreeScreen
+from .walkthrough_screen import WalkthroughScreen
 from .worktree_delete_screen import DeleteScreen
 from .workspace_path import WorkspacePath
 from .terminal_identity import resolve_terminal_identity
@@ -332,6 +333,7 @@ class SosApp(App[None]):
         self.mcps_requests: dict[str, McpsScreen] = {}
         self.worktree_screen: WorktreeScreen | None = None
         self.worktree_requests: dict[str, WorktreeScreen] = {}
+        self.walkthrough_requests: dict[str, WalkthroughScreen] = {}
         self.model_requests: dict[str, ModelScreen] = {}
         self.permissions_screen: PermissionsScreen | None = None
         self.permissions_requests: dict[str, PermissionsScreen] = {}
@@ -626,7 +628,7 @@ class SosApp(App[None]):
         self.query_one(ImplementationWorkspace).toggle_diff_explanation()
 
     def action_tab_key(self, direction: int = 1) -> None:
-        if isinstance(self.screen, DaemonScreen) or self.implementation.discussion_preview:
+        if isinstance(self.screen, (DaemonScreen, WalkthroughScreen)) or self.implementation.discussion_preview:
             self.screen.focus_next() if direction > 0 else self.screen.focus_previous()
             return
         workspace = self.query_one(ImplementationWorkspace)
@@ -868,6 +870,9 @@ class SosApp(App[None]):
             self.screen.action_close()
             return
         if isinstance(self.screen, (DeleteScreen, RenameSessionScreen)):
+            self.screen.action_back()
+            return
+        if isinstance(self.screen, WalkthroughScreen):
             self.screen.action_back()
             return
         if self.worktree_screen is not None:
@@ -1727,6 +1732,11 @@ class SosApp(App[None]):
                     self.queued_ready = self.queued_message is not None
                     self.dispatch_queued_message()
                 return
+        walkthrough = self.walkthrough_requests.pop(event.get("requestId", ""), None)
+        if walkthrough is not None:
+            if self.screen is walkthrough:
+                walkthrough.receive(event)
+            return
         worktree_screen = self.worktree_requests.pop(event.get("requestId", ""), None)
         if worktree_screen is not None:
             if kind == "worktree.deleted" and event.get("info"):
@@ -2233,6 +2243,10 @@ class SosApp(App[None]):
             self.live_restore_events = None
             self.resume_requests.clear()
             self.worktree_requests.clear()
+            for screen in self.walkthrough_requests.values():
+                if self.screen is screen:
+                    screen.receive({"error": "Daemon disconnected"})
+            self.walkthrough_requests.clear()
             self.compaction_request = None
             self.clear_running_compaction()
             self.recap_request = None
@@ -2350,6 +2364,13 @@ class SosApp(App[None]):
                 self.handle_event({"type": "request.failed", "requestId": self.compaction_request, "error": str(error)})
             return
         if await self.open_settings_command(command, entry):
+            return
+        if command == "/walkthrough":
+            if self.busy or self.walkthrough_requests:
+                await self.show_input_error("Wait for the current operation to finish before using /walkthrough.", warning=True)
+                return
+            entry.text = ""
+            await self.push_screen(WalkthroughScreen())
             return
         if command == "/worktree":
             if self.worktree_screen is None:

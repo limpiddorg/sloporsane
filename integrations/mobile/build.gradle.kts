@@ -9,7 +9,15 @@ plugins {
 
 providers.gradleProperty("sosBuildDir").orNull?.let { layout.buildDirectory.set(file(it)) }
 
-compose.resources { packageOfResClass = "org.limpidd.sos.mobile.resources" }
+val walkthroughResources = tasks.register<Sync>("walkthroughResources") {
+    from("src/commonMain/composeResources")
+    from("../web/frontend/src/walkthrough/viewer.js") { into("files") }
+    into(layout.buildDirectory.dir("walkthroughResources"))
+}
+compose.resources {
+    packageOfResClass = "org.limpidd.sos.mobile.resources"
+    customDirectory("commonMain", layout.dir(walkthroughResources.map { it.destinationDir }))
+}
 
 kotlin {
     androidTarget { compilerOptions.jvmTarget.set(JvmTarget.JVM_17) }

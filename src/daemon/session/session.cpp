@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "../walkthrough/walkthrough.hpp"
 #include "subsessions.hpp"
 #include "../prompts.hpp"
 #include "../transport/await_future.hpp"
@@ -858,6 +859,8 @@ std::vector<Message> Session::subsessionHistory(const std::string& turn, const s
 }
 
 void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId) {
+    state.discussionAgent->setMutationObserver(constructionTurn || state.info.mode == ExecutionMode::SLOP
+        ? walkthrough::observe(directory.parent_path(), state.info, userId) : MutationObserver{});
     if (factory && permissionHandler && state.info.discussionId.empty() && !userId.empty()) {
         subsessions = std::make_shared<TurnSubsessions>(directory, state.info, userId, factory,
             permissionHandler, eventHandler, *state.discussionAgent);
