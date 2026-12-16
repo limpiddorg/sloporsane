@@ -97,7 +97,7 @@ internal fun ConnectionEditor(endpoint: Endpoint, state: MobileState, controller
             Button(onClick = ::submit, enabled = !busy && complete,
                 colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink)) {
                 if (busy) {
-                    InlineHelm(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(18.dp), spinning = true)
+                    LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                 }
                 Text(when {
@@ -227,9 +227,8 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             try { action(); if (!watch) revision++ } finally { saving = false }
         }
     }
-    val canStartNew = !state.busy && !state.historyBusy && if (state.connected) {
-        state.canCompose || state.unavailableSession.isNotEmpty()
-    } else state.sessionId.isEmpty() && state.unavailableSession.isEmpty()
+    val offlineHome = !state.connected && !state.busy && !state.historyBusy &&
+        state.sessionId.isEmpty() && state.unavailableSession.isEmpty()
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Image(painterResource(Res.drawable.logomark_white), contentDescription = "SOS",
@@ -242,7 +241,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         }
         DaemonSelector(state, controller, open && showDaemons, expandDaemons, connected)
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-        TextButton(onClick = fresh, modifier = Modifier.fillMaxWidth(), enabled = canStartNew && !saving,
+        TextButton(onClick = fresh, modifier = Modifier.fillMaxWidth(), enabled = (state.canStartNew || offlineHome) && !saving,
             shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
             NewChatIcon()
             Text("New chat", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
@@ -311,7 +310,10 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             "This permanently deletes the conversation and its implementation history from the daemon.", "Delete", { deleting = null }) {
             val id = item.str("id")
             change {
-                if (state.discussionId == id) controller.freshSession()
+                if (state.discussionId == id) {
+                    check(!controller.state.value.busy) { "Wait for the current work to finish before deleting this conversation." }
+                    controller.freshSession()
+                }
                 check(controller.state.value.endpoint == state.endpoint) { "Daemon changed. Try again." }
                 controller.ask("session.delete", "sessionId" to id)
                 controller.setPinned(state.endpoint, id, false)

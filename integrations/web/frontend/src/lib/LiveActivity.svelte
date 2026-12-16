@@ -3,7 +3,7 @@
   import SafeContent from './SafeContent.svelte';
   import Disclosure from './ui/Disclosure.svelte';
   import ActivityIndicators from './ui/ActivityIndicators.svelte';
-  import InlineHelm from './ui/InlineHelm.svelte';
+  import LoadingBuoy from './ui/LoadingBuoy.svelte';
   import ExecutionTiming from './ExecutionTiming.svelte';
   import ToolDetails from './LiveToolDetails.svelte';
   import ToolTitle from './LiveToolTitle.svelte';
@@ -81,7 +81,7 @@
 
 <Disclosure class="live-activity" {open} {onchange}>
   {#snippet title()}
-    <span class="activity-label">Activity</span>{#if active}<InlineHelm />{:else}{' '}{/if}<span class="activity-markers">
+    <span class="activity-label">Activity</span>{#if active}<LoadingBuoy />{:else}{' '}{/if}<span class="activity-markers">
       <ActivityIndicators kinds={activityKinds(items.map(({ item }) => item), sources.flatMap(({ record }) => record.kinds ?? []))} />
       <span class="step-separator">·</span>
     </span>

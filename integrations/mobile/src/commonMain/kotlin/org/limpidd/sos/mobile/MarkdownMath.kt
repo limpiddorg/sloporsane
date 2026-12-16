@@ -73,10 +73,11 @@ private fun Formula.typeset(size: Float): MathItem? = runCatching {
 }.getOrNull()
 
 @Composable
-internal fun MarkdownText(text: String, style: TextStyle = LocalTextStyle.current, color: Color = LocalContentColor.current) {
+internal fun MarkdownText(text: String, openImage: ((String) -> Unit)?, style: TextStyle = LocalTextStyle.current,
+                          color: Color = LocalContentColor.current) {
     val math = remember(text) { if ('$' in text || '\\' in text) formulas(text) else emptyList() }
     if (math.isEmpty()) {
-        Text(remember(text) { inlineText(text) }, color = color, style = style)
+        Text(remember(text, openImage) { inlineText(text, openImage) }, color = color, style = style)
         return
     }
     val density = LocalDensity.current
@@ -85,18 +86,18 @@ internal fun MarkdownText(text: String, style: TextStyle = LocalTextStyle.curren
         math.map { it.typeset(size) }
     }
     // Keep the original source for selection, accessibility and failed parses.
-    val annotated = remember(text, math) {
+    val annotated = remember(text, math, openImage) {
         buildAnnotatedString {
             var start = 0
             math.forEachIndexed { index, formula ->
-                append(inlineText(text.substring(start, formula.range.first)))
+                append(inlineText(text.substring(start, formula.range.first), openImage))
                 if (formula.display && length > 0 && text[formula.range.first - 1] != '\n') append('\n')
                 // A Compose placeholder cannot span paragraph boundaries.
                 appendInlineContent(index.toString(), text.substring(formula.range).replace('\n', ' '))
                 start = formula.range.last + 1
                 if (formula.display && start < text.length && text[start] != '\n') append('\n')
             }
-            append(inlineText(text.substring(start)))
+            append(inlineText(text.substring(start), openImage))
         }
     }
     BoxWithConstraints {

@@ -38,6 +38,9 @@ kotlin {
             implementation("io.github.darriousliu:katex-core:0.3.1")
         }
         androidMain.dependencies {
+            implementation("io.coil-kt:coil-compose:2.7.0")
+            implementation("io.coil-kt:coil-svg:2.7.0")
+            implementation("io.coil-kt:coil-gif:2.7.0")
             implementation("androidx.activity:activity-compose:1.10.1")
             implementation("io.ktor:ktor-client-okhttp:3.1.3")
         }
