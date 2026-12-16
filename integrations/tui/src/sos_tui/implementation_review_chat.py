@@ -15,8 +15,9 @@ from .user_message import UserMessage
 
 class ImplementationReviewChat(StableScroll):
     DEFAULT_CSS = "ImplementationReviewChat .review-boundary { height: auto; margin: 1 0; color: $misc-md; }"
-    def __init__(self, **kwargs):
+    def __init__(self, *, subsession=False, **kwargs):
         super().__init__(**kwargs)
+        self.subsession = subsession
         self.running = None
         self.compaction = None
         self.started_at = None
@@ -182,7 +183,9 @@ class ImplementationReviewChat(StableScroll):
                 continue
             if role == "user":
                 text = "\n".join(part["text"] for part in message["content"] if part["type"] == "text")
-                await self.mount(UserMessage(text, "sane"))
+                if self.subsession:
+                    text = f"Parent\n{text}"
+                await self.mount(UserMessage(text, message.get("metadata", {}).get("mode", "sane")))
                 activity, after_text = None, False
             has_activity = any(part["type"] in ("reasoning", "tool_call") for part in message["content"])
             if role in ("user", "assistant") and (activity is None or (after_text and has_activity)):

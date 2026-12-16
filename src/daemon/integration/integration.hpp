@@ -38,6 +38,7 @@ struct IntegrationRequest {
     std::string implementationPace;
     std::string repositoryTree, repositoryPath;
     std::uint64_t fileOffset = 0;
+    std::size_t subsessionOffset = 0;
     std::optional<std::size_t> reviewHunk;
     std::string reviewPath;
     std::size_t stepIndex = 0, substepIndex = 0;

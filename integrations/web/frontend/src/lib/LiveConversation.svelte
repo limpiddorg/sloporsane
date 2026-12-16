@@ -3,6 +3,8 @@
   import Button from './Button.svelte';
   import SafeContent from './SafeContent.svelte';
   import LiveActivity from './LiveActivity.svelte';
+  import Subsessions from './Subsessions.svelte';
+  import SubsessionReader from './SubsessionReader.svelte';
   import ExecutionTiming from './ExecutionTiming.svelte';
   import Disclosure from './ui/Disclosure.svelte';
   import InlineHelm from './ui/InlineHelm.svelte';
@@ -16,7 +18,8 @@
   import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
   import type { Mode } from './protocol';
   let { records, info = {}, connection, sessionId, fileKey, onimage, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {} }: {
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {}, child = false }: {
+    child?: boolean;
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
     onimage?: (path: string, trigger: HTMLElement) => void;
     onobjective?: (id: string, branch: string, auto: boolean) => void;
@@ -27,6 +30,9 @@
   } = $props();
   let results = $derived(new Map(records.flatMap(record => record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part] as const))));
   const expandedActivities = new SvelteSet<string>();
+  const expandedSubsessions = new SvelteSet<string>();
+  let reading = $state<{ turn: string; id: string }>();
+  const selected = $derived(records.find(record => record.id === reading?.turn)?.subsessions?.items.find((item: Payload) => item.id === reading?.id));
   const liveModel = $derived(info.execution_model || info.model);
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
   const clockStart = $derived(generating ? startedAt || Date.now() : 0);
@@ -44,6 +50,7 @@
     let headed = false;
     let activeId = '';
     let turnId = '', group = 0;
+    let pending: Payload | undefined;
     let adjacent: ActivitySource[] | undefined;
     const rows = activityRows(records, bundleActivities).flatMap(row => {
       const { record } = row;
@@ -71,10 +78,12 @@
       if (assistant && (message || activity)) activeId = activity ? record.id : '';
       // The persisted summary replaces raw calls with a different record ID.
       // Match the same Activity by its position within the user's turn.
-      if (record.role === 'user') { turnId = record.id; group = 0; }
+      if (record.role === 'user') { turnId = record.id; group = 0; pending = record.subsessions; }
+      const subsessions = activity ? pending : undefined;
+      if (activity) pending = undefined;
       const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
       const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
-      return [{ ...row, mode, heading, activity, message, assistant, sources, activityKey, footer }];
+      return [{ ...row, mode, heading, activity, message, assistant, sources, activityKey, footer, subsessions }];
     });
     const liveFooter = generating && !rows.at(-1)?.footer;
     // Reserve the next inline drawer before its first entry, without a history source.
@@ -82,7 +91,7 @@
       activeId = 'pending:activity';
       rows.push({ record: { id: activeId, role: 'activity', content: [] }, bundled: false,
         mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
-        activityKey: `${sessionId}/turn/${turnId}/${group}` });
+        activityKey: `${sessionId}/turn/${turnId}/${group}`, subsessions: pending });
     }
     return { rows, activeId, mode, liveFooter };
   });
@@ -128,7 +137,7 @@
           {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('outgoing:')}
            <article class="conversation-message" class:user-message={record.role === 'user'} class:has-turn-actions={showActions} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
             {#if !row.assistant || row.heading}<strong>
-              {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}You
+              {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}{child ? 'Parent' : 'You'}
               {:else if record.recap}Conversation Recap
               {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant{/if}
             </strong>{/if}
@@ -152,6 +161,12 @@
           </article>
         {/if}
         {#if row.activity}<LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt} {...expansion} />{/if}
+        {#if row.subsessions?.items.length}
+          {@const turnId = row.subsessions.turn}
+          <Subsessions summary={row.subsessions} open={expandedSubsessions.has(turnId)}
+            onchange={open => open ? expandedSubsessions.add(turnId) : expandedSubsessions.delete(turnId)}
+            onread={id => reading = { turn: turnId, id }} />
+        {/if}
         {#if record.model_call && !row.bundled && record.role !== 'activity'}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}
           <Disclosure class={turn.updated ? 'live-objective updated' : 'live-objective'} title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
@@ -190,6 +205,9 @@
     {@render messageFooter({ model: liveModel, reasoning: liveReasoning }, true)}
   {/if}
 </div>
+{#if reading && selected}
+  <SubsessionReader {connection} {sessionId} turn={reading.turn} item={selected} onback={() => reading = undefined} />
+{/if}
 <style>
   .conversation :global([data-workspace-image]) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
   .conversation :global([data-workspace-image] > svg) { width: var(--icon-sm); height: var(--icon-sm); vertical-align: -0.1em; margin-right: var(--space-2); stroke-width: var(--icon-stroke-width); }

@@ -47,6 +47,11 @@ class ModelFixture:
 
         if 'Generate a short session title' in str(messages[0]['content']):
             response['content'] = 'Mobile audit fixture'
+        elif 'Exercise subsessions' in content and not last_call:
+            tool('create_subsession', {'name': 'Inspector', 'message': 'Inspect the mobile fixture'})
+        elif 'Inspect the mobile fixture' in content:
+            assert 'create_subsession' not in tools
+            response['content'] = 'Inspection complete.'
         elif 'Exercise remembered approval' in content and 'write' in tools:
             if not last_call:
                 tool('write', {'filePath': 'remembered-first.txt', 'content': 'One\n'})

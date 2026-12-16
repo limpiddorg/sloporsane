@@ -38,6 +38,14 @@ public:
     using ToolSource = std::function<std::vector<std::unique_ptr<Tool>>(core::CancellationCheck)>;
     // Installed while idle; invoked on the worker at each generation boundary.
     void setToolSource(ToolSource source);
+    struct Subsessions {
+        virtual ~Subsessions() = default;
+        virtual std::vector<std::unique_ptr<Tool>> tools() = 0;
+        virtual bool pending() const = 0;
+        virtual std::vector<Message> receive(bool wait, const std::function<void()>& check) = 0;
+        virtual void stop() = 0;
+    };
+    void setSubsessions(std::shared_ptr<Subsessions> sessions);
     void setContextLimit(std::optional<std::uint64_t> limit);
     void cancel();
     void setReasoningEffort(std::string effort);
@@ -87,6 +95,7 @@ private:
     std::size_t measuredMessages = 0;
     ContextPreparation prepareContext;
     ToolSource toolSource;
+    std::shared_ptr<Subsessions> subsessions;
     Conversation conversation;
     ToolRegistry tools;
     ToolContext toolContext;

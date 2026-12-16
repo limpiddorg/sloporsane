@@ -653,6 +653,36 @@ Project instructions and catalog snapshots are ordinary persisted system
 messages. Compaction retains the latest exact message per instruction path and
 the latest catalog. No SQLite schema change is needed. See [skills](skills.md).
 
+## Subsessions
+
+In Discussion the parent can call `create_subsession(name, message)`,
+`send_message_to_subsession(id, message)` and `read_subsession(id, last_messages)`.
+Creation and follow-up return an ID without blocking the parent. Up to eight
+delegates can work concurrently. Only the parent has these tools. Each delegate
+has a separate conversation and uses the turn's workspace, model and permission
+policy. A follow-up requires an idle delegate. The parent receives replies
+between generations, not as Activity entries. Ending a generation without
+tools while replies are outstanding waits for a reply and continues the turn.
+Cancelling the parent cancels outstanding work. Reading or closing a reader
+does not affect execution.
+
+`subsessions.updated` carries `sessionId` and a `subsessions` summary. The same
+summary is optional on a history page's user record. `turn` is that user message
+ID, `messages` counts nonempty parent/assistant messages (not tools, reasoning
+or compaction), and `items` contains `id`, `name`, `messages`, `duration_ms`,
+`running` and `revision` per child. Advance running clocks from the received
+duration. The header's `duration_ms` measures the union of active intervals
+in the turn, not the sum of child durations. Do not mount an empty drawer.
+
+`session.subsession` takes the attached `sessionId`, `anchor` (turn), `groupId`
+(child ID) and optional nonnegative `offset` (records already received).
+The normal chunked history transfer has `purpose: "subsession"`. It returns
+the read-only transcript through that turn, including child activity records,
+without changing attachment. `user` denotes the parent. Fetch only while open,
+on first read and on revision changes. The offset counts all received records,
+including tool calls and results, not just the visible text message count.
+There is no client command to message a child.
+
 ## BTW conversations
 
 `btw.send` takes `sessionId`, `requestId`, `text` and an optional `branchId`.

@@ -182,12 +182,17 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
             json.at("sessionId").get_to(request.sessionId);
             if (request.anchor.empty() || request.sessionId.empty()) throw std::invalid_argument("Expected a session and user message anchor");
         }
-    } else if (request.type == "session.history" || request.type == "session.activities" || request.type == "session.activity_detail") {
+    } else if (request.type == "session.history" || request.type == "session.activities" || request.type == "session.activity_detail" || request.type == "session.subsession") {
         json.at("sessionId").get_to(request.sessionId);
         request.direction = json.value("direction", "latest");
         request.anchor = json.value("anchor", "");
         request.clean = json.value("clean", false);
         if (request.type != "session.history") json.at("groupId").get_to(request.groupId);
+        if (request.type == "session.subsession" && json.contains("offset")) {
+            if (!json.at("offset").is_number_unsigned() || json.at("offset") > INT64_MAX)
+                throw std::invalid_argument("Invalid subsession offset");
+            json.at("offset").get_to(request.subsessionOffset);
+        }
         if (request.type == "session.activity_detail") {
             const auto& index = json.at("activityIndex");
             if (!index.is_number_integer() || (!index.is_number_unsigned() && index.get<std::int64_t>() < 0))

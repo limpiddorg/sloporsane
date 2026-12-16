@@ -202,7 +202,7 @@ private fun MessageFooter(metadata: Record) {
 }
 
 @Composable
-internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
+internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, child: Boolean = false, actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
         record.flag("recap") -> Panel { Text("Conversation Recap", color = Lagoon); Markdown(row.text, markdown) }
@@ -212,7 +212,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, actio
             val metadata = record.obj("metadata")
             Column(Modifier.fillMaxWidth().background(Slate, CompactShape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    MessageAuthor("You", row.mode)
+                    MessageAuthor(if (child) "Parent" else "You", row.mode)
                     Spacer(Modifier.weight(1f))
                     actions()
                 }

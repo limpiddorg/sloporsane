@@ -1,0 +1,164 @@
+"""Independent turn drawer and read-only view over the parent's history transport."""
+
+from time import monotonic
+
+from rich.text import Text
+from textual import work
+from textual.containers import Horizontal, Vertical
+from textual.screen import ModalScreen
+from textual.widgets import Button, Static
+
+from .implementation_review_chat import ImplementationReviewChat
+from .manual_approval import CompactActionButton
+from .turn_activity import ActivityToggle, format_duration
+
+
+def metrics(item, delta):
+    duration = item['duration_ms'] + (delta if item['running'] else 0)
+    count = item['messages']
+    return f"{format_duration(duration)} • {count} {'message' if count == 1 else 'messages'}"
+
+
+class SubsessionToggle(ActivityToggle):
+    def render(self):
+        drawer = self.parent
+        summary = drawer.summary
+        count = len(summary['items'])
+        spinner = f" {self.spinner}" if summary['running'] else ''
+        return Text(f"{'▾' if self.expanded else '▸'}{spinner} {count} {'subsession' if count == 1 else 'subsessions'}"
+                    f" • {metrics(summary, drawer.delta())}", no_wrap=True, overflow='ellipsis')
+
+
+class SubsessionDrawer(Vertical):
+    DEFAULT_CSS = """
+    SubsessionDrawer, SubsessionDrawer > Vertical { height: auto; }
+    SubsessionDrawer > SubsessionToggle { height: 1; margin: 0 1 0 3; color: $muted; pointer: pointer; }
+    SubsessionDrawer Horizontal { height: 1; padding: 0 1 0 5; }
+    SubsessionDrawer .sub-name { width: 1fr; height: 1; }
+    SubsessionDrawer .sub-metrics { width: auto; margin: 0 1; color: $muted; }
+    """
+
+    def __init__(self, summary, window, send):
+        super().__init__()
+        self.summary = summary
+        self.window, self.send = window, send
+        self.received = monotonic()
+        self.toggle = SubsessionToggle()
+        self.body = Vertical()
+        self.body.display = False
+        self.rows = {}
+        self.timer = None
+
+    def compose(self):
+        yield self.toggle
+        yield self.body
+
+    def on_mount(self):
+        self.timer = self.set_interval(.2, self.tick, pause=True)
+        self.sync(self.summary)
+
+    def delta(self):
+        return int((monotonic() - self.received) * 1000)
+
+    def sync(self, summary):
+        self.summary = summary
+        self.received = monotonic()
+        if self.timer is None:
+            return
+        if summary['running']:
+            self.timer.resume()
+        else:
+            self.timer.pause()
+        for item in summary['items']:
+            key = item['id']
+            if key not in self.rows:
+                self.rows[key] = Static('', classes='sub-metrics')
+                self.body.mount(Horizontal(Static(Text(item['name'], no_wrap=True, overflow='ellipsis'), classes='sub-name'),
+                                           self.rows[key], CompactActionButton('Read', name=key)))
+        self.tick()
+
+    def tick(self):
+        delta = self.delta()
+        self.toggle.set_spinner(int(monotonic() * 5))
+        self.toggle.refresh()
+        if self.body.display:
+            for item in self.summary['items']:
+                self.rows[item['id']].update(metrics(item, delta))
+
+    def on_activity_toggle_toggled(self, event):
+        event.stop()
+        self.body.display = self.toggle.expanded = not self.toggle.expanded
+        self.tick()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        event.stop()
+        item = next(row for row in self.summary['items'] if row['id'] == event.button.name)
+        self.app.push_screen(SubsessionReader(self.window, self.send, self.summary['turn'], item))
+
+
+class SubsessionReader(ModalScreen):
+    BINDINGS = [('escape', 'back', 'Back')]
+    DEFAULT_CSS = """
+    SubsessionReader { background: $background; padding: 1; }
+    SubsessionReader > Horizontal { height: 2; }
+    SubsessionReader > Horizontal Static { margin-left: 2; height: 1; width: 1fr; }
+    SubsessionReader > ImplementationReviewChat { height: 1fr; }
+    """
+
+    def __init__(self, window, send, turn, item):
+        super().__init__()
+        self.window, self.send = window, send
+        self.turn, self.item = turn, item
+        self.chat = ImplementationReviewChat(subsession=True)
+        self.back = CompactActionButton('Back')
+        self.notice = Static('Loading…', markup=False)
+        self.loading = False
+
+    def compose(self):
+        yield Horizontal(self.back, Static(Text(self.item['name'])))
+        yield self.notice
+        yield self.chat
+
+    def on_mount(self):
+        self.request_load()
+
+    def sync(self, summary):
+        if summary['turn'] != self.turn:
+            return
+        item = next((row for row in summary['items'] if row['id'] == self.item['id']), None)
+        if item and item['revision'] != self.item['revision']:
+            self.item = item
+            self.request_load()
+
+    def request_load(self):
+        if not self.loading:
+            self.loading = True
+            self.load()
+
+    @work
+    async def load(self):
+        try:
+            while self.is_mounted:
+                item = self.item
+                previous = self.chat.rendered_records
+                page = await self.window.request(self.send, type='session.subsession', anchor=self.turn,
+                                                 groupId=item['id'], offset=len(previous))
+                if page['purpose'] != 'subsession' or page['groupId'] != item['id']:
+                    raise ValueError('Mismatched subsession history')
+                self.notice.display = False
+                await self.chat.show_records(previous + page['messages'], item['running'])
+                if item is self.item:
+                    break
+        except (ValueError, OSError) as error:
+            self.notice.update(str(error))
+            self.notice.display = True
+        finally:
+            self.loading = False
+
+    def action_back(self):
+        self.dismiss()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        event.stop()
+        if event.button is self.back:
+            self.action_back()

@@ -61,6 +61,23 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   locked preview, unless another implementation remains active. Historical
   implementation access remains on the old message.
 
+## Subsessions
+
+- Only the principal model can start a subsession, send follow-ups or request
+  its last K text messages. These actions appear in the parent's Activity;
+  incoming replies do not. Deliver replies between generations, never by
+  interrupting the parent.
+- In Discussion, place a separate, initially collapsed drawer below the turn's
+  first Activity only when there are subsessions. Opening one drawer must not
+  toggle the other. Use Activity's helm on the subsession header only while at
+  least one reply is outstanding, never on individual rows.
+- Show live totals such as `3 subsessions • 10s • 18 messages`. Count overlapping
+  work once. Each row has its assigned name, active duration, message count and
+  `Read`. Resume clocks on follow-up; exclude idle time and tool traffic.
+- `Read` opens the live Parent/Assistant conversation with its own Activities,
+  without a composer or cancellation controls. `Back` returns to the parent.
+  Historical readers stop at their parent turn, even after later follow-ups.
+
 ## AI Check
 
 - `/permissions` offers Ask before, AI Check and Danger, independently of Sane/Slop.

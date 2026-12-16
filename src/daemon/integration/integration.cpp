@@ -422,7 +422,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.type.starts_with("implementation.")) co_return co_await handleImplementation(request);
     if (request.type == "session.attach" || request.type == "session.new") co_return co_await attachSession(request);
     if (request.type == "session.fork") co_return co_await forkSession(request);
-    if (request.type == "session.history" || request.type == "session.activities" || request.type == "session.activity_detail") {
+    if (request.type == "session.history" || request.type == "session.activities" || request.type == "session.activity_detail" || request.type == "session.subsession") {
         auto source = session && session->getInfo().id == request.sessionId ? session :
             discussion && discussion->getInfo().id == request.sessionId ? discussion : nullptr;
         if (!source) throw std::invalid_argument("Session is not attached");
@@ -1014,26 +1014,35 @@ asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request
     std::shared_ptr<Session> source, nlohmann::json live, const std::string& navigationWarning) {
     if (!source) source = session;
     auto& history = source->history();
+    const bool child = request.type == "session.subsession";
+    auto messages = child ? source->subsessionHistory(request.anchor, request.groupId, request.subsessionOffset) : std::vector<Message>{};
     const bool detail = request.type == "session.activity_detail";
     const bool activities = request.type == "session.activities" || detail;
-    auto page = activities ? SessionHistoryService::Page{} : history.page(request.direction, request.anchor, request.clean,
+    auto page = activities || child ? SessionHistoryService::Page{} : history.page(request.direction, request.anchor, request.clean,
         source->getInfo().inheritedMessages,
         implementationRun && runSessionId == source->getInfo().id ? implementationRun->planHistoryEnd() : std::nullopt,
         source == session && source->isExecuting() && !implementationExecuting);
     // Resolve invalid groups before starting a transfer.
     auto group = detail ? history.detail(request.groupId, request.activityIndex) :
         activities ? history.activity(request.groupId) : nlohmann::json(nullptr);
-    const auto count = (activities ? std::size_t{1} : page.count) + (draft ? 1 : 0);
+    const auto count = child ? messages.size() : (activities ? std::size_t{1} : page.count) + (draft ? 1 : 0);
     const auto manualStates = source->manualApprovalStates();
     co_await sendHistoryFrame({{"type", "session.attach_started"}, {"requestId", request.requestId},
         {"sessionId", source->getInfo().id}, {"session", source->getInfo()}, {"messageCount", count},
-        {"purpose", draft ? "navigation" : detail ? "activity-detail" : activities ? "activities" : "page"}, {"groupId", request.groupId},
+        {"purpose", child ? "subsession" : draft ? "navigation" : detail ? "activity-detail" : activities ? "activities" : "page"}, {"groupId", request.groupId},
         {"activityIndex", detail ? nlohmann::json(request.activityIndex) : nlohmann::json(nullptr)},
         {"page", {{"first", page.first}, {"last", page.last}, {"hasOlder", page.hasOlder}, {"hasNewer", page.hasNewer},
             {"start", page.start}, {"end", page.end}, {"total", page.total}}},
         {"info", runtimeInfo()}});
     for (std::size_t index = 0; index < count && peer; ++index) {
-        auto record = draft && index == 0 ? nlohmann::json(*draft) : activities ? std::move(group) : page.record(index - (draft ? 1 : 0));
+        auto record = child ? nlohmann::json(messages[index]) : draft && index == 0 ? nlohmann::json(*draft) : activities ? std::move(group) : page.record(index - (draft ? 1 : 0));
+        if (child) {
+            record.erase("images");
+            for (auto& part : record["content"]) part.erase("providerData");
+        } else if (record.value("role", "") == "user") {
+            auto summary = source->subsessionSummary(record.at("id"));
+            if (!summary.is_null()) record["subsessions"] = std::move(summary);
+        }
         if (record.contains("activities")) for (auto& item : record["activities"]) {
             if (!item.contains("result")) continue;
             auto& metadata = item["result"]["metadata"];
@@ -1471,6 +1480,8 @@ asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bo
 
 asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate& update) {
     const auto& event = update.event;
+    if (!event.subsessionTurn.empty()) co_return nlohmann::json{{"type", "subsessions.updated"},
+        {"sessionId", session->getInfo().id}, {"subsessions", session->subsessionSummary(event.subsessionTurn)}};
     nlohmann::json reply;
     try {
         std::optional<Message> outcome;
@@ -1670,7 +1681,7 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
                type != "session.updated" && type != "session.renamed" && type != "permission.requested" &&
                type != "permission.resolved" && type != "permission.dismissed" && type != "question.requested" &&
                type != "bash_prompt.requested" && type != "question.answered" && type != "bash_prompt.answered" &&
-               type != "implementation.updated" && type != "btw.retry" && type != "execution.completed" &&
+               type != "implementation.updated" && type != "subsessions.updated" && type != "btw.retry" && type != "execution.completed" &&
                type != "execution.failed" && type != "execution.cancelled" && type != "execution.retry" &&
                !(type.starts_with("compaction.") && reply.value("automatic", false))) {
         co_return;

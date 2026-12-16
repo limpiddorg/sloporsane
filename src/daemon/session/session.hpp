@@ -9,6 +9,8 @@
 #include <agent-runtime/skills/skill_catalog.hpp>
 #include <asio/awaitable.hpp>
 
+class TurnSubsessions;
+
 class Session {
 public:
     static std::optional<Conversation> compactBeforeGeneration(const CompactionContext& context, Provider& provider,
@@ -19,7 +21,7 @@ public:
         std::string content;
         nlohmann::json metadata = nlohmann::json::object();
     };
-    Session(SessionState state, std::filesystem::path directory);
+    Session(SessionState state, std::filesystem::path directory, SessionAgentFactory factory = {});
     Session(SessionInfo info, std::filesystem::path directory, SessionAgentFactory factory,
         std::shared_ptr<SessionJournal> journal);
 
@@ -50,6 +52,8 @@ public:
     bool agentReady() const;
     asio::awaitable<bool> prepareAgent(core::CancellationCheck cancelled);
     SessionHistoryService& history();
+    nlohmann::json subsessionSummary(const std::string& turn) const;
+    std::vector<Message> subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const;
     bool lastHistoryIsRecap() const;
     bool hasStoredImages() const;
     bool hasActiveImages() const;
@@ -103,7 +107,7 @@ public:
 
 private:
     std::string configureTurnTools(ExecutionMode mode, ImplementationPhase phase);
-    void runAgent(std::chrono::steady_clock::time_point startedAt);
+    void runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId);
     void captureSubmittedPlans(const std::vector<Message>& messages);
     void appendFinalizedPlans();
     void appendSkillCalls(const std::string& userId, const std::vector<LoadedSkill>& skills);
@@ -119,6 +123,7 @@ private:
     void saveCompaction(Message summary);
     void publishInfo() const;
     SessionState state;
+    std::shared_ptr<TurnSubsessions> subsessions;
     std::filesystem::path directory;
     std::shared_ptr<SessionJournal> journal;
     SessionAgentFactory factory;

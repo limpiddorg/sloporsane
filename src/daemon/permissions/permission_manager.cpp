@@ -145,7 +145,7 @@ PermissionAnswer PermissionManager::ask(const ToolPermissionRequest& request, co
     std::unique_lock lock(mutex);
     if (closed) throw core::Cancelled();
     if (workspace.empty()) throw std::logic_error("Integration workspace is not configured");
-    if (request.permission == "tool") callDirectories.clear();
+    if (request.permission == "tool") callDirectories.erase(request.subsession);
     requireAllowed(request);
     if (request.manuallyApproved) {
         std::string id;
@@ -163,10 +163,11 @@ PermissionAnswer PermissionManager::ask(const ToolPermissionRequest& request, co
         throw std::runtime_error("Unknown permission: " + request.permission);
     if (request.permission == "external_directory") {
         const auto path = std::filesystem::weakly_canonical(request.metadata.at("parentDir").get<std::string>());
-        if (contains(workspace, path) || (!executionRoot.empty() && contains(executionRoot, path)) || std::any_of(callDirectories.begin(), callDirectories.end(),
+        const auto& local = callDirectories[request.subsession];
+        if (contains(workspace, path) || (!executionRoot.empty() && contains(executionRoot, path)) || std::any_of(local.begin(), local.end(),
             [&](const auto& root) { return contains(root, path); })) return {};
     }
-    if (!manualActions.empty() && request.metadata.contains("arguments") && request.metadata.contains("working_directory")) {
+    if (request.subsession.empty() && !manualActions.empty() && request.metadata.contains("arguments") && request.metadata.contains("working_directory")) {
         const nlohmann::json action{{"tool", request.toolName}, {"arguments", request.metadata.at("arguments")},
             {"working_directory", request.metadata.at("working_directory")},
             {"workspace", (executionRoot.empty() ? workspace : executionRoot).string()}};
@@ -241,7 +242,7 @@ PermissionAnswer PermissionManager::waitForApproval(const ToolPermissionRequest&
         }
         const auto decision = *pending->answer;
         if (decision == PermissionDecision::YES && request.permission == "external_directory")
-            callDirectories.push_back(std::filesystem::weakly_canonical(request.metadata.at("parentDir").get<std::string>()));
+            callDirectories[request.subsession].push_back(std::filesystem::weakly_canonical(request.metadata.at("parentDir").get<std::string>()));
         if (decision == PermissionDecision::ALWAYS) remember(request);
         pending.reset();
         notify({PermissionEventType::RESOLVED, id, request, decision});

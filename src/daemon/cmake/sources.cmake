@@ -73,6 +73,8 @@ set(DAEMON_SESSION_SOURCES
     snapshots/turn_files.cpp
     session/btw_conversation.hpp
     session/btw_conversation.cpp
+    session/subsessions.hpp
+    session/subsessions.cpp
     integration/integration_btw.cpp
     providers/provider_selection.hpp
     providers/provider_connection.hpp

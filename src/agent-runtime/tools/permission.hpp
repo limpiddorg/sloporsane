@@ -18,6 +18,7 @@ struct ToolPermissionRequest {
     // Set only by the trusted replay tool after resolving a live session grant.
     bool manuallyApproved = false;
     std::optional<double> manualApprovalConfidence;
+    std::string subsession;
 };
 
 enum class PermissionDecision { ALLOW, YES, NO, ALWAYS, AI_ACCEPTED, AI_REFUSED, MANUALLY_APPROVED };

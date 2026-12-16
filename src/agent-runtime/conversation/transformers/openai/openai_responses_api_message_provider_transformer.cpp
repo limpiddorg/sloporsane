@@ -81,7 +81,9 @@ std::vector<nlohmann::json> OpenAiResponsesApiMessageProviderTransformer::toProv
                 requireProvider(value.provider);
                 if (!value.provider) {
                     flushText();
-                    result.emplace_back(openai_responses::InputTextItem{roleName(message.role), value.text});
+                    // Hidden in the parent timeline, but never give delegated output system authority.
+                    const bool delegated = message.role == MessageRole::SYSTEM && message.id.starts_with("subsession_reply_");
+                    result.emplace_back(openai_responses::InputTextItem{delegated ? "assistant" : roleName(message.role), value.text});
                 } else {
                     requireRole(message.role, MessageRole::ASSISTANT);
                     const auto metadata = value.providerData.template get<openai_responses::TextMetadata>();

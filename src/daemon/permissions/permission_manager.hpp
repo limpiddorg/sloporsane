@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <mutex>
+#include <map>
 #include <optional>
 #include <set>
 
@@ -65,7 +66,7 @@ private:
     std::vector<nlohmann::json> manualActions;
     std::uint64_t policyVersion = 0;
     std::vector<std::filesystem::path> directories;
-    std::vector<std::filesystem::path> callDirectories;
+    std::map<std::string, std::vector<std::filesystem::path>> callDirectories;
     bool editsApproved = false;
     std::set<std::string> shellCommands;
     std::set<std::string> mcpTools;

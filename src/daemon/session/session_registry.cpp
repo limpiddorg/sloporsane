@@ -140,7 +140,7 @@ std::shared_ptr<Session> SessionRegistry::create(SessionInfo info) {
                 prompts::executionModeAnnouncement(info.mode)
         }}});
         const auto initial = agent->getMessages();
-        auto session = std::make_shared<Session>(SessionState{info, std::move(agent)}, path);
+        auto session = std::make_shared<Session>(SessionState{info, std::move(agent)}, path, factory);
         session->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, initial, {}, info.context});
         active[info.id] = session;
         publishSessionActivity(true);

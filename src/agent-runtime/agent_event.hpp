@@ -32,6 +32,7 @@ struct AgentEvent {
     std::string errorCode;
     std::optional<GenerationRetryStatus> retry;
     std::size_t compactionAttempt = 0;
+    std::string subsessionTurn;
 
     bool isTerminal() const;
 };

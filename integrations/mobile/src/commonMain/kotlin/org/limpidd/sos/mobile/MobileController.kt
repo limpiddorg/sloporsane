@@ -611,6 +611,13 @@ internal class MobileController(
                 update { it.copy(work = Work.PREPARING) }
             }
             "harness.message_arrived", "provider.message_arrived" -> append(event.items("messages"))
+            "subsessions.updated" -> if (event.str("sessionId") == s.sessionId) update { state ->
+                val summary = event.obj("subsessions")
+                state.copy(records = state.records.map { record ->
+                    if (record.str("role") == "user" && record.str("id") == summary.str("turn"))
+                        JsonObject(record + ("subsessions" to summary)) else record
+                })
+            }
             "execution.retry" -> update { it.copy(retry = event.obj("retry")) }
             "execution.completed", "execution.failed", "execution.cancelled" -> finishWork(event, kind == "execution.completed")
             "recap.started" -> update { it.copy(work = Work.RECAP) }
@@ -957,6 +964,9 @@ internal class MobileController(
                 })
         } finally { update { it.copy(historyBusy = false) } }
     }
+
+    suspend fun subsession(session: String, turn: String, id: String, offset: Int) = history("session.subsession", session,
+        "anchor" to turn, "groupId" to id, "offset" to offset, purpose = "subsession", group = id).messages
 
     suspend fun activity(group: String, index: Int? = null): Record {
         val epoch = s.detailsEpoch
