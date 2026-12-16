@@ -399,14 +399,16 @@ def check_managed_web(alice, bob, session_id):
             assert token_ids == {item['id'] for item in page['tokens']}
         html = browser.get(PORTAL + '/webapp/')[1]
         assert 'name="sos-account"' not in html
+        assert 'data-reconnect="1"' in html
         binding = re.search(r'name="sos-managed" content="([0-9a-f]{64})"', html)[1]
         asset = re.search(r'src="(/assets/[^"\s]+\.js)"', html)[1]
         assert len(browser.get(PORTAL + asset)[1]) > 100
         cookies = '; '.join(f'{item.name}={item.value}' for item in browser.cookies)
         return binding, cookies
 
-    def connect_web(binding, cookies, *, client=None, origin=PORTAL, extra=''):
+    def connect_web(binding, cookies, *, client=None, origin=PORTAL, extra='', protocol=None):
         return websocket_connect(f'{root}?client={client or uuid.uuid4()}&view={binding}{extra}', origin=origin,
+                                 subprotocols=[protocol] if protocol else None,
                                  ssl=alice.context, proxy=None, additional_headers={'Cookie': cookies}, open_timeout=10)
 
     def expect_denied(binding, cookies, **kwargs):
@@ -453,9 +455,23 @@ with socket.create_connection((host, 8444), timeout=5) as raw:
     expect_denied(a_view, a_cookie, origin='https://other.invalid')
     expect_denied(a_view, a_cookie, extra='&worker=other')
     tab = uuid.uuid4()
-    with connect_web(a_view, a_cookie, client=tab) as before_reload:
-        assert json.loads(before_reload.recv(timeout=10))['type'] == 'daemon.ready'
-        before_reload.send('{"type":"integration.close","reason":"unload"}')
+    page = uuid.uuid4()
+    with connect_web(a_view, a_cookie, client=tab, protocol=f'sos.web.{page}.1') as old:
+        assert json.loads(old.recv(timeout=10))['type'] == 'daemon.ready'
+        expect_denied(a_view, a_cookie, client=tab, protocol=f'sos.web.{uuid.uuid4()}.2')
+        expect_denied(a_view, a_cookie, client=tab)
+        assert session_id in sessions(old)
+        with connect_web(a_view, a_cookie, client=tab, protocol=f'sos.web.{page}.2') as resumed:
+            assert resumed.subprotocol == f'sos.web.{page}.2'
+            assert json.loads(resumed.recv(timeout=10))['type'] == 'daemon.ready'
+            try:
+                while True:
+                    old.recv(timeout=10)
+            except ConnectionClosed as error:
+                assert error.rcvd and error.rcvd.code == 1000
+            expect_denied(a_view, a_cookie, client=tab, protocol=f'sos.web.{page}.1')
+            assert session_id in sessions(resumed)
+            resumed.send('{"type":"integration.close","reason":"unload"}')
     with connect_web(b_view, b_cookie) as other, connect_web(a_view, a_cookie, client=tab) as first:
         assert json.loads(first.recv(timeout=10))['type'] == 'daemon.ready'
         assert json.loads(other.recv(timeout=10))['type'] == 'daemon.ready'

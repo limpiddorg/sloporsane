@@ -142,6 +142,12 @@ browser certificate is required. The portal uses the signed-in account to select
 the worker. Logout and session expiry close the web integrations for that login;
 this can stop active web work, but does not revoke external Integration Keys.
 
+Preserve `Sec-WebSocket-Protocol` on `/webapp/ws`. The page uses a random
+in-memory ID and increasing attempt number to replace its own stale connection
+without allowing a duplicated tab to displace it. Portal logs correlate attempts
+with an opaque ID and report rejection reasons, connection lifetimes and close
+codes. Keep WebSocket headers and query strings out of ingress logs.
+
 Use the matching release versions of `images.portal`, `images.web`, and the daemon
 images. For a worker created before managed web, choose a compatible daemon image
 if necessary, then stop and start the worker explicitly from Overview. This updates

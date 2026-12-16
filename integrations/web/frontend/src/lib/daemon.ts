@@ -77,6 +77,9 @@ export class DaemonConnection {
   private reviewRequest = '';
   private navigationRequest = '';
   private identity = '';
+  // A duplicated tab can inherit sessionStorage, but not this page's reconnect identity.
+  private readonly pageId = crypto.randomUUID();
+  private attempt = 0;
   private remote = false;
   private autoReconnect = false;
   private released = false;
@@ -153,9 +156,12 @@ export class DaemonConnection {
     this.publish();
     let socket: WebSocket;
     try {
-      const managed = typeof document === 'undefined' ? undefined : document.querySelector<HTMLMetaElement>('meta[name="sos-managed"]')?.content;
+      const portal = typeof document === 'undefined' ? null : document.querySelector<HTMLMetaElement>('meta[name="sos-managed"]');
+      const managed = portal?.content;
       const path = managed ? `/webapp/ws?client=${this.identity}&view=${encodeURIComponent(managed)}` : `/sos?client=${this.identity}${this.remote ? '&remote=1' : ''}`;
-      socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${path}`);
+      // Negotiate only with supporting portals. Keep the page identity out of request URLs.
+      const protocol = managed && portal.dataset.reconnect === '1' ? `sos.web.${this.pageId}.${++this.attempt}` : undefined;
+      socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${path}`, protocol);
     }
     catch { this.disconnected('The browser could not open a connection to SOS.', false); return; }
     this.socket = socket; this.deadline(15000);
