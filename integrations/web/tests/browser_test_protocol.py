@@ -161,6 +161,37 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     def replies(self):
         return [item for item in self.requests if item['type'] in ('bash_prompt.reply', 'bash_prompt.reject')]
 
+    async def test_pull_refreshes_sessions_only_from_the_top(self):
+        page = self.page
+        await page.set_viewport_size({'width': 390, 'height': 780})
+        await page.get_by_role('button', name='Saved sessions').click()
+        nav = page.get_by_role('navigation', name='Conversations')
+        await expect(nav.locator('.recent-session-title')).to_have_text([self.session['title']])
+        rows = [{'id': f'{i:032x}', 'title': f'Older session {i}'} for i in range(50)]
+        await self.emit({'type': 'sessions.changed', 'sessions': rows, 'catalogVersion': 'cached', 'activity': {}})
+        await expect(nav.locator('.recent-session')).to_have_count(50)
+        cdp = await page.context.new_cdp_session(page)
+        await cdp.send('Emulation.setTouchEmulationEnabled', {'enabled': True})
+        box = await nav.bounding_box()
+
+        async def pull(distance, end='touchEnd'):
+            for kind, dy in [('touchStart', 0), ('touchMove', distance)]:
+                await cdp.send('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': [
+                    {'x': box['x'] + 60, 'y': box['y'] + 30 + dy}]})
+            await cdp.send('Input.dispatchTouchEvent', {'type': end, 'touchPoints': []})
+
+        before = len(self.requests)
+        await pull(30)
+        await pull(100, 'touchCancel')
+        await nav.evaluate('node => node.scrollTop = 300')
+        await pull(100)
+        await nav.evaluate('node => node.scrollTop = 0')
+        await pull(100)
+        await expect(nav.locator('.recent-session-title')).to_have_text([self.session['title']])
+        requests = self.requests[before:]
+        self.assertEqual([request['type'] for request in requests], ['session.list'])
+        self.assertEqual(requests[0]['catalogVersion'], 'cached')
+
     async def test_sidebar_pins_survive_search_updates_and_reload(self):
         page = self.page
         titles = page.locator('.recent-session-title')

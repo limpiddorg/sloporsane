@@ -43,6 +43,7 @@ public:
     std::string renameSession(const std::string& id, std::string title, Session* current);
     void deleteSession(const std::string& id);
     std::vector<SessionInfo> list() const;
+    std::string catalogVersion() const;
     void retainExecution(std::shared_ptr<Integration> context);
     void releaseExecution(const Integration* context);
     void closeExecutions();
@@ -70,6 +71,7 @@ private:
     std::shared_ptr<Session> readSession(const std::string& id, std::optional<ProviderSelection> selection,
         core::CancellationCheck cancelled = {}) const;
     std::filesystem::path directory;
+    std::string catalogId;
     std::string epoch;
     SessionAgentFactory factory;
     CheckoutPreparationSettings checkout;

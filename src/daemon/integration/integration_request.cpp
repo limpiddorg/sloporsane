@@ -171,6 +171,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         }
     } else if (request.type == "session.list") {
         request.watchSessions = json.value("watch", false);
+        request.knownCatalogVersion = json.value("catalogVersion", "");
     } else if (request.type == "session.rename") {
         json.at("sessionId").get_to(request.sessionId);
         json.at("title").get_to(request.text);
