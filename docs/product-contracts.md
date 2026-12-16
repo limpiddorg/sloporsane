@@ -69,7 +69,7 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   interrupting the parent.
 - In Discussion, place a separate, initially collapsed drawer below the turn's
   first Activity only when there are subsessions. Opening one drawer must not
-  toggle the other. Use Activity's helm on the subsession header only while at
+  toggle the other. Use Activity's loading indicator on the header only while at
   least one reply is outstanding, never on individual rows.
 - Show live totals such as `3 subsessions • 10s • 18 messages`. Count overlapping
   work once. Each row has its assigned name, active duration, message count and

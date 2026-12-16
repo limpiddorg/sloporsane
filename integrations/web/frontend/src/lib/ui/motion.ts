@@ -135,9 +135,24 @@ export function resize(node: HTMLElement, options: { width?: boolean; throttle?:
   return { destroy() { observer.disconnect(); stop(); clearTimeout(timer); cancel(); } };
 }
 
-export function loop(node: HTMLElement, options: { kind: 'dot' | 'sweep' | 'spinner' | 'glow' | 'helm'; active: boolean }) {
+const buoyPositions = Array.from({ length: 200 }, (_, i) =>
+  `${i % 10 * 100 / 9}% ${Math.floor(i / 10) * 100 / 19}%`);
+
+export function buoyPosition(elapsed: number, period: number) {
+  return buoyPositions[Math.floor((elapsed % period) * buoyPositions.length / period)];
+}
+
+export function loop(node: HTMLElement, options: { kind: 'dot' | 'sweep' | 'spinner' | 'glow' | 'buoy'; active: boolean }) {
   let visible = true, animation: Animation | undefined;
-  const stop = () => { animation?.cancel(); animation = undefined; };
+  let frame: number | undefined;
+  const stop = () => {
+    animation?.cancel(); animation = undefined;
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame);
+      frame = undefined;
+      node.style.maskPosition = '';
+    }
+  };
   const update = () => {
     stop();
     const kind = options.kind;
@@ -145,23 +160,21 @@ export function loop(node: HTMLElement, options: { kind: 'dot' | 'sweep' | 'spin
     if (!options.active || !visible || document.hidden || !enabled(node, prefix) || !numeric(node, 'motion-loop-enabled', 1)) return;
     const active = duration(node, `${prefix}-duration`), pause = kind === 'sweep' ? duration(node, 'agent-sweep-pause') : 0;
     if (active <= 0) return;
+    if (kind === 'buoy') {
+      let start: number | undefined, previous = '';
+      const paint = (now: number) => {
+        start ??= now;
+        const position = buoyPosition(now - start, active);
+        if (position !== previous) node.style.maskPosition = previous = position;
+        frame = requestAnimationFrame(paint);
+      };
+      frame = requestAnimationFrame(paint);
+      return;
+    }
     let frames: Keyframe[];
     if (kind === 'sweep') {
       const start = `${token(node, 'agent-sweep-start-position')} 0`, end = `${token(node, 'agent-sweep-end-position')} 0`;
       frames = [{ backgroundPosition: start, offset: 0 }, { backgroundPosition: end, offset: active / (active + pause) }, { backgroundPosition: end, offset: 1 }];
-    } else if (kind === 'helm') {
-      const swing = 'cubic-bezier(0.36, 0, 0.64, 1)';
-      const spin = 'cubic-bezier(0.43, 0, 0.56, 1)';
-      // Keep angles unwrapped so each spin travels 396° before reversing.
-      frames = [
-        { offset: 0, transform: 'rotate(-8deg)', easing: swing },
-        { offset: 460 / 4320, transform: 'rotate(16deg)', easing: swing },
-        { offset: .25, transform: 'rotate(-28deg)', easing: spin },
-        { offset: .50, transform: 'rotate(368deg)', easing: swing },
-        { offset: 2620 / 4320, transform: 'rotate(344deg)', easing: swing },
-        { offset: .75, transform: 'rotate(388deg)', easing: spin },
-        { offset: 1, transform: 'rotate(-8deg)' },
-      ];
     } else if (kind === 'spinner') frames = [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }];
     else if (kind === 'glow') frames = [{ '--implement-glow-angle': '0deg' }, { '--implement-glow-angle': '360deg' }];
     else frames = [0, 1, 0].map(max => ({ opacity: opacity(node, `${prefix}-${max ? 'max' : 'min'}-opacity`),

@@ -95,6 +95,11 @@ internal fun DiscussionScreen(
     var reading by remember(state.sessionId) { mutableStateOf<Pair<String, String>?>(null) }
     SubsessionReader(reading, subsessions, state, controller, state.sessionId) { reading = null }
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
+    val openImage = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
+        androidx.compose.runtime.key(state.endpoint, state.sessionId, state.info.str("workspace")) {
+            workspaceImageViewer(controller, state.sessionId)
+        }
+    } else null
     val rows = remember(projected, generating, outgoing, state.mode) {
         if (outgoing == null && (!generating || projected.lastOrNull() is ActivityRow)) return@remember projected
         buildList(projected.size + 2) {
@@ -234,7 +239,7 @@ internal fun DiscussionScreen(
                     when (row) {
                         is MessageRow -> {
                             val parent = !state.implementationView
-                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, actions = {
+                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openImage = openImage, actions = {
                                 val id = row.record.str("id")
                                 if (parent && !state.archive && state.sessionId.isNotBlank() && id.isNotBlank()) {
                                     TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
@@ -295,11 +300,11 @@ internal fun DiscussionScreen(
                 .padding(start = 6.dp, top = 4.dp)) {
                 ConversationMenu(onSessions)
                 if (state.historyBusy && !state.restoring) {
-                    var showHelm by remember { mutableStateOf(false) }
-                    LaunchedEffect(Unit) { kotlinx.coroutines.delay(300); showHelm = true }
-                    if (showHelm) Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                    var showBuoy by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) { kotlinx.coroutines.delay(300); showBuoy = true }
+                    if (showBuoy) Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
                         .semantics { contentDescription = "Loading history" }) {
-                        InlineHelm(MaterialTheme.colorScheme.onSurfaceVariant)
+                        LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(24.dp))
                     }
                 }
             }

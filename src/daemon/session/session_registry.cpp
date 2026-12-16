@@ -74,7 +74,7 @@ SessionInfo implementationInfo(const SessionInfo& discussion, const Implementati
 }
 
 SessionRegistry::SessionRegistry(fs::path directory, SessionAgentFactory factory, CheckoutPreparationSettings checkout)
-    : directory(fs::absolute(directory)), factory(std::move(factory)), checkout(std::move(checkout)) {
+    : directory(fs::absolute(directory)), catalogId(newId()), factory(std::move(factory)), checkout(std::move(checkout)) {
     fs::create_directories(this->directory);
 }
 
@@ -362,6 +362,7 @@ void SessionRegistry::deleteSession(const std::string& id) {
         if (closedSession(branch).discussionId != id) throw std::logic_error("Unrelated implementation");
     for (const auto& branch : discussion.implementationIds) fs::remove_all(directory / branch);
     fs::remove_all(directory / id);
+    SessionJournal::invalidateCatalog();
     recoveredDrafts.erase(id);
     for (const auto& branch : discussion.implementationIds) recoveredDrafts.erase(branch);
     publishSessionActivity(true);
@@ -410,6 +411,11 @@ std::vector<fs::path> SessionRegistry::openedWorkspaces() const {
         if (!info.executionWorkspace.empty()) result.push_back(info.executionWorkspace);
     }
     return result;
+}
+
+std::string SessionRegistry::catalogVersion() const {
+    // A reconnect can reach a different daemon with the same revision.
+    return catalogId + ":" + std::to_string(SessionJournal::catalogRevision());
 }
 
 std::vector<SessionInfo> SessionRegistry::list() const {

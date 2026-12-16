@@ -85,6 +85,8 @@ export class DaemonConnection {
   private attemptTimer?: ReturnType<typeof setTimeout>;
   private stableTimer?: ReturnType<typeof setTimeout>;
   private probeTimer?: ReturnType<typeof setTimeout>;
+  private catalogVersion = '';
+  private sessionRefresh?: Promise<Payload>;
   private restoringConnection = false;
   private restoreRequest = '';
   private resumeId = '';
@@ -103,7 +105,7 @@ export class DaemonConnection {
   connect(identity: string, remote = false, savedSession = '') {
     if (this.state.connecting && this.identity === identity) return;
     if (this.released || this.identity !== identity) {
-      this.state = emptyState(); this.failures = 0;
+      this.state = emptyState(); this.failures = 0; this.catalogVersion = '';
       this.resumeId = /^[0-9a-f]{32}$/.test(savedSession) ? savedSession : '';
     }
     this.identity = identity; this.remote = remote; this.released = false; this.autoReconnect = true;
@@ -118,7 +120,16 @@ export class DaemonConnection {
     }
     // Mobile browsers can report OPEN long after a suspended socket stopped working.
     this.probeTimer = setTimeout(() => this.disconnected('SOS did not respond after returning to this tab.'), 5000);
-    void this.request('session.list').catch(() => {});
+    void this.refreshSessions().catch(() => {});
+  }
+  refreshSessions() {
+    if (this.sessionRefresh) return this.sessionRefresh;
+    const fields = this.catalogVersion ? { catalogVersion: this.catalogVersion } : {};
+    const refresh = this.request('session.list', fields).finally(() => {
+      if (this.sessionRefresh === refresh) this.sessionRefresh = undefined;
+    });
+    this.sessionRefresh = refresh;
+    return refresh;
   }
   private clearTimers() {
     clearTimeout(this.retryTimer); clearTimeout(this.attemptTimer); clearTimeout(this.stableTimer); clearTimeout(this.probeTimer);
@@ -129,7 +140,7 @@ export class DaemonConnection {
       const socket = this.socket; this.socket = null;
       socket.onclose = socket.onmessage = null; socket.close();
     }
-    this.rejectPending(); this.transfers.clear();
+    this.rejectPending(); this.transfers.clear(); this.sessionRefresh = undefined;
     this.state.outgoing = null;
     for (const timer of this.transferTimers.values()) clearTimeout(timer);
     this.transferTimers.clear(); this.discardedTransfers.clear(); this.blockingHistory = '';
@@ -317,7 +328,8 @@ export class DaemonConnection {
   }
   private background(type: string, fields: Payload = {}, blockingHistory = false) {
     const state = this.state;
-    void this.request(type, fields, blockingHistory).catch(error => {
+    const request = type === 'session.list' ? this.refreshSessions() : this.request(type, fields, blockingHistory);
+    void request.catch(error => {
       // Rejected background reads must not replace the connection diagnosis, or
       // write a stale error into a newly reconnected page.
       if (this.state !== state || !state.connected) return;
@@ -504,9 +516,12 @@ export class DaemonConnection {
         } else if (this.state.info.implementation_view) this.background('implementation.state', { sessionId: event.sessionId });
       }
       this.settle(event);
-    } else if (type === 'session.listed') {
-      this.state.sessions = event.sessions;
+    } else if (type === 'session.listed' || type === 'sessions.changed') {
       this.state.sessionActivity = event.activity ?? {};
+      if (Array.isArray(event.sessions)) {
+        this.state.sessions = event.sessions;
+        this.catalogVersion = event.catalogVersion ?? '';
+      } else if (event.catalogChanged) this.background('session.list');
     } else if (type === 'session.renamed') {
       this.state.sessions = this.state.sessions.map(item => item.id === event.sessionId ? { ...item, title: event.title } : item);
       const current = this.state.session;
@@ -514,10 +529,6 @@ export class DaemonConnection {
         this.state.session = { ...current, title: event.title };
     } else if (type === 'session.deleted') {
       this.state.sessions = this.state.sessions.filter(session => session.id !== event.sessionId);
-    } else if (type === 'sessions.changed') {
-      this.state.sessionActivity = event.activity;
-      if (Array.isArray(event.sessions)) this.state.sessions = event.sessions;
-      else if (event.catalogChanged) this.background('session.list');
     } else if (type === 'session.created') {
       this.state.session = event.session; this.state.running = true;
       this.background('session.list');

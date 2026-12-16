@@ -163,8 +163,10 @@ available in its title. Retry explanations can use multiple lines.
 The main composer's stop glyph is 14px without shrinking its control target.
 
 Manual and automatic compaction appear in the conversation, never in the composer
-notices. `Compaction` aligns with Activity and uses the same animated helm. Both
-its label and helm are red. Only retries show `2 / 3` or `3 / 3`. The saved Markdown
+notices. `Compaction` aligns with Activity and uses the same 32 × 24 px D8 buoy.
+The buoy inherits secondary text in Activity and Slop red in Compaction. Its
+200 poses loop in 2500 ms, holding frame zero for reduced motion. Only retries
+show `2 / 3` or `3 / 3`. The saved Markdown
 summary stays collapsed by default between messages and Activity drawers.
 
 Feature dialogs use compact content widths, explicit field spacing and one aligned
@@ -252,9 +254,9 @@ never sends them. The browser connection has a textual state and wrapping worksp
 
 `ConnectionDialog` blocks the workspace during daemon connection and automatic
 conversation recovery. A 150 ms delay avoids flashing a modal on fast connections.
-The centered surface shows the same 50px gray-blue helm above
+The centered surface shows the gray-blue D8 buoy centered in a 50 px square above
 `Connecting to your daemon` or `Restoring your conversation`. Only these states use the
-Activity helm loop. Errors show a stationary helm, `Connection lost`, an explanation
+Activity buoy loop. Errors show frame zero, `Connection lost`, an explanation
 and `Retry`. Standalone also offers `Select or add a daemon`; the portal never does.
 Escape or Back returns from the daemon form but cannot dismiss recovery. A deliberate
 disconnect waits for `Reconnect`. Conversation switches and ordinary history reads

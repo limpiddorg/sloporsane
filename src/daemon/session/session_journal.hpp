@@ -22,6 +22,8 @@ public:
     std::optional<SessionInfo> info() const;
     std::optional<TurnRecovery> takeRecovery();
     void publishInfo() const;
+    static std::uint64_t catalogRevision() { return revision.load(); }
+    static void invalidateCatalog() { ++revision; }
     const std::vector<Message>& summaries(core::CancellationCheck cancelled = {}) const;
     std::size_t count() const;
     std::uint64_t updatedAt() const;
@@ -56,6 +58,8 @@ public:
     void reload() { display.clear(); displayLoaded = false; }
 
 private:
+    // One daemon owns the sessions directory. Workers can publish metadata too.
+    inline static std::atomic<std::uint64_t> revision{0};
     bool planReady(bool implementation) const;
     static Message summarize(const Message& message);
     void initialize(core::CancellationCheck cancelled);

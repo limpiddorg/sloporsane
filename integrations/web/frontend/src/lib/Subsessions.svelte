@@ -1,7 +1,7 @@
 <script lang="ts">
   import Button from './Button.svelte';
   import Disclosure from './ui/Disclosure.svelte';
-  import InlineHelm from './ui/InlineHelm.svelte';
+  import LoadingBuoy from './ui/LoadingBuoy.svelte';
   import { statistics } from './statistics';
   import type { Payload } from './daemon';
 
@@ -24,7 +24,7 @@
 
 <Disclosure class="live-activity" {open} {onchange}>
   {#snippet title()}
-    {#if summary.running}<InlineHelm />{/if}
+    {#if summary.running}<LoadingBuoy />{/if}
     {summary.items.length} {summary.items.length === 1 ? 'subsession' : 'subsessions'} • <span class="statistics">{metrics(summary)}</span>
   {/snippet}
   {#each summary.items as row (row.id)}
