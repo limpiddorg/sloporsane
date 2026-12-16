@@ -266,8 +266,9 @@ Returning to a tab checks the connection and retries immediately if a reconnect
 is pending. If the bridge retained the session, it restores the conversation and
 live state itself, using `session.attach` for pending follow-ups. Otherwise, even
 after a full reload, the visible tab automatically requests `session.attach` for
-the same conversation. The centered connection dialog shows a moving helm while
-connecting or restoring. If recovery fails, the helm stops and `Retry` is available.
+the same conversation. The centered connection dialog shows the D8 buoy while
+connecting or restoring. With reduced motion or on failure, the buoy stays on
+its first frame. If recovery fails, `Retry` is available.
 The standalone app also offers `Select or add a daemon`. In the portal, `Retry`
 returns to sign-in if the portal reports an expired session. No disconnected
 mutation is replayed.

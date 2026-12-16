@@ -97,7 +97,7 @@ internal fun ConnectionEditor(endpoint: Endpoint, state: MobileState, controller
             Button(onClick = ::submit, enabled = !busy && complete,
                 colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink)) {
                 if (busy) {
-                    InlineHelm(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(18.dp), spinning = true)
+                    LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                 }
                 Text(when {

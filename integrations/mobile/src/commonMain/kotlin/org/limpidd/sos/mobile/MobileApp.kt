@@ -274,7 +274,7 @@ private fun ConnectionDialog(state: MobileState, controller: MobileController, s
         Surface(shape = CompactShape, color = WorkspaceBottom, contentColor = MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                InlineHelm(secondary, Modifier.size(50.dp), spinning = pending)
+                LoadingBuoy(secondary, Modifier.size(50.dp), active = pending)
                 Text(when {
                     state.restoring -> "Restoring your conversation"
                     state.connecting && !state.waitingToReconnect -> state.connectionLabel
