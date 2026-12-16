@@ -126,7 +126,7 @@
       {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
         {#if row.message}
           {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('outgoing:')}
-           <article class="conversation-message" class:user-message={record.role === 'user'} class:has-turn-actions={showActions} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
+           <article class="conversation-message" class:user-message={record.role === 'user'} class:recap-message={record.recap} class:has-turn-actions={showActions} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
             {#if !row.assistant || row.heading}<strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}You
               {:else if record.recap}Conversation Recap
