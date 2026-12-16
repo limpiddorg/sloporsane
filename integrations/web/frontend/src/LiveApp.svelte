@@ -6,6 +6,7 @@
   import WorktreeDialog from './lib/WorktreeDialog.svelte';
   import FolderDialog from './lib/FolderDialog.svelte';
   import buoy from './assets/logo-white.png';
+  import WalkthroughDialog from './lib/WalkthroughDialog.svelte';
   import PermissionsDialog from './lib/PermissionsDialog.svelte';
   import McpsDialog from './lib/McpsDialog.svelte';
   import ProvidersDialog from './lib/ProvidersDialog.svelte';
@@ -142,6 +143,7 @@
   let foldersOpen = $state(false);
   let gitLabel = $state('');
   let gitPath = '';
+  let walkthroughOpen = $state(false);
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
   let sessionQuery = $state('');
@@ -820,9 +822,10 @@
       if (name === 'recap') recapIdle.markRequested();
       return !!await request(`session.${name}`);
     } else if (name === 'new') return await navigate(null);
-    else if (['worktree', 'undo', 'redo'].includes(name)) {
+    else if (['worktree', 'walkthrough', 'undo', 'redo'].includes(name)) {
       if ((working && name !== 'worktree') || !ready) { error = `Wait for the current operation to finish before using /${name}.`; return false; }
       if (name === 'worktree') worktreesOpen = true;
+      else if (name === 'walkthrough') walkthroughOpen = true;
       else return navigateTurn(name as 'undo' | 'redo', undefined, true);
     }
     return true;
@@ -1032,6 +1035,7 @@
   {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
   {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} onerror={message => error = message} />{/if}
   {#if foldersOpen}<FolderDialog {connection} {workspace} {mode} onclose={() => foldersOpen = false} onerror={message => error = message} />{/if}
+  {#if walkthroughOpen}<WalkthroughDialog {connection} onclose={() => walkthroughOpen = false} />{/if}
   <dialog bind:this={settingsDialog} use:modal class="settings-dialog" aria-labelledby="settings-title"
     onbeforetoggle={event => { if (event.newState === 'closed') settings = false; }}
     onclose={() => { if (!settingsDialog.open) settings = false; }}

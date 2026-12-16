@@ -313,6 +313,7 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
     agent->setSessionId(info.id + "_" + id);
     agent->setContextLimit(info.contextLimit);
     agent->setFileMutationHandler(context.mutateFiles);
+    agent->setMutationObserver(context.observeMutation);
     agent->setPermissionHandler([this, id](ToolPermissionRequest request, const auto& check) {
         request.subsession = id;
         request.callId = id + "/" + request.callId;

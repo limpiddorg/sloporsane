@@ -2,6 +2,7 @@
 #define SOS_INTEGRATION_HPP
 
 #include "../session/session_registry.hpp"
+#include "../walkthrough/walkthrough.hpp"
 #include "../session/session_title.hpp"
 #include "../transport/connection_socket.hpp"
 #include "integration_peer.hpp"
@@ -72,6 +73,7 @@ struct IntegrationRequest {
     bool deleteSessions = false;
     bool progressiveSizes = false;
     std::string sizeScan;
+    walkthrough::Request walkthrough;
     std::vector<Image> images;
     bool hasImages = false;
     std::string workspace;
@@ -255,6 +257,7 @@ private:
     asio::awaitable<ImageSupport> loadImageSupport();
     asio::awaitable<nlohmann::json> compactSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> recapSession(const IntegrationRequest& request);
+    asio::awaitable<nlohmann::json> handleWalkthrough(const IntegrationRequest& request);
     asio::awaitable<std::optional<CompactionResult>> generateCompaction(const SessionInfo& info, const std::string& requestId);
     SessionInfo makeSessionInfo(const IntegrationRequest& request);
     asio::awaitable<bool> createSession(SessionInfo info, const std::string& text);

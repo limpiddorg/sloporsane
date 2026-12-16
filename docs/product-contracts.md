@@ -416,6 +416,33 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   before all steps are built and human-validated, and in historical views. Disable
   it while closing; a failure keeps the conclusion available for an explicit retry.
 
+## Walkthrough
+
+- `/walkthrough` starts at the active Git repository, not at a conversation.
+  Current branch uses the merge base with the target; Since commit uses a
+  chosen ancestor; both include local changes. Uncommitted changes compares
+  against HEAD. Existing walkthrough opens saved versions or updates the latest.
+- When the current branch has a saved walkthrough, offer Continue first. Use
+  the last saved revision on that branch, retaining its original starting commit.
+  Continue updates the same document, not a new independent walkthrough.
+- Since commit browses the current history newest first, with more results on
+  demand, message search and pasted hashes. Show the hash, subject and date.
+  Since commit and Continue preview the cumulative commit, file and line counts
+  including local edits before generation. Reject a stale preview without a model call.
+- Overview leads with the result. Illustrative demos are not test results.
+  Diagram links open Technical insights at the relevant change. The full diff
+  remains accessible. Decisions describe documented choices, not guessed intent.
+- Generation is isolated, with no tools or conversation turn. Only matching
+  private context is eligible. Session deletion removes the corresponding
+  mutation references, not generated versions. Never expose raw activity or
+  transcript fields in the reader.
+- Revisions are immutable. Compare captured trees, not just commits: committing
+  an already covered edit is a no-op. Ask for the starting commit again if
+  history is no longer continuous. Never read live files to render a revision.
+- Web and mobile open the reader in place. The TUI launches a local browser
+  with a temporary offline copy. No public URL, server port or local checkout
+  is needed. A headless client can reopen the same version on the same daemon.
+
 ## Workspaces and isolation
 
 - `worktree` lists/creates/selects within the active repository; `workspace` moves

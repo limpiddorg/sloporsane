@@ -232,7 +232,7 @@ void Integration::prepareRequest(IntegrationRequest& request) {
         request.type != "session.list" && request.type != "session.unwatch" && request.type != "session.preview" && !switching &&
         !request.providerRequest && request.type != "permissions.select" && request.type != "permissions.get";
     if (request.blockedBySummary) return;
-    if (request.type == "session.compact" || request.type == "session.recap")
+    if (request.type == "session.compact" || request.type == "session.recap" || request.type == "walkthrough")
         summaryCancellation = std::make_shared<std::atomic<bool>>(false);
     if (request.providerRequest && (providerAuthOwner.expired() || providerAuthOwner.lock() == request.remoteSource.lock()))
         providerConnection.prepare(*request.providerRequest);
@@ -372,6 +372,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.type.starts_with("btw.")) co_return co_await handleBtw(request);
     if (request.blockedBySummary) throw std::logic_error("Wait for summary generation to finish");
     if (request.type == "workspace.file") co_return co_await workspaceFile(request);
+    if (request.type == "walkthrough") co_return co_await handleWalkthrough(request);
     if (request.type == "worktree.sizes" || request.type == "worktree.preview" || request.type == "worktree.list") {
         readWorktrees(request);
         co_return nullptr;
@@ -1507,7 +1508,7 @@ asio::awaitable<nlohmann::json> Integration::handleRequest(const IntegrationRequ
     catch (const std::exception& error) {
         if (request.type == "message.send" || request.type == "message.check") preparingCancellation.reset();
         if (request.type == "session.attach" || request.type == "session.preview") historyCancellation.reset();
-        if ((request.type == "session.compact" || request.type == "session.recap") && !request.blockedBySummary)
+        if ((request.type == "session.compact" || request.type == "session.recap" || request.type == "walkthrough") && !request.blockedBySummary)
             summaryCancellation.reset();
         co_return nlohmann::json{{"type", "request.failed"}, {"requestId", request.requestId}, {"error", error.what()}};
     }

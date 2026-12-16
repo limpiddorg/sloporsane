@@ -737,6 +737,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                 throw std::logic_error("Wait for subsessions before changing workspace");
                             if (stepSubmitted) throw std::logic_error("Tool not executed: step completion already ended execution. Submit completion last.");
                             auto context = toolContext;
+                            context.callId = call.callId;
                             const auto previousCheck = context.checkCancelled;
                             context.checkCancelled = [checkCancelled, previousCheck] {
                                 checkCancelled();

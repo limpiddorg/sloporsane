@@ -35,7 +35,8 @@ import kotlinx.coroutines.launch
 internal enum class Screen(val title: String) {
     HOME("Discussion"),
     PROVIDERS("Providers"), MODELS("Model & reasoning"), PERMISSIONS("Permissions"), MCPS("MCP servers"),
-    WORKTREES("Worktrees"), FOLDERS("Choose workspace"), SKILLS("Skills"), BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),
+    WORKTREES("Worktrees"), FOLDERS("Choose workspace"), WALKTHROUGH("Walkthrough"),
+    SKILLS("Skills"), BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),
 }
 
 @Composable
@@ -129,6 +130,7 @@ private fun MobileContent(controller: MobileController) {
             "/permissions" -> go(Screen.PERMISSIONS)
             "/mcps" -> go(Screen.MCPS)
             "/worktree" -> go(Screen.WORKTREES)
+            "/walkthrough" -> go(Screen.WALKTHROUGH)
             "/about" -> go(Screen.ABOUT)
             "/btw" -> {
                 val input = trimmed.removePrefix(first).trimStart()
@@ -248,6 +250,7 @@ private fun MobileContent(controller: MobileController) {
                             Screen.MCPS -> McpsScreen(state, controller)
                             Screen.WORKTREES -> WorktreesScreen(state, controller, ::home)
                             Screen.FOLDERS -> FoldersScreen(state, controller, ::home)
+                            Screen.WALKTHROUGH -> key(state.endpoint, state.sessionId, state.info.str("workspace")) { WalkthroughScreen(state, controller) }
                             Screen.SKILLS -> SkillsScreen(state) { insertSkill = it; home() }
                             Screen.BTW -> SideConversationScreen(state, controller, sideId, sideText) { anchor, pageAnchor ->
                                 locate = anchor to pageAnchor; home()

@@ -75,6 +75,7 @@ public:
     std::vector<std::shared_ptr<Integration>> workspaceClients() const;
     asio::awaitable<void> moveDiscussion(const std::string& id, const std::filesystem::path& destination);
     void endWorktreeDeletion(const std::filesystem::path& path);
+    const std::filesystem::path& storageDirectory() const { return directory; }
     std::string lastUserMessage(const std::string& id, core::CancellationCheck cancelled = {}) const;
 
 private:

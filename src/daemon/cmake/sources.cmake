@@ -19,6 +19,9 @@ set(DAEMON_TRANSPORT_SOURCES
 )
 
 set(DAEMON_SESSION_SOURCES
+    walkthrough/walkthrough.hpp
+    walkthrough/activity.cpp
+    walkthrough/walkthrough.cpp
     session/agent_worktree.hpp
     session/agent_worktree.cpp
     session/worktree_listing.hpp
@@ -133,4 +136,5 @@ set(DAEMON_SESSION_SOURCES
     integration/integration_workspace.cpp
     integration/worktree_deletion.cpp
     integration/integration_recap.cpp
+    integration/integration_walkthrough.cpp
 )

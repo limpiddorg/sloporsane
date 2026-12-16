@@ -1,4 +1,5 @@
 #include "session_registry.hpp"
+#include "../walkthrough/walkthrough.hpp"
 #include "agent_worktree.hpp"
 #include "implementation_worktree.hpp"
 #include "../integration/integration.hpp"
@@ -460,6 +461,8 @@ void SessionRegistry::removeFamily(const std::string& id, bool automatic, bool c
         if (closedSession(activeId).discussionId != id) throw std::logic_error("Unrelated implementation");
         if (fs::exists(directory / activeId / "worktree.sqlite")) ImplementationWorktree(directory / activeId).close();
     }
+    for (const auto& branch : discussion.implementationIds) walkthrough::forget(directory, branch);
+    walkthrough::forget(directory, id);
     for (const auto& branch : discussion.implementationIds) fs::remove_all(directory / branch);
     fs::remove_all(directory / id);
     expiryTimers.erase(id);

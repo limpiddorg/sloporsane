@@ -61,6 +61,7 @@ public:
     void restoreContextUsage(ContextUsage usage);
     void setImageReader(std::function<Image(const std::string&)> reader);
     void setFileMutationHandler(FileMutationHandler handler);
+    void setMutationObserver(MutationObserver observer) { toolContext.observeMutation = std::move(observer); }
     void setApprovedActionResolver(std::function<ApprovedToolAction(const std::string&)> resolver);
     void setQuestionHandler(std::function<std::string(const std::string&, const std::vector<std::string>&,
         const std::function<void()>&)> handler);

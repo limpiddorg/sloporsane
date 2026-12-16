@@ -48,6 +48,15 @@ public:
     const std::filesystem::path& root() const { return worktree; }
     const std::filesystem::path& storageDirectory() const { return storage; }
     GitSnapshotId capture() const;
+    // Hash only: activity tracking must not pin a new undo tree for every shell command.
+    std::map<std::filesystem::path, GitSnapshotFile> fingerprints(const std::vector<std::filesystem::path>& paths,
+        const std::filesystem::path& scope) const;
+    GitSnapshot walkthroughStorage(const std::filesystem::path& commonDirectory) const;
+    GitSnapshotId captureWalkthrough() const;
+    void pinWalkthrough(const GitSnapshotId& snapshot) const;
+    std::string walkthroughBlob(const std::string& hash, std::size_t limit) const;
+    std::string compareCommit(const std::string& base, const GitSnapshotId& snapshot) const;
+    std::string readSource(const std::vector<std::string>& arguments) const;
     // Populate an empty private checkout without materializing blobs back to disk.
     void copyTo(const std::filesystem::path& destination) const;
     // Materialize one immutable review tree into an empty private directory.
@@ -82,7 +91,7 @@ private:
     std::vector<std::string> eligiblePaths() const;
     std::vector<std::string> directoryPaths(const std::filesystem::path& relative = {}) const;
     std::set<std::string> excludedDirectoryPaths(const std::string& candidates) const;
-    void stageFiles(const std::vector<std::string>& paths, const std::filesystem::path& input,
+    Files stageFiles(const std::vector<std::string>& paths, const std::filesystem::path& input,
         const std::filesystem::path& indexFile) const;
     void apply(const std::vector<GitSnapshotChange>& changes, bool forward) const;
     std::vector<std::filesystem::path> checkConflicts(const GitSnapshotId& expected, const GitSnapshotId& target, bool resume) const;
