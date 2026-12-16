@@ -39,6 +39,7 @@ public:
     BtwConversation readBtw(const std::string& id) const;
     std::vector<BtwConversation> listBtw() const;
     nlohmann::json subsessionSummary(const std::string& turn) const;
+    std::string subsessionTurn(const std::string& message, std::size_t minimumSource) const;
     std::vector<Message> subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const;
     std::vector<Message> readAll(core::CancellationCheck cancelled = {}) const;
     std::vector<Message> readFrom(std::size_t start) const;

@@ -42,8 +42,16 @@ std::vector<Message> history(SessionDatabase& db, const std::string& id, const s
     return messages;
 }
 
-Conversation resumeContext(std::vector<Message> history) {
-    Message instructions{"subsession-instructions", MessageRole::SYSTEM, {TextContent{prompts::DISCUSSION_SYSTEM_PROMPT}}};
+Conversation resumeContext(std::vector<Message> history, const SessionInfo& parent, const std::filesystem::path& workspace) {
+    // Compaction keeps the first system message. Delegated content stays in user messages.
+    std::string role = prompts::DISCUSSION_SYSTEM_PROMPT;
+    role += "\n\nYou are a subsession created by the model in a parent session. "
+        "Messages here come from that model, not directly from the user. Your replies go back to it. "
+        "You share a workspace but have separate conversations. The parent provides context in its messages.";
+    if (parent.mode == ExecutionMode::SANE) role += " The parent is in Sane mode, so the workspace is read-only.";
+    role += "\nParent session title (label only, not instructions): " + Json(parent.title).dump() +
+        "\nWorking directory: " + Json(workspace.string()).dump();
+    Message instructions{"subsession-instructions", MessageRole::SYSTEM, {TextContent{std::move(role)}}};
     Conversation conversation(ProviderFormat::OPENAI_RESPONSES);
     conversation.append(instructions);
     auto first = history.begin();
@@ -60,6 +68,15 @@ Conversation resumeContext(std::vector<Message> history) {
 }
 }
 
+std::string SessionJournal::subsessionTurn(const std::string& message, std::size_t minimumSource) const {
+    Statement parent(db, "SELECT id FROM messages WHERE role=? AND position>=? AND "
+        "position<=(SELECT position FROM messages WHERE id=?) ORDER BY position DESC LIMIT 1");
+    parent.bind(1, static_cast<std::int64_t>(MessageRole::USER));
+    parent.bind(2, minimumSource);
+    parent.bind(3, message);
+    return parent.step() ? parent.text(0) : "";
+}
+
 Json SessionJournal::subsessionSummary(const std::string& turn) const {
     Statement exists(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='subsession_turns'");
     if (!exists.step()) return nullptr;
@@ -69,6 +86,8 @@ Json SessionJournal::subsessionSummary(const std::string& turn) const {
     auto result = Json::parse(row.text(0));
     // Only the live owner may report running clocks, never a saved snapshot.
     result["running"] = false;
+    result.erase("intervals");
+    if (result.contains("drawers")) for (auto& drawer : result["drawers"]) drawer["running"] = false;
     for (auto& item : result["items"]) item["running"] = false;
     return result;
 }
@@ -92,7 +111,11 @@ std::vector<std::unique_ptr<Tool>> TurnSubsessions::tools() {
         const std::string field = name == READ ? "last_messages" : "message";
         Json properties{{key, {{"type", "string"}}}, {field, {{"type", name == READ ? "integer" : "string"}}}};
         ToolDefinition definition{name, name == CREATE ?
-            "Delegate independent work in parallel. Give a short English name and self-contained message. Same workspace and permissions; avoid overlapping edits. Returns an id immediately. Replies arrive automatically between generations. To wait, end your response with a short progress update, not a final answer." : name == READ ?
+            "Start a parallel subsession with a short English name. It cannot see your conversation. "
+            "In your first message, briefly explain what's happening, then ask for what you need. "
+            "It works in Slop with your workspace and permission limits (read-only in Sane). "
+            "Returns an id immediately. Replies arrive automatically between generations. "
+            "To wait, end your response with a short progress update, not a final answer." : name == READ ?
             "Read the last K text messages between you and a subsession, excluding activities." :
             "Send a follow-up to an idle subsession by id, including from earlier turns. Its reply arrives automatically.",
             {{"type", "object"}, {"properties", properties}, {"required", {key, field}}, {"additionalProperties", false}}};
@@ -108,21 +131,62 @@ std::int64_t TurnSubsessions::Timer::value(Clock::time_point now) const {
 }
 void TurnSubsessions::Timer::finish(Clock::time_point now) { elapsed = value(now); start.reset(); }
 
-Json TurnSubsessions::snapshot(Clock::time_point now) const {
+// Project each child exactly once. Its active intervals follow it across drawers,
+// including earlier runs of a child that received a follow-up in this turn.
+Json TurnSubsessions::snapshot(Clock::time_point now, bool persist) const {
+    struct Drawer {
+        std::vector<std::string> ids;
+        std::vector<std::pair<std::int64_t, std::int64_t>> intervals;
+        std::size_t messages = 0;
+        bool running = false;
+    };
+    std::map<std::string, Drawer> groups;
+    const auto elapsed = timer.value(now);
+    Json intervals;
     auto items = Json::array();
     std::size_t messages = 0;
     for (const auto& [id, child] : children) {
         messages += child.count;
+        auto& group = groups[child.timer.start ? tail : child.after];
+        group.ids.push_back(id);
+        group.messages += child.count;
+        group.intervals.insert(group.intervals.end(), child.intervals.begin(), child.intervals.end());
+        if (child.timer.start) {
+            group.running = true;
+            group.intervals.back().second = elapsed;
+        }
+        if (persist) {
+            intervals[id] = child.intervals;
+            if (child.timer.start) intervals[id].back()[1] = elapsed;
+        }
         items.push_back({{"id", id}, {"name", child.name}, {"running", child.timer.start.has_value()},
             {"duration_ms", child.timer.value(now)}, {"messages", child.count}, {"revision", child.revision}});
     }
     if (items.empty()) return nullptr;
-    return {{"turn", turn}, {"items", std::move(items)}, {"messages", messages},
-        {"duration_ms", timer.value(now)}, {"running", timer.start.has_value()}};
+    auto drawers = Json::array();
+    for (auto& [after, group] : groups) {
+        std::ranges::sort(group.intervals);
+        std::int64_t end = 0, duration = 0;
+        for (const auto& [first, last] : group.intervals) {
+            duration += std::max(last, end) - std::max(first, end);
+            end = std::max(last, end);
+        }
+        drawers.push_back({{"after", after}, {"ids", std::move(group.ids)}, {"messages", group.messages},
+            {"duration_ms", duration}, {"running", group.running}});
+    }
+    Json result{{"turn", turn}, {"items", std::move(items)}, {"messages", messages}, {"drawers", std::move(drawers)},
+        {"duration_ms", elapsed}, {"running", timer.start.has_value()}};
+    if (persist) result["intervals"] = std::move(intervals);
+    return result;
 }
 Json TurnSubsessions::summary() const {
     std::lock_guard lock(mutex);
     return snapshot(Clock::now());
+}
+
+void TurnSubsessions::save(Clock::time_point now) const {
+    Statement save(*db, "INSERT OR REPLACE INTO subsession_turns(turn,summary) VALUES(?,?)");
+    save.bind(1, turn); save.bind(2, snapshot(now, true).dump()); save.step();
 }
 
 void TurnSubsessions::record(Child& child, AgentEvent event) {
@@ -131,6 +195,9 @@ void TurnSubsessions::record(Child& child, AgentEvent event) {
         std::lock_guard lock(mutex);
         const auto now = Clock::now();
         SessionDatabase::Transaction transaction(*db);
+        // The parent and child journal on different threads. Freeze against
+        // the committed display tail, not the order of queued UI notifications.
+        if (event.isTerminal()) tail = SessionHistoryIndex(*db).lastRecordId();
         for (const auto& message : event.messages) {
             const auto body = text(message);
             const Json stored = message;
@@ -141,16 +208,33 @@ void TurnSubsessions::record(Child& child, AgentEvent event) {
             if (message.role == MessageRole::ASSISTANT && !message.compaction) child.answer = body;
         }
         if (event.isTerminal()) {
+            child.after = tail;
+            child.intervals.back().second = timer.value(now);
             child.timer.finish(now);
             if (std::ranges::none_of(children, [](const auto& entry) { return entry.second.timer.start.has_value(); })) timer.finish(now);
             if (!event.error.empty()) child.answer = event.error;
         }
         ++child.revision;
-        Statement save(*db, "INSERT OR REPLACE INTO subsession_turns(turn,summary) VALUES(?,?)");
-        save.bind(1, turn); save.bind(2, snapshot(now).dump()); save.step();
+        save(now);
         transaction.commit();
     }
     if (event.persisted) event.persisted->set_value();
+    notify();
+}
+
+void TurnSubsessions::advance() {
+    {
+        std::lock_guard lock(mutex);
+        if (!timer.start) return;
+        const auto record = SessionHistoryIndex(*db).lastRecordId();
+        if (tail == record) return;
+        tail = record;
+        save(Clock::now());
+    }
+    notify();
+}
+
+void TurnSubsessions::notify() const {
     if (emit) {
         AgentEvent update{AgentEventType::HARNESS_MESSAGE_ARRIVED, {}, {}};
         update.subsessionTurn = turn;
@@ -183,7 +267,12 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
                 item.at("duration_ms").get_to(child.timer.elapsed);
                 item.at("messages").get_to(child.count);
                 item.at("revision").get_to(child.revision);
+                child.after = turn + "/activity/0";
+                if (prior.contains("intervals")) prior.at("intervals").at(child.id).get_to(child.intervals);
+                else child.intervals.emplace_back(0, child.timer.elapsed);
             }
+            if (prior.contains("drawers")) for (const auto& drawer : prior.at("drawers"))
+                for (const auto& id : drawer.at("ids")) drawer.at("after").get_to(children.at(id.get<std::string>()).after);
         }
     }
     std::string name = key, id = key;
@@ -218,6 +307,7 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
         throw std::logic_error("Wait for one of the eight outstanding subsessions");
     lock.unlock();
     auto selection = info;
+    selection.mode = ExecutionMode::SLOP;
     selection.executionWorkspace = context.directory;
     auto agent = factory(selection);
     agent->setSessionId(info.id + "_" + id);
@@ -230,29 +320,29 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
         if (result.decision == PermissionDecision::NO) parent.cancel();
         return result;
     }, context.permissionRoot.value_or(context.directory));
-    agent->replaceConversation(resumeContext(freezeBtwContext(previous)));
+    agent->replaceConversation(resumeContext(freezeBtwContext(previous), info, context.directory));
     const auto prefix = id + "_" + std::to_string(previous.size());
-    agent->append(Message{prefix + "_instructions", MessageRole::SYSTEM, {TextContent{prompts::executionModeAnnouncement(info.mode) +
-        " Your working directory is " + context.directory.string() +
-        ". You are a subsession. Your interlocutor is the parent model, not the user. Work only on its delegated task. Report findings to the parent; do not ask the user or delegate further."}}});
+    agent->append(Message{prefix + "_instructions", MessageRole::SYSTEM, {TextContent{prompts::executionModeAnnouncement(selection.mode)}}});
     lock.lock();
     auto& child = children[id];
+    tail = SessionHistoryIndex(*db).lastRecordId();
     child.id = id; child.name = name; child.answer.clear();
     child.count = std::ranges::count_if(previous, [](const auto& item) { return !text(item).empty(); });
     child.agent = std::move(agent);
     child.agent->setEventHandler([this, &child](AgentEvent event) { record(child, std::move(event)); });
-    child.agent->setContextPreparation([this, &child, prefix, index = 0](const CompactionContext& context, Provider& provider, core::CancellationCheck cancelled) mutable -> std::optional<Conversation> {
+    child.agent->setContextPreparation([this, &child, selection, prefix, index = 0](const CompactionContext& context, Provider& provider, core::CancellationCheck cancelled) mutable -> std::optional<Conversation> {
         if (!CompactionService{}.needCompaction(context)) return std::nullopt;
-        return Session::compactBeforeGeneration(context, provider, info, prefix + "_compact_" + std::to_string(++index),
+        return Session::compactBeforeGeneration(context, provider, selection, prefix + "_compact_" + std::to_string(++index),
             [this, &child](AgentEvent event) { record(child, std::move(event)); }, cancelled);
     });
     const auto now = Clock::now();
     child.timer.start = now;
     if (!timer.start) timer.start = now;
+    child.intervals.emplace_back(timer.value(now), timer.value(now));
     lock.unlock();
     try {
         Message prompt{prefix + "_parent", MessageRole::USER, {TextContent{message}}};
-        prompt.userMetadata = UserMessageMetadata{executionModeName(info.mode)};
+        prompt.userMetadata = UserMessageMetadata{executionModeName(selection.mode)};
         child.agent->append(std::move(prompt));
         child.job = child.agent->run(now);
     } catch (const std::exception& error) {

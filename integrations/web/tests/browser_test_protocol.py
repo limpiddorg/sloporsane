@@ -924,33 +924,103 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_subsession_drawer_and_read_only_live_history(self):
         user = {'id': 'user', 'role': 'user', 'content': [{'type': 'text', 'text': 'Original prompt'}]}
         group = {'id': 'first', 'role': 'activity', 'content': [], 'count': 1, 'kinds': ['tools']}
-        await self.send_history('original', self.session, [user, group])
+        earlier = dict(user, id='earlier', content=[{'type': 'text', 'text': 'Earlier message.\n' * 100}])
+        progress = dict(user, id='progress', role='assistant', content=[{'type': 'text', 'text': 'Waiting for the results.'}])
+        await self.send_history('original', self.session, [earlier, user, group, progress])
         await expect(self.page.get_by_text('Original prompt')).to_be_visible()
         drawer = self.page.get_by_role('button', name=re.compile('1 subsession'))
         await expect(drawer).to_have_count(0)
         async def update(running, count):
             metrics = {'running': running, 'messages': count, 'duration_ms': 10000}
             await self.emit({'type': 'subsessions.updated', 'sessionId': self.session['id'], 'subsessions': dict(metrics,
-                turn='user', items=[dict(metrics, id='sub_1', name='Analysis', revision=count)])})
+                turn='user', items=[dict(metrics, id='sub_1', name='Analysis', revision=count)],
+                drawers=[dict(metrics, after='progress', ids=['sub_1'])])})
         await update(True, 1)
+        await expect(drawer).to_contain_text('Subsessions')
         await drawer.click()
+        await expect(self.page.locator('.subsession .loading-buoy')).to_be_visible()
+        await self.page.locator('#live-draft').fill('Keep this draft')
+        history = self.page.get_by_role('region', name='Conversation history')
+        await self.page.get_by_role('button', name='Read', exact=True).click(trial=True)
+        # The Read button is now at the very bottom; keep it fully clickable without auto-scrolling.
+        await history.evaluate('el => el.scrollTop -= 15')
+        await expect(self.page.get_by_role('button', name='Read', exact=True)).to_be_in_viewport(ratio=1)
+        top = await history.evaluate('el => el.scrollTop')
+        self.assertGreater(top, 0)
         await self.page.get_by_role('button', name='Read', exact=True).click()
         request = await self.next_request('session.subsession')
         self.assertEqual((request['anchor'], request['groupId']), ('user', 'sub_1'))
-        parent = dict(user, id='prompt', content=[{'type': 'text', 'text': 'Investigate.'}])
+        parent = dict(user, id='prompt', content=[{'type': 'text', 'text': 'Investigate.\n' * 100}])
         await self.send_history(request['requestId'], self.session, [parent], purpose='subsession')
-        dialog = self.page.get_by_role('dialog', name='Analysis')
-        await expect(dialog.get_by_text('Investigate.')).to_be_visible()
-        await expect(dialog.get_by_role('textbox')).to_have_count(0)
+        reader = self.page.get_by_role('region', name='Subsession history')
+        await expect(self.page.locator('.session-title')).to_have_text('Analysis')
+        await expect(reader.get_by_text('Investigate.')).to_be_visible()
+        await expect(reader.locator('.live-activity .loading-buoy')).to_be_visible()
+        await expect(self.page.get_by_label('Subsession running')).to_be_visible()
+        await expect(self.page.locator('#live-draft')).not_to_be_visible()
+        await expect(self.page.get_by_role('button', name='Cancel execution')).to_have_count(0)
+        back = self.page.get_by_role('button', name='Back', exact=True)
+        await expect(back).to_be_in_viewport()
+        await reader.evaluate('el => el.scrollTop = 100')
         await update(False, 2)
         request = await self.next_request('session.subsession')
         reply = dict(user, id='answer', role='assistant', content=[{'type': 'text', 'text': 'Finding.'}])
         self.assertEqual(request['offset'], 1)
         await self.send_history(request['requestId'], self.session, [reply], purpose='subsession')
-        await expect(dialog.get_by_text('Finding.')).to_be_visible()
-        await dialog.get_by_role('button', name='Back').click()
+        await expect(reader.get_by_text('Finding.')).to_be_visible()
+        await expect(self.page.get_by_label('Subsession running')).to_have_count(0)
+        self.assertEqual(await reader.evaluate('el => el.scrollTop'), 100)
+        await expect(back).to_be_in_viewport()
+        await back.click()
+        await expect(self.page.locator('.subsession .loading-buoy')).to_have_count(0)
+        await expect(self.page.locator('#live-draft')).to_have_value('Keep this draft')
+        await expect(drawer).to_have_attribute('aria-expanded', 'true')
+        self.assertEqual(await history.evaluate('el => el.scrollTop'), top)
         await expect(drawer).to_contain_text('10s • 2 messages')
         await expect(self.page.get_by_text('Original prompt')).to_be_visible()
+
+    async def test_subsessions_split_and_follow_the_last_parent_message(self):
+        user = {'id': 'u', 'role': 'user', 'content': [{'type': 'text', 'text': 'Find the delay'}]}
+        activity = {'id': 'calls', 'role': 'assistant', 'content': [{'type': 'tool_call', 'toolName': 'create_subsession',
+                    'arguments': {'name': 'Cache'}, 'callId': 'c'}]}
+        progress = {'id': 'progress', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Checking the trace.'}]}
+        await self.emit({'type': 'provider.message_arrived', 'messages': [user, activity]})
+        done = dict(id='a', name='Cache', messages=2, duration_ms=4000, running=False)
+        live = dict(id='b', name='Rendering', messages=1, duration_ms=6000, running=True)
+        first = dict(after='u/activity/0', ids=['a'], messages=2, duration_ms=4000, running=False)
+        last = dict(after='progress', ids=['b'], messages=1, duration_ms=6000, running=True)
+
+        async def update(drawers):
+            summary = dict(turn='u', items=[done, live], drawers=drawers, messages=2+live['messages'],
+                           running=live['running'], duration_ms=live['duration_ms'])
+            await self.emit({'type': 'subsessions.updated', 'sessionId': self.session['id'], 'subsessions': summary})
+            return summary
+
+        await update([dict(last, after=first['after'], ids=['a', 'b'], messages=3)])
+        drawers = self.page.locator('.subsessions')
+        await drawers.locator('button').first.click()
+        await expect(drawers.locator('.subsession')).to_have_count(2)
+        await self.emit({'type': 'provider.message_arrived', 'messages': [progress]})
+        await update([last, first])
+        await expect(drawers).to_have_count(2)
+        await expect(drawers.first).to_contain_text('1 subsession • 4s • 2 messages')
+        await expect(drawers.first.locator('.name')).to_have_text('Cache')
+        await expect(drawers.last.locator('.name')).to_have_text('Rendering')
+        await expect(drawers.last.locator('.loading-buoy')).to_have_count(2)
+        await drawers.first.locator('button').first.click()
+        more = dict(progress, id='more', content=[{'type': 'text', 'text': 'Still checking.'}])
+        await self.emit({'type': 'provider.message_arrived', 'messages': [more]})
+        await expect(self.page.locator('[data-message-id="more"] .subsession .name')).to_have_text('Rendering')
+        live.update(messages=2, running=False)
+        summary = await update([first, dict(last, after='more', messages=2, running=False)])
+        self.history_records = [dict(user, subsessions=summary), dict(activity, id=first['after'], role='activity', content=[], count=1),
+                                progress, more, dict(progress, id='answer', content=[{'type': 'text', 'text': 'Finished.'}])]
+        await self.emit({'type': 'execution.completed'})
+        await expect(self.page.get_by_text('Finished.', exact=True)).to_be_visible()
+        await expect(self.page.locator('[data-message-id="more"] .subsession .name')).to_have_text('Rendering')
+        await expect(drawers.first.locator('button').first).to_have_attribute('aria-expanded', 'false')
+        await expect(drawers.locator('.loading-buoy')).to_have_count(0)
+        await expect(drawers).to_have_count(2)
 
     async def test_long_activity_keeps_previous_messages_and_open_groups(self):
         user = {'id': 'user', 'role': 'user', 'content': [{'type': 'text', 'text': 'Original prompt'}]}

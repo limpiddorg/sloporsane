@@ -649,7 +649,8 @@ internal class MobileController(
             "subsessions.updated" -> if (event.str("sessionId") == s.sessionId) update { state ->
                 val summary = event.obj("subsessions")
                 state.copy(records = state.records.map { record ->
-                    if (record.str("role") == "user" && record.str("id") == summary.str("turn"))
+                    if (record.obj("subsessions").str("turn") == summary.str("turn") ||
+                        record.str("role") == "user" && record.str("id") == summary.str("turn"))
                         JsonObject(record + ("subsessions" to summary)) else record
                 })
             }

@@ -13,7 +13,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -22,6 +21,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -78,6 +78,7 @@ internal fun DiscussionScreen(
     modeModifier: Modifier = Modifier,
     currentDraft: () -> Draft = { state.draft },
     currentRecords: () -> List<Record> = { state.records },
+    reading: MutableState<Pair<String, String>?> = remember { mutableStateOf(null) },
 ) {
     var showStop by remember { mutableStateOf(false) }
     var pace by remember(state.sessionId) { mutableStateOf<(String) -> Unit>({}) }
@@ -92,17 +93,16 @@ internal fun DiscussionScreen(
     val turnStart = remember(state.sessionId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
-    val subsessions = remember(projected) { subsessionGroups(projected) }
-    var reading by remember(state.sessionId) { mutableStateOf<Pair<String, String>?>(null) }
-    SubsessionReader(reading, subsessions, state, controller, state.sessionId) { reading = null }
+    val subsessions = rememberSubsessions(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
     val openImage = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
         androidx.compose.runtime.key(state.endpoint, state.sessionId, state.info.str("workspace")) {
             workspaceImageViewer(controller, state.sessionId)
         }
     } else null
-    val rows = remember(projected, generating, outgoing, state.mode) {
-        if (outgoing == null && (!generating || projected.lastOrNull() is ActivityRow)) return@remember projected
+    val waiting = subsessions[projected.lastOrNull()?.key]?.summary?.flag("running") == true
+    val rows = remember(projected, generating, outgoing, state.mode, waiting) {
+        if (outgoing == null && (!generating || waiting || projected.lastOrNull() is ActivityRow)) return@remember projected
         buildList(projected.size + 2) {
             addAll(projected)
             if (outgoing != null) add(MessageRow("outgoing:local", outgoing.text,
@@ -201,9 +201,14 @@ internal fun DiscussionScreen(
             controller.task { controller.navigateTurn(false, anchor) }
         }
     }
+    val parentHistory = rememberSaveableStateHolder()
+    reading.value?.let { selection ->
+        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, openImage) { reading.value = null }
+        return
+    }
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f).widthIn(max = 832.dp).fillMaxWidth().clipToBounds()) {
-            LazyColumn(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
+            parentHistory.ParentTimeline(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = menuHeight, bottom = if (state.latest) 36.dp else 56.dp)) {
                 item(key = "header") {
                     val reconnect = !state.connected && !state.connecting
@@ -260,9 +265,9 @@ internal fun DiscussionScreen(
                         is ActivityRow -> {
                             ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
                                 details = controller::activity, turnStart = turnStart)
-                            subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading = selection } }
                         }
                     }
+                    subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading.value = selection } }
                     if (row is MessageRow && row.lastPart) {
                         val anchor = row.record.str("id")
                         for (thread in state.threads.values.filter { !it.branch.flag("review") && it.branch.str("anchor") in listOf(row.key, anchor) }) {

@@ -67,15 +67,28 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   its last K text messages. These actions appear in the parent's Activity;
   incoming replies do not. Deliver replies between generations, never by
   interrupting the parent.
-- In Discussion, place a separate, initially collapsed drawer below the turn's
-  first Activity only when there are subsessions. Opening one drawer must not
-  toggle the other. Use Activity's loading indicator on the header only while at
-  least one reply is outstanding, never on individual rows.
-- Show live totals such as `3 subsessions • 10s • 18 messages`. Count overlapping
-  work once. Each row has its assigned name, active duration, message count and
-  `Read`. Resume clocks on follow-up; exclude idle time and tool traffic.
-- `Read` opens the live Parent/Assistant conversation with its own Activities,
-  without a composer or cancellation controls. `Back` returns to the parent.
+- Subsessions work in Slop on creation and follow-up. They still obey the
+  parent's permission limits, including read-only Sane Discussion. The harness
+  identifies the parent session by title and keeps this context across compaction.
+  The parent explains the situation and makes its request in a free-form first
+  message, not through system instructions or new permissions.
+- In Discussion, keep running subsessions together at the bottom of the turn,
+  below new messages and Activities. Finished children stay in their drawer
+  where they stopped. Split a mixed drawer when the turn advances, preserving
+  expansion on both halves. A follow-up moves that child back to the live group
+  without duplicating it within the turn. Never show an empty drawer.
+- Drawers start collapsed and toggle independently. Each has its own totals.
+  Show Activity's indicator beside `Subsessions` while any child in that drawer
+  runs and beside each running name in the indented list.
+- Show live totals such as `Subsessions • 3 subsessions • 10s • 18 messages`.
+  Count overlapping work once. Each row has its assigned name, active duration,
+  message count and `Read`. Resume clocks on follow-up; exclude idle time and tool traffic.
+- `Read` replaces the conversation with the live Parent/Assistant history, using
+  the same messages, Activities and indicators, without a composer or cancellation
+  controls. Show a separate bottom-right indicator only while the child runs.
+  Keep the title and `Back` visible while scrolling. On mobile keep the menu next
+  to `Back`, with a left-aligned single-line title below them over the fade.
+  `Back` restores the parent's position, open drawer, updated counters and draft.
   Historical readers stop at their parent turn, even after later follow-ups.
 
 ## AI Check
