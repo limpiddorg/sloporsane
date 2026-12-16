@@ -328,7 +328,7 @@ void Integration::subscribe() {
                               durable = !registry.recoveryEpoch().empty()](AgentEvent event) {
         // Agent::append runs on the IO thread. Commit the request and its
         // recovery marker before acknowledging it or starting the worker.
-        const bool journaled = durable && executor.running_in_this_thread();
+        const bool journaled = durable && event.subsessionTurn.empty() && executor.running_in_this_thread();
         if (journaled) {
             auto active = owner.lock();
             if (!active) return;
@@ -1049,9 +1049,13 @@ asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request
         if (child) {
             record.erase("images");
             for (auto& part : record["content"]) part.erase("providerData");
-        } else if (record.value("role", "") == "user") {
-            auto summary = source->subsessionSummary(record.at("id"));
-            if (!summary.is_null()) record["subsessions"] = std::move(summary);
+        } else if (record.value("role", "") == "user" || (page.hasOlder && index == (draft ? 1 : 0))) {
+            // A long turn can start before this page. Carry its anchors on the
+            // first retained message without adding a synthetic history row.
+            const bool continuation = record.at("role") != "user";
+            auto summary = source->subsessionSummary(record.at("id"), continuation);
+            if (!summary.is_null() && (!continuation || summary.contains("drawers")))
+                record["subsessions"] = std::move(summary);
         }
         if (record.contains("activities")) for (auto& item : record["activities"]) {
             if (!item.contains("result")) continue;

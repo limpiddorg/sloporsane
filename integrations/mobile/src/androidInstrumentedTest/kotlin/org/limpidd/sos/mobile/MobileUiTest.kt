@@ -209,6 +209,25 @@ class MobileUiTest {
     }
 
     @Test
+    fun subsessionReplacesTheComposerAndKeepsNavigationAndTheOpenDrawer() {
+        val name = "Mobile rendering performance on long search result lists"
+        val child = obj("id" to "sub_1", "name" to name, "running" to true, "revision" to 1, "messages" to 1)
+        val summary = obj("turn" to "u", "running" to true, "messages" to 1, "items" to listOf(child))
+        val user = obj("role" to "user", "id" to "u", "subsessions" to summary)
+        val group = obj("role" to "activity", "id" to "first", "count" to 1)
+        showDiscussion(MobileState(Endpoints(), records = listOf(user, group)))
+        compose.onNodeWithText("Subsessions").performClick()
+        compose.onNodeWithText("Read").performClick()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Open conversations").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Subsession running").assertIsDisplayed()
+        compose.onNodeWithText(name).assertIsDisplayed()
+        compose.onNodeWithText("Back").performClick()
+        compose.onNodeWithText("Read").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertIsDisplayed()
+    }
+
+    @Test
     fun pullingDownInEmptyHistoryDismissesFocusWithoutLosingTheDraft() {
         showDiscussion(MobileState(Endpoints(), connected = true))
         val composer = compose.onNode(hasSetTextAction())

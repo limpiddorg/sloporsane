@@ -41,6 +41,7 @@
   import ReadingPane from './lib/ReadingPane.svelte';
   import SafeContent from './lib/SafeContent.svelte';
   import LiveConversation from './lib/LiveConversation.svelte';
+  import SubsessionReader from './lib/SubsessionReader.svelte';
   import LiveImplementation from './lib/LiveImplementation.svelte';
   import KeyboardHelp from './lib/KeyboardHelp.svelte';
   import CommandSuggestions from './lib/CommandSuggestions.svelte';
@@ -211,10 +212,23 @@
   let canSwitch = $derived(live.connected && !live.restoring && !live.navigating && !busy && !updateBlocked);
   let ready = $derived(canSwitch && !sending);
   let implementing = $derived(!!live.info.implementation_view);
+  let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
   let frozenDiscussion = $derived(implementing && tab === 'discussion');
   let archived = $derived(!!live.info.implementation_archive);
   let complete = $derived(live.implementation?.status === 'completed' && live.implementation.steps.every((step: Payload) => step.whole.reviewed));
   let displayMessages = $derived(frozenDiscussion ? preview : live.outgoing && !live.page.hasNewer ? [...live.messages, live.outgoing] : live.messages);
+  const discussionId = $derived(frozenDiscussion ? live.info.discussion_id : live.session?.id ?? '');
+  let reading = $state.raw<{ sessionId: string; turn: string; id: string; trigger: Element | null }>();
+  const child = $derived(reading && reading.sessionId === discussionId && !inspecting ?
+    displayMessages.find(record => record.subsessions?.turn === reading?.turn)?.subsessions?.items.find((item: Payload) => item.id === reading?.id) : undefined);
+  const title = $derived(child?.name ?? live.session?.title);
+  $effect(() => { if (reading && !child) reading = undefined; });
+  function backToParent() {
+    const trigger = reading?.trigger;
+    image = undefined;
+    reading = undefined;
+    if (trigger instanceof HTMLElement) void tick().then(() => trigger.focus({ preventScroll: true }));
+  }
   let page = $derived(frozenDiscussion ? previewPage : live.page);
   let home = $derived(!live.session && !implementing && !displayMessages.length);
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
@@ -247,9 +261,9 @@
   let generating = $derived(liveTail && !live.restoring &&
     (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question && !waiting.length);
   let canSend = $derived(ready && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
-  let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
     image && !suggestionsOpen ? [['Esc', 'Close image']] :
+    child ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Back']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
@@ -758,6 +772,13 @@
     if (event.ctrlKey && event.key === 'q') { event.preventDefault(); if (!event.repeat) void disconnect(); return; }
     if (image && event.key === 'Escape') { event.preventDefault(); closeImage(); return; }
     if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-image]'))) return;
+    if (child) {
+      if (event.key === 'Escape') { event.preventDefault(); backToParent(); }
+      else if (event.key === 'PageUp' || event.key === 'PageDown') {
+        event.preventDefault(); pageScroll(document.querySelector('.subsession-reader .reading-pane'), event.key === 'PageUp' ? -1 : 1);
+      }
+      return;
+    }
     if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
     if (live.permission || live.question) {
       const card = document.querySelector(live.permission ? '[aria-label="Permission requested"]' : '[aria-label="Question"]');
@@ -988,19 +1009,27 @@
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
     <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>
     <div class="mobile-toolbar"><button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button><span>SOS</span></div>
-    {#if live.session?.title}<div class="session-heading"><h1 class="session-title" title={live.session.title}>{live.session.title}</h1></div>{/if}
-    {#if implementing}<header class="workspace-header">
+    {#if title}<div class="session-heading"><h1 class="session-title" {title}>{title}</h1>
+      {#if child}<Button variant="ghost" aria-label="Back" onclick={backToParent}>← Back</Button>{/if}
+    </div>{/if}
+    {#if implementing && !child}<header class="workspace-header">
       <TabBar id="workspace-tab" panelId="workspace-panel" label="Workspace tabs" value={tab} disabled={!ready}
         items={[{ id: 'discussion', label: 'Discussion' }, { id: 'implement', label: 'Implement' }]}
         onselect={value => { if (value === 'discussion') void discussion(); else tab = 'implement'; }} />
     </header>{/if}
     {#if !feature && live.providerAuth}<Button onclick={() => openSettings('providers')}>Continue provider authorization</Button>{/if}
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
-    <div class="workspace-body" id="workspace-panel" role={implementing ? 'tabpanel' : undefined} aria-labelledby={implementing ? `workspace-tab-${tab}` : undefined}>
+    <div class="workspace-body" id="workspace-panel" role={implementing && !child ? 'tabpanel' : undefined} aria-labelledby={implementing && !child ? `workspace-tab-${tab}` : undefined}>
       {#if implementing && tab === 'implement' && live.implementation}
         {#key live.session?.id}<LiveImplementation bind:this={inspection} bind:help={implementationHelp} bind:drafts={reviewDrafts} {focused} state={live} {connection} {initialInspection} status={implementationStatus} {sendTimer} {blockSend} {attention} {reviewPositions} blocked={updateBlocked} memory={inspectionMemory} positions={inspectionPositions} oncommand={localCommand} onfinish={discussion} onerror={message => error = message} />{/key}
       {:else}
-        <div class="discussion-column" class:empty-home={home}>
+        {#if reading && child}
+          {#key reading}
+            <SubsessionReader {connection} sessionId={discussionId} turn={reading.turn} item={child} info={live.info}
+              {fileKey} onimage={fileKey ? viewImage : undefined} attention={!!live.permission || !!live.question} />
+          {/key}
+        {/if}
+        <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
           {#if home}<div class="home-intro" aria-live="polite"><p>{mode === 'sane' ? 'Build together, step by step.' : 'Describe it. Let SOS build.'}</p></div>
           {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions} followLatest={!page.hasNewer}
             outgoingId={frozenDiscussion ? undefined : live.outgoing?.id}
@@ -1010,7 +1039,7 @@
                permissions={frozenDiscussion ? {} : live.activityPermissions}
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
                groupAssistant bundleActivities={!frozenDiscussion} {generating} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
-              sessionId={frozenDiscussion ? live.info.discussion_id : live.session?.id ?? ''}
+              sessionId={discussionId} onread={(turn, id) => { image = undefined; reading = { sessionId: discussionId, turn, id, trigger: document.activeElement }; }}
                readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective}
                turnActions={!implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
                onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />

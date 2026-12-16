@@ -660,7 +660,13 @@ In Discussion the parent can call `create_subsession(name, message)`,
 Creation and follow-up return an ID without blocking the parent. Up to eight
 delegates can work concurrently. Only the parent has these tools. Each delegate
 has a separate conversation and uses the turn's workspace, model and permission
-policy. A follow-up requires an idle delegate. The parent receives replies
+policy. A delegate runs in Slop even for a Sane parent, but cannot exceed the
+parent's permissions. A Sane Discussion therefore delegates read-only work.
+The harness identifies the parent session by title and explains who is speaking.
+`message` is the first ordinary parent message, not a system prompt. It should
+briefly explain the situation and make the request in the parent's own words.
+Delegates do not see the parent's transcript.
+A follow-up requires an idle delegate. The parent receives replies
 between generations, not as Activity entries. Ending a generation without
 tools while replies are outstanding waits for a reply and continues the turn.
 Cancelling the parent cancels outstanding work. Reading or closing a reader
@@ -673,6 +679,15 @@ or compaction), and `items` contains `id`, `name`, `messages`, `duration_ms`,
 `running` and `revision` per child. Advance running clocks from the received
 duration. The header's `duration_ms` measures the union of active intervals
 in the turn, not the sum of child durations. Do not mount an empty drawer.
+
+`drawers` partitions `items` by child `ids`. Each entry carries `after` (the
+projected message or Activity ID), `running`, `messages` and `duration_ms`
+for just that drawer, counting overlapping work once. Finished children keep
+their position; running children follow the turn tail. A new parent record can
+therefore trigger `subsessions.updated` without changing child revisions.
+When a page starts mid-turn, the first retained message carries the summary
+with the original `turn` for `Read`. Render only anchors on the current page.
+Older saved summaries without `drawers` belong under the first visible Activity.
 
 `session.subsession` takes the attached `sessionId`, `anchor` (turn), `groupId`
 (child ID) and optional nonnegative `offset` (records already received).

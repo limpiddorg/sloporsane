@@ -225,7 +225,13 @@ internal data class HistoryWindow(val records: List<Record>, val page: Record) {
         val bounds = JsonObject(page - setOf("start", "end", "total") + obj(
             "first" to first.orEmpty(), "last" to anchors.lastOrNull().orEmpty(),
             "hasOlder" to (page.flag("hasOlder") || trim > 0), "hasNewer" to false))
-        return HistoryWindow(if (trim == 0) combined else combined.drop(trim), bounds)
+        if (trim == 0) return HistoryWindow(combined, bounds)
+        val retained = combined.drop(trim).toMutableList()
+        if (retained.first().str("role") != "user") {
+            val parent = combined.subList(0, trim).lastOrNull { it.str("role") == "user" || "subsessions" in it }
+            parent?.get("subsessions")?.let { retained[0] = JsonObject(retained.first() + ("subsessions" to it)) }
+        }
+        return HistoryWindow(retained, bounds)
     }
 }
 

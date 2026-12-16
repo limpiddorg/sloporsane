@@ -14,6 +14,7 @@ public:
     bool pending() const override;
     std::vector<Message> receive(bool wait, const std::function<void()>& check) override;
     void stop() override;
+    void advance();
     nlohmann::json summary() const;
     const std::string turn;
 private:
@@ -25,7 +26,8 @@ private:
         void finish(Clock::time_point now);
     };
     struct Child {
-        std::string id, name, answer;
+        std::string id, name, answer, after;
+        std::vector<std::pair<std::int64_t, std::int64_t>> intervals;
         Timer timer;
         std::size_t count = 0, revision = 0;
         std::unique_ptr<Agent> agent;
@@ -33,7 +35,9 @@ private:
     };
     ToolResult execute(const std::string& tool, const nlohmann::json& args, const ToolContext& context);
     void record(Child& child, AgentEvent event);
-    nlohmann::json snapshot(Clock::time_point now) const;
+    nlohmann::json snapshot(Clock::time_point now, bool persist = false) const;
+    void save(Clock::time_point now) const;
+    void notify() const;
     std::filesystem::path directory;
     SessionInfo info;
     SessionAgentFactory factory;
@@ -43,6 +47,7 @@ private:
     mutable std::mutex mutex;
     std::unique_ptr<SessionDatabase> db;
     Timer timer;
+    std::string tail;
     std::map<std::string, Child> children;
 };
 

@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.material3.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -83,7 +84,8 @@ internal fun SideConversationScreen(state: MobileState, controller: MobileContro
 }
 
 @Composable
-internal fun ParentScreen(state: MobileState, controller: MobileController, back: () -> Unit) {
+internal fun ParentScreen(state: MobileState, controller: MobileController, back: () -> Unit,
+                          reading: MutableState<Pair<String, String>?>, onSessions: () -> Unit) {
     val page = remember(state.discussionId) { LoadState<HistoryPage>() }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
@@ -94,9 +96,12 @@ internal fun ParentScreen(state: MobileState, controller: MobileController, back
     }
     val result = page.value
     val rows = remember(result) { project(result?.messages.orEmpty()) }
-    val subsessions = remember(rows) { subsessionGroups(rows) }
-    var reading by remember(state.discussionId) { mutableStateOf<Pair<String, String>?>(null) }
-    SubsessionReader(reading, subsessions, state, controller, state.discussionId) { reading = null }
+    val subsessions = rememberSubsessions(rows)
+    val parent = rememberSaveableStateHolder()
+    reading.value?.let { selection ->
+        SubsessionReader(selection, subsessions, state, controller, state.discussionId, onSessions) { reading.value = null }
+        return
+    }
     val bounds = result?.page ?: emptyRecord
     fun load(direction: String, cursor: String = "") {
         scope.launch {
@@ -111,7 +116,7 @@ internal fun ParentScreen(state: MobileState, controller: MobileController, back
         }
     }
     val parentState = state.copy(groupDetails = emptyMap(), itemDetails = emptyMap(), manualApprovals = emptyMap(), decisions = emptyMap(), detailsEpoch = 0)
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(16.dp)) {
+    parent.ParentTimeline(list, Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item(key = "preview-header") {
             Panel(Modifier.padding(bottom = 10.dp)) {
                 Section(result?.session?.str("title").orEmpty().ifBlank { "Discussion preview" }, "Read only. Finish the current implementation to resume editing Discussion.")
@@ -132,9 +137,9 @@ internal fun ParentScreen(state: MobileState, controller: MobileController, back
                     ActivityCard(row, parentState, controller, mutable = false, details = { group, index ->
                         preview[group to index] ?: controller.parentActivity(group, index).also { preview[group to index] = it }
                     })
-                    subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading = selection } }
                 }
             }
+            subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading.value = selection } }
         }
         if (bounds.flag("hasNewer")) item(key = "preview-later") {
             FlowActions {

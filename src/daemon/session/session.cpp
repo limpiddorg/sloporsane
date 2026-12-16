@@ -830,7 +830,9 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
     }
 }
 
-nlohmann::json Session::subsessionSummary(const std::string& turn) const {
+nlohmann::json Session::subsessionSummary(const std::string& message, bool continuation) const {
+    const auto turn = continuation ? journal->subsessionTurn(message, state.info.inheritedMessages) : message;
+    if (turn.empty()) return nullptr;
     if (subsessions && subsessions->turn == turn) {
         auto summary = subsessions->summary();
         if (!summary.is_null()) return summary;
@@ -875,6 +877,7 @@ std::optional<Message> Session::record(const AgentEvent& event) {
             if (event.messages.size() != 1 || !event.messages.front().compaction)
                 throw std::invalid_argument("Missing compaction checkpoint");
             saveCompaction(event.messages.front());
+            if (subsessions) subsessions->advance();
             if (event.persisted) event.persisted->set_value();
         } catch (...) {
             if (event.persisted) event.persisted->set_exception(std::current_exception());
@@ -910,7 +913,10 @@ std::optional<Message> Session::record(const AgentEvent& event) {
         submittedImplementationPlan.reset();
     }
     if (pendingSelection) state.info.providerContextStart = messageCount() + pending.size();
-    try { save(false); }
+    try {
+        save(false);
+        if (subsessions && event.type == AgentEventType::PROVIDER_MESSAGE_ARRIVED) subsessions->advance();
+    }
     catch (...) {
         if (event.persisted) event.persisted->set_exception(std::current_exception());
         throw;
