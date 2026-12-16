@@ -119,6 +119,12 @@ one short line centered in the remaining space above the bottom composer:
 The text follows the acknowledged mode; changing modes never clears the draft.
 The earlier `Buoy.svelte` relief example remains development-only in the playground.
 
+Pinned and recent conversations reserve 32px before each title, even when idle.
+Show one signal in priority order: a coral waving hand for requested input,
+the turquoise D8 buoy for work in progress, or a yellow Admiralty anchor for
+an unseen completion. All three use the buoy clock and its static first frame
+under reduced motion. Activity never tints the title or the row background.
+
 Only the main workspace receives a subtle background-to-lighter-bottom gradient
 (`--color-workspace-bottom`). The website's ASCII sea sits behind the composer at
 28% opacity. The resting sea starts 42px above the composer, with six additional

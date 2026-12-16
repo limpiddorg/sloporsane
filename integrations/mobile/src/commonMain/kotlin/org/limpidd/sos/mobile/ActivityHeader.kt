@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
+import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.imageResource
 import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.d8
@@ -110,15 +111,18 @@ private fun ActivityMetrics(count: Int, group: Record, turnStart: TimeMark?, col
     Text("· $steps" + if (metrics.isBlank()) "" else " • $metrics", color = color, style = MaterialTheme.typography.bodySmall)
 }
 
-private val BuoyCell = IntSize(128, 96)
-
 internal fun buoyFrame(elapsedNanos: Long): Int =
     ((elapsedNanos % 2_500_000_000L) * 200 / 2_500_000_000L).toInt()
 
 @Composable
-internal fun LoadingBuoy(color: Color, modifier: Modifier = Modifier.size(32.dp, 24.dp), active: Boolean = true) {
+internal fun LoadingBuoy(color: Color, modifier: Modifier = Modifier.size(32.dp, 24.dp), active: Boolean = true) =
+    AnimatedSignal(Res.drawable.d8, color, modifier, active)
+
+@Composable
+internal fun AnimatedSignal(resource: DrawableResource, color: Color, modifier: Modifier, active: Boolean) {
     // The lowest density qualifier prevents Compose from downsampling the cached atlas.
-    val sheet = imageResource(Res.drawable.d8)
+    val sheet = imageResource(resource)
+    val cell = IntSize(sheet.width / 10, sheet.height / 20)
     val tint = remember(color) { ColorFilter.tint(color) }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     var visible by remember { mutableStateOf(false) }
@@ -130,11 +134,11 @@ internal fun LoadingBuoy(color: Color, modifier: Modifier = Modifier.size(32.dp,
     }
     Canvas(modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }.graphicsLayer()) {
         val i = frame.intValue
-        val source = IntOffset(i % 10 * BuoyCell.width, i / 10 * BuoyCell.height)
-        val fit = minOf(size.width / BuoyCell.width, size.height / BuoyCell.height)
-        translate(center.x - BuoyCell.width * fit / 2, center.y - BuoyCell.height * fit / 2) {
+        val source = IntOffset(i % 10 * cell.width, i / 10 * cell.height)
+        val fit = minOf(size.width / cell.width, size.height / cell.height)
+        translate(center.x - cell.width * fit / 2, center.y - cell.height * fit / 2) {
             scale(fit, pivot = Offset.Zero) {
-                drawImage(sheet, srcOffset = source, srcSize = BuoyCell, dstSize = BuoyCell, colorFilter = tint)
+                drawImage(sheet, srcOffset = source, srcSize = cell, dstSize = cell, colorFilter = tint)
             }
         }
     }

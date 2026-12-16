@@ -31,6 +31,7 @@
   import IconMenu from './lib/ui/IconMenu.svelte';
   import Toast from './lib/ui/Toast.svelte';
   import AgentStatus from './lib/ui/AgentStatus.svelte';
+  import LoadingBuoy from './lib/ui/LoadingBuoy.svelte';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
   import Disclosure from './lib/ui/Disclosure.svelte';
@@ -40,7 +41,7 @@
   import Choice from './lib/ui/Choice.svelte';
   import { confirmAction } from './lib/ui/confirmation.svelte';
   import { modal } from './lib/ui/overlays';
-  import { resize } from './lib/ui/motion';
+  import { loop, resize } from './lib/ui/motion';
   import wordmark from './assets/logomark-white.png';
   import ReadingPane from './lib/ReadingPane.svelte';
   import SafeContent from './lib/SafeContent.svelte';
@@ -1123,6 +1124,7 @@
         {@const active = !!activity?.working || (current && working)}
         {@const unseen = !current && !openElsewhere && session.unseenCompletion}
         {@const waiting = activity?.waitingFor === 'permission' ? 'Approval needed' : activity?.waitingFor === 'question' ? 'Reply needed' : activity?.waitingFor === 'bash_prompt' ? 'Input needed' : ''}
+        {@const signal = waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : undefined}
         {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', waiting || (active ? 'Working' : '')].filter(Boolean).join(' · ')}
         {@const description = [session.ephemeral ? 'Temporary chat' : '', status || (unseen ? 'Finished while away' : '')].filter(Boolean).join(' · ')}
         {@const title = session.title || 'Untitled session'}
@@ -1135,12 +1137,19 @@
           </label>
         {:else}
         <div class="recent-session-row" class:pinned class:departing={openElsewhere && activity === departingActivity}
-          data-activity={waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : undefined}>
+          data-activity={signal}>
           <button class="recent-session" class:open-elsewhere={openElsewhere}
             disabled={!canSwitch || readingFiles || (openElsewhere && !live.info.shared_sessions)} title={[session.title, description].filter(Boolean).join(' · ')}
             aria-describedby={description ? `session-status-${session.id}` : undefined}
             aria-current={current ? 'page' : undefined}
             onclick={() => current ? sidebarOpen = false : navigate(session.id)}>
+            <span class="session-signal" aria-hidden="true">
+              {#if signal === 'working'}
+                <LoadingBuoy active={live.connected} />
+              {:else if signal}
+                <span class="session-sprite" use:loop={{ kind: 'buoy', active: live.connected }}></span>
+              {/if}
+            </span>
             {#if session.ephemeral}<Icon name="temporaryChat" size="sm" />{/if}
             <span class="recent-session-title">{session.title}</span>
           </button>

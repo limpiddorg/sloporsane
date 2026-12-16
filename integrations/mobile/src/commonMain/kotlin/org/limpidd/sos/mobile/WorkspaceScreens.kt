@@ -326,9 +326,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         val endpointUrl = state.endpoint
         val activity = state.sessionActivity
         val busy = state.busy
-        val shimmer = sessionShimmer(open && state.connected && (busy || activity.values.any {
-            it is Record && it.flag("working") && it.str("waitingFor").isEmpty()
-        }))
+        val animate = open && state.connected
         val changing = saving || state.historyBusy
         LazyColumn(Modifier.weight(1f)) {
             fun androidx.compose.foundation.lazy.LazyListScope.rows(records: List<Record>, pinned: Boolean) {
@@ -336,7 +334,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                     val id = item.str("id")
                     val current = id == currentId
                     ConversationRow(item, activity.obj(id), current, current && busy, shared, pinned,
-                        changing, shimmer, {
+                        changing, animate, {
                             if (!selecting) select(item)
                             else checked = if (id in checked) checked - id else checked + id
                         },

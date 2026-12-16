@@ -1,10 +1,5 @@
 package org.limpidd.sos.mobile
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -13,22 +8,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.limpidd.sos.mobile.resources.Res
+import org.limpidd.sos.mobile.resources.session_anchor
+import org.limpidd.sos.mobile.resources.session_hand
 
 internal expect fun decomposeForSearch(value: String): String
 
@@ -179,22 +171,20 @@ internal fun TrashIcon() {
     DrawerGlyph(trash, LocalContentColor.current)
 }
 
-@Composable
-internal fun sessionShimmer(active: Boolean): State<Float>? {
-    if (!active || LocalReducedMotion.current) return null
-    val transition = rememberInfiniteTransition(label = "Working conversations")
-    return transition.animateFloat(-0.5f, 1.5f, infiniteRepeatable(tween(3000, easing = LinearEasing)), label = "Title highlight")
+internal enum class ConversationSignal(val description: String) {
+    Approval("Approval needed"), Reply("Reply needed"), Input("Input needed"),
+    Working("Working"), Finished("Finished while away")
 }
 
-// Match the web sidebar's shared 110-degree sweep. Read the clock only while drawing the text.
-private fun Modifier.sessionHighlight(phase: State<Float>?) = if (phase == null) this else
-    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-        drawContent()
-        if (size.width > 0f) {
-            val middle = Offset(size.width * phase.value, center.y)
-            val spread = Offset(size.width * .42f, size.width * .153f)
-            val edge = Color.White.copy(alpha = 0f)
-            drawRect(Brush.linearGradient(listOf(edge, Color.White, edge), middle - spread, middle + spread), blendMode = BlendMode.SrcAtop)
+internal fun conversationSignal(waitingFor: String, working: Boolean, unseen: Boolean) =
+    when (waitingFor) {
+        "permission" -> ConversationSignal.Approval
+        "question" -> ConversationSignal.Reply
+        "bash_prompt" -> ConversationSignal.Input
+        else -> when {
+            working -> ConversationSignal.Working
+            unseen -> ConversationSignal.Finished
+            else -> null
         }
     }
 
@@ -208,21 +198,15 @@ internal fun ConversationEllipsis() {
 
 @Composable
 internal fun ConversationRow(item: Record, activity: Record, current: Boolean, busy: Boolean, shared: Boolean, pinned: Boolean, saving: Boolean,
-                             shimmer: State<Float>?, open: () -> Unit, togglePin: (() -> Unit)?, rename: () -> Unit,
+                             animate: Boolean, open: () -> Unit, togglePin: (() -> Unit)?, rename: () -> Unit,
                              editTags: () -> Unit, delete: () -> Unit, checked: Boolean? = null) {
     val title = item.str("title").ifBlank { "Untitled conversation" }
     val elsewhere = !current && activity.str("openedBy").isNotEmpty()
-    val waiting = when (activity.str("waitingFor")) {
-        "permission" -> "Approval needed"
-        "question" -> "Reply needed"
-        "bash_prompt" -> "Input needed"
-        else -> null
-    }
-    val working = waiting == null && (activity.flag("working") || busy)
-    val unseen = !current && !elsewhere && !working && waiting == null && item.flag("unseenCompletion")
+    val signal = conversationSignal(activity.str("waitingFor"), activity.flag("working") || busy,
+        !current && !elsewhere && item.flag("unseenCompletion"))
     val temporary = item.flag("ephemeral")
     val status = listOfNotNull(if (temporary) "Temporary chat" else null, if (elsewhere) "Open in ${activity.str("openedBy")}" else null,
-        waiting ?: when { working -> "Working"; unseen -> "Finished while away"; else -> null }).joinToString(" · ")
+        signal?.description).joinToString(" · ")
     val canOpen = !saving && (!elsewhere || shared)
     val canEdit = !saving && !elsewhere
     if (checked != null) {
@@ -242,21 +226,24 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
     // Don't create an animated popup for every row when scrolling. Keep it through dismissal.
     var menu by remember(item.str("id"), canEdit) { mutableStateOf<Boolean?>(null) }
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
-    val tint = when {
-        waiting != null -> SlopModeColor.copy(alpha = .24f)
-        unseen -> Sand.copy(alpha = .18f)
-        else -> Color.Transparent
-    }
-    Surface(shape = CompactShape, color = if (current) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f).compositeOver(tint) else tint) {
+    Surface(shape = CompactShape, color = if (current) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f) else Color.Transparent) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
             selected = current
             if (status.isNotEmpty()) stateDescription = status
         }
             .clickable(enabled = canOpen, onClick = open), verticalAlignment = Alignment.CenterVertically) {
-            if (temporary) ChatIcon.TemporaryChat.Draw(secondary, Modifier.padding(start = 12.dp).size(16.dp))
-            Text(title, Modifier.weight(1f).padding(start = if (temporary) 6.dp else 12.dp).sessionHighlight(if (working) shimmer else null),
+            Box(Modifier.padding(horizontal = 8.dp).size(32.dp), contentAlignment = Alignment.Center) {
+                when (signal) {
+                    ConversationSignal.Working -> LoadingBuoy(Lagoon, active = animate)
+                    ConversationSignal.Finished -> AnimatedSignal(Res.drawable.session_anchor, Sand, Modifier.fillMaxSize(), animate)
+                    null -> Unit
+                    else -> AnimatedSignal(Res.drawable.session_hand, Coral, Modifier.fillMaxSize(), animate)
+                }
+            }
+            if (temporary) ChatIcon.TemporaryChat.Draw(secondary, Modifier.padding(end = 6.dp).size(16.dp))
+            Text(title, Modifier.weight(1f),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
-                color = when { working -> Lagoon; elsewhere -> secondary; else -> MaterialTheme.colorScheme.onSurface })
+                color = if (elsewhere) secondary else MaterialTheme.colorScheme.onSurface)
             IconToggleButton(pinned, { togglePin?.invoke() }, Modifier.semantics {
                 contentDescription = when {
                     togglePin == null -> "Update the daemon to pin conversations"

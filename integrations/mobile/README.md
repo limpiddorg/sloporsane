@@ -41,9 +41,10 @@ or off independently. In **Permissions**, **Ask before** applies directly and
 masked key in a draft until **Save** succeeds. **Providers** distinguishes the
 selected provider from other connected accounts.
 
-Working conversation titles share a turquoise shimmer. With reduced motion they
-stay turquoise. A yellow row marks a completion while away, and a red row means
-the daemon needs input. A filled pin marks a pinned conversation. Pins and tags
+Conversation titles reserve a 32 dp slot on the left. A coral waving hand means
+the daemon needs input, a turquoise buoy means work is in progress, and a yellow
+Admiralty anchor marks a completion while away. With reduced motion the icons
+stay on their first frame. A filled pin marks a pinned conversation. Pins and tags
 are shared with the web app through the daemon. Older device pins are imported
 only when the daemon has no saved pin or unpin for that conversation.
 
