@@ -200,11 +200,29 @@ async def check_feature_screens(page, url, artifacts):
     await open_screen('compaction')
     compaction = page.locator('.conversation .live-compaction')
     await expect(compaction.get_by_role('button', name='Compaction 2 / 3', exact=True)).to_be_visible()
-    await expect(compaction.locator('.helm')).to_be_visible()
+    buoy = compaction.locator('.loading-buoy')
+    await expect(buoy).to_be_visible()
+    await expect(buoy).to_have_css('background-color', 'rgb(245, 29, 83)')
+    await expect(buoy).to_have_css('mask-size', '1000% 2000%')
+    await expect(buoy).to_have_css('width', '32px')
+    await expect(buoy).to_have_css('height', '24px')
+    poses = await buoy.evaluate('''async node => {
+        const { buoyPosition, milliseconds } = await import('/src/lib/ui/motion.ts');
+        const period = milliseconds(node, 'buoy-duration');
+        return Array.from({length: 401}, (_, tick) => {
+            const [x, y] = buoyPosition(tick * 6.25, period).split(' ').map(parseFloat);
+            return Math.round(y * 19 / 100) * 10 + Math.round(x * 9 / 100);
+        });
+    }''')
+    assert poses == [tick // 2 % 200 for tick in range(401)]
     await expect(page.locator('.composer-notices .status-box')).to_have_count(0)
     await capture('compaction')
     await open_screen('recap')
-    await expect(page.get_by_text('Conversation Recap', exact=True)).to_be_visible()
+    recap = page.locator('.recap-message')
+    await expect(recap).to_be_visible()
+    await expect(recap).to_have_css('border-top-width', '1px')
+    await expect(recap.get_by_text('Conversation Recap', exact=True)).to_have_css('color', 'rgb(129, 216, 208)')
+    await expect(recap.locator('p').first).to_have_css('color', 'rgb(230, 237, 243)')
     await capture('recap')
     await open_screen('wait')
     await expect(page.locator('.wait-label')).to_have_text('Waiting for CI completion')

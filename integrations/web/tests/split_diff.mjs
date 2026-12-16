@@ -12,7 +12,7 @@ for (const name of ['split-diff', 'markdown']) require('esbuild').buildSync({
   nodePaths: [resolve(root, 'build-ai/web-frontend/node_modules')],
 });
 const { splitDiff } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/split-diff.mjs')));
-const { plainMarkdown } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/markdown.mjs')));
+const { plainMarkdown, renderMarkdown } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/markdown.mjs')));
 const textPairs = result => result.rows.map(row => [row.before?.text, row.after?.text]);
 
 test('full snapshot context and replacement gaps retain original line numbers', () => {
@@ -76,6 +76,31 @@ test('long unchanged stretches remain linear and fully available', () => {
 test('the one-line description retains Markdown text without rendering markup', () => {
   assert.equal(plainMarkdown('## Summary\n\nKeep **order** and `limits`.\n\n- [Details](https://example.com)\n- Second line'), 'Summary Keep order and limits. Details Second line');
   assert.equal(plainMarkdown('<script>alert(1)</script>\n\n```js\na < b\n```'), '<script>alert(1)</script> a < b');
+});
+
+test('all Markdown views typeset inline and display math without losing the source in summaries', () => {
+  const text = String.raw`**Sum** $a_i+b_j$ and \(x^2\)
+\[
+\frac{1}{2}
+\]
+$$\sqrt{3}$$`;
+  for (const workspace of [undefined, {}, { files: '/files/' }]) {
+    const html = renderMarkdown(text, workspace);
+    assert.equal(html.match(/class="katex"/g)?.length, 4);
+    assert.equal(html.match(/class="katex-display"/g)?.length, 2);
+    assert.match(html, /<mfrac>/);
+    assert.match(html, /<strong>Sum<\/strong>/);
+  }
+  assert.equal(plainMarkdown('Value $a_i+b_j$'), 'Value $a_i+b_j$');
+});
+
+test('math respects code, currency, escapes and untrusted input', () => {
+  const html = renderMarkdown('`$x$` \\$5 to $10 and $20\n\n```tex\n\\(x\\)\n```');
+  assert.doesNotMatch(html, /katex/);
+  assert.match(html, /<code>\$x\$<\/code>/);
+  const unsafe = renderMarkdown(String.raw`$\frac{<script>}$ $\includegraphics{https://example.com/a.png}$ $\href{javascript:evil}{click}$`);
+  assert.doesNotMatch(unsafe, /<(script|img|a)\b/);
+  assert.match(unsafe, /&lt;script&gt;/);
 });
 
 test('50,000-line snapshots expose bounded hunk context without losing historical line numbers', () => {

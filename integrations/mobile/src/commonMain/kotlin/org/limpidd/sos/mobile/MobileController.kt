@@ -163,7 +163,8 @@ internal class MobileController(
                 var accepted = false
                 try {
                     val previous = s.endpoints.saved.find { it.id == id }
-                    val saved = profile.copy(pins = previous?.pins.orEmpty(), lastSession = previous?.lastSession.orEmpty())
+                    val saved = profile.copy(pins = previous?.pins.orEmpty(), lastSession = previous?.lastSession.orEmpty(),
+                        tags = previous?.tags.orEmpty())
                     val config = Endpoints(id, s.endpoints.saved.filterNot { it.id == id } + saved)
                     val original = if (target.changed) storage.token(id) else null
                     if (target.changed) storage.saveToken(id, target.access.encode())
@@ -213,10 +214,20 @@ internal class MobileController(
         if (revoked != true) update { it.copy(notice = "Could not confirm device removal. Check the SOS Mobile keys in the portal.") }
     }
 
-    fun setPinned(endpoint: String, id: String, pinned: Boolean) = task {
-        val config = s.endpoints.copy(saved = s.endpoints.saved.map {
-            if (it.id != endpoint) it else it.copy(pins = if (pinned) it.pins + id else it.pins - id)
-        })
+    fun setPinned(endpoint: String, id: String, pinned: Boolean) = updateProfile(endpoint) {
+        it.copy(pins = if (pinned) it.pins + id else it.pins - id)
+    }
+
+    fun setTags(endpoint: String, id: String, tags: Set<String>) = updateProfile(endpoint) {
+        it.copy(tags = if (tags.isEmpty()) it.tags - id else it.tags + (id to tags))
+    }
+
+    fun forgetConversation(endpoint: String, id: String) = updateProfile(endpoint) {
+        it.copy(pins = it.pins - id, tags = it.tags - id)
+    }
+
+    private fun updateProfile(endpoint: String, change: (Endpoint) -> Endpoint) = task {
+        val config = s.endpoints.copy(saved = s.endpoints.saved.map { if (it.id == endpoint) change(it) else it })
         storage.savePreferences(config.encode())
         update { it.copy(endpoints = config) }
     }
@@ -947,9 +958,7 @@ internal class MobileController(
     }
 
     suspend fun freshSession() {
-        require((s.canCompose || (s.connected && !s.historyBusy && s.unavailableSession.isNotEmpty())) && !s.busy) {
-            "Wait for an idle Discussion before starting a new session."
-        }
+        require(s.canStartNew) { "Cannot start a new chat in the current state." }
         resetSession()
     }
 
@@ -964,7 +973,7 @@ internal class MobileController(
         if (s.discussionId == id) resetSession()
         check(connection === source) { "Daemon changed. Try again." }
         ask("session.delete", "sessionId" to id, "stopRunning" to true)
-        setPinned(endpoint, id, false)
+        forgetConversation(endpoint, id)
     }
 
     suspend fun loadPage(direction: String, anchor: String? = null, clean: Boolean = false) {

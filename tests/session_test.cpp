@@ -393,6 +393,38 @@ TEST_F(SessionTest, AttachmentLeaseCoversDiscussionAndImplementation) {
     EXPECT_THROW(registry.claimAttachment(discussion->getInfo().id), std::logic_error);
 }
 
+TEST_F(SessionTest, ConditionalSessionListTracksCreationRenameAndDeletion) {
+    SessionRegistry writer(directory / "sessions", factory());
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "session.list"}});
+        const auto initial = co_await receiveEvent(client);
+        EXPECT_TRUE(initial.at("sessions").empty());
+        const auto version = initial.at("catalogVersion").get<std::string>();
+        EXPECT_NE(version, writer.catalogVersion());
+        co_await client.send({{"type", "session.list"}, {"catalogVersion", version}});
+        const auto unchanged = co_await receiveEvent(client);
+        EXPECT_TRUE(unchanged.at("unchanged"));
+        EXPECT_FALSE(unchanged.contains("sessions"));
+        EXPECT_TRUE(unchanged.contains("activity"));
+
+        const auto id = writer.create(info())->getInfo().id;
+        co_await client.send({{"type", "session.list"}, {"catalogVersion", version}});
+        const auto created = co_await receiveEvent(client);
+        EXPECT_EQ(created.at("sessions").at(0).at("id"), id);
+        co_await client.send({{"type", "session.rename"}, {"sessionId", id}, {"title", "Updated"}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.renamed");
+        co_await client.send({{"type", "session.list"}, {"catalogVersion", created.at("catalogVersion")}});
+        const auto renamed = co_await receiveEvent(client);
+        EXPECT_EQ(renamed.at("sessions").at(0).at("title"), "Updated");
+        co_await client.send({{"type", "session.delete"}, {"sessionId", id}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.deleted");
+        co_await client.send({{"type", "session.list"}, {"catalogVersion", renamed.at("catalogVersion")}});
+        EXPECT_TRUE((co_await receiveEvent(client)).at("sessions").empty());
+        co_await client.send({{"type", "integration.close"}});
+    });
+}
+
 TEST_F(SessionTest, RemoteWorkspaceIsValidatedAndAuthoritative) {
     const auto workspace = fs::canonical(directory);
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {

@@ -1457,6 +1457,14 @@ New conversations start with no terminal history; the persisted metadata require
 the terminal history field. The full history is not included in the listing.
 
 `session.listed` also includes an `activity` object keyed by Discussion ID.
+For connections without a terminal identity, a full list can carry an opaque
+`catalogVersion` in `session.listed` or `sessions.changed`. A client holding
+that list may include the version in `session.list`. On a match, the daemon
+returns `session.listed` with `unchanged: true`, the version and current
+`activity`, omitting `sessions` and skipping the metadata scan. On a miss,
+including after a daemon restart, it returns the full list. Only retain the
+version alongside its list; a full list without a version clears the token.
+
 Web integrations receive `sessions.changed` whenever its state changes, or
 when they should refresh the saved session list (`catalogChanged: true`). On a
 catalog change the daemon includes the current `sessions` list when available.

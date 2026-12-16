@@ -79,9 +79,15 @@ private fun MobileContent(controller: MobileController) {
     fun go(page: Screen) { controller.clearError(); screen = page }
     fun home() { go(Screen.HOME) }
     fun openDaemon() { openDrawer(); showDaemons = true }
+    fun switchConversation(action: () -> Unit) {
+        if (controller.state.value.needsSwitchConfirmation) {
+            confirm = ActionConfirmation("Switch conversations?",
+                "Unsent messages stay with this conversation as a draft. Switching does not cancel the current turn.", "Switch", action)
+        } else action()
+    }
     fun openNew() {
         if (!state.connected && state.sessionId.isEmpty() && state.unavailableSession.isEmpty()) closeDrawer()
-        else controller.task { controller.freshSession(); closeDrawer() }
+        else switchConversation { controller.task { controller.freshSession(); closeDrawer() } }
     }
     fun openSession(session: Record) {
         val current = controller.state.value
@@ -91,17 +97,13 @@ private fun MobileContent(controller: MobileController) {
             return
         }
         val endpoint = current.endpoint
-        val attach: () -> Unit = {
+        switchConversation {
             controller.task {
                 require(controller.state.value.endpoint == endpoint) { "The daemon connection changed. Choose a session again." }
                 closeDrawer()
                 controller.attach(id)
             }
         }
-        if (current.needsSwitchConfirmation) {
-            confirm = ActionConfirmation("Switch conversations?",
-                "Unsent messages stay with this conversation as a draft. Switching does not cancel the current turn.", "Switch", attach)
-        } else attach()
     }
     fun turnNavigation(redo: Boolean) {
         val name = if (redo) "Redo" else "Undo"
@@ -274,7 +276,7 @@ private fun ConnectionDialog(state: MobileState, controller: MobileController, s
         Surface(shape = CompactShape, color = WorkspaceBottom, contentColor = MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                InlineHelm(secondary, Modifier.size(50.dp), spinning = pending)
+                LoadingBuoy(secondary, Modifier.size(50.dp), active = pending)
                 Text(when {
                     state.restoring -> "Restoring your conversation"
                     state.connecting -> state.connectionLabel

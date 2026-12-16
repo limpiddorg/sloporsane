@@ -5,7 +5,7 @@
   import LiveActivity from './LiveActivity.svelte';
   import ExecutionTiming from './ExecutionTiming.svelte';
   import Disclosure from './ui/Disclosure.svelte';
-  import InlineHelm from './ui/InlineHelm.svelte';
+  import LoadingBuoy from './ui/LoadingBuoy.svelte';
   import Icon from './ui/Icon.svelte';
   import RetryStatus from './RetryStatus.svelte';
   import ModeGlyph from './ModeGlyph.svelte';
@@ -96,7 +96,7 @@
   <Disclosure class="live-compaction">
     {#snippet title()}
       Compaction{#if !record && compaction}
-        <InlineHelm />
+        <LoadingBuoy />
         {#if compaction.attempt > 1}<span class="statistics">{compaction.attempt} / {compaction.limit}</span>{/if}
       {/if}
     {/snippet}
@@ -126,7 +126,7 @@
       {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
         {#if row.message}
           {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('outgoing:')}
-           <article class="conversation-message" class:user-message={record.role === 'user'} class:has-turn-actions={showActions} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
+           <article class="conversation-message" class:user-message={record.role === 'user'} class:recap-message={record.recap} class:has-turn-actions={showActions} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
             {#if !row.assistant || row.heading}<strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}You
               {:else if record.recap}Conversation Recap

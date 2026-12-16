@@ -665,13 +665,46 @@ test('implementation restoration waits for current review state before enabling 
   assert.equal(connection.state.recovery, null);
 });
 
-test('foreground checks a seemingly open socket once and replaces a silent one', t => {
+test('pull, foreground and reconnect share the catalog but always refresh activity', async t => {
   const { connection, sockets } = reconnectingConnection(t);
   const socket = sockets[0];
   restoreSnapshot(socket)();
+  assert.equal(socket.sent[0].catalogVersion, undefined);
+  const startup = connection.refreshSessions();
+  socket.emit({ type: 'session.listed', requestId: socket.sent[0].requestId, sessions: [header.session], catalogVersion: 'one' });
+  await startup;
+  const cached = connection.state.sessions;
+  connection.foreground();
+  const pull = connection.refreshSessions();
+  assert.equal(socket.sent.length, 3);
+  assert.equal(socket.sent[2].catalogVersion, 'one');
+  socket.emit({ type: 'session.listed', requestId: socket.sent[2].requestId, unchanged: true, catalogVersion: 'one',
+    activity: { s: { working: true } } });
+  await pull;
+  assert.equal(connection.state.sessions, cached);
+  assert.equal(connection.state.sessionActivity.s.working, true);
+  socket.emit({ type: 'sessions.changed', catalogChanged: true, catalogVersion: 'two', sessions: [{ id: 'new' }], activity: {} });
+  socket.end(); connection.foreground();
+  restoreSnapshot(sockets[1])();
+  assert.equal(sockets[1].sent[0].catalogVersion, 'two');
+  assert.deepEqual(connection.state.sessions, [{ id: 'new' }]);
+  sockets[1].emit({ type: 'session.listed', requestId: sockets[1].sent[0].requestId, sessions: [] });
+  await new Promise(setImmediate);
+  connection.foreground();
+  assert.equal(sockets[1].sent.at(-1).catalogVersion, undefined);
+  assert.deepEqual(connection.state.sessions, []);
+});
+
+test('foreground checks a seemingly open socket once and replaces a silent one', async t => {
+  const { connection, sockets } = reconnectingConnection(t);
+  const socket = sockets[0];
+  restoreSnapshot(socket)();
+  socket.emit({ type: 'session.listed', requestId: socket.sent[0].requestId, sessions: [] });
+  await new Promise(setImmediate);
   connection.foreground(); connection.foreground();
   assert.deepEqual(socket.sent.map(item => item.type), ['session.list', 'btw.list', 'session.list']);
   socket.emit({ type: 'session.listed', requestId: socket.sent.at(-1).requestId, sessions: [] });
+  await new Promise(setImmediate);
   t.mock.timers.tick(6000);
   assert.equal(sockets.length, 1);
   connection.foreground();

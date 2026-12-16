@@ -1,5 +1,6 @@
 @import '@fontsource-variable/dm-sans/wght.css';
 @import '@fontsource-variable/dm-sans/wght-italic.css';
+@import 'katex/dist/katex.css';
 
 :root { font-family: var(--font-text); font-size: 16px; font-weight: var(--font-weight-regular);
   font-optical-sizing: auto; letter-spacing: var(--letter-spacing); color-scheme: dark; }
@@ -33,6 +34,7 @@ code, kbd { padding: var(--space-1) var(--space-2); background: var(--color-code
 pre { margin: 0; padding: var(--panel-padding); background: var(--color-code); overflow: auto; border-radius: var(--radius-sm); max-width: 100%; }
 pre code { padding: 0; background: transparent; }
 .rich-content pre { white-space: pre; }
+.rich-content .katex-display { overflow-x: auto; padding-block: .2em; }
 .rich-content table { border-collapse: collapse; display: block; width: max-content; max-width: 100%; overflow: auto; }
 .rich-content th, .rich-content td { border: var(--border-width) solid var(--border-default); padding: var(--space-3) var(--space-4); text-align: left; }
 .rich-content th { font-weight: var(--font-weight-semibold); background: var(--color-surface); }

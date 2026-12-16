@@ -161,6 +161,37 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     def replies(self):
         return [item for item in self.requests if item['type'] in ('bash_prompt.reply', 'bash_prompt.reject')]
 
+    async def test_pull_refreshes_sessions_only_from_the_top(self):
+        page = self.page
+        await page.set_viewport_size({'width': 390, 'height': 780})
+        await page.get_by_role('button', name='Saved sessions').click()
+        nav = page.get_by_role('navigation', name='Conversations')
+        await expect(nav.locator('.recent-session-title')).to_have_text([self.session['title']])
+        rows = [{'id': f'{i:032x}', 'title': f'Older session {i}'} for i in range(50)]
+        await self.emit({'type': 'sessions.changed', 'sessions': rows, 'catalogVersion': 'cached', 'activity': {}})
+        await expect(nav.locator('.recent-session')).to_have_count(50)
+        cdp = await page.context.new_cdp_session(page)
+        await cdp.send('Emulation.setTouchEmulationEnabled', {'enabled': True})
+        box = await nav.bounding_box()
+
+        async def pull(distance, end='touchEnd'):
+            for kind, dy in [('touchStart', 0), ('touchMove', distance)]:
+                await cdp.send('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': [
+                    {'x': box['x'] + 60, 'y': box['y'] + 30 + dy}]})
+            await cdp.send('Input.dispatchTouchEvent', {'type': end, 'touchPoints': []})
+
+        before = len(self.requests)
+        await pull(30)
+        await pull(100, 'touchCancel')
+        await nav.evaluate('node => node.scrollTop = 300')
+        await pull(100)
+        await nav.evaluate('node => node.scrollTop = 0')
+        await pull(100)
+        await expect(nav.locator('.recent-session-title')).to_have_text([self.session['title']])
+        requests = self.requests[before:]
+        self.assertEqual([request['type'] for request in requests], ['session.list'])
+        self.assertEqual(requests[0]['catalogVersion'], 'cached')
+
     async def test_sidebar_pins_survive_search_updates_and_reload(self):
         page = self.page
         titles = page.locator('.recent-session-title')
@@ -250,6 +281,60 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page).to_have_title('[Running] Bash prompt test · SOS')
         self.assertFalse(any(item['type'] in ('execution.cancel', 'provider.select', 'session.new') for item in self.requests))
 
+    async def test_sidebar_tags_survive_reload_and_combine_with_search(self):
+        page = self.page
+        older = {'id': 'b' * 32, 'title': 'Older chat', 'updatedAt': 10}
+        recent = {'id': 'c' * 32, 'title': 'Recent chat', 'updatedAt': 20}
+        sessions = [self.session, older, recent]
+        await self.emit({'type': 'session.listed', 'sessions': sessions})
+        titles = page.locator('.recent-session-title')
+        menu = page.get_by_role('button', name='Filter by tags')
+        await expect(menu).to_be_disabled()
+        dialog = page.get_by_role('dialog', name='Tags')
+        field = dialog.get_by_label('Add tags')
+
+        async def edit(title):
+            row = page.locator('.recent-session-row').filter(has_text=title)
+            await row.hover()
+            await row.get_by_role('button', name=f'More actions: {title}').click()
+            await row.get_by_role('menuitem', name='Tags').click()
+            await expect(field).to_be_focused()
+
+        await edit('Older chat')
+        await field.press_sequentially('Web ')
+        await expect(field).to_have_value('')
+        await field.fill('  web   urgent ')
+        await expect(dialog.get_by_role('button', name='Remove tag: web')).to_have_count(1)
+        await dialog.get_by_role('button', name='Save').click()
+        await edit('Recent chat')
+        await field.fill('web')
+        await field.press('Enter')
+        await page.locator('.recent-session-row').filter(has_text='Older chat').hover()
+        await page.get_by_role('button', name='Pin session: Older chat').click()
+        await page.reload()
+        await expect(titles).to_have_text([self.session['title']])
+        await self.emit({'type': 'session.listed', 'sessions': sessions})
+        await menu.click()
+        await page.get_by_role('menuitem', name='web').click()
+        await expect(titles).to_have_text(['Older chat', 'Recent chat'])
+        await menu.click()
+        await page.get_by_role('menuitem', name='urgent').click()
+        await expect(titles).to_have_text(['Older chat'])
+        search = page.get_by_role('searchbox', name='Search conversations')
+        await search.fill('recent')
+        await expect(page.locator('.session-search-empty')).to_have_text('No matching conversations')
+        await page.get_by_role('button', name='Remove filter: urgent').click()
+        await expect(titles).to_have_text(['Recent chat'])
+        await edit('Recent chat')
+        await dialog.get_by_role('button', name='Remove tag: web').click()
+        await dialog.get_by_role('button', name='Cancel').click()
+        await edit('Recent chat')
+        await dialog.get_by_role('button', name='Remove tag: web').click()
+        await dialog.get_by_role('button', name='Save').click()
+        await expect(titles).to_have_count(0)
+        await page.get_by_role('button', name='Remove filter: web').click()
+        await expect(titles).to_have_text(['Recent chat'])
+
     async def test_sidebar_rename_running_session(self):
         row = self.page.locator('.recent-session-row')
         more = row.get_by_role('button', name='More actions: Bash prompt test')
@@ -260,6 +345,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(rename).to_have_count(0)
         await more.press('ArrowDown')
         await expect(rename).to_be_focused()
+        await self.page.keyboard.press('ArrowDown')
+        await expect(row.get_by_role('menuitem', name='Tags')).to_be_focused()
         await self.page.keyboard.press('ArrowDown')
         await expect(row.get_by_role('menuitem', name='Delete')).to_be_focused()
         await self.page.keyboard.press('Escape')
@@ -529,6 +616,26 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(first.get_by_text('Preserved compaction summary.', exact=True)).to_be_visible()
         await expect(first.get_by_text('The complete explanation stays outside Activity.', exact=True)).to_be_visible()
 
+    async def check_buoy(self, parent, *, moving=True, dialog=False, color='rgb(178, 191, 204)'):
+        buoy = parent.locator('.loading-buoy')
+        await expect(buoy).to_be_visible()
+        await expect(buoy).to_have_css('background-color', color)
+        await expect(buoy).to_have_css('mask-image', re.compile(r'd8.*\.png'))
+        await expect(buoy).to_have_css('mask-size', '1000% 2000%')
+        await expect(buoy).to_have_css('mask-repeat', 'no-repeat')
+        await expect(buoy).to_have_css('width', '50px' if dialog else '32px')
+        await expect(buoy).to_have_css('height', '37.5px' if dialog else '24px')
+        await expect(buoy).to_have_css('transform', 'none')
+        if dialog:
+            await expect(parent.locator('.buoy-slot')).to_have_css('height', '50px')
+        if moving:
+            await expect(buoy).not_to_have_css('mask-position', '0% 0%')
+            position = await buoy.evaluate('n => getComputedStyle(n).maskPosition')
+            await expect(buoy).not_to_have_css('mask-position', position)
+        else:
+            await expect(buoy).to_have_css('mask-position', '0% 0%')
+            self.assertEqual(await buoy.evaluate('n => n.style.maskPosition'), '')
+
     async def test_auto_compaction_stays_between_activities_in_the_same_reply(self):
         conversation = self.page.get_by_role('region', name='Conversation history')
         await self.emit({'type': 'provider.message_arrived', 'messages': [
@@ -538,12 +645,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'compaction.started', 'automatic': True})
         drawer = conversation.locator('.live-compaction')
         await expect(drawer.get_by_role('button', name='Compaction', exact=True)).to_be_visible()
-        helm = drawer.locator('.helm')
-        await expect(helm).to_be_visible()
-        await expect(helm.locator('svg')).to_have_css('fill', 'rgb(245, 29, 83)')
-        await expect(helm).not_to_have_css('transform', 'none')
+        await self.check_buoy(drawer, color='rgb(245, 29, 83)')
         await expect(self.page.locator('.composer-notices .status-box')).to_have_count(0)
-        await expect(conversation.locator('.live-activity .helm')).to_have_count(0)
+        await expect(conversation.locator('.live-activity .loading-buoy')).to_have_count(0)
         await self.emit({'type': 'compaction.progress', 'automatic': True, 'attempt': 2, 'limit': 3})
         await expect(drawer.locator('.statistics')).to_have_text('2 / 3')
         await self.emit({'type': 'compaction.completed', 'automatic': True, 'messages': [
@@ -551,10 +655,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
              'metadata': {'model': 'Example model', 'reasoning': 'medium', 'duration_ms': 5000},
              'content': [{'type': 'text', 'text': 'Keep **this context**.'}]},
         ]})
-        await expect(helm).to_have_count(0)
+        await expect(drawer.locator('.loading-buoy')).to_have_count(0)
         await expect(conversation.locator('.conversation-record > .ds-disclosure > button .disclosure-title')).to_have_text(
             [re.compile('^Activity'), 'Compaction', re.compile('^Activity')])
-        await expect(conversation.locator('.live-activity').last.locator('.helm')).to_be_visible()
+        await self.check_buoy(conversation.locator('.live-activity').last)
         await expect(conversation.get_by_text('Assistant', exact=True)).to_have_count(1)
         toggle = drawer.get_by_role('button', name='Compaction', exact=True)
         await expect(toggle).to_have_attribute('aria-expanded', 'false')
@@ -1106,7 +1210,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.route_web_socket('**/*', lambda socket: sockets.append(socket))
         await page.reload()
         connecting = page.get_by_role('dialog', name='Connecting to your daemon')
-        await expect(connecting.locator('.helm')).not_to_have_css('transform', 'none')
+        await self.check_buoy(connecting, dialog=True)
         await expect(connecting.get_by_role('button')).to_have_count(0)
         self.assertEqual(len(sockets), 1)
         return sockets
@@ -1117,8 +1221,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await sockets[0].close(code=1000)
         lost = page.get_by_role('dialog', name='Connection lost')
         await expect(lost.get_by_role('alert')).to_have_text('We couldn’t reach your daemon.')
-        await expect(lost.locator('.helm')).to_have_css('width', '50px')
-        await expect(lost.locator('.helm')).to_have_css('transform', 'none')
+        await self.check_buoy(lost, dialog=True, moving=False)
         await expect(lost.get_by_role('button', name='Retry')).to_be_focused()
         await page.keyboard.press('Escape')
         await expect(lost).to_be_visible()
@@ -1139,7 +1242,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.keyboard.press('Escape')
         await lost.get_by_role('button', name='Retry').click()
         connecting = page.get_by_role('dialog', name='Connecting to your daemon')
-        await expect(connecting.locator('.helm')).not_to_have_css('transform', 'none')
+        await self.check_buoy(connecting, dialog=True)
         await page.keyboard.press('Enter')
         self.assertEqual(len(sockets), 2)
         sockets[1].send(json.dumps({'type': 'daemon.ready', 'protocolVersion': 7}))
@@ -1169,7 +1272,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(confirm).to_contain_text('discard unsent drafts')
         await confirm.get_by_role('button', name='Continue').click()
         connecting = page.get_by_role('dialog', name='Connecting to your daemon')
-        await expect(connecting.locator('.helm')).not_to_have_css('transform', 'none')
+        await self.check_buoy(connecting, dialog=True)
         await page.keyboard.press('Escape')
         await expect(connecting).to_be_visible()
         response.set()
@@ -1186,7 +1289,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         lost = page.get_by_role('dialog', name='Connection lost')
         await expect(lost.get_by_role('button')).to_have_text(['Retry'])
         await expect(lost.get_by_role('link')).to_have_count(0)
-        await expect(lost.locator('.helm')).to_have_css('transform', 'none')
+        await self.check_buoy(lost, dialog=True, moving=False)
         await lost.get_by_role('button', name='Retry').click()
         await expect(page.get_by_role('dialog', name='Connecting to your daemon')).to_be_visible()
         self.assertEqual(len(sockets), 2)
@@ -1214,7 +1317,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await page.evaluate('testSockets.at(-1).close(4000, "Test network loss")')
             restoring = page.get_by_role('dialog', name='Restoring your conversation', exact=True)
             await expect(restoring).to_be_visible()
-            await expect(restoring.locator('.helm')).not_to_have_css('transform', 'none')
+            await self.check_buoy(restoring, dialog=True)
             await expect(restoring.get_by_role('button')).to_have_count(0)
             await page.keyboard.press('Escape')
             await expect(restoring).to_be_visible()
@@ -1247,7 +1350,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.keyboard.press('Control+q')
         await page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
         await expect(page.get_by_role('button', name='Reconnect', exact=True)).to_be_enabled()
-        await expect(page.get_by_role('dialog', name='Disconnected').locator('.helm')).to_have_css('transform', 'none')
+        await self.check_buoy(page.get_by_role('dialog', name='Disconnected'), dialog=True, moving=False)
         await page.evaluate('''() => {
             window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
             window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
@@ -1290,10 +1393,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
         await expect(draft).to_be_disabled()
         restoring = page.get_by_role('dialog', name='Restoring your conversation')
-        await expect(restoring.locator('.helm')).not_to_have_css('transform', 'none')
+        await self.check_buoy(restoring, dialog=True)
         await expect(restoring.get_by_role('button')).to_have_count(0)
         await page.emulate_media(reduced_motion='reduce')
-        await expect(restoring.locator('.helm')).to_have_css('transform', 'none')
+        await self.check_buoy(restoring, dialog=True, moving=False)
         self.history_ready.set()
         await expect(draft).to_be_enabled()
         await expect(draft).to_have_value('Keep this after the server restarts')
@@ -1321,7 +1424,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
         notice = page.get_by_role('dialog', name='Connection lost')
         await expect(notice.get_by_role('alert')).to_contain_text('History refused')
-        await expect(notice.locator('.helm')).to_have_css('transform', 'none')
+        await self.check_buoy(notice, dialog=True, moving=False)
         await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         self.assertEqual(len(self.writers), 2)
         await expect(draft).to_have_value('Keep this after the server restarts')
@@ -1331,7 +1434,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await notice.get_by_role('button', name='Retry', exact=True).click()
         reply = await self.next_request('session.attach')
         self.assertEqual(reply['sessionId'], self.session['id'])
-        await expect(page.get_by_role('dialog', name='Connecting to your daemon').locator('.helm')).not_to_have_css('transform', 'none')
+        await self.check_buoy(page.get_by_role('dialog', name='Connecting to your daemon'), dialog=True)
         self.history_ready.set()
         await expect(draft).to_be_enabled()
         await expect(page.locator('.connection-dialog[open]')).to_have_count(0)
@@ -1583,13 +1686,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(self.page.locator('[data-message-id="saved-user"]')).to_be_visible()
         await expect(sent).to_have_count(1)
         await expect(generating).to_be_visible()
-        helm = generating.locator('.helm')
-        await expect(helm).to_have_css('width', '24px')
         await expect(generating.locator('.statistics')).to_have_text('1s')
-        self.assertNotEqual(await helm.evaluate('node => getComputedStyle(node).transform'), 'none')
+        await self.check_buoy(generating)
         header = await generating.locator('.live-activity > button').element_handle()
         before = await header.bounding_box()
-        slot = await generating.locator('.helm-slot').bounding_box()
+        slot = await generating.locator('.buoy-slot').bounding_box()
         label = await generating.locator('.activity-label').bounding_box()
         gap = slot['x'] - (label['x'] + label['width'])
         self.assertGreater(gap, 0)
@@ -1610,7 +1711,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         }''')
         arrow = await activity.locator('.live-activity > button .disclosure-chevron path').bounding_box()
         self.assertAlmostEqual(arrow['x'], letter_x, delta=1)
-        await expect(activity.locator('.live-activity .helm')).to_be_visible()
+        await self.check_buoy(activity.locator('.live-activity'))
         await expect(activity.locator('.live-activity')).to_contain_text(re.compile(r'1 step • [1-9]\d*s'))
         self.assertEqual(await header.bounding_box(), before)
         await expect(generating).to_have_count(0)
@@ -1625,16 +1726,17 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         steps = await activity.locator('.step-count').bounding_box()
         self.assertLess(indicators['x'] + indicators['width'], separator['x'])
         self.assertLess(separator['x'] + separator['width'], steps['x'])
-        self.assertEqual(await activity.locator('.helm-slot').bounding_box(), slot)
+        self.assertEqual(await activity.locator('.buoy-slot').bounding_box(), slot)
         self.assertEqual(await activity.locator('.activity-label').bounding_box(), label)
         await self.page.emulate_media(reduced_motion='reduce')
-        await expect(activity.locator('.helm')).to_have_css('transform', 'none')
+        await self.check_buoy(activity, moving=False)
         await self.page.emulate_media(reduced_motion='no-preference')
+        await self.check_buoy(activity)
         reply = {'id': 'saved-reply', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'First answer'}]}
         self.history_records = [record, reasoning, read, reply]
         await self.emit({'type': 'execution.completed', 'messages': [reply]})
-        await expect(self.page.locator('.conversation .helm')).to_have_count(0)
-        await expect(self.page.locator('.conversation .helm-slot')).to_have_count(0)
+        await expect(self.page.locator('.conversation .loading-buoy')).to_have_count(0)
+        await expect(self.page.locator('.conversation .buoy-slot')).to_have_count(0)
         await expect(self.page.locator('.conversation .activity-label + .activity-markers')).to_be_visible()
         await expect(self.page.locator('.conversation-message > strong').filter(has_text='Assistant')).to_have_count(1)
         await expect(self.page.get_by_text('First answer', exact=True)).to_be_visible()

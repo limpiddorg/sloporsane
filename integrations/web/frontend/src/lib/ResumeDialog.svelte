@@ -12,7 +12,7 @@
     { title: 'This workspace', rows: sessions.filter(item => item.workspace === workspace) },
     { title: 'Other workspaces', rows: sessions.filter(item => item.workspace !== workspace) },
   ].map(group => ({ ...group, rows: group.rows.filter(item => `${item.title} ${item.workspace}`.toLowerCase().includes(query.toLowerCase())).sort((a, b) => b.updatedAt - a.updatedAt) })));
-  onMount(() => { void connection.request('session.list').catch(failure => error = String(failure)); return () => { epoch++; }; });
+  onMount(() => { void connection.refreshSessions().catch(failure => error = String(failure)); return () => { epoch++; }; });
   async function select(id: string) {
     selected = id; preview = 'Loading…'; const current = ++epoch;
     try { const result = await connection.request('session.preview', { sessionId: id }); if (epoch === current) preview = result.text || 'No user request yet'; }
