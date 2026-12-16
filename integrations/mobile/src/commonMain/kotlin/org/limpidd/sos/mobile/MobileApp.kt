@@ -85,9 +85,9 @@ private fun MobileContent(controller: MobileController) {
                 "Unsent messages stay with this conversation as a draft. Switching does not cancel the current turn.", "Switch", action)
         } else action()
     }
-    fun openNew() {
+    fun openNew(temporary: Boolean = false) {
         if (!state.connected && state.sessionId.isEmpty() && state.unavailableSession.isEmpty()) closeDrawer()
-        else switchConversation { controller.task { controller.freshSession(); closeDrawer() } }
+        else switchConversation { controller.task { controller.freshSession(temporary); closeDrawer() } }
     }
     fun openSession(session: Record) {
         val current = controller.state.value

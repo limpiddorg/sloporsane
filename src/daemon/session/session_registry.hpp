@@ -2,6 +2,7 @@
 #define SOS_SESSION_REGISTRY_HPP
 
 #include "session.hpp"
+#include <asio/steady_timer.hpp>
 #include <atomic>
 #include <map>
 #include <set>
@@ -42,6 +43,9 @@ public:
     SessionInfo inspect(const std::string& id) const;
     std::string renameSession(const std::string& id, std::string title, Session* current);
     void deleteSession(const std::string& id);
+    void startExpiry(asio::io_context& io, std::chrono::milliseconds grace = daemon_config::TEMPORARY_CHAT_GRACE);
+    void scheduleExpiry(const SessionInfo& discussion);
+    bool pendingExpiry() const { return !expiryTimers.empty(); }
     std::vector<SessionInfo> list() const;
     std::string catalogVersion() const;
     void retainExecution(std::shared_ptr<Integration> context);
@@ -68,6 +72,11 @@ public:
     std::string lastUserMessage(const std::string& id, core::CancellationCheck cancelled = {}) const;
 
 private:
+    void removeFamily(const std::string& id, bool automatic);
+    void notifyDrained();
+    asio::io_context* expiryContext = nullptr;
+    std::chrono::milliseconds expiryGrace{};
+    std::map<std::string, std::shared_ptr<asio::steady_timer>> expiryTimers;
     std::shared_ptr<Session> createJournal(SessionInfo info, std::vector<Message> snapshot);
     std::shared_ptr<Session> readSession(const std::string& id, std::optional<ProviderSelection> selection,
         core::CancellationCheck cancelled = {}) const;

@@ -52,6 +52,7 @@ struct SessionInfo {
     std::filesystem::path executionWorkspace;
     std::filesystem::path configurationWorkspace;
     std::optional<TurnRecovery> recovery;
+    bool ephemeral = false;
     std::filesystem::path configurationDirectory() const { return configurationWorkspace.empty() ? workspace : configurationWorkspace; }
     std::filesystem::path executionDirectory() const { return executionWorkspace.empty() ? workspace : executionWorkspace; }
 };

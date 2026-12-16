@@ -25,6 +25,7 @@
   import { RecapIdle } from './lib/recap-idle';
   import ModePicker from './lib/ModePicker.svelte';
   import Icon from './lib/ui/Icon.svelte';
+  import Tooltip from './lib/ui/Tooltip.svelte';
   import IconMenu from './lib/ui/IconMenu.svelte';
   import AgentStatus from './lib/ui/AgentStatus.svelte';
   import Sidebar from './lib/ui/Sidebar.svelte';
@@ -217,7 +218,7 @@
   let complete = $derived(live.implementation?.status === 'completed' && live.implementation.steps.every((step: Payload) => step.whole.reviewed));
   let displayMessages = $derived(frozenDiscussion ? preview : live.outgoing && !live.page.hasNewer ? [...live.messages, live.outgoing] : live.messages);
   let page = $derived(frozenDiscussion ? previewPage : live.page);
-  let home = $derived(!live.session && !implementing && !displayMessages.length);
+  let home = $derived(!live.session && !live.info.ephemeral && !implementing && !displayMessages.length);
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const fileKey = $derived(live.connected && !live.restoring && !live.navigating && live.session && !implementing && !archived ? live.fileKey : undefined);
@@ -458,7 +459,7 @@
       else busy = false;
     }
   }
-  async function navigate(id: string | null) {
+  async function navigate(id: string | null, temporary = false) {
     if (composer.queued && !composer.queued.queueId) restoreQueued();
     if ((composer.text || composer.attachments.length) && !await confirmAction('Discard this unsent draft and its attachments?')) return false;
     const source = composer, previousDraft = source.text, previousAttachments = source.attachments;
@@ -469,7 +470,7 @@
     departingActivity = live.sessionActivity[live.info.discussion_id || live.session?.id];
     switchingSession = true; destination = id;
     sidebarOpen = false;
-    const result = await request(id ? 'session.attach' : 'session.new', id ? { sessionId: id } : {});
+    const result = await request(id ? 'session.attach' : 'session.new', id ? { sessionId: id } : temporary ? { ephemeral: true } : {});
     switchingSession = false; destination = null;
     enabled.forEach(control => control.classList.remove('session-lock'));
     if (result) {
@@ -919,10 +920,19 @@
         <Icon name="link" size="sm" /><span class="portal-status-label">{portalStatus}</span>
       </div>
     {/if}
-    <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canSwitch || readingFiles} onclick={() => navigate(null)}>
-      <Icon name="newChat" />
-      <span class="sidebar-label">New chat</span>
-    </Button>
+    <div class="new-chat-actions">
+      <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canSwitch || readingFiles} onclick={() => navigate(null)}>
+        <Icon name="newChat" />
+        <span class="sidebar-label">New chat</span>
+      </Button>
+      {#if live.info.temporary_chats}
+        <Tooltip label="New temporary chat" align="end">
+          <button type="button" class="icon-control temporary-chat" aria-label="New temporary chat" disabled={!canSwitch || readingFiles} onclick={() => navigate(null, true)}>
+            <Icon name="temporaryChat" />
+          </button>
+        </Tooltip>
+      {/if}
+    </div>
     <div class="sidebar-sessions" use:pullSessions>
       {#if pullHint}<span class="session-refresh" role="status">{pullHint}</span>{/if}
       {#snippet sessionRow(session: Payload, pinned: boolean)}
@@ -933,7 +943,7 @@
         {@const unseen = !current && !openElsewhere && session.unseenCompletion}
         {@const waiting = activity?.waitingFor === 'permission' ? 'Approval needed' : activity?.waitingFor === 'question' ? 'Reply needed' : activity?.waitingFor === 'bash_prompt' ? 'Input needed' : ''}
         {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', waiting || (active ? 'Working' : '')].filter(Boolean).join(' · ')}
-        {@const description = status || (unseen ? 'Finished while away' : '')}
+        {@const description = [session.ephemeral ? 'Temporary chat' : '', status || (unseen ? 'Finished while away' : '')].filter(Boolean).join(' · ')}
         {@const title = session.title || 'Untitled session'}
         <div class="recent-session-row" class:pinned class:departing={openElsewhere && activity === departingActivity}
           data-activity={waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : undefined}>
@@ -942,6 +952,7 @@
             aria-describedby={description ? `session-status-${session.id}` : undefined}
             aria-current={current ? 'page' : undefined}
             onclick={() => current ? sidebarOpen = false : navigate(session.id)}>
+            {#if session.ephemeral}<Icon name="temporaryChat" size="sm" />{/if}
             <span class="recent-session-title">{session.title}</span>
           </button>
           {#if description}<span hidden id={`session-status-${session.id}`}>{description}</span>{/if}
@@ -1005,6 +1016,12 @@
           {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions} followLatest={!page.hasNewer}
             outgoingId={frozenDiscussion ? undefined : live.outgoing?.id}
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
+             {#if live.info.ephemeral && !page.hasOlder}
+               <div class="temporary-notice">
+                 <strong class="temporary-label"><Icon name="temporaryChat" />Temporary chat</strong>
+                 Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.
+               </div>
+             {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
                fileKey={managedView ? undefined : fileKey} onimage={fileKey ? viewImage : undefined}
                permissions={frozenDiscussion ? {} : live.activityPermissions}

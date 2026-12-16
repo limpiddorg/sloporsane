@@ -964,14 +964,17 @@ internal class MobileController(
         }
     }
 
-    suspend fun freshSession() {
+    suspend fun freshSession(temporary: Boolean = false) {
         require(s.canStartNew) { "Cannot start a new chat in the current state." }
-        resetSession()
+        require(!temporary || s.info.flag("temporary_chats")) { "This daemon does not support temporary chats." }
+        resetSession(temporary)
     }
 
-    private suspend fun resetSession() {
+    private suspend fun resetSession(temporary: Boolean = false) {
         update { it.copy(historyBusy = true) }
-        try { ask("session.new") } finally { update { it.copy(historyBusy = false) } }
+        try {
+            if (temporary) ask("session.new", "ephemeral" to true) else ask("session.new")
+        } finally { update { it.copy(historyBusy = false) } }
     }
 
     suspend fun deleteSession(endpoint: String, id: String) {

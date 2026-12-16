@@ -1672,6 +1672,43 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': {}})
         await expect(draft).to_have_value('Rejected first message')
 
+    async def test_temporary_chat_is_opt_in_for_one_conversation(self):
+        temporary = self.page.get_by_role('button', name='New temporary chat', exact=True)
+        await expect(temporary).to_have_count(0)  # Older daemon without expiry support.
+        info = {'temporary_chats': True}
+        await self.emit({'type': 'execution.completed', 'info': info})
+        await temporary.hover()
+        await expect(self.page.get_by_role('tooltip')).to_have_text('New temporary chat')
+        await temporary.click()
+        reset = await self.next_request('session.new')
+        self.assertTrue(reset['ephemeral'])
+        await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': dict(info, ephemeral=True)})
+        pane = self.page.locator('.discussion-column > .reading-pane')
+        indicator = pane.locator('.temporary-notice')
+        await expect(indicator).to_contain_text('Temporary chat')
+        await expect(indicator).to_contain_text('Auto-deletes after 30 seconds')
+        await expect(indicator).to_be_in_viewport()
+        self.session = dict(self.session, id='b' * 32, title='Short discussion', ephemeral=True)
+        await self.emit({'type': 'session.created', 'session': self.session, 'info': dict(info, ephemeral=True)})
+        await expect(self.page.locator('.recent-session').filter(has_text='Short discussion')).to_have_accessible_description('Temporary chat · Working')
+        await self.emit({'type': 'provider.message_arrived', 'messages': [
+            {'id': 'first', 'role': 'user', 'content': [{'type': 'text', 'text': 'First message'}]},
+            {'id': 'long', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Reply.\n\n' * 60}]}]})
+        await expect(indicator).not_to_be_in_viewport()
+        await pane.evaluate('node => node.scrollTop = 0')
+        await expect(indicator).to_be_in_viewport()
+        first = pane.locator('[data-message-id="first"]')
+        notice = await indicator.bounding_box()
+        self.assertLessEqual(notice['y'] + notice['height'], (await first.bounding_box())['y'])
+        await self.emit({'type': 'execution.completed', 'info': dict(info, ephemeral=True)})
+        await self.page.get_by_role('button', name='New chat', exact=True).click()
+        reset = await self.next_request('session.new')
+        self.assertNotIn('ephemeral', reset)
+        await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': info})
+        await expect(indicator).to_have_count(0)
+        await self.emit({'type': 'sessions.changed', 'sessions': [], 'catalogChanged': True})
+        await expect(self.page.locator('.recent-session')).to_have_count(0)
+
     async def test_switch_during_message_preparation(self):
         await self.emit({'type': 'execution.completed'})
         other = dict(self.session, id='b' * 32, title='Another session')

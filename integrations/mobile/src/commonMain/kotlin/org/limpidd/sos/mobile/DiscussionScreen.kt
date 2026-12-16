@@ -208,7 +208,8 @@ internal fun DiscussionScreen(
                 item(key = "header") {
                     val reconnect = !state.connected && !state.connecting
                     val older = state.page.flag("hasOlder")
-                    if (emptyChat) Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                    val temporary = state.info.flag("ephemeral") && !state.implementationView && !older
+                    if (emptyChat && !temporary) Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(if (state.mode == "slop") "Describe it. Let SOS build." else "Build together, step by step.",
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Normal), textAlign = TextAlign.Center)
@@ -233,6 +234,14 @@ internal fun DiscussionScreen(
                             TextButton(onClick = { controller.openImplementation("", state.info.str("active_implementation_id")) }, enabled = !state.busy) { Text("Open active implementation") }
                         }
                         if (older) TextButton(onClick = { page("before") }, enabled = state.sessionReady) { Text("Earlier messages") }
+                    }
+                    if (temporary) Column(Modifier.padding(bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            ChatIcon.TemporaryChat.Draw(MaterialTheme.colorScheme.onSurface, Modifier.size(17.dp))
+                            Text("Temporary chat", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text("Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row is ActivityRow }) { index, row ->

@@ -48,6 +48,7 @@ struct IntegrationRequest {
     bool implementationSummaries = false;
     bool watchSessions = false;
     bool stopRunning = false;
+    bool ephemeral = false;
     std::string knownCatalogVersion;
     std::string integrationKind = "unknown";
     std::uint64_t detailGeneration = 0;
@@ -256,6 +257,7 @@ private:
     std::shared_ptr<IntegrationPeer> peer; // Current request's destination, never replaced during a suspended write.
     std::weak_ptr<IntegrationPeer> permissionOwner;
     std::shared_ptr<SessionRegistry::Attachment> attachment;
+    bool temporaryDraft = false;
     std::weak_ptr<IntegrationPeer> providerAuthOwner, mcpAuthOwner;
     bool sessionsChangedQueued = false;
     bool sessionCatalogChanged = false;

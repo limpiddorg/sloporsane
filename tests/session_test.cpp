@@ -271,6 +271,7 @@ protected:
         // Coroutine destruction during io teardown still releases registry entries.
         SessionRegistry registry(directory / "sessions", customFactory ? std::move(customFactory) : factory(), std::move(checkout));
         asio::io_context io;
+        registry.startExpiry(io, std::chrono::milliseconds(50));
         ServerSocket server(io, directory / "health.sock");
         server.listen();
         asio::local::stream_protocol::socket socket(io);
@@ -333,7 +334,9 @@ TEST_F(SessionTest, HealthExchangeTimeoutReportsDeadlineAndSafelyDestroysPending
 }
 
 TEST_F(SessionTest, DisconnectDoesNotCancelAcceptedGeneration) {
+    for (const bool ephemeral : {false, true})
     for (const auto [remote, clean] : {std::pair{false, true}, {false, false}, {true, true}, {true, false}}) {
+        SCOPED_TRACE(ephemeral ? "temporary" : "permanent");
         SCOPED_TRACE(remote ? "remote" : "local");
         SCOPED_TRACE(clean ? "integration.close" : "EOF");
         provider = std::make_shared<ProviderState>();
@@ -349,6 +352,10 @@ TEST_F(SessionTest, DisconnectDoesNotCancelAcceptedGeneration) {
             co_await receiveEvent(client);
             co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
             co_await receiveEvent(client);
+            if (ephemeral) {
+                co_await client.send({{"type", "session.new"}, {"ephemeral", true}});
+                EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.reset");
+            }
             co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Finish after disconnect"}});
             for (;;) {
                 auto event = co_await receiveEvent(client);
@@ -369,8 +376,73 @@ TEST_F(SessionTest, DisconnectDoesNotCancelAcceptedGeneration) {
         ASSERT_FALSE(id.empty());
         SessionRegistry registry(directory / "sessions", factory());
         auto saved = registry.load(id);
+        EXPECT_EQ(saved->getInfo().ephemeral, ephemeral);
+        EXPECT_TRUE(saved->getInfo().unseenCompletion);
         EXPECT_NE(json(saved->activeConversation().getMessages()).dump().find("Completed without a client"), std::string::npos);
     }
+}
+
+TEST_F(SessionTest, TemporaryChatSurvivesReattachmentThenExpiresOnLastDisconnect) {
+    std::string id;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("temporary_chats"));
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "session.new"}, {"ephemeral", true}});
+        EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("ephemeral"));
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Temporary"}});
+        for (;;) {
+            const auto event = co_await receiveEvent(client);
+            if (event.at("type") == "session.created") {
+                id = event.at("session").at("id");
+                EXPECT_TRUE(event.at("session").at("ephemeral"));
+            }
+            if (event.at("type") == "execution.completed") break;
+            if (event.at("type") == "request.failed") { ADD_FAILURE() << event.dump(); co_return; }
+        }
+        co_await client.send({{"type", "session.new"}});
+        EXPECT_FALSE((co_await receiveEvent(client)).at("info").at("ephemeral"));
+        co_await client.send({{"type", "session.attach"}, {"sessionId", id}});
+        EXPECT_TRUE((co_await receiveEvent(client)).at("session").at("ephemeral"));
+        asio::steady_timer wait(co_await asio::this_coro::executor, std::chrono::milliseconds(75));
+        co_await wait.async_wait(asio::use_awaitable);
+        EXPECT_TRUE(fs::exists(directory / "sessions" / id));
+        co_await client.send({{"type", "integration.close"}});
+    });
+    ASSERT_FALSE(id.empty());
+    EXPECT_FALSE(fs::exists(directory / "sessions" / id));
+}
+
+TEST_F(SessionTest, TemporaryExpiryAfterRestartProtectsUnreadAndPermanentChats) {
+    asio::io_context io;
+    SessionRegistry registry(directory / "sessions", factory());
+    const auto permanent = registry.create(info())->getInfo().id;
+    auto temporary = info();
+    temporary.ephemeral = true;
+    auto idle = registry.create(temporary);
+    const auto idleId = idle->getInfo().id;
+    Message plan{"objective", MessageRole::ASSISTANT, {TextContent{"Objective"}}};
+    plan.objectivePlan = true;
+    idle->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, {plan}, {}, {}});
+    const auto branch = registry.createImplementation(*idle)->getInfo().id;
+    idle.reset();
+    auto unread = registry.create(temporary);
+    const auto id = unread->getInfo().id;
+    unread->recordUnseenCompletion();
+    unread.reset();
+    registry.startExpiry(io, std::chrono::milliseconds(0));
+    io.run();
+    EXPECT_FALSE(fs::exists(directory / "sessions" / idleId));
+    EXPECT_FALSE(fs::exists(directory / "sessions" / branch));
+    EXPECT_TRUE(registry.inspect(id).unseenCompletion);
+    EXPECT_FALSE(registry.inspect(permanent).ephemeral);
+    unread = registry.load(id);
+    unread->recordOpen("");
+    registry.scheduleExpiry(unread->getInfo());
+    unread.reset();
+    io.restart();
+    io.run();
+    EXPECT_FALSE(fs::exists(directory / "sessions" / id));
 }
 
 TEST_F(SessionTest, AttachmentLeaseCoversDiscussionAndImplementation) {
