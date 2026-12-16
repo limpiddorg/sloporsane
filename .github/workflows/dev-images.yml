@@ -1,0 +1,102 @@
+name: Publish dev images
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: publish-dev-images
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and push untagged images by digest
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p build-ai/dev-digests
+          build() {
+            local image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$1"
+            docker buildx build --platform "linux/$ARCH" --file "$2" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=dev-${GITHUB_SHA:0:7}" \
+              --metadata-file "build-ai/$1.json" \
+              --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true" "$3"
+            jq -er '."containerimage.digest"' "build-ai/$1.json" > "build-ai/dev-digests/$1"
+          }
+          build sos-remote-portal deployment/k8s/portal/Dockerfile deployment/k8s/portal
+          build sos-remote-daemon deployment/k8s/daemon/Dockerfile .
+          build sos-web integrations/web/Dockerfile .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-digests-${{ matrix.arch }}
+          path: build-ai/dev-digests/*
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dev-digests-*
+          path: build-ai
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish both architectures before updating dev
+        shell: bash
+        run: |
+          tag="dev-${GITHUB_SHA:0:7}"
+          images=(sos-remote-portal sos-remote-daemon sos-web)
+          for name in "${images[@]}"; do
+            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$name"
+            # Resume a partial publication without replacing a commit tag.
+            if ! docker buildx imagetools inspect --raw "$image:$tag" > build-ai/index.json 2> build-ai/inspect.err; then
+              grep -Fq "$image:$tag: not found" build-ai/inspect.err || { cat build-ai/inspect.err >&2; exit 1; }
+              read -r amd64 < "build-ai/dev-digests-amd64/$name"
+              read -r arm64 < "build-ai/dev-digests-arm64/$name"
+              if [[ ! "$amd64" =~ ^sha256:[0-9a-f]{64}$ || ! "$arm64" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "Invalid build digest for $name" >&2
+                exit 1
+              fi
+              docker buildx imagetools create --tag "$image:$tag" \
+                --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
+                "$image@$amd64" "$image@$arm64"
+              docker buildx imagetools inspect --raw "$image:$tag" > build-ai/index.json
+            fi
+            jq -e --arg sha "$GITHUB_SHA" '
+              .annotations["org.opencontainers.image.revision"] == $sha and
+              ([.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"])
+            ' build-ai/index.json
+          done
+          for name in "${images[@]}"; do
+            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$name"
+            docker buildx imagetools create --tag "$image:dev" "$image:$tag"
+            echo "- \`$image:$tag\` (also \`dev\`)" >> "$GITHUB_STEP_SUMMARY"
+          done
