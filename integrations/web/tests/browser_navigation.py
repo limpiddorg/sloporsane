@@ -1,6 +1,7 @@
 """Worktree and turn navigation scenarios on the production UI and real daemon."""
 
 from pathlib import Path
+import re
 import subprocess
 
 from playwright.async_api import expect
@@ -39,6 +40,7 @@ async def check_worktrees(page, project, sent):
     await command(page, 'worktree')
     current = dialog.get_by_role('button', name='sos/browser-parity', exact=False)
     await expect(current).to_be_enabled()
+    await expect(current).to_contain_text(re.compile(r'\d+ (MB|GB)'))
     selected = Path(await current.get_attribute('title'))
     assert selected != project and selected.is_dir(), selected
     await expect(dialog.get_by_label('Select sos/browser-parity')).to_be_enabled()

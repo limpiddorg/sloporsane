@@ -20,11 +20,16 @@ import kotlinx.coroutines.launch
 
 internal fun Record.branchLabel() = str("branch").removePrefix("refs/heads/").ifBlank { "detached" }
 
-internal fun worktreeSize(paths: Collection<String>, sizes: Record): String {
-    var bytes = 0L
-    for (path in paths) bytes += sizes.long(path) ?: return if (path in sizes) "N/A" else "…"
+internal fun worktreeSize(paths: Collection<String>, measurement: Record): String {
+    val sizes = measurement.obj("sizes")
+    val values = paths.mapNotNull { sizes.long(it) }
+    val pending = measurement.isEmpty() || measurement.str("scan").isNotEmpty()
+    if (paths.isNotEmpty() && values.isEmpty()) return if (pending && paths.any { it !in sizes }) "…" else "N/A"
+    val incomplete = values.size != paths.size || measurement.words("partial").any { it in paths } || measurement.words("cached").any { it in paths }
+    val bytes = values.sum()
     val tenths = (bytes + 50_000_000) / 100_000_000
-    return if (bytes >= 1_000_000_000) "${tenths / 10}.${tenths % 10} GB" else "${(bytes + 999_999) / 1_000_000} MB"
+    val label = if (bytes >= 1_000_000_000) "${tenths / 10}.${tenths % 10} GB" else "${(bytes + 999_999) / 1_000_000} MB"
+    return if (incomplete) "≈$label" else label
 }
 
 @OptIn(kotlin.time.ExperimentalTime::class)
@@ -64,14 +69,22 @@ internal fun WorktreesScreen(state: MobileState, controller: MobileController, h
     DisposableEffect(listing) { onDispose { attached = false } }
     val trees = listing.value?.items("worktrees").orEmpty()
     val repository = trees.firstOrNull { it.flag("primary") }?.str("path")?.substringAfterLast('/')
-    val bytes = sizes.value ?: emptyRecord
+    val bytes = if (sizes.error.isEmpty()) sizes.value ?: emptyRecord
+        else Record((sizes.value ?: obj("sizes" to emptyRecord)) - "scan")
     val writable = state.sessionReady && !state.archive && state.mode == "slop" && !operation.busy && !listing.busy
     val canSwitch = writable && !state.busy && !state.implementationView && state.info.str("active_implementation_id").isEmpty()
     LaunchedEffect(listing, state.sessionReady) {
         if (state.sessionReady) listing.run { controller.ask("worktree.list") }
     }
-    LaunchedEffect(listing.value) {
-        if (listing.value != null) sizes.run { controller.ask("worktree.sizes").obj("sizes") }
+    LaunchedEffect(listing.value, state.sessionReady) {
+        if (listing.value != null && state.sessionReady) sizes.run {
+            var reply = controller.ask("worktree.sizes", "progressive" to true)
+            while (reply.str("scan").isNotEmpty()) {
+                sizes.value = reply
+                reply = controller.ask("worktree.sizes", "progressive" to true, "scan" to reply.str("scan"))
+            }
+            reply
+        }
     }
     fun request(type: String, vararg fields: Pair<String, Any?>, deleteSessions: Boolean = false) {
         if (!writable) return

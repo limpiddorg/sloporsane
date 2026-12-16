@@ -5,7 +5,8 @@
 #include <openssl/sha.h>
 #include <string_view>
 #include <set>
-#include <sys/stat.h>
+#include <charconv>
+#include <limits>
 
 extern char** environ;
 namespace fs = std::filesystem;
@@ -77,14 +78,25 @@ nlohmann::json AgentWorktree::list() const {
     return entries;
 }
 
-std::uintmax_t AgentWorktree::diskBytes(const fs::path& path) {
-    std::uintmax_t bytes = 0;
-    for (const auto& file : fs::recursive_directory_iterator(path)) {
-        struct stat info{};
-        if (::lstat(file.path().c_str(), &info)) throw std::runtime_error("Cannot measure worktree");
-        bytes += static_cast<std::uintmax_t>(info.st_blocks) * 512;
-    }
-    return bytes;
+AgentWorktree::DiskUsage AgentWorktree::diskUsage(const fs::path& path, const std::function<void()>& checkCancelled) {
+    // Both BSD and GNU du support -sk. Count allocated space once per inode,
+    // including ignored builds, without following symlinks or reading file data.
+    if (!path.is_absolute() || !fs::is_directory(fs::symlink_status(path)))
+        throw std::runtime_error("Worktree directory is unavailable");
+    core::ProcessOptions options;
+    options.timeout = std::chrono::minutes(5);
+    options.environmentOverrides = {{"LC_ALL", "C"}};
+    const auto result = core::runProcess("/usr/bin/du", {"-sk", path.string()}, "/", checkCancelled, {}, options);
+    if (result.timedOut) throw std::runtime_error("Disk usage measurement timed out");
+    const auto start = result.output.find_first_not_of(" \t");
+    if (start == std::string::npos) throw std::runtime_error("du could not read this worktree");
+    std::uintmax_t kib = 0;
+    const auto end = result.output.data() + result.output.size();
+    const auto [next, error] = std::from_chars(result.output.data() + start, end, kib);
+    if (error != std::errc{} || next == end || (*next != '\t' && *next != ' ') || kib > std::numeric_limits<std::uintmax_t>::max() / 1024)
+        throw std::runtime_error("Invalid disk usage reported by du");
+    // A vanished or unreadable child can give du a nonzero exit with a usable subtotal.
+    return {kib * 1024, result.exitCode != 0};
 }
 
 nlohmann::json AgentWorktree::deletionPlan(const std::vector<std::string>& paths) const {

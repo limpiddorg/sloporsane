@@ -71,6 +71,7 @@ class WorktreeScreen(DialogScreen):
         self.entries = []
         self.marked = set()
         self.sizes = {}
+        self.estimates = set()
         self.choice = 0
         self.size_request = None
 
@@ -104,18 +105,33 @@ class WorktreeScreen(DialogScreen):
         self.post_message(self.Requested(self, payload))
 
     def disk_size(self, paths):
-        if any(path not in self.sizes for path in paths):
-            return '…'
-        if any(self.sizes[path] is None for path in paths):
-            return 'N/A'
-        total = sum(self.sizes[path] for path in paths)
-        return f'{total / 1e9:.1f} GB' if total >= 1e9 else f'{(total + 999999) // 1000000} MB'
+        values = [self.sizes[path] for path in paths if self.sizes.get(path) is not None]
+        if paths and not values:
+            return '…' if any(path not in self.sizes for path in paths) else 'N/A'
+        total = sum(values)
+        label = f'{total / 1e9:.1f} GB' if total >= 1e9 else f'{(total + 999999) // 1000000} MB'
+        return '≈' + label if len(values) != len(paths) or self.estimates.intersection(paths) else label
+
+    def measure(self, scan=''):
+        self.size_request = None
+        self.post_message(self.Requested(self, {'type': 'worktree.sizes', 'progressive': True, 'scan': scan}))
 
     def receive(self, event):
         kind = event['type']
         if kind == 'worktree.sizes' or self.size_request and event.get('requestId') == self.size_request:
-            self.sizes = event.get('sizes', {item['path']: None for item in self.entries})
+            if kind == 'worktree.sizes':
+                self.sizes = event['sizes']
+                self.estimates = set(event.get('partial', ())).union(event.get('cached', ()))
+                if event.get('scan'):
+                    self.measure(event['scan'])
+            if not event.get('scan'):
+                for item in self.entries:
+                    self.sizes.setdefault(item['path'], None)
+            if event.get('error'):
+                self.notify(event['error'], title='Disk usage', severity='warning', markup=False)
             self.populate(self.index())
+            if isinstance(self.app.screen, WorktreeDeleteScreen):
+                self.app.screen.refresh_sizes(self.disk_size)
             return
         self.pending = False
         self.query_one(Input).disabled = False
@@ -130,7 +146,7 @@ class WorktreeScreen(DialogScreen):
             self.choice = 0
             self.marked.clear()
             self.populate(next((i for i, item in enumerate(self.entries) if item['current']), -1))
-            self.post_message(self.Requested(self, {'type': 'worktree.sizes'}))
+            self.measure()
         self.update_actions()
         (self.query_one(Input) if self.creating else self.query_one(OptionList)).focus()
         self.help_line()
