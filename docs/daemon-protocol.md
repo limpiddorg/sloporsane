@@ -1537,6 +1537,20 @@ require a decision. `session.attached.live` includes `turnRequestId` while execu
 and `queued` when pending, or `draft` for an unsent detached failure/cancellation.
 These payloads include captured image data; never replay a recovered draft.
 
+Remote phone clients may add a top-level `replyPush` object to ordinary
+`message.send` and `message.queue` requests. Its `delivery` bearer secret and
+opaque `reference` must each be 64 lowercase hexadecimal characters. Missing or
+invalid metadata and local requests do not enable notifications. The daemon keeps
+these fields in memory only, never in model input, history, logs, events, queue
+snapshots or restored drafts. Replacing or recalling a queued message discards
+its notification; dispatch binds it to its own turn, even after disconnection.
+
+On that turn's `execution.completed` only, the daemon asynchronously POSTs
+`{"reference":"<reference>"}` as JSON to `https://push.limpidd.com/v1/notify`
+with `Authorization: Bearer <delivery>`. Delivery is best effort, without redirects
+or retries, bounded to four concurrent requests and five seconds per request.
+Failures never affect chat. Android suppresses notifications for a visible chat.
+
 After reattachment, the first send may emit the additive status event
 `execution.preparing` with `requestId`, `sessionId`, and runtime `info`, before
 `message.accepted`. This is not acceptance of the draft: the daemon is restoring

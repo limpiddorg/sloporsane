@@ -3,6 +3,7 @@ package org.limpidd.sos.mobile
 import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
@@ -17,6 +18,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -46,15 +48,30 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         controller = ViewModelProvider(this)[MobileViewModel::class.java].controller
-        setContent { MobileApp(controller) }
+        val push = AndroidStorage(application).push
+        if (savedInstanceState == null) openNotification(intent)
+        setContent {
+            CompositionLocalProvider(LocalReplySettings provides { endpoint -> push.Settings(endpoint) }) {
+                MobileApp(controller)
+            }
+        }
     }
 
+    private fun openNotification(intent: Intent) {
+        val reference = intent.getStringExtra("replyReference") ?: return
+        AndroidStorage(application).push.target(reference)?.let { controller.notificationTap.value = it }
+    }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); openNotification(intent) }
     override fun onStart() { super.onStart(); controller.foreground(true) }
     override fun onStop() { controller.foreground(false); super.onStop() }
+    override fun onResume() { super.onResume(); ReplyMessagingService.active = controller }
+    override fun onPause() { ReplyMessagingService.active = null; super.onPause() }
 }
 
 internal class MobileViewModel(application: Application) : AndroidViewModel(application) {
-    val controller = MobileController(AndroidStorage(application)).also { it.start() }
+    private val storage = AndroidStorage(application)
+    val controller = MobileController(storage).also { it.start(); storage.push.refresh() }
     override fun onCleared() = controller.close()
 }
 
@@ -140,6 +157,7 @@ internal actual fun attachmentPreview(asset: ImageAsset): ImageBitmap? = produce
 }.value
 
 internal class AndroidStorage(context: Context) : MobileStorage {
+    override val push by lazy { AndroidPush(context.applicationContext, this) }
     private val prefs = context.getSharedPreferences("daemon-connections", Context.MODE_PRIVATE)
     private val keys by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
     private val alias = "SOSDaemonCredentials"

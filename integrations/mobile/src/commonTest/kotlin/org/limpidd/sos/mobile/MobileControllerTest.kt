@@ -95,6 +95,41 @@ class MobileControllerTest {
     }
 
     @Test
+    fun replyNotificationOnlyTargetsTheSendingProfileAndAcceptedConversation() = runTest {
+        val storage = MemoryStorage()
+        val payload = obj("reference" to "1".repeat(64), "delivery" to "a".repeat(64))
+        var bound: ReplyTarget? = null
+        storage.push = object : ReplyPush {
+            override fun prepare(target: ReplyTarget) = payload
+            override fun bind(reference: String, target: ReplyTarget) {
+                assertEquals(payload.str("reference"), reference)
+                bound = target
+            }
+            override fun disable(endpoint: String) = Unit
+        }
+        withController(storage = storage) { controller, (wire) ->
+            val sent = firstMessage(controller, wire)
+            assertEquals(payload, sent.obj("replyPush"))
+            wire.reply(sent, "session.created", "session" to session("first"))
+            wire.emit("execution.completed")
+            runCurrent()
+            val target = ReplyTarget("wss://daemon.test/sos", "first")
+            assertEquals(target, bound)
+            assertTrue(controller.viewing(target))
+            assertFalse(controller.viewing(target.copy(endpoint = "other")))
+            controller.foreground(false)
+            assertFalse(controller.viewing(target))
+            controller.foreground(true)
+            connectSession(controller, wire)
+            assertFalse(controller.viewing(target))
+            controller.openReply(target)
+            runCurrent()
+            assertEquals("first", wire.take("session.attach").str("sessionId"))
+        }
+        withController { controller, (wire) -> assertFalse("replyPush" in firstMessage(controller, wire)) }
+    }
+
+    @Test
     fun coldStartReopensOnlyTheLastConfirmedConversationAndNewChatClearsIt() = runTest {
         val storage = MemoryStorage()
         withController(storage = storage) { controller, (wire) ->
@@ -1258,6 +1293,7 @@ private fun bounds(anchor: String, older: Boolean = false, newer: Boolean = fals
 private fun session(id: String, discussion: String = "") = obj("id" to id, "mode" to "sane", "discussion_id" to discussion)
 
 internal class MemoryStorage : MobileStorage {
+    override var push: ReplyPush? = null
     private var preferences: String? = null
     private val tokens = mutableMapOf<String, String>()
     override fun preferences() = preferences

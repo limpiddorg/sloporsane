@@ -175,6 +175,7 @@ class SessionTest : public testing::Test {
 protected:
     fs::path directory;
     std::shared_ptr<ProviderState> provider = std::make_shared<ProviderState>();
+    std::vector<ReplyPush> notifications;
     int constructed = 0;
     fs::path implementationData, configurationDirectory;
     std::optional<std::string> previousData, previousConfig;
@@ -286,7 +287,8 @@ protected:
             else channel = std::make_unique<ConnectionSocket>(std::move(socket));
             integration = std::make_shared<Integration>(io, std::move(channel), registry, title,
                 Integration::ReasoningEffortsLoader{}, IntegrationHealthSettings{
-                     std::chrono::milliseconds(10), pongTimeout}, preferences, compact, btw, nullptr, directory);
+                     std::chrono::milliseconds(10), pongTimeout}, preferences, compact, btw, nullptr, directory,
+                [this](ReplyPush push) { notifications.push_back(std::move(push)); });
             co_await integration->run();
         }, asio::use_future);
         auto interaction = asio::co_spawn(io, interact(client), asio::use_future);
@@ -356,7 +358,8 @@ TEST_F(SessionTest, DisconnectDoesNotCancelAcceptedGeneration) {
                 co_await client.send({{"type", "session.new"}, {"ephemeral", true}});
                 EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.reset");
             }
-            co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Finish after disconnect"}});
+            co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Finish after disconnect"},
+                {"replyPush", {{"delivery", std::string(64, 'a')}, {"reference", std::string(64, '1')}}}});
             for (;;) {
                 auto event = co_await receiveEvent(client);
                 if (event.at("type") == "request.failed") { ADD_FAILURE() << event.dump(); break; }
@@ -373,6 +376,8 @@ TEST_F(SessionTest, DisconnectDoesNotCancelAcceptedGeneration) {
             }
             release.set_value();
         }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), {}, {}, {}, remote);
+        EXPECT_EQ(notifications.size(), remote ? 1u : 0u);
+        notifications.clear();
         ASSERT_FALSE(id.empty());
         SessionRegistry registry(directory / "sessions", factory());
         auto saved = registry.load(id);
@@ -592,6 +597,75 @@ TEST_F(SessionTest, ConditionalSessionListTracksCreationRenameAndDeletion) {
         EXPECT_TRUE((co_await receiveEvent(client)).at("sessions").empty());
         co_await client.send({{"type", "integration.close"}});
     });
+}
+
+TEST(ReplyPushTest, InvalidMetadataLeavesChatUsable) {
+    const std::string hex(64, 'f');
+    json request{{"type", "message.send"}, {"text", "Hello"}};
+    EXPECT_FALSE(request.get<IntegrationRequest>().replyPush);
+    for (const auto& invalid : json::array({nullptr, 42, "", std::string(63, 'f'), hex + "0", std::string(64, 'A'), std::string(64, 'g')})) {
+        request["replyPush"] = {{"delivery", invalid}, {"reference", hex}};
+        EXPECT_FALSE(request.get<IntegrationRequest>().replyPush);
+        request["replyPush"] = {{"delivery", hex}, {"reference", invalid}};
+        EXPECT_FALSE(request.get<IntegrationRequest>().replyPush);
+    }
+}
+
+TEST_F(SessionTest, RemoteReplyPushFollowsEachTurnWithoutEnteringHistory) {
+    const std::string secret(64, 'a'), first(64, '1'), second(64, '2');
+    std::promise<void> release;
+    provider->respond = [ready = release.get_future().share()](const json&, std::size_t index) {
+        if (ready.wait_for(std::chrono::seconds(2)) != std::future_status::ready)
+            throw std::runtime_error("Follow-up not queued");
+        return reply("done-" + std::to_string(index), "Done");
+    };
+    std::string id;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "message.send"}, {"requestId", "one"}, {"text", "Start"},
+            {"replyPush", {{"delivery", secret}, {"reference", first}}}});
+        for (int completed = 0; completed < 2;) {
+            const auto event = co_await receiveEvent(client);
+            EXPECT_EQ(event.dump().find(secret), std::string::npos);
+            if (event.at("type") == "session.created") {
+                id = event.at("session").at("id");
+                co_await client.send({{"type", "message.queue"}, {"requestId", "two"}, {"afterRequestId", "one"},
+                    {"text", "Continue"}, {"replyPush", {{"delivery", secret}, {"reference", second}}}});
+            } else if (event.at("type") == "message.queued") {
+                EXPECT_TRUE(notifications.empty());
+                release.set_value();
+            } else if (event.at("type") == "execution.completed") ++completed;
+        }
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(4), std::chrono::milliseconds(500), {}, {}, {}, true);
+    ASSERT_EQ(notifications.size(), 2);
+    EXPECT_EQ(notifications[0].delivery, secret);
+    EXPECT_EQ(notifications[0].reference, first);
+    EXPECT_EQ(notifications[1].reference, second);
+    EXPECT_EQ(json(provider->inputs).dump().find(secret), std::string::npos);
+    SessionJournal journal(directory / "sessions" / id);
+    EXPECT_EQ(json(journal.readAll()).dump().find(secret), std::string::npos);
+}
+
+TEST_F(SessionTest, ReplyPushIgnoresLocalFailedAndCancelledTurns) {
+    for (const std::string terminal : {"execution.completed", "execution.failed", "execution.cancelled"}) {
+        provider = std::make_shared<ProviderState>();
+        provider->fail = terminal == "execution.failed";
+        provider->waitForCancellation = terminal == "execution.cancelled";
+        auto entered = provider->entered.get_future();
+        healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+            co_await receiveEvent(client);
+            co_await client.send({{"type", "message.send"}, {"text", "Hello"}, {"workspace", directory.string()},
+                {"replyPush", {{"delivery", std::string(64, 'a')}, {"reference", std::string(64, '0')}}}});
+            if (provider->waitForCancellation) {
+                co_await awaitFuture(entered);
+                co_await client.send({{"type", "execution.cancel"}});
+            }
+            while ((co_await receiveEvent(client)).at("type") != terminal) {}
+            co_await client.send({{"type", "integration.close"}});
+        }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), {}, {}, {}, terminal != "execution.completed");
+        EXPECT_TRUE(notifications.empty());
+    }
 }
 
 TEST_F(SessionTest, RemoteWorkspaceIsValidatedAndAuthoritative) {

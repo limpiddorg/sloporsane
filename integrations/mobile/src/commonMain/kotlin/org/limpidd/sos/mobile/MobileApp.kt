@@ -145,6 +145,14 @@ private fun MobileContent(controller: MobileController) {
     }
 
     SosTheme {
+        LaunchedEffect(controller) {
+            controller.notificationTap.collect { target ->
+                if (target != null) {
+                    controller.notificationTap.value = null
+                    switchConversation { closeDrawer(); home(); controller.openReply(target) }
+                }
+            }
+        }
         LaunchedEffect(screen) { if (screen != Screen.BTW) { sideId = ""; sideText = "" } }
         PlatformBack(screen != Screen.HOME || drawerVisible || reading.value != null) {
             if (drawerVisible) closeDrawer() else if (reading.value != null) reading.value = null else home()
