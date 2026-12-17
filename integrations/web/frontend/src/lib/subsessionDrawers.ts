@@ -13,8 +13,7 @@ function matches(row: Row, after: string) {
   if (row.record.id === after) return true;
   if (!row.activity) return false;
   const source = after.match(/^(.*)\/activity\/\d+$/)?.[1];
-  return row.sources.some(({ record }) => record.id === after ||
-    source && (record.id === source || record.id === `${source}/after-reply`));
+  return row.sources.some(({ record }) => record.id === after || record.id === source);
 }
 
 export function subsessionDrawers(rows: Row[], live: boolean) {

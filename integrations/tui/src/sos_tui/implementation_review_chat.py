@@ -187,16 +187,19 @@ class ImplementationReviewChat(StableScroll):
                     text = f"Parent\n{text}"
                 await self.mount(UserMessage(text, message.get("metadata", {}).get("mode", "sane")))
                 activity, after_text = None, False
-            has_activity = any(part["type"] in ("reasoning", "tool_call") for part in message["content"])
-            if role in ("user", "assistant") and (activity is None or (after_text and has_activity)):
-                if activity is not None:
-                    activity.toggle.is_terminal = False
+            if role in ("user", "assistant") and activity is None:
                 activity = TurnActivity()
                 await self.mount(activity)
                 after_text = False
-            if role == "assistant" and message.get("model_call"):
-                activity.toggle.record_model_call(message["model_call"])
-            for part in message["content"]:
+            for index, part in enumerate(message["content"]):
+                if after_text and (part["type"] == "tool_call" or (part["type"] == "reasoning" and part.get("text"))):
+                    activity.toggle.is_terminal = False
+                    activity.toggle.finish_generation()
+                    activity = TurnActivity()
+                    await self.mount(activity)
+                    after_text = False
+                if index == 0 and role == "assistant" and message.get("model_call"):
+                    activity.toggle.record_model_call(message["model_call"])
                 after_text = await self._render_part(message, part, activity, tools) or after_text
             if role == "assistant" and message.get("metadata") and activity is not None:
                 activity.toggle.finish_generation(message["metadata"])
