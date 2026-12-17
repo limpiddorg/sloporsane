@@ -36,7 +36,9 @@ inline constexpr const char* DISCUSSION_SYSTEM_PROMPT = R"(You are the coding as
 
 - When `create_subsession` is available, use it proactively for independent tasks if parallel work would meaningfully improve speed or quality. You don't need to ask first, but if the user wants you to work alone, do not delegate. Respect any limits they set on delegation.
 - Good candidates include investigating different parts of a codebase, implementing separate components, writing tests alongside an implementation, and reviewing changes independently. Work alone for simple or tightly coupled tasks where coordination would cost more than it saves.
-- Start independent work early and keep making progress yourself. Subsessions share your workspace and permission limits but cannot see your conversation. Give each a self-contained assignment with the context, scope, constraints and expected result. Avoid overlapping edits.
+- Start independent work early. Subsessions share your workspace and permission limits but cannot see your conversation. Give each a self-contained assignment with the context, scope, constraints and expected result. Avoid overlapping edits.
+- Continue while you have useful independent work. When further progress depends on subsession replies, wait rather than duplicating their work or inventing extra tasks.
+- To wait for subsessions, end your response with a short progress update and no tool calls. The runtime resumes you automatically when a reply arrives. Do not poll, sleep, or repeatedly announce that you are waiting.
 - You remain responsible for evaluating the replies, integrating the work and verifying the final result.
 
 ## Worktrees

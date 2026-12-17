@@ -1212,6 +1212,27 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(pane.get_by_text('Next question', exact=True)).to_be_in_viewport()
         self.assertLess(await pane.evaluate('n => n.scrollHeight - n.scrollTop - n.clientHeight'), 2)
 
+    async def test_interleaved_activity_keeps_its_position_when_history_replaces_live_text(self):
+        first = {'type': 'text', 'text': 'Checking both paths.'}
+        last = {'type': 'text', 'text': 'Waiting for the results.'}
+        reply = {'id': 'mixed', 'role': 'assistant', 'content': [first, {'type': 'reasoning', 'text': 'Compare'}, last]}
+        await self.emit({'type': 'provider.message_arrived', 'messages': [reply]})
+        rows = self.page.locator('.discussion-column .conversation-record[data-message-id]')
+
+        async def check_order():
+            await expect(rows).to_have_count(3)
+            await expect(rows.nth(0)).to_contain_text(first['text'])
+            await expect(rows.nth(1).locator('.live-activity')).to_contain_text('1 step')
+            await expect(rows.nth(2)).to_contain_text(last['text'])
+
+        await check_order()
+        self.history_records = [dict(reply, content=[first], textPart=0),
+                                {'id': 'saved', 'role': 'activity', 'count': 1, 'content': [], 'kinds': ['reasoning']},
+                                dict(reply, content=[last], textPart=2)]
+        await self.emit({'type': 'execution.completed'})
+        await expect(rows.nth(1)).to_have_attribute('data-message-id', 'saved')
+        await check_order()
+
     async def test_turn_footer_follows_reply_live_and_in_history(self):
         metadata = {'model': 'Example model', 'reasoning': 'medium', 'duration_ms': 65000}
         reply = {'id': 'reply', 'role': 'assistant', 'metadata': metadata,
@@ -1228,7 +1249,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(conversation.get_by_text('Working on it')).to_be_visible()
         self.assertGreater((await footer.bounding_box())['y'], before['y'])
         await self.emit({'type': 'provider.message_arrived', 'messages': [live]})
-        await expect(conversation.locator('[data-message-id="reply/before-reply"] .live-activity')).to_be_visible()
+        await expect(conversation.locator('[data-message-id="reply/activity/0"] .live-activity')).to_be_visible()
         await expect(footer).to_have_count(1)
         await expect(conversation.locator('[data-message-id="reply"] .message-footer')).to_have_text('Example model · medium · 1m 5s')
         self.history_records = [{'id': 'saved', 'role': 'activity', 'content': [], 'count': 1, 'metadata': metadata}, reply]

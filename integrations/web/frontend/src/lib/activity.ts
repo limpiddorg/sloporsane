@@ -57,8 +57,42 @@ export function activityEntries(content: Payload[], results: Map<string, Payload
   });
 }
 
+function isActivity(part: Payload) {
+  return (part.type === 'reasoning' && !!part.text) || (part.type === 'tool_call' && !internal.has(part.toolName));
+}
+
 export function visibleActivity(content: Payload[]) {
-  return content.filter(part => part.type === 'reasoning' || (part.type === 'tool_call' && !internal.has(part.toolName)));
+  return content.filter(isActivity);
+}
+
+// Raw replies (including subsession transcripts) can alternate text and Activity
+// several times. Use the same content indices as the daemon's history projection.
+function splitReply(record: RecordMessage): RecordMessage[] {
+  const { id, role, content } = record;
+  if (role !== 'assistant' || record.compaction || record.recap || content.length < 2) return [record];
+  if (!content.some(isActivity)) return [record];
+
+  const parts: RecordMessage[] = [];
+  let activity: RecordMessage | undefined, lastText: RecordMessage | undefined;
+  for (const [index, part] of content.entries()) {
+    if (part.type === 'text' && part.text?.trim()) {
+      activity = undefined;
+      lastText = { ...record, textPart: index, content: [part], model_call: undefined, metadata: undefined, images: undefined };
+      parts.push(lastText);
+    } else if (isActivity(part)) {
+      if (!activity) {
+        activity = { id: `${id}/activity/${index}`, role, content: [] };
+        parts.push(activity);
+      }
+      activity.content.push(part);
+    }
+  }
+  if (!lastText) return [record];
+  lastText.metadata = record.metadata;
+  lastText.images = record.images;
+  // Charge the generation once, even when it spans several drawers.
+  parts[0].model_call = record.model_call;
+  return parts;
 }
 
 export function activityRows(records: RecordMessage[], bundle = false) {
@@ -72,21 +106,7 @@ export function activityRows(records: RecordMessage[], bundle = false) {
     } else rows.push(...run.map(record => ({ record, bundled: false })));
     run = [];
   }
-  for (const record of records) {
-    // Keep live reply text between its surrounding activity runs, as in history.
-    if (bundle && record.liveReply) {
-      const textIndices = record.content.flatMap((part, index) => part.type === 'text' && part.text?.trim() ? [index] : []);
-      const firstText = textIndices[0], afterText = textIndices.at(-1)! + 1;
-      const leading = record.content.slice(0, firstText), trailing = record.content.slice(afterText);
-      const hasLeading = visibleActivity(leading).length > 0, hasTrailing = visibleActivity(trailing).length > 0;
-      if (hasLeading || hasTrailing) {
-        if (hasLeading) run.push({ ...record, id: `${record.id}/before-reply`, content: leading, metadata: undefined });
-        flush();
-        rows.push({ record: { ...record, content: record.content.slice(firstText, afterText), model_call: hasLeading ? undefined : record.model_call }, bundled: false });
-        if (hasTrailing) run.push({ id: `${record.id}/after-reply`, role: 'assistant', content: trailing });
-        continue;
-      }
-    }
+  for (const record of records.flatMap(splitReply)) {
     // Keep text, compaction and lazy history summaries as boundaries.
     const activityOnly = bundle && ['assistant', 'tool'].includes(record.role) && !record.compaction && !record.recap &&
       !record.id.startsWith('compaction-status-') && !record.images?.length && !record.metadata?.model &&

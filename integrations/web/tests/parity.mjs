@@ -97,7 +97,7 @@ test('Sane activity bundles retain ordered tools/results, count entries and leav
 
 test('bundles never cross visible text, user/system records, compaction, recap or lazy history boundaries', () => {
   const boundaries = [
-    activityRecord('message', [{ type: 'text', text: 'Keep this explanation' }, { type: 'reasoning', text: 'Separate' }]),
+    activityRecord('message', [{ type: 'text', text: 'Keep this explanation' }]),
     { ...reasoningRecord('compaction'), compaction: true },
     { ...reasoningRecord('recap'), recap: true },
     reasoningRecord('compaction-status-running'),
@@ -113,6 +113,54 @@ test('bundles never cross visible text, user/system records, compaction, recap o
     assert.deepEqual(rows.map(row => row.bundled), [true, false, true], boundary.id);
     assert.equal(rows[1].record, boundary);
   }
+});
+
+test('mixed replies keep each Activity between the original text fragments, live and in readers', () => {
+  const content = [
+    { type: 'reasoning', text: 'Opening' },
+    { type: 'text', text: 'Starting' },
+    { type: 'reasoning', text: 'Middle' },
+    { type: 'tool_call', toolName: 'read', callId: 'read' },
+    { type: 'text', text: 'Waiting' },
+    { type: 'reasoning', text: 'Closing' },
+    { type: 'text', text: 'Done' },
+  ];
+  const call = { duration_ms: 1000, output_tokens: 15 };
+  const metadata = { model: 'example' };
+  for (const liveReply of [true, false]) for (const bundle of [true, false]) {
+    const reply = { ...activityRecord('reply', content, call), metadata, liveReply };
+    const before = structuredClone(reply);
+    const rows = activityRows([reply], bundle).map(row => row.record);
+    assert.deepEqual(rows.map(row => [row.id, row.textPart]), [
+      ['reply/activity/0', undefined], ['reply', 1], ['reply/activity/2', undefined], ['reply', 4],
+      ['reply/activity/5', undefined], ['reply', 6],
+    ]);
+    assert.deepEqual(rows.flatMap(row => row.content), content);
+    assert.deepEqual(rows.filter(row => row.model_call), [rows[0]]);
+    assert.deepEqual(rows[0].model_call, call);
+    assert.deepEqual(rows.filter(row => row.metadata), [rows.at(-1)]);
+    assert.deepEqual(reply, before);
+  }
+});
+
+test('text boundaries separate adjacent activity runs even without leading or trailing Activity', () => {
+  const reply = { ...activityRecord('reply', [
+    { type: 'text', text: 'First' }, { type: 'reasoning', text: 'Middle' }, { type: 'text', text: 'Second' },
+  ]), liveReply: true };
+  const rows = activityRows([reasoningRecord('before'), reply, reasoningRecord('after')], true);
+  assert.deepEqual(rows.map(row => row.record.content.map(part => part.text)),
+    [['Thinking before'], ['First'], ['Middle'], ['Second'], ['Thinking after']]);
+  assert.deepEqual(rows.map(row => row.bundled), [true, false, true, false, true]);
+});
+
+test('trailing Activity starts at its first visible part and joins only the following run', () => {
+  const reply = activityRecord('reply', [
+    { type: 'text', text: 'Keep this explanation' }, { type: 'text', text: '  ' },
+    { type: 'reasoning', text: '' }, { type: 'reasoning', text: 'Separate' },
+  ]);
+  const rows = activityRows([reasoningRecord('before'), reply, reasoningRecord('after')], true);
+  assert.deepEqual(rows.map(row => row.record.id), ['before', 'reply', 'reply/activity/3']);
+  assert.deepEqual(rows[2].record.content.map(part => part.text), ['Separate', 'Thinking after']);
 });
 
 test('live bundles keep their first identity, recompute measured rates and do not invent empty activity', () => {
