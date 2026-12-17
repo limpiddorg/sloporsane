@@ -21,8 +21,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 
-internal val LocalReplySettings = staticCompositionLocalOf<@Composable (String) -> Unit> { {} }
-
 @Composable
 internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen) -> Unit) {
     val voice = LocalMicrophone.current?.voice
@@ -61,7 +59,6 @@ internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen)
             state.historyBusy -> "Loading conversation…"
             else -> "Open a conversation or start a new chat to access these settings."
         })
-        if (state.endpoint.isNotEmpty()) LocalReplySettings.current(state.endpoint)
         if (voice != null) SettingsGroup {
             val detail = when {
                 !voice.enabled -> "Dictation off"

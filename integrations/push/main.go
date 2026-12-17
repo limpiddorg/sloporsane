@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -17,11 +16,6 @@ import (
 )
 
 func main() {
-	secret, err := os.ReadFile("/run/secrets/enrollment")
-	enrollment := strings.TrimSpace(string(secret))
-	if err != nil || len(enrollment) < 32 || strings.ContainsAny(enrollment, " \r\n\t") {
-		log.Fatal("Missing or invalid enrollment secret")
-	}
 	key, err := os.ReadFile("/run/secrets/firebase.json")
 	if err != nil {
 		log.Fatal("Cannot read Firebase service account")
@@ -42,7 +36,7 @@ func main() {
 	}
 	server := http.Server{
 		Addr:         ":8080",
-		Handler:      relay{db, enrollment, fcmSender(client, endpoint)}.routes(),
+		Handler:      relay{db, fcmSender(client, endpoint)}.routes(),
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: 20 * time.Second,
 		IdleTimeout:  60 * time.Second,
@@ -50,14 +44,18 @@ func main() {
 	log.Fatal(server.ListenAndServe())
 }
 
-type sender func(ctx context.Context, token, reference string) bool
+type sender func(ctx context.Context, token string, data map[string]string) bool
 
 func fcmSender(client *http.Client, endpoint string) sender {
-	return func(ctx context.Context, token, reference string) bool {
+	return func(ctx context.Context, token string, data map[string]string) bool {
+		android := map[string]string{"priority": "HIGH"}
+		if data["challenge"] != "" {
+			android = map[string]string{"priority": "NORMAL", "ttl": "60s"}
+		}
 		payload, err := json.Marshal(map[string]any{"message": map[string]any{
 			"token":   token,
-			"android": map[string]string{"priority": "HIGH"},
-			"data":    map[string]string{"reference": reference},
+			"android": android,
+			"data":    data,
 		}})
 		if err != nil {
 			return false

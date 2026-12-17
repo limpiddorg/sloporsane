@@ -21,6 +21,7 @@ internal interface MobileStorage {
 internal data class ReplyTarget(val endpoint: String, val session: String)
 
 internal interface ReplyPush {
+    fun profileAdded() {}
     fun prepare(target: ReplyTarget): Record?
     fun bind(reference: String, target: ReplyTarget)
     fun disable(endpoint: String)

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -18,9 +20,8 @@ const perMinute = 30
 var hexID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type relay struct {
-	db         *sql.DB
-	enrollment string
-	send       sender
+	db   *sql.DB
+	send sender
 }
 
 func openStore(path string) (*sql.DB, error) {
@@ -33,6 +34,13 @@ func openStore(path string) (*sql.DB, error) {
 		CREATE TABLE IF NOT EXISTS registrations (
 			delivery BLOB PRIMARY KEY, management BLOB UNIQUE NOT NULL, token TEXT NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS challenges (
+			proof BLOB, target BLOB NOT NULL, delivery BLOB NOT NULL, management BLOB NOT NULL,
+			nonce TEXT NOT NULL, initial INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch())
+		);
+		CREATE TRIGGER IF NOT EXISTS revoke_challenges AFTER DELETE ON registrations BEGIN
+			UPDATE challenges SET proof = NULL WHERE management = OLD.management;
+		END;
 		CREATE TABLE IF NOT EXISTS attempts (
 			delivery BLOB NOT NULL REFERENCES registrations(delivery) ON DELETE CASCADE,
 			reference BLOB, created INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -89,31 +97,99 @@ func writeResult(w http.ResponseWriter, result sql.Result, err error) {
 	}
 }
 
+type registration struct {
+	Token, Delivery, Management, Nonce, Proof string
+	Create                                   bool
+}
+
 func (s relay) register(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Token, Delivery, Management string }
+	var body registration
 	if !decode(w, r, &body) || body.Token == "" || len(body.Token) > 4096 ||
-		strings.ContainsAny(body.Token, " \r\n\t") || !hexID.MatchString(body.Delivery) ||
+		strings.ContainsAny(body.Token, "/ \r\n\t") || !hexID.MatchString(body.Delivery) ||
 		!hexID.MatchString(body.Management) || body.Delivery == body.Management {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	key := bearer(r)
-	delivery, management := digest(body.Delivery), digest(body.Management)
-	var result sql.Result
-	var err error
-	switch {
-	case subtle.ConstantTimeCompare([]byte(key), []byte(s.enrollment)) == 1:
-		result, err = s.db.Exec(`INSERT OR IGNORE INTO registrations VALUES (?, ?, ?)
-			ON CONFLICT(delivery) DO UPDATE SET token = excluded.token
-			WHERE management = excluded.management`, delivery, management, body.Token)
-	case subtle.ConstantTimeCompare([]byte(key), []byte(body.Management)) == 1:
-		result, err = s.db.Exec(`UPDATE registrations SET token = ? WHERE delivery = ? AND management = ?`,
-			body.Token, delivery, management)
-	default:
+	if subtle.ConstantTimeCompare([]byte(bearer(r)), []byte(body.Management)) != 1 {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	writeResult(w, result, err)
+	challenge, status := s.verify(body)
+	if challenge != "" && !s.send(r.Context(), body.Token, map[string]string{"nonce": body.Nonce, "challenge": challenge}) {
+		status = http.StatusBadGateway
+	}
+	w.WriteHeader(status)
+}
+
+// Reserve before contacting FCM. Only a client that receives the silent message
+// can finish this exact registration. Refresh cannot recreate a deleted profile.
+func (s relay) verify(body registration) (string, int) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", http.StatusInternalServerError
+	}
+	defer tx.Rollback()
+	delivery, management, target := digest(body.Delivery), digest(body.Management), digest(body.Token)
+	var current string
+	err = tx.QueryRow(`SELECT token FROM registrations WHERE delivery = ? AND management = ?`, delivery, management).Scan(&current)
+	if err != nil && err != sql.ErrNoRows {
+		return "", http.StatusInternalServerError
+	}
+	if body.Create != (err == sql.ErrNoRows) {
+		return "", http.StatusUnauthorized
+	}
+	if current == body.Token && body.Proof == "" {
+		return "", http.StatusNoContent
+	}
+	if !hexID.MatchString(body.Nonce) || (body.Proof != "" && !hexID.MatchString(body.Proof)) {
+		return "", http.StatusBadRequest
+	}
+	if _, err := tx.Exec(`DELETE FROM challenges WHERE created <= unixepoch() - 60`); err != nil {
+		return "", http.StatusInternalServerError
+	}
+	if body.Proof == "" {
+		var total, attempts int
+		if err := tx.QueryRow(`SELECT count(*), count(*) FILTER (WHERE target = ?) FROM challenges`, target).Scan(&total, &attempts); err != nil {
+			return "", http.StatusInternalServerError
+		}
+		if attempts >= 5 || total >= 120 {
+			return "", http.StatusTooManyRequests
+		}
+		var random [32]byte
+		rand.Read(random[:])
+		code := hex.EncodeToString(random[:])
+		_, err := tx.Exec(`INSERT INTO challenges (proof, target, delivery, management, nonce, initial) VALUES (?, ?, ?, ?, ?, ?)`,
+			digest(code), target, delivery, management, body.Nonce, body.Create)
+		if err != nil || tx.Commit() != nil {
+			return "", http.StatusInternalServerError
+		}
+		return code, http.StatusAccepted
+	}
+	var valid bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM challenges WHERE proof = ? AND target = ? AND delivery = ?
+		AND management = ? AND nonce = ? AND initial = ?)`, digest(body.Proof), target, delivery, management, body.Nonce, body.Create).Scan(&valid)
+	if err != nil {
+		return "", http.StatusInternalServerError
+	}
+	if !valid {
+		return "", http.StatusUnauthorized
+	}
+	// Invalidate outstanding challenges for this pair but retain the rate budget.
+	if _, err := tx.Exec(`UPDATE challenges SET proof = NULL WHERE delivery = ? AND management = ?`, delivery, management); err != nil {
+		return "", http.StatusInternalServerError
+	}
+	result, err := tx.Exec(`INSERT OR IGNORE INTO registrations VALUES (?, ?, ?)
+		ON CONFLICT(delivery) DO UPDATE SET token = excluded.token WHERE management = excluded.management`, delivery, management, body.Token)
+	if err != nil {
+		return "", http.StatusInternalServerError
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return "", http.StatusUnauthorized
+	}
+	if tx.Commit() != nil {
+		return "", http.StatusInternalServerError
+	}
+	return "", http.StatusNoContent
 }
 
 func (s relay) remove(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +209,7 @@ func (s relay) notify(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		return
 	}
-	if !s.send(r.Context(), token, body.Reference) {
+	if !s.send(r.Context(), token, map[string]string{"reference": body.Reference}) {
 		// Allow retries, but count failed FCM calls against the same budget.
 		_, err := s.db.Exec(`UPDATE attempts SET reference = NULL WHERE delivery = ? AND reference = ?`, delivery, reference)
 		if err != nil {

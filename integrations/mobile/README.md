@@ -74,9 +74,9 @@ draft stays with its source and that incomplete transfers never replace history.
 
 ## Android reply notifications
 
-Optional, private FCM setup: [phone configuration and checks](PUSH_NOTIFICATIONS.md)
-and [standalone relay deployment](../push/README.md). Without `google-services.json`
-the app still builds and the notification setting stays hidden. iOS push and
+Android controls [reply notifications](PUSH_NOTIFICATIONS.md) for all profiles
+using the [shared relay](../push/README.md). Without `google-services.json`
+the app still builds and skips the notification prompt. iOS push and
 cross-client read acknowledgements are not implemented.
 
 ## Build Android

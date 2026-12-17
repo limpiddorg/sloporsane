@@ -99,7 +99,9 @@ class MobileControllerTest {
         val storage = MemoryStorage()
         val payload = obj("reference" to "1".repeat(64), "delivery" to "a".repeat(64))
         var bound: ReplyTarget? = null
+        var profilesAdded = 0
         storage.push = object : ReplyPush {
+            override fun profileAdded() { profilesAdded++ }
             override fun prepare(target: ReplyTarget) = payload
             override fun bind(reference: String, target: ReplyTarget) {
                 assertEquals(payload.str("reference"), reference)
@@ -109,6 +111,7 @@ class MobileControllerTest {
         }
         withController(storage = storage) { controller, (wire) ->
             val sent = firstMessage(controller, wire)
+            assertEquals(1, profilesAdded)
             assertEquals(payload, sent.obj("replyPush"))
             wire.reply(sent, "session.created", "session" to session("first"))
             wire.emit("execution.completed")

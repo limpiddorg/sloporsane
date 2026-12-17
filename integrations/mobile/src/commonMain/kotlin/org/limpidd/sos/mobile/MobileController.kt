@@ -218,6 +218,7 @@ internal class MobileController(
                     } else update { it.copy(endpoints = config) }
                     accepted = true
                     worker = scope.launch { runConnection(target, candidate, info) }
+                    if (previous == null) storage.push?.profileAdded()
                     if (pairing && original != null) scope.launch { revokeDevice(profile, DaemonAccess.deviceKey(original)) }
                     onConnected()
                 } finally {

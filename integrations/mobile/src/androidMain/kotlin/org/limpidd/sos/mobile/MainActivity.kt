@@ -18,7 +18,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -43,35 +42,41 @@ import javax.net.ssl.SSLException
 
 class MainActivity : ComponentActivity() {
     private lateinit var controller: MobileController
+    private lateinit var push: AndroidPush
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        controller = ViewModelProvider(this)[MobileViewModel::class.java].controller
-        val push = AndroidStorage(application).push
+        val model = ViewModelProvider(this)[MobileViewModel::class.java]
+        controller = model.controller
+        push = model.push
         if (savedInstanceState == null) openNotification(intent)
         setContent {
-            CompositionLocalProvider(LocalReplySettings provides { endpoint -> push.Settings(endpoint) }) {
-                MobileApp(controller)
-            }
+            MobileApp(controller)
+            push.FirstLaunch()
         }
     }
 
     private fun openNotification(intent: Intent) {
         val reference = intent.getStringExtra("replyReference") ?: return
-        AndroidStorage(application).push.target(reference)?.let { controller.notificationTap.value = it }
+        push.target(reference)?.let { controller.notificationTap.value = it }
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); openNotification(intent) }
     override fun onStart() { super.onStart(); controller.foreground(true) }
     override fun onStop() { controller.foreground(false); super.onStop() }
-    override fun onResume() { super.onResume(); ReplyMessagingService.active = controller }
+    override fun onResume() {
+        super.onResume()
+        ReplyMessagingService.active = controller
+        push.refresh()
+    }
     override fun onPause() { ReplyMessagingService.active = null; super.onPause() }
 }
 
 internal class MobileViewModel(application: Application) : AndroidViewModel(application) {
     private val storage = AndroidStorage(application)
-    val controller = MobileController(storage).also { it.start(); storage.push.refresh() }
+    val push = storage.push
+    val controller = MobileController(storage).also { it.start() }
     override fun onCleared() = controller.close()
 }
 

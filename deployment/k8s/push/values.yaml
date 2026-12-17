@@ -1,0 +1,16 @@
+image: ""
+imagePullPolicy: IfNotPresent
+nodeSelector: {}
+existingSecret: sos-push-credentials
+storage:
+  className: ""
+  size: 1Gi
+ingress:
+  host: push.limpidd.com
+  clusterIssuer: letsencrypt-prod
+  controllerNamespace: traefik
+  controllerPodSelector:
+    app.kubernetes.io/name: traefik
+resources:
+  requests: {cpu: 25m, memory: 32Mi}
+  limits: {cpu: 500m, memory: 256Mi, ephemeral-storage: 64Mi}
