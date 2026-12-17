@@ -12,6 +12,7 @@
 #include "../mcp/management.hpp"
 #include "../mcp/oauth.hpp"
 #include "question_state.hpp"
+#include "reply_push.hpp"
 #include "../session/implementation_run.hpp"
 #include <asio/io_context.hpp>
 #include <asio/steady_timer.hpp>
@@ -32,6 +33,7 @@ struct IntegrationRequest {
     std::string text;
     std::string previousQueueId;
     std::string afterRequestId;
+    std::optional<ReplyPush> replyPush;
     bool interpretCommands = true;
     bool saneRequest = false;
     bool implementationRequest = false;
@@ -115,7 +117,8 @@ public:
         SessionTitleGenerator titleGenerator, ReasoningEffortsLoader reasoningEffortsLoader = {},
         IntegrationHealthSettings health = {}, std::shared_ptr<ProviderConnections> providers = {},
         CompactionService::ProviderFactory summaryProvider = {}, BtwProviderFactory btwProvider = {},
-        std::shared_ptr<mcp::Connections> mcps = {}, std::filesystem::path remoteWorkspace = {});
+        std::shared_ptr<mcp::Connections> mcps = {}, std::filesystem::path remoteWorkspace = {},
+        std::function<void(ReplyPush)> notifyReply = ReplyPush::schedule);
     asio::awaitable<void> run(std::optional<SessionRegistry::InterruptedTurn> recovery = {});
     ~Integration();
     void close(bool restarting = false);
@@ -188,6 +191,8 @@ private:
     void cancelClientOperations();
     void prepareRequest(IntegrationRequest& request);
     std::optional<IntegrationRequest> queuedMessage;
+    std::function<void(ReplyPush)> notifyReply;
+    std::optional<ReplyPush> turnReplyPush;
     std::string turnRequestId;
     bool turnCompleted = false;
     asio::awaitable<void> finishQueuedMessage(nlohmann::json& reply, bool success);

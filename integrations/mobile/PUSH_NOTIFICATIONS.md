@@ -1,6 +1,17 @@
-# TODO: Mobile notifications for completed turns
+# Android reply notifications
 
-**Status: deferred design.** No relay, push registration or delivery is implemented by this document. The protocol and deployment ideas below are proposals, not configuration instructions for current installations.
+## Private deployment
+
+1. Deploy the [relay](../push/README.md) at `https://push.limpidd.com` and update the remote `sosd` to a build supporting [replyPush](../../docs/daemon-protocol.md). The daemon needs outbound HTTPS, not Google credentials.
+2. Register `org.limpidd.sos.mobile` in the same Firebase project. Put its client `google-services.json` in `integrations/mobile/` beside `build.gradle.kts` before [building Android](README.md#build-android). Never put the service account key or enrollment key in the build. No Analytics or Play Store publication is needed.
+3. Install on an Android device with Google Play services. Connect to the daemon, open **Settings > Reply notifications**, enter the relay enrollment key and allow notifications. Repeat for each profile. The phone generates separate delivery and management secrets protected by Android Keystore. It refreshes registration on token changes and app startup.
+4. Send a message, wait for acceptance, lock the phone and check for **SOS / Your response is ready.** Tap to reopen the saved daemon and conversation. Repeat from another conversation and after closing the app (not force stop). Check no alert for a visible chat on this phone, a cancelled turn, or a message sent on web, TUI or another device. Disable in Settings and repeat.
+
+Delivery is best effort. Only regular messages sent from this installation opt in. The relay and Google see delivery metadata, not conversation text. Android resolves a random reference locally for up to 24 hours. If connectivity is lost before a new chat's ID arrives, choose the conversation from the drawer. Visibility is checked on this phone at delivery, not via read receipts. A daemon restart loses pending sends. Disabling or deleting a profile removes local authorization and attempts relay deletion; an offline deletion can leave a stale registration on the relay.
+
+## Future design
+
+The following describes the broader public service, iOS and shared unread state, not the current private deployment. In particular, the private relay uses an operator enrollment key rather than public registration.
 
 ## User experience
 

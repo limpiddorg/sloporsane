@@ -2,11 +2,13 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application") version "8.9.3"
+    id("com.google.gms.google-services") version "4.4.2" apply false
     id("org.jetbrains.kotlin.multiplatform") version "2.1.21"
     id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
     id("org.jetbrains.compose") version "1.8.2"
 }
 
+if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
 providers.gradleProperty("sosBuildDir").orNull?.let { layout.buildDirectory.set(file(it)) }
 
 compose.resources { packageOfResClass = "org.limpidd.sos.mobile.resources" }
@@ -38,6 +40,7 @@ kotlin {
             implementation("io.github.darriousliu:katex-core:0.3.1")
         }
         androidMain.dependencies {
+            implementation("com.google.firebase:firebase-messaging:24.1.2")
             implementation("io.coil-kt:coil-compose:2.7.0")
             implementation("io.coil-kt:coil-svg:2.7.0")
             implementation("io.coil-kt:coil-gif:2.7.0")

@@ -50,6 +50,8 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("text").get_to(request.text);
         request.saneRequest = json.value("sane_request", false);
         request.implementationRequest = json.value("implementation_request", false);
+        if (!request.saneRequest && !request.implementationRequest && json.contains("replyPush"))
+            request.replyPush = ReplyPush::parse(json.at("replyPush"));
         if (request.implementationRequest && (request.saneRequest || request.text != "Implementation plan request" ||
             json.contains("images") || json.contains("skill") || json.contains("skills")))
             throw std::invalid_argument("Invalid implementation plan request");

@@ -125,6 +125,8 @@ set(DAEMON_SESSION_SOURCES
     session/session_registry.hpp
     session/session_registry.cpp
     integration/integration.hpp
+    integration/reply_push.hpp
+    integration/reply_push.cpp
     integration/integration_peer.hpp
     integration/question_state.hpp
     integration/integration.cpp

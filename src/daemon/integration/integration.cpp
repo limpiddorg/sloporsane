@@ -38,8 +38,8 @@ Integration::Integration(asio::io_context& io, ConnectionSocket connection, Sess
 Integration::Integration(asio::io_context& io, std::unique_ptr<MessageChannel> connection, SessionRegistry& registry,
     SessionTitleGenerator titleGenerator, ReasoningEffortsLoader reasoningEffortsLoader, IntegrationHealthSettings health,
     std::shared_ptr<ProviderConnections> providers, CompactionService::ProviderFactory summaryProvider, BtwProviderFactory btwProvider,
-    std::shared_ptr<mcp::Connections> mcps, std::filesystem::path remoteWorkspace)
-    : io(io),
+    std::shared_ptr<mcp::Connections> mcps, std::filesystem::path remoteWorkspace, std::function<void(ReplyPush)> notifyReply)
+    : notifyReply(std::move(notifyReply)), io(io),
       peer(connection ? std::make_shared<IntegrationPeer>(io.get_executor(), std::move(connection), health) : nullptr),
       registry(registry), titleGenerator(std::move(titleGenerator)),
       reasoningEffortsLoader(std::move(reasoningEffortsLoader)),
@@ -278,6 +278,7 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
         if (request.type == "integration.close") { self->disconnectPeer(source); co_return; }
         if (request.type == "integration.pong") { source->acknowledge(request.pingId); continue; }
         request.remoteSource = source;
+        if (!source->isRemote()) request.replyPush.reset();
         const bool defer = source->isRemote() || source->joining || self->reattaching || self->peers.size() > 1;
         if (defer) {
             constexpr std::size_t MAX_QUEUE_CHARGE = 2 * daemon_config::MAX_FRAME_BYTES;
@@ -678,6 +679,7 @@ void Integration::detachSession() {
     if (session) registry.scheduleExpiry((discussion ? discussion : session)->getInfo());
     temporaryDraft = false;
     queuedMessage.reset();
+    turnReplyPush.reset();
     turnRequestId.clear();
     turnCompleted = false;
     attachment.reset();
@@ -1413,6 +1415,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     // A queued message already reserved its window at submission, not at automatic dispatch.
     if (request.queuedRoot.empty()) registry.recordSend((discussion ? discussion : session)->getInfo().id, request.remoteSource);
     turnRequestId = request.requestId;
+    turnReplyPush = request.replyPush;
     turnCompleted = false;
     co_return nlohmann::json{{"type", created ? "session.created" : "message.accepted"},
         {"requestId", request.requestId}, {"session", session->getInfo()}};
@@ -1587,11 +1590,13 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         close();
     }
     if (event.isTerminal()) {
+        auto push = std::exchange(turnReplyPush, std::nullopt);
         turnCompleted = event.type == AgentEventType::EXECUTION_COMPLETED;
         pendingQuestion = nullptr;
         if (event.type == AgentEventType::EXECUTION_COMPLETED)
             if (auto plan = session->latestImplementationPlan()) reply["messages"].push_back(*plan);
         co_await session->finishExecution();
+        if (push && turnCompleted && !closing) notifyReply(std::move(*push));
         co_await finishImplementationStep(event);
         co_await finishAutoPlan(event);
         if (selectedMode) permissions->setMode(*selectedMode);

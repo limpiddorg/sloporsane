@@ -11,10 +11,19 @@ import kotlin.time.TimeSource
 import kotlin.time.Duration.Companion.milliseconds
 
 internal interface MobileStorage {
+    val push: ReplyPush? get() = null
     fun preferences(): String?
     fun savePreferences(value: String)
     fun token(endpoint: String): String?
     fun saveToken(endpoint: String, token: String?)
+}
+
+internal data class ReplyTarget(val endpoint: String, val session: String)
+
+internal interface ReplyPush {
+    fun prepare(target: ReplyTarget): Record?
+    fun bind(reference: String, target: ReplyTarget)
+    fun disable(endpoint: String)
 }
 
 internal expect fun daemonHttpClient(): HttpClient

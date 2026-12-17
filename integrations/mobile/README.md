@@ -72,9 +72,12 @@ without replaying tools. **Fork** copies through the selected reply into a new
 Discussion, sharing the workspace without changing files. Verify the original
 draft stays with its source and that incomplete transfers never replace history.
 
-## Future work
+## Android reply notifications
 
-- [ ] [Mobile push notifications and shared unread conversations](PUSH_NOTIFICATIONS.md). Deferred design, not available yet.
+Optional, private FCM setup: [phone configuration and checks](PUSH_NOTIFICATIONS.md)
+and [standalone relay deployment](../push/README.md). Without `google-services.json`
+the app still builds and the notification setting stays hidden. iOS push and
+cross-client read acknowledgements are not implemented.
 
 ## Build Android
 
