@@ -70,7 +70,7 @@ std::filesystem::path assetPath(const std::filesystem::path& root, std::string_v
 std::string mime(const std::filesystem::path& path) {
     const auto extension = path.extension();
     if (extension == ".html") return "text/html; charset=utf-8";
-    if (extension == ".js") return "text/javascript; charset=utf-8";
+    if (extension == ".js" || extension == ".mjs") return "text/javascript; charset=utf-8";
     if (extension == ".css") return "text/css; charset=utf-8";
     if (extension == ".svg") return "image/svg+xml";
     if (extension == ".png") return "image/png";
@@ -128,19 +128,29 @@ bool sameFile(const Json& first, const Json& next) {
     return true;
 }
 // The portal only forwards the attached tab's WebSocket. Keep workspace.file
-// private to the bridge and fit the whole image, including base64, in one frame.
-net::awaitable<Json> workspaceImage(std::shared_ptr<BrowserIntegration> integration, std::string key,
-                                    std::string sessionId, std::string path) {
-    constexpr std::size_t MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+// private to the bridge and fit the whole preview, including base64, in one frame.
+net::awaitable<Json> workspacePreview(std::shared_ptr<BrowserIntegration> integration, std::string key,
+                                      std::string sessionId, std::string path, std::string kind) {
+    constexpr std::size_t MAX_PREVIEW_BYTES = 10 * 1024 * 1024;
     if (!integration->servesFiles(key) || path.empty() || path.size() > 4096) co_return nullptr;
-    const auto type = fileMime(path, {});
-    if (!type.starts_with("image/")) co_return nullptr;
+    auto type = fileMime(path, {});
+    if (kind == "workspace.image") {
+        if (!type.starts_with("image/")) co_return nullptr;
+    } else {
+        auto ext = std::filesystem::path(path).extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return std::tolower(ch); });
+        constexpr std::string_view TEXT = " .txt .log .json .xml .yml .yaml .toml .ini .css .js .jsx .ts .tsx .svelte .py .java .kt .kts .swift .c .h .cpp .hpp .rs .go .rb .sh .bash .sql .diff .patch ";
+        if (ext == ".html" || ext == ".htm") type = "text/html";
+        else if (ext == ".md" || ext == ".markdown") type = "text/markdown";
+        else if (!ext.empty() && TEXT.find(" " + ext + " ") != TEXT.npos) type = "text/plain";
+        else if (ext != ".pdf") co_return nullptr;
+    }
     const auto first = co_await integration->fileChunk(sessionId, path, 0);
     if (first.is_null() || !integration->servesFiles(key)) co_return nullptr;
     const auto size = first.at("size").get<std::uint64_t>();
-    if (size > MAX_IMAGE_BYTES) co_return Json{{"type", "request.failed"}, {"error", "Image exceeds the 10 MiB preview limit."}};
+    if (size > MAX_PREVIEW_BYTES) co_return Json{{"type", "request.failed"}, {"error", "File exceeds the 10 MiB preview limit."}};
     auto bytes = fileBytes(first);
-    if (bytes.empty() || bytes.size() > size) co_return nullptr;
+    if ((bytes.empty() && size) || bytes.size() > size) co_return nullptr;
     while (bytes.size() < size) {
         const auto next = co_await integration->fileChunk(sessionId, path, bytes.size());
         if (next.is_null() || !integration->servesFiles(key) || !sameFile(first, next)) co_return nullptr;
@@ -151,7 +161,7 @@ net::awaitable<Json> workspaceImage(std::shared_ptr<BrowserIntegration> integrat
     std::string data(4 * ((size + 2) / 3) + 1, '\0');
     data.resize(EVP_EncodeBlock(reinterpret_cast<unsigned char*>(data.data()),
         reinterpret_cast<const unsigned char*>(bytes.data()), static_cast<int>(size)));
-    co_return Json{{"type", "workspace.image"}, {"mime", type}, {"data", std::move(data)}};
+    co_return Json{{"type", kind}, {"mime", type}, {"data", std::move(data)}};
 }
 }
 net::awaitable<void> WebServer::workspaceFile(beast::tcp_stream& stream, const http::request<http::string_body>& request) {
@@ -359,6 +369,14 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
         }
         http::response<http::file_body> response(http::status::ok, 11);
         headers(response);
+        // The frame is a static receiver, never a URL for a workspace file. Only
+        // this opaque-origin sandbox can run inline scripts, never the app shell.
+        if (target == "/assets/preview.html") {
+            response.set("Content-Security-Policy", "sandbox allow-scripts; frame-ancestors 'self'; default-src 'none'; "
+                "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; "
+                "worker-src 'none'; base-uri 'none'; form-action 'none'");
+            response.set("X-DNS-Prefetch-Control", "off");
+        }
         if (target == "/" && !config.launchId.empty()) response.set(LAUNCH_HEADER, config.launchId);
         response.set(http::field::content_type, mime(path));
         boost::system::error_code error;
@@ -438,13 +456,13 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
                     else throw std::invalid_argument("Invalid integration release");
                     break;
                 }
-                if (kind == "workspace.image") {
+                if (kind == "workspace.image" || kind == "workspace.preview") {
                     const auto id = value.value("requestId", "");
-                    if (id.empty() || id.size() > 128 || id.starts_with("bridge:")) throw std::invalid_argument("Invalid image request");
-                    net::co_spawn(io, workspaceImage(integration, value.value("fileKey", ""), value.value("sessionId", ""), value.value("path", "")),
-                        [browser, id](std::exception_ptr error, Json result) {
+                    if (id.empty() || id.size() > 128 || id.starts_with("bridge:")) throw std::invalid_argument("Invalid preview request");
+                    net::co_spawn(io, workspacePreview(integration, value.value("fileKey", ""), value.value("sessionId", ""), value.value("path", ""), kind),
+                        [browser, id, kind](std::exception_ptr error, Json result) {
                             if (!browser->active()) return;
-                            if (error || result.is_null()) result = {{"type", "request.failed"}, {"error", "Image unavailable in the current workspace."}};
+                            if (error || result.is_null()) result = {{"type", "request.failed"}, {"error", kind == "workspace.image" ? "Image unavailable in the current workspace." : "File unavailable in the current workspace."}};
                             result["requestId"] = id;
                             browser->send(result.dump());
                         });

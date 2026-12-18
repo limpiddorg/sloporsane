@@ -5,4 +5,5 @@ declare module '*.png' { const url: string; export default url; }
 declare module '*.webp' { const url: string; export default url; }
 declare module '*.webp?inline' { const url: string; export default url; }
 declare module '*?raw' { const text: string; export default text; }
+declare module '*?url' { const url: string; export default url; }
 interface ImportMeta { readonly env: { readonly DEV: boolean }; }

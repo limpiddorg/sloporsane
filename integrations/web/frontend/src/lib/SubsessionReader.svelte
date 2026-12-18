@@ -4,9 +4,9 @@
   import LoadingBuoy from './ui/LoadingBuoy.svelte';
   import type { DaemonConnection, Payload, RecordMessage } from './daemon';
 
-  let { connection, sessionId, turn, item, info, fileKey, onimage, attention }: {
+  let { connection, sessionId, turn, item, info, fileKey, onpreview, attention }: {
     connection: DaemonConnection; sessionId: string; turn: string; item: Payload; info: Payload;
-    fileKey?: string; onimage?: (path: string, trigger: HTMLElement) => void; attention: boolean;
+    fileKey?: string; onpreview?: (path: string, trigger: HTMLElement) => void; attention: boolean;
   } = $props();
   const positions = new Map();
   let records = $state<RecordMessage[]>([]);
@@ -29,7 +29,7 @@
 
 <div class="discussion-column subsession-reader">
   <ReadingPane viewKey={item.id} {positions} label="Subsession history">
-    <LiveConversation {records} {connection} {sessionId} {fileKey} {onimage} {startedAt}
+    <LiveConversation {records} {connection} {sessionId} {fileKey} {onpreview} {startedAt}
       info={{ model: info.execution_model || info.model, reasoning: info.execution_reasoning || info.reasoning }}
       child readonly groupAssistant bundleActivities generating={item.running} />
     {#if error}<p role="alert">{error}</p>{:else if loading && !records.length}<p>Loading…</p>{/if}

@@ -1,4 +1,6 @@
 import ImageIO
+import PDFKit
+import WebKit
 import PhotosUI
 import Security
 import SOSMobile
@@ -26,13 +28,83 @@ private struct SOSView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIViewController, context: Context) {}
 }
 
-final class MobileHost: NSObject, IosHost, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
+private final class DocumentPreview: PDFView {
+    private let pages: PdfPages
+
+    init(document: PDFDocument, pages: PdfPages) {
+        self.pages = pages
+        super.init(frame: .zero)
+        autoScales = true
+        self.document = document
+        NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: self)
+        pageChanged()
+    }
+
+    required init(coder: NSCoder) { fatalError("No storyboard") }
+
+    @objc private func pageChanged() {
+        guard let doc = document, let page = currentPage else { return }
+        pages.update(index: Int32(doc.index(for: page)), count: Int32(doc.pageCount))
+    }
+}
+
+final class MobileHost: NSObject, IosHost, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, WKNavigationDelegate {
     weak var presenter: UIViewController?
     private var completion: IosImagePickerResult?
     private let imageTypes: [UTType] = [.png, .jpeg, .webP]
     private let imageLimit = 5 * 1024 * 1024
     private let preferencesKey = "daemon-connections"
     private let service = "org.limpidd.sos.mobile.daemon-token"
+
+    func exportFile(data: Data, name: String) -> Bool {
+        guard var controller = presenter else { return false }
+        while let child = controller.presentedViewController { controller = child }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = directory.appendingPathComponent(name)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            try data.write(to: url, options: .completeFileProtection)
+        } catch { return false }
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        sheet.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: directory) }
+        sheet.popoverPresentationController?.sourceView = controller.view
+        controller.present(sheet, animated: true)
+        return true
+    }
+
+    func pdfPreview(data: Data, pages: PdfPages) -> UIView {
+        guard let doc = PDFDocument(data: data), !doc.isLocked, doc.pageCount > 0 else {
+            let error = UILabel()
+            error.text = "PDF unavailable"
+            return error
+        }
+        return DocumentPreview(document: doc, pages: pages)
+    }
+
+    func showPage(view: UIView, index: Int32) {
+        guard let pdf = view as? PDFView, let page = pdf.document?.page(at: Int(index)), page !== pdf.currentPage else { return }
+        pdf.go(to: page)
+    }
+
+    func preview(data: Data, mime: String) -> UIView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = mime == "text/html"
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = self
+        if mime == "text/html" {
+            view.loadHTMLString(String(decoding: data, as: UTF8.self), baseURL: nil)
+        } else {
+            let html = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\"><meta name=viewport content=\"width=device-width, initial-scale=1\"><style>body{margin:0}img{width:100%;height:100vh;object-fit:contain}</style><img src=\"data:\(mime);base64,\(data.base64EncodedString())\">"
+            view.loadHTMLString(html, baseURL: nil)
+        }
+        return view
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(action.targetFrame?.isMainFrame == true && action.request.url?.absoluteString == "about:blank" ? .allow : .cancel)
+    }
 
     func readPreferences() -> String? { UserDefaults.standard.string(forKey: preferencesKey) }
     func writePreferences(value: String) { UserDefaults.standard.set(value, forKey: preferencesKey) }

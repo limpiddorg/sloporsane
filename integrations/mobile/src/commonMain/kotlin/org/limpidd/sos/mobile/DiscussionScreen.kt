@@ -100,9 +100,9 @@ internal fun DiscussionScreen(
     val projected = timeline.update(currentRecords())
     val subsessions = rememberSubsessions(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
-    val openImage = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
+    val openFile = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
         androidx.compose.runtime.key(state.endpoint, state.sessionId, state.info.str("workspace")) {
-            workspaceImageViewer(controller, state.sessionId)
+            workspaceFileViewer(controller, state.sessionId)
         }
     } else null
     val waiting = subsessions[projected.lastOrNull()?.key]?.summary?.flag("running") == true
@@ -208,7 +208,7 @@ internal fun DiscussionScreen(
     }
     val parentHistory = rememberSaveableStateHolder()
     reading.value?.let { selection ->
-        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, openImage) { reading.value = null }
+        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, openFile) { reading.value = null }
         return
     }
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -258,7 +258,7 @@ internal fun DiscussionScreen(
                     when (row) {
                         is MessageRow -> {
                             val parent = !state.implementationView
-                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openImage = openImage, actions = {
+                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile, actions = {
                                 val id = row.record.str("id")
                                 if (parent && !state.archive) {
                                     if (state.sessionId.isBlank() || id.isBlank()) {

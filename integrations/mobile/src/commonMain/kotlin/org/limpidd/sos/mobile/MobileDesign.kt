@@ -80,6 +80,7 @@ internal enum class ChatIcon(path: String) {
     Check("M4 12L9 17L20 6"),
     Back("M20 12H4 M11 5L4 12L11 19"),
     Close("M6 6L18 18 M6 18L18 6"),
+    Download("M12 3V15 M7 10L12 15L17 10 M3 15V19Q3 21 5 21H19Q21 21 21 19V15"),
     Plus("M4 12H20 M12 4V20"),
     TemporaryChat("M3 16L2 22L8 21 M2 12Q2 10 2.8 8 M5 5Q6 4 8 2.8 M10.5 2.1Q12 1.8 14 2.2 " +
         "M17 3.3Q19 4.5 20 6 M21.5 9Q22 10 22 12 M21.5 15Q21 17 19.5 18.5 M17 20.7Q15 22 12 22"),

@@ -17,12 +17,12 @@
   import { renderMarkdown, textContent } from './markdown';
   import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
   import type { Mode } from './protocol';
-  let { records, info = {}, connection, sessionId, fileKey, onimage, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
+  let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
     compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {}, child = false, onread }: {
     child?: boolean;
     onread?: (turn: string, id: string) => void;
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
-    onimage?: (path: string, trigger: HTMLElement) => void;
+    onpreview?: (path: string, trigger: HTMLElement) => void;
     onobjective?: (id: string, branch: string, auto: boolean) => void;
     animate?: boolean; generating?: boolean; startedAt?: number; bundleActivities?: boolean; groupAssistant?: boolean;
     compaction?: Payload | null; permissions?: Record<string, Payload[]>;
@@ -35,7 +35,7 @@
   const liveModel = $derived(info.execution_model || info.model);
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
   const clockStart = $derived(generating ? startedAt || Date.now() : 0);
-  const workspace = $derived(onimage && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
+  const workspace = $derived(onpreview && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
   function invokedPrefix(text: string, names: string[] = []) {
     let end = 0;
     for (const name of names) {
@@ -45,12 +45,12 @@
     }
     return end;
   }
-  function viewImage(event: MouseEvent) {
-    const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-image]');
-    if (!trigger?.dataset.workspaceImage || !onimage || event.defaultPrevented) return;
+  function viewFile(event: MouseEvent) {
+    const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-preview]');
+    if (!trigger?.dataset.workspacePreview || !onpreview || event.defaultPrevented) return;
     if (trigger instanceof HTMLAnchorElement && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return;
     event.preventDefault();
-    onimage(trigger.dataset.workspaceImage, trigger);
+    onpreview(trigger.dataset.workspacePreview, trigger);
   }
   // Activity and reply text share one assistant heading in the discussion.
   let discussion = $derived.by(() => {
@@ -123,7 +123,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Delegate clicks from native links and buttons in rendered Markdown.) -->
-<div class="conversation" onclick={viewImage}>
+<div class="conversation" onclick={viewFile}>
   {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${recordKey(row.record)}`)}
     {@const record = row.record}
     {@const subsessions = discussion.drawers.get(row)}
@@ -216,8 +216,8 @@
   {/if}
 </div>
 <style>
-  .conversation :global([data-workspace-image]) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
-  .conversation :global([data-workspace-image] > svg) { width: var(--icon-sm); height: var(--icon-sm); vertical-align: -0.1em; margin-right: var(--space-2); stroke-width: var(--icon-stroke-width); }
+  .conversation :global([data-workspace-preview]) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
+  .conversation :global([data-workspace-preview] > svg) { width: var(--icon-sm); height: var(--icon-sm); vertical-align: -0.1em; margin-right: var(--space-2); stroke-width: var(--icon-stroke-width); }
   .btw-nested { margin-inline-start: var(--space-6); }
   .has-turn-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .has-turn-actions > p, .has-turn-actions > ul { grid-column: 1 / -1; }

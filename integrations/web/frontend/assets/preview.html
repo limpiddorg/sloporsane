@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; worker-src 'none'; base-uri 'none'; form-action 'none'">
+<script>
+// Only run inside an opaque sandbox. Transfer a private port before running
+// document scripts; the host never listens to the preview for commands.
+if (parent !== window && window.origin === 'null') {
+  const channel = new MessageChannel();
+  channel.port1.onmessage = ({ data }) => {
+    channel.port1.close();
+    for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
+      Object.defineProperty(window, name, { value: undefined, configurable: false, writable: false });
+    }
+    document.open();
+    document.write(data);
+    document.close();
+  };
+  parent.postMessage('sos:preview-ready', '*', [channel.port2]);
+}
+</script>

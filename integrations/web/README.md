@@ -305,8 +305,16 @@ fills the screen on narrow layouts. Scroll over the image to zoom, drag to pan,
 or click another image to replace it. Download saves the displayed bytes. The
 viewer supports PNG, JPEG, GIF, WebP, AVIF and SVG up to 10 MiB each.
 
-Outside the portal, Ctrl/Cmd-click opens an image in a new tab. Other relative
-file links still open in a new tab or download. Text (including HTML) stays inert.
+Relative links such as `[Report](report.pdf)`, `[Demo](demo.html)`, `[Guide](README.md)`
+and `[Source](src/main.cpp)` use the same viewer and transfer limit. PDFs have
+page navigation in the viewer header. Markdown uses the chat renderer, including
+task lists, tables and copyable code blocks. Source and plain text have line numbers.
+UTF-8 Markdown and source previews are limited to 1 MiB. Self-contained HTML can
+run inline JavaScript in a separate sandbox, not in the application. External
+scripts, requests and relative assets are not supported.
+
+Outside the portal, Ctrl/Cmd-click opens a file in a new tab. Unsupported relative
+file links still open in a new tab or download. In a separate tab, text (including HTML) stays inert.
 The same-origin file URL expires on reconnect. The portal does not expose file URLs.
 No checkout mount is needed. Absolute paths, parent traversal, symbolic links and
 special files are rejected. Frozen Discussion and historical Implement views never

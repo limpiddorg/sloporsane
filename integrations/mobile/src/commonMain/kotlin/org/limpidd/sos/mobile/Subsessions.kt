@@ -126,7 +126,7 @@ internal fun SubsessionDrawer(mode: String, group: SubsessionGroup, read: (Pair<
 @Composable
 internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<String, SubsessionGroup>, state: MobileState,
                               controller: MobileController, session: String, onSessions: () -> Unit,
-                              openImage: ((String) -> Unit)? = null, back: () -> Unit) {
+                              openFile: ((String) -> Unit)? = null, back: () -> Unit) {
     val (turn, id) = selection
     val group = groups.values.firstOrNull { group ->
         group.summary.str("turn") == turn && group.summary.items("items").any { it.str("id") == id }
@@ -170,7 +170,7 @@ internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<Strin
             itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
                 TimelineGap(rows.getOrNull(index - 1), row)
                 when (row) {
-                    is MessageRow -> MessageCard(row, markdown, openImage, child = true)
+                    is MessageRow -> MessageCard(row, markdown, openFile, child = true)
                     is ActivityRow -> ActivityCard(row, state, controller, mutable = false,
                         active = index == rows.lastIndex && running, turnStart = started)
                 }

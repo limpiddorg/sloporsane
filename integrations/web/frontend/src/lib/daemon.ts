@@ -409,7 +409,7 @@ export class DaemonConnection {
     if (!event || typeof event.type !== 'string') throw new Error('Invalid daemon event.');
     const type = event.type;
     // Never publish preview bytes to chat subscribers, even after a timeout.
-    if (type === 'workspace.image') {
+    if (type === 'workspace.image' || type === 'workspace.preview') {
       if (this.pending.get(event.requestId)?.type === type) this.settle(event);
       return;
     }
@@ -625,7 +625,7 @@ export class DaemonConnection {
     }
     else if (type === 'implementation.history') this.state.versions = event.implementations ?? [];
     else if (type === 'request.failed') {
-      if (['implementation.diff', 'implementation.version', 'workspace.image'].includes(this.pending.get(event.requestId)?.type ?? '')) {
+      if (['implementation.diff', 'implementation.version', 'workspace.image', 'workspace.preview'].includes(this.pending.get(event.requestId)?.type ?? '')) {
         this.settle(event); return;
       }
       this.state.error = event.error || 'Request failed.';
