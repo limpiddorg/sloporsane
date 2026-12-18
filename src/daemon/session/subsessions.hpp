@@ -3,6 +3,7 @@
 
 #include "session_state.hpp"
 #include "session_database.hpp"
+#include "subsession_report.hpp"
 #include <map>
 
 // One parent turn. Only its worker starts/joins agents; children publish under the lock.
@@ -27,6 +28,7 @@ private:
     };
     struct Child {
         std::string id, name, answer, after;
+        SubsessionReport report;
         std::vector<std::pair<std::int64_t, std::int64_t>> intervals;
         Timer timer;
         std::size_t count = 0, revision = 0;

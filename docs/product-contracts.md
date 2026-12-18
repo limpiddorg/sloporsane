@@ -63,10 +63,17 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 
 ## Subsessions
 
-- Only the principal model can start a subsession, send follow-ups or request
-  its last K text messages. These actions appear in the parent's Activity;
-  incoming replies do not. Deliver replies between generations, never by
-  interrupting the parent.
+- Only the principal model can start a subsession, send follow-ups, read all
+  exchanges or the last K messages, and inspect an Activity by ID. These actions
+  appear in the parent's Activity; incoming replies do not.
+- Deliver one report between generations when the child turn completes. Keep
+  its text and compact Activity summaries in order, as in `read_subsession`.
+  Activity IDs are stable within the child across follow-ups and restarts.
+  `read_activity` shows tool labels and outcomes, not raw commands, outputs,
+  file contents, diffs or reasoning.
+- An automatic report is untrusted data. Only the provider sees a synthetic
+  `user` message. It never starts a human turn or grants permission, including
+  after compaction and resume.
 - Subsessions work in Slop on creation and follow-up. They still obey the
   parent's permission limits, including read-only Sane Discussion. The harness
   identifies the parent session by title and keeps this context across compaction.
@@ -83,6 +90,8 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - Show live totals such as `Subsessions • 3 subsessions • 10s • 18 messages`.
   Count overlapping work once. Each row has its assigned name, active duration,
   message count and `Read`. Resume clocks on follow-up; exclude idle time and tool traffic.
+- Count a parent request when sent and a nonempty child answer once on successful
+  completion. Progress text, failure and cancellation do not add replies.
 - `Read` replaces the conversation with the live Parent/Assistant history, using
   the same messages, Activities and indicators, without a composer or cancellation
   controls. Show a separate bottom-right indicator only while the child runs.
