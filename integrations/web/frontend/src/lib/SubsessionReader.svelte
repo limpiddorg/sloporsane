@@ -1,18 +1,19 @@
 <script lang="ts">
-  import { tick } from 'svelte';
-  import Button from './Button.svelte';
-  import FeatureDialog from './FeatureDialog.svelte';
   import LiveConversation from './LiveConversation.svelte';
+  import ReadingPane from './ReadingPane.svelte';
+  import LoadingBuoy from './ui/LoadingBuoy.svelte';
   import type { DaemonConnection, Payload, RecordMessage } from './daemon';
 
-  let { connection, sessionId, turn, item, onback }: {
-    connection: DaemonConnection; sessionId: string; turn: string; item: Payload; onback: () => void;
+  let { connection, sessionId, turn, item, info, fileKey, onpreview, attention }: {
+    connection: DaemonConnection; sessionId: string; turn: string; item: Payload; info: Payload;
+    fileKey?: string; onpreview?: (path: string, trigger: HTMLElement) => void; attention: boolean;
   } = $props();
+  const positions = new Map();
   let records = $state<RecordMessage[]>([]);
   let error = $state('');
-  let viewport: HTMLDivElement;
   let revision = $state(-1);
   let loading = $state(false);
+  const startedAt = $derived(Date.now() - item.duration_ms);
   $effect(() => {
     if (!loading && revision !== item.revision) void refresh(item.id, item.revision);
   });
@@ -20,23 +21,25 @@
     loading = true;
     try {
       const page = await connection.request('session.subsession', { sessionId, anchor: turn, groupId, offset: records.length });
-      if (!viewport) return;
-      const follow = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 4;
       records = [...records, ...page.records]; error = '';
-      await tick();
-      if (follow && viewport) viewport.scrollTop = viewport.scrollHeight;
     } catch (failure) { error = String(failure); }
     finally { revision = version; loading = false; }
   }
 </script>
 
-<FeatureDialog title={item.name} wide showClose={false} onclose={onback}>
-  <div class="reader" bind:this={viewport}>
-    <LiveConversation {records} {connection} {sessionId} child readonly groupAssistant bundleActivities generating={item.running} />
+<div class="discussion-column subsession-reader">
+  <ReadingPane viewKey={item.id} {positions} label="Subsession history">
+    <LiveConversation {records} {connection} {sessionId} {fileKey} {onpreview} {startedAt}
+      info={{ model: info.execution_model || info.model, reasoning: info.execution_reasoning || info.reasoning }}
+      child readonly groupAssistant bundleActivities generating={item.running} />
     {#if error}<p role="alert">{error}</p>{:else if loading && !records.length}<p>Loading…</p>{/if}
-  </div>
-  {#snippet actions()}<Button onclick={onback}>Back</Button>{/snippet}
-</FeatureDialog>
+  </ReadingPane>
+  {#if attention}<p role="status">Return to the parent conversation to respond to a pending request.</p>{/if}
+  {#if item.running}<div class="running" role="status" aria-label="Subsession running"><LoadingBuoy dialog /></div>{/if}
+</div>
 <style>
-  .reader { height: 65dvh; overflow-y: auto; overscroll-behavior: contain; }
+  .subsession-reader { position: relative; }
+  .subsession-reader :global(.reading-body) { padding-bottom: 4rem; }
+  .running { position: absolute; bottom: var(--space-4); right: var(--space-5); pointer-events: none; }
+  p { padding: var(--panel-padding); }
 </style>

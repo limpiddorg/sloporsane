@@ -182,9 +182,22 @@ export function loop(node: HTMLElement, options: { kind: 'dot' | 'sweep' | 'spin
     animation = node.animate(frames, { duration: active + pause, delay: duration(node, `${prefix}-delay`), iterations: Infinity,
       easing: token(node, `${prefix}-ease`) || token(node, 'ease-linear') });
   };
-  const observer = new IntersectionObserver(entries => { visible = entries[0].isIntersecting; update(); });
+  const observer = new IntersectionObserver(entries => {
+    const next = entries[entries.length - 1].isIntersecting;
+    if (visible === next) return;
+    visible = next;
+    update();
+  });
   observer.observe(node);
   const unsubscribe = watchMotion(update);
   update();
-  return { update(next: typeof options) { options = next; update(); }, destroy() { stop(); observer.disconnect(); unsubscribe(); } };
+  return {
+    update(next: typeof options) {
+      // A fresh options object on a live update must not rewind the animation.
+      if (next.kind === options.kind && next.active === options.active) return;
+      options = next;
+      update();
+    },
+    destroy() { stop(); observer.disconnect(); unsubscribe(); },
+  };
 }

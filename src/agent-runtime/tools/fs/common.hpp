@@ -21,7 +21,12 @@ std::string withoutBom(const std::string& text);
 std::mutex& mutationMutex();
 inline void mutate(const ToolContext& context, const std::vector<std::filesystem::path>& paths, const std::function<void()>& action,
     const std::string& explanation = {}) {
-    if (context.mutateFiles) context.mutateFiles(paths, action, explanation);
+    if (context.mutateFiles && context.observeMutation) context.mutateFiles(paths, [&] {
+        auto finish = context.observeMutation(context.directory, paths, context.callId, explanation);
+        try { action(); } catch (...) { if (finish) finish(); throw; }
+        if (finish) finish();
+    }, explanation);
+    else if (context.mutateFiles) context.mutateFiles(paths, action, explanation);
     else action();
 }
 ToolDefinition withExplanation(ToolDefinition definition, bool required);

@@ -31,6 +31,7 @@ export default {
   optimizeDeps: { include: ['highlight.js/lib/common'] },
   resolve: { alias: [...svelteAliases,
     { find: 'highlight.js', replacement: join(dependencies, 'highlight.js') },
+    { find: 'pdfjs-dist', replacement: join(dependencies, 'pdfjs-dist') },
     { find: 'katex', replacement: join(dependencies, 'katex') },
     { find: '@lucide/svelte', replacement: join(dependencies, '@lucide/svelte/dist/lucide-svelte.js') },
     { find: '@fontsource-variable/dm-sans', replacement: join(dependencies, '@fontsource-variable/dm-sans') },
@@ -52,7 +53,8 @@ export default {
     {
       name: 'sos-design-licenses',
       generateBundle() {
-        const packages = ['@fontsource-variable/dm-sans', '@lucide/svelte', 'highlight.js', 'katex'];
+        const packages = ['@fontsource-variable/dm-sans', '@lucide/svelte', 'highlight.js', 'katex', 'pdfjs-dist'];
+        this.emitFile({ type: 'asset', fileName: 'assets/preview.html', source: readFileSync(join(frontend, 'assets/preview.html')) });
         this.emitFile({ type: 'asset', fileName: 'assets/design-system-licenses.txt',
           source: packages.map(name => `${name}\n\n${readFileSync(join(dependencies, name, 'LICENSE'), 'utf8')}`).join('\n\n') });
       },

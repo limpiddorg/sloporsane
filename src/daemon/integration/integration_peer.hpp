@@ -16,6 +16,7 @@ struct IntegrationHealthSettings {
 };
 
 class Integration;
+struct WorktreeSizeScan;
 
 // Transport lifetime is independent of the session worker and its mailbox.
 class IntegrationPeer : public std::enable_shared_from_this<IntegrationPeer> {
@@ -32,6 +33,12 @@ public:
     bool implementationSummaries = false; // Wire preference follows this peer across session handoffs.
     std::string kind = "unknown";
     std::string terminalSessionId;
+    nlohmann::json worktreePreview;
+    std::uint64_t previewSequence = 0;
+    std::shared_ptr<WorktreeSizeScan> sizeScan;
+    std::uint64_t sizeSequence = 0;
+    unsigned sizeRequests = 0;
+    bool readingWorktrees = false;
     ExecutionMode mode = ExecutionMode::SANE;
     bool joining = false;
     bool watchSessions = false;

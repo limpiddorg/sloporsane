@@ -6,6 +6,9 @@ internal Service and integration token store. The TUI does not need Kubernetes
 credentials or a browser login: use `/daemon → Remote` with the URL and token
 issued by the portal.
 
+Android reply notifications use a [shared push relay](push/README.md). Neither
+the portal nor workers need their own relay or Firebase credentials.
+
 The portal image builds the SvelteKit dashboard and serves it from FastAPI on
 the same origin as sign-in. No separate frontend deployment is needed. The dashboard
 shows daemon readiness, lets users start or stop it, and provides copy controls

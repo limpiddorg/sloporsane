@@ -4,11 +4,13 @@ import io.ktor.client.HttpClient
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.random.Random
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
 internal class MobileController(
@@ -35,6 +37,54 @@ internal class MobileController(
     private var pageRequest: String? = null
     private val laterMessages = mutableListOf<Record>()
     private var sendId: String? = null
+    private var sentReference = ""
+    val notificationTap = MutableStateFlow<ReplyTarget?>(null)
+
+    fun viewing(target: ReplyTarget) = foreground && discussionVisible && s.sessionReady && s.latest &&
+        target.session.isNotBlank() && s.endpoint == target.endpoint && s.sessionId == target.session
+
+    private fun observeReplies() {
+        if (s.sessionId.isBlank()) return
+        val target = ReplyTarget(s.endpoint, s.sessionId)
+        runCatching { storage.push?.observe(target, s.session.str("title"), viewing(target)) }
+    }
+
+    fun canWatchReply(target: ReplyTarget, turn: String) = storage.push?.canWatch(target, turn) == true
+
+    fun watchReply(target: ReplyTarget, turn: String) = task {
+        fun current() = s.endpoint == target.endpoint && s.sessionId == target.session &&
+            s.work == Work.RUNNING && turn.isNotBlank() && s.replyWatchId == turn
+        if (!current() || !s.sessionReady || s.requestingWatch || !canWatchReply(target, turn)) return@task
+        val push = storage.push ?: return@task
+        val route = push.prepare(target) ?: throw IllegalStateException("Reply notifications are unavailable on this phone.")
+        observeReplies()
+        update { it.copy(requestingWatch = true) }
+        try {
+            val ack = ask("message.watch", "sessionId" to target.session, "replyWatchId" to turn, "replyPush" to route)
+            check(ack.kind == "message.watched") { "The daemon did not confirm the notification." }
+            push.watched(route.str("reference"), turn)
+            if (current()) update { it.copy(replyWatchId = "", requestingWatch = false) }
+        } finally {
+            if (current()) update { it.copy(requestingWatch = false) }
+        }
+    }
+
+    fun openReply(target: ReplyTarget) = task {
+        // A cold start may already be restoring a different saved profile.
+        connectionCandidate?.join()
+        val profile = s.endpoints.saved.find { it.id == target.endpoint } ?: return@task
+        fun navigate() = task {
+            val ready = withTimeoutOrNull(30_000) {
+                state.first { it.endpoint == target.endpoint && it.connected && !it.historyBusy && !it.restoring }
+            }
+            require(ready != null) { "Could not open the reply. Try reconnecting." }
+            if (target.session.isBlank()) error("The connection closed before the conversation was identified. Open it from the drawer.")
+            else if (s.sessionId != target.session) attach(target.session)
+            else if (!s.latest) loadPage("latest", clean = true)
+        }
+        if (s.endpoint == target.endpoint && (s.connected || s.connecting)) navigate()
+        else select(profile) { navigate() }
+    }
     private var preparingSession = ""
     private var auxiliaryId: String? = null
     private var foreground = true
@@ -59,6 +109,15 @@ internal class MobileController(
 
     init {
         scope.launch {
+            var previous: MobileState? = null
+            state.collect { current ->
+                val old = previous
+                if (old == null || old.endpoint != current.endpoint || old.session != current.session ||
+                    old.sessionReady != current.sessionReady || old.latest != current.latest) observeReplies()
+                previous = current
+            }
+        }
+        scope.launch {
             while (isActive) {
                 delay(1_000)
                 if (!foreground || !discussionVisible || s.busy || !s.canCompose || s.sessionId.isEmpty() || s.implementationView) {
@@ -76,6 +135,7 @@ internal class MobileController(
     fun foreground(value: Boolean) {
         val resumed = value && !foreground
         foreground = value
+        if (resumed) observeReplies()
         if (!value) dictation?.cancel()
         idleSince = TimeSource.Monotonic.markNow()
         if (!resumed || s.connected || s.endpoints.selected.isEmpty() || connectionCandidate?.isActive == true) return
@@ -83,7 +143,11 @@ internal class MobileController(
         reconnectWait?.let { it.complete(Unit); return }
         if (!s.connecting && worker?.isActive != true) start()
     }
-    fun discussionVisible(value: Boolean) { discussionVisible = value; idleSince = TimeSource.Monotonic.markNow() }
+    fun discussionVisible(value: Boolean) {
+        discussionVisible = value
+        if (value) observeReplies()
+        idleSince = TimeSource.Monotonic.markNow()
+    }
 
     fun close() {
         retryCandidate = null
@@ -164,7 +228,7 @@ internal class MobileController(
                 try {
                     val previous = s.endpoints.saved.find { it.id == id }
                     val saved = profile.copy(pins = previous?.pins.orEmpty(), lastSession = previous?.lastSession.orEmpty(),
-                        tags = previous?.tags.orEmpty())
+                        legacyTags = previous?.legacyTags.orEmpty())
                     val config = Endpoints(id, s.endpoints.saved.filterNot { it.id == id } + saved)
                     val original = if (target.changed) storage.token(id) else null
                     if (target.changed) storage.saveToken(id, target.access.encode())
@@ -194,6 +258,7 @@ internal class MobileController(
                     } else update { it.copy(endpoints = config) }
                     accepted = true
                     worker = scope.launch { runConnection(target, candidate, info) }
+                    if (previous == null) storage.push?.profileAdded()
                     if (pairing && original != null) scope.launch { revokeDevice(profile, DaemonAccess.deviceKey(original)) }
                     onConnected()
                 } finally {
@@ -214,16 +279,30 @@ internal class MobileController(
         if (revoked != true) update { it.copy(notice = "Could not confirm device removal. Check the SOS Mobile keys in the portal.") }
     }
 
-    fun setPinned(endpoint: String, id: String, pinned: Boolean) = updateProfile(endpoint) {
-        it.copy(pins = if (pinned) it.pins + id else it.pins - id)
+    suspend fun setPinned(endpoint: String, id: String, pinned: Boolean, ifUnset: Boolean = false) {
+        check(s.endpoint == endpoint) { "Daemon changed. Try again." }
+        ask("session.set_pinned", "sessionId" to id, "pinned" to pinned, "ifUnset" to ifUnset)
+        if (s.endpoints.saved.any { it.id == endpoint && id in it.pins }) {
+            updateProfile(endpoint) { it.copy(pins = it.pins - id) }.join()
+        }
     }
 
-    fun setTags(endpoint: String, id: String, tags: Set<String>) = updateProfile(endpoint) {
-        it.copy(tags = if (tags.isEmpty()) it.tags - id else it.tags + (id to tags))
+    suspend fun setTags(endpoint: String, id: String, tags: Set<String>) {
+        check(s.endpoint == endpoint) { "Daemon changed. Try again." }
+        ask("session.set_tags", "sessionId" to id, "tags" to tags)
+        if (s.endpoints.saved.any { it.id == endpoint && id in it.legacyTags }) {
+            updateProfile(endpoint) { it.copy(legacyTags = it.legacyTags - id) }
+        }
+    }
+
+    suspend fun addTags(endpoint: String, id: String, tags: Set<String>) {
+        check(s.endpoint == endpoint) { "Daemon changed. Try again." }
+        // Unlike an individual Save this does not accept or discard local drafts.
+        ask("session.add_tags", "sessionId" to id, "tags" to tags)
     }
 
     fun forgetConversation(endpoint: String, id: String) = updateProfile(endpoint) {
-        it.copy(pins = it.pins - id, tags = it.tags - id)
+        it.copy(pins = it.pins - id, legacyTags = it.legacyTags - id)
     }
 
     private fun updateProfile(endpoint: String, change: (Endpoint) -> Endpoint) = task {
@@ -295,6 +374,7 @@ internal class MobileController(
                 preparingSession = ""
                 mutable.value = MobileState(config)
             } else update { it.copy(endpoints = config) }
+            storage.push?.disable(remove)
             revokeDevice(profile, device)
         }
     }
@@ -610,32 +690,47 @@ internal class MobileController(
         when (kind) {
             "session.listed", "sessions.changed" -> update {
                 val activity = event.obj("activity")
+                val received = TimeSource.Monotonic.markNow()
+                val expiries = activity.keys.mapNotNull { id ->
+                    activity.obj(id).long("expiresInMs")?.let { id to (received + it.milliseconds) }
+                }.toMap()
                 if (kind == "sessions.changed" && event.flag("catalogChanged")) {
-                    it.copy(sessionActivity = activity, catalogRevision = it.catalogRevision + 1,
+                    it.copy(sessionActivity = activity, sessionExpiries = expiries, catalogRevision = it.catalogRevision + 1,
                         catalogUpdate = event.takeIf { it["sessions"] is JsonArray })
-                } else it.copy(sessionActivity = activity)
+                } else it.copy(sessionActivity = activity, sessionExpiries = expiries)
             }
             "session.renamed" -> if (event.str("sessionId") == s.sessionId) update {
                 it.copy(session = JsonObject(it.session + obj("title" to event.str("title"))))
             }
             "session.created", "message.accepted" -> if (id == sendId || replies[id]?.kind == "implementation.auto_plan") {
+                if (id == sendId) bindReply(event.obj("session").str("id"))
+                val turn = event.str("replyWatchId")
+                if (id == sendId && sentReference.isNotBlank() && turn.isNotBlank()) {
+                    runCatching { storage.push?.watched(sentReference, turn) }
+                }
+                sentReference = ""
                 sendId = null
                 preparingSession = ""
-                updateSession { it.copy(session = event.obj("session"), unconfirmed = null, work = Work.RUNNING) }
-            } else if (kind == "message.accepted" && event.str("turnRequestId").isNotEmpty()) {
+                updateSession { it.copy(session = event.obj("session"), unconfirmed = null, work = Work.RUNNING,
+                    replyWatchId = "", requestingWatch = false) }
+            } else if (kind == "message.accepted" && (event.str("turnRequestId").isNotEmpty() || event.str("replyWatchId").isNotEmpty())) {
                 // An observer's event must not acknowledge or clear this device's draft.
-                update { it.copy(work = Work.RUNNING) }
+                update { it.copy(work = Work.RUNNING, replyWatchId = event.str("replyWatchId"), requestingWatch = false) }
             }
             "execution.preparing" -> {
                 // A first turn can have a session ID before its input is accepted.
-                if (id == sendId && s.sessionId.isEmpty()) preparingSession = event.str("sessionId")
+                if (id == sendId && s.sessionId.isEmpty()) {
+                    preparingSession = event.str("sessionId")
+                    bindReply(preparingSession)
+                }
                 update { it.copy(work = Work.PREPARING) }
             }
             "harness.message_arrived", "provider.message_arrived" -> append(event.items("messages"))
             "subsessions.updated" -> if (event.str("sessionId") == s.sessionId) update { state ->
                 val summary = event.obj("subsessions")
                 state.copy(records = state.records.map { record ->
-                    if (record.str("role") == "user" && record.str("id") == summary.str("turn"))
+                    if (record.obj("subsessions").str("turn") == summary.str("turn") ||
+                        record.str("role") == "user" && record.str("id") == summary.str("turn"))
                         JsonObject(record + ("subsessions" to summary)) else record
                 })
             }
@@ -756,6 +851,12 @@ internal class MobileController(
         task { sendDraft(draft, consumeDraft = true) }
     }
 
+    private fun bindReply(session: String) {
+        if (sentReference.isNotEmpty() && session.isNotBlank() && s.sessionId.isEmpty()) {
+            runCatching { storage.push?.bind(sentReference, ReplyTarget(s.endpoint, session)) }
+        }
+    }
+
     private suspend fun sendDraft(draft: Draft, consumeDraft: Boolean = false, plan: Boolean = false, fromQueue: Boolean = false) {
         val skills = try {
             require(s.canCompose && !s.busy) { "Wait for the current work to finish." }
@@ -782,6 +883,12 @@ internal class MobileController(
             if (plan) fields += "implementation_request" to true
             if (skills.isNotEmpty()) fields += "skills" to skills
             if (draft.images.isNotEmpty()) fields += "images" to draft.images.map { it.payload() }
+            sentReference = ""
+            if (!plan) runCatching { storage.push?.prepare(ReplyTarget(s.endpoint, s.sessionId)) }.getOrNull()?.let {
+                fields += "replyPush" to it
+                sentReference = it.str("reference")
+                observeReplies()
+            }
             transmit(request, "message.send", fields.toTypedArray())
         } catch (e: Exception) {
             if (sendId == request) {
@@ -865,7 +972,8 @@ internal class MobileController(
         val queued = s.queued.takeIf { success && sendId == null }
         if (!success || sendId != null) restoreUnconfirmed()
         auxiliaryId = null
-        update { it.copy(work = Work.IDLE, permission = emptyRecord, question = emptyRecord, answering = false,
+        update { it.copy(work = Work.IDLE, replyWatchId = "", requestingWatch = false,
+            permission = emptyRecord, question = emptyRecord, answering = false,
             retry = emptyRecord, automaticCompaction = false, compactionAttempt = "", queued = null,
             notice = when { success -> ""; event.kind.endsWith("cancelled") -> "Execution cancelled."; else -> it.notice }) }
         if (!success && event.str("error").isNotBlank()) error(event.str("error"))
@@ -913,6 +1021,7 @@ internal class MobileController(
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         preparingSession = ""
         updateSession { it.copy(info = info, session = result.session, records = records, page = result.page,
+            replyWatchId = live.str("replyWatchId"), requestingWatch = false,
             sendDeadline = sendDeadline(info.long("send_wait_ms")),
             mode = result.session.str("mode").ifEmpty { "sane" }, work = if (live.flag("executing")) Work.RUNNING else Work.IDLE,
             implementation = live.obj("implementation"), implementationObservedAt = TimeSource.Monotonic.markNow(),
@@ -964,14 +1073,17 @@ internal class MobileController(
         }
     }
 
-    suspend fun freshSession() {
+    suspend fun freshSession(temporary: Boolean = false) {
         require(s.canStartNew) { "Cannot start a new chat in the current state." }
-        resetSession()
+        require(!temporary || s.info.flag("temporary_chats")) { "This daemon does not support temporary chats." }
+        resetSession(temporary)
     }
 
-    private suspend fun resetSession() {
+    private suspend fun resetSession(temporary: Boolean = false) {
         update { it.copy(historyBusy = true) }
-        try { ask("session.new") } finally { update { it.copy(historyBusy = false) } }
+        try {
+            if (temporary) ask("session.new", "ephemeral" to true) else ask("session.new")
+        } finally { update { it.copy(historyBusy = false) } }
     }
 
     suspend fun deleteSession(endpoint: String, id: String) {

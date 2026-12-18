@@ -1,26 +1,24 @@
-export const tagsKey = 'sos.web.sessionTags';
+const tagsKey = 'sos.web.sessionTags';
 
 export function splitTags(value: string) {
   return [...new Set(value.toLowerCase().split(/\s+/).filter(Boolean))];
 }
 
-export function readTags() {
-  const tags = new Map<string, string[]>();
+// Old browser-only tags are a draft until the user explicitly saves this conversation.
+export function legacyTags(id: string) {
   try {
-    const stored = JSON.parse(localStorage.getItem(tagsKey) ?? '{}');
-    for (const [id, value] of Object.entries(stored)) {
-      if (typeof value === 'string') tags.set(id, splitTags(value));
-    }
-  } catch { /* Invalid preferences must not block the sidebar. */ }
-  return tags;
+    const value = JSON.parse(localStorage.getItem(tagsKey) ?? '{}')[id];
+    if (typeof value === 'string') return splitTags(value);
+  } catch { /* Browser storage is optional. */ }
+  return [];
 }
 
-export function saveTags(current: Map<string, string[]>, id: string, tags: string[]) {
-  const next = new Map(current);
-  if (tags.length) next.set(id, tags); else next.delete(id);
+export function forgetLegacyTags(id: string) {
   try {
-    const stored = Object.fromEntries([...next].map(([key, words]) => [key, words.join(' ')]));
-    localStorage.setItem(tagsKey, JSON.stringify(stored));
-  } catch { /* Keep tags usable on this page if browser storage is unavailable. */ }
-  return next;
+    const stored = JSON.parse(localStorage.getItem(tagsKey) ?? '{}');
+    if (!Object.hasOwn(stored, id)) return;
+    delete stored[id];
+    if (Object.keys(stored).length) localStorage.setItem(tagsKey, JSON.stringify(stored));
+    else localStorage.removeItem(tagsKey);
+  } catch { /* Browser storage is optional. */ }
 }

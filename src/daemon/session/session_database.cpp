@@ -9,14 +9,15 @@ void check(int status, sqlite3* db) {
 }
 }
 
-SessionDatabase::SessionDatabase(const std::filesystem::path& path) {
+SessionDatabase::SessionDatabase(const std::filesystem::path& path, bool readOnly) {
+    const int access = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
     const auto status = sqlite3_open_v2(path.c_str(), &connection,
-        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr);
+        access | SQLITE_OPEN_FULLMUTEX, nullptr);
     try {
         check(status, connection);
         check(sqlite3_busy_timeout(connection, 5000), connection);
-        execute("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-4096;"
-                "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+        execute("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-4096;");
+        if (!readOnly) execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
     } catch (...) { sqlite3_close(connection); connection = nullptr; throw; }
 }
 SessionDatabase::~SessionDatabase() { sqlite3_close(connection); }

@@ -592,7 +592,7 @@
         {:else if reviewThread?.status === 'interrupted'}<StatusBox>Review interrupted. You can continue the discussion.</StatusBox>{/if}
       </div>
       <CommandSuggestions bind:this={suggestions} bind:value={() => draft, setDraft} bind:open={suggestionsOpen} info={live.info} target="live-review-draft" review />
-      <Composer id="live-review-draft" label="Review draft" bind:value={() => draft, setDraft} disabled={draftDisabled} mode={null} hint="" busy={reviewBusy}
+      <Composer id="live-review-draft" label="Review draft" reviewInfo={live.info} bind:value={() => draft, setDraft} disabled={draftDisabled} mode={null} hint="" busy={reviewBusy}
         busyLabel={reviewRunning ? 'Reviewing…' : 'Sending…'} submitDisabled={!ready || !canReview || revisionPreparing || !draft.trim()}
         onkeydown={reviewKey} onsubmit={review}>
         {#snippet secondaryActions()}
