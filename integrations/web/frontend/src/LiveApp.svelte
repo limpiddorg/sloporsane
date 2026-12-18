@@ -52,6 +52,7 @@
   import LiveImplementation from './lib/LiveImplementation.svelte';
   import KeyboardHelp from './lib/KeyboardHelp.svelte';
   import CommandSuggestions from './lib/CommandSuggestions.svelte';
+  import CommandDraft from './lib/CommandDraft.svelte';
   import { parseCommand } from './lib/commands';
   import { contextUsage } from './lib/context-usage';
   import { workspaceLabel } from './lib/workspace-label';
@@ -1320,12 +1321,12 @@
                       onclick={() => composer.attachments = composer.attachments.filter(item => item.id !== attachment.id)}><span>{attachment.name}</span><span aria-hidden="true">×</span></button>
                   {/each}
                 </div>{/if}
-                <textarea id="live-draft" aria-label={implementing ? 'Planning draft' : 'Discussion draft'} data-composer
-                   bind:value={composer.text} placeholder="What would you like to build?" rows="3" disabled={!live.connected || live.restoring || live.navigating}
+                <CommandDraft id="live-draft" aria-label={implementing ? 'Planning draft' : 'Discussion draft'} data-composer info={live.info} literal={composer.literal}
+                   bind:value={composer.text} placeholder="What would you like to build?" rows={3} disabled={!live.connected || live.restoring || live.navigating}
                    oninput={event => { if (!event.currentTarget.value) composer.literal = false; }}
                    onpaste={paste} ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
                    ondrop={event => { if (event.dataTransfer?.files.length) { event.preventDefault(); void attachFiles(event.dataTransfer.files); } }}
-                   onkeydown={composerKey}></textarea>
+                   onkeydown={composerKey} />
                 <div class="chat-composer-toolbar">
                   <div class="composer-toolbar-start">
                   <input bind:this={fileInput} type="file" accept={ACCEPT_ATTACHMENTS} multiple hidden aria-label="Choose attachments"

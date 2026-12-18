@@ -23,6 +23,7 @@ differences rather than letting the two implementations drift.
 | Interaction | Web (`frontend/src/`) | Mobile (`commonMain`) |
 | --- | --- | --- |
 | Drawer, workspace and composer | `LiveApp.svelte`, `live.css` | `MobileApp.kt`, `WorkspaceScreens.kt`, `DiscussionScreen.kt`, `WorkspaceWaves.kt` |
+| Slash suggestions and draft colors | `lib/CommandSuggestions.svelte`, `lib/CommandHelp.svelte`, `lib/CommandDraft.svelte`, `lib/commands.ts` | `CommandSuggestions.kt`, `DiscussionScreen.kt`, `ImplementationScreen.kt` |
 | Settings | `LiveApp.svelte`, `lib/McpsDialog.svelte`, `lib/PermissionsDialog.svelte`, `lib/ProvidersDialog.svelte` | `Settings.kt`, `PolicyScreens.kt`, `ProviderScreens.kt` |
 | Conversation, outgoing messages and turn actions | `lib/LiveConversation.svelte`, `LiveApp.svelte` | `Timeline.kt`, `DiscussionScreen.kt`, `MobileController.kt` |
 | Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
@@ -33,6 +34,13 @@ to touch, the keyboard and system bars: the drawer replaces a permanent sidebar,
 Settings opens native screens, and the waves extend behind the navigation area
 while the workspace path stays tappable. Device-local drafts and saved daemon
 profiles are not synchronized through the daemon.
+
+Typing `/` opens a scrollable list above the composer without the web preview
+pane. Native commands show only their turquoise names. Skills show their green
+names, any argument hint and a bold green **Skill** label on the right. Tap to
+insert at the caret without sending. In the draft, the gray argument hint
+disappears as soon as input starts and never becomes part of the text. Literal
+text disables both suggestions and coloring.
 
 The drawer's **Settings** sheet summarizes the configuration workspace, permission
 policy and model. Open **MCP servers** to connect a server or switch its tools on

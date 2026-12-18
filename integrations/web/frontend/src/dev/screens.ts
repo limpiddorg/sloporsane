@@ -80,6 +80,10 @@ function snapshot(id: string): LiveState {
   const state = emptyState();
   state.connected = true;
   state.info = { provider: 'openai', model: 'Preview model', reasoning: 'medium', permission_mode: 'ask', workspace: '/preview/search',
+    skills: [{ name: 'check-api', source: 'workspace', description: 'Check HTTP routes in a source directory.',
+      'argument-hint': '[directory] [note]', arguments: ['directory', 'note'],
+      'argument-descriptions': { directory: 'Directory containing the routes.', note: 'Additional guidance.' }, metadata: { example: 'src/http' } },
+      { name: 'release', source: 'user', description: 'Check CI and publish the next release.' }],
     permission_check_version: 1, permission_confidence: 80,
     permission_model: { protocol: 'typesafe', endpoint: 'https://api.typesafe.ai/v1/systemone', model: 'Preview decision model', has_key: true } };
   state.sessions = examples.map((item, index) => ({ id: item.id, title: item.title, mode: item.mode,

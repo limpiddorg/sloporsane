@@ -554,34 +554,12 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
         input = TextFieldValue(value, TextRange(start + text.length))
         controller.editDraft(value, draft.commands)
     }
-    val commandPattern = remember { Regex("(?<![\\w./\\\\-])(?<!\\w:)/[\\w-]*$") }
-    val reference = remember(input.text, input.selection.end) {
-        val slash = input.text.lastIndexOf('/', input.selection.end - 1)
-        if (slash < 0) null else commandPattern.find(input.text.take(input.selection.end), slash)
+    val catalog = remember(state.info["skills"], draft.commands) {
+        if (draft.commands) CommandCatalog(state.info.items("skills")) else null
     }
-    val suggestionStart = reference?.range?.first ?: 0
-    val matches = if (reference != null && draft.commands) {
-        val commands = remember(state.info["skills"]) {
-            state.info.items("skills").mapNotNull {
-                val name = "/${it.str("name")}"
-                if (name in nativeCommands) null else name to it.str("argument-hint")
-            } + nativeCommands.map { it to "" }
-        }
-        remember(commands, reference.value, suggestionStart) {
-            commands.asSequence().filter { it.first.startsWith(reference.value) && it.first != reference.value }
-                .filter { it.first !in nativeCommands || suggestionStart == 0 }.take(8).toList()
-        }
-    } else emptyList()
     val resize = if (LocalReducedMotion.current) Modifier else Modifier.animateContentSize(tween(240, easing = CubicBezierEasing(.22f, 1f, .36f, 1f)))
     Box(Modifier.fillMaxWidth().then(resize)) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (!recording && matches.isNotEmpty()) FlowActions {
-                for ((name, hint) in matches) SuggestionChip(onClick = {
-                    val tail = input.text.drop(input.selection.end).takeWhile { it.isLetterOrDigit() || it in "_-" }.length
-                    replace("$name ", suggestionStart, input.selection.end + tail)
-                }, label = { Text(listOf(name, hint).filter(String::isNotBlank).joinToString(" "), maxLines = 1,
-                    color = if (name in nativeCommands) Color.Unspecified else Mint) })
-            }
             if (!recording && draft.images.isNotEmpty()) FlowActions {
                 draft.images.forEachIndexed { index, asset ->
                     var inspect by remember(asset) { mutableStateOf(false) }
@@ -607,6 +585,12 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = if (draftFocused.value) 0.18f else 0.10f)),
             ) {
+                if (catalog != null && enabled && draftFocused.value && !recording && !tools) {
+                    CommandSuggestions(input, catalog) {
+                        input = it
+                        controller.editDraft(it.text, draft.commands)
+                    }
+                }
                 if (dictation?.recording != null) dictation.LiveDraft(input)
                 else Column(Modifier.pointerInput(enabled, keyboard) {
                     // The text field and buttons consume their own taps first.
@@ -625,6 +609,7 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                     }, modifier = Modifier.fillMaxWidth().focusRequester(draftFocus).onFocusChanged { draftFocused.value = it.isFocused },
                         enabled = !state.archive && state.unavailableSession.isEmpty(),
                         readOnly = !enabled, maxLines = 5, textStyle = textStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+                        visualTransformation = catalog.draftColors(input, draftFocused.value),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         decorationBox = { innerTextField ->
                             Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)) {

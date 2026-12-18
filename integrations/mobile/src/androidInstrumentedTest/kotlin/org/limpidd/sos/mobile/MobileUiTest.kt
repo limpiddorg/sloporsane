@@ -345,6 +345,21 @@ class MobileUiTest {
     }
 
     @Test
+    fun tappingASuggestionKeepsFocusAndDoesNotInsertTheHint() {
+        val info = obj("skills" to listOf(obj("name" to "check-api", "argument-hint" to "[directory]")))
+        showDiscussion(MobileState(Endpoints(), connected = true, info = info))
+        val field = compose.onNode(hasSetTextAction())
+        field.performClick().performTextInput("/ch")
+        compose.onNodeWithText("Skill").assertIsDisplayed().performClick()
+        field.assertIsFocused().performTextInput("src/http")
+        field.assertTextEquals("/check-api src/http")
+        compose.onNodeWithText("Skill").assertDoesNotExist()
+        field.performTextReplacement("/con")
+        compose.onNodeWithText("/connect").assertIsDisplayed().assertTextEquals("/connect").performClick()
+        field.assertIsFocused().assertTextEquals("/connect ")
+    }
+
+    @Test
     fun pullingDownInEmptyHistoryDismissesFocusWithoutLosingTheDraft() {
         showDiscussion(MobileState(Endpoints(), connected = true))
         val composer = compose.onNode(hasSetTextAction())

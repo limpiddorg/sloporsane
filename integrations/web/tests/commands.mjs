@@ -7,7 +7,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'));
 const output = resolve(root, 'build-ai/web-unit/commands.mjs');
 require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/commands.ts')], outfile: output, platform: 'node', format: 'esm', bundle: true });
-const { parseCommand, commandSuggestions, completionAt } = await import(pathToFileURL(output));
+const { parseCommand, commandSuggestions, completionAt, draftMarkup } = await import(pathToFileURL(output));
 const info = { skills: [{ name: 'check-api' }, { name: 'check-ui' }, { name: 'new' }] };
 
 test('only implemented local commands and advertised non-native skills are suggested', () => {
@@ -15,6 +15,22 @@ test('only implemented local commands and advertised non-native skills are sugge
   assert.deepEqual(commandSuggestions('/ch', {}), []);
   assert.deepEqual(commandSuggestions('/new ', info), []);
   assert.deepEqual(commandSuggestions('/', info, true), ['check-api', 'check-ui', 'connect', 'mcps', 'model', 'permissions']);
+});
+test('draft ink follows known references without changing arguments, paths or review restrictions', () => {
+  const text = 'Use /check-ui, /unknown /check-api-extra src/check-ui /check-ui.js /check-ui/src https://check-ui';
+  assert.deepEqual(draftMarkup(text, info), { tokens: [{ start: 4, end: 13, skill: true }], hint: '' });
+  assert.deepEqual(draftMarkup(' /new ', info).tokens, [{ start: 1, end: 5, skill: false }]);
+  assert.deepEqual(draftMarkup('/new', info, true).tokens, []);
+  assert.deepEqual(draftMarkup('/check-ui ', {}).tokens, []);
+});
+test('the last leading skill supplies a literal hint until the first argument', () => {
+  const catalog = { skills: [{ name: 'one' }, { name: 'two', 'argument-hint': '<dir> [note]' }] };
+  assert.deepEqual(draftMarkup('/one /two ', catalog), {
+    tokens: [{ start: 0, end: 4, skill: true }, { start: 5, end: 9, skill: true }], hint: '<dir> [note]',
+  });
+  for (const text of ['/one /two src', 'Use /two', '/two /one', '/two '.repeat(7)]) {
+    assert.equal(draftMarkup(text, catalog).hint, '');
+  }
 });
 test('native commands are never forwarded as model messages or skills', () => {
   assert.deepEqual(parseCommand('/new', info), { local: 'new' });
@@ -35,7 +51,10 @@ test('completion replaces only the token at the cursor, including prose and skil
   assert.deepEqual(completionAt(prose, 14, info), { start: 11, end: 14, options: ['check-api', 'check-ui'] });
   assert.deepEqual(parseCommand(prose, info), {});
   assert.deepEqual(completionAt('/check-api /ch rest', 13, info), { start: 11, end: 14, options: ['check-api', 'check-ui', 'compact', 'connect'] });
-  assert.equal(completionAt('path/file', 9, info), null);
+  assert.deepEqual(completionAt('Use (/ch-old), please', 8, info), { start: 5, end: 12, options: ['check-api', 'check-ui'] });
+  for (const text of ['path/ch', 'https://ch', '/ch/file', '/ch.js', 'C:/ch']) {
+    assert.equal(completionAt(text, text.indexOf('ch') + 2, info), null);
+  }
 });
 test('worktree and turn navigation stay local and reject arguments', () => {
   for (const name of ['worktree', 'walkthrough', 'undo', 'redo']) {
