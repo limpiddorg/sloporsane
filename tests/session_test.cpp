@@ -198,7 +198,7 @@ protected:
     void SetUp() override {
         std::string pattern = "/tmp/sos-session-XXXXXX";
         ASSERT_NE(mkdtemp(pattern.data()), nullptr);
-        directory = pattern;
+        directory = fs::canonical(pattern);
         if (const auto* value = std::getenv("XDG_CONFIG_HOME")) previousConfig = value;
         configurationDirectory = directory.string() + "-config";
         fs::create_directories(configurationDirectory);

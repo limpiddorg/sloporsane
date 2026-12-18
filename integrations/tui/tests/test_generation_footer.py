@@ -3,6 +3,7 @@
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from async_fixture import wait_until
 from sos_tui.app import SosApp
 from sos_tui.config import MUTED_COLOR
 from sos_tui.history_viewport import HistoryViewport
@@ -159,6 +160,7 @@ class GenerationFooterTest(unittest.IsolatedAsyncioTestCase):
         self.app.handle_event({"type": "request.failed", "requestId": request["requestId"], "error": "Offline"})
         self.assertIsNone(action.spinner)
         self.assertEqual(str(action.button.label), "Explain changes")
+        await wait_until(self.pilot, lambda: not action.button.has_class("-active"), "explanation button release")
         await self.pilot.click(action.button)
         retry = self.app.client.send.call_args.args[0]
         self.assertNotEqual(request["requestId"], retry["requestId"])

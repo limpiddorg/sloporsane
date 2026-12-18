@@ -1,10 +1,10 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
-    id("com.android.application") version "8.9.3"
+    id("com.android.application") version "8.10.0"
     id("com.google.gms.google-services") version "4.4.2" apply false
-    id("org.jetbrains.kotlin.multiplatform") version "2.1.21"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
+    id("org.jetbrains.kotlin.multiplatform") version "2.2.0"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.2.0"
     id("org.jetbrains.compose") version "1.8.2"
 }
 

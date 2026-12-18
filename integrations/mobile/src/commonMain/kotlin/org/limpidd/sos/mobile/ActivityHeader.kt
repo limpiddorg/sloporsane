@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -143,8 +144,8 @@ internal fun AnimatedSignal(resource: DrawableResource, color: Color, modifier: 
                 delay((remaining - 1) % step + 1)
             }
         } else if (!reduced) {
-            val start = withFrameNanos { it }
-            while (true) withFrameNanos { frame.intValue = buoyFrame(it - start) }
+            val start = withInfiniteAnimationFrameNanos { it }
+            while (true) withInfiniteAnimationFrameNanos { frame.intValue = buoyFrame(it - start) }
         }
     }
     Canvas(modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }.graphicsLayer()) {

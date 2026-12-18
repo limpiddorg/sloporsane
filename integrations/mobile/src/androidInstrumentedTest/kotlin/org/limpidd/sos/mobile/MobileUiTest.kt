@@ -22,7 +22,9 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -211,7 +213,9 @@ class MobileUiTest {
 
     @Test
     fun opensOnAnEmptyChatAndNewReturnsToIt() {
-        compose.onNodeWithContentDescription("SOS").assertIsDisplayed()
+        val chatLogo = compose.onNode(hasContentDescription("SOS") and
+            hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)))
+        chatLogo.assertIsDisplayed()
         compose.onNodeWithContentDescription("Context usage unavailable").assertIsDisplayed()
         compose.onNodeWithText("Message SOS").assertIsDisplayed()
         compose.onNodeWithContentDescription("Composer tools").assertIsDisplayed()
@@ -229,7 +233,7 @@ class MobileUiTest {
         compose.onNodeWithText("Daemon", substring = false).assertIsDisplayed()
         compose.onNodeWithText("Conversations").assertIsDisplayed()
         compose.onNodeWithText("New chat").performClick()
-        compose.onNodeWithContentDescription("SOS").assertIsDisplayed()
+        chatLogo.assertIsDisplayed()
     }
 
     @Test
