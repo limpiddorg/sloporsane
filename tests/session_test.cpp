@@ -1,4 +1,5 @@
 #include <daemon/session/session_registry.hpp>
+#include <daemon/session/subsessions.hpp>
 #include <daemon/session/history_chunks.hpp>
 #include <daemon/session/conversation_recap.hpp>
 #include <daemon/session/implementation_changes.hpp>
@@ -305,6 +306,155 @@ protected:
         run.get();
     }
 };
+
+TEST_F(SessionTest, SubsessionReportsArePublishedOnlyAfterSuccessfulCompletion) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    provider->contextLimit = 100000;
+    provider->responseText = "Cancelled draft";
+    auto parent = factory()(info());
+    Agent* child = nullptr;
+    bool cancelDraft = true;
+    auto create = [&](const SessionInfo& selection) {
+        auto agent = factory()(selection);
+        child = agent.get();
+        return agent;
+    };
+    const ToolContext context{directory, directory};
+    TurnSubsessions work(directory, info(), "turn", create, {}, [&](AgentEvent) {
+        // Cancel after the provider's final generation has been journaled but
+        // before the worker confirms success.
+        if (cancelDraft && !provider->inputs.empty()) child->cancel();
+    }, *parent);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    tools.get("create_subsession").execute({{"name", "Audit"}, {"message", "Inspect"}}, context);
+    const auto cancelled = work.receive(true, [] {});
+    ASSERT_EQ(cancelled.size(), 1u);
+    EXPECT_EQ(json(cancelled).dump().find("Cancelled draft"), std::string::npos);
+    EXPECT_NE(json(journal.subsessionHistory("turn", "sub_1", 0)).dump().find("Cancelled draft"), std::string::npos);
+    EXPECT_EQ(work.summary().at("messages"), 1);
+    const json id{{"id", "sub_1"}};
+    EXPECT_EQ(tools.get("read_subsession").execute(id, context).output, "Parent:\nInspect");
+    cancelDraft = false;
+    provider->responseText = "Checked";
+    tools.get("send_message_to_subsession").execute({{"id", "sub_1"}, {"message", "Continue"}}, context);
+    ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+    EXPECT_EQ(work.summary().at("messages"), 3);
+    EXPECT_EQ(tools.get("read_subsession").execute(id, context).output,
+        "Parent:\nInspect\n\nParent:\nContinue\n\nAssistant:\nChecked");
+}
+
+TEST_F(SessionTest, LegacySubsessionCountsAndReadsIgnoreProgressAndCancelledDrafts) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    auto parent = factory()(info());
+    {
+        TurnSubsessions work(directory, info(), "turn", factory(), {}, {}, *parent);
+        ToolRegistry tools;
+        tools.replaceDynamic(work.tools());
+        tools.get("create_subsession").execute({{"name", "Audit"}, {"message", "Inspect"}}, context);
+        ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+    }
+    // Older journals persisted every assistant text, even the final generation
+    // if cancellation arrived between the generation and execution completion.
+    SessionDatabase db(directory / "session.sqlite");
+    const auto append = [&](const Message& message, const std::string& prose) {
+        const json body = message;
+        SessionDatabase::Statement row(db, "INSERT INTO subsession_messages(child,turn,name,body,role,prose) "
+            "VALUES('sub_1','turn','Audit',?,?,?)");
+        row.bind(1, body.dump()); row.bind(2, body.at("role").get<std::string>()); row.bind(3, prose); row.step();
+    };
+    append({"follow", MessageRole::USER, {TextContent{"Continue"}}}, "Continue");
+    append({"progress", MessageRole::ASSISTANT, {TextContent{"Checking"}}}, "Checking");
+    append({"draft", MessageRole::ASSISTANT, {TextContent{"Draft"}}, GenerationMetadata{}}, "Draft");
+    append({"interruption_5", MessageRole::SYSTEM, {TextContent{"Interrupted"}}}, "");
+    db.execute("UPDATE subsession_turns SET summary=json_set(json_remove(summary,'$.report_counts'),"
+        "'$.items[0].messages',5,'$.drawers[0].messages',5,'$.messages',5)");
+    const auto saved = journal.subsessionSummary("turn");
+    EXPECT_EQ(saved.at("messages"), 3);
+    EXPECT_EQ(saved.at("items")[0].at("messages"), 3);
+    EXPECT_EQ(saved.at("drawers")[0].at("messages"), 3);
+    EXPECT_EQ(journal.subsessionHistory("turn", "sub_1", 0).size(), 5u);
+
+    journal.append({{"next", MessageRole::USER, {TextContent{"Resume"}}}}, 2);
+    TurnSubsessions resumed(directory, info(), "next", factory(), {}, {}, *parent);
+    ToolRegistry tools;
+    tools.replaceDynamic(resumed.tools());
+    EXPECT_EQ(tools.get("read_subsession").execute({{"id", "sub_1"}, {"last_messages", 2}}, context).output,
+        "Assistant:\nHello\n\nParent:\nContinue");
+    tools.get("send_message_to_subsession").execute({{"id", "sub_1"}, {"message", "Finish"}}, context);
+    ASSERT_EQ(resumed.receive(true, [] {}).size(), 1u);
+    EXPECT_EQ(resumed.summary().at("messages"), 5);
+    EXPECT_EQ(journal.subsessionSummary("turn"), saved);
+}
+
+TEST_F(SessionTest, SubsessionActivityReadsAreScopedPagedAndExcludeToolPayloads) {
+    SessionJournal journal(directory);
+    journal.append({{"before", MessageRole::USER, {TextContent{"Before"}}},
+        {"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    provider->contextLimit = 100000;
+    provider->respond = [&](const json&, std::size_t n) {
+        if (n > 1) return reply("done", "Checked");
+        auto response = reply("start", "Looking");
+        auto& output = response["output"];
+        const auto call = [&](const std::string& tool, const json& args) {
+            const auto id = std::to_string(output.size());
+            output.push_back({{"type", "function_call"}, {"id", "fc_" + id}, {"call_id", "call_" + id},
+                {"name", tool}, {"arguments", args.dump()}});
+        };
+        call("bash", {{"command", "printf private; exit 3"}, {"mainCommand", "printf"}});
+        call("apply_patch", {{"patchText", "*** Begin Patch\n*** Update File: a.cpp\n@@\n-private\n+secret\n"
+            "*** Add File: b.cpp\n+secret\n*** End Patch"}});
+        // A custom provider may repeat a call ID. The first call fails and the
+        // second is refused, in execution order.
+        output.back()["call_id"] = output[1]["call_id"];
+        call("grep", {{"pattern", "refreshToken"}});
+        for (int i = 0; i < 48; ++i) call("read", {{"filePath", (directory / std::to_string(i)).string()}});
+        return response;
+    };
+    const ToolContext context{directory, directory};
+    auto parent = factory()(info());
+    auto create = [&](const SessionInfo& selection) {
+        ToolRegistry tools;
+        tools.add(std::make_unique<BashTool>());
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), selection.model, std::move(tools), context);
+    };
+    auto allow = [](const ToolPermissionRequest& request, const auto&) {
+        if (request.toolName == "apply_patch") throw std::runtime_error("Permission refused");
+        return PermissionAnswer{};
+    };
+    TurnSubsessions work(directory, info(), "turn", create, allow, {}, *parent);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    tools.get("create_subsession").execute({{"name", "Check"}, {"message", "Inspect"}}, context);
+    const auto reports = work.receive(true, [] {});
+    ASSERT_EQ(reports.size(), 1u);
+    EXPECT_EQ(work.summary().at("messages"), 2);
+    const std::string report = "Looking\n\n[activity_id: activity_1] 1 bash, 1 apply_patch, 1 grep, 48 reads\nChecked";
+    EXPECT_TRUE(std::get<TextContent>(reports[0].content[0]).text.ends_with(report));
+    EXPECT_EQ(tools.get("read_subsession").execute({{"id", "sub_1"}, {"last_messages", 1}}, context).output,
+        "Assistant:\n" + report);
+    EXPECT_THROW(tools.get("read_subsession").execute({{"id", "sub_1"}, {"last_messages", 0}}, context), std::invalid_argument);
+    json args{{"id", "sub_1"}, {"activity_id", "activity_1"}};
+    const auto& read = tools.get("read_activity");
+    auto first = read.execute(args, context).output;
+    EXPECT_TRUE(first.starts_with("bash printf [failed]\napply_patch a.cpp, b.cpp [refused]\ngrep refreshToken [failed]\nread 0 [failed]\n")) << first;
+    EXPECT_TRUE(first.ends_with("read 46 [failed]\n[more calls: offset 50]"));
+    EXPECT_EQ(first.find("private"), std::string::npos);
+    EXPECT_EQ(first.find("secret"), std::string::npos);
+    args["offset"] = -1;
+    EXPECT_THROW(read.execute(args, context), std::invalid_argument);
+    args["offset"] = 50;
+    EXPECT_EQ(read.execute(args, context).output, "read 47 [failed]");
+    TurnSubsessions earlier(directory, info(), "before", create, allow, {}, *parent);
+    ToolRegistry previous;
+    previous.replaceDynamic(earlier.tools());
+    EXPECT_THROW(previous.get("read_activity").execute(args, context), std::invalid_argument);
+    args["id"] = "other";
+    EXPECT_THROW(read.execute(args, context), std::invalid_argument);
+}
 
 asio::awaitable<json> receiveEvent(ConnectionSocket& client);
 
