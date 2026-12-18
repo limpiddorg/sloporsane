@@ -7,8 +7,9 @@
   import { modal } from './ui/overlays';
 
   type Phase = LiveState['recovery'] | 'select';
-  let { phase, error, onretry, onselect, onback, children }: {
+  let { phase, error, onretry, onselect, onback, ondismiss, children }: {
     phase: Phase; error: string; onretry: () => void; onselect?: () => void; onback: () => void; children: Snippet;
+    ondismiss?: () => void;
   } = $props();
   let dialog: HTMLDialogElement;
   let view = $state<Phase>(null);
@@ -40,6 +41,7 @@
     if (import.meta.env.DEV && dialog.closest('.screen-gallery') && view !== 'select') return;
     event.preventDefault();
     if (view === 'select') onback();
+    else if (!pending) ondismiss?.();
   }
 </script>
 
@@ -55,6 +57,7 @@
         <div class="connection-actions">
           <Button variant="primary" onclick={onretry}>{view === 'released' ? 'Reconnect' : 'Retry'}</Button>
           {#if onselect}<Button variant="ghost" onclick={onselect}>Select or add a daemon</Button>{/if}
+          {#if ondismiss}<Button variant="ghost" onclick={ondismiss}>Back to conversation</Button>{/if}
         </div>
       {/if}
     {/if}
