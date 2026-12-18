@@ -17,13 +17,16 @@ import org.limpidd.sos.mobile.resources.Res
 
 @Composable internal expect fun WalkthroughReader(html: String)
 
-internal fun walkthroughHtml(viewer: String, document: Record) = """<!doctype html><html lang="en"><meta charset="utf-8">
+internal class WalkthroughFile(viewer: String, document: Record) {
+    val name = "walkthrough-${document.long("id")}-v${document.long("version")}.html"
+    val html = """<!doctype html><html lang="en"><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
-    <meta name="viewport" content="width=device-width, initial-scale=1"><body style="margin:0"><div id="viewer"></div>
+    <meta name="viewport" content="width=device-width, initial-scale=1"><title>Walkthrough</title><body style="margin:0"><div id="viewer"></div>
     <script type="application/json" id="doc">${document.toString().replace("<", "\\u003c")}</script>
     <script type="module">$viewer
     renderWalkthrough(document.getElementById('viewer'), JSON.parse(document.getElementById('doc').textContent));
     </script></body></html>"""
+}
 
 @Composable
 internal fun WalkthroughScreen(state: MobileState, controller: MobileController) {
@@ -40,11 +43,11 @@ internal fun WalkthroughScreen(state: MobileState, controller: MobileController)
     val scroll = rememberLazyListState()
     var mode by remember { mutableStateOf("") }
     var base by remember { mutableStateOf("") }
-    var html by remember { mutableStateOf("") }
+    var file by remember { mutableStateOf<WalkthroughFile?>(null) }
     val available = state.connected && !state.busy && !state.historyBusy && !state.constructing && !state.archive
     val enabled = available && !result.busy
     suspend fun list() = result.run { controller.ask("walkthrough", "action" to "list").also { listing = it } }
-    LaunchedEffect(available) { if (available && html.isEmpty()) list() }
+    LaunchedEffect(available) { if (available && file == null) list() }
     fun history(older: Boolean = false) {
         scope.launch {
             result.run {
@@ -66,21 +69,26 @@ internal fun WalkthroughScreen(state: MobileState, controller: MobileController)
                     "id" to (entry.long("id") ?: 0L), "version" to (entry.long("version") ?: 0L),
                     "confirmation" to preview.str("confirmation"))
                 if (action == "preview") preview = reply.obj("preview")
-                else html = walkthroughHtml(Res.readBytes("files/viewer.js").decodeToString(), reply.obj("document"))
+                else file = WalkthroughFile(Res.readBytes("files/viewer.js").decodeToString(), reply.obj("document"))
                 reply
             }
         }
     }
-    if (html.isNotEmpty()) {
+    file?.let { current ->
+        val save = remember(current) { LoadState<Unit>() }
+        val bytes = remember(current) { current.html.encodeToByteArray() }
+        val download = rememberDownload(current.name, "text/html", bytes, save)
         Column {
             FlowActions {
                 TextButton(onClick = {
-                    html = ""; mode = "existing"; base = ""; preview = emptyRecord
+                    file = null; mode = "existing"; base = ""; preview = emptyRecord
                     if (available) scope.launch { list() }
                 }) { Text("Versions") }
+                TextButton(enabled = !save.busy, onClick = download) { Text("Download HTML") }
                 if (result.value?.flag("unchanged") == true) Muted("No new changes.")
             }
-            WalkthroughReader(html)
+            Failure(save.error) { save.error = "" }
+            WalkthroughReader(current.html)
         }
         return
     }

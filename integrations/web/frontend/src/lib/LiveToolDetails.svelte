@@ -14,7 +14,7 @@
   <CodeBlock label="Command" code={args.command ?? ''} path="command.sh" />
   <p class="secondary">{#if args.workdir}{args.workdir} · {/if}Timeout: {args.timeout ?? (tool === 'wait' ? 3600000 : 120000)} ms</p>
   {#if tool === 'bash_prompt' && args.inputs}<CodeBlock label="Inputs" code={JSON.stringify(args.inputs, null, 2)} />{/if}
-  {#if result && !result.isError}<p class:accepted={!metadata.timedOut && metadata.exit === 0} class:refused={metadata.timedOut || (metadata.exit != null && metadata.exit !== 0)}>{metadata.timedOut ? 'Timed out' : `Exit code: ${metadata.exit ?? 'unknown'}`}</p>{/if}
+  {#if result && !result.isError && !metadata.background_job}<p class:accepted={!metadata.timedOut && metadata.exit === 0} class:refused={metadata.timedOut || (metadata.exit != null && metadata.exit !== 0)}>{metadata.timedOut ? 'Timed out' : `Exit code: ${metadata.exit ?? 'unknown'}`}</p>{/if}
 {:else if ['grep', 'glob'].includes(tool)}<p>{args.path || '.'} · Pattern: <code>{args.pattern}</code></p>
 {:else if tool === 'skill'}<p>Skill: <span class="skill-name">{args.name}</span></p><pre>{args.input ?? ''}</pre>
 {:else if argumentsOnly || !['write', 'edit', 'apply_patch', 'read'].includes(tool)}<CodeBlock label="Arguments" code={JSON.stringify(args, null, 2)} />{/if}

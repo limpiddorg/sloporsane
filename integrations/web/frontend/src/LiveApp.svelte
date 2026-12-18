@@ -38,11 +38,12 @@
   import Disclosure from './lib/ui/Disclosure.svelte';
   import TabBar from './lib/ui/TabBar.svelte';
   import PacePicker from './lib/ui/PacePicker.svelte';
+  import ImplementationSettings, { implementationDefaults } from './lib/ImplementationSettings.svelte';
   import ResizablePanel from './lib/ui/ResizablePanel.svelte';
   import Choice from './lib/ui/Choice.svelte';
   import { confirmAction } from './lib/ui/confirmation.svelte';
   import { modal } from './lib/ui/overlays';
-  import { loop, resize } from './lib/ui/motion';
+  import { appear, loop, resize } from './lib/ui/motion';
   import { expireRow, sail, signalMotion, swapSignal } from './lib/ui/sessionMotion';
   import wordmark from './assets/logomark-white.png';
   import ReadingPane from './lib/ReadingPane.svelte';
@@ -71,6 +72,22 @@
   } = $props();
   type PendingDraft = { text: string; attachments: Attachment[]; literal: boolean; queueId?: string };
   type ComposerDraft = PendingDraft & { queued: PendingDraft | null };
+  type Retraction = { draft: PendingDraft; requestId: string; sessionId: string; messageId: string; deadline: number };
+  let retraction = $state.raw<Retraction>();
+  let undoSeconds = $state(0);
+  $effect(() => {
+    if (!retraction) return;
+    const { deadline } = retraction;
+    let timer: ReturnType<typeof setTimeout>;
+    function countdown() {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) { retraction = undefined; return; }
+      undoSeconds = Math.ceil(remaining / 1000);
+      timer = setTimeout(countdown, Math.ceil(remaining) % 1000 || 1000);
+    }
+    countdown();
+    return () => clearTimeout(timer);
+  });
   const emptyDraft = (): ComposerDraft => ({ text: '', attachments: [], literal: false, queued: null });
   let composer = $state<ComposerDraft>(emptyDraft());
   let composerSession = '';
@@ -113,6 +130,10 @@
     return () => clearInterval(timer);
   });
   let switchingSession = $state(false);
+  // null means no complete view yet; the empty string is the loaded new-chat view.
+  let joinedSession = $state<string | null>(null);
+  let resumeSwitch = $state<(proceed: boolean) => void>();
+  let recoveryDetails = $state(false), showBuoy = $state(false);
   let departingActivity = $state.raw<(typeof live.sessionActivity)[string] | undefined>();
   let workspaceRoot: HTMLDivElement;
   let workspaceWidth = $state(0);
@@ -131,12 +152,11 @@
   let preview = $state<RecordMessage[]>([]);
   let previewPage = $state<Payload>({});
   let previewLoaded = $state(false);
-  let pace = $state('step_by_step');
+  let pace = $state(implementationDefaults().pace);
   let planWidth = $state<number | undefined>();
   let previewWidth = $state<number | undefined>();
   let filePreview = $state.raw<{ path: string; trigger: HTMLElement; sessionId: string; workspace: string; fileKey: string }>();
-  let autoObjective: { id: string; branch: string } | null = null;
-  let paceDialog: HTMLDialogElement;
+  let implementationSettings = $state(false);
   let settings = $state(false);
   let settingsSection = $state('general');
   let showKeyboardHelp = $state(true);
@@ -239,6 +259,21 @@
   const inspectionPositions = new Map<string, number>();
   let updateBlocked = $derived(updating(update) || (update.phase === 'completed' && update.current?.replace(/^v/, '') !== __SOS_VERSION__.replace(/^v/, '')));
   let canSwitch = $derived(live.connected && !live.restoring && !live.navigating && !busy && !updateBlocked);
+  const recoveringHere = $derived(!!live.recovery && joinedSession === (live.session?.id ?? '') && !updateBlocked);
+  const recoveryFailed = $derived(live.recovery === 'lost' || live.recovery === 'failed' || live.recovery === 'expired');
+  const inlineRecovery = $derived(recoveringHere && !resumeSwitch && !recoveryDetails);
+  const canChooseSession = $derived(!readingFiles && !resumeSwitch && (canSwitch || (inlineRecovery && !busy)));
+  const connectionPhase = $derived(daemonConnecting ? 'connecting' : selectingDaemon ? 'select' :
+    updateBlocked || inlineRecovery ? null : live.recovery ?? (resumeSwitch ? 'restoring' : null));
+  const draftDisabled = $derived(live.navigating || (!recoveringHere && (!live.connected || live.restoring)));
+  $effect(() => {
+    if (resumeSwitch && canSwitch && !switchingSession) resumeSwitch(true);
+  });
+  $effect(() => {
+    if (!inlineRecovery) { showBuoy = false; return; }
+    const timer = setTimeout(() => showBuoy = true, 500);
+    return () => clearTimeout(timer);
+  });
   let ready = $derived(canSwitch && !sending);
   const canEditSelection = $derived(ready && !readingFiles && selected.length > 0);
   let implementing = $derived(!!live.info.implementation_view);
@@ -292,17 +327,19 @@
   const context = $derived(contextUsage(live.info));
   let canNavigateTurn = $derived(ready && !working && !implementing && !!live.session && !readingFiles && !composer.queued &&
     !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
-  let waiting = $derived.by(() => {
-    if (!live.running) return [];
+  const waiting = $derived.by(() => {
+    if (!live.running || !live.connected) return [];
+    if (live.commands.length) return live.commands.filter(item => item.visible).map(item => item.status);
     const implementation = live.implementation, step = implementation?.steps?.[implementation.work_step];
     const records: RecordMessage[] = implementing && implementation?.status === 'running' ?
       (step?.substeps?.[implementation.work_substep] ?? step?.validation)?.activity ?? [] : live.messages;
     const parts = records.flatMap(record => record.content ?? []), completed = new Set(parts.filter(part => part.type === 'tool_result').map(part => part.callId));
-    return parts.filter(part => part.type === 'tool_call' && part.toolName === 'wait' && !completed.has(part.callId));
+    return parts.filter(part => part.type === 'tool_call' && part.toolName === 'wait' && !completed.has(part.callId))
+      .map(item => item.arguments?.status || 'Waiting for external operation');
   });
-  const liveTail = $derived(!frozenDiscussion && !archived && !page.hasNewer && live.connected);
+  const liveTail = $derived(!frozenDiscussion && !archived && !page.hasNewer && (live.connected || recoveringHere));
   const compaction = $derived(live.summary?.kind === 'compaction' ? live.summary : null);
-  let generating = $derived(liveTail && !live.restoring &&
+  let generating = $derived(liveTail && (!live.restoring || recoveringHere) &&
     (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question && !waiting.length);
   let canSend = $derived(ready && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
@@ -446,6 +483,8 @@
   }
   function receiveState(next: LiveState) {
     const id = next.session?.id ?? '';
+    if (!next.recovery) joinedSession = next.connected && !next.restoring ? id : null;
+    else if (next.recovery === 'released' || switchingSession || id !== joinedSession) joinedSession = null;
     // The bridge can finish a switch while disconnected, without navigate() completing here.
     if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
@@ -455,6 +494,7 @@
     else if (next.connected && !next.restoring) rememberSession(id);
     // Keep the current input with the last confirmed view during partial restoration.
     if (id !== composerSession && next.connected && !next.restoring) {
+      retraction = undefined;
       if (composer.queued?.queueId) composer.queued = null;
       else restoreQueued();
       composerDrafts.set(composerSession, composer);
@@ -464,7 +504,11 @@
       else composer = composerDrafts.get(id) ?? emptyDraft();
       composerDrafts.set(id, composer); composerSession = id; queuedReady = false;
     }
-    live = next;
+    // A replacement socket can announce empty live state before its snapshot arrives.
+    // Keep the mounted conversation, but use the new connection's action locks.
+    live = next.recovery && joinedSession === id ? { ...next, info: live.info, implementation: live.implementation,
+      running: live.running, summary: live.summary, retry: live.retry, startedAt: live.startedAt } : next;
+    if (!recoveryFailed) recoveryDetails = false;
   }
   function hasDrafts() {
     return [composer, ...composerDrafts.values()].some(item => item.text || item.attachments.length || item.queued) ||
@@ -491,6 +535,15 @@
         if (taggingId === event.sessionId) tagsDialog.close();
       }
       if (event.code === 'send_cooldown') pulse++;
+      if (event.type === 'connection.closed' || event.continued || event.header?.purpose === 'navigation' ||
+          event.type === 'message.accepted' || event.type === 'session.created') retraction = undefined;
+      if (retraction && event.type === 'harness.message_arrived' && retraction.messageId.startsWith('outgoing:')) {
+        const saved = event.messages.find((record: RecordMessage) => record.role === 'user' && !record.id.startsWith('steer_'));
+        if (saved) retraction = { ...retraction, messageId: saved.id };
+      }
+      if (event.type === 'message.retracted' && event.sessionId === composerSession) {
+        retraction = undefined; composer.queued = null; queuedReady = false;
+      }
       const snapshot = event.type === 'message.queue_changed' ? event : event.type === 'session.attached' ? event.live : null;
       if (snapshot && event.sessionId === composerSession) {
         const pending = snapshot.queued ?? snapshot.draft;
@@ -498,7 +551,13 @@
           const draft = restoredDraft({ role: 'user', content: [{ type: 'text', text: pending.text }], images: pending.images });
           composer.queued = { ...draft, literal: !pending.interpretCommands, queueId: pending.requestId };
           if (snapshot.draft) { restoreQueued(); error = pending.error || ''; }
-        } else if (composer.queued?.queueId) composer.queued = null;
+        } else if (composer.queued?.queueId) {
+          // A steer is part of the original turn. Keep its local files until Undo expires.
+          if (retraction && event.type === 'message.queue_changed') {
+            retraction = { ...retraction, draft: mergeDrafts(retraction.draft, composer.queued) };
+          }
+          composer.queued = null; queuedReady = false;
+        }
       }
       if (event.continued) { composer.queued = null; queuedReady = false; }
       if ('queueError' in event) restoreQueued();
@@ -554,16 +613,28 @@
   }
   function restoreQueued() {
     if (!composer.queued) return;
-    composer.text = [composer.queued.text, composer.text].filter(Boolean).join('\n');
-    composer.attachments = [...composer.queued.attachments, ...composer.attachments]; composer.literal ||= composer.queued.literal;
+    Object.assign(composer, mergeDrafts(composer.queued, composer));
     composer.queued = null; queuedReady = false;
+  }
+  function mergeDrafts(...drafts: PendingDraft[]): PendingDraft {
+    return { text: drafts.map(item => item.text).filter(Boolean).join('\n'), attachments: drafts.flatMap(item => item.attachments),
+      literal: drafts.some(item => item.literal) };
+  }
+  async function retract() {
+    if (!ready || !retraction || retraction.sessionId !== composerSession || performance.now() >= retraction.deadline) return;
+    const { sessionId, requestId, draft } = retraction;
+    const source = composer, queued = source.queued;
+    const reply = await request('message.retract', { sessionId, afterRequestId: requestId });
+    if (reply?.type !== 'message.retracted' || reply.sessionId !== sessionId) return;
+    Object.assign(source, mergeDrafts(draft, ...(queued ? [queued] : []), source));
+    await tick();
+    if (source === composer) document.getElementById('live-draft')?.focus();
   }
   async function dispatchQueue() {
     if (!composer.queued) return;
     const source = composer, next = source.queued!; source.queued = null; queuedReady = false; dispatching = true;
-    try { if (!await submitMessage(next.text, next.attachments, next.literal)) {
-      source.text = [next.text, source.text].filter(Boolean).join('\n'); source.attachments = [...next.attachments, ...source.attachments]; source.literal ||= next.literal;
-    } } finally { dispatching = false; }
+    try { if (!await submitMessage(next)) Object.assign(source, mergeDrafts(next, source)); }
+    finally { dispatching = false; }
   }
   function beforeUnload(event: BeforeUnloadEvent) {
     // Leaving disconnects this tab from sosd, so the browser asks natively before closing.
@@ -597,9 +668,16 @@
     }
   }
   async function navigate(id: string | null, temporary = false) {
+    if (resumeSwitch) return false;
     if (composer.queued && !composer.queued.queueId) restoreQueued();
     if ((composer.text || composer.attachments.length) && !await confirmAction('Discard this unsent draft and its attachments?')) return false;
     const source = composer, previousDraft = source.text, previousAttachments = source.attachments;
+    if (inlineRecovery) {
+      // Wait only before sending a new navigation request. Never replay a sent request.
+      sidebarOpen = false;
+      const proceed = await new Promise<boolean>(resolve => { resumeSwitch = resolve; foreground(); });
+      if (!proceed || !canSwitch || composer !== source) { resumeSwitch = undefined; return false; }
+    }
     // Keep only previously enabled controls at full opacity during the navigation lock.
     const enabled = workspaceRoot.querySelectorAll(':enabled, [aria-disabled="false"], .pace-choice:not(:has(:disabled))');
     enabled.forEach(control => control.classList.add('session-lock'));
@@ -608,7 +686,7 @@
     switchingSession = true; destination = id;
     sidebarOpen = false;
     const result = await request(id ? 'session.attach' : 'session.new', id ? { sessionId: id } : temporary ? { ephemeral: true } : {});
-    switchingSession = false; destination = null;
+    switchingSession = false; destination = null; resumeSwitch = undefined;
     enabled.forEach(control => control.classList.remove('session-lock'));
     if (result) {
       if (source.text === previousDraft) { source.text = ''; source.literal = false; }
@@ -654,7 +732,7 @@
     if (!canSend || blockSend()) return;
     if (working) {
       try {
-        const next = { text: [source.queued?.text, text].filter(Boolean).join('\n'), attachments: [...(source.queued?.attachments ?? []), ...submitted], literal: source.literal || !!source.queued?.literal };
+        const next = source.queued ? mergeDrafts(source.queued, source) : { text, attachments: submitted, literal: source.literal };
         const payload = messageWithAttachments(next.text, next.attachments);
         if (live.info.message_queue && (!live.summary || live.summary.automatic)) {
           const parsed = next.literal ? {} : parseCommand(next.text, live.info);
@@ -671,14 +749,12 @@
       } catch (failure) { error = String(failure); }
       return;
     }
-    const literal = source.literal;
+    const draft = { text, attachments: submitted, literal: source.literal };
     source.text = ''; source.attachments = []; source.literal = false;
-    if (!await submitMessage(text, submitted, literal)) {
-      source.text = [text, source.text].filter(Boolean).join('\n');
-      source.attachments = [...submitted, ...source.attachments]; source.literal ||= literal;
-    }
+    if (!await submitMessage(draft, !implementing)) Object.assign(source, mergeDrafts(draft, source));
   }
-  async function submitMessage(text: string, submitted: Attachment[], literal = false) {
+  async function submitMessage(draft: PendingDraft, retractable = false) {
+    const { text, attachments: submitted, literal } = draft;
     const command = literal ? {} : parseCommand(text, live.info);
     if (command.error || command.local) { error = command.error || 'A pending message cannot run a local command.'; return false; }
     let message: ReturnType<typeof messageWithAttachments>;
@@ -688,8 +764,14 @@
       const refreshed = await request('session.history', { sessionId: live.session?.id, direction: 'latest' });
       if (!refreshed) return false;
     }
-    const result = await request('message.send', { ...message, mode: implementing ? 'sane' : mode, ...(command.skills ? { skills: command.skills } : {}) });
-    return !!result && ['session.created', 'message.accepted'].includes(result.type);
+    const result = await request('message.send', { ...message, mode: implementing ? 'sane' : mode,
+      ...(retractable ? { retractable: true } : {}), ...(command.skills ? { skills: command.skills } : {}) });
+    if (!result || !['session.created', 'message.accepted'].includes(result.type)) return false;
+    if (retractable && result.retractMs > 0 && composerSession) {
+      retraction = { draft, sessionId: composerSession, requestId: result.requestId, messageId: `outgoing:${result.requestId}`,
+        deadline: performance.now() + Math.min(result.retractMs, 5000) };
+    }
+    return true;
   }
   function changeMode(value: 'sane' | 'slop') {
     if (modeChange) return modeChange;
@@ -705,16 +787,16 @@
     }).finally(() => { modeChange = null; });
     return modeChange;
   }
-  async function objective(objectiveId: string, branchId: string, auto: boolean, confirmed = false) {
-    if (auto && !confirmed) {
-      autoObjective = { id: objectiveId, branch: branchId }; paceDialog.showModal(); return;
-    }
+  async function objective(objectiveId: string, branchId: string) {
+    const defaults = implementationDefaults();
     const result = await request(branchId ? 'implementation.view' : 'implementation.open', {
       sessionId: live.info.discussion_id || live.session?.id, ...(branchId ? { branchId } : { objectiveId }) });
     if (!result) return;
     tab = 'implement'; previewLoaded = false;
-    if (!branchId) await request(auto ? 'implementation.auto_plan' : 'message.send', auto ?
-      { sessionId: live.session?.id, pace } : { text: 'Implementation plan request', mode: 'sane', implementation_request: true });
+    if (branchId) return;
+    pace = defaults.pace;
+    if (defaults.plan === 'auto') await request('implementation.auto_plan', { sessionId: live.session?.id, pace });
+    else await request('message.send', { text: 'Implementation plan request', mode: 'sane', implementation_request: true });
   }
   async function discussion() {
     if (!ready) return;
@@ -1011,7 +1093,8 @@
       </div>
     </form>
   </dialog>
-  <ConnectionDialog phase={daemonConnecting ? 'connecting' : selectingDaemon ? 'select' : updateBlocked ? null : live.recovery}
+  <ConnectionDialog phase={connectionPhase}
+    ondismiss={recoveringHere && recoveryFailed ? () => { recoveryDetails = false; resumeSwitch?.(false); } : undefined}
     error={live.error} onretry={retryConnection} onselect={managedView ? undefined : openDaemonDialog} onback={closeDaemonDialog}>
     <form class="daemon-form daemon-selection" onsubmit={switchDaemon}>
       <h2>Daemon connection</h2>
@@ -1082,15 +1165,7 @@
       </div>
     </div>
   </dialog>
-  <dialog bind:this={paceDialog} use:modal class="ds-modal" aria-label="Choose implementation pace">
-    <div class="ds-dialog-resize" use:resize={{ throttle: false }}><div class="ds-dialog-content">
-    <h2>Implementation pace</h2>
-    <PacePicker bind:value={pace} />
-    <p>Generate the plan and start construction. Human validation remains separate.</p>
-    <Button onclick={() => { paceDialog.close(); if (autoObjective) void objective(autoObjective.id, autoObjective.branch, true, true); }}>Start auto plan</Button>
-    <Button onclick={() => paceDialog.close()}>Cancel</Button>
-    </div></div>
-  </dialog>
+  {#if implementationSettings}<ImplementationSettings onclose={() => implementationSettings = false} />{/if}
   <Sidebar collapsed={sidebarCollapsed} open={sidebarOpen} id="session-sidebar">
     <h1 class="sidebar-brand" class:with-portal-status={managedView}><img src={wordmark} alt="SOS" /><button class="icon-control desktop-sidebar-toggle" type="button" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!sidebarCollapsed} onclick={() => sidebarCollapsed = !sidebarCollapsed}><Icon name="menu" /></button><button class="icon-control mobile-sidebar-close" type="button" aria-label="Close sessions" onclick={() => sidebarOpen = false}><Icon name="close" /></button></h1>
     {#if managedView}
@@ -1112,13 +1187,13 @@
       {#if batchError}<p class="selection-error" role="alert">{batchError}</p>{/if}
     {:else}
       <div class="new-chat-actions">
-        <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canSwitch || readingFiles} onclick={() => navigate(null)}>
+        <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canChooseSession} onclick={() => navigate(null)}>
           <Icon name="newChat" />
           <span class="sidebar-label">New chat</span>
         </Button>
         {#if live.info.temporary_chats}
           <Tooltip label="New temporary chat" align="end">
-            <button type="button" class="icon-control temporary-chat" aria-label="New temporary chat" disabled={!canSwitch || readingFiles} onclick={() => navigate(null, true)}>
+            <button type="button" class="icon-control temporary-chat" aria-label="New temporary chat" disabled={!canChooseSession} onclick={() => navigate(null, true)}>
               <Icon name="temporaryChat" />
             </button>
           </Tooltip>
@@ -1151,7 +1226,7 @@
         <div class="recent-session-row" class:pinned class:departing={openElsewhere && activity === departingActivity}
           data-activity={signal} out:expireRow|global={() => !catalog.some(item => item.id === session.id)}>
           <button class="recent-session" class:open-elsewhere={openElsewhere} class:exclusive
-            disabled={!canSwitch || readingFiles || exclusive} title={[session.title, description].filter(Boolean).join(' · ')}
+            disabled={!canChooseSession || exclusive} title={[session.title, description].filter(Boolean).join(' · ')}
             aria-describedby={description ? `session-status-${session.id}` : undefined}
             aria-current={current ? 'page' : undefined}
             onclick={() => current ? sidebarOpen = false : navigate(session.id)}>
@@ -1250,8 +1325,9 @@
     {#if !feature && live.providerAuth}<Button onclick={() => openSettings('providers')}>Continue provider authorization</Button>{/if}
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
     <div class="workspace-body" id="workspace-panel" role={implementing && !child ? 'tabpanel' : undefined} aria-labelledby={implementing && !child ? `workspace-tab-${tab}` : undefined}>
+      {#if inspecting || frozenDiscussion || archived || child}{@render recoveryPill()}{/if}
       {#if implementing && tab === 'implement' && live.implementation}
-        {#key live.session?.id}<LiveImplementation bind:this={inspection} bind:help={implementationHelp} bind:drafts={reviewDrafts} {focused} state={live} {connection} {initialInspection} status={implementationStatus} {sendTimer} {blockSend} {attention} {reviewPositions} blocked={updateBlocked} memory={inspectionMemory} positions={inspectionPositions} oncommand={localCommand} onfinish={discussion} onerror={message => error = message} />{/key}
+        {#key live.session?.id}<LiveImplementation bind:this={inspection} bind:help={implementationHelp} bind:drafts={reviewDrafts} {focused} state={live} {connection} {initialInspection} status={implementationStatus} {sendTimer} {blockSend} {attention} {reviewPositions} {draftDisabled} blocked={updateBlocked} memory={inspectionMemory} positions={inspectionPositions} oncommand={localCommand} onfinish={discussion} onerror={message => error = message} />{/key}
       {:else}
         {#if reading && child}
           {#key reading}
@@ -1276,9 +1352,10 @@
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
                groupAssistant bundleActivities={!frozenDiscussion} {generating} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
               sessionId={discussionId} onread={(turn, id) => { filePreview = undefined; reading = { sessionId: discussionId, turn, id, trigger: document.activeElement }; }}
-               readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective}
-               turnActions={!implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
-               onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
+               readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
+                turnActions={!implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
+                retract={!implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
+                onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
           </ReadingPane>{/if}
           {#if Object.keys(live.threads).length && !frozenDiscussion}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
           {#if !frozenDiscussion && !archived}
@@ -1288,10 +1365,11 @@
               {#if working && !live.permission && !live.question && !generating && !compaction}<StatusBox inline={!live.summary && !live.retry && !waiting.length}>
                 {#if live.summary}<strong class="recap-title">Conversation Recap</strong><div>Working{live.summary.attempt > 1 ? ` · ${live.summary.attempt} / ${live.summary.limit}` : ''}…</div>
                 {:else if live.retry}<RetryStatus retry={live.retry} />
-                {:else if waiting.length}{#each waiting as item}<WaitStatus status={item.arguments?.status || 'Waiting for external operation'} />{/each}
+                {:else if waiting.length}{#each waiting as status}<WaitStatus {status} />{/each}
                 {:else}<AgentStatus active label="Working" />{/if}
               </StatusBox>{/if}</div>
               <div class="composer-input-region">
+               {#if !child}{@render recoveryPill()}{/if}
                <WorkspaceWaves active={working && !live.permission && !live.question && !live.retry && live.connected} />
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
@@ -1322,7 +1400,7 @@
                   {/each}
                 </div>{/if}
                 <CommandDraft id="live-draft" aria-label={implementing ? 'Planning draft' : 'Discussion draft'} data-composer info={live.info} literal={composer.literal}
-                   bind:value={composer.text} placeholder="What would you like to build?" rows={3} disabled={!live.connected || live.restoring || live.navigating}
+                   bind:value={composer.text} placeholder="What would you like to build?" rows={3} disabled={draftDisabled}
                    oninput={event => { if (!event.currentTarget.value) composer.literal = false; }}
                    onpaste={paste} ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
                    ondrop={event => { if (event.dataTransfer?.files.length) { event.preventDefault(); void attachFiles(event.dataTransfer.files); } }}
@@ -1383,6 +1461,17 @@
     {#if showKeyboardHelp}<KeyboardHelp items={help} />{/if}
   </div>
 </main>
+{#snippet recoveryPill()}
+  {#if inlineRecovery && (showBuoy || recoveryFailed)}
+    <div class="recovery-pill" role="status" transition:appear={{ kind: 'status' }}>
+      {#if recoveryFailed}
+        <button type="button" onclick={() => recoveryDetails = true}><LoadingBuoy active={false} />Connection lost</button>
+      {:else}
+        <LoadingBuoy />Reconnecting…
+      {/if}
+    </div>
+  {/if}
+{/snippet}
 {#snippet status()}
   {@render attention()}
   {@render implementationStatus()}
@@ -1418,7 +1507,7 @@
 {/snippet}
 {#snippet implementationStatus()}
   <UpdateStatus state={update} onstart={() => { if (!composer.queued?.queueId) restoreQueued(); void updates.start(live.session?.id); }} onreload={reloadUpdate} />
-  {#if implementing && live.implementation && tab === 'implement' && (live.retry || waiting.length)}<StatusBox>{#if live.retry}<RetryStatus retry={live.retry} />{:else}{#each waiting as item}<WaitStatus status={item.arguments?.status || 'Waiting for external operation'} />{/each}{/if}</StatusBox>{/if}
+  {#if implementing && live.implementation && tab === 'implement' && (live.retry || waiting.length)}<StatusBox>{#if live.retry}<RetryStatus retry={live.retry} />{:else}{#each waiting as status}<WaitStatus {status} />{/each}{/if}</StatusBox>{/if}
   {#if live.restoring && !live.recovery && !switchingSession}<StatusBox title="Restoring history">Waiting for the complete daemon snapshot…</StatusBox>
   {:else if live.navigating}<StatusBox title="Updating conversation">Waiting for the complete undo/redo snapshot…</StatusBox>{/if}
   {#if live.info.auto_plan_pending}<StatusBox title={live.info.auto_plan_running ? 'Generating implementation plan' : 'Auto plan paused'}>{live.info.auto_plan_error || 'Construction starts only after a finalized plan.'}

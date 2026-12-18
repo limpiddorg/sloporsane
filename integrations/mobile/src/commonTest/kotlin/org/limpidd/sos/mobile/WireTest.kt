@@ -7,7 +7,13 @@ class WireTest {
     @Test
     fun walkthroughEmbedsOnlyEscapedDataInTheLocalViewer() {
         assertTrue("/walkthrough" in nativeCommands)
-        val html = walkthroughHtml("function renderWalkthrough() {}", obj("title" to "</script><script>external()"))
+        val document = obj("id" to 42, "version" to 1, "branch" to "../topic", "files" to obj("file" to "+café"),
+            "content" to obj("title" to "</script><script>external()"))
+        val file = WalkthroughFile("function renderWalkthrough() {}", document)
+        assertEquals("walkthrough-42-v1.html", file.name)
+        val html = file.html
+        assertTrue("function renderWalkthrough() {}" in html)
+        assertTrue("+café" in html)
         assertTrue("default-src 'none'" in html)
         assertFalse("</script><script>external()" in html)
         assertTrue("\\u003c/script>" in html)

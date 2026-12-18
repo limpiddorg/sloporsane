@@ -1,9 +1,9 @@
 <script lang="ts">
-  let { value = $bindable('step_by_step'), label = 'Implementation pace', disabled = false }: {
-    value?: string; label?: string; disabled?: boolean;
+  const paces = [{ value: 'step_by_step', label: 'Step by step' }, { value: 'everything', label: 'Everything' }];
+  let { value = $bindable('everything'), label = 'Implementation pace', options = paces, disabled = false }: {
+    value?: string; label?: string; options?: typeof paces; disabled?: boolean;
   } = $props();
   const name = $props.id();
-  const options = [{ value: 'step_by_step', label: 'Step by step' }, { value: 'everything', label: 'Everything' }];
 </script>
 <fieldset class="pace-picker" aria-label={label} {disabled}>
   {#each options as option}<label class="control pace-choice">

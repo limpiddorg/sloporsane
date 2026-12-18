@@ -241,6 +241,141 @@ TEST_F(SessionJournalTest, ImagesAreDeduplicatedTransactionalAndLoadedOnlyForCon
     EXPECT_FALSE(page.record(0)["images"][0].contains("data"));
 }
 
+TEST_F(SessionJournalTest, WithdrawalRestoresMetadataHistoryAndRecoveryWithoutLeavingARedo) {
+    SessionInfo previous;
+    previous.id = "discussion";
+    previous.updatedAt = previous.lastUserMessageAt = 10;
+    previous.workspaceVisits["/project"] = 8;
+    SessionJournal journal(directory);
+    const auto first = journal.beginTurn({});
+    journal.save({text("original"), text("answer", MessageRole::ASSISTANT)}, previous);
+
+    auto turn = journal.beginTurn({.start = journal.count()});
+    auto active = previous;
+    active.mode = ExecutionMode::SLOP;
+    active.updatedAt = active.lastUserMessageAt = 20;
+    active.recovery = TurnRecovery{"epoch", turn.id, false};
+    journal.save({text("mode", MessageRole::SYSTEM), text("withdraw"),
+        {"call", MessageRole::ASSISTANT, {ToolCallContent{"pending", "read", {}}}}}, active);
+    turn.complete = true;
+    journal.saveTurn(turn);
+    ASSERT_EQ(journal.summaries().size(), 5);
+    ASSERT_EQ(journal.recovery().interruptedCalls().size(), 1);
+
+    journal.retractTurn(turn.id, previous);
+    EXPECT_EQ(journal.summaries().size(), 2);
+    EXPECT_EQ(journal.historyIndex().page("latest", "").last, "answer");
+    EXPECT_TRUE(journal.recovery().interruptedCalls().empty());
+    EXPECT_EQ(journal.updatedAt(), previous.updatedAt);
+    SessionJournal restored(directory);
+    ASSERT_TRUE(restored.info());
+    EXPECT_EQ(Json(*restored.info()), Json(previous));
+    EXPECT_EQ(restored.info()->workspaceVisits, previous.workspaceVisits);
+    EXPECT_FALSE(restored.info()->recovery);
+    EXPECT_EQ(restored.lastUserMessage(), "Text for original");
+    ASSERT_TRUE(restored.navigationTurn(false));
+    EXPECT_EQ(restored.navigationTurn(false)->id, first.id);
+    EXPECT_FALSE(restored.canRedo());
+    EXPECT_FALSE(restored.navigationTurn(true));
+    EXPECT_THROW(restored.retractTurn(turn.id, previous), std::runtime_error);
+}
+
+TEST_F(SessionJournalTest, WithdrawalPreservesPreviousRedoAndCollectsOnlyUnreferencedImages) {
+    const auto shared = validateImage({"", "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII="});
+    const auto orphan = validateImage({"", "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"});
+    SessionJournal journal(directory);
+    SessionInfo info;
+    auto original = journal.beginTurn({});
+    auto user = text("original");
+    user.images = {shared};
+    journal.save({user}, info);
+    original.messages = journal.readAll();
+    original.undone = true;
+    journal.navigate(original, info);
+    ASSERT_TRUE(journal.canRedo());
+
+    const auto turn = journal.beginTurn({});
+    auto withdrawn = text("withdraw");
+    withdrawn.images = {shared, orphan};
+    journal.save({withdrawn}, info);
+    EXPECT_FALSE(journal.canRedo());
+    EXPECT_FALSE(journal.navigationTurn(true));
+    SessionJournal(directory).retractTurn(turn.id, info);
+    EXPECT_EQ(journal.count(), 0);
+    EXPECT_FALSE(journal.navigationTurn(false));
+    ASSERT_TRUE(journal.navigationTurn(true));
+    EXPECT_EQ(journal.navigationTurn(true)->id, original.id);
+    EXPECT_EQ(journal.readImage(shared.id).data, shared.data);
+    EXPECT_THROW(journal.readImage(orphan.id), std::invalid_argument);
+
+    auto replacement = journal.beginTurn({});
+    EXPECT_GT(replacement.id, turn.id);
+    replacement.messages = {text("replacement")};
+    journal.save(replacement.messages, info);
+    replacement.undone = true;
+    journal.navigate(replacement, info);
+    ASSERT_TRUE(journal.navigationTurn(true));
+    EXPECT_EQ(journal.navigationTurn(true)->id, replacement.id);
+}
+
+TEST_F(SessionJournalTest, WithdrawalRejectsStaleEditedOrNavigatingTurnsAndRollsBackOnFailure) {
+    SessionJournal journal(directory);
+    SessionInfo info;
+    const auto first = journal.beginTurn({});
+    journal.save({text("one")}, info);
+    auto latest = journal.beginTurn({.start = 1});
+    journal.save({text("two")}, info);
+    EXPECT_THROW(journal.retractTurn(first.id, info), std::runtime_error);
+    latest.edits.push_back({"file"});
+    journal.saveTurn(latest);
+    EXPECT_THROW(journal.retractTurn(latest.id, info), std::runtime_error);
+    latest.edits.clear();
+    latest.operation = "undo";
+    journal.saveTurn(latest);
+    EXPECT_THROW(journal.retractTurn(latest.id, info), std::runtime_error);
+    latest.operation.clear();
+    journal.saveTurn(latest);
+
+    SessionDatabase db(directory / "session.sqlite");
+    db.execute("CREATE TRIGGER fail_info BEFORE UPDATE ON session_info BEGIN SELECT RAISE(ABORT,'test failure'); END");
+    EXPECT_THROW(journal.retractTurn(latest.id, info), std::runtime_error);
+    EXPECT_EQ(journal.count(), 2);
+    EXPECT_EQ(journal.historyIndex().page("latest", "").last, "two");
+    ASSERT_TRUE(journal.navigationTurn(false));
+    EXPECT_EQ(journal.navigationTurn(false)->id, latest.id);
+    db.execute("DROP TRIGGER fail_info");
+    journal.retractTurn(latest.id, info);
+    EXPECT_EQ(journal.count(), 1);
+}
+
+TEST_F(SessionJournalTest, ExplanationIncludesSteeringTextButNeverCrossesTheNextRequest) {
+    SessionJournal journal(directory);
+    const auto turn = journal.beginTurn({.complete = true, .modeAfter = "slop"});
+    const auto id = std::to_string(turn.id);
+    auto request = text("request");
+    request.userMetadata = UserMessageMetadata{"slop"};
+    auto steering = text("steer_1");
+    steering.providerText = "internal instructions";
+    auto answer = text("answer", MessageRole::ASSISTANT);
+    answer.metadata = GenerationMetadata{"model", "high", 10, id};
+    journal.append({text("mode", MessageRole::SYSTEM), request, text("progress", MessageRole::ASSISTANT),
+        steering, text("steer_2"), answer, text("next")}, 1);
+    const auto source = journal.explanationSource(id);
+    EXPECT_EQ(source.request.id, request.id);
+    EXPECT_EQ(source.answer.id, answer.id);
+    std::string input;
+    for (const auto& part : source.request.content) input += std::get<TextContent>(part).text;
+    EXPECT_EQ(input, "Text for request\nText for steer_1\nText for steer_2");
+    EXPECT_EQ(Json(journal.reader()(1)), Json(request));
+
+    const auto next = journal.beginTurn({.start = journal.count(), .complete = true, .modeAfter = "slop"});
+    request.id = "second";
+    answer.id = "unrelated";
+    answer.metadata->explainChanges = std::to_string(next.id);
+    journal.append({request, text("steer_3"), text("another-user"), answer}, 2);
+    EXPECT_THROW(journal.explanationSource(std::to_string(next.id)), std::invalid_argument);
+}
+
 TEST_F(SessionJournalTest, BoundedPlanHistoryNeverPagesIntoConstructionAfterReopen) {
     {
         SessionJournal journal(directory);

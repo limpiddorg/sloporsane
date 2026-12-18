@@ -46,8 +46,12 @@ public:
         virtual void stop() = 0;
     };
     void setSubsessions(std::shared_ptr<Subsessions> sessions);
+    // Installed while idle for the principal Discussion worker only.
+    void setDiscussionInput(std::function<bool()> pending, std::function<std::vector<Message>()> take,
+        std::chrono::steady_clock::time_point graceUntil);
     void setContextLimit(std::optional<std::uint64_t> limit);
     void cancel();
+    bool cancelDuringGrace();
     void setReasoningEffort(std::string effort);
     void setSessionId(std::string id);
     void setGenerationSettings(std::string model, std::string effort, std::size_t portableBefore,
@@ -97,6 +101,9 @@ private:
     ContextPreparation prepareContext;
     ToolSource toolSource;
     std::shared_ptr<Subsessions> subsessions;
+    std::function<bool()> discussionPending;
+    std::function<std::vector<Message>()> takeDiscussionInput;
+    std::chrono::steady_clock::time_point graceUntil{};
     Conversation conversation;
     ToolRegistry tools;
     ToolContext toolContext;

@@ -146,3 +146,5 @@ class ObjectiveDrawersE2ETest(unittest.IsolatedAsyncioTestCase):
         branch = next(branch for branch in self.app.runtime_info["implementation_branches"]
                       if branch["id"] == self.app.session_id)
         self.assertEqual(branch["objective_id"], "plan-1")
+        auto = [call.args[0] for call in self.requests.await_args_list if call.args[0].get("type") == "implementation.auto_plan"]
+        self.assertEqual([(request["sessionId"], request["pace"]) for request in auto], [(branch["id"], "everything")])

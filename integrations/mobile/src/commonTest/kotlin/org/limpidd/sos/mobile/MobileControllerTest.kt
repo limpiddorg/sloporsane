@@ -15,6 +15,189 @@ import kotlin.test.*
 
 class MobileControllerTest {
     @Test
+    fun undoAfterCompletionRestoresOnlyTheSendersOriginalAndNewInput() = runTest {
+        withController { controller, (wire) ->
+            val previous = connectSession(controller, wire)
+            val image = ImageAsset("first.png", "image/png", "AAAA", 3)
+            controller.addImage(image)
+            val sent = firstMessage(controller, wire)
+            assertTrue(sent.flag("retractable"))
+            wire.reply(sent, "message.accepted", "session" to session("s1"), "retractMs" to 3500)
+            wire.emit("harness.message_arrived", "messages" to listOf(textRecord("u", "user", "First message")))
+            wire.emit("execution.completed", "messages" to listOf(textRecord("answer", "assistant", "Done")))
+            runCurrent()
+            assertFalse(controller.state.value.busy)
+            assertEquals("u", controller.state.value.retractable?.messageId)
+            controller.editDraft("Next", commands = false)
+            controller.retract("u")
+            controller.retract("u")
+            runCurrent()
+            val undo = wire.take("message.retract")
+            wire.assertNoRequest()
+            assertEquals("s1", undo.str("sessionId"))
+            assertEquals(sent.str("requestId"), undo.str("afterRequestId"))
+            advanceTimeBy(4_000)
+            assertEquals("Next", controller.state.value.draft.text)
+            wire.reply(undo, "message.retracted", "sessionId" to "s1", "messageId" to "u")
+            runCurrent()
+            with(controller.state.value) {
+                assertNull(retractable)
+                assertEquals(Draft("First message\n\nNext", listOf(image), false), draft)
+                assertEquals(listOf(previous), records)
+                assertEquals(previous.str("id"), page.str("last"))
+            }
+        }
+    }
+
+    @Test
+    fun retractionExpiresAndFailuresNeverRestoreTheSentDraft() = runTest {
+        withController { controller, (wire) ->
+            wire.emit("mode.updated", "mode" to "slop")
+            runCurrent()
+            val sent = firstMessage(controller, wire)
+            assertTrue(sent.flag("retractable"))
+            assertEquals("slop", sent.str("mode"))
+            wire.reply(sent, "session.created", "session" to session("s1"), "retractMs" to 1200)
+            wire.emit("harness.message_arrived", "messages" to listOf(textRecord("u1", "user", "First")))
+            wire.emit("execution.completed")
+            runCurrent()
+            assertNotNull(controller.state.value.retractable)
+            advanceTimeBy(1_201)
+            assertNull(controller.state.value.retractable)
+            controller.retract("u1")
+            val second = firstMessage(controller, wire)
+            wire.reply(second, "message.accepted", "session" to session("s1"), "retractMs" to 5000)
+            wire.emit("harness.message_arrived", "messages" to listOf(textRecord("u2", "user", "Second")))
+            runCurrent()
+            controller.editDraft("Keep me")
+            controller.retract("u2")
+            runCurrent()
+            wire.reply(wire.take("message.retract"), "request.failed", "error" to "Too late")
+            runCurrent()
+            with(controller.state.value) {
+                assertNull(retractable)
+                assertEquals("Too late", failure)
+                assertTrue(busy)
+                assertEquals("Keep me", draft.text)
+                assertEquals(2, records.size)
+            }
+        }
+    }
+
+    @Test
+    fun steeringClearsPendingAndUndoRetainsSteeredAndPendingImages() = runTest {
+        withController { controller, (wire) ->
+            val sent = firstMessage(controller, wire)
+            wire.reply(sent, "session.created", "session" to session("s1"), "retractMs" to 5000, "info" to obj("message_queue" to true))
+            wire.emit("harness.message_arrived", "messages" to listOf(textRecord("u", "user", "First message")))
+            runCurrent()
+            val image = ImageAsset("notes.png", "image/png", "AAAA", 3)
+            controller.editDraft("Steer", commands = false)
+            controller.addImage(image)
+            controller.submit()
+            runCurrent()
+            val queue = wire.take("message.queue")
+            assertFalse("retractable" in queue || "mode" in queue || queue.flag("interpretCommands"))
+            assertEquals(sent.str("requestId"), queue.str("afterRequestId"))
+            assertEquals(listOf(image.payload()), queue.items("images"))
+            wire.reply(queue, "message.queued", "sessionId" to "s1")
+            runCurrent()
+            assertEquals("Steer", controller.state.value.queued?.text)
+            wire.emit("message.queue_changed", "sessionId" to "s1")
+            wire.emit("harness.message_arrived", "messages" to listOf(textRecord("steer_1", "user", "Steer")))
+            runCurrent()
+            assertNull(controller.state.value.pending)
+            assertTrue(controller.state.value.busy)
+            controller.editDraft("Pending")
+            controller.submit()
+            runCurrent()
+            wire.reply(wire.take("message.queue"), "message.queued", "sessionId" to "s1")
+            controller.editDraft("Typing")
+            runCurrent()
+            controller.retract("u")
+            runCurrent()
+            wire.reply(wire.take("message.retract"), "message.retracted", "sessionId" to "s1", "messageId" to "u")
+            runCurrent()
+            with(controller.state.value) {
+                assertFalse(busy)
+                assertTrue(records.isEmpty())
+                assertNull(pending)
+                assertEquals(Draft("First message\n\nSteer\n\nPending\n\nTyping", listOf(image), false), draft)
+            }
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun daemonQueueCanBeRecalledAndContinuedWithoutSendingAgain() = runTest {
+        withController { controller, (wire) ->
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            val queued = obj("text" to "Pending", "requestId" to "q", "interpretCommands" to true)
+            wire.history(wire.take("session.attach"), session("s1"), emptyList(), info = obj("message_queue" to true),
+                live = obj("executing" to true, "turnRequestId" to "external", "queued" to queued))
+            runCurrent()
+            wire.finishBtwList()
+            controller.unqueue()
+            runCurrent()
+            val recall = wire.take("message.unqueue")
+            assertEquals("q", recall.str("previousQueueId"))
+            assertEquals("external", recall.str("afterRequestId"))
+            wire.reply(recall, "message.unqueued", "sessionId" to "s1")
+            runCurrent()
+            assertEquals("Pending", controller.state.value.draft.text)
+            controller.submit()
+            runCurrent()
+            val queue = wire.take("message.queue")
+            wire.reply(queue, "message.queued", "sessionId" to "s1")
+            runCurrent()
+            controller.editDraft("Addition")
+            controller.submit()
+            runCurrent()
+            val replacement = wire.take("message.queue")
+            assertEquals(queue.str("requestId"), replacement.str("previousQueueId"))
+            assertEquals("Pending\n\nAddition", replacement.str("text"))
+            wire.reply(replacement, "request.failed", "error" to "Already consumed")
+            wire.emit("execution.completed", "continued" to queue.str("requestId"))
+            runCurrent()
+            with(controller.state.value) {
+                assertEquals("Addition", draft.text)
+                assertNull(pending)
+                assertTrue(busy)
+                assertNull(retractable)
+            }
+            wire.emit("execution.completed")
+            runCurrent()
+            assertFalse(controller.state.value.busy)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun observingRetractionClearsTheTurnButDoesNotRestoreAnotherClientsDraft() = runTest {
+        withController { controller, (wire) ->
+            val previous = connectSession(controller, wire)
+            controller.editDraft("Local")
+            wire.emit("message.accepted", "turnRequestId" to "web", "retractMs" to 5000)
+            wire.emit("harness.message_arrived", "messages" to listOf(textRecord("u", "user", "From web")))
+            wire.emit("message.queue_changed", "sessionId" to "s1", "queued" to obj("text" to "Later", "requestId" to "q"))
+            wire.emit("message.retracted", "sessionId" to "other", "messageId" to "u")
+            runCurrent()
+            assertEquals("Later", controller.state.value.pending?.text)
+            assertNull(controller.state.value.retractable)
+            wire.emit("message.retracted", "sessionId" to "s1", "messageId" to "u")
+            runCurrent()
+            with(controller.state.value) {
+                assertEquals("Local", draft.text)
+                assertEquals(listOf(previous), records)
+                assertNull(pending)
+                assertFalse(busy)
+            }
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun workspaceChangesKeepConversationAndDraftAndPreviewUsesAnArrayOfPaths() = runTest {
         withController { controller, (wire) ->
             connectSession(controller, wire)
@@ -1303,12 +1486,106 @@ class MobileControllerTest {
     }
 
     @Test
+    fun slopExplanationUsesOnlyTheSavedTurnWithoutChangingChatOrDraft() = runTest {
+        withController { controller, (wire) ->
+            val reply = obj("id" to "m1", "role" to "assistant", "content" to listOf(obj("type" to "text", "text" to "Done")),
+                "metadata" to obj("model" to "fixture", "explain_changes" to "saved"))
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("s1"), listOf(reply))
+            runCurrent()
+            wire.finishBtwList()
+            controller.editDraft("Keep this")
+            val state = controller.state.value
+            val row = project(state.records).single() as MessageRow
+            assertNull(state.changeExplanation(row.copy(mode = "sane")) {})
+            assertNull(state.changeExplanation(row.copy(lastPart = false)) {})
+            assertNull(state.changeExplanation(row.copy(record = textRecord("m1", "assistant", "No changes"))) {})
+            assertNull(state.copy(info = obj("implementation_view" to true)).changeExplanation(row) {})
+            assertTrue(state.changeExplanation(row.copy(mode = "slop")) {}!!.enabled)
+            // A paginated answer may have no preceding user row and the composer may already be in Sane.
+            val action = assertNotNull(state.changeExplanation(row) { controller.explainChanges(it) })
+            action.request()
+            action.request()
+            runCurrent()
+            val request = wire.take("changes.explain")
+            assertEquals("s1", request.str("sessionId"))
+            assertEquals("saved", request.str("turnId"))
+            assertTrue(controller.state.value.changeExplanation(row) {}!!.loading)
+            assertEquals(Work.IDLE, controller.state.value.work)
+            wire.assertNoRequest()
+            wire.reply(request, "changes.explained", "sessionId" to "s1", "turnId" to "wrong", "text" to "stale")
+            runCurrent()
+            assertEquals("", controller.state.value.explainingTurn)
+            assertTrue(controller.state.value.changeExplanations.isEmpty())
+            assertTrue(controller.state.value.failure.isNotEmpty())
+            controller.clearError()
+            action.request()
+            runCurrent()
+            wire.reply(wire.take("changes.explain"), "changes.explained", "sessionId" to "s1", "turnId" to "saved", "text" to "**Why**")
+            runCurrent()
+            val result = controller.state.value
+            assertEquals("**Why**", result.changeExplanation(row) {}!!.text)
+            assertEquals(state.records, result.records)
+            assertEquals(state.draft, result.draft)
+            action.request()
+            runCurrent()
+            wire.assertNoRequest()
+            controller.task { controller.attach("s2") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("s2"), emptyList())
+            runCurrent()
+            wire.finishBtwList()
+            assertTrue(controller.state.value.changeExplanations.isEmpty())
+        }
+    }
+
+    @Test
+    fun implementationSettingsPersistOnDeviceAndReviewWaitsForExplicitAcceptance() = runTest {
+        val storage = MemoryStorage().apply { savePreferences("""{"saved":[]}""") }
+        val defaults = ImplementationDefaults(reviewFirst = true, stepByStep = true)
+        withController(storage = storage) { controller, (wire) ->
+            assertEquals(ImplementationDefaults(), controller.state.value.endpoints.implementation)
+            controller.saveImplementationDefaults(defaults)
+            wire.assertNoRequest()
+        }
+        withController(storage = storage) { controller, (wire) ->
+            connectSession(controller, wire)
+            assertEquals(defaults, Endpoints.load(storage).implementation)
+            controller.openImplementation("older")
+            runCurrent()
+            val open = wire.take("implementation.open")
+            assertEquals("older", open.str("objectiveId"))
+            val branch = session("impl", "s1")
+            wire.history(open, branch, emptyList(), info = obj("implementation_view" to true))
+            runCurrent()
+            val plan = wire.take("message.send")
+            assertTrue(plan.flag("implementation_request"))
+            assertFalse("retractable" in plan)
+            assertEquals("sane", plan.str("mode"))
+            wire.reply(plan, "message.accepted", "session" to branch)
+            wire.emit("execution.completed", "info" to obj("implementation_plan_ready" to true))
+            runCurrent()
+            wire.assertNoRequest()
+            controller.task { controller.acceptPlan() }
+            runCurrent()
+            val start = wire.take("implementation.start")
+            assertEquals("impl", start.str("sessionId"))
+            assertEquals("step_by_step", start.str("pace"))
+            wire.reply(start, "implementation.updated", "sessionId" to "impl")
+            runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun autoPlanDoesNotTreatPreparingAsAcceptance() = runTest {
         withController { controller, (wire) ->
             connectSession(controller, wire)
-            controller.openImplementation("objective-1", pace = "everything")
+            controller.openImplementation("objective-1")
             runCurrent()
             val open = wire.take("implementation.open")
+            assertEquals("objective-1", open.str("objectiveId"))
             val branch = session("impl", "s1")
             val info = obj("implementation_view" to true, "discussion_id" to "s1")
             wire.history(open, branch, emptyList(), info = info)

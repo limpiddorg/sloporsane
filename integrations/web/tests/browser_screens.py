@@ -152,8 +152,6 @@ async def check_screens(page, url, artifacts):
     await expect(tabs.get_by_role('tab', name='Implement')).to_have_css('border-bottom-width', '1px')
     await expect(page.get_by_role('button', name='Load saved versions', exact=True)).to_have_count(0)
     pace = page.locator('.live-plan .pace-picker')
-    await expect(pace.get_by_role('radio', name='Step by step', exact=True)).to_be_checked()
-    await pace.get_by_text('Everything', exact=True).click()
     await expect(pace.get_by_role('radio', name='Everything', exact=True)).to_be_checked()
     await pace.get_by_role('radio', name='Everything', exact=True).press('ArrowLeft')
     await expect(pace.get_by_role('radio', name='Step by step', exact=True)).to_be_checked()

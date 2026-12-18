@@ -168,7 +168,7 @@ std::optional<double> SessionRecoveryIndex::approvedReplayConfidence(const std::
 std::vector<SessionRecoveryIndex::ApprovalChange> SessionRecoveryIndex::changesSinceLastUser() const {
     Statement statement(db,
         "SELECT action,approved FROM approval_events WHERE position >"
-        " COALESCE((SELECT position FROM messages WHERE role=? ORDER BY position DESC LIMIT 1),-1) ORDER BY position");
+        " COALESCE((SELECT position FROM messages WHERE role=? AND id NOT GLOB 'steer_*' ORDER BY position DESC LIMIT 1),-1) ORDER BY position");
     statement.bind(1, static_cast<std::int64_t>(MessageRole::USER));
     std::vector<ApprovalChange> result;
     while (statement.step()) result.push_back({Json::parse(statement.text(0)), statement.integer(1) != 0});

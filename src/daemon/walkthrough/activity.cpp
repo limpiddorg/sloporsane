@@ -16,7 +16,24 @@ void initialize(SessionDatabase& db) {
         "repo TEXT,branch TEXT,head TEXT,path TEXT,prior TEXT,result TEXT,session TEXT,message TEXT,"
         "activity TEXT,reason TEXT,created INTEGER DEFAULT(unixepoch()));"
         "CREATE INDEX IF NOT EXISTS by_result ON mutations(repo,path,result);"
-        "CREATE INDEX IF NOT EXISTS by_session ON mutations(session);");
+        "CREATE INDEX IF NOT EXISTS by_session ON mutations(session,message);");
+}
+
+// Discussion undo records editing tools only. Shell observations retain names and
+// fingerprints, not file bodies; never read the live checkout to fill that gap.
+std::vector<std::string> changedPaths(const fs::path& sessions, const std::string& session, const std::string& message) {
+    const auto path = sessions / "walkthrough.sqlite";
+    if (!fs::is_regular_file(path)) return {};
+    SessionDatabase db(path, true);
+    Statement paths(db, "WITH bounds AS (SELECT min(rowid) AS first, max(rowid) AS last FROM mutations "
+        "WHERE session=? AND message=? GROUP BY repo,path) "
+        "SELECT a.path FROM bounds JOIN mutations a ON a.rowid=bounds.first JOIN mutations b ON b.rowid=bounds.last "
+        "WHERE a.prior<>b.result ORDER BY a.rowid LIMIT 100");
+    paths.bind(1, session);
+    paths.bind(2, message);
+    std::vector<std::string> result;
+    while (paths.step()) result.push_back(paths.text(0));
+    return result;
 }
 
 void forget(const fs::path& sessions, const std::string& session) {

@@ -7,6 +7,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -20,11 +21,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -121,11 +126,18 @@ internal class TimelineProjection(private val offset: Int = 0) {
                     if (records.getOrNull(index - 1)?.str("role") == "user") rows.removeAt(rows.lastIndex)
                     activity(id, record)
                 }
-                "system" -> if (id.startsWith("review-integrated-")) {
-                    rows += MessageRow(id, record.text(), record); group = -1
+                "system" -> when {
+                    id.startsWith("background_") -> {
+                        // The daemon supplies opaque model context, not a transcript for display.
+                        rows += MessageRow(id, "Background command finished", record, mode = mode)
+                        group = -1
+                    }
+                    id.startsWith("review-integrated-") -> {
+                        rows += MessageRow(id, record.text(), record); group = -1
+                    }
                 }
                 "user" -> {
-                    mode = record.obj("metadata").str("mode")
+                    mode = record.obj("metadata").str("mode").ifEmpty { if (id.startsWith("steer_")) mode else "" }
                     rows += MessageRow(id, record.text(), record, mode = mode); group = -1
                     activity("$id/activity/0")
                 }
@@ -206,18 +218,49 @@ internal fun CompactionDrawer(mode: String, row: MessageRow? = null, attempt: St
     }
 }
 
+internal class ChangeExplanation(val turn: String, val loading: Boolean, val text: String?, val enabled: Boolean, val request: () -> Unit)
+
+internal fun MobileState.changeExplanation(row: MessageRow, request: (String) -> Unit): ChangeExplanation? {
+    // A page may start after the user message, so the daemon's saved handle is authoritative.
+    if (implementationView || archive || row.mode == "sane" || !row.lastPart || row.checkpoint ||
+        row.record.flag("recap") || row.record.str("role") != "assistant") return null
+    val turn = (row.record.obj("metadata")["explain_changes"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    if (turn.isNullOrBlank()) return null
+    return ChangeExplanation(turn, explainingTurn == turn, changeExplanations[turn], canNavigateTurn) { request(turn) }
+}
+
 @Composable
-private fun MessageFooter(metadata: Record) {
+private fun MessageFooter(metadata: Record, explanation: ChangeExplanation? = null) {
     val info = listOf(metadata.str("model"), reasoningLabel(metadata.str("reasoning")), duration(metadata.long("duration_ms")))
         .filter(String::isNotBlank).joinToString(" · ")
-    if (info.isNotBlank()) Text(info, Modifier.fillMaxWidth().padding(top = 4.dp),
-        textAlign = TextAlign.End, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-        style = MaterialTheme.typography.labelSmall)
+    val color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+    val style = MaterialTheme.typography.labelSmall
+    if (explanation == null) {
+        if (info.isNotBlank()) Text(info, Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.End, color = color, style = style)
+        return
+    }
+    var expanded by remember(explanation.turn, explanation.text) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.semantics {
+            if (explanation.loading) stateDescription = "Loading"
+            else if (explanation.text != null) stateDescription = if (expanded) "Expanded" else "Collapsed"
+        }.clickable(enabled = !explanation.loading && (explanation.enabled || explanation.text != null), role = Role.Button) {
+            if (explanation.text == null) explanation.request() else expanded = !expanded
+        }.heightIn(min = 48.dp).padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (explanation.loading || explanation.text != null) Chevron(color, if (expanded) 0f else -90f)
+            Text("Explain changes", color = color, style = style, fontWeight = FontWeight.Normal, textDecoration = TextDecoration.Underline)
+            if (explanation.loading) LoadingBuoy(color, Modifier.size(24.dp))
+        }
+        Text(info, Modifier.weight(1f), textAlign = TextAlign.End, color = color, style = style)
+    }
+    if (expanded && explanation.text != null) Column(Modifier.padding(start = 18.dp)) { Markdown(explanation.text) }
 }
 
 @Composable
 internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openFile: ((String) -> Unit)? = null,
-                         child: Boolean = false, actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
+                         child: Boolean = false, explanation: ChangeExplanation? = null,
+                         actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
         record.flag("recap") -> Surface(
@@ -230,6 +273,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
             }
         }
         row.drawer -> CompactionDrawer(row.mode, row, markdown = markdown)
+        record.str("role") == "system" && row.key.startsWith("background_") -> Muted(row.text)
         row.key.startsWith("review-integrated-") -> Muted("Previous review incorporated")
         record.str("role") == "user" -> {
             val metadata = record.obj("metadata")
@@ -270,7 +314,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
             else MessageAuthor("Assistant", row.mode)
             Markdown(row.text, markdown, openFile.takeIf { record.str("role") == "assistant" })
             if (row.lastPart) {
-                MessageFooter(record.obj("metadata"))
+                MessageFooter(record.obj("metadata"), explanation)
                 objective()
             }
         }
@@ -372,6 +416,15 @@ private fun WaitStatus(label: String, mode: String) {
             if (dots < 3) addStyle(SpanStyle(color = Color.Transparent), dots, 3)
         }, Modifier.alignByBaseline().clearAndSetSemantics { }, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun ShellProgress(shells: Map<String, LiveShell>, mode: String, backgroundOnly: Boolean = false) {
+    for ((id, shell) in shells) {
+        if (shell.job.isNotEmpty() || (!backgroundOnly && shell.slow)) key(id) {
+            WaitStatus(shell.label.trimEnd(' ', '.', '…'), mode)
+        }
     }
 }
 
@@ -480,6 +533,7 @@ internal fun toolTitle(tool: String, item: Record, args: Record, votes: List<Rec
     val status = when {
         tool == "read" -> if (result.flag("isError")) "Failed" else ""
         result.isEmpty() -> "Pending"
+        meta.str("background_job").isNotBlank() -> "Moved to background"
         meta.flag("cancelled") -> if (meta.flag("started")) "Cancelled" else "Not run"
         (result.flag("isError") && exit == null) || (shell && meta.flag("timedOut")) -> "Failed"
         else -> "Completed"

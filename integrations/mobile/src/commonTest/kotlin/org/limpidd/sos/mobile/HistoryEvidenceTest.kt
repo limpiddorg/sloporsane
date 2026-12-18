@@ -7,6 +7,39 @@ import kotlin.test.*
 
 class HistoryEvidenceTest {
     @Test
+    fun liveShellSurvivesSteeringAndBackgroundCompletionHidesOpaqueOutput() {
+        fun call(tool: String, id: String) = obj("type" to "tool_call", "toolName" to tool, "callId" to id,
+            "arguments" to obj("mainCommand" to "gradle", "status" to "Waiting for CI..."))
+        fun result(id: String, meta: Record = emptyRecord) = obj("type" to "tool_result", "callId" to id, "metadata" to meta)
+        val user = obj("id" to "u", "role" to "user", "metadata" to obj("mode" to "slop"))
+        val calls = obj("id" to "a", "role" to "assistant", "content" to listOf(call("bash", "build"), call("wait", "ci")))
+        val active = emptyMap<String, LiveShell>().withShellEvents(listOf(calls))
+        val bash = active.getValue("build")
+        assertEquals("Running gradle...", bash.label)
+        assertEquals("Waiting for CI", active.getValue("ci").label)
+        assertFalse(bash.slow)
+        val steer = textRecord("steer_1", "user", "Change direction")
+        val results = obj("id" to "r", "role" to "tool", "content" to listOf(
+            result("build", obj("background_job" to "job_1")), result("ci")))
+        val more = obj("id" to "b", "role" to "assistant", "content" to listOf(call("read", "read")))
+        val pending = active.withShellEvents(listOf(results, more))
+        assertEquals("job_1", pending.values.single().job)
+        assertEquals(bash.label, pending.values.single().label)
+        val completion = textRecord("background_job_1", "system", "Never display this raw output")
+        assertTrue(pending.withShellEvents(listOf(completion)).isEmpty())
+        val projection = TimelineProjection()
+        val start = listOf(user, calls)
+        projection.update(start)
+        val rows = projection.update(start + listOf(steer, results, more, completion))
+        val activities = rows.filterIsInstance<ActivityRow>()
+        assertEquals(listOf("u/activity/0", "steer_1/activity/0"), activities.map { it.key })
+        assertEquals("slop", activities.last().mode)
+        assertTrue(activities.first().items.all { "result" in it })
+        assertEquals("read", activities.last().items.single().str("callId"))
+        assertEquals("Background command finished", (rows.last() as MessageRow).text)
+    }
+
+    @Test
     fun legacySubsessionsFollowTheirFirstVisibleActivity() {
         val summary = obj("turn" to "u", "items" to listOf(obj("id" to "sub_1")))
         val user = obj("id" to "u", "role" to "user", "subsessions" to summary)

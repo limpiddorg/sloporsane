@@ -90,11 +90,43 @@ test('late messages and completion cannot overwrite a different conversation', (
   const late = { sessionId: 'old', info: { discussion_id: 'old' }, messages: [record] };
   connection.receive({ type: 'harness.message_arrived', ...late });
   connection.receive({ type: 'execution.completed', ...late });
+  connection.receive({ type: 'message.retracted', sessionId: 'old', messageId: record.id });
   assert.equal(connection.state.info.discussion_id, 's');
   assert.deepEqual(connection.state.messages, []);
   assert.equal(connection.state.outgoing, record);
   assert.equal(connection.state.running, true);
   assert.deepEqual(connection.requests, []);
+});
+
+test('a retraction immediately removes just the withdrawn turn, including steering and replies', () => {
+  const connection = new Connection(() => {});
+  const { state } = connection;
+  state.session = header.session;
+  state.running = true;
+  state.permission = { permissionId: 'p' };
+  state.messages = [record, { ...record, id: 'target' }, { ...record, id: 'steer_1' }, { ...record, id: 'answer', role: 'assistant' }];
+  connection.receive({ type: 'message.retracted', sessionId: 's', messageId: 'target' });
+  assert.deepEqual(state.messages, [record]);
+  assert.equal(state.running, false);
+  assert.equal(state.permission, null);
+  assert.ok(connection.requests.some(({ type, fields }) => type === 'session.history' && fields.direction === 'latest'));
+});
+
+test('only live shell calls start timers, and results end them even while browsing older history', () => {
+  const connection = new Connection(() => {});
+  const { state } = connection;
+  const call = { id: 'call', role: 'assistant', content: [{ type: 'tool_call', toolName: 'bash', callId: 'c', arguments: { mainCommand: 'npm' } }] };
+  connection.receive({ ...header, type: 'session.attach_started' });
+  connection.receive({ ...chunk, data: JSON.stringify(call) });
+  connection.receive({ ...header, type: 'session.attached', live: { executing: true } });
+  assert.deepEqual(state.commands, []);
+  connection.receive({ type: 'provider.message_arrived', sessionId: 's', messages: [call] });
+  assert.equal(state.commands.length, 1);
+  state.page = { ...state.page, hasNewer: true };
+  connection.receive({ type: 'harness.message_arrived', sessionId: 's', messages: [
+    { id: 'done', role: 'tool', content: [{ type: 'tool_result', callId: 'c' }] }] });
+  assert.deepEqual(state.commands, []);
+  assert.deepEqual(state.messages, [call]);
 });
 
 test('cancellation before session.created still releases the first outgoing message', async t => {
