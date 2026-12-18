@@ -1,5 +1,10 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,8 +14,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
@@ -363,19 +375,56 @@ internal fun ActivityCard(row: ActivityRow, state: MobileState, controller: Mobi
             }
             items.forEachIndexed { index, item -> key(item.str("callId"), index) { ToolItem(importedGroup, item, state, loader) } }
         }
-        if (active) {
-            val status = remember(loaded) {
-                loaded.lastOrNull { it.str("toolName") == "wait" && it.obj("result").isEmpty() }?.obj("arguments")?.str("status").orEmpty().trimEnd('.')
-            }
-            if (status.isNotBlank()) Progress(status)
+        if (active) remember(loaded) { waitStatus(loaded) }?.let { WaitStatus(it, row.mode) }
+    }
+}
+
+internal fun waitStatus(items: List<Record>): String? {
+    val wait = items.firstOrNull { it.str("toolName") == "wait" && it.obj("result").isEmpty() } ?: return null
+    return wait.obj("arguments").str("status").trim().split(Regex("\\s+")).take(5).joinToString(" ")
+        .trimEnd(' ', '.', '…').ifBlank { "Waiting for process completion" }
+}
+
+@Composable
+private fun Modifier.waitHighlight(): Modifier {
+    if (LocalReducedMotion.current) return this
+    val phase = rememberInfiniteTransition(label = "Wait").animateFloat(-0.25f, 1.25f,
+        infiniteRepeatable(tween(3500, easing = LinearEasing)), label = "Wait highlight")
+    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+        drawContent()
+        if (size.width > 0f) {
+            val middle = Offset(size.width * phase.value, center.y)
+            val spread = Offset(size.width * .25f, 0f)
+            val edge = Color.White.copy(alpha = 0f)
+            drawRect(Brush.linearGradient(listOf(edge, Color.White, edge), middle - spread, middle + spread), blendMode = BlendMode.SrcAtop)
         }
     }
 }
 
 @Composable
-internal fun ShellProgress(shells: Map<String, LiveShell>, backgroundOnly: Boolean = false) {
+private fun WaitStatus(label: String, mode: String) {
+    val reduced = LocalReducedMotion.current
+    var dots by remember(label, reduced) { mutableIntStateOf(if (reduced) 3 else 1) }
+    if (!reduced) LaunchedEffect(label) {
+        while (true) { delay(500); dots = dots % 3 + 1 }
+    }
+    // Align with Activity, reserving all three dots outside the highlight.
+    Row(Modifier.padding(start = timelineIndent(mode) + 18.dp)) {
+        Muted(label, Modifier.weight(1f, fill = false).alignByBaseline().waitHighlight())
+        Text(buildAnnotatedString {
+            append("...")
+            if (dots < 3) addStyle(SpanStyle(color = Color.Transparent), dots, 3)
+        }, Modifier.alignByBaseline().clearAndSetSemantics { }, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun ShellProgress(shells: Map<String, LiveShell>, mode: String, backgroundOnly: Boolean = false) {
     for ((id, shell) in shells) {
-        if (shell.job.isNotEmpty() || (!backgroundOnly && shell.slow)) key(id) { Progress(shell.label) }
+        if (shell.job.isNotEmpty() || (!backgroundOnly && shell.slow)) key(id) {
+            WaitStatus(shell.label.trimEnd(' ', '.', '…'), mode)
+        }
     }
 }
 
@@ -581,7 +630,7 @@ internal fun retryStatus(retry: Record, elapsedSeconds: Long): String {
     val reason = retry.str("error").ifBlank { retry.str("reason") }
     val seconds = (retry.long("seconds") ?: 0) - elapsedSeconds
     val status = if (seconds > 0) "Retrying in ${seconds}s" else "Reconnecting…"
-    return "$reason Retry $attempt$limit · $status".trimStart()
+    return "$reason\nRetry $attempt$limit · $status".trimStart()
 }
 
 @Composable
@@ -595,5 +644,8 @@ internal fun RetryNotice(retry: Record) {
         }
     }
     val status = retryStatus(retry, elapsed)
-    if (status.isNotEmpty()) Progress(status)
+    if (status.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LoadingBuoy(SlopModeColor)
+        Text(status, style = MaterialTheme.typography.bodySmall, color = SlopModeColor, fontWeight = FontWeight.Bold)
+    }
 }

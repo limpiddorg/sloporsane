@@ -116,8 +116,8 @@ internal fun DiscussionScreen(
     val running = state.latest && !state.archive && (state.work == Work.RUNNING || outgoing != null)
     val liveCompaction = state.latest && !state.archive && state.connected && !state.restoring && state.compacting
     val prompt = state.bashPrompt
-    val generating = running && !liveCompaction && prompt == null
-    val turnStart = remember(state.sessionId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
+    val generating = running && !liveCompaction && prompt == null && state.retry.isEmpty()
+    val turnStart = remember(state.sessionId, state.turnRequestId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
     val subsessions = rememberSubsessions(projected, state.latest)
@@ -154,7 +154,7 @@ internal fun DiscussionScreen(
     }
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
     val backgroundOnly = state.latest && (!generating || rows.lastOrNull() !is ActivityRow) && state.liveShells.values.any { it.job.isNotEmpty() }
-    val extras = if (state.pending != null || state.uncertainSend || backgroundOnly) 1 else 0
+    val extras = if (state.uncertainSend || backgroundOnly) 1 else 0
     val emptyChat = state.unavailableSession.isEmpty() && !state.implementationView &&
         !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
     val endIndex = 1 + rows.size + extras + if (liveCompaction) 1 else 0
@@ -306,7 +306,7 @@ internal fun DiscussionScreen(
                         is ActivityRow -> {
                             ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
                                 details = controller::activity, turnStart = turnStart)
-                            if (index == rows.lastIndex && generating) ShellProgress(state.liveShells)
+                            if (index == rows.lastIndex && generating) ShellProgress(state.liveShells, row.mode)
                         }
                     }
                     subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading.value = selection } }
@@ -323,11 +323,7 @@ internal fun DiscussionScreen(
                 if (extras != 0) item(key = "live-status") {
                     Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (state.uncertainSend) Failure("The last send was not confirmed. Check the conversation before resending the restored draft.")
-                        if (backgroundOnly) ShellProgress(state.liveShells, backgroundOnly = true)
-                        state.pending?.let { draft -> Panel {
-                            Text("Pending", color = Sky); if (draft.text.isNotBlank()) Text(draft.text); draft.images.forEach { Muted(it.name) }
-                            TextButton(onClick = controller::unqueue, enabled = !state.sendingChange) { Text("Move back to draft") }
-                        } }
+                        if (backgroundOnly) ShellProgress(state.liveShells, state.mode, backgroundOnly = true)
                     }
                 }
                 // Scrolling to a message aligns its start, which can leave several screens below it.
@@ -384,7 +380,11 @@ internal fun DiscussionScreen(
         }
         if (prompt == null && !state.archive && !state.compacting && (state.retry.isNotEmpty() || state.busy && !generating)) {
             Box(Modifier.widthIn(max = 832.dp).padding(horizontal = 16.dp, vertical = 4.dp)) {
-                if (state.retry.isNotEmpty()) RetryNotice(state.retry) else ChatStatus(state.work.label)
+                when {
+                    state.retry.isNotEmpty() -> RetryNotice(state.retry)
+                    state.work == Work.SENDING || state.work == Work.CANCELLING -> ChatStatus(state.work.label)
+                    else -> Progress(state.work.label, Lagoon)
+                }
             }
         }
         // Keep the wave layer visible, but never let scrolling messages show through below the fade.
@@ -561,6 +561,29 @@ private fun ImplementationChoice(title: String, first: String, second: String, f
 private enum class ModelPanel { PREFERENCES, CONTEXT }
 
 @Composable
+private fun PendingBanner(draft: Draft, enabled: Boolean, recall: () -> Unit) {
+    var expanded by remember(draft) { mutableStateOf(false) }
+    val divider = MaterialTheme.colorScheme.onSurface.copy(alpha = .12f)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClickLabel = if (expanded) "Collapse pending message" else "Read pending message") {
+            expanded = !expanded
+        }.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Pending", color = Lagoon, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+            VerticalDivider(Modifier.height(16.dp), color = divider)
+            if (expanded) Column(Modifier.weight(1f).heightIn(max = 144.dp).verticalScrollCompat().padding(vertical = 8.dp)) {
+                if (draft.text.isNotBlank()) Text(draft.text, style = MaterialTheme.typography.bodyMedium)
+                draft.images.forEach { Muted(it.name) }
+            } else Text(draft.text.ifBlank { draft.images.firstOrNull()?.name.orEmpty() }, Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton(onClick = recall, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Move pending message back to draft" }) {
+            ChatIcon.Undo.Draw(LocalContentColor.current, Modifier.size(20.dp))
+        }
+    }
+    HorizontalDivider(Modifier.padding(horizontal = 10.dp), color = divider)
+}
+
+@Composable
 private fun Composer(state: MobileState, controller: MobileController, answer: String, skillsScreen: () -> Unit, modeModifier: Modifier,
                      currentDraft: () -> Draft, draftFocused: MutableState<Boolean>, onEdit: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
     val draft = currentDraft()
@@ -636,6 +659,9 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                         keyboard?.show()
                     })
                 }.padding(4.dp)) {
+                    state.pending?.let { pending ->
+                        PendingBanner(pending, state.sessionReady && !state.sendingChange) { controller.unqueue(state.queueId) }
+                    }
                     ComposerContext(state, waitSeconds, draft.blank, onContext = { openPanel(ModelPanel.CONTEXT) }) {
                         controller.task { controller.navigateTurn(true) }
                     }
@@ -705,7 +731,7 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                         }
                         dictation?.Button()
                         if (state.busy) {
-                            IconButton(onClick = onSend, enabled = !disabledSend,
+                            IconButton(onClick = onSend, enabled = !disabledSend && state.canQueue,
                                 modifier = Modifier.semantics { contentDescription = "Queue message" }) { VerticalArrow() }
                         }
                         FilledIconButton(

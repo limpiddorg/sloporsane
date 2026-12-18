@@ -59,11 +59,11 @@ internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen)
             SettingsDivider()
             SettingsRow(Screen.PROVIDERS.title, provider.ifBlank { "API keys and sign-in" }, link(Screen.PROVIDERS))
         }
-        if (!available) Muted(when {
-            !state.connected -> "Connect a daemon to access these settings."
-            state.historyBusy -> "Loading conversation…"
-            else -> "Open a conversation or start a new chat to access these settings."
-        })
+        if (!available) when {
+            !state.connected -> Muted("Connect a daemon to access these settings.")
+            state.historyBusy -> Progress("Loading conversation…")
+            else -> Muted("Open a conversation or start a new chat to access these settings.")
+        }
         if ("subsessions_enabled" in state.info) SubsessionSettings(state, configureSubsessions)
         if (voice != null) SettingsGroup {
             val detail = when {

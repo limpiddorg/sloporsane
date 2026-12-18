@@ -232,7 +232,7 @@ private fun ReasoningPicker(state: MobileState, controller: MobileController, sa
     if (levels.isEmpty()) {
         when {
             !cached && load.error.isNotEmpty() -> Failure(load.error)
-            !cached && load.value == null -> Muted("Loading reasoning levels…")
+            !cached && load.value == null -> Progress("Loading reasoning levels…")
             else -> Muted("No reasoning levels available.")
         }
         return
@@ -263,7 +263,7 @@ private fun ReasoningPicker(state: MobileState, controller: MobileController, sa
     if (saving.busy) LaunchedEffect(Unit) { delay(400); showSaving = true }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (showSaving) CircularProgressIndicator(Modifier.size(14.dp).semantics { contentDescription = "Saving…" }, strokeWidth = 2.dp)
+            if (showSaving) Progress("Saving…", modifier = Modifier.size(14.dp))
             else BrainIcon(MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Thinking", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             Text(label, style = MaterialTheme.typography.titleSmall)

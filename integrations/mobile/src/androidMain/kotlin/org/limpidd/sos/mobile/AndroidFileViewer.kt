@@ -105,8 +105,8 @@ private fun ImageViewer(name: String, data: ByteArray) {
                 modifier = Modifier.fillMaxSize().transformable(transform).graphicsLayer {
                     scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y
                 },
-                loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() } },
-                error = { Text("Cannot display this image on this device.") })
+                loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Progress("Loading image…") } },
+                error = { Failure("Cannot display this image on this device.") })
         }
         TextButton(onClick = { scale = 1f; pan = Offset.Zero }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Fit") }
     }
