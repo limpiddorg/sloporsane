@@ -984,6 +984,13 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(drawer).to_contain_text('Subsessions')
         await drawer.click()
         await expect(self.page.locator('.subsession .loading-buoy')).to_be_visible()
+        for width in (390, 1280):
+            await self.page.set_viewport_size({'width': width, 'height': 844})
+            await expect(drawer.locator('.disclosure-title')).to_have_css('font-size', '15px')
+            await expect(drawer.get_by_text('1 subsession')).to_have_css('font-size', '12px')
+            await expect(drawer.locator('.statistics')).to_have_css('font-size', '12px')
+            await expect(self.page.locator('.subsession .name')).to_have_css('font-size', '12px')
+            await expect(self.page.locator('.subsession .statistics')).to_have_css('font-size', '12px')
         await self.page.locator('#live-draft').fill('Keep this draft')
         history = self.page.get_by_role('region', name='Conversation history')
         await self.page.get_by_role('button', name='Read', exact=True).click(trial=True)
