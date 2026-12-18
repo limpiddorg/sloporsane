@@ -10,6 +10,7 @@ COMMAND_DESCRIPTIONS = {
     "/model": "Choose the model, reasoning level and context limit. These preferences apply across sessions.",
     "/new": "Start a new conversation. Your current session remains available through /resume.",
     "/permissions": "Review and manage the permissions that control tool actions.",
+    "/subsessions": "Enable or disable subsessions and set the maximum delegation depth.",
     "/voice": "Download or select a local dictation model. Press F8 in a draft to record.",
     "/recap": "Request a recap of the conversation to help you pick up where you left off.",
     "/resume": "Browse saved sessions and reopen a previous conversation.",

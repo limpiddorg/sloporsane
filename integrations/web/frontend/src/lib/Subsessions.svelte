@@ -9,6 +9,7 @@
     summary: Payload; open: boolean; onchange: (open: boolean) => void; onread: (id: string) => void;
   } = $props();
   let delta = $state(0);
+  const names = $derived(new Map<string, string>(summary.items.map((row: Payload) => [row.id, row.name])));
   $effect(() => {
     delta = 0;
     if (!summary.running) return;
@@ -28,7 +29,8 @@
     {summary.items.length} {summary.items.length === 1 ? 'subsession' : 'subsessions'} • <span class="statistics">{metrics(summary)}</span>
   {/snippet}
   {#each summary.items as row (row.id)}
-    <div class="subsession"><span title={row.name}>{row.name}</span><span class="statistics">{metrics(row)}</span>
+    {@const label = row.parentId ? `${names.get(row.parentId)} › ${row.name}` : row.name}
+    <div class="subsession"><span title={label}>{label}</span><span class="statistics">{metrics(row)}</span>
       <Button variant="ghost" onclick={() => onread(row.id)}>Read</Button>
     </div>
   {/each}

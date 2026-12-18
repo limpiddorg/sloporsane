@@ -55,9 +55,12 @@ internal fun SubsessionDrawer(mode: String, summary: Record, read: (Pair<String,
         Muted("$count • ${metrics(summary)}")
     }
     if (expanded) Column(Modifier.fillMaxWidth().activityBody()) {
+        val names = remember(items) { items.associate { it.str("id") to it.str("name") } }
         items.forEach { item ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(item.str("name"), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                val parent = names[item.str("parentId")]
+                val label = if (parent == null) item.str("name") else "$parent › ${item.str("name")}"
+                Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 Muted(metrics(item))
                 TextButton(onClick = { read(turn to item.str("id")) }) { Text("Read") }
             }

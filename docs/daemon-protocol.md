@@ -655,10 +655,20 @@ the latest catalog. No SQLite schema change is needed. See [skills](skills.md).
 
 ## Subsessions
 
+`info.subsessions_enabled` (default `true`) and `info.max_subsession_depth`
+(positive integer, default `1`) are global `config.json` settings. Web and
+mobile Settings and the terminal's `/subsessions` send `subsessions.configure`
+with `enabled`, `max_depth` or both. `subsessions.configured` includes the
+updated `info`. Omitted fields are preserved, including depth while disabled.
+The daemon takes the current settings when starting or recovering a turn;
+changes do not interrupt a running tree.
+
 In Discussion the parent can call `create_subsession(name, message)`,
 `send_message_to_subsession(id, message)` and `read_subsession(id, last_messages)`.
 Creation and follow-up return an ID without blocking the parent. Up to eight
-delegates can work concurrently. Only the parent has these tools. Each delegate
+delegates can work concurrently **per parent**. Disabled means no such tools;
+otherwise each agent below the configured depth (principal at depth zero) has
+them, with read and follow-up scoped to its direct children. Each delegate
 has a separate conversation and uses the turn's workspace, model and permission
 policy. A follow-up requires an idle delegate. The parent receives replies
 between generations, not as Activity entries. Ending a generation without
@@ -670,7 +680,8 @@ does not affect execution.
 summary is optional on a history page's user record. `turn` is that user message
 ID, `messages` counts nonempty parent/assistant messages (not tools, reasoning
 or compaction), and `items` contains `id`, `name`, `messages`, `duration_ms`,
-`running` and `revision` per child. Advance running clocks from the received
+`running` and `revision` per child, across all levels. Nested items also include
+`parentId`, the direct parent's subsession ID. Advance running clocks from the received
 duration. The header's `duration_ms` measures the union of active intervals
 in the turn, not the sum of child durations. Do not mount an empty drawer.
 

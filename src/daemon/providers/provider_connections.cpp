@@ -102,6 +102,22 @@ ProviderSelection ProviderConnections::selection() const {
     return result;
 }
 
+SubsessionSettings ProviderConnections::subsessionSettings() const {
+    const auto data = readPrivateJson(config);
+    const auto depth = data.value("max_subsession_depth", nlohmann::json(1));
+    if (!depth.is_number_integer() || depth < 1)
+        throw std::invalid_argument("Maximum subsession depth must be a positive integer");
+    return {data.value("subsessions_enabled", true), depth.get<std::uint64_t>()};
+}
+
+void ProviderConnections::saveSubsessionSettings(std::optional<bool> enabled, std::optional<std::uint64_t> maxDepth) {
+    if (maxDepth == 0) throw std::invalid_argument("Maximum subsession depth must be a positive integer");
+    auto data = readPrivateJson(config);
+    if (enabled) data["subsessions_enabled"] = *enabled;
+    if (maxDepth) data["max_subsession_depth"] = *maxDepth;
+    writePrivateJson(config, data);
+}
+
 PermissionMode ProviderConnections::permissionMode() const {
     return parsePermissionMode(readPrivateJson(config).value("permission_mode", "ask"));
 }

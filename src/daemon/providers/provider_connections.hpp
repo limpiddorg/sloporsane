@@ -19,6 +19,12 @@ struct CustomProviderDefinition {
     CustomProviderApiType apiType;
 };
 
+struct SubsessionSettings {
+    bool enabled = true;
+    std::uint64_t maxDepth = 1;
+    std::uint64_t depth() const { return enabled ? maxDepth : 0; }
+};
+
 struct ProviderDescriptor {
     std::string id;
     bool connected;
@@ -64,6 +70,8 @@ public:
     void select(const ProviderSelection& selection);
     void setReasoning(const std::string& reasoning);
     PermissionMode permissionMode() const;
+    SubsessionSettings subsessionSettings() const;
+    void saveSubsessionSettings(std::optional<bool> enabled, std::optional<std::uint64_t> maxDepth);
     int permissionConfidence() const;
     void setPermissionMode(PermissionMode mode, std::optional<int> confidence = {});
     bool hasPermissionKey() const;

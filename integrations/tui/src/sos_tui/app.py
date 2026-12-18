@@ -74,7 +74,7 @@ from .terminal_identity import resolve_terminal_identity
 from .history_transfer import HistoryTransfer
 from .turn_navigation import TurnNavigation
 from .history_window import HistoryWindow
-from .subsessions import SubsessionReader
+from .subsessions import SubsessionReader, SubsessionSettings
 from .history_viewport import HistoryActivity, HistoryViewport, turn_outcome_widget
 from .permission_card import PermissionCard
 from .question_screen import QuestionScreen
@@ -664,7 +664,7 @@ class SosApp(App[None]):
         self.action_toggle_mode()
 
     def action_toggle_mode(self) -> None:
-        if isinstance(self.screen, DecisionModelScreen):
+        if isinstance(self.screen, (DecisionModelScreen, SubsessionSettings)):
             self.screen.focus_next()
             return
         if self.runtime_info.get("implementation_view"):
@@ -861,6 +861,9 @@ class SosApp(App[None]):
         self.active_info_bar().hide_confirmation("cancel")
 
     async def action_request_cancel(self) -> None:
+        if isinstance(self.screen, SubsessionSettings):
+            self.screen.dismiss()
+            return
         if isinstance(self.screen, SubsessionReader):
             self.screen.action_back()
             return
@@ -1575,6 +1578,12 @@ class SosApp(App[None]):
         if event.get("code") == "send_cooldown":
             self.block_send()
         self.update_agent_info(event.get("info", {}))
+        if isinstance(self.screen, SubsessionSettings) and self.screen.request_id and self.screen.request_id == event.get("requestId"):
+            if event["type"] == "subsessions.configured":
+                self.screen.dismiss()
+            else:
+                self.screen.fail(event.get("error", "Could not save subsession settings."))
+            return
         if self.reasoning_request and self.reasoning_request == event.get("requestId"):
             self.reasoning_request = None
             if event["type"] == "reasoning.listed":
@@ -2219,6 +2228,8 @@ class SosApp(App[None]):
                 self.worktree_screen.receive({"type": "request.failed", "error": "Daemon disconnected"})
             if self.permissions_screen is not None:
                 self.permissions_screen.fail("Daemon disconnected")
+            if isinstance(self.screen, SubsessionSettings):
+                self.screen.fail("Daemon disconnected")
             if not retry_remote:
                 self.append_chat("Connection error", str(error) or type(error).__name__, f"bold {SLOP_COLOR}")
             return retry_remote or (not remote and isinstance(error, OSError))
@@ -2451,6 +2462,13 @@ class SosApp(App[None]):
             self.set_status("Ready" if self.connected else "Disconnected")
 
     async def open_settings_command(self, command, entry):
+        if command == "/subsessions":
+            if "subsessions_enabled" not in self.runtime_info:
+                await self.show_input_error("Update the daemon to configure subsessions.")
+                return True
+            entry.text = ""
+            await self.push_screen(SubsessionSettings(self.runtime_info))
+            return True
         if command == "/voice":
             entry.text = ""
             await self.push_screen(VoiceScreen())

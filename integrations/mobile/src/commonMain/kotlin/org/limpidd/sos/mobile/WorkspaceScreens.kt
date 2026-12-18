@@ -246,7 +246,9 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             IconButton(onClick = { showing = true }, modifier = Modifier.semantics { contentDescription = "Settings" }) {
                 ChatIcon.Settings.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(21.dp))
             }
-            if (showing) SettingsSheet(state, { showing = false }, settings)
+            if (showing) SettingsSheet(state, { showing = false }, settings) { field, value ->
+                controller.ask("subsessions.configure", field to value)
+            }
         }
         DaemonSelector(state, controller, open && showDaemons, expandDaemons, connected)
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))

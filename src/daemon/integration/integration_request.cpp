@@ -218,6 +218,16 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
             if (request.terminalSessionId.size() > 256)
                 throw std::invalid_argument("Terminal session identity is too long");
         }
+    } else if (request.type == "subsessions.configure") {
+        if (json.contains("enabled")) request.subsessionsEnabled = json.at("enabled").get<bool>();
+        if (json.contains("max_depth")) {
+            const auto& depth = json.at("max_depth");
+            if (!depth.is_number_integer() || depth < 1)
+                throw std::invalid_argument("Maximum subsession depth must be a positive integer");
+            request.maxSubsessionDepth = depth.get<std::uint64_t>();
+        }
+        if (!request.subsessionsEnabled && !request.maxSubsessionDepth)
+            throw std::invalid_argument("Expected enabled or max_depth");
     } else if (request.type == "permissions.select") {
         request.permissionMode = parsePermissionMode(json.at("mode").get<std::string>());
         request.permissionKey = json.value("key", "");

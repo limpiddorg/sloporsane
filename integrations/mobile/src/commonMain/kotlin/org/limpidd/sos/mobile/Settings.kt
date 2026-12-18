@@ -6,7 +6,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -18,11 +20,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
 
 @Composable
-internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen) -> Unit) {
+internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen) -> Unit,
+                           configureSubsessions: suspend (String, Any) -> Record) {
     val voice = LocalMicrophone.current?.voice
     var showVoice by remember { mutableStateOf(false) }
     if (showVoice && voice != null) {
@@ -59,6 +64,7 @@ internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen)
             state.historyBusy -> "Loading conversation…"
             else -> "Open a conversation or start a new chat to access these settings."
         })
+        if ("subsessions_enabled" in state.info) SubsessionSettings(state, configureSubsessions)
         if (voice != null) SettingsGroup {
             val detail = when {
                 !voice.enabled -> "Dictation off"
@@ -68,6 +74,36 @@ internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen)
             SettingsRow("Voice", detail,
                 Modifier.fillMaxWidth().clickable(role = Role.Button) { showVoice = true })
         }
+    }
+}
+
+@Composable
+private fun SubsessionSettings(state: MobileState, configure: suspend (String, Any) -> Record) {
+    val enabled = state.info.flag("subsessions_enabled")
+    val saved = state.info.str("max_subsession_depth")
+    var depth by remember(state.endpoint, saved) { mutableStateOf(saved) }
+    val action = remember(state.endpoint) { LoadState<Record>() }
+    val scope = rememberCoroutineScope()
+    val available = state.sessionReady && !action.busy
+    fun save(field: String, value: Any) {
+        scope.launch { action.run { configure(field, value) } }
+    }
+    SettingsGroup {
+        SettingsRow("Subsessions", "Allow up to eight parallel tasks per agent from the next turn.",
+            Modifier.fillMaxWidth().toggleable(enabled, enabled = available, role = Role.Switch) { save("enabled", it) }) {
+            SettingsSwitch(enabled, available)
+        }
+        if (enabled) {
+            SettingsDivider()
+            val number = depth.toLongOrNull()?.takeIf { it > 0 }
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                OutlinedTextField(depth, { depth = it }, singleLine = true, enabled = available, isError = number == null,
+                    label = { Text("Maximum subsessions depth") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    supportingText = { Text(if (number == null) "Enter a positive integer." else "At 1, only the main agent can delegate.") })
+                if (depth != saved) TextButton(onClick = { number?.let { save("max_depth", it) } }, enabled = available && number != null) { Text("Save") }
+            }
+        }
+        Failure(action.error)
     }
 }
 

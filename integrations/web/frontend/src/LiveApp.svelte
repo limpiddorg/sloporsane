@@ -34,6 +34,7 @@
   import PacePicker from './lib/ui/PacePicker.svelte';
   import ResizablePanel from './lib/ui/ResizablePanel.svelte';
   import Choice from './lib/ui/Choice.svelte';
+  import SubsessionSettings from './lib/SubsessionSettings.svelte';
   import { confirmAction } from './lib/ui/confirmation.svelte';
   import { modal } from './lib/ui/overlays';
   import { resize } from './lib/ui/motion';
@@ -887,6 +888,9 @@
               <div class="settings-copy"><h4>Keyboard help</h4><p>Show shortcut hints at the bottom of this page. Shortcuts stay active when hidden.</p></div>
               <Choice kind="switch" label="Show keyboard shortcuts" bind:checked={showKeyboardHelp} />
             </div>
+            {#if settings && live.info.subsessions_enabled !== undefined}
+              <SubsessionSettings {connection} {ready} info={live.info} />
+            {/if}
             <div class="settings-row">
               <div class="settings-copy"><h4>MCP servers</h4><p>Connect external tools and control which are enabled.</p></div>
               <Button disabled={!ready} onclick={() => { settingsDialog.close(); feature = 'mcps'; }}>MCP servers<Icon name="chevronRight" size="sm" /></Button>

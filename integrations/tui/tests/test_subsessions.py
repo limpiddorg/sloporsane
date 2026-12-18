@@ -4,10 +4,38 @@ from unittest.mock import AsyncMock, patch
 from sos_tui.app import SosApp
 from sos_tui.history_viewport import HistoryViewport
 from sos_tui.message_input import MessageInput
-from sos_tui.subsessions import SubsessionDrawer, SubsessionReader
+from sos_tui.subsessions import SubsessionDrawer, SubsessionReader, SubsessionSettings
 
 
 class SubsessionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_toggle_hides_depth_without_discarding_it(self):
+        app = SosApp()
+        with patch.object(app, 'listen'), patch.object(app.client, 'send', AsyncMock()) as send:
+            async with app.run_test(size=(90, 30)) as pilot:
+                app.connected = True
+                app.runtime_info.update(subsessions_enabled=True, max_subsession_depth=1)
+                await app.open_settings_command('/subsessions', app.query_one(MessageInput))
+                await pilot.pause()
+                screen = app.screen
+                self.assertIsInstance(screen, SubsessionSettings)
+                screen.depth.value = '0'
+                await pilot.click('SubsessionSettings Button')
+                send.assert_not_awaited()
+                screen.depth.value = '42'
+                await pilot.click(screen.toggle)
+                self.assertFalse(screen.query_one('#depth-row').display)
+                await pilot.click(screen.toggle)
+                self.assertTrue(screen.query_one('#depth-row').display)
+                screen.depth.focus()
+                await pilot.press('enter')
+                self.assertEqual(send.call_args.args[0], {'type': 'subsessions.configure', 'requestId': screen.request_id,
+                                                         'enabled': True, 'max_depth': 42})
+                app.handle_event({'type': 'subsessions.configured', 'requestId': screen.request_id,
+                                  'info': {'subsessions_enabled': True, 'max_subsession_depth': 42}})
+                await pilot.pause()
+                self.assertIsNot(app.screen, screen)
+                self.assertEqual(app.runtime_info['max_subsession_depth'], 42)
+
     async def test_live_read_and_back_do_not_change_parent(self):
         app = SosApp()
         prompt = {'role': 'user', 'id': 'sub_1_0_parent', 'content': [{'type': 'text', 'text': 'Find it'}]}
