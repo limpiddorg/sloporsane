@@ -19,6 +19,9 @@ set(DAEMON_TRANSPORT_SOURCES
 )
 
 set(DAEMON_SESSION_SOURCES
+    walkthrough/walkthrough.hpp
+    walkthrough/activity.cpp
+    walkthrough/walkthrough.cpp
     session/agent_worktree.hpp
     session/agent_worktree.cpp
     session/worktree_listing.hpp
@@ -75,6 +78,8 @@ set(DAEMON_SESSION_SOURCES
     session/btw_conversation.cpp
     session/subsessions.hpp
     session/subsessions.cpp
+    session/subsession_report.hpp
+    session/subsession_report.cpp
     integration/integration_btw.cpp
     providers/provider_selection.hpp
     providers/provider_connection.hpp
@@ -125,11 +130,15 @@ set(DAEMON_SESSION_SOURCES
     session/session_registry.hpp
     session/session_registry.cpp
     integration/integration.hpp
+    integration/reply_push.hpp
+    integration/reply_push.cpp
     integration/integration_peer.hpp
     integration/question_state.hpp
     integration/integration.cpp
     integration/integration_implementation.cpp
     integration/integration_revision.cpp
     integration/integration_workspace.cpp
+    integration/worktree_deletion.cpp
     integration/integration_recap.cpp
+    integration/integration_walkthrough.cpp
 )

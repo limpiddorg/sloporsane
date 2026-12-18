@@ -2,6 +2,7 @@
 #define SOS_INTEGRATION_HPP
 
 #include "../session/session_registry.hpp"
+#include "../walkthrough/walkthrough.hpp"
 #include "../session/session_title.hpp"
 #include "../transport/connection_socket.hpp"
 #include "integration_peer.hpp"
@@ -12,6 +13,7 @@
 #include "../mcp/management.hpp"
 #include "../mcp/oauth.hpp"
 #include "question_state.hpp"
+#include "reply_push.hpp"
 #include "../session/implementation_run.hpp"
 #include <asio/io_context.hpp>
 #include <asio/steady_timer.hpp>
@@ -32,6 +34,7 @@ struct IntegrationRequest {
     std::string text;
     std::string previousQueueId;
     std::string afterRequestId;
+    std::optional<ReplyPush> replyPush;
     bool interpretCommands = true;
     bool saneRequest = false;
     bool implementationRequest = false;
@@ -47,7 +50,11 @@ struct IntegrationRequest {
     bool historyAll = false;
     bool implementationSummaries = false;
     bool watchSessions = false;
+    std::vector<std::string> tags;
+    bool pinned = false;
+    bool pinIfUnset = false;
     bool stopRunning = false;
+    bool ephemeral = false;
     std::string knownCatalogVersion;
     std::string integrationKind = "unknown";
     std::uint64_t detailGeneration = 0;
@@ -62,6 +69,13 @@ struct IntegrationRequest {
     std::string branchId;
     std::string objectiveId;
     std::string worktreeName, worktreePath;
+    std::vector<std::string> worktreePaths;
+    std::string confirmation;
+    bool acceptLoss = false;
+    bool deleteSessions = false;
+    bool progressiveSizes = false;
+    std::string sizeScan;
+    walkthrough::Request walkthrough;
     std::vector<Image> images;
     bool hasImages = false;
     std::string workspace;
@@ -105,7 +119,8 @@ public:
         SessionTitleGenerator titleGenerator, ReasoningEffortsLoader reasoningEffortsLoader = {},
         IntegrationHealthSettings health = {}, std::shared_ptr<ProviderConnections> providers = {},
         CompactionService::ProviderFactory summaryProvider = {}, BtwProviderFactory btwProvider = {},
-        std::shared_ptr<mcp::Connections> mcps = {}, std::filesystem::path remoteWorkspace = {});
+        std::shared_ptr<mcp::Connections> mcps = {}, std::filesystem::path remoteWorkspace = {},
+        std::function<void(ReplyPush)> notifyReply = ReplyPush::schedule);
     asio::awaitable<void> run(std::optional<SessionRegistry::InterruptedTurn> recovery = {});
     ~Integration();
     void close(bool restarting = false);
@@ -117,6 +132,8 @@ public:
 private:
     struct Disconnected {};
     struct SessionsChanged {};
+    struct WorkspaceChanged { bool reset; };
+    struct WorktreeReply { std::weak_ptr<IntegrationPeer> source; nlohmann::json reply; };
     struct Reattach { std::weak_ptr<IntegrationPeer> source; IntegrationRequest request; bool live; };
     struct Ping { std::weak_ptr<IntegrationPeer> source; };
     struct McpRestored { std::vector<std::string> errors; bool hasServers = false; };
@@ -138,13 +155,20 @@ private:
         nlohmann::json arguments;
         std::shared_ptr<std::promise<nlohmann::json>> result;
     };
-    using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach>;
+    using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, WorkspaceChanged, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, WorktreeReply>;
+    bool dispatching = false;
+    asio::awaitable<nlohmann::json> workspaceBrowser(const IntegrationRequest& request);
+    void readWorktrees(const IntegrationRequest& request);
+    asio::awaitable<nlohmann::json> listWorktrees(std::filesystem::path source);
+    asio::awaitable<nlohmann::json> manageDeletion(IntegrationRequest request, std::shared_ptr<IntegrationPeer> sender);
+    asio::awaitable<nlohmann::json> removeWorktrees(std::filesystem::path primary, nlohmann::json targets);
+    asio::awaitable<void> collectImpact(nlohmann::json& plan, const std::vector<std::string>& paths) const;
     asio::awaitable<nlohmann::json> handleWorkspace(const WorkspaceRequest& request);
     asio::awaitable<nlohmann::json> workspaceFile(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> autoPlan(const IntegrationRequest& request);
     asio::awaitable<void> finishAutoPlan(const AgentEvent& event);
     void acceptImplementationPlan(const std::string& pace);
-    void annotateWorktrees(nlohmann::json& entries, const std::filesystem::path& current) const;
+    asio::awaitable<void> annotateWorktrees(nlohmann::json& entries, const std::filesystem::path& current) const;
     asio::awaitable<nlohmann::json> deleteWorktree(const std::filesystem::path& source, const std::filesystem::path& target);
     std::filesystem::path pendingWorkspace;
     std::filesystem::path idleWorkspace;
@@ -169,6 +193,8 @@ private:
     void cancelClientOperations();
     void prepareRequest(IntegrationRequest& request);
     std::optional<IntegrationRequest> queuedMessage;
+    std::function<void(ReplyPush)> notifyReply;
+    std::optional<ReplyPush> turnReplyPush;
     std::string turnRequestId;
     bool turnCompleted = false;
     asio::awaitable<void> finishQueuedMessage(nlohmann::json& reply, bool success);
@@ -236,6 +262,7 @@ private:
     asio::awaitable<ImageSupport> loadImageSupport();
     asio::awaitable<nlohmann::json> compactSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> recapSession(const IntegrationRequest& request);
+    asio::awaitable<nlohmann::json> handleWalkthrough(const IntegrationRequest& request);
     asio::awaitable<std::optional<CompactionResult>> generateCompaction(const SessionInfo& info, const std::string& requestId);
     SessionInfo makeSessionInfo(const IntegrationRequest& request);
     asio::awaitable<bool> createSession(SessionInfo info, const std::string& text);
@@ -244,7 +271,7 @@ private:
         std::chrono::steady_clock::time_point startedAt) const;
     bool consumePreparationCancellation();
     void requireIdleSession() const;
-    asio::awaitable<void> stopExecution();
+    asio::awaitable<void> stopExecution(bool drainBtw = false);
     void saveSession();
     nlohmann::json listSessions(const IntegrationPeer& destination) const;
     void detachSession();
@@ -256,6 +283,7 @@ private:
     std::shared_ptr<IntegrationPeer> peer; // Current request's destination, never replaced during a suspended write.
     std::weak_ptr<IntegrationPeer> permissionOwner;
     std::shared_ptr<SessionRegistry::Attachment> attachment;
+    bool temporaryDraft = false;
     std::weak_ptr<IntegrationPeer> providerAuthOwner, mcpAuthOwner;
     bool sessionsChangedQueued = false;
     bool sessionCatalogChanged = false;

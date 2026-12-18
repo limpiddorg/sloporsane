@@ -25,7 +25,7 @@ class SubsessionToggle(ActivityToggle):
         summary = drawer.summary
         count = len(summary['items'])
         spinner = f" {self.spinner}" if summary['running'] else ''
-        return Text(f"{'▾' if self.expanded else '▸'}{spinner} {count} {'subsession' if count == 1 else 'subsessions'}"
+        return Text(f"{'▾' if self.expanded else '▸'} Subsessions{spinner} • {count} {'subsession' if count == 1 else 'subsessions'}"
                     f" • {metrics(summary, drawer.delta())}", no_wrap=True, overflow='ellipsis')
 
 
@@ -33,7 +33,7 @@ class SubsessionDrawer(Vertical):
     DEFAULT_CSS = """
     SubsessionDrawer, SubsessionDrawer > Vertical { height: auto; }
     SubsessionDrawer > SubsessionToggle { height: 1; margin: 0 1 0 3; color: $muted; pointer: pointer; }
-    SubsessionDrawer Horizontal { height: 1; padding: 0 1 0 5; }
+    SubsessionDrawer Horizontal { height: 1; padding: 0 1 0 7; }
     SubsessionDrawer .sub-name { width: 1fr; height: 1; }
     SubsessionDrawer .sub-metrics { width: auto; margin: 0 1; color: $muted; }
     """
@@ -83,7 +83,8 @@ class SubsessionDrawer(Vertical):
         self.toggle.refresh()
         if self.body.display:
             for item in self.summary['items']:
-                self.rows[item['id']].update(metrics(item, delta))
+                spinner = f'{self.toggle.spinner} ' if item['running'] else ''
+                self.rows[item['id']].update(Text(f'{spinner}• {metrics(item, delta)}'))
 
     def on_activity_toggle_toggled(self, event):
         event.stop()
@@ -97,30 +98,38 @@ class SubsessionDrawer(Vertical):
 
 
 class SubsessionReader(ModalScreen):
+    """Full-screen history. Isolate parent key bindings, including cancel and send."""
     BINDINGS = [('escape', 'back', 'Back')]
     DEFAULT_CSS = """
-    SubsessionReader { background: $background; padding: 1; }
-    SubsessionReader > Horizontal { height: 2; }
-    SubsessionReader > Horizontal Static { margin-left: 2; height: 1; width: 1fr; }
-    SubsessionReader > ImplementationReviewChat { height: 1fr; }
+    SubsessionReader { background: $background; }
+    SubsessionReader > Horizontal { height: 1; padding: 0 1; }
+    SubsessionReader > Horizontal Static { margin-left: 2; height: 1; width: 1fr; text-style: bold; }
+    SubsessionReader > .running { height: 1; text-align: right; padding-right: 1; color: $muted; }
     """
 
     def __init__(self, window, send, turn, item):
         super().__init__()
         self.window, self.send = window, send
         self.turn, self.item = turn, item
-        self.chat = ImplementationReviewChat(subsession=True)
-        self.back = CompactActionButton('Back')
+        self.chat = ImplementationReviewChat(subsession=True, classes='conversation-history')
+        self.back = CompactActionButton('← Back')
+        self.spinner = Static('', classes='running', markup=False)
         self.notice = Static('Loading…', markup=False)
         self.loading = False
 
     def compose(self):
-        yield Horizontal(self.back, Static(Text(self.item['name'])))
+        yield Horizontal(self.back, Static(Text(self.item['name'], no_wrap=True, overflow='ellipsis')))
         yield self.notice
         yield self.chat
+        yield self.spinner
 
     def on_mount(self):
+        self.timer = self.set_interval(.2, self.tick, pause=True)
         self.request_load()
+
+    def tick(self):
+        frames = ActivityToggle.SPINNER_FRAMES
+        self.spinner.update(frames[int(monotonic() * 5) % len(frames)])
 
     def sync(self, summary):
         if summary['turn'] != self.turn:
@@ -131,6 +140,13 @@ class SubsessionReader(ModalScreen):
             self.request_load()
 
     def request_load(self):
+        self.spinner.display = self.item['running']
+        if self.spinner.display:
+            self.chat.started_at = monotonic() - self.item['duration_ms'] / 1000
+            self.tick()
+            self.timer.resume()
+        else:
+            self.timer.pause()
         if not self.loading:
             self.loading = True
             self.load()

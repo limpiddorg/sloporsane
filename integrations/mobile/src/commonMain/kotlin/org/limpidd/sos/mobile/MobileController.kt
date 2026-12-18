@@ -4,11 +4,13 @@ import io.ktor.client.HttpClient
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.random.Random
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
 internal class MobileController(
@@ -35,6 +37,28 @@ internal class MobileController(
     private var pageRequest: String? = null
     private val laterMessages = mutableListOf<Record>()
     private var sendId: String? = null
+    private var pendingReference = ""
+    val notificationTap = MutableStateFlow<ReplyTarget?>(null)
+
+    fun viewing(target: ReplyTarget) = foreground && discussionVisible && s.sessionReady && s.latest &&
+        s.endpoint == target.endpoint && s.sessionId == target.session
+
+    fun openReply(target: ReplyTarget) = task {
+        // A cold start may already be restoring a different saved profile.
+        connectionCandidate?.join()
+        val profile = s.endpoints.saved.find { it.id == target.endpoint } ?: return@task
+        fun navigate() = task {
+            val ready = withTimeoutOrNull(30_000) {
+                state.first { it.endpoint == target.endpoint && it.connected && !it.historyBusy && !it.restoring }
+            }
+            require(ready != null) { "Could not open the reply. Try reconnecting." }
+            if (target.session.isBlank()) error("The connection closed before the conversation was identified. Open it from the drawer.")
+            else if (s.sessionId != target.session) attach(target.session)
+            else if (!s.latest) loadPage("latest", clean = true)
+        }
+        if (s.endpoint == target.endpoint && (s.connected || s.connecting)) navigate()
+        else select(profile) { navigate() }
+    }
     private var preparingSession = ""
     private var auxiliaryId: String? = null
     private var foreground = true
@@ -164,7 +188,7 @@ internal class MobileController(
                 try {
                     val previous = s.endpoints.saved.find { it.id == id }
                     val saved = profile.copy(pins = previous?.pins.orEmpty(), lastSession = previous?.lastSession.orEmpty(),
-                        tags = previous?.tags.orEmpty())
+                        legacyTags = previous?.legacyTags.orEmpty())
                     val config = Endpoints(id, s.endpoints.saved.filterNot { it.id == id } + saved)
                     val original = if (target.changed) storage.token(id) else null
                     if (target.changed) storage.saveToken(id, target.access.encode())
@@ -194,6 +218,7 @@ internal class MobileController(
                     } else update { it.copy(endpoints = config) }
                     accepted = true
                     worker = scope.launch { runConnection(target, candidate, info) }
+                    if (previous == null) storage.push?.profileAdded()
                     if (pairing && original != null) scope.launch { revokeDevice(profile, DaemonAccess.deviceKey(original)) }
                     onConnected()
                 } finally {
@@ -214,16 +239,30 @@ internal class MobileController(
         if (revoked != true) update { it.copy(notice = "Could not confirm device removal. Check the SOS Mobile keys in the portal.") }
     }
 
-    fun setPinned(endpoint: String, id: String, pinned: Boolean) = updateProfile(endpoint) {
-        it.copy(pins = if (pinned) it.pins + id else it.pins - id)
+    suspend fun setPinned(endpoint: String, id: String, pinned: Boolean, ifUnset: Boolean = false) {
+        check(s.endpoint == endpoint) { "Daemon changed. Try again." }
+        ask("session.set_pinned", "sessionId" to id, "pinned" to pinned, "ifUnset" to ifUnset)
+        if (s.endpoints.saved.any { it.id == endpoint && id in it.pins }) {
+            updateProfile(endpoint) { it.copy(pins = it.pins - id) }.join()
+        }
     }
 
-    fun setTags(endpoint: String, id: String, tags: Set<String>) = updateProfile(endpoint) {
-        it.copy(tags = if (tags.isEmpty()) it.tags - id else it.tags + (id to tags))
+    suspend fun setTags(endpoint: String, id: String, tags: Set<String>) {
+        check(s.endpoint == endpoint) { "Daemon changed. Try again." }
+        ask("session.set_tags", "sessionId" to id, "tags" to tags)
+        if (s.endpoints.saved.any { it.id == endpoint && id in it.legacyTags }) {
+            updateProfile(endpoint) { it.copy(legacyTags = it.legacyTags - id) }
+        }
+    }
+
+    suspend fun addTags(endpoint: String, id: String, tags: Set<String>) {
+        check(s.endpoint == endpoint) { "Daemon changed. Try again." }
+        // Unlike an individual Save this does not accept or discard local drafts.
+        ask("session.add_tags", "sessionId" to id, "tags" to tags)
     }
 
     fun forgetConversation(endpoint: String, id: String) = updateProfile(endpoint) {
-        it.copy(pins = it.pins - id, tags = it.tags - id)
+        it.copy(pins = it.pins - id, legacyTags = it.legacyTags - id)
     }
 
     private fun updateProfile(endpoint: String, change: (Endpoint) -> Endpoint) = task {
@@ -295,6 +334,7 @@ internal class MobileController(
                 preparingSession = ""
                 mutable.value = MobileState(config)
             } else update { it.copy(endpoints = config) }
+            storage.push?.disable(remove)
             revokeDevice(profile, device)
         }
     }
@@ -610,15 +650,20 @@ internal class MobileController(
         when (kind) {
             "session.listed", "sessions.changed" -> update {
                 val activity = event.obj("activity")
+                val received = TimeSource.Monotonic.markNow()
+                val expiries = activity.keys.mapNotNull { id ->
+                    activity.obj(id).long("expiresInMs")?.let { id to (received + it.milliseconds) }
+                }.toMap()
                 if (kind == "sessions.changed" && event.flag("catalogChanged")) {
-                    it.copy(sessionActivity = activity, catalogRevision = it.catalogRevision + 1,
+                    it.copy(sessionActivity = activity, sessionExpiries = expiries, catalogRevision = it.catalogRevision + 1,
                         catalogUpdate = event.takeIf { it["sessions"] is JsonArray })
-                } else it.copy(sessionActivity = activity)
+                } else it.copy(sessionActivity = activity, sessionExpiries = expiries)
             }
             "session.renamed" -> if (event.str("sessionId") == s.sessionId) update {
                 it.copy(session = JsonObject(it.session + obj("title" to event.str("title"))))
             }
             "session.created", "message.accepted" -> if (id == sendId || replies[id]?.kind == "implementation.auto_plan") {
+                if (id == sendId) bindReply(event.obj("session").str("id"))
                 sendId = null
                 preparingSession = ""
                 updateSession { it.copy(session = event.obj("session"), unconfirmed = null, work = Work.RUNNING) }
@@ -628,14 +673,18 @@ internal class MobileController(
             }
             "execution.preparing" -> {
                 // A first turn can have a session ID before its input is accepted.
-                if (id == sendId && s.sessionId.isEmpty()) preparingSession = event.str("sessionId")
+                if (id == sendId && s.sessionId.isEmpty()) {
+                    preparingSession = event.str("sessionId")
+                    bindReply(preparingSession)
+                }
                 update { it.copy(work = Work.PREPARING) }
             }
             "harness.message_arrived", "provider.message_arrived" -> append(event.items("messages"))
             "subsessions.updated" -> if (event.str("sessionId") == s.sessionId) update { state ->
                 val summary = event.obj("subsessions")
                 state.copy(records = state.records.map { record ->
-                    if (record.str("role") == "user" && record.str("id") == summary.str("turn"))
+                    if (record.obj("subsessions").str("turn") == summary.str("turn") ||
+                        record.str("role") == "user" && record.str("id") == summary.str("turn"))
                         JsonObject(record + ("subsessions" to summary)) else record
                 })
             }
@@ -756,6 +805,13 @@ internal class MobileController(
         task { sendDraft(draft, consumeDraft = true) }
     }
 
+    private fun bindReply(session: String) {
+        if (pendingReference.isNotEmpty() && session.isNotBlank()) {
+            runCatching { storage.push?.bind(pendingReference, ReplyTarget(s.endpoint, session)) }
+            pendingReference = ""
+        }
+    }
+
     private suspend fun sendDraft(draft: Draft, consumeDraft: Boolean = false, plan: Boolean = false, fromQueue: Boolean = false) {
         val skills = try {
             require(s.canCompose && !s.busy) { "Wait for the current work to finish." }
@@ -782,6 +838,11 @@ internal class MobileController(
             if (plan) fields += "implementation_request" to true
             if (skills.isNotEmpty()) fields += "skills" to skills
             if (draft.images.isNotEmpty()) fields += "images" to draft.images.map { it.payload() }
+            pendingReference = ""
+            if (!plan) runCatching { storage.push?.prepare(ReplyTarget(s.endpoint, s.sessionId)) }.getOrNull()?.let {
+                fields += "replyPush" to it
+                if (s.sessionId.isEmpty()) pendingReference = it.str("reference")
+            }
             transmit(request, "message.send", fields.toTypedArray())
         } catch (e: Exception) {
             if (sendId == request) {
@@ -964,14 +1025,17 @@ internal class MobileController(
         }
     }
 
-    suspend fun freshSession() {
+    suspend fun freshSession(temporary: Boolean = false) {
         require(s.canStartNew) { "Cannot start a new chat in the current state." }
-        resetSession()
+        require(!temporary || s.info.flag("temporary_chats")) { "This daemon does not support temporary chats." }
+        resetSession(temporary)
     }
 
-    private suspend fun resetSession() {
+    private suspend fun resetSession(temporary: Boolean = false) {
         update { it.copy(historyBusy = true) }
-        try { ask("session.new") } finally { update { it.copy(historyBusy = false) } }
+        try {
+            if (temporary) ask("session.new", "ephemeral" to true) else ask("session.new")
+        } finally { update { it.copy(historyBusy = false) } }
     }
 
     suspend fun deleteSession(endpoint: String, id: String) {

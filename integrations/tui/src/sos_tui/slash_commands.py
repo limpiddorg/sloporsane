@@ -2,6 +2,7 @@
 
 COMMAND_DESCRIPTIONS = {
     "/worktree": "Switch this conversation to a Git worktree, or create one from committed HEAD.",
+    "/walkthrough": "Generate, update or open an illustrated explanation of Git changes.",
     "/mcps": "Add and manage MCP servers, trust, connections and credentials.",
     "/btw": "Ask a side question without interrupting the main conversation.",
     "/compact": "Summarize the conversation to free up model context. The visible chat history is kept.",

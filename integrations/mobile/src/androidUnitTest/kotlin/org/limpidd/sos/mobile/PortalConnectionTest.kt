@@ -96,7 +96,6 @@ class PortalConnectionTest {
             assertContains(issue, "expires_in=30")
             assertContains(issue, "csrf=test-csrf")
 
-            controller.setPinned(profile.id, "portal-pin", true).join()
             controller.disconnect().join()
             val saved = Endpoints.load(storage).saved.last()
             val reconnected = CompletableDeferred<Unit>()
@@ -116,7 +115,7 @@ class PortalConnectionTest {
             assertNull(refresh.getHeader("Cookie"))
             assertEquals(nextKey, calls.last())
             assertEquals(nextKey, DaemonAccess.load(storage, profile).token)
-            assertEquals(profile.copy(pins = setOf("portal-pin")), Endpoints.load(storage).saved.last())
+            assertEquals(profile, Endpoints.load(storage).saved.last())
             enqueue(MockResponse().setResponseCode(204))
             controller.disconnect(remove = profile.id).join()
             assertEquals("/api/mobile/revoke", takeRequest().path)

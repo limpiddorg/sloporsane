@@ -1,0 +1,206 @@
+package org.limpidd.sos.mobile
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import com.google.android.gms.tasks.Tasks
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private val registrationLock = Mutex()
+internal const val ReplyChannel = "replies"
+private const val PromptShown = "prompt-shown"
+internal enum class ReplyPermission { Ask, On, Off }
+
+internal fun replyPermission(asked: Boolean, runtimePermission: Boolean, appEnabled: Boolean, channelEnabled: Boolean?) = when {
+    !asked && channelEnabled == null && !(runtimePermission && appEnabled) -> ReplyPermission.Ask
+    appEnabled && channelEnabled != false -> ReplyPermission.On
+    else -> ReplyPermission.Off
+}
+
+private val relay by lazy {
+    OkHttpClient.Builder().followRedirects(false).callTimeout(8, TimeUnit.SECONDS).build()
+}
+private fun randomKey() = ByteArray(32).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+
+// The service and activity have different AndroidStorage instances.
+// Listen before POST: FCM can beat the HTTP response back to the phone.
+internal object PushVerification {
+    private val pending = ConcurrentHashMap<String, CompletableDeferred<String>>()
+
+    fun receive(nonce: String, challenge: String) {
+        if (validToken(challenge)) pending[nonce]?.complete(challenge)
+    }
+
+    suspend fun register(keys: Record, token: String, create: Boolean, post: (Record) -> Int) {
+        val nonce = randomKey()
+        val body = JsonObject(keys + obj("token" to token, "nonce" to nonce, "create" to create))
+        val reply = CompletableDeferred<String>()
+        pending[nonce] = reply
+        try {
+            val status = post(body)
+            if (!create && status == 204) return
+            check(status == 202)
+            val proof = withTimeoutOrNull(30_000) { reply.await() } ?: error("Verification timed out")
+            check(post(JsonObject(body + obj("proof" to proof))) == 204)
+        } finally {
+            pending.remove(nonce)
+        }
+    }
+}
+
+internal class AndroidPush(private val context: Context, private val storage: MobileStorage) : ReplyPush {
+    private val routes = context.getSharedPreferences("reply-routes", Context.MODE_PRIVATE)
+    private val prompt = context.getSharedPreferences("reply-permission", Context.MODE_PRIVATE)
+    private val manager = context.getSystemService(NotificationManager::class.java)
+    private fun keys(endpoint: String) = storage.token("push:$endpoint")?.let { Json.parseToJsonElement(it).jsonObject }
+    private fun configured() = FirebaseApp.getApps(context).any { it.name == FirebaseApp.DEFAULT_APP_NAME }
+
+    private fun permission() = replyPermission(prompt.getBoolean(PromptShown, false), Build.VERSION.SDK_INT >= 33,
+        manager.areNotificationsEnabled(), manager.getNotificationChannel(ReplyChannel)?.let { it.importance != NotificationManager.IMPORTANCE_NONE })
+
+    fun allowed() = configured() && permission() == ReplyPermission.On
+
+    override fun prepare(target: ReplyTarget): Record? {
+        if (!allowed()) return null
+        val keys = keys(target.endpoint) ?: return null
+        val reference = randomKey()
+        bind(reference, target)
+        return obj("reference" to reference, "delivery" to keys.str("delivery"))
+    }
+
+    // First messages get a session ID only once the daemon starts the turn.
+    override fun bind(reference: String, target: ReplyTarget) {
+        val now = System.currentTimeMillis()
+        val editor = routes.edit()
+        for (old in routes.all.keys) if (route(old, now) == null) editor.remove(old)
+        val route = obj("endpoint" to target.endpoint, "session" to target.session, "expires" to now + 86_400_000L)
+        editor.putString(reference, route.toString()).apply()
+    }
+
+    private fun route(reference: String, now: Long): Record? {
+        val value = routes.getString(reference, null) ?: return null
+        return Json.parseToJsonElement(value).jsonObject.takeIf { it.str("expires").toLong() > now }
+    }
+
+    fun target(reference: String): ReplyTarget? {
+        if (!validToken(reference)) return null
+        val route = route(reference, System.currentTimeMillis()) ?: return null
+        val endpoint = route.str("endpoint")
+        if (keys(endpoint) == null || Endpoints.load(storage).saved.none { it.id == endpoint }) return null
+        return ReplyTarget(endpoint, route.str("session"))
+    }
+
+    private suspend fun register(keys: Record, token: String, create: Boolean = false) =
+        PushVerification.register(keys, token, create) { request(keys.str("management"), it) }
+
+    private fun request(bearer: String, body: Record? = null): Int {
+        val request = Request.Builder().url("https://push.limpidd.com/v1/registrations")
+            .header("Authorization", "Bearer $bearer")
+        if (body == null) request.delete() else request.post(body.toString().toRequestBody("application/json".toMediaType()))
+        return relay.newCall(request.build()).execute().use { it.code }
+    }
+
+    private fun currentToken() = Tasks.await(FirebaseMessaging.getInstance().token, 15, TimeUnit.SECONDS)
+
+    override fun profileAdded() = refresh()
+
+    fun refresh(token: String? = null) {
+        if (!configured() || !prompt.getBoolean(PromptShown, false)) return
+        background.launch {
+            // Permission callbacks, resume, pairing and FCM token rotation can overlap.
+            registrationLock.withLock {
+                val profiles = Endpoints.load(storage).saved
+                if (profiles.isEmpty()) return@launch
+                if (!allowed()) {
+                    profiles.forEach { runCatching { disable(it.id) } }
+                    return@launch
+                }
+                val current = token ?: runCatching { currentToken() }.getOrNull() ?: return@launch
+                for (profile in profiles) runCatching { sync(profile.id, current) }
+            }
+        }
+    }
+
+    private suspend fun sync(endpoint: String, token: String) {
+        if (!allowed()) return
+        val existing = keys(endpoint)
+        if (existing != null) return register(existing, token)
+        val fresh = obj("delivery" to randomKey(), "management" to randomKey())
+        register(fresh, token, create = true)
+        // A profile may have been removed while the silent challenge was in flight.
+        withContext(Dispatchers.Main) {
+            if (allowed() && Endpoints.load(storage).saved.any { it.id == endpoint }) {
+                storage.saveToken("push:$endpoint", fresh.toString())
+            } else background.launch { runCatching { request(fresh.str("management")) } }
+        }
+    }
+
+    override fun disable(endpoint: String) {
+        val keys = keys(endpoint) ?: return
+        storage.saveToken("push:$endpoint", null)
+        val editor = routes.edit()
+        for (ref in routes.all.keys) if (route(ref, System.currentTimeMillis())?.str("endpoint") == endpoint) {
+            manager.cancel(ref, 1)
+            editor.remove(ref)
+        }
+        editor.apply()
+        background.launch { runCatching { request(keys.str("management")) } }
+    }
+
+    @Composable
+    fun FirstLaunch() {
+        if (!configured()) return
+        val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
+        var first by remember { mutableStateOf(!prompt.getBoolean(PromptShown, false)) }
+        if (!first) return
+        val runtimePermission = Build.VERSION.SDK_INT >= 33
+        fun finish(accept: Boolean) {
+            // Android 8–12 have no runtime permission. A refusal starts the channel
+            // muted; only Android settings control its importance thereafter.
+            val importance = if (!runtimePermission && !accept) NotificationManager.IMPORTANCE_NONE
+                else NotificationManager.IMPORTANCE_DEFAULT
+            if (manager.getNotificationChannel(ReplyChannel) == null) {
+                manager.createNotificationChannel(NotificationChannel(ReplyChannel, "Replies", importance))
+            }
+            prompt.edit().putBoolean(PromptShown, true).apply()
+            first = false
+            if (accept && runtimePermission && !manager.areNotificationsEnabled()) {
+                launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else refresh()
+        }
+        // Preserve the system choice on upgrades from the per-profile UI.
+        if (permission() != ReplyPermission.Ask) {
+            LaunchedEffect(Unit) { finish(false) }
+            return
+        }
+        SosTheme {
+            SettingsDialog("Reply notifications", { finish(false) }, text = {
+                Text("Would you like to be notified when a reply to a message you sent from this phone is ready?")
+            }, confirmButton = {
+                TextButton(onClick = { finish(true) }) { Text("Yes") }
+            }, dismissButton = { TextButton(onClick = { finish(false) }) { Text("No") } })
+        }
+    }
+}

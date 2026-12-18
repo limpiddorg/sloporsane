@@ -1,4 +1,5 @@
 #include <daemon/session/agent_worktree.hpp>
+#include <daemon/walkthrough/walkthrough.hpp>
 #include <daemon/session/worktree_listing.hpp>
 #include <daemon/session/implementation_worktree.hpp>
 #include <daemon/session/session_journal.hpp>
@@ -47,6 +48,145 @@ protected:
         return {std::istreambuf_iterator<char>(stream), {}};
     }
 };
+
+TEST_F(AgentWorktreeTest, WalkthroughBrowsesCurrentHistoryAndConfirmsTheActualTree) {
+    using namespace walkthrough;
+    const auto sessions = directory / "sessions";
+    fs::create_directories(sessions);
+    const auto base = git(repo, {"rev-parse", "HEAD"}).substr(0,40);
+    git(repo, {"checkout", "-b", "other"});
+    git(repo, {"commit", "--allow-empty", "-m", "Other branch"});
+    const auto other = git(repo, {"rev-parse", "HEAD"}).substr(0,40);
+    git(repo, {"checkout", "-b", "feature", base});
+    for (int i = 0; i < 29; ++i) git(repo, {"commit", "--allow-empty", "-m", "Step " + std::to_string(i)});
+    fs_tools::writeText(repo / "file", "new\n");
+    git(repo, {"commit", "-am", "Fix [search]"});
+    fs_tools::writeText(repo / "extra", "local\n");
+    const auto history = run(sessions, repo, {"history"}, {});
+    ASSERT_EQ(history.at("commits").size(), 30);
+    EXPECT_EQ(history["commits"][0]["subject"], "Fix [search]");
+    EXPECT_EQ(history["commits"][0]["hash"], history["head"]);
+    EXPECT_EQ(history["more"], true);
+    Request older{"history", {}, history.at("head").get<std::string>()};
+    older.offset = 30;
+    const auto page = run(sessions, repo, older, {});
+    EXPECT_EQ(page["more"], false);
+    ASSERT_EQ(page["commits"].size(), 1);
+    EXPECT_EQ(page["commits"][0]["hash"], base);
+    Request search{"history"};
+    search.query = "[SEARCH]";
+    EXPECT_EQ(run(sessions, repo, search, {}).at("commits").size(), 1);
+    search.query = base.substr(0,8);
+    EXPECT_EQ(run(sessions, repo, search, {}).at("commits")[0]["hash"], base);
+    search.query = other;
+    EXPECT_TRUE(run(sessions, repo, search, {}).at("commits").empty());
+    const auto range = run(sessions,repo,{"preview","since",base},{}).at("preview");
+    EXPECT_EQ(range["commits"],30);
+    EXPECT_EQ(range["files"],2);
+    EXPECT_EQ(range["added"],2);
+    EXPECT_EQ(range["removed"],1);
+    EXPECT_EQ(range["subject"],"Base");
+    EXPECT_TRUE(run(sessions,repo,{"list"},{}).at("entries").empty());
+    Request confirm{"generate","since",base};
+    confirm.confirmation = range.at("confirmation").get<std::string>();
+    fs_tools::writeText(repo / "extra", "changed after preview\n");
+    EXPECT_THROW(run(sessions,repo,confirm,{}),std::invalid_argument);
+    git(repo, {"commit", "--allow-empty", "-m", "Moved"});
+    EXPECT_THROW(run(sessions,repo,older,{}),std::invalid_argument);
+}
+
+TEST_F(AgentWorktreeTest, WalkthroughTracksPrivateSourcesAndUpdatesOnlyWhenContentChanges) {
+    using namespace walkthrough;
+    using Json = nlohmann::json;
+    const auto sessions = directory / "sessions";
+    fs::create_directories(sessions / "s1");
+    SessionInfo info;
+    info.id = "s1";
+    info.workspace = repo;
+    SessionJournal(sessions / info.id).append({Message{"m", MessageRole::USER, {TextContent{"Private request"}}}}, 10);
+    const auto observer = observe(sessions, info, "m");
+    auto edit = observer(repo, {repo / "file"}, "edit", "Use the new value");
+    ASSERT_TRUE(edit);
+    fs_tools::writeText(repo / "file", "first\n");
+    edit();
+    auto shell = observer(repo, {}, "bash", "");
+    ASSERT_TRUE(shell);
+    fs_tools::writeText(repo / "file", "second\n");
+    shell();
+    const auto index = readBytes(repo / ".git/index");
+    const auto base = git(repo, {"rev-parse", "HEAD"}).substr(0,40);
+    Json input;
+    auto generate = [&](const std::string&, const std::string& data) {
+        input = Json::parse(data);
+        return R"({"title":"Value","overview":"New value","how":"Constant","blocks":[],"decisions":[],"insights":[{"path":"file","text":"Value changed"}],"activity":"private"})";
+    };
+    const auto doc = run(sessions,repo,{"generate","local"},generate).at("document");
+    EXPECT_EQ(input.at("privateContext").size(),1);
+    EXPECT_EQ(input["privateContext"][0]["intent"], "Private request");
+    EXPECT_FALSE(doc.dump().contains("private"));
+    EXPECT_EQ(readBytes(repo / ".git/index"),index);
+    EXPECT_EQ(doc["base"],base);
+    git(repo,{"commit","-am","Save already covered change"});
+    const auto saved = run(sessions,repo,{"list"},{}).at("resume");
+    EXPECT_EQ(saved["base"],base);
+    EXPECT_EQ(saved["id"],1);
+    EXPECT_EQ(run(sessions,repo,{"preview",{},{},1,1},{}).at("preview")["unchanged"],true);
+    EXPECT_TRUE(run(sessions,repo,{"update",{},{},1,1},{}).at("unchanged").get<bool>());
+    fs_tools::writeText(repo / "new file", "additional\n");
+    Request resume{"update",{},{},1,1};
+    resume.confirmation = run(sessions,repo,{"preview",{},{},1,1},{}).at("preview").at("confirmation").get<std::string>();
+    auto updated = run(sessions,repo,resume,generate);
+    EXPECT_EQ(updated["document"]["version"],2);
+    EXPECT_EQ(input.at("changedPaths"),Json::array({"new file"}));
+    EXPECT_TRUE(input.at("updateDiff").get<std::string>().contains("+additional"));
+    EXPECT_FALSE(input.at("updateDiff").get<std::string>().contains("+second"));
+    EXPECT_TRUE(input.at("finalDiff").get<std::string>().contains("+second"));
+    EXPECT_THROW(run(sessions,repo,{"update",{},{},1,1},generate),std::runtime_error);
+    forget(sessions,info.id);
+    EXPECT_EQ(run(sessions,repo,{"open",{},{},1,1},{}).at("document"),doc);
+    EXPECT_EQ(run(sessions,repo,{"list"},{}).at("entries").size(),2);
+    run(sessions,repo,{"generate","since",base},generate);
+    EXPECT_TRUE(input.at("privateContext").empty());
+    EXPECT_EQ(run(sessions,repo,{"list"},{}).at("resume")["id"],2);
+    fs_tools::writeText(repo / "file", "third\n");
+    run(sessions,repo,{"update",{},{},1,2},generate);
+    const auto latest = run(sessions,repo,{"list"},{}).at("resume");
+    EXPECT_EQ(latest["id"],1);
+    EXPECT_EQ(latest["version"],3);
+    git(repo,{"checkout","-b","unrelated"});
+    EXPECT_FALSE(run(sessions,repo,{"list"},{}).contains("resume"));
+    EXPECT_THROW(run(sessions,repo,{"generate","since","--help"},generate),std::runtime_error);
+}
+
+TEST_F(AgentWorktreeTest, WalkthroughKeepsImagesAndHistoryAcrossWorktreesWithoutReadingInternalFiles) {
+    using namespace walkthrough;
+    using Json = nlohmann::json;
+    const auto sessions = directory / "sessions";
+    fs::create_directories(sessions);
+    const auto base = git(repo, {"rev-parse", "HEAD"}).substr(0,40);
+    git(repo, {"checkout", "-b", "topic"});
+    fs_tools::writeText(repo / "file", "branch change\n");
+    git(repo, {"commit", "-am", "Feature"});
+    fs::create_directories(repo / ".sos/tool-output");
+    fs_tools::writeText(repo / ".sos/tool-output/raw", "DO_NOT_READ");
+    fs_tools::writeText(repo / "sample.png", std::string("\x89PNG\r\n\x1a\n\0", 9));
+    auto generate = [](const std::string&, const std::string& data) {
+        EXPECT_FALSE(data.contains("DO_NOT_READ"));
+        return R"({"title":"Feature","overview":"New UI","how":"Render","blocks":[{"kind":"image","path":"sample.png"},{"kind":"flow","items":["Render"],"paths":["file"]}],"insights":[],"decisions":[]})";
+    };
+    const auto doc = run(sessions, repo, {"generate", "branch", base}, generate).at("document");
+    EXPECT_EQ(doc["files"].size(), 2);
+    EXPECT_EQ(doc["content"]["blocks"][0]["data"], "data:image/png;base64,iVBORw0KGgoA");
+    const auto other = directory / "other";
+    git(repo, {"worktree", "add", "--detach", other.string()});
+    EXPECT_FALSE(run(sessions,other,{"list"},{}).contains("resume"));
+    EXPECT_EQ(run(sessions, other, {"open", {}, {}, 1, 1}, {}).at("document"), doc);
+    EXPECT_THROW(run(sessions, other, {"update", {}, {}, 1, 1}, generate), std::invalid_argument);
+    const auto revised = run(sessions, other, {"update", {}, base, 1, 1}, generate).at("document");
+    EXPECT_EQ(revised["version"], 2);
+    EXPECT_FALSE(revised["files"].contains("sample.png"));
+    EXPECT_EQ(run(sessions, other, {"open", {}, {}, 1, 1}, {}).at("document"), doc);
+}
 
 TEST_F(AgentWorktreeTest, CreatesFromHeadWithoutTouchingDirtyFilesIndexOrHooks) {
     fs_tools::writeText(repo / "file", "staged\n"); git(repo, {"add", "file"});
@@ -114,6 +254,55 @@ TEST_F(AgentWorktreeTest, RemovesCleanWorktreeButKeepsItsBranch) {
     EXPECT_FALSE(fs::exists(target));
     EXPECT_EQ(worktrees.list().size(), 1);
     EXPECT_FALSE(git(repo, {"show-ref", "--verify", "refs/heads/sos/delete"}).empty());
+}
+
+TEST_F(AgentWorktreeTest, ReviewsWholeBatchAndKeepsBranchesAfterExplicitLoss) {
+    AgentWorktree manager(repo);
+    const auto first = manager.create("first");
+    const auto second = manager.create("second");
+    const auto manual = directory / "external";
+    git(repo, {"worktree", "add", "--detach", manual.string()});
+    git(repo, {"switch", "-c", "different-primary"});
+    EXPECT_THROW(manager.deletionPlan({first.string(), manual.string()}), std::logic_error);
+    EXPECT_THROW(manager.deletionPlan({repo.string()}), std::logic_error);
+    EXPECT_THROW(manager.deletionPlan({first.string(), first.string()}), std::invalid_argument);
+    const auto plan = AgentWorktree(first).deletionPlan({first.string(), second.string()});
+    EXPECT_EQ(plan.at("primary").at("branch"), "refs/heads/different-primary");
+    fs_tools::writeText(second / "untracked", "unsaved");
+    EXPECT_THROW(manager.removeConfirmed(plan.at("targets")[1]), std::logic_error);
+    git(repo, {"worktree", "lock", "--reason", "reserved", second.string()});
+    EXPECT_THROW(manager.deletionPlan({first.string(), second.string()}), std::runtime_error);
+    EXPECT_TRUE(fs::exists(first));
+    git(repo, {"worktree", "unlock", second.string()});
+    const auto reviewed = manager.deletionPlan({first.string(), second.string()});
+    EXPECT_TRUE(reviewed.at("targets")[1].at("dirty"));
+    fs_tools::writeText(second / "another", "new risk");
+    git(second, {"add", "another"});
+    EXPECT_THROW(manager.removeConfirmed(reviewed.at("targets")[1]), std::logic_error);
+    git(second, {"reset", "--", "another"});
+    fs::remove(second / "another");
+    for (const auto& target : reviewed.at("targets")) manager.removeConfirmed(target);
+    EXPECT_FALSE(fs::exists(first));
+    EXPECT_FALSE(fs::exists(second));
+    EXPECT_TRUE(fs::exists(manual));
+    EXPECT_FALSE(git(repo, {"show-ref", "--verify", "refs/heads/sos/second"}).empty());
+}
+
+TEST_F(AgentWorktreeTest, MeasuresIgnoredBuildArtifactsWithoutFollowingDirectoryLinks) {
+    const auto target = AgentWorktree(repo).create("sizing");
+    fs_tools::writeText(target / ".gitignore", "build/\n");
+    fs::create_directory(target / "build");
+    fs::create_directory_symlink(repo, target / "link");
+    const auto before = AgentWorktree::diskUsage(target);
+    EXPECT_FALSE(before.partial);
+    fs_tools::writeText(repo / "outside", std::string(8192, 'x'));
+    EXPECT_EQ(AgentWorktree::diskUsage(target).bytes, before.bytes);
+    fs_tools::writeText(target / "build/output", std::string(8192, 'x'));
+    const auto after = AgentWorktree::diskUsage(target);
+    EXPECT_GT(after.bytes, before.bytes);
+    fs::create_hard_link(target / "build/output", target / "build/another name");
+    EXPECT_EQ(AgentWorktree::diskUsage(target).bytes, after.bytes);
+    EXPECT_THROW(AgentWorktree::diskUsage(target / "missing"), std::runtime_error);
 }
 
 TEST_F(AgentWorktreeTest, RejectsPrimaryOpenedDirtyAndLockedWorktreeDeletion) {

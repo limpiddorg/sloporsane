@@ -1,6 +1,18 @@
-# TODO: Mobile notifications for completed turns
+# Android reply notifications
 
-**Status: deferred design.** No relay, push registration or delivery is implemented by this document. The protocol and deployment ideas below are proposals, not configuration instructions for current installations.
+## Setup
+
+1. On first launch, choose **Yes** for reply notifications and allow the Android permission request on Android 13+. SOS remembers only that it asked, locally for this installation. To change your choice later, use Android's notification settings for SOS and the **Replies** channel, then return to the app. Android 8–12 use the channel instead of a runtime permission.
+2. Connect to a remote `sosd` supporting [replyPush](../../docs/daemon-protocol.md). The daemon only needs outbound HTTPS to the [shared relay](../push/README.md). No portal account, local relay or Firebase setup is needed by users. When system notifications are enabled, SOS automatically registers existing and new profiles through a silent FCM challenge. Android Keystore protects separate delivery and management secrets for each profile. A changed FCM token requires a fresh challenge.
+3. Send a message, wait for acceptance, lock the phone and check for **SOS / Your response is ready.** Tap to reopen the saved daemon and conversation. Repeat from another conversation and after closing the app (not force stop). Check no alert for a visible chat on this phone, a cancelled turn, or a message sent on web, TUI or another device. Disable in Settings and repeat.
+
+For maintainers: register `org.limpidd.sos.mobile` in the relay's Firebase project. Put its client `google-services.json` in `integrations/mobile/` beside `build.gradle.kts` before [building Android](README.md#build-android). Never put the service account key in the build. Google Play services are required, not Play Store publication. Challenge verification proves receipt, not APK authenticity.
+
+Delivery is best effort. Only regular messages sent from this installation opt in. The relay and Google see delivery metadata, not conversation text. Android resolves a random reference locally for up to 24 hours. If connectivity is lost before a new chat's ID arrives, choose the conversation from the drawer. Visibility is checked on this phone at delivery, not via read receipts. A daemon restart loses pending sends. Disabling or deleting a profile removes local authorization and attempts relay deletion; an offline deletion can leave a stale registration on the relay.
+
+## Future design
+
+The following describes the longer-term design, including iOS and shared unread state. The Android relay already supports public registration; visibility is still local to the phone.
 
 ## User experience
 
@@ -40,8 +52,8 @@ User's sosd (VM, Kubernetes, NAS or workstation)
 
 The daemon decides **whether and whom** to notify. The relay authenticates a narrowly scoped delivery request and sends it to the platform provider. The OS can display a notification even if SOS is not running, subject to permissions, connectivity and platform restrictions. Delivery is not guaranteed. A persistent mobile WebSocket or polling alone cannot provide equivalent behavior in the background.
 
-- [ ] Make push opt-in per daemon in Settings. No relay traffic just because `sosd` was installed. Allow operators to disable push. Keep local notifications and remote delivery deduplicated if both are supported.
-- [ ] For official builds, operate one shared open-source relay, independent of user installations. No mandatory SOS account, inbound port, per-user relay, Firebase project or Apple developer enrollment for someone running a daemon. The relay is not a required component of the daemon Helm chart.
+- [x] Use Android notification settings for all profiles, without an additional per-daemon toggle. No relay traffic just because `sosd` was installed.
+- [x] For official builds, operate one shared open-source relay, independent of user installations. No mandatory SOS account, inbound port, per-user relay, Firebase project or Apple developer enrollment for someone running a daemon. The relay is not a required component of the daemon Helm chart.
 - [ ] Support disabled operation without any relay, including normal yellow titles. Document self-hosting with an operator's own provider credentials and matching mobile builds. Evaluate UnifiedPush separately for Android without Google Play Services. Native iOS remote push still requires APNs.
 - [ ] Decide whether to deploy the relay separately or inside an existing backend. Define its API, retention, availability, abuse limits and operator configuration before implementation. Do not let an untrusted client direct a daemon to arbitrary URLs.
 
