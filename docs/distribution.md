@@ -23,12 +23,13 @@ Supported release targets:
 | --- | --- | --- |
 | `sos-macos-arm64.tar.gz` | `macos-15` (ARM64) | macOS 15 ARM64; older versions not guaranteed |
 | `sos-linux-x86_64.tar.gz` | `ubuntu-24.04` | glibc 2.39; older distributions not guaranteed |
+| `sos-android.apk` | `ubuntu-24.04` | Android 8 (API 26) or later; remote daemon required |
 
 There is no macOS Intel or Linux ARM64 asset. Bundles are not cross-compiled.
 macOS distributions are not Developer ID signed or notarized; Gatekeeper can
 block downloaded software. Linux bundles are not static universal executables.
 
-After both release builds pass, release jobs build and exercise the web image
+After both host builds and Android signing pass, release jobs build and exercise the web image
 natively on Linux AMD64 and ARM64, then push those tested images to the same GHCR
 package using version/architecture tags. A versioned multiarchitecture manifest
 joins them. `scripts/bind_web_image.py` binds the tested host archives to that
@@ -52,12 +53,13 @@ CI/local-engine verification, not just a successful Dockerfile edit.
 After the image manifest is available, the release job creates a **draft** containing:
 
 - Both archives, each containing the complete `sos/` directory.
-- `SHA256SUMS`, covering both archives and the installer template.
+- The signed `sos-android.apk` (not the unsigned intermediate or a debug APK).
+- `SHA256SUMS`, covering both archives, the APK and the installer template.
 - `install.sh.in`, the backend-rendered installer template.
 - This distribution contract.
 
 Publish the draft manually in GitHub after reviewing the notes and assets.
-No release is created if either host build or either image check fails. Only the draft job has
+No release is created if a build, APK signing or an image check fails. Only the draft job has
 `contents: write`; build jobs have read-only repository access. Existing releases
 are not overwritten on reruns. If a draft needs rebuilding, delete that draft
 explicitly before rerunning; do not replace already published version assets.
@@ -69,8 +71,35 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-GitHub Actions artifacts are retained for seven days. Published release assets
+Release artifacts are retained for seven days. Published release assets
 are the durable distribution source, not files committed into Git.
+
+## Android signing
+
+Before tagging, configure the GitHub Actions environment `android-release` for
+trusted `v*` tags only. Protect tag creation and store two environment secrets:
+
+- `ANDROID_KEYSTORE_BASE64`: standard Base64 of a PKCS#12 keystore with one signing key.
+- `ANDROID_KEYSTORE_PASSWORD`: the password for both the keystore and key.
+
+Reuse the existing release key for updates. Only for a first distribution without
+an existing key, generate it outside the checkout on a trusted machine and back up
+the keystore and password securely. For example, with JDK 17:
+
+```sh
+keytool -genkeypair -keystore sos-release.p12 -storetype PKCS12 -alias sos \
+  -keyalg RSA -keysize 4096 -validity 10000
+base64 < sos-release.p12 | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64 --env android-release -R limpiddorg/sloporsane
+gh secret set ANDROID_KEYSTORE_PASSWORD --env android-release -R limpiddorg/sloporsane
+```
+
+Gradle builds an unsigned release with the tag minus `v` as `versionName` and
+the Release workflow run number as `versionCode`. Publish in increasing run
+order; preserve the counter if replacing the workflow. A separate runner signs
+the APK and prints its certificate fingerprint for comparison with the backup.
+Check it before publishing. The website uses the stable asset name at
+`https://github.com/limpiddorg/sloporsane/releases/latest/download/sos-android.apk`.
+Enable that link only after the first stable release containing the APK is public.
 
 ## Backend rendering contract
 

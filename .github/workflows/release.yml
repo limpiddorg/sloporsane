@@ -11,7 +11,16 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate version tag
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]'
   build:
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
@@ -26,11 +35,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Validate version tag
-        shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
-        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]'
       - uses: ./.github/actions/build
         with:
           platform: ${{ matrix.platform }}
@@ -41,8 +45,77 @@ jobs:
           path: build-ai/release/*.tar.gz
           if-no-files-found: error
           retention-days: 7
+  android:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GRADLE_USER_HOME: ${{ github.workspace }}/build-ai/mobile-gradle
+      ANDROID_USER_HOME: ${{ github.workspace }}/build-ai/mobile-android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1'
+      - name: Build the release APK and check its version
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          ./integrations/mobile/gradlew -p integrations/mobile \
+            --project-cache-dir "$PWD/build-ai/mobile-project-cache" \
+            -Pkotlin.project.persistent.dir="$PWD/build-ai/mobile-kotlin" \
+            -PsosBuildDir="$PWD/build-ai/mobile" \
+            -PsosVersionName="$version" -PsosVersionCode="$GITHUB_RUN_NUMBER" assembleRelease
+          apk=build-ai/mobile/outputs/apk/release/sos-mobile-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | \
+            grep -F "package: name='org.limpidd.sos.mobile' versionCode='$GITHUB_RUN_NUMBER' versionName='$version'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-unsigned
+          path: build-ai/mobile/outputs/apk/release/sos-mobile-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+  sign-android:
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: android-release
+    steps:
+      # Keep the signing key off the runner that executes Gradle and project code.
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-unsigned
+          path: build-ai/android
+      - name: Sign and verify the release APK
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          : "${KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64}"
+          : "${KEYSTORE_PASSWORD:?Missing ANDROID_KEYSTORE_PASSWORD}"
+          keystore=$(mktemp "$RUNNER_TEMP/sos.XXXXXX")
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$keystore" --ks-pass env:KEYSTORE_PASSWORD \
+            --key-pass env:KEYSTORE_PASSWORD --out build-ai/android/sos-android.apk \
+            build-ai/android/sos-mobile-release-unsigned.apk
+          "$signer" verify --verbose --print-certs build-ai/android/sos-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: build-ai/android/sos-android.apk
+          if-no-files-found: error
+          retention-days: 7
   web-image:
-    needs: build
+    needs: [build, sign-android]
     strategy:
       fail-fast: false
       matrix:
@@ -128,7 +201,7 @@ jobs:
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "image=$image@$digest" >> "$GITHUB_OUTPUT"
   kubernetes-images:
-    needs: build
+    needs: [build, sign-android]
     strategy:
       fail-fast: false
       matrix:
@@ -242,7 +315,7 @@ jobs:
         with:
           release-version: ${{ needs.kubernetes-publish.outputs.version }}
   draft:
-    needs: [build, web-manifest, kubernetes-verify]
+    needs: [build, sign-android, web-manifest, kubernetes-verify]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -265,10 +338,11 @@ jobs:
         run: |
           test -f build-ai/release/sos-macos-arm64.tar.gz
           test -f build-ai/release/sos-linux-x86_64.tar.gz
+          test -s build-ai/release/sos-android.apk
           uv run --no-project --python 3.12 python -B scripts/bind_web_image.py "$WEB_IMAGE" build-ai/release/sos-*.tar.gz
           cp scripts/install.sh.in build-ai/release/install.sh.in
           cp docs/distribution.md build-ai/release/distribution.md
-          (cd build-ai/release && sha256sum sos-*.tar.gz install.sh.in > SHA256SUMS)
+          (cd build-ai/release && sha256sum sos-*.tar.gz sos-android.apk install.sh.in > SHA256SUMS)
       - name: Create draft with all assets
         shell: bash
         env:
