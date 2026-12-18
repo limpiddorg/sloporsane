@@ -116,7 +116,7 @@ std::int64_t SessionHistoryIndex::ensureGroup(State& state, const Message& messa
     Message identity{id, MessageRole::SYSTEM, {}};
     insertRecord(state, identity, source, Kind::ACTIVITY, -1, false);
     Group value{{Kind::ACTIVITY, id, source, {}, {}, true}};
-    value.record.startedMs = message.role == MessageRole::USER ? std::optional<std::uint64_t>{0} : message.elapsedMs;
+    value.record.startedMs = message.startsTurn() ? std::optional<std::uint64_t>{0} : message.elapsedMs;
     value.record.generation = state.generation;
     value.turn = state.turn;
     saveGroup(state.current, value);
@@ -208,8 +208,10 @@ void SessionHistoryIndex::append(const Message& message, std::size_t source) {
         insertRecord(value, message, source, Kind::COMPACTION, -1, false);
         value.current = value.previous = -1;
     } else if (message.role == MessageRole::USER) {
-        value.turn = static_cast<std::int64_t>(source);
-        value.generation.reset();
+        if (message.startsTurn()) {
+            value.turn = static_cast<std::int64_t>(source);
+            value.generation.reset();
+        }
         insertRecord(value, message, source, Kind::MESSAGE, -1, true);
         value.current = value.previous = -1;
         ensureGroup(value, message, source, 0);

@@ -33,7 +33,7 @@ class ImplementationPlanWorkspace(Vertical):
 
     async def on_button_pressed(self, event: Button.Pressed):
         event.stop()
-        self.app.query_one("ImplementationWorkspace").choose_mode()
+        self.app.query_one("ImplementationWorkspace").start_reviewed_plan()
 
     def sync(self):
         info = self.app.runtime_info

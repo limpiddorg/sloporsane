@@ -208,8 +208,15 @@ blank for the provider default. **Save** applies the selection without sending t
 draft. The daemon remembers it for this conversation and as the default for new chats.
 Resuming another conversation restores its own choice without changing that default.
 
-An unsent draft and its attachments are kept in memory for their original session.
-Switching away and back restores any queued message as a draft, not as a send.
+An unsent draft and its attachments stay in memory for their original session.
+For up to five seconds after sending in Discussion, tap **Undo** beside your
+message to return it and its attachments to the draft, even after a quick reply.
+This countdown is separate from undoing a historical turn.
+
+During a turn, the daemon can incorporate a pending message before the reply
+finishes. Tap **Move back to draft** before that happens to edit it. Switching
+conversations leaves a confirmed pending message on the daemon. Older daemons
+without queue support keep the local fallback: switching returns it as a draft.
 `Always yes` applies to the live daemon integration, including reattachment while
 that integration survives. It is not a permanent approval saved in history.
 

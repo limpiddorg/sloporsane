@@ -233,6 +233,8 @@ std::shared_ptr<Session> SessionRegistry::createJournal(SessionInfo info, std::v
     do { info.id = newId(); path = directory / info.id; } while (!fs::create_directory(path));
     try {
         auto journal = std::make_shared<SessionJournal>(path);
+        // A fork or Implement branch inherits messages, not the source's turn snapshots.
+        for (auto& message : snapshot) if (message.metadata) message.metadata->explainChanges.clear();
         if (!info.discussionId.empty()) snapshot.push_back(Message{"implementation_context_" + info.id, MessageRole::SYSTEM, {TextContent{
             "Continue the preceding conversation in its implementation-planning phase. The Objective Plan above is accepted. "
             "Discuss how to build it; do not modify files. Sane mode is fixed. This is a continuation, not a new task. "

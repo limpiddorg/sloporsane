@@ -37,6 +37,7 @@ export function toolName(tool: string, metadata: Payload = {}) {
 export function toolStatus(tool: string, result?: Payload) {
   const metadata = result?.metadata ?? {};
   const shell = shellTools.includes(tool);
+  if (shell && typeof metadata.background_job === 'string' && metadata.background_job) return { status: 'Backgrounded', exit: null };
   const exit = shell && Number.isInteger(metadata.exit) && !metadata.timedOut && !metadata.cancelled ? metadata.exit : null;
   const status = !result ? 'Pending' : metadata.cancelled ? metadata.started ? 'Cancelled' : 'Not run' :
     (result.isError && exit === null) || (shell && metadata.timedOut) ? 'Failed' : 'Completed';

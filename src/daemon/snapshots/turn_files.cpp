@@ -1,5 +1,6 @@
 #include "turn_files.hpp"
 #include "../session/session_journal.hpp"
+#include "../walkthrough/walkthrough.hpp"
 #include <agent-runtime/tools/fs/common.hpp>
 #include <openssl/sha.h>
 #include <fstream>
@@ -161,6 +162,18 @@ void TurnFiles::checkpoint() {
 void TurnFiles::finish() {
     turn.complete = true;
     checkpoint();
+}
+
+std::string TurnFiles::explanationId(const std::string& session, const std::string& userId) const {
+    if (policy != Policy::ExplicitFiles || userId.empty()) return {};
+    try {
+        for (const auto& [path, edit] : collapse(turn.edits))
+            if (edit.before != edit.after) return std::to_string(turn.id);
+        if (!walkthrough::changedPaths(directory.parent_path(), session, userId).empty()) return std::to_string(turn.id);
+    } catch (const std::exception&) {
+        // Optional evidence must not prevent delivery of the final answer.
+    }
+    return {};
 }
 
 void TurnFiles::switchWorkspace(const fs::path& workspace, const fs::path& root) {
@@ -339,15 +352,11 @@ Message TurnFiles::navigate(const fs::path& directory, bool redo) {
         const auto active = store.readFrom(turn.start);
         if (active.empty()) throw std::runtime_error("No recorded user turn to undo");
         // Older untracked user turns must never be swallowed by the latest supported undo.
-        const auto users = std::count_if(active.begin(), active.end(), [](const auto& message) {
-            return message.role == MessageRole::USER && !message.recap;
-        });
+        const auto users = std::ranges::count_if(active, &Message::startsTurn);
         if (users != 1) throw std::runtime_error("The last turn has no complete undo boundary");
         turn.messages = active;
     }
-    const auto user = std::find_if(turn.messages.begin(), turn.messages.end(), [](const auto& message) {
-        return message.role == MessageRole::USER && !message.recap;
-    });
+    const auto user = std::ranges::find_if(turn.messages, &Message::startsTurn);
     if (user == turn.messages.end()) throw std::runtime_error("No recorded user turn to navigate");
     auto draft = *user;
     TurnFiles files(directory);

@@ -5,14 +5,27 @@
 #include "tools/fs/edit.hpp"
 #include "tools/fs/write.hpp"
 #include "tools/fs/apply_patch.hpp"
+#include "tools/fs/read.hpp"
+#include "tools/fs/glob.hpp"
+#include "tools/fs/grep.hpp"
 #include "skills/project_instructions.hpp"
 
 #include <stdexcept>
 #include <algorithm>
 #include <utility>
+#include <thread>
+#include <typeinfo>
 
 namespace {
 using core::Cancelled;
+using namespace std::chrono_literals;
+
+// Match concrete local implementations, not tool names or remote read-only hints.
+bool localRead(const Tool& tool) {
+    return typeid(tool) == typeid(ReadTool) || typeid(tool) == typeid(GlobTool) || typeid(tool) == typeid(GrepTool) ||
+        typeid(tool) == typeid(ViewImageTool) || typeid(tool) == typeid(SkillTool);
+}
+
 class WorktreeTool : public Tool {
 public:
     explicit WorktreeTool(Agent::WorkspaceHandler handler) : handler(std::move(handler)) {}
@@ -315,6 +328,13 @@ void Agent::setEventHandler(AgentEventHandler handler) {
 }
 
 void Agent::cancel() { cancellationRequested = true; }
+bool Agent::cancelDuringGrace() {
+    // Serialize the deadline check with the worker's first action after grace.
+    std::lock_guard lock(mutex);
+    if (std::chrono::steady_clock::now() >= graceUntil) return false;
+    cancel();
+    return true;
+}
 
 void Agent::setImageReader(std::function<Image(const std::string&)> reader) {
     std::lock_guard lock(mutex);
@@ -429,6 +449,16 @@ void Agent::setSubsessions(std::shared_ptr<Subsessions> sessions) {
     if (subsessions) for (auto& tool : subsessions->tools()) tools.remove(tool->getDefinition().id);
     subsessions = std::move(sessions);
     if (subsessions) for (auto& tool : subsessions->tools()) tools.add(std::move(tool));
+}
+
+void Agent::setDiscussionInput(std::function<bool()> pending, std::function<std::vector<Message>()> take,
+    std::chrono::steady_clock::time_point graceUntil) {
+    std::lock_guard lock(mutex);
+    if (running) throw std::logic_error("Cannot replace discussion input while running");
+    if (bool(pending) != bool(take)) throw std::invalid_argument("Discussion input requires both callbacks");
+    discussionPending = std::move(pending);
+    takeDiscussionInput = std::move(take);
+    this->graceUntil = graceUntil;
 }
 
 void Agent::setFileMutationHandler(FileMutationHandler handler) {
@@ -620,14 +650,45 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 ModelInfo modelInfo;
                 bool loadModelInfo = true;
                 bool waiting = false;
-                for (;;) {
-                    checkCancelled();
-                    // Deliver only between complete tool batches, never mid-generation.
-                    if (subsessions) for (auto& reply : subsessions->receive(waiting, checkCancelled)) {
-                        { std::lock_guard lock(mutex); conversation.append(reply); }
-                        notify({AgentEventType::HARNESS_MESSAGE_ARRIVED, {std::move(reply)}, {}});
+                bool firstGeneration = true;
+                BashJob shell([this] { return discussionPending(); }, [&](const std::string& callId) {
+                    AgentEvent event{AgentEventType::COMMAND_SLOW};
+                    event.slowCallId = callId;
+                    notify(std::move(event));
+                });
+                const auto waitForGrace = [&] {
+                    if (graceUntil == std::chrono::steady_clock::time_point{}) return;
+                    while (std::chrono::steady_clock::now() < graceUntil) {
+                        checkCancelled();
+                        std::this_thread::sleep_for(20ms);
                     }
+                    std::lock_guard lock(mutex);
+                    checkCancelled();
+                };
+                const auto deliver = [&](Message message) {
+                    { std::lock_guard lock(mutex); conversation.append(message); }
+                    notify({AgentEventType::HARNESS_MESSAGE_ARRIVED, {std::move(message)}, {}});
                     waiting = false;
+                };
+                for (;;) {
+                    // A no-tool response can await work without another inference. Wake on
+                    // any completed job, child report or user input, never process output.
+                    do {
+                        checkCancelled();
+                        if (subsessions) for (auto& reply : subsessions->receive(waiting && !discussionPending, checkCancelled))
+                            deliver(std::move(reply));
+                        if (!firstGeneration && discussionPending && discussionPending()) {
+                            waitForGrace();
+                            for (auto& message : takeDiscussionInput()) {
+                                message.elapsedMs = generationMetadata().durationMs;
+                                deliver(std::move(message));
+                            }
+                        }
+                        if (shell.ready())
+                            deliver({"background_" + shell.id(), MessageRole::SYSTEM, {TextContent{shell.finish()}}});
+                        if (waiting) std::this_thread::sleep_for(20ms);
+                    } while (waiting);
+                    firstGeneration = false;
                     refreshProjectContext();
                     if (toolSource) {
                         auto replacement = toolSource([this] { return cancellationRequested.load(); });
@@ -708,7 +769,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         responseId = message.id;
                         for (const auto& content : message.content)
                             if (const auto* call = std::get_if<ToolCallContent>(&content)) calls.push_back(*call);
-                        waiting = calls.empty() && subsessions && subsessions->pending();
+                        waiting = calls.empty() && (shell.pending() || (subsessions && subsessions->pending()));
                         if (calls.empty() && !waiting) {
                             finalMetadata = generationMetadata();
                             conversation.setLastGenerationMetadata(*finalMetadata);
@@ -717,7 +778,13 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     }
                     notify({AgentEventType::PROVIDER_MESSAGE_ARRIVED, {std::move(completedMessage)}, {}});
                     if (waiting) continue;
-                    if (calls.empty()) { checkCancelled(); break; }
+                    if (calls.empty()) {
+                        // Don't auto-dispatch a queued turn while the user can still
+                        // withdraw the original send and recover both drafts.
+                        if (discussionPending && discussionPending()) waitForGrace();
+                        checkCancelled();
+                        break;
+                    }
 
                     bool stepSubmitted = false;
                     // Execute in order, outside the conversation lock: status queries remain available.
@@ -736,6 +803,12 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             if ((call.toolName == "worktree" || call.toolName == "workspace") && subsessions && subsessions->pending())
                                 throw std::logic_error("Wait for subsessions before changing workspace");
                             if (stepSubmitted) throw std::logic_error("Tool not executed: step completion already ended execution. Submit completion last.");
+                            if ((graceUntil != std::chrono::steady_clock::time_point{} || shell.pending()) &&
+                                    !localRead(tools.get(call.toolName))) {
+                                waitForGrace();
+                                if (shell.pending()) throw std::logic_error("Tool not executed: only independent local reads are available "
+                                    "until the background command's result arrives. End your response without tools to wait.");
+                            }
                             auto context = toolContext;
                             context.callId = call.callId;
                             const auto previousCheck = context.checkCancelled;
@@ -781,8 +854,13 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                 context.ask({"tool", {}, {}, nlohmann::json::object()});
                             }
                             const auto& tool = tools.get(call.toolName);
+                            if (discussionPending && (typeid(tool) == typeid(BashTool) || typeid(tool) == typeid(WaitTool)))
+                                context.bashJob = &shell;
                             started = true;
                             const auto output = tool.execute(call.arguments, context);
+                            // If queued input was withdrawn before this batch closes,
+                            // do not infer just because the shell yielded.
+                            if (context.bashJob && shell.pending()) waiting = true;
                             result.output = output.output;
                             result.attachments = output.attachments;
                             result.metadata = output.metadata;

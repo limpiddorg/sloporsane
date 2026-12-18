@@ -227,7 +227,8 @@ Json BrowserIntegration::observe(Json event) {
     if (kind == "message.queued") hasQueuedMessage = !event.contains("queueError");
     if (kind == "message.queue_changed") hasQueuedMessage = event.contains("queued");
     if (kind == "message.unqueued") hasQueuedMessage = false;
-    if (kind == "execution.completed" || kind == "execution.failed" || kind == "execution.cancelled") {
+    if (kind == "execution.completed" || kind == "execution.failed" || kind == "execution.cancelled" || kind == "message.retracted") {
+        if (kind == "message.retracted") { executionRequest.clear(); summary.reset(); }
         hasQueuedMessage = false;
         running = false;
         permission.reset(); question.reset(); retry.reset();

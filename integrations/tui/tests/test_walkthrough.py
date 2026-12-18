@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -146,6 +147,34 @@ class WalkthroughTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(path.exists())
         self.assertEqual(self.sent['action'], 'open')
         self.assertEqual(self.screen.page, 'saved')
+
+    async def test_download_saves_selected_revision_privately_without_a_browser(self):
+        entries = [dict(id=42, version=v, scope='range', base='1'*40, head='2'*40, created=1770000000, compatible=False)
+                   for v in [2, 1]]
+        await self.picker(entries)
+        await self.pilot.press('up', 'enter', 'down')
+        status = self.screen.query_one('#walkthrough-status', Static)
+        self.assertIn('D Download HTML', str(status.render()))
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        document = dict(id=42, version=1, branch='../private', content={'title': '</script><script>external()'})
+        with patch.object(Path, 'home', return_value=home), patch('webbrowser.open') as launch:
+            for count in (1, 2):
+                await self.pilot.press('d')
+                self.assertEqual((self.sent['action'], self.sent['id'], self.sent['version']), ('open', 42, 1))
+                self.assertNotIn('download', self.sent)
+                self.reply(document=document, conversations=[dict(title='Private conversation')])
+                await self.app.workers.wait_for_complete()
+                paths = list((home / 'Downloads').glob('walkthrough-42-v1-*.html'))
+                self.assertEqual(len(paths), count)
+                self.assertTrue(any(str(path) in str(status.render()) for path in paths))
+            launch.assert_not_called()
+        for path in paths:
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            html = path.read_text(encoding='utf-8')
+            self.assertIn('function renderWalkthrough', html)
+            self.assertIn("default-src 'none'", html)
+            self.assertNotIn('</script><script>external()', html)
+            self.assertNotIn('Private conversation', html)
 
     async def test_stale_preview_cannot_generate(self):
         await self.picker()

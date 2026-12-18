@@ -240,6 +240,9 @@ TEST_F(AgentWorktreeTest, WalkthroughTracksPrivateSourcesAndUpdatesOnlyWhenConte
     ASSERT_TRUE(shell);
     fs_tools::writeText(repo / "file", "second\n");
     shell();
+    EXPECT_EQ(changedPaths(sessions, info.id, "m"), std::vector<std::string>{"file"});
+    EXPECT_TRUE(changedPaths(sessions, info.id, "other").empty());
+    EXPECT_TRUE(changedPaths(sessions, "other", "m").empty());
     const auto index = readBytes(repo / ".git/index");
     const auto base = git(repo, {"rev-parse", "HEAD"}).substr(0,40);
     Json input;

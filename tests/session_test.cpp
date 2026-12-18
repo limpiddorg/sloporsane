@@ -761,6 +761,135 @@ TEST(ReplyPushTest, InvalidMetadataLeavesChatUsable) {
     }
 }
 
+asio::awaitable<json> discussionEvent(ConnectionSocket& client, std::string type) {
+    for (;;) {
+        auto event = co_await receiveEvent(client);
+        if (event.at("type") == type) co_return event;
+        if (event.at("type") == "request.failed" || event.at("type") == "execution.failed" ||
+            event.at("type") == "execution.cancelled" || event.at("type") == "permission.requested")
+            throw std::runtime_error("Unexpected event waiting for " + type + ": " + event.dump());
+    }
+}
+
+TEST_F(SessionTest, RetractCompletedDiscussionRestoresThePrecedingConversationWithoutRedo) {
+    std::string id;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("message_retract"));
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"requestId", "a"}, {"text", "Keep this"}});
+        auto created = co_await discussionEvent(client, "session.created");
+        id = created.at("session").at("id");
+        EXPECT_FALSE(created.contains("retractMs"));
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "message.send"}, {"requestId", "b"}, {"text", "Withdraw this"}, {"retractable", true}});
+        const auto accepted = co_await discussionEvent(client, "message.accepted");
+        EXPECT_GT(accepted.at("retractMs"), 0);
+        EXPECT_LE(accepted.at("retractMs"), 5000);
+        co_await discussionEvent(client, "execution.completed");
+        json undo{{"type", "message.retract"}, {"requestId", "undo"}, {"sessionId", id}, {"afterRequestId", "a"}};
+        co_await client.send(undo);
+        co_await discussionEvent(client, "request.failed");
+        undo["afterRequestId"] = "b";
+        co_await client.send(undo);
+        const auto retracted = co_await discussionEvent(client, "message.retracted");
+        EXPECT_TRUE(retracted.at("messageId").get<std::string>().starts_with("user_"));
+        EXPECT_EQ(retracted.at("requestId"), "undo");
+        co_await client.send(undo);
+        co_await discussionEvent(client, "request.failed");
+        SessionJournal journal(directory / "sessions" / id);
+        EXPECT_FALSE(journal.canRedo());
+        EXPECT_EQ(journal.lastUserMessage(), "Keep this");
+        co_await client.send({{"type", "message.send"}, {"requestId", "c"}, {"text", "Continue"}});
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    });
+    ASSERT_EQ(provider->inputs.size(), 3u);
+    EXPECT_TRUE(provider->inputs.back().dump().contains("Keep this"));
+    EXPECT_FALSE(provider->inputs.back().dump().contains("Withdraw this"));
+}
+
+TEST_F(SessionTest, RetractSlopBeforeWriteDiscardsTheQueuedFollowUpWithoutDispatch) {
+    const auto target = directory / "untouched";
+    provider->respond = [target](const json&, std::size_t) {
+        return json{{"id", "write"}, {"status", "completed"}, {"output", json::array({{
+            {"type", "function_call"}, {"id", "edit"}, {"call_id", "edit"}, {"name", "write"},
+            {"arguments", json{{"filePath", target.string()}, {"content", "No"}}.dump()}}})}};
+    };
+    const auto writer = [this](const SessionInfo& info) {
+        ToolRegistry tools;
+        tools.add(std::make_unique<WriteTool>());
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), info.model, std::move(tools),
+            ToolContext{info.workspace, info.workspace}, info.reasoning);
+    };
+    std::string id;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"mode", "slop"},
+            {"requestId", "a"}, {"text", "Write now"}, {"retractable", true}});
+        auto created = co_await discussionEvent(client, "session.created");
+        id = created.at("session").at("id");
+        EXPECT_GT(created.at("retractMs"), 0);
+        co_await discussionEvent(client, "provider.message_arrived");
+        co_await client.send({{"type", "message.queue"}, {"requestId", "b"}, {"afterRequestId", "a"}, {"text", "More"}});
+        co_await discussionEvent(client, "message.queued");
+        co_await client.send({{"type", "message.retract"}, {"requestId", "undo"}, {"sessionId", id}, {"afterRequestId", "a"}});
+        co_await discussionEvent(client, "message.retracted");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), {}, {}, writer);
+    EXPECT_FALSE(fs::exists(target));
+    EXPECT_EQ(provider->inputs.size(), 1u);
+    SessionJournal journal(directory / "sessions" / id);
+    EXPECT_TRUE(journal.lastUserMessage().empty());
+    EXPECT_FALSE(journal.navigationTurn(false));
+    EXPECT_FALSE(journal.canRedo());
+}
+
+TEST_F(SessionTest, SteeringUsesLatestRevisionAfterAllResultsAndSharesUndoRedoAndFork) {
+    std::promise<void> release;
+    provider->respond = [ready = release.get_future().share()](const json&, std::size_t call) {
+        if (call > 1) return reply("done", "Steering applied");
+        if (ready.wait_for(std::chrono::seconds(2)) != std::future_status::ready) throw std::runtime_error("Missing input");
+        json output = json::array();
+        for (const auto* id : {"first", "second"}) output.push_back({{"type", "function_call"}, {"id", id},
+            {"call_id", id}, {"name", "missing"}, {"arguments", "{}"}});
+        return json{{"id", "batch"}, {"status", "completed"}, {"output", output}};
+    };
+    std::string id;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"mode", "sane"}, {"requestId", "a"}, {"text", "Start"}});
+        id = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        co_await client.send({{"type", "message.queue"}, {"requestId", "b"}, {"afterRequestId", "a"}, {"text", "Discarded"}});
+        co_await discussionEvent(client, "message.queued");
+        co_await client.send({{"type", "message.queue"}, {"requestId", "c"}, {"afterRequestId", "a"}, {"previousQueueId", "b"}, {"text", "Corrected"}});
+        co_await discussionEvent(client, "message.queued");
+        release.set_value();
+        const auto changed = co_await discussionEvent(client, "message.queue_changed");
+        EXPECT_FALSE(changed.contains("queued"));
+        const auto steering = co_await discussionEvent(client, "harness.message_arrived");
+        EXPECT_TRUE(steering.at("messages").front().at("id").get<std::string>().starts_with("steer_"));
+        EXPECT_FALSE((co_await discussionEvent(client, "execution.completed")).contains("continued"));
+        co_await client.send({{"type", "message.unqueue"}, {"sessionId", id}, {"requestId", "late"}, {"previousQueueId", "c"}});
+        co_await discussionEvent(client, "request.failed");
+        for (const auto* command : {"session.undo", "session.redo"}) {
+            co_await client.send({{"type", command}, {"requestId", command}});
+            co_await discussionEvent(client, "session.attached");
+        }
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(4), std::chrono::milliseconds(500));
+    ASSERT_EQ(provider->inputs.size(), 2u);
+    EXPECT_FALSE(provider->inputs.back().dump().contains("Discarded"));
+    EXPECT_TRUE(provider->inputs.back().dump().contains("Corrected"));
+    SessionJournal journal(directory / "sessions" / id);
+    auto messages = journal.readAll();
+    const auto original = std::ranges::find_if(messages, &Message::startsTurn);
+    ASSERT_NE(original, messages.end());
+    EXPECT_EQ(json(journal.forkHistory(original->id)), json(messages));
+    ASSERT_GE(messages.size(), 4u);
+    EXPECT_EQ(messages[messages.size() - 4].role, MessageRole::TOOL);
+    EXPECT_EQ(messages[messages.size() - 3].role, MessageRole::TOOL);
+    EXPECT_TRUE(messages[messages.size() - 2].id.starts_with("steer_"));
+}
+
 TEST_F(SessionTest, RemoteReplyPushFollowsEachTurnWithoutEnteringHistory) {
     const std::string secret(64, 'a'), first(64, '1'), second(64, '2');
     std::promise<void> release;
@@ -6139,6 +6268,87 @@ TEST_F(SessionTest, RecapsPersistAtMultipleHistoryPositionsButNeverReachAgentOrC
     session = registry.load(id);
     EXPECT_EQ(session->activeConversation().getProviderFormat().dump().find("RECAP USER ONLY"), std::string::npos);
     EXPECT_TRUE(session->getHistory()[3].recap);
+}
+
+TEST_F(SessionTest, ExplainChangesUsesOnlyTheSelectedSlopTurnAndNeverEntersChat) {
+    auto summary = std::make_shared<ProviderState>();
+    summary->responseText = "Explanation for the reader only";
+    provider->respond = [](const json&, std::size_t call) {
+        if (call != 1) return reply("answer_" + std::to_string(call), "Done");
+        return json{{"id", "write"}, {"status", "completed"}, {"output", json::array({{
+            {"type", "function_call"}, {"id", "edit-call"}, {"call_id", "edit-call"}, {"name", "write"},
+            {"arguments", json{{"filePath", "feature"}, {"content", "Saved result\n"}}.dump()}}})}};
+    };
+    auto writer = [this](const SessionInfo& info) {
+        ToolRegistry tools;
+        tools.add(std::make_unique<WriteTool>());
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), info.model, std::move(tools),
+            ToolContext{info.workspace, info.workspace}, info.reasoning);
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "slop"}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "message.send"}, {"text", "Add the feature"}, {"workspace", directory.string()}});
+        const auto id = (co_await receiveEvent(client)).at("session").at("id");
+        std::string turn;
+        for (;;) {
+            auto event = co_await receiveEvent(client);
+            if (event.at("type") == "permission.requested")
+                co_await client.send({{"type", "permission.reply"}, {"permissionId", event.at("permissionId")}, {"decision", "yes"}});
+            if (event.at("type") == "provider.message_arrived")
+                for (const auto& message : event.at("messages")) if (message.contains("metadata"))
+                    turn = message.at("metadata").at("explain_changes");
+            if (event.at("type") == "execution.completed") {
+                EXPECT_EQ(event.at("metadata").at("explain_changes"), turn);
+                break;
+            }
+        }
+        EXPECT_FALSE(turn.empty());
+        EXPECT_TRUE(summary->inputs.empty());
+        std::ofstream(directory / "feature") << "Later unrelated content\n";
+        co_await client.send({{"type", "message.send"}, {"text", "Unrelated next question"}});
+        for (;;) {
+            const auto next = co_await receiveEvent(client);
+            if (next.at("type") == "execution.completed") {
+                EXPECT_FALSE(next.at("metadata").contains("explain_changes"));
+                break;
+            }
+        }
+        const json request{{"type", "changes.explain"}, {"requestId", "reader"}, {"sessionId", id}, {"turnId", turn}};
+        for (const auto& invalid : {json{{"sessionId", "wrong"}}, json{{"turnId", "0"}}, json{{"turnId", "2"}}}) {
+            auto rejected = request;
+            rejected.update(invalid);
+            co_await client.send(rejected);
+            EXPECT_EQ((co_await receiveEvent(client)).at("type"), "request.failed");
+        }
+        EXPECT_TRUE(summary->inputs.empty());
+        co_await client.send(request);
+        const auto result = co_await receiveEvent(client);
+        EXPECT_EQ(result.at("type"), "changes.explained") << result.dump();
+        EXPECT_EQ(result.at("requestId"), "reader");
+        EXPECT_EQ(result.at("sessionId"), id);
+        EXPECT_EQ(result.at("turnId"), turn);
+        EXPECT_EQ(result.at("text"), summary->responseText);
+        EXPECT_EQ(summary->toolCount, 0);
+        EXPECT_EQ(summary->inputs.size(), 1u);
+        const auto input = summary->inputs.at(0).dump();
+        EXPECT_TRUE(input.contains("Saved result"));
+        EXPECT_TRUE(input.contains("Add the feature"));
+        EXPECT_FALSE(input.contains("Later unrelated content"));
+        EXPECT_FALSE(input.contains("Unrelated next question"));
+        co_await client.send({{"type", "session.new"}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "session.attach"}, {"sessionId", id}});
+        const auto history = (co_await receiveEvent(client)).at("messages").dump();
+        EXPECT_TRUE(history.contains("explain_changes"));
+        EXPECT_FALSE(history.contains(summary->responseText));
+        co_await client.send({{"type", "message.send"}, {"text", "Continue"}});
+        while ((co_await receiveEvent(client)).at("type") != "execution.completed") {}
+        EXPECT_FALSE(provider->inputs.back().dump().contains(summary->responseText));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, [summary](const SessionInfo&) { return std::make_unique<TestProvider>(summary); },
+        std::chrono::seconds(10), std::chrono::milliseconds(500), {}, {}, writer);
 }
 
 TEST_F(SessionTest, WalkthroughUsesIsolatedProviderAndReturnsSavedRevisionOverTransport) {

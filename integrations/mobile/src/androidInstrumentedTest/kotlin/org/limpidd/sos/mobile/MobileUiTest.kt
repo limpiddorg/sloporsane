@@ -60,6 +60,62 @@ class MobileUiTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun explanationFooterWaitsForExplicitExpansionAndReusesTheAnswer() {
+        val metadata = obj("model" to "Fixture", "explain_changes" to "saved")
+        val row = MessageRow("reply", "Done", obj("role" to "assistant", "metadata" to metadata), mode = "slop")
+        val state = mutableStateOf(MobileState(Endpoints(), connected = true, session = obj("id" to "s1")))
+        var requests = 0
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    MessageCard(row, explanation = state.value.changeExplanation(row) { turn ->
+                        requests++
+                        state.value = state.value.copy(explainingTurn = turn)
+                    })
+                }
+            }
+        }
+        val action = compose.onNodeWithText("Explain changes")
+        val bounds = action.assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(bounds.bottom - bounds.top >= 48.dp)
+        assertTrue(bounds.right <= compose.onNodeWithText("Fixture").getUnclippedBoundsInRoot().left)
+        action.performClick()
+        action.assertIsNotEnabled()
+        compose.runOnIdle {
+            state.value = state.value.copy(explainingTurn = "", changeExplanations = mapOf("saved" to "**Explanation**"))
+        }
+        compose.onNodeWithText("Explanation").assertDoesNotExist()
+        action.performClick()
+        compose.onNodeWithText("Explanation").assertIsDisplayed()
+        action.performClick()
+        compose.onNodeWithText("Explanation").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, requests) }
+    }
+
+    @Test
+    fun implementationSettingsExplainEachChoiceAndOnlySaveExplicitly() {
+        var saved: ImplementationDefaults? = null
+        val open = mutableStateOf(true)
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    if (open.value) ImplementationSettings(ImplementationDefaults(), { open.value = false }) { saved = it }
+                }
+            }
+        }
+        compose.onNodeWithText("Start construction automatically", substring = true).assertExists()
+        compose.onNodeWithText("Build all steps", substring = true).assertExists()
+        compose.onNodeWithText("Review plan first").performScrollTo().performClick()
+        compose.onNodeWithText("Review and adjust", substring = true).assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertNull(saved); open.value = true }
+        compose.onNodeWithText("Step by step").performScrollTo().performClick()
+        compose.onNodeWithText("Wait for your validation", substring = true).assertExists()
+        compose.onNodeWithText("Save").performClick()
+        compose.runOnIdle { assertEquals(ImplementationDefaults(stepByStep = true), saved) }
+    }
+
+    @Test
     fun fileToolbarKeepsPagesAndActionsOnOneLine() {
         val pages = PdfPages()
         var downloaded = false

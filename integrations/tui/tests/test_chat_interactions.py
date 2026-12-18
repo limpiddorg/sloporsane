@@ -152,10 +152,8 @@ class ChatInteractionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.query_one(ImplementationPlan).query_one(".plan-heading").render(), "Implementation Plan")
         self.assertFalse(self.app.query_one(ImplementationPlan).display)
         await self.pilot.click("#implementation-plan-start")
-        from sos_tui.implementation_workspace import ImplementationModeScreen
-        self.assertIsInstance(self.app.screen, ImplementationModeScreen)
-        await self.pilot.press("escape")
-        self.app.client.send.assert_not_awaited()
+        self.assertNotIsInstance(self.app.screen, ModalScreen)
+        self.assertEqual(self.app.client.send.call_args.args[0]["type"], "implementation.start")
         self.app.handle_event({"type": "execution.completed", "sessionId": "branch", "info": {"implementation_plan_ready": False}})
         await self.pilot.pause()
         self.assertEqual(str(self.app.query_one(ModeButton).label), "Sane")

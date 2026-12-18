@@ -40,8 +40,10 @@ unsupported binary formats fail clearly without discarding the draft.
 
 Discussion fills the workspace except during implementation planning. Recorded
 Objective Plans appear in collapsed drawers associated with completed turns;
-opening a drawer does not accept a plan. The planning pane displays the proposed
-implementation plan with a distinct Implement action. Auto plan asks for a pace.
+opening a drawer does not accept a plan. Implement uses the displayed objective
+and saved local settings (Auto plan and Everything by default). Review plan first
+keeps the explicit Implement action in the planning pane. Each step still needs
+human validation before import.
 
 The Implement view separates its plan/step/conclusion menu from inspection.
 Historical versions are read-only. Diffs keep a one-line explanation visible, with

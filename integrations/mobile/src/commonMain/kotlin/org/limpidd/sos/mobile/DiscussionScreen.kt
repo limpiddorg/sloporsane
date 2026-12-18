@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -30,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -106,8 +109,7 @@ internal fun DiscussionScreen(
     reading: MutableState<Pair<String, String>?> = remember { mutableStateOf(null) },
 ) {
     var showStop by remember { mutableStateOf(false) }
-    var pace by remember(state.sessionId) { mutableStateOf<(String) -> Unit>({}) }
-    var choosingPace by remember(state.sessionId) { mutableStateOf(false) }
+    var showDefaults by remember(state.sessionId) { mutableStateOf(false) }
     var expandDraft by remember(state.sessionId) { mutableStateOf(false) }
     var confirmResend by remember { mutableStateOf(false) }
     val outgoing = state.unconfirmed.takeIf { state.latest && !state.archive }
@@ -151,7 +153,8 @@ internal fun DiscussionScreen(
         (projected.lastOrNull { it is MessageRow && it.record.str("role") == "assistant" && !it.checkpoint } as? MessageRow)?.text.orEmpty()
     }
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
-    val extras = if (state.queued != null || state.uncertainSend) 1 else 0
+    val backgroundOnly = state.latest && (!generating || rows.lastOrNull() !is ActivityRow) && state.liveShells.values.any { it.job.isNotEmpty() }
+    val extras = if (state.pending != null || state.uncertainSend || backgroundOnly) 1 else 0
     val emptyChat = state.unavailableSession.isEmpty() && !state.implementationView &&
         !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
     val endIndex = 1 + rows.size + extras + if (liveCompaction) 1 else 0
@@ -278,26 +281,32 @@ internal fun DiscussionScreen(
                     when (row) {
                         is MessageRow -> {
                             val parent = !state.implementationView
-                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile, actions = {
+                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile,
+                                explanation = state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
                                 val id = row.record.str("id")
-                                if (parent && !state.archive) {
+                                if (parent && !state.archive && !id.startsWith("steer_")) {
                                     if (state.sessionId.isBlank() || id.isBlank()) {
                                         // Keep the outgoing message at its confirmed height until turn actions appear.
                                         Spacer(Modifier.height(TurnButtonSize))
                                     } else {
-                                        TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
+                                        val undo = state.retractable?.takeIf { it.messageId == id }
+                                        val seconds = deadlineSeconds(undo?.deadline)
+                                        if (undo != null && seconds > 0) {
+                                            TextButton(onClick = { controller.retract(id) }, enabled = state.sessionReady && undo.undoId.isEmpty()) {
+                                                Text("Undo · ${seconds}s")
+                                            }
+                                        } else TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
                                         TurnButton(ChatIcon.Fork, "Fork from this turn", state.canNavigateTurn) { controller.task { controller.forkTurn(id) } }
                                     }
                                 }
                             }) {
-                                if (parent) ObjectiveAt(row.record.str("id"), state, controller) { id ->
-                                    pace = { choice -> controller.openImplementation(id, pace = choice) }; choosingPace = true
-                                }
+                                if (parent) ObjectiveAt(row.record.str("id"), state, controller) { showDefaults = true }
                             }
                         }
                         is ActivityRow -> {
                             ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
                                 details = controller::activity, turnStart = turnStart)
+                            if (index == rows.lastIndex && generating) ShellProgress(state.liveShells)
                         }
                     }
                     subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading.value = selection } }
@@ -314,9 +323,10 @@ internal fun DiscussionScreen(
                 if (extras != 0) item(key = "live-status") {
                     Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (state.uncertainSend) Failure("The last send was not confirmed. Check the conversation before resending the restored draft.")
-                        state.queued?.let { draft -> Panel {
+                        if (backgroundOnly) ShellProgress(state.liveShells, backgroundOnly = true)
+                        state.pending?.let { draft -> Panel {
                             Text("Pending", color = Sky); if (draft.text.isNotBlank()) Text(draft.text); draft.images.forEach { Muted(it.name) }
-                            TextButton(onClick = controller::unqueue) { Text("Move back to draft") }
+                            TextButton(onClick = controller::unqueue, enabled = !state.sendingChange) { Text("Move back to draft") }
                         } }
                     }
                 }
@@ -362,9 +372,8 @@ internal fun DiscussionScreen(
                         var showPlan by remember { mutableStateOf(false) }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { showPlan = true }, modifier = Modifier.weight(1f)) { Text("Read implementation plan") }
-                            if (!state.archive) Button(onClick = {
-                                pace = { choice -> controller.task { controller.implementation("implementation.start", "pace" to choice) } }; choosingPace = true
-                            }, enabled = state.connected && state.info.flag("implementation_plan_ready") && !state.busy) { Text("Implement") }
+                            if (!state.archive) Button(onClick = { controller.task { controller.acceptPlan() } },
+                                enabled = state.sessionReady && state.info.flag("implementation_plan_ready") && !state.busy) { Text("Implement") }
                         }
                         if (showPlan) AlertDialog(onDismissRequest = { showPlan = false }, title = { Text("Implementation plan") },
                             text = { Column(Modifier.heightIn(max = 460.dp).verticalScrollCompat()) { Markdown(plan.text()) } },
@@ -380,7 +389,7 @@ internal fun DiscussionScreen(
         }
         // Keep the wave layer visible, but never let scrolling messages show through below the fade.
         Box(Modifier.fillMaxWidth().background(WorkspaceBottom)) {
-            if (!state.archive) WorkspaceWaves(Modifier.matchParentSize(), animateWaves && prompt == null && !expandDraft && !showStop && !choosingPace, waveAtlas)
+            if (!state.archive) WorkspaceWaves(Modifier.matchParentSize(), animateWaves && prompt == null && !expandDraft && !showStop && !showDefaults, waveAtlas)
             Column(Modifier.widthIn(max = 832.dp).fillMaxWidth().align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
                 if (state.archive) Box(Modifier.padding(16.dp)) { Muted("Archived implementation · Read only") }
@@ -412,7 +421,7 @@ internal fun DiscussionScreen(
     if (confirmResend) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history. Sending now starts a new turn in the displayed conversation.",
         "Send draft", { confirmResend = false }) { controller.submit(); focus.clearFocus(); forceJump++ }
     if (showStop) Confirm("Stop execution?", "The daemon will cancel the current operation. Accepted messages remain in history.", "Stop", { showStop = false }) { controller.cancel() }
-    if (choosingPace) PaceDialog({ choosingPace = false }) { choice -> choosingPace = false; pace(choice) }
+    if (showDefaults) ImplementationSettings(state.endpoints.implementation, { showDefaults = false }, controller::saveImplementationDefaults)
     if (expandDraft) DraftEditor(currentDraft().text, { expandDraft = false }) { controller.editDraft(it, currentDraft().commands); expandDraft = false }
 }
 
@@ -482,19 +491,27 @@ internal fun FollowLatest(list: LazyListState, latest: Boolean, lastKey: String?
 }
 
 @Composable
-internal fun ObjectiveAt(message: String, state: MobileState, controller: MobileController, readonly: Boolean = false, auto: (String) -> Unit = {}) {
+internal fun ObjectiveAt(message: String, state: MobileState, controller: MobileController, readonly: Boolean = false, settings: () -> Unit = {}) {
     val turn = state.info.items("objective_plan_turns").find { it.str("message_id") == message } ?: return
     val id = turn.str("objective_id")
     val plan = state.info.items("objective_plans").find { it.str("id") == id } ?: return
     val branch = state.info.items("implementation_branches").find { it.str("objective_id") == id }
-    Panel(color = MaterialTheme.colorScheme.primaryContainer) {
+    Panel(color = SaneModeColor.copy(alpha = .08f)) {
         Folding(if (turn.flag("updated")) "Objective plan · updated" else "Objective plan", color = SaneModeColor) {
-            Markdown(plan.text())
-            if (plan.str("objective_stack").isNotBlank()) { Section("Stack"); Markdown(plan.str("objective_stack")) }
-            if (!readonly && branch == null) FlowActions {
-                val available = state.connected && !state.busy && !state.historyBusy && state.info.str("active_implementation_id").isEmpty()
-                OutlinedButton(onClick = { controller.openImplementation(id) }, enabled = available) { Text("Implementation plan") }
-                Button(onClick = { auto(id) }, enabled = available) { Text("Implement (Auto plan)") }
+            Column(Modifier.drawBehind {
+                drawLine(SaneModeColor, Offset.Zero, Offset(0f, size.height), 3.dp.toPx())
+            }.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Markdown(plan.text())
+                if (plan.str("objective_stack").isNotBlank()) { Section("Stack"); Markdown(plan.str("objective_stack")) }
+            }
+            if (!readonly && branch == null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically) {
+                val available = state.sessionReady && !state.busy && state.explainingTurn.isEmpty() && state.info.str("active_implementation_id").isEmpty()
+                Button(onClick = { controller.openImplementation(id) }, enabled = available,
+                    colors = ButtonDefaults.buttonColors(containerColor = SaneModeColor, contentColor = Ink)) { Text("Implement") }
+                IconButton(onClick = settings, modifier = Modifier.semantics { contentDescription = "Implementation settings" }) {
+                    ChatIcon.Settings.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(21.dp))
+                }
             }
         }
         if (!readonly && branch != null) TextButton(onClick = { controller.openImplementation(id, branch.str("id")) }, enabled = state.connected && !state.busy) { Text("Implementation${if (branch.flag("frozen")) " archive" else ""}") }
@@ -502,14 +519,43 @@ internal fun ObjectiveAt(message: String, state: MobileState, controller: Mobile
 }
 
 @Composable
-internal fun PaceDialog(close: () -> Unit, select: (String) -> Unit) {
-    AlertDialog(onDismissRequest = close, title = { Text("Choose a pace") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Muted("Both choices retain human validation before changes are imported.")
-            OutlinedButton(onClick = { select("step_by_step") }, modifier = Modifier.fillMaxWidth()) { Text("Step by step") }
-            OutlinedButton(onClick = { select("everything") }, modifier = Modifier.fillMaxWidth()) { Text("Everything") }
+internal fun ImplementationSettings(defaults: ImplementationDefaults, close: () -> Unit, save: (ImplementationDefaults) -> Unit) {
+    var draft by remember { mutableStateOf(defaults) }
+    var failed by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = close, title = { Text("Implementation settings") }, text = {
+        Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ImplementationChoice("Implementation plan", "Review plan first", "Auto plan", draft.reviewFirst,
+                if (draft.reviewFirst) "Review and adjust the plan before you start construction."
+                else "Start construction automatically when the plan is ready.") { draft = draft.copy(reviewFirst = it) }
+            ImplementationChoice("Implementation pace", "Step by step", "Everything", draft.stepByStep,
+                if (draft.stepByStep) "Wait for your validation after each step before building the next."
+                else "Build all steps in sequence. You still validate each step before import.") { draft = draft.copy(stepByStep = it) }
+            if (failed) Failure("Could not save settings on this device.")
         }
-    }, confirmButton = { TextButton(onClick = close) { Text("Cancel") } })
+    }, confirmButton = {
+        Button(onClick = {
+            try { save(draft); close() } catch (_: Exception) { failed = true }
+        }) { Text("Save") }
+    }, dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
+}
+
+@Composable
+private fun ImplementationChoice(title: String, first: String, second: String, firstSelected: Boolean,
+                                 detail: String, select: (Boolean) -> Unit) {
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        for (isFirst in listOf(true, false)) {
+            val selected = firstSelected == isFirst
+            val color = if (selected) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f) else Color.Transparent
+            Row(Modifier.fillMaxWidth().background(color, CompactShape)
+                .selectable(selected, role = Role.RadioButton) { select(isFirst) }.heightIn(min = 44.dp).padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                RadioButton(selected, onClick = null)
+                Text(if (isFirst) first else second, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Muted(detail)
+    }
 }
 
 private enum class ModelPanel { PREFERENCES, CONTEXT }
@@ -537,17 +583,8 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
         controller.editDraft(value.text, commands)
     } else null
     val recording = dictation?.recording != null
-    val deadline = state.sendDeadline
-    var waitSeconds by remember(deadline) { mutableIntStateOf(0) }
-    LaunchedEffect(deadline) {
-        if (deadline != null) while (true) {
-            val remaining = (-deadline.elapsedNow()).inWholeMilliseconds.coerceAtLeast(0)
-            waitSeconds = ((remaining + 999) / 1000).toInt()
-            if (remaining == 0L) break
-            kotlinx.coroutines.delay((remaining - 1) % 1_000 + 1)
-        }
-    }
-    val disabledSend = !enabled || draft.blank || state.answering || waitSeconds > 0
+    val waitSeconds = deadlineSeconds(state.sendDeadline)
+    val disabledSend = !enabled || draft.blank || state.answering || state.sendingChange || state.explainingTurn.isNotEmpty() || waitSeconds > 0
     LaunchedEffect(draft.text) { if (draft.text != input.text) input = TextFieldValue(draft.text, TextRange(draft.text.length)) }
     fun replace(text: String, start: Int, end: Int) {
         val value = input.text.replaceRange(start, end, text)
@@ -740,6 +777,20 @@ internal fun AgentContext(info: Record, showUsage: Boolean = true, selectable: B
         }
         if (showUsage) Muted(contextUsage(info).toString())
     }
+}
+
+@Composable
+private fun deadlineSeconds(deadline: kotlin.time.TimeMark?): Int {
+    if (deadline == null) return 0
+    fun remaining() = (-deadline.elapsedNow()).inWholeMilliseconds.coerceAtLeast(0)
+    var ms by remember(deadline) { mutableLongStateOf(remaining()) }
+    LaunchedEffect(deadline) {
+        while (ms > 0) {
+            kotlinx.coroutines.delay((ms - 1) % 1_000 + 1)
+            ms = remaining()
+        }
+    }
+    return ((ms + 999) / 1_000).toInt()
 }
 
 @Composable

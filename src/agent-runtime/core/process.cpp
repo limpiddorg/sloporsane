@@ -90,6 +90,7 @@ ProcessResult runProcess(const std::filesystem::path& executable, const std::vec
     };
     try {
         const auto start = std::chrono::steady_clock::now();
+        if (options.onStarted) options.onStarted(start);
         std::string pending;
         auto terminationTime = std::chrono::steady_clock::time_point::max();
         while (!reaped || output.fd[0] >= 0 || error.fd[0] >= 0) {

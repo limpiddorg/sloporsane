@@ -53,6 +53,23 @@ def open_document(document):
             directory.cleanup()
 
 
+def download_document(document):
+    html = viewer_html(document)
+    directory = Path.home() / 'Downloads'
+    directory.mkdir(mode=0o700, exist_ok=True)
+    # A unique, private file; never use a remote branch or title as a path.
+    prefix = f"walkthrough-{document['id']:d}-v{document['version']:d}-"
+    output = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory,
+                                         prefix=prefix, suffix='.html', delete=False)
+    try:
+        with output:
+            output.write(html)
+    except OSError:
+        Path(output.name).unlink(missing_ok=True)
+        raise
+    return Path(output.name)
+
+
 def date(seconds):
     return datetime.fromtimestamp(seconds).strftime('%Y-%m-%d %H:%M') if seconds else 'Date unavailable'
 
@@ -77,7 +94,9 @@ def count(n, unit):
 
 
 class WalkthroughScreen(DialogScreen):
+    SAVED_HELP = 'Enter Open in browser · D Download HTML · Esc Back'
     BINDINGS = [Binding('escape', 'back', show=False, priority=True),
+                Binding('d', 'download', show=False),
                 Binding('enter', 'confirm', show=False, priority=True)]
     DEFAULT_CSS = '''
     WalkthroughScreen .popup-dialog { overflow-y: auto; }
@@ -112,8 +131,9 @@ class WalkthroughScreen(DialogScreen):
     def status(self, text):
         self.query_one('#walkthrough-status', Static).update(text)
 
-    async def request(self, **fields):
+    async def request(self, *, download=False, **fields):
         self.pending = True
+        self.download = download
         self.sent = fields
         self.status('Generating walkthrough…' if fields['action'] in ('generate', 'update') else 'Loading…')
         self.app.request_number += 1
@@ -143,8 +163,8 @@ class WalkthroughScreen(DialogScreen):
             self.show_preview()
         elif 'document' in event:
             self.pending = True
-            self.status('Opening in browser…')
-            self.run_worker(self.open(event['document']))
+            self.status('Saving HTML…' if self.download else 'Opening in browser…')
+            self.run_worker(self.deliver(event['document']))
         else:
             self.branch = event['branch']
             self.repository = event['repository']
@@ -191,7 +211,7 @@ class WalkthroughScreen(DialogScreen):
                           [(saved_label(entry), entry) for entry in entries],
                           entries.index(self.previous) if previous else 0)
         if not previous:
-            self.status('Enter Open in browser · Esc Back')
+            self.status(self.SAVED_HELP)
 
     async def fetch_history(self, query='', offset=0):
         fields = dict(action='history', base=self.tip['hash'], query=query, offset=offset)
@@ -261,15 +281,19 @@ class WalkthroughScreen(DialogScreen):
         elif not choices:
             self.status('Esc Back')
 
-    async def open(self, document):
+    async def deliver(self, document):
         try:
-            opened = await asyncio.to_thread(open_document, document)
-            message = 'Opened in browser.' if opened else 'No browser. Open the saved version on web or mobile.'
-        except (OSError, webbrowser.Error) as error:
+            if self.download:
+                path = await asyncio.to_thread(download_document, document)
+                message = f'Saved {path}'
+            else:
+                opened = await asyncio.to_thread(open_document, document)
+                message = 'Opened in browser.' if opened else 'No browser. Download HTML from Saved walkthroughs or open on web or mobile.'
+        except (OSError, webbrowser.Error, KeyError, TypeError, ValueError) as error:
             message = str(error)
         if self.sent['action'] == 'open':
             self.pending = False
-            self.status(message + ' · Esc Back')
+            self.status(message + '\n' + self.SAVED_HELP)
         else:
             # Refresh eligibility and timestamps from the daemon after saving a revision.
             self.notice = message
@@ -279,7 +303,11 @@ class WalkthroughScreen(DialogScreen):
         if event.option_list is self.listing:
             await self.action_confirm()
 
-    async def action_confirm(self):
+    async def action_download(self):
+        if self.page == 'saved':
+            await self.action_confirm(download=True)
+
+    async def action_confirm(self, download=False):
         if self.pending or self.sources.has_focus:
             return
         if self.page == 'history' and self.field.has_focus:
@@ -289,7 +317,7 @@ class WalkthroughScreen(DialogScreen):
             return
         _, choice = self.choices[self.listing.highlighted]
         if self.page == 'saved':
-            await self.request(action='open', id=choice['id'], version=choice['version'])
+            await self.request(action='open', id=choice['id'], version=choice['version'], download=download)
         elif self.page == 'previous':
             self.previous, self.end = choice, self.tip
             await self.fetch_preview()

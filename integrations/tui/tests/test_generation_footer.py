@@ -1,12 +1,12 @@
 """Model settings belong below the final response, not in Activity headers."""
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from sos_tui.app import SosApp
 from sos_tui.config import MUTED_COLOR
 from sos_tui.history_viewport import HistoryViewport
-from sos_tui.response_markdown import GenerationFooter, ResponseMarkdown
+from sos_tui.response_markdown import ChangeExplanation, GenerationFooter, ResponseMarkdown
 from sos_tui.turn_activity import ActivityToggle
 from sos_tui.user_message import UserMessage
 from sos_tui.message_input import MessageInput
@@ -74,6 +74,100 @@ class GenerationFooterTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.app.query(GenerationFooter))
         markdown = self.app.query_one(ResponseMarkdown)
         self.assertIsNone(markdown.generation)
+
+    async def test_explanation_is_private_collapsed_and_only_for_marked_final_text(self):
+        self.app.connected = True
+        self.app.session_id = "discussion"
+        self.app.client.send = AsyncMock()
+        self.app.set_mode("slop")
+        self.app.display_message(self.message("No changes", metadata=self.metadata, id="unchanged"))
+        self.app.busy = True
+        final = self.message("First paragraph", metadata={**self.metadata, "explain_changes": "turn"})
+        final["content"].append({"type": "text", "text": "Last paragraph"})
+        self.app.handle_event({"type": "execution.completed", "messages": [final], "metadata": final["metadata"]})
+        self.app.set_mode("sane")
+        await self.pilot.pause()
+        self.assertEqual(len(self.app.query(ChangeExplanation)), 1)
+        action = self.app.query_one(ChangeExplanation)
+        button = action.button
+        self.assertEqual(str(button.label), "Explain changes")
+        self.assertEqual(button.region.y, action.footer.region.y)
+        self.assertEqual(button.region.x, action.content_region.x)
+        self.assertEqual(action.footer.region.right, action.content_region.right)
+        for segment in button.render_line(0):
+            if segment.text.strip():
+                self.assertEqual(segment.style.color.get_truecolor().hex.lower(), MUTED_COLOR.lower())
+                self.assertTrue(segment.style.underline)
+                self.assertFalse(segment.style.bold)
+        background = button.styles.background
+        button.focus()
+        await self.pilot.pause()
+        self.assertTrue(button.has_focus)
+        self.assertNotEqual(button.styles.background, background)
+        self.app.client.send.assert_not_awaited()
+        entry = self.app.query_one(MessageInput)
+        entry.text = "Unsent draft"
+        await self.pilot.press("enter")
+        request = self.app.client.send.call_args.args[0]
+        self.assertEqual(request, {"type": "changes.explain", "requestId": request["requestId"],
+                                   "sessionId": "discussion", "turnId": "turn"})
+        self.assertTrue(str(button.label).startswith("▸ Explain changes "))
+        self.assertIsNotNone(action.spinner)
+        self.assertFalse(self.app.busy)
+        await self.pilot.click(button)
+        self.assertIsNone(action.body)
+        entry.focus()
+        await self.pilot.press("enter")
+        self.app.client.send.assert_awaited_once()
+        self.assertEqual(entry.text, "Unsent draft")
+        answer = "**Result**: fewer repeated requests."
+        self.app.handle_event({**request, "type": "changes.explained", "text": answer})
+        await self.pilot.pause()
+        self.assertIsNone(action.spinner)
+        self.assertEqual(str(button.label), "▸ Explain changes")
+        self.assertFalse(action.query(ResponseMarkdown))
+        await self.pilot.click(button)
+        await self.pilot.pause()
+        self.assertEqual(str(button.label), "▾ Explain changes")
+        self.assertEqual(action.query_one(ResponseMarkdown)._markdown, answer)
+        self.assertGreaterEqual(action.body.region.y, action.footer.region.bottom)
+        await self.pilot.click(button)
+        self.assertFalse(action.body.display)
+        self.app.client.send.assert_awaited_once()
+        self.assertEqual(entry.text, "Unsent draft")
+        self.assertEqual(self.app.query_one(HistoryViewport).quote_source, "First paragraph\nLast paragraph")
+
+    async def test_restored_explanation_handles_failure_retry_and_stale_response_without_chat(self):
+        self.app.connected = True
+        self.app.session_id = "saved"
+        self.app.client.send = AsyncMock()
+        viewport = self.app.query_one(HistoryViewport)
+        eligible = {**self.metadata, "explain_changes": "saved-turn"}
+        result = {"session": {"id": "saved", "mode": "sane"}, "page": {}, "messages": [
+            self.message("No changes", metadata=self.metadata, id="other"),
+            self.message("First paragraph", metadata=eligible),
+            self.message("Last paragraph", metadata=eligible),
+        ]}
+        await viewport.replace(result)
+        await self.pilot.pause()
+        self.assertEqual(len(self.app.query(ChangeExplanation)), 1)
+        action = self.app.query_one(ChangeExplanation)
+        self.app.client.send.assert_not_awaited()
+        before = list(viewport.children)
+        await self.pilot.click(action.button)
+        request = self.app.client.send.call_args.args[0]
+        self.app.handle_event({"type": "request.failed", "requestId": request["requestId"], "error": "Offline"})
+        self.assertIsNone(action.spinner)
+        self.assertEqual(str(action.button.label), "Explain changes")
+        await self.pilot.click(action.button)
+        retry = self.app.client.send.call_args.args[0]
+        self.assertNotEqual(request["requestId"], retry["requestId"])
+        self.app.handle_event({**request, "type": "changes.explained", "text": "stale"})
+        self.assertIsNotNone(action.spinner)
+        self.app.handle_event({**retry, "type": "changes.explained", "turnId": "wrong", "text": "misrouted"})
+        self.assertFalse(action.text)
+        self.assertIsNone(action.spinner)
+        self.assertEqual(list(viewport.children), before)
 
     async def test_footer_replaces_blank_line_before_next_user_live_and_on_resume(self):
         final = self.message("Done", metadata=self.metadata)

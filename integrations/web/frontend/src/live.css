@@ -210,10 +210,11 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 .planning-actions > .control { height: var(--control-height); min-height: var(--control-height); padding-block: 0; padding-inline: var(--space-5); }
 .version-controls { padding: var(--space-3) var(--space-4); }
 .version-controls .ds-select { width: fit-content; }
-.live-objective { border-top: var(--border-width) solid var(--border-subtle); margin-block: var(--space-5); }
+.live-objective { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-top: var(--border-width) solid var(--border-subtle); margin-block: var(--space-5); }
+.live-objective > div { grid-column: 1 / -1; }
+.live-objective .plan-actions::before { content: ''; width: var(--control-height); }
 .live-objective.updated { border-color: var(--color-sane); }
-.live-objective > .ds-disclosure-toggle { color: var(--color-text-secondary); }
-.live-objective.updated > .ds-disclosure-toggle { color: var(--color-sane); }
+.live-objective > .ds-disclosure-toggle { color: var(--color-sane); }
 .live-objective .ds-disclosure-body { border-left: var(--space-1) solid var(--color-sane); background: color-mix(in srgb, var(--color-sane) 5%, var(--color-background)); }
 .live-diff { margin-block: var(--space-3); }
 .conversation-record > div.conversation-message:has(+ .live-activity),

@@ -2,6 +2,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import Button from './Button.svelte';
   import SafeContent from './SafeContent.svelte';
+  import ChangeExplanation from './ChangeExplanation.svelte';
   import LiveActivity from './LiveActivity.svelte';
   import Subsessions from './Subsessions.svelte';
   import { subsessionDrawers } from './subsessionDrawers';
@@ -18,16 +19,18 @@
   import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
   import type { Mode } from './protocol';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {}, child = false, onread }: {
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings }: {
     child?: boolean;
     onread?: (turn: string, id: string) => void;
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
     onpreview?: (path: string, trigger: HTMLElement) => void;
-    onobjective?: (id: string, branch: string, auto: boolean) => void;
+    onobjective?: (id: string, branch: string) => void;
+    onsettings?: () => void;
     animate?: boolean; generating?: boolean; startedAt?: number; bundleActivities?: boolean; groupAssistant?: boolean;
     compaction?: Payload | null; permissions?: Record<string, Payload[]>;
     threads?: Record<string, SideThread>; expandedThreads?: string[]; onbtw?: (id: string) => void;
     turnActions?: boolean; turnActionsEnabled?: boolean; onundo?: (id: string) => void; onfork?: (id: string) => void;
+    retract?: { messageId: string; seconds: number; disabled: boolean; run: () => void };
   } = $props();
   let results = $derived(new Map(records.flatMap(record => record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part] as const))));
   const expandedActivities = new SvelteSet<string>();
@@ -67,7 +70,7 @@
       const message = !history && !!(textContent(record) || record.images?.length);
       // Join adjacent drawers, not their data: each saved group owns its lazy detail indices.
       const source = { record, inline: history ? undefined : entries, measured: history || row.bundled };
-      const boundary = message || record.role === 'user' || record.compaction || record.recap ||
+      const boundary = message || record.role === 'user' || record.backgroundDone || record.compaction || record.recap ||
         record.id.startsWith('compaction-status-') || record.metadata?.model ||
         Object.values(threads).some(thread => thread.branch.anchor === record.id) ||
         info.objective_plan_turns?.some((turn: Payload) => turn.message_id === record.id);
@@ -76,9 +79,12 @@
       const sources = [source];
       if (activity && !boundary) adjacent = sources;
       if (!activity && record.model_call) adjacent = undefined;
-      if (record.role === 'user') { mode = record.metadata?.mode; headed = false; activeId = ''; }
+      if (record.role === 'user') {
+        mode = record.metadata?.mode ?? (record.id.startsWith('steer_') ? mode : undefined);
+        headed = false; activeId = '';
+      }
       if (record.recap) headed = false;
-      if (record.compaction || record.recap) activeId = '';
+      if (record.compaction || record.recap || record.backgroundDone) activeId = '';
       const assistant = groupAssistant && !record.compaction && !record.recap && (history || record.role === 'assistant' || row.bundled);
       const heading = assistant && !headed && (activity || message);
       if (heading) headed = true;
@@ -139,19 +145,27 @@
       {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant</strong></div>{/if}
       {#if record.compaction}
         {@render compactionDrawer(record)}
+      {:else if record.role === 'system' && record.backgroundDone}
+        <p class="secondary" role="status">Background command finished · {record.backgroundDone}</p>
       {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
         {#if row.message}
-          {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('outgoing:')}
-           <article class="conversation-message" class:user-message={record.role === 'user'} class:recap-message={record.recap} class:has-turn-actions={showActions} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
+          {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('steer_') && !record.id.startsWith('outgoing:')}
+          {@const undo = record.role === 'user' && retract?.messageId === record.id ? retract : undefined}
+           <article class="conversation-message" class:user-message={record.role === 'user'} class:recap-message={record.recap} class:has-turn-actions={showActions || !!undo} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
             {#if !row.assistant || row.heading}<strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}{child ? 'Parent' : 'You'}
               {:else if record.recap}Conversation Recap
               {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant{/if}
             </strong>{/if}
-            {#if showActions}
+            {#if showActions || undo}
               <div class="message-turn-actions" role="group" aria-label="Turn actions">
-                <button type="button" class="icon-control" aria-label="Undo this turn" title="Undo this turn and all later turns" disabled={!turnActionsEnabled} onclick={() => onundo(record.id)}><Icon name="undo" size="sm" /></button>
-                <button type="button" class="icon-control" aria-label="Fork from this turn" title="Fork this conversation through the reply" disabled={!turnActionsEnabled} onclick={() => onfork(record.id)}><Icon name="branch" size="sm" /></button>
+                {#if undo}
+                  <button type="button" class="retract type-metadata" title="Withdraw this message" disabled={undo.disabled} onclick={undo.run}>Undo · {undo.seconds}s</button>
+                {/if}
+                {#if showActions}
+                  <button type="button" class="icon-control" aria-label="Undo this turn" title="Undo this turn and all later turns" disabled={!turnActionsEnabled} onclick={() => onundo(record.id)}><Icon name="undo" size="sm" /></button>
+                  <button type="button" class="icon-control" aria-label="Fork from this turn" title="Fork this conversation through the reply" disabled={!turnActionsEnabled} onclick={() => onfork(record.id)}><Icon name="branch" size="sm" /></button>
+                {/if}
               </div>
             {/if}
             {#if textContent(record)}
@@ -174,12 +188,15 @@
         {#if record.model_call && !row.bundled && record.role !== 'activity'}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}
           <Disclosure class={turn.updated ? 'live-objective updated' : 'live-objective'} title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
+            {#snippet actions()}
+              {#if !readonly && branch}<Button onclick={() => onobjective(plan.id, branch.id)}>Implementation</Button>{/if}
+            {/snippet}
             {#if plan.objective_stack}<p class="secondary">{plan.objective_stack}</p>{/if}
             <SafeContent html={renderMarkdown(textContent(plan))} />
-            {#if !readonly}
+            {#if !readonly && !branch}
               <div class="plan-actions">
-                <Button onclick={() => onobjective(plan.id, branch?.id ?? '', false)}>{branch ? 'Implementation' : 'Implementation plan'}</Button>
-                {#if !branch}<Button onclick={() => onobjective(plan.id, '', true)}>Implement (Auto plan)</Button>{/if}
+                <Button implementGlow onclick={() => onobjective(plan.id, '')}>Implement</Button>
+                <button type="button" class="icon-control" aria-label="Implementation settings" title="Implementation settings" aria-haspopup="dialog" onclick={onsettings}><Icon name="settings" /></button>
               </div>
             {/if}
           </Disclosure>
@@ -191,7 +208,16 @@
           onchange={open => { for (const key of keys) open ? expandedSubsessions.add(key) : expandedSubsessions.delete(key); }}
           onread={id => onread?.(subsessions.turn, id)} />
       {/if}
-      {#if row.footer && (record.role !== 'system' || record.id.startsWith('review-integrated-'))}{@render messageFooter(record.metadata)}{/if}
+      {#if row.footer && (record.role !== 'system' || record.id.startsWith('review-integrated-'))}
+        {@const turnId = record.metadata.explain_changes}
+        {#if turnActions && record.role === 'assistant' && row.message && !record.recap && row.mode !== 'sane' && typeof turnId === 'string' && turnId}
+          {#key turnId}
+            <ChangeExplanation {connection} {sessionId} {turnId} disabled={!turnActionsEnabled || !!info.active_implementation_id}>
+              {@render messageFooter(record.metadata)}
+            </ChangeExplanation>
+          {/key}
+        {:else}{@render messageFooter(record.metadata)}{/if}
+      {/if}
       {#each Object.values(threads).filter(item => item.branch.anchor === record.id) as thread (thread.branch.id)}
         <div class:btw-nested={!thread.branch.standalone} data-btw-id={thread.branch.id}>
           <Disclosure title={`${thread.branch.id} · ${thread.branch.status}`} open={expandedThreads.includes(thread.branch.id)}
@@ -221,4 +247,6 @@
   .btw-nested { margin-inline-start: var(--space-6); }
   .has-turn-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .has-turn-actions > p, .has-turn-actions > ul { grid-column: 1 / -1; }
+  .retract { height: var(--control-height-compact); padding: 0 var(--space-2); background: none; border: 0; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+  .retract:is(:hover, :focus-visible):not(:disabled) { text-decoration: underline; }
 </style>

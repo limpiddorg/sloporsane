@@ -13,6 +13,7 @@ export interface Page { first: string; last: string; hasOlder: boolean; hasNewer
 export interface ReviewThread { records: RecordMessage[]; step: number | null; status: string; error: string }
 export interface SideThread { branch: Payload; records: RecordMessage[]; retry?: Payload }
 export interface SessionActivity { openedBy: string | null; working: boolean; waitingFor?: 'permission' | 'question' | 'bash_prompt'; expiry?: number }
+interface LiveCommand { callId: string; command: string; status: string; visible: boolean; job?: string }
 export interface LiveState {
   fileKey?: string;
   connected: boolean; restoring: boolean; navigating: boolean; running: boolean; error: string;
@@ -22,6 +23,7 @@ export interface LiveState {
   info: Payload; session: Payload | null; sessions: Payload[]; messages: RecordMessage[];
   sessionActivity: Record<string, SessionActivity>;
   outgoing: RecordMessage | null;
+  commands: LiveCommand[];
   page: Page; permission: Payload | null; question: Payload | null;
   activityPermissions: Record<string, Payload[]>;
   summary: Payload | null; retry: Payload | null; threads: Record<string, SideThread>;
@@ -32,7 +34,7 @@ export interface LiveState {
 export function emptyState(): LiveState {
   return { connected: false, restoring: false, navigating: false, running: false, error: '', info: {}, session: null,
     connecting: false, reconnecting: false, sessionLost: false, recovery: null,
-    sessions: [], sessionActivity: {}, messages: [], outgoing: null, page: { first: '', last: '', hasOlder: false, hasNewer: false },
+    sessions: [], sessionActivity: {}, messages: [], outgoing: null, commands: [], page: { first: '', last: '', hasOlder: false, hasNewer: false },
     permission: null, activityPermissions: {}, question: null, summary: null, retry: null, threads: {}, startedAt: 0, sendDeadline: 0, providerAuth: null, mcpAuth: null,
     implementation: null, versions: [], review: null, revisionReview: null, reviewPending: false };
 }
@@ -157,7 +159,7 @@ export class DaemonConnection {
       socket.onclose = socket.onmessage = null; socket.close();
     }
     this.rejectPending(); this.transfers.clear(); this.sessionRefresh = undefined;
-    this.state.outgoing = null;
+    this.state.outgoing = null; this.state.commands = [];
     for (const timer of this.transferTimers.values()) clearTimeout(timer);
     this.transferTimers.clear(); this.discardedTransfers.clear(); this.blockingHistory = '';
     this.restoreRequest = ''; this.restoringConnection = false;
@@ -405,16 +407,44 @@ export class DaemonConnection {
     if (typeof wait === 'number') this.state.sendDeadline = wait > 0 ? performance.now() + wait : 0;
     if (info.execution_model || info.auto_plan_running) this.state.running = true;
   }
+  // Only live calls start clocks. History pages may replace the raw call while its job is running.
+  private trackCommand(part: Payload) {
+    const { callId, toolName } = part;
+    const commands = this.state.commands;
+    const current = commands.find(item => item.callId === callId);
+    if (part.type === 'tool_call' && !current && (toolName === 'bash' || toolName === 'wait')) {
+      const command = part.arguments?.mainCommand || toolName;
+      const wait = toolName === 'wait';
+      this.state.commands = [...commands, { callId, command, visible: wait,
+        status: wait ? part.arguments?.status || 'Waiting for external operation' : `Running ${command}` }];
+    } else if (part.type === 'tool_result' && current) {
+      const job = part.metadata?.background_job;
+      this.state.commands = typeof job === 'string' && job ? commands.map(item => item === current ? { ...item, job, visible: true } : item) :
+        commands.filter(item => item !== current);
+    }
+  }
+  private liveRecord(type: string, record: RecordMessage) {
+    if (record.role !== 'system') {
+      if (this.state.running) for (const part of record.content) this.trackCommand(part);
+      return record;
+    }
+    if (type !== 'harness.message_arrived' || !record.id.startsWith('background_')) return null;
+    const job = this.state.commands.find(item => item.job && record.id === `background_${item.job}`);
+    this.state.commands = this.state.commands.filter(item => item !== job);
+    // The system payload is for the model, not chat or Markdown rendering.
+    return { id: record.id, role: record.role, content: [], backgroundDone: job?.command || 'bash' } as RecordMessage;
+  }
   receive(event: Payload) {
     if (!event || typeof event.type !== 'string') throw new Error('Invalid daemon event.');
     const type = event.type;
-    // Never publish preview bytes to chat subscribers, even after a timeout.
-    if (type === 'workspace.image' || type === 'workspace.preview') {
-      if (this.pending.get(event.requestId)?.type === type) this.settle(event);
+    // Never publish private previews or explanations to chat subscribers, even after a timeout.
+    if (type === 'workspace.image' || type === 'workspace.preview' || type === 'changes.explained') {
+      const request = type === 'changes.explained' ? 'changes.explain' : type;
+      if (this.pending.get(event.requestId)?.type === request) this.settle(event);
       return;
     }
     if (type === 'integration.ping') { this.socket?.send(JSON.stringify({ type: 'integration.pong', pingId: event.pingId })); return; }
-    const terminal = ['execution.completed', 'execution.cancelled', 'execution.failed'].includes(type);
+    const terminal = ['execution.completed', 'execution.cancelled', 'execution.failed', 'message.retracted'].includes(type);
     // A first send can be cancelled during preparation, before session.created names it.
     const firstCancel = type === 'execution.cancelled' && !this.state.session && event.requestId === this.executionRequest;
     if ((terminal || Array.isArray(event.messages)) && event.sessionId && event.sessionId !== this.state.session?.id && !firstCancel) {
@@ -526,7 +556,7 @@ export class DaemonConnection {
         if (changed) {
           this.state.running = false; this.state.startedAt = 0;
           this.state.permission = this.state.question = this.state.summary = this.state.retry = null;
-          this.state.outgoing = null;
+          this.state.outgoing = null; this.state.commands = [];
           this.state.activityPermissions = {};
           if (this.pending.get(event.requestId)?.type === 'session.fork') this.background('session.list');
           this.state.threads = {};
@@ -607,6 +637,8 @@ export class DaemonConnection {
         const previous = this.state[target];
         this.state[target] = { records: previous && previous.step === step ? previous.records : [], step, status: 'running', error: '' };
       }
+    } else if (type === 'execution.command_slow') {
+      this.state.commands = this.state.commands.map(item => item.callId === event.callId ? { ...item, visible: true } : item);
     } else if (type === 'permission.requested') this.state.permission = event;
     else if (type === 'permission.dismissed' || type === 'permission.resolved') {
       if (this.state.permission?.permissionId === event.permissionId) this.state.permission = null;
@@ -625,7 +657,7 @@ export class DaemonConnection {
     }
     else if (type === 'implementation.history') this.state.versions = event.implementations ?? [];
     else if (type === 'request.failed') {
-      if (['implementation.diff', 'implementation.version', 'workspace.image', 'workspace.preview'].includes(this.pending.get(event.requestId)?.type ?? '')) {
+      if (['implementation.diff', 'implementation.version', 'workspace.image', 'workspace.preview', 'changes.explain'].includes(this.pending.get(event.requestId)?.type ?? '')) {
         this.settle(event); return;
       }
       this.state.error = event.error || 'Request failed.';
@@ -644,7 +676,12 @@ export class DaemonConnection {
     if (terminal) {
       this.state.running = false; this.state.permission = this.state.question = this.state.retry = null;
       this.state.activityPermissions = {};
-      this.state.outgoing = null;
+      this.state.outgoing = null; this.state.commands = [];
+      if (type === 'message.retracted') {
+        this.executionRequest = ''; this.state.startedAt = 0; this.state.summary = null;
+        const index = this.state.messages.findIndex(item => item.role === 'user' && item.id === event.messageId);
+        if (index >= 0) this.state.messages = this.state.messages.slice(0, index);
+      }
       this.background('session.list');
       if (event.error) this.state.error = event.error;
       if (!event.continued && this.state.session && !this.state.page.hasNewer && !this.state.restoring)
@@ -662,13 +699,14 @@ export class DaemonConnection {
         ? { ...record, subsessions: event.subsessions } : record);
     }
     // The main conversation emits the saved user record separately from the send acknowledgement.
-    if (Array.isArray(event.messages) && !this.state.page.hasNewer && !this.state.info.implementation_execution) {
+    if (Array.isArray(event.messages) && !this.state.info.implementation_execution) {
       if (this.state.outgoing && type === 'harness.message_arrived' && event.messages.some(record => record.role === 'user')) {
         this.state.outgoing = null; this.state.running = true;
       }
-      const messages = new Map(this.state.messages.map(item => [recordKey(item), item]));
-      for (const record of event.messages) {
-        if (record.role === 'system') continue;
+      const messages = this.state.page.hasNewer ? null : new Map(this.state.messages.map(item => [recordKey(item), item]));
+      for (const item of event.messages) {
+        const record = this.liveRecord(type, item);
+        if (!record || !messages) continue;
         const liveReply = record.role === 'assistant' && !record.compaction && !record.recap && !record.turn_outcome &&
           record.content.some((part: Payload) => part.type === 'text' && part.text?.trim());
         messages.set(recordKey(record), liveReply ? { ...record, liveReply } : record);
@@ -676,7 +714,7 @@ export class DaemonConnection {
       // The daemon pages visible history, not raw events. A single Activity can
       // contain more than a page of calls and results. Keep the current window
       // intact until the indexed history replaces it at the end of the turn.
-      this.state.messages = [...messages.values()];
+      if (messages) this.state.messages = [...messages.values()];
     }
     if (!['session.attach_started', 'session.history_chunk', 'btw.started', 'btw.chunk', 'execution.preparing'].includes(type)) this.settle(event);
     this.publish();

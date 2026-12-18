@@ -193,9 +193,11 @@ Auto planning publishes `info.auto_plan_pending`, `auto_plan_running`,
 `auto_plan_pace` and `auto_plan_error`. Pace/error are saved in branch metadata;
 empty strings represent absent values. While pending, Textual opens the steps
 workspace with no speculative steps and a spinner beside `Implementation plan`.
-The Objective Plan's `Implement directly (Auto plan)` first asks Step by step /
-Everything, then opens the selected objective's branch and sends `implementation.auto_plan`.
-The ordinary `Implementation plan` action retains its manual plan-review path.
+The Objective Plan's `Implement` action opens the selected objective's branch.
+By default clients immediately send `implementation.auto_plan` with `everything`.
+Client-local settings can opt into `step_by_step` and/or `Review plan first`.
+Review first sends the implementation plan request instead of `implementation.auto_plan`;
+only human acceptance sends `implementation.start` with the selected pace.
 Planning cancellation, failure, or completion without a finalized plan does not
 start construction. The UI stops the spinner and offers retry using the saved
 pace, including after `/resume`; attaching never starts a plan. Opt-in daemon
@@ -1314,6 +1316,17 @@ Sane restrictions override them. A once-approved external directory is reused
 only within that same tool call. Approval state is not restored from conversation
 history, unlike the explicit manual session grants above. Bash analysis uses Tree-sitter and conservative rules, not an OS sandbox.
 
+### Explain changes
+
+An eligible Slop answer has a nonempty string `metadata.explain_changes` on
+its generation footer, both live and in history. Treat it as an opaque turn ID.
+From the attached idle Discussion, send `changes.explain` with `requestId`,
+`sessionId` and `turnId`. The private `changes.explained` reply echoes those
+three fields and supplies Markdown `text`; errors use `request.failed`.
+This is a user-initiated, tool-free generation over saved turn evidence, not
+a chat turn. Neither the request nor its output enters model history. No
+explanation is requested automatically when restoring or expanding history.
+
 ### Walkthrough
 
 Send `type: "walkthrough"` and a `requestId` from an idle discussion at the Git
@@ -1569,6 +1582,18 @@ private. Observers receive `message.accepted` with `turnRequestId` instead of
 `requestId`: use it for `afterRequestId`, not to acknowledge a local submission.
 `question.answered` and `bash_prompt.answered` identify the resolved `questionId`.
 
+With `info.message_retract`, an ordinary idle Discussion `message.send` may set
+`retractable: true` and a unique `requestId`. Only the sender receives the remaining
+`retractMs` (up to 5000) on `session.created` or `message.accepted`. Execution starts
+immediately, but only trusted read tools may run until the daemon's monotonic deadline.
+Send `message.retract` with a new `requestId`, `sessionId` and the original send's
+`afterRequestId` (the value of its `requestId`). Even a completed response is eligible
+until expiry or a superseding turn. Stale or foreign requests return `request.failed`.
+On success `message.retracted` carries `sessionId` and the original user `messageId`;
+observers receive no `requestId`. Drop that message and its tail, including pending
+state. Only the sender restores locally retained drafts and attachments. No redo is
+created. Withdrawal cannot recall input already sent to the provider.
+
 With `info.message_queue`, `message.queue` explicitly reserves one follow-up during
 a principal turn. Send `sessionId`, a unique `requestId`, `afterRequestId` (current
 turn request), `text`, optional `images`, `skill` or `skills`, and `interpretCommands`
@@ -1579,7 +1604,24 @@ and `message.unqueued`. Other viewers receive `message.queue_changed` with
 `sessionId` and the current `queued` payload, omitted when the slot clears.
 Stale edits fail instead of affecting another turn.
 
-The queue lives in daemon memory, not journal history. On success the daemon starts
+The queue lives in daemon memory, not journal history. In Discussion, the same sender
+and mode can steer the current turn. After the whole tool batch and its results,
+and not before the original grace period ends, the worker takes the current revision.
+All viewers receive `message.queue_changed` without `queued` followed by a normal
+`harness.message_arrived` user message with ID `steer_…`. This splits Activity but
+shares the original execution, permission scope, snapshot and undo boundary. No
+new grace window, client resend or separate completion is expected.
+
+`wait` and, after ten seconds running, `bash` can yield to this input. The transient
+`execution.command_slow` event identifies the Bash `callId` and `sessionId` after
+ten seconds of actual process time, not time awaiting permission or other calls.
+Use the existing `mainCommand` for the live status. An intermediate
+tool result with `metadata.background_job` (string) closes the call, not the process.
+A subsequent harness system message with ID `background_<jobId>` delivers the final
+output as untrusted data. Do not display raw system content. Clear live indicators
+on completion or terminal interruption; never animate historical results.
+
+If the answer finishes first or steering is ineligible, on success the daemon starts
 the next turn with normal submission checks and the submitter's mode and permission root, including
 while detached. `execution.completed.continued` contains the dispatched request ID;
 the client stays busy and must not resend. If completion won the race, only a
@@ -1596,7 +1638,8 @@ opaque `reference` must each be 64 lowercase hexadecimal characters. Missing or
 invalid metadata and local requests do not enable notifications. The daemon keeps
 these fields in memory only, never in model input, history, logs, events, queue
 snapshots or restored drafts. Replacing or recalling a queued message discards
-its notification; dispatch binds it to its own turn, even after disconnection.
+its notification; steering joins the current turn's subscribers (subject to the
+same limit), while next-turn dispatch binds it to its own turn even after disconnection.
 
 An authenticated WebSocket client attached to an ordinary running chat turn can
 also subscribe after acceptance, even if a web or terminal client sent it.
@@ -1872,8 +1915,8 @@ drawer appears below that message, never below intermediate replies or before th
 first plan. Publishing one or more versions during the turn labels its drawer
 `Objective plan · updated`; other turns retain the prior version without this label.
 The drawer displays that turn's immutable final version and stack. Its centered
-`Implementation plan` and `Implement (Auto plan)` actions use that historical
-`objective_id`, or open its existing branch. Actions are hidden in read-only
+`Implement` action uses that historical `objective_id`. An existing branch
+is opened instead of launching again. Actions are hidden in read-only
 Discussion previews. Opening a drawer or clicking its controls does not take
 composer focus; browsing never changes the model's current plan.
 Switching to Slop keeps historical Sane drawers visible and preserves their

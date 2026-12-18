@@ -8,7 +8,7 @@
   import WalkthroughGraph from './WalkthroughGraph.svelte';
   import WalkthroughField from './WalkthroughField.svelte';
   import WalkthroughRange from './WalkthroughRange.svelte';
-  import { created, description, type Commit, type Revision, type Preview } from './walkthrough';
+  import { created, description, downloadWalkthrough, type Commit, type Revision, type Preview } from './walkthrough';
 
   const tabs = [
     ['update','Update walkthrough','refresh'], ['range','Commit range','branch'],
@@ -112,6 +112,7 @@
         {@const adjacent = entries.find(e => e.id === doc.id && e.version === doc.version+step)}
         {#if adjacent}<Button disabled={!!busy} onclick={() => request('open',adjacent)}>{step < 0 ? 'Previous' : 'Next'}</Button>{/if}
       {/each}
+      <Button disabled={!!busy} onclick={() => downloadWalkthrough(doc)}><Icon name="download" size="sm"/>Download HTML</Button>
       <Button onclick={close}>Close</Button>
     </div>
     {#if error}<p role="alert">{error}</p>{/if}

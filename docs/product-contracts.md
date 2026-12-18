@@ -29,10 +29,13 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   expanded content has a green stripe and subtle green background.
 - Publish only complete versions, through replacement or targeted patch, retaining
   previous versions. Browsing history does not change the model's current plan.
-- Centered `Implementation plan` and `Implement (Auto plan)` buttons start from the
-  displayed version and remain at the bottom before launch. Auto plan first asks
-  Step by step / Everything, then opens the steps; its generation button has a
-  spinner. A finalized plan starts construction without additional acceptance.
+- A centered `Implement` action starts from the displayed version with saved
+  client-local defaults. Adjacent `Implementation settings` lets the user choose
+  `Auto plan` (default) or `Review plan first`, and `Everything` (default) or
+  `Step by step`. Explain the current choices below the controls. Persist on Save.
+  Auto plan opens the steps immediately and starts construction when the plan
+  is finalized. Review first keeps the explicit plan acceptance. Both paces
+  require human validation before importing each step.
   Failure/cancellation stops the spinner and allows retrying with the chosen pace.
 - After launch, replace bottom actions with `Implementation`, right-aligned on the
   toggle line and accessible without opening the drawer. An already accepted plan
@@ -60,6 +63,18 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   editable. Leaving a completed archive also returns to real Discussion, not its
   locked preview, unless another implementation remains active. Historical
   implementation access remains on the old message.
+
+## Explain changes
+
+- On a completed Slop answer with saved changes, show `Explain changes` on
+  the left of the generation footer. Match the regular muted metadata text,
+  underline the action, and highlight it on hover or keyboard focus.
+- Generate on demand only. Replace the link with a collapsed disclosure with
+  the loading buoy on web and mobile, or a spinner in the terminal. Expanding
+  it shows a succinct explanation by intent, with no references and only short
+  code examples when necessary. Reopening does not generate another answer.
+- Use only the selected turn's saved evidence. The explanation is for the
+  reader, not part of the chat, future model context, or tool execution.
 
 ## Subsessions
 
@@ -127,14 +142,33 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   not silently ignore the model or new threshold semantics. Histories remain
   immutable, with their original recorded scores.
 
+## Discussion input
+
+- An idle Discussion send starts immediately. Offer the sender Undo for up to
+  five seconds, even after a fast answer. Allow reasoning and trusted local
+  reads, but defer potentially mutating tools until the deadline. On confirmed
+  withdrawal, remove the turn without creating a redo and restore the original
+  text and attachments alongside pending input and newer typing. The provider
+  may already have received the request. This is not file undo.
+- During generation keep one editable, recallable Pending message. Integrate it
+  automatically between complete tool batches, as a user message starting a
+  separate Activity within the same turn. No extra send options or grace period.
+  If the final answer wins, dispatch the pending message as the next turn. Do
+  not transfer permissions across senders or modes, answer a question or bypass
+  an approval. Implement and BTW do not use in-turn steering or send withdrawal.
+- Prefer `wait` for anticipated slow builds, tests, installations and external
+  operations. Use `bash` for quick commands. Both use Bash permissions. Without
+  a native monitor for an external operation, use bounded polling with explicit
+  success/failure conditions. Stopping a local watcher does not cancel the remote
+  operation. Default `wait` timeout: one hour.
+- Pending input can leave `wait` running immediately, or `bash` after ten seconds
+  of execution. Animate slow Bash as `Running <mainCommand>...` without changing
+  the call or history. Neither time nor intermediate output alone wakes the model.
+  Keep the original process, timeout and cancellation. Until its definitive
+  result arrives, allow only independent local reads and do not finish the turn.
+
 ## Textual interactions
 
-- `wait` observes an external operation through a monitoring command, with the same
-  permissions as `bash`. Tests, builds and installations stay in `bash`, regardless
-  of duration. Without a native waiting command, the model supplies bounded polling
-  with explicit success/failure conditions. Intermediate output does not wake the
-  model; process exit, timeout or cancellation returns control. Default timeout:
-  one hour. Stopping the local watcher does not cancel the remote operation.
 - During active `wait`, Activity keeps its spinner and shows a status line beneath,
   after content when expanded, aligned with Activity's A. The model supplies
   `status`, at most five words (preferably four or five), often `Waiting…` but
@@ -473,6 +507,9 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - Web and mobile open the reader in place. The TUI launches a local browser
   with a temporary offline copy. No public URL, server port or local checkout
   is needed. A headless client can reopen the same version on the same daemon.
+- `Download HTML` saves the selected revision with the bundled interactive
+  reader, including its full diff, for offline use. In the TUI press `D` on a
+  saved revision to save a private copy under `~/Downloads`. No upload or link.
 
 ## Workspaces and isolation
 
