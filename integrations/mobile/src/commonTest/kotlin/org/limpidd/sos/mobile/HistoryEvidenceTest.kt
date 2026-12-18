@@ -222,11 +222,27 @@ class HistoryEvidenceTest {
     }
 
     @Test
+    fun waitStatusFollowsPendingToolsAndLeavesDotsToTheAnimation() {
+        fun wait(id: String, status: String) = obj("type" to "tool_call", "toolName" to "wait", "callId" to id,
+            "arguments" to obj("status" to status))
+        val calls = obj("role" to "assistant", "content" to listOf(wait("a", " Waiting  for CI… "), wait("b", "Checking build...")))
+        fun result(id: String) = obj("role" to "tool", "content" to listOf(obj("type" to "tool_result", "callId" to id)))
+        val projection = TimelineProjection()
+        fun status(vararg records: Record) = waitStatus((projection.update(records.toList()).single() as ActivityRow).items)
+        assertEquals("Waiting for CI", status(calls))
+        assertEquals("Checking build", status(calls, result("a")))
+        assertNull(status(calls, result("a"), result("b")))
+        assertEquals("Waiting for process completion", waitStatus(listOf(wait("c", "..."))))
+        assertNull(waitStatus(listOf(obj("toolName" to "bash"))))
+    }
+
+    @Test
     fun retryShowsTheDaemonDelayAndLimitWithoutInventingAttempts() {
         val retry = obj("attempt" to 1, "limit" to 3, "seconds" to 30, "error" to "Busy", "reason" to "Overload")
-        assertEquals("Busy Retry 1/3 · Retrying in 29s", retryStatus(retry, 1))
-        assertEquals("Busy Retry 1/3 · Reconnecting…", retryStatus(retry, 30))
-        assertEquals("Offline Retry 2 · Reconnecting…", retryStatus(obj("attempt" to 2, "reason" to "Offline"), 0))
+        assertEquals("Busy\nRetry 1/3 · Retrying in 29s", retryStatus(retry, 1))
+        assertEquals("Busy\nRetry 1/3 · Reconnecting…", retryStatus(retry, 30))
+        assertEquals("Offline\nRetry 2 · Reconnecting…", retryStatus(obj("attempt" to 2, "reason" to "Offline"), 0))
+        assertEquals("Retry 2 · Reconnecting…", retryStatus(obj("attempt" to 2), 0))
         assertEquals("", retryStatus(obj("attempt" to 0, "limit" to 10), 0))
     }
 

@@ -116,7 +116,7 @@ internal fun DiscussionScreen(
     val running = state.latest && !state.archive && (state.work == Work.RUNNING || outgoing != null)
     val liveCompaction = state.latest && !state.archive && state.connected && !state.restoring && state.compacting
     val prompt = state.bashPrompt
-    val generating = running && !liveCompaction && prompt == null
+    val generating = running && !liveCompaction && prompt == null && state.retry.isEmpty()
     val turnStart = remember(state.sessionId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
@@ -306,7 +306,7 @@ internal fun DiscussionScreen(
                         is ActivityRow -> {
                             ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
                                 details = controller::activity, turnStart = turnStart)
-                            if (index == rows.lastIndex && generating) ShellProgress(state.liveShells)
+                            if (index == rows.lastIndex && generating) ShellProgress(state.liveShells, row.mode)
                         }
                     }
                     subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading.value = selection } }
@@ -323,7 +323,7 @@ internal fun DiscussionScreen(
                 if (extras != 0) item(key = "live-status") {
                     Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (state.uncertainSend) Failure("The last send was not confirmed. Check the conversation before resending the restored draft.")
-                        if (backgroundOnly) ShellProgress(state.liveShells, backgroundOnly = true)
+                        if (backgroundOnly) ShellProgress(state.liveShells, state.mode, backgroundOnly = true)
                         state.pending?.let { draft -> Panel {
                             Text("Pending", color = Sky); if (draft.text.isNotBlank()) Text(draft.text); draft.images.forEach { Muted(it.name) }
                             TextButton(onClick = controller::unqueue, enabled = !state.sendingChange) { Text("Move back to draft") }
@@ -384,7 +384,11 @@ internal fun DiscussionScreen(
         }
         if (prompt == null && !state.archive && !state.compacting && (state.retry.isNotEmpty() || state.busy && !generating)) {
             Box(Modifier.widthIn(max = 832.dp).padding(horizontal = 16.dp, vertical = 4.dp)) {
-                if (state.retry.isNotEmpty()) RetryNotice(state.retry) else ChatStatus(state.work.label)
+                when {
+                    state.retry.isNotEmpty() -> RetryNotice(state.retry)
+                    state.work == Work.SENDING || state.work == Work.CANCELLING -> ChatStatus(state.work.label)
+                    else -> Progress(state.work.label, Lagoon)
+                }
             }
         }
         // Keep the wave layer visible, but never let scrolling messages show through below the fade.

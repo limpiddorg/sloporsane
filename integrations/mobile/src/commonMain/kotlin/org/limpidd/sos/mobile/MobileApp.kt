@@ -293,14 +293,16 @@ private fun ConnectionDialog(state: MobileState, controller: MobileController, s
         Surface(shape = CompactShape, color = WorkspaceBottom, contentColor = MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                LoadingBuoy(secondary, Modifier.size(50.dp), active = pending)
+                if (pending || state.waitingToReconnect) {
+                    LoadingBuoy(if (state.waitingToReconnect) SlopModeColor else secondary, Modifier.size(50.dp))
+                }
                 Text(when {
                     state.restoring -> "Restoring your conversation"
                     state.connecting -> state.connectionLabel
                     else -> "Connection lost"
                 }, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
                 if (!pending) {
-                    Text(state.connectionError, color = secondary, textAlign = TextAlign.Center)
+                    Text(state.connectionError, color = SlopModeColor, textAlign = TextAlign.Center)
                     Button(onClick = controller::retry, modifier = Modifier.fillMaxWidth(), shape = CompactShape) { Text("Retry") }
                     OutlinedButton(onClick = { controller.dismissConnectionError(); select() },
                         modifier = Modifier.fillMaxWidth(), shape = CompactShape) { Text("Select or add a daemon") }
