@@ -118,7 +118,8 @@
 .chat-context-usage:hover:not(:disabled) { color: var(--color-text-primary); }
 .chat-context-usage:disabled { cursor: default; }
 .chat-context-usage strong { color: var(--color-text-primary); font-weight: 700; }
-.chat-composer textarea { display: block; width: 100%; min-height: var(--composer-min-height); max-height: var(--composer-max-height); resize: none; field-sizing: content; color: var(--color-text-primary); background: transparent; padding: var(--space-2) var(--space-3); border: 0; outline: none; font-size: var(--text-conversation); line-height: var(--leading-conversation); }
+.chat-composer textarea { display: block; width: 100%; min-height: var(--composer-min-height); max-height: var(--composer-max-height); resize: none; field-sizing: content; color: var(--color-text-primary); background: transparent; border: 0; outline: none; }
+.chat-composer :is(textarea, .draft-ink) { padding: var(--space-2) var(--space-3); font-size: var(--text-conversation); line-height: var(--leading-conversation); }
 .chat-composer textarea::placeholder { color: var(--color-text-secondary); }
 .chat-composer-toolbar { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: end; gap: var(--space-3); min-width: 0; }
 .composer-toolbar-start, .composer-toolbar-end { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
@@ -152,9 +153,7 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 .live-controls .control:first-child, .substep-review-action { margin-left: calc(-1 * var(--control-padding-x)); }
 .keyboard-help { flex: none; display: flex; align-items: center; gap: var(--space-5); min-height: var(--control-height-compact); padding: var(--space-2) var(--space-5); overflow-x: auto; white-space: nowrap; color: var(--color-text-secondary); font-size: var(--text-metadata); }
 .keyboard-help kbd { color: var(--color-info); font-family: var(--font-code); font-size: inherit; }
-.command-suggestions { display: flex; flex-direction: column; max-height: 160px; overflow: auto; background: var(--color-inspection); border-radius: var(--radius-sm); padding: var(--space-2); }
-.command-suggestions > button { border: 0; border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); background: transparent; color: var(--color-text-primary); text-align: left; font-size: var(--text-description); }
-.command-suggestions > button[aria-selected='true'] { background: var(--color-selected); }
+.command-name { color: var(--color-info); }
 .live-permission { display: grid; gap: var(--space-3); padding: var(--panel-padding); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm); background: var(--color-surface); max-height: 45dvh; overflow: auto; }
 .live-permission .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .question-recommended:not(:disabled) { box-shadow: 0 0 0 var(--border-width) color-mix(in srgb, var(--color-sane) 28%, transparent), 0 0 var(--space-4) color-mix(in srgb, var(--color-sane) 18%, transparent); }
@@ -331,7 +330,9 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 .review-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin: var(--space-4) 0 0; }
 .live-review .composer { gap: var(--space-3); flex: none; padding-top: var(--space-3); border-top: var(--border-width) solid var(--border-subtle); }
 .live-review .composer > label { font-size: var(--text-description); font-weight: var(--font-weight-regular); color: var(--color-text-secondary); }
-.live-review .composer textarea { min-height: var(--control-height-large); max-height: min(120px, 20dvh); field-sizing: content; resize: none; padding: var(--space-3) var(--space-4); border-color: transparent; background: var(--color-inspection); font-size: var(--text-conversation); }
+.live-review .composer textarea { min-height: var(--control-height-large); max-height: min(120px, 20dvh); field-sizing: content; resize: none; border-color: transparent; background: var(--color-inspection); }
+.live-review .composer :is(textarea, .draft-ink) { padding: var(--space-3) var(--space-4); font-size: var(--text-conversation); line-height: var(--leading-conversation); }
+.live-review .composer .draft-ink { inset: var(--border-width); }
 .live-review .composer-actions { justify-content: flex-end; gap: var(--space-3); }
 @container inspection (max-width: 680px) {
   .inspection-layout:has(.review-dock) > .live-implementation-content { display: none; }
