@@ -66,6 +66,8 @@ struct ToolContext {
     BashPromptHandler askBashPrompt;
     MutationObserver observeMutation;
     std::string callId;
+    // Only the principal Discussion worker may yield an authorized shell process.
+    class BashJob* bashJob = nullptr;
 };
 
 class Tool {

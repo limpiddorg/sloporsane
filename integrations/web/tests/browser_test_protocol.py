@@ -1611,8 +1611,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         updated = page.get_by_role('button', name='Objective plan · updated', exact=True)
         carried = page.get_by_role('button', name='Objective plan', exact=True)
         await expect(updated).to_be_visible()
-        self.assertNotEqual(await updated.evaluate('node => getComputedStyle(node).color'),
-                            await carried.evaluate('node => getComputedStyle(node).color'))
+        self.assertEqual(await updated.evaluate('node => getComputedStyle(node).color'),
+                         await carried.evaluate('node => getComputedStyle(node).color'))
         self.assertFalse(any(item['type'] == 'session.activities' for item in self.requests))
 
         await page.get_by_role('button', name='Activity · 2 steps', exact=True).click()
@@ -1627,6 +1627,87 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='write • Confidence 12.5% -> Manually approved', exact=True)).to_be_visible()
         await expect(page.get_by_role('button', name='write • AI 12.5% • Failed · draft.txt', exact=True)).to_be_visible()
         self.assertFalse(any(item['type'] == 'session.activity_detail' for item in self.requests))
+
+    async def test_objective_launches_displayed_version_with_defaults_and_reopens_existing_branch(self):
+        page = self.page
+        self.history_records = [dict(id=name, role='assistant', content=[dict(type='text', text=name)])
+                                for name in ('accepted', 'earlier', 'latest')]
+        info = dict(objective_plans=[dict(id=row['id'], content=row['content']) for row in self.history_records],
+                    objective_plan_turns=[dict(message_id=row['id'], objective_id=row['id']) for row in self.history_records],
+                    implementation_branches=[dict(id='saved-branch', objective_id='accepted')])
+        await self.emit(dict(type='execution.completed', info=info))
+        accepted = page.locator('[data-message-id="accepted"] .live-objective')
+        await expect(accepted.get_by_role('button', name='Objective plan')).to_have_attribute('aria-expanded', 'false')
+        await accepted.get_by_role('button', name='Implementation', exact=True).click()
+        view = await self.next_request('implementation.view')
+        self.assertEqual(view['branchId'], 'saved-branch')
+        await self.send_history(view['requestId'], self.session, self.history_records, info=info)
+
+        earlier = page.locator('[data-message-id="earlier"] .live-objective')
+        await earlier.get_by_role('button', name='Objective plan').click()
+        await expect(earlier.locator('.plan-actions button')).to_have_count(2)
+        await earlier.get_by_role('button', name='Implementation settings').click()
+        settings = page.get_by_role('dialog', name='Implementation settings')
+        for selected in ('Auto plan', 'Everything'):
+            await expect(settings.get_by_role('radio', name=selected)).to_be_checked()
+        await settings.get_by_text('Review plan first', exact=True).click()
+        await settings.get_by_text('Step by step', exact=True).click()
+        await expect(settings.locator('section p').first).to_contain_text('Review and adjust')
+        await expect(settings.locator('section p').last).to_contain_text('Wait for your validation')
+        await page.keyboard.press('Escape')
+        self.assertFalse(any(item['type'] in ('implementation.open', 'implementation.auto_plan', 'message.send') for item in self.requests))
+        await earlier.get_by_role('button', name='Implement', exact=True).click()
+        launch = await self.next_request('implementation.open')
+        self.assertEqual(launch['objectiveId'], 'earlier')
+        branch = dict(self.session, id='b' * 32)
+        await self.send_history(launch['requestId'], branch, [], info=dict(implementation_view=True, discussion_id=self.session['id']))
+        auto = await self.next_request('implementation.auto_plan')
+        self.assertEqual((auto['sessionId'], auto['pace']), (branch['id'], 'everything'))
+        self.assertFalse(any(item['type'] == 'implementation.start' for item in self.requests))
+
+    async def test_explain_changes_is_scoped_to_the_saved_slop_reply_and_stays_collapsed(self):
+        page = self.page
+        self.history_records = [
+            dict(id='request', role='user', content=[dict(type='text', text='Fix it')], metadata=dict(mode='slop')),
+            dict(id='unchanged', role='assistant', content=[dict(type='text', text='Looking')], metadata=dict(model='Example')),
+            dict(id='changed', role='assistant', content=[dict(type='text', text='Done')],
+                 metadata=dict(model='Example', reasoning='medium', duration_ms=1200, explain_changes='saved-turn')),
+            dict(id='next', role='user', content=[dict(type='text', text='Plan')], metadata=dict(mode='sane')),
+            dict(id='sane', role='assistant', content=[dict(type='text', text='Discuss')], metadata=dict(model='Example')),
+        ]
+        await self.emit(dict(type='execution.completed'))
+        row = page.locator('[data-message-id="changed"]')
+        action = page.get_by_role('button', name='Explain changes', exact=True)
+        await expect(action).to_have_count(1)
+        footer = row.locator('.message-footer')
+        for prop in ('color', 'font-size', 'font-family', 'font-weight'):
+            await expect(action).to_have_css(prop, await footer.evaluate('(node, prop) => getComputedStyle(node).getPropertyValue(prop)', prop))
+        await expect(action).to_have_css('text-decoration-line', 'underline')
+        self.assertLess((await action.bounding_box())['x'], (await footer.bounding_box())['x'])
+        await page.get_by_label('Discussion draft', exact=True).fill('Keep this draft')
+        self.assertFalse(any(item['type'] == 'changes.explain' for item in self.requests))
+        await action.click()
+        request = await self.next_request('changes.explain')
+        self.assertEqual((request['sessionId'], request['turnId']), (self.session['id'], 'saved-turn'))
+        await expect(action).to_have_attribute('aria-expanded', 'false')
+        await expect(action.locator('.loading-buoy')).to_be_visible()
+        await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Try again'))
+        await expect(row.get_by_role('alert')).to_have_text('Try again')
+        await expect(page.locator('.composer-notices')).not_to_contain_text('Try again')
+        await action.click()
+        retry = await self.next_request('changes.explain')
+        await self.emit(dict(retry, type='changes.explained', text='Uses **saved changes**.'))
+        await expect(action.locator('.loading-buoy')).to_have_count(0)
+        await expect(action).to_have_attribute('aria-expanded', 'false')
+        await expect(row).not_to_contain_text('saved changes')
+        await action.click()
+        await expect(row.locator('.rich-content strong')).to_have_text('saved changes')
+        await expect(row.locator('article')).not_to_contain_text('saved changes')
+        await action.click()
+        await expect(action).to_have_attribute('aria-expanded', 'false')
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('Keep this draft')
+        self.assertEqual([item['type'] for item in self.requests if item['type'] in ('message.send', 'changes.explain')],
+                         ['changes.explain', 'changes.explain'])
 
     async def test_timing_and_rate_indicators_use_code_font_without_changing_labels(self):
         page = self.page
@@ -2063,6 +2144,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await planning.press('Enter')
         sent = await self.next_request('message.send')
         self.assertIn('Only the Planning text', sent['text'])
+        self.assertNotIn('retractable', sent)
         self.assertIn('Planning attachment', sent['text'])
         self.assertNotIn('Discussion', sent['text'])
         await self.emit({'type': 'request.failed', 'requestId': sent['requestId'], 'error': 'Keep the rejected Planning draft'})
@@ -2291,6 +2373,123 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('First attachment', request['text'])
         self.assertEqual(sum(item['type'] == 'message.send' for item in self.requests), 1)
 
+    async def test_undo_send_restores_only_after_confirmation_including_pending_and_new_drafts(self):
+        page = self.page
+        await self.emit({'type': 'session.reset', 'info': {'message_queue': True}})
+        await expect(page).to_have_title('New session · SOS')
+        draft = page.get_by_label('Discussion draft', exact=True)
+        files = page.get_by_label('Choose attachments', exact=True)
+        await draft.fill('Initial request')
+        await files.set_input_files({'name': 'request.txt', 'mimeType': 'text/plain', 'buffer': b'Some context'})
+        await expect(page.get_by_label('Remove request.txt')).to_be_enabled()
+        await draft.press('Enter')
+        sent = await self.next_request('message.send')
+        self.assertTrue(sent['retractable'])
+        undo = page.get_by_role('button', name=re.compile(r'^Undo · [1-5]s$'))
+        await expect(undo).to_have_count(0)
+        await self.emit({'type': 'session.created', 'session': self.session, 'requestId': sent['requestId'], 'retractMs': 5000})
+        await expect(undo).to_be_enabled()
+        await self.emit({'type': 'harness.message_arrived', 'messages': [
+            {'id': 'saved', 'role': 'user', 'content': [{'type': 'text', 'text': sent['text']}]}]})
+        await expect(page.locator('[data-message-id="saved"]')).to_contain_text('Undo ·')
+        await draft.fill('Another instruction')
+        await files.set_input_files({'name': 'more.png', 'mimeType': 'image/png', 'buffer': b'image'})
+        await expect(page.get_by_label('Remove more.png')).to_be_enabled()
+        await draft.press('Enter')
+        queued = await self.next_request('message.queue')
+        self.assertNotIn('retractable', queued)
+        await self.emit({'type': 'message.queued', 'requestId': queued['requestId']})
+        pending = page.get_by_label('Pending message', exact=True)
+        await expect(pending).to_be_visible()
+        await draft.fill('Still typing')
+        await undo.click()
+        request = await self.next_request('message.retract')
+        self.assertEqual((request['sessionId'], request['afterRequestId']), (self.session['id'], sent['requestId']))
+        await expect(draft).to_have_value('Still typing')
+        await self.emit({'type': 'message.retracted', 'requestId': request['requestId'], 'sessionId': self.session['id'], 'messageId': 'saved'})
+        await expect(draft).to_have_value('Initial request\nAnother instruction\nStill typing')
+        for name in ('request.txt', 'more.png'):
+            await expect(page.get_by_label('Remove ' + name)).to_be_enabled()
+        await expect(pending).to_have_count(0)
+        await expect(page.locator('[data-message-id="saved"]')).to_have_count(0)
+        await expect(page.get_by_role('button', name='Send', exact=True)).to_be_enabled()
+
+    async def test_undo_send_survives_fast_answer_but_not_deadline_or_observer_broadcast(self):
+        page = self.page
+        await page.clock.install()
+        await self.emit({'type': 'execution.completed'})
+        draft = page.get_by_label('Discussion draft', exact=True)
+        toggle = page.get_by_role('switch', name='Slop mode', exact=True)
+        await toggle.click()
+        await expect(toggle).to_be_checked()
+        await draft.fill('Quick question')
+        await draft.press('Enter')
+        sent = await self.next_request('message.send')
+        self.assertTrue(sent['retractable'])
+        self.assertEqual(sent['mode'], 'slop')
+        await self.emit({'type': 'message.accepted', 'requestId': sent['requestId'], 'retractMs': 2900})
+        self.history_records = [
+            {'id': 'u', 'role': 'user', 'content': [{'type': 'text', 'text': sent['text']}]},
+            {'id': 'a', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Quick answer'}]}]
+        await self.emit({'type': 'harness.message_arrived', 'messages': self.history_records[:1]})
+        await self.emit({'type': 'execution.completed'})
+        await expect(page.get_by_text('Quick answer', exact=True)).to_be_visible()
+        undo = page.get_by_role('button', name=re.compile(r'^Undo · [1-3]s$'))
+        await expect(undo).to_be_enabled()
+        await draft.fill('Keep this')
+        await undo.click()
+        request = await self.next_request('message.retract')
+        await self.emit({'type': 'request.failed', 'requestId': request['requestId'], 'error': 'Withdrawal refused'})
+        await expect(page.get_by_text('Withdrawal refused')).to_be_visible()
+        await expect(draft).to_have_value('Keep this')
+        await page.clock.fast_forward(3100)
+        await expect(undo).to_have_count(0)
+        await expect(page.get_by_text('Quick answer', exact=True)).to_be_visible()
+        self.history_records = []
+        await self.emit({'type': 'message.retracted', 'sessionId': self.session['id'], 'messageId': 'u'})
+        await expect(page.get_by_text('Quick answer', exact=True)).to_have_count(0)
+        await expect(draft).to_have_value('Keep this')
+
+    async def test_steering_clears_pending_splits_activity_and_keeps_background_command_live(self):
+        page = self.page
+        await page.clock.install()
+        session = self.session['id']
+        await self.emit({'type': 'message.queue_changed', 'sessionId': session, 'queued': {'text': 'Please check', 'requestId': 'q'}})
+        pending = page.get_by_label('Pending message', exact=True)
+        await expect(pending).to_be_visible()
+        call = {'id': 'tool', 'role': 'assistant', 'content': [{'type': 'tool_call', 'toolName': 'bash', 'callId': 'c',
+                'arguments': {'mainCommand': 'pytest', 'command': 'pytest -v'}}]}
+        await self.emit({'type': 'provider.message_arrived', 'sessionId': session, 'messages': [call]})
+        await expect(page.locator('.live-activity')).to_contain_text('1 step')
+        label = page.locator('.wait-label')
+        await page.clock.fast_forward(15000)  # Approval time is not process time.
+        await expect(label).to_have_count(0)
+        await self.emit({'type': 'execution.command_slow', 'sessionId': session, 'callId': 'c'})
+        await expect(label).to_have_text('Running pytest')
+        await self.emit({'type': 'harness.message_arrived', 'sessionId': session, 'messages': [
+            {'id': 'result', 'role': 'tool', 'content': [{'type': 'tool_result', 'callId': 'c', 'metadata': {'background_job': 'opaque-job'}}]}]})
+        await self.emit({'type': 'message.queue_changed', 'sessionId': session})
+        await expect(pending).to_have_count(0)
+        await self.emit({'type': 'harness.message_arrived', 'sessionId': session, 'messages': [
+            {'id': 'steer_1', 'role': 'user', 'content': [{'type': 'text', 'text': 'Please check'}]}]})
+        await self.emit({'type': 'provider.message_arrived', 'messages': [
+            {'id': 'after', 'role': 'assistant', 'content': [{'type': 'reasoning', 'text': 'Responding'}]}]})
+        await expect(page.locator('.live-activity')).to_have_count(2)
+        await expect(page.locator('[data-message-id="steer_1"]')).to_contain_text('Please check')
+        await expect(label).to_have_text('Running pytest')
+        await self.emit({'type': 'harness.message_arrived', 'sessionId': session, 'messages': [
+            {'id': 'background_opaque-job', 'role': 'system', 'content': [{'type': 'text', 'text': 'Raw model-only output'}]}]})
+        await expect(label).to_have_count(0)
+        await expect(page.get_by_text('Background command finished · pytest')).to_be_visible()
+        await expect(page.get_by_text('Raw model-only output')).to_have_count(0)
+        await self.emit({'type': 'provider.message_arrived', 'messages': [
+            {'id': 'wait', 'role': 'assistant', 'content': [{'type': 'tool_call', 'toolName': 'wait', 'callId': 'wait',
+             'arguments': {'status': 'Waiting for CI'}}]}]})
+        await expect(label).to_have_text('Waiting for CI')
+        await self.emit({'type': 'execution.completed'})
+        await expect(label).to_have_count(0)
+        self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
+
     async def test_rejected_send_removes_preview_and_restores_draft(self):
         await self.emit({'type': 'execution.completed'})
         draft = self.page.get_by_label('Discussion draft', exact=True)
@@ -2416,6 +2615,25 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await rows.last.click()
         opened = await self.next_request('walkthrough')
         self.assertEqual((opened['action'], opened['id'], opened['version']), ('open', 42, 1))
+        document.update(id=42, scope='range', created=1770000001)
+        document['content']['title'] = 'Archived search </script><script>window.injected=true</script>'
+        await self.emit(dict(type='walkthrough.result', requestId=opened['requestId'], document=document,
+                             conversations=[dict(title='Private conversation')]))
+        async with page.expect_download() as downloaded:
+            await picker.get_by_role('button', name='Download HTML').click()
+        download = await downloaded.value
+        self.assertEqual(download.suggested_filename, 'walkthrough-42-v1.html')
+        path = self.directory / download.suggested_filename
+        await download.save_as(path)
+        self.assertNotIn('Private conversation', path.read_text(encoding='utf-8'))
+        offline = await self.browser.new_page(offline=True)
+        await offline.goto(path.as_uri())
+        await expect(offline.get_by_role('heading', name=document['content']['title'])).to_be_visible()
+        self.assertIsNone(await offline.evaluate('window.injected'))
+        await offline.get_by_role('button', name='Before', exact=True).click()
+        await expect(offline.get_by_text('Stale', exact=True)).to_be_visible()
+        await offline.get_by_role('button', name='Check ID').click()
+        await expect(offline.locator('article .focus')).to_have_text('+new')
 
     async def test_first_worktree_history_rejection_before_header_offers_reconnect(self):
         page = self.page

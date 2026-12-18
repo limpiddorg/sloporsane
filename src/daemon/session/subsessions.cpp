@@ -35,14 +35,19 @@ std::string requestText(const Message& message) {
 // Live delegation runs at the tip. Its own turn may still be queued for journal
 // insertion, but all earlier turns must still exist (not have been undone).
 // Historical readers always require the persisted anchor and stop there.
+const std::string LIVE_EXCHANGES =
+    " FROM subsession_messages s LEFT JOIN messages m ON m.id=s.turn WHERE s.child=?1 "
+    "AND (s.turn=?2 OR m.position <= coalesce((SELECT position FROM messages WHERE id=?2),m.position))";
+const std::string HISTORICAL_EXCHANGES =
+    " FROM subsession_messages s JOIN messages m ON m.id=s.turn "
+    "WHERE s.child=? AND m.position <= (SELECT position FROM messages WHERE id=?)";
+
 std::vector<Message> history(SessionDatabase& db, const std::string& id, const std::string& turn,
     std::optional<std::size_t> displayOffset = {}) {
-    Statement rows(db, displayOffset ?
-        "SELECT s.body FROM subsession_messages s JOIN messages m ON m.id=s.turn "
-        "WHERE s.child=? AND m.position <= (SELECT position FROM messages WHERE id=?) "
-        "AND s.role<>'system' ORDER BY s.seq LIMIT -1 OFFSET ?" :
-        "SELECT s.body FROM subsession_messages s WHERE s.child=? AND "
-        "(s.turn=? OR EXISTS(SELECT 1 FROM messages WHERE id=s.turn)) ORDER BY s.seq");
+    const auto query = displayOffset ?
+        HISTORICAL_EXCHANGES + " AND s.role<>'system' ORDER BY s.seq LIMIT -1 OFFSET ?" :
+        LIVE_EXCHANGES + " ORDER BY s.seq";
+    Statement rows(db, ("SELECT s.body" + query).c_str());
     rows.bind(1, id); rows.bind(2, turn);
     if (displayOffset) rows.bind(3, *displayOffset);
     std::vector<Message> messages;
@@ -52,11 +57,6 @@ std::vector<Message> history(SessionDatabase& db, const std::string& id, const s
 
 // Old journals also stored progress and cancelled drafts in prose. Only a final
 // generation not followed by an interruption is an answer. Filter before LIMIT.
-const std::string LIVE_EXCHANGES =
-    " FROM subsession_messages s WHERE s.child=? AND (s.turn=? OR EXISTS(SELECT 1 FROM messages WHERE id=s.turn))";
-const std::string HISTORICAL_EXCHANGES =
-    " FROM subsession_messages s JOIN messages m ON m.id=s.turn "
-    "WHERE s.child=? AND m.position <= (SELECT position FROM messages WHERE id=?)";
 const std::string PUBLISHED =
     " AND s.prose<>'' "
     "AND (s.role='user' OR (json_type(s.body,'$.metadata')='object' AND "
@@ -117,8 +117,8 @@ ToolResult readSubsession(SessionDatabase& db, const std::string& id, const std:
 ToolResult readActivity(SessionDatabase& db, const std::string& id, const std::string& turn, const Json& args) {
     const auto activity = args.at("activity_id").get<std::string>();
     const auto offset = args.contains("offset") ? pageArgument(args, "offset", 0) : 0;
-    Statement lines(db, "SELECT line.value FROM subsession_activities a, json_each(a.calls) line "
-        "WHERE a.child=? AND a.id=? AND (a.turn=? OR EXISTS(SELECT 1 FROM messages WHERE id=a.turn)) "
+    Statement lines(db, "SELECT line.value FROM subsession_activities a LEFT JOIN messages m ON m.id=a.turn, json_each(a.calls) line "
+        "WHERE a.child=?1 AND a.id=?2 AND (a.turn=?3 OR m.position <= coalesce((SELECT position FROM messages WHERE id=?3),m.position)) "
         "ORDER BY line.key LIMIT ? OFFSET ?");
     lines.bind(1, id); lines.bind(2, activity); lines.bind(3, turn);
     lines.bind(4, ACTIVITY_PAGE_SIZE + 1); lines.bind(5, offset);
@@ -159,7 +159,7 @@ Conversation resumeContext(std::vector<Message> history, const SessionInfo& pare
 }
 
 std::string SessionJournal::subsessionTurn(const std::string& message, std::size_t minimumSource) const {
-    Statement parent(db, "SELECT id FROM messages WHERE role=? AND position>=? AND "
+    Statement parent(db, "SELECT id FROM messages WHERE role=? AND id NOT GLOB 'steer_*' AND position>=? AND "
         "position<=(SELECT position FROM messages WHERE id=?) ORDER BY position DESC LIMIT 1");
     parent.bind(1, static_cast<std::int64_t>(MessageRole::USER));
     parent.bind(2, minimumSource);

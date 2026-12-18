@@ -50,7 +50,13 @@ public:
     const SessionHistoryIndex& historyIndex() const { return displayIndex; }
     TurnSnapshot beginTurn(TurnSnapshot turn);
     void saveTurn(const TurnSnapshot& turn);
+    void retractTurn(std::int64_t turnId, const SessionInfo& previous);
     std::optional<TurnSnapshot> navigationTurn(bool redo) const;
+    struct ExplainedTurn {
+        TurnSnapshot snapshot;
+        Message request, answer;
+    };
+    ExplainedTurn explanationSource(const std::string& turnId) const;
     bool navigationPending() const;
     bool canRedo() const;
     std::size_t undoStart(const std::string& anchor) const;
@@ -64,6 +70,7 @@ private:
     bool planReady(bool implementation) const;
     static Message summarize(const Message& message);
     void initialize(core::CancellationCheck cancelled);
+    void truncateHistory(std::size_t start);
     void insert(const std::vector<Message>& messages, std::uint64_t time, std::size_t first,
         core::CancellationCheck cancelled = {});
     void storeInfo(const SessionInfo& info);

@@ -202,6 +202,34 @@ class ImageComposerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.entry.images, (self.image,))
         self.assertIn("new draft", self.entry.text)
 
+    async def test_undo_send_restores_images_queue_and_draft_only_on_ack(self):
+        self.app.client.info["message_queue"] = True
+        self.entry.add_images((self.image,))
+        await self.app.on_message_input_submitted(MessageInput.Submitted(self.entry.expanded_text))
+        request = self.send.call_args.args[0]
+        self.assertTrue(request["retractable"])
+        self.app.handle_event({"type": "session.created", "requestId": request["requestId"],
+                               "session": {"id": "s", "title": "Chat"}, "retractMs": 5000})
+        self.app.handle_event({"type": "harness.message_arrived", "messages": [
+            {"id": "m", "role": "user", "content": [{"type": "text", "text": request["text"]}]}]})
+        self.entry.add_images((self.image,))
+        await self.app.on_message_input_submitted(MessageInput.Submitted(self.entry.expanded_text))
+        self.app.handle_event({"type": "message.queued", "requestId": self.app.queued_message.queue_id})
+        self.entry.paste_text("Draft")
+        await self.pilot.pause()
+        await self.pilot.click(".undo-send")
+        undo = self.send.call_args.args[0]
+        self.assertEqual(undo, {"type": "message.retract", "requestId": undo["requestId"], "sessionId": "s",
+                                "afterRequestId": request["requestId"]})
+        self.assertEqual(self.entry.text, "Draft")
+        self.app.handle_event({"type": "message.retracted", "requestId": undo["requestId"], "sessionId": "s", "messageId": "m"})
+        await self.pilot.pause()
+        self.assertEqual(self.entry.expanded_text, f"{self.image.label}\n\n{self.image.label}\nDraft")
+        self.assertEqual(self.entry.images, (self.image, self.image))
+        self.assertIsNone(self.app.queued_message)
+        self.assertFalse(self.app.busy)
+        self.assertFalse(self.app.query(UserMessage))
+
     async def test_clipboard_ssh_is_explicitly_unavailable(self):
         with patch.dict("os.environ", {"SSH_CONNECTION": "remote"}):
             with self.assertRaisesRegex(ValueError, "SSH"):

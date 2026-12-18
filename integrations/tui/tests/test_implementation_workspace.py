@@ -3,7 +3,7 @@ import copy
 import unittest
 from unittest.mock import AsyncMock, patch
 from sos_tui.app import SosApp
-from sos_tui.implementation_workspace import ImplementationWorkspace, ImplementationModeScreen, ReviewInput
+from sos_tui.implementation_workspace import ImplementationWorkspace, ReviewInput
 from sos_tui.message_input import MessageInput
 from sos_tui.question_screen import QuestionScreen
 from sos_tui.implementation_code import HistoricalCode, change_zones
@@ -1432,18 +1432,11 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         await self.pilot.press("enter")
         self.assertEqual(self.app.client.send.await_count, 0)
 
-    async def test_mode_popup_has_only_two_paces_and_escape_does_not_start(self):
-        self.workspace.choose_mode()
+    async def test_start_reviewed_plan_uses_saved_pace_without_prompt(self):
+        with patch("sos_tui.implementation_workspace.implementation_defaults", return_value=("review", "step_by_step")):
+            self.workspace.start_reviewed_plan()
         await self.pilot.pause()
-        self.assertIsInstance(self.app.screen, ImplementationModeScreen)
-        self.assertEqual(self.app.screen.options, ["Step by step", "Everything"])
-        await self.pilot.press("escape")
-        self.assertNotIsInstance(self.app.screen, QuestionScreen)
-        self.assertEqual(self.app.client.send.await_count, 0)
-        self.workspace.choose_mode()
-        await self.pilot.press("down", "enter")
-        await self.pilot.pause()
-        self.assertEqual(self.app.client.send.call_args.args[0]["pace"], "everything")
+        self.assertEqual(self.app.client.send.call_args.args[0]["pace"], "step_by_step")
 
     async def test_validate_confirmation_cancel_and_permanent_summary(self):
         await self.pilot.press("enter", "down", "enter")

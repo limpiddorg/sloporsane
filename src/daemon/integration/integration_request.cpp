@@ -3,7 +3,10 @@
 void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     json.at("type").get_to(request.type);
     request.requestId = json.value("requestId", "");
-    if (request.type == "walkthrough") {
+    if (request.type == "changes.explain") {
+        request.sessionId = json.value("sessionId", "");
+        request.explanationTurn = json.value("turnId", "");
+    } else if (request.type == "walkthrough") {
         request.walkthrough = {json.at("action").get<std::string>(), json.value("scope", ""), json.value("base", ""),
             json.value("id", std::int64_t{}), json.value("version", std::int64_t{}), json.value("query", ""),
             json.value("offset", std::int64_t{}), json.value("confirmation", ""), json.value("end", ""), json.value("after", "")};
@@ -45,11 +48,12 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         if (json.contains("sessionId") && json.at("sessionId").is_string()) json.at("sessionId").get_to(request.sessionId);
         if (json.contains("replyWatchId") && json.at("replyWatchId").is_string()) json.at("replyWatchId").get_to(request.replyWatchId);
         if (json.contains("replyPush")) request.replyPush = ReplyPush::parse(json.at("replyPush"));
-    } else if (request.type == "message.unqueue") {
+    } else if (request.type == "message.retract" || request.type == "message.unqueue") {
         request.sessionId = json.value("sessionId", "");
         request.afterRequestId = json.value("afterRequestId", "");
-        json.at("previousQueueId").get_to(request.previousQueueId);
+        if (request.type == "message.unqueue") json.at("previousQueueId").get_to(request.previousQueueId);
     } else if (request.type == "message.send" || request.type == "message.queue") {
+        request.retractable = request.type == "message.send" && json.value("retractable", false);
         if (request.type == "message.queue") {
             request.sessionId = json.value("sessionId", "");
             request.afterRequestId = json.value("afterRequestId", "");

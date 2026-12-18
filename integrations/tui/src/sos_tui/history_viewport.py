@@ -388,6 +388,35 @@ class HistoryViewport(StableScroll):
             self.window.page["total"] += 1
             self.window.page["end"] = self.window.page["total"]
 
+    def retract(self, message_id: str) -> None:
+        index = next((i for i, (record, _) in enumerate(self.rendered)
+                      if record["role"] == "user" and record["id"] == message_id), None)
+        if self.replacing or self.window.loading or index is None:
+            # A page in flight or an evicted turn boundary needs a fresh snapshot.
+            if self.replacing or self.window.loading or (self.window.latest and self.window.page.get("hasOlder")):
+                self.post_message(self.Navigate("latest"))
+            return
+        first = self.rendered[index][1]
+        children = list(self.children)
+        if first in children:
+            self.remove_children(children[children.index(first):])
+        del self.rendered[index:]
+        del self.window.records[index:]
+        self.message_ids = {widget: self.message_ids[widget] for _, widget in self.rendered if widget in self.message_ids}
+        self.remember_reply([record for record, _ in self.rendered], replace=True)
+        page = self.window.page
+        page["hasNewer"] = False
+        if self.message_ids:
+            page["last"] = next(reversed(self.message_ids.values()))
+        else:
+            page.pop("first", None)
+            page.pop("last", None)
+            if page.get("hasOlder"):
+                self.post_message(self.Navigate("latest"))
+        if "total" in page:
+            page["end"] = page["total"] = page.get("start", 0) + len(self.rendered)
+        self.sync_objective_plans()
+
     def register_activity(self, drawer):
         if not drawer.group_id or any(widget is drawer for _, widget in self.rendered):
             return

@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from asyncio import sleep
 from dataclasses import dataclass
+from math import ceil
 from time import monotonic
 from pathlib import Path
 from typing import Any
@@ -48,14 +49,15 @@ from .agent_info_bar import AgentInfoBar
 from .confirmation_bar import ConfirmationBar
 from .chat_collapsible import ChatCollapsible
 from .mode_button import ModeButton
-from .response_markdown import ResponseMarkdown
+from .response_markdown import ChangeExplanation, ResponseMarkdown
 from .objective_plan import ObjectivePlan
 from .objective_drawer import ObjectivePlanDrawer
 from .objective_workspace import ObjectiveWorkspace, ImplementationPlanWorkspace
 from .implementation import ImplementationConversations
 from .discussion_preview import DiscussionPreview
 from .implementation_plan import ImplementationPlan
-from .implementation_workspace import ImplementationWorkspace, ImplementationModeScreen, ReviewInput
+from .implementation_workspace import ImplementationWorkspace, ReviewInput
+from .implementation_settings import ImplementationSettings
 from .connect_screen import ConnectScreen
 from .conversation_recap import ConversationRecap
 from .recap_idle import RecapIdle
@@ -65,7 +67,7 @@ from .permissions_screen import PermissionsScreen
 from .decision_model_screen import DecisionModelScreen
 from .manual_approval import CompactActionButton, ManualApprovalView, was_ai_refused
 from .tool_view import ReadView, ToolView
-from .turn_activity import ActivityToggle, TurnActivity
+from .turn_activity import ActivityToggle, ProcessWaiting, TurnActivity
 from .resume_screen import RenameSessionScreen, ResumeScreen
 from .worktree_screen import WorktreeScreen
 from .walkthrough_screen import WalkthroughScreen
@@ -93,12 +95,27 @@ class UserTurnView:
     activity: TurnActivity
 
 
+class UndoSend(CompactActionButton):
+    def __init__(self, app, milliseconds):
+        super().__init__(classes="undo-send")
+        self.session_id = app.session_id
+        self.original_id = app.pending_request
+        self.text = app.pending_text
+        self.images = app.pending_images
+        self.pasted = not app.pending_interpret_commands
+        self.consumed: list[QueuedMessage] = []
+        self.request_id = ""
+        self.deadline = monotonic() + min(milliseconds, 5000) / 1000
+        self.timer = app.set_interval(.1, app.update_retraction)
+
+
 class SosApp(App[None]):
     busy = reactive(False, init=False, repaint=False)
     TITLE = "sloporsane"
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (32, "-with-mic")]
     BINDINGS = [Binding("ctrl+q", "quit", "Quit"),
                 Binding("f2", "choose_daemon", "Daemon"),
+                Binding("f6", "retract_send", "Undo send", show=False, priority=True),
                 Binding("f8", "dictate", "Dictate"),
                 Binding("slash", "implementation_slash", "Review commands", show=False, priority=True),
                 Binding("e,E", "implementation_explanation", "Diff explanation", show=False, priority=True),
@@ -159,6 +176,11 @@ class SosApp(App[None]):
         link-color-hover: $depth-md; link-background-hover: transparent; link-style-hover: bold underline;
     }
     .conversation-history > Markdown { padding: 0; }
+    .conversation-history ChangeExplanation Button.explain-changes {
+        color: $muted; text-style: underline; background: transparent; }
+    .conversation-history ChangeExplanation Button.explain-changes:hover,
+    .conversation-history ChangeExplanation Button.explain-changes:focus {
+        background: $input-background; text-style: underline; }
     .conversation-history MarkdownHeader { color: $title-md; background: transparent;
                            text-style: bold; content-align: left middle; margin: 0; }
     .conversation-history MarkdownBlock > .strong { color: $bold-md; text-style: bold; }
@@ -268,6 +290,7 @@ class SosApp(App[None]):
         self.pending_text: str | None = None
         self.pending_interpret_commands = True
         self.pending_sane_request = False
+        self.pending_retractable = False
         self.pending_images: tuple[ImagePaste, ...] = ()
         self.editor_restored_images: tuple[ImagePaste, ...] = ()
         self.editing_external = False
@@ -275,6 +298,7 @@ class SosApp(App[None]):
         self.editor_restored_pasted = False
         self.editor_restore_separator = "\n\n"
         self.pending_turn: UserTurnView | None = None
+        self.retractable: UndoSend | None = None
         self.queued_message: QueuedMessage | None = None
         self.send_deadline = 0.0
         self.send_wait_timer: Timer | None = None
@@ -284,6 +308,7 @@ class SosApp(App[None]):
         self.compaction_request: str | None = None
         self.recap_request: str | None = None
         self.running_recap: ConversationRecap | None = None
+        self.running_explanation: ChangeExplanation | None = None
         self.recap_idle = RecapIdle()
         self.recap_idle_session: str | None = None
         self.recap_automatic = False
@@ -293,6 +318,7 @@ class SosApp(App[None]):
         self.mode = "sane"
         self.submitted_mode = self.mode
         self.pending_tools: dict[str, ToolView | ReadView] = {}
+        self.background_jobs: dict[str, tuple[str, str]] = {}
         self.manual_requests: dict[str, tuple[str, ManualApprovalView]] = {}
         self.current_activity: TurnActivity | None = None
         self.activity_after_text = False
@@ -410,7 +436,7 @@ class SosApp(App[None]):
                 or self.runtime_info.get("implementation_execution", False)
                 or self.editing_external or self.cleaning_history or self.history_rendering
                 or self.history_loads or self.new_request is not None or self.queued_message is not None
-                or self.pending_request is not None or self.recap_request is not None
+                or self.pending_request is not None or self.recap_request is not None or self.running_explanation is not None
                 or self.turn_navigation.request_id is not None
                 or self.connect_requests or self.model_requests or self.permissions_requests
                 or self.manual_requests or self.resume_requests or self.permission_card is not None
@@ -479,6 +505,8 @@ class SosApp(App[None]):
         if (self.permission_card is not None and not self.permission_card.waiting
                 and self.focused in self.permission_card.query(Button)):
             return
+        if isinstance(self.focused, Button) and self.focused.has_class("explain-changes"):
+            return
         workspace = self.query_one(ImplementationWorkspace)
         if workspace.display:
             proposal = workspace.proposal_card
@@ -512,6 +540,7 @@ class SosApp(App[None]):
             if workspace.display:
                 workspace.update_review_button()
             if not busy:
+                self.background_jobs.clear()
                 self.clear_retry_notice()
                 self.activity_clock = None
                 footer = self.query_one(HistoryViewport).live_footer
@@ -546,6 +575,8 @@ class SosApp(App[None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         workspace = self.query_one(ImplementationWorkspace) if self.is_mounted else None
         inspecting = workspace is not None and workspace.display and not workspace.revision_page_visible and not isinstance(self.screen, ModalScreen)
+        if action in ("request_cancel", "tab_key") and isinstance(self.screen, ImplementationSettings):
+            return False
         if action == "request_cancel" and isinstance(self.screen, (UpdateScreen, DecisionModelScreen, VoiceScreen)):
             return False
         if action == "dictate":
@@ -989,6 +1020,10 @@ class SosApp(App[None]):
         await self.push_screen(VoiceScreen(entry))
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button is self.retractable:
+            event.stop()
+            await self.action_retract_send()
+            return
         if event.button.has_class("dictate"):
             event.stop()
             await self.action_dictate(event.button.parent.query_one(MessageInput))
@@ -1169,16 +1204,7 @@ class SosApp(App[None]):
     def restore_pending_text(self) -> None:
         if self.pending_text is not None:
             self.discard_pending_turn()
-            self.prepend_draft(self.pending_text, pasted=not self.pending_interpret_commands)
-            if self.pending_images:
-                if self.editing_external:
-                    self.editor_restored_images = self.pending_images + self.editor_restored_images
-                else:
-                    entry = self.query_one(MessageInput)
-                    # Replace only the prefix just restored, preserving new draft atoms.
-                    end = entry.document.get_location_from_index(len(self.pending_text))
-                    entry.delete((0, 0), end)
-                    entry.restore_images(self.pending_text, self.pending_images, pasted=not self.pending_interpret_commands)
+            self.prepend_draft(self.pending_text, images=self.pending_images, pasted=not self.pending_interpret_commands)
             self.pending_images = ()
             self.pending_text = None
         elif self.pending_sane_request and self.pending_turn is not None:
@@ -1186,8 +1212,9 @@ class SosApp(App[None]):
         self.pending_sane_request = False
         self.pending_turn = None
 
-    def prepend_draft(self, text: str, separator: str = "\n\n", *, pasted: bool = False) -> None:
+    def prepend_draft(self, text: str, separator: str = "\n\n", *, images=(), pasted: bool = False) -> None:
         if self.editing_external:
+            self.editor_restored_images = images + self.editor_restored_images
             self.editor_restored_pasted = pasted
             # The editor owns the current draft; merge recovered text on return.
             if self.editor_restored_text:
@@ -1197,7 +1224,67 @@ class SosApp(App[None]):
                 self.editor_restore_separator = separator
         else:
             entry = self.query_one(MessageInput)
-            entry.restore_images(text + (separator if entry.text else ""), (), pasted=pasted)
+            entry.restore_images(text + (separator if entry.text else ""), images, pasted=pasted)
+
+    def update_retraction(self) -> None:
+        offer = self.retractable
+        if not offer or offer.request_id:
+            return
+        remaining = ceil(offer.deadline - monotonic())
+        if remaining <= 0:
+            self.clear_retraction()
+        else:
+            offer.label = f"Undo · {remaining}s (F6)"
+
+    def clear_retraction(self) -> None:
+        offer, self.retractable = self.retractable, None
+        if offer:
+            offer.timer.stop()
+            offer.remove()
+
+    async def action_retract_send(self) -> None:
+        self.update_retraction()
+        offer = self.retractable
+        if (not offer or offer.request_id or not self.connected or self.session_id != offer.session_id
+                or self.runtime_info.get("implementation_view") or isinstance(self.screen, ModalScreen)):
+            return
+        offer.request_id = uuid4().hex
+        offer.display = False
+        offer.timer.stop()
+        try:
+            await self.client.send({"type": "message.retract", "requestId": offer.request_id,
+                                    "sessionId": offer.session_id, "afterRequestId": offer.original_id})
+        except (OSError, ValueError) as error:
+            self.handle_event({"type": "request.failed", "requestId": offer.request_id, "error": str(error)})
+
+    def retract_turn(self, event: dict) -> None:
+        offer = self.retractable
+        self.clear_retraction()
+        if offer and offer.request_id and event.get("requestId") == offer.request_id:
+            self.restore_queued_message()
+            for queued in reversed(offer.consumed):
+                self.prepend_draft(queued.text, "\n", images=queued.images, pasted=not queued.interpret_commands)
+            self.prepend_draft(offer.text, images=offer.images, pasted=offer.pasted)
+        else:
+            self.take_queued_message()
+        self.busy = False
+        self.turn_request_id = ""
+        self.request_started_at = None
+        self.discard_pending_turn()
+        self.clear_running_compaction()
+        self.clear_permission_card()
+        if self.question_screen:
+            screen, self.question_screen = self.question_screen, None
+            screen.dismiss(None)
+        self.pending_tools.clear()
+        self.current_activity = None
+        self.activity_after_text = False
+        self.history_live.clear()
+        viewport = self.query_one(HistoryViewport)
+        viewport.clear_generation_footer()
+        viewport.retract(event["messageId"])
+        self.set_status("Ready")
+        self.focus_composer()
 
     def queue_message(self, text: str, *, interpret_commands: bool = True) -> bool:
         images = self.query_one(MessageInput).images
@@ -1258,6 +1345,7 @@ class SosApp(App[None]):
             queued.update(queued.formatted_text())
 
     def continue_queued_turn(self, request_id: str) -> None:
+        self.clear_retraction()
         self.restore_queue_suffix(request_id)
         self.take_queued_message()
         self.turn_request_id = request_id
@@ -1280,12 +1368,7 @@ class SosApp(App[None]):
         pasted = self.queued_message is not None and not self.queued_message.interpret_commands
         text = self.take_queued_message()
         if text is not None:
-            if self.editing_external:
-                self.prepend_draft(text, "\n", pasted=pasted)
-                self.editor_restored_images = images + self.editor_restored_images
-            else:
-                entry = self.query_one(MessageInput)
-                entry.restore_images(text + ("\n" if entry.text else ""), images, pasted=pasted)
+            self.prepend_draft(text, "\n", images=images, pasted=pasted)
             if not self.editing_external:
                 entry = self.query_one(MessageInput)
                 entry.move_cursor(entry.document.end)
@@ -1305,7 +1388,10 @@ class SosApp(App[None]):
     async def send_queued_message(self, text: str, images=(), *, interpret_commands: bool = True) -> None:
         await self.send_user_message(text, images, interpret_commands=interpret_commands)
 
-    def mount_user_turn(self, text: str, mode: str | None = None) -> UserTurnView:
+    def mount_user_turn(self, text: str, mode: str | None = None, *, steering: bool = False) -> UserTurnView:
+        if self.running_activity is not None:
+            self.running_activity.toggle.is_terminal = False
+            self.running_activity.toggle.finish_generation()
         self.activity_after_text = False
         user = UserMessage(text, mode if mode is not None else self.submitted_mode)
         children = self.query_one("#chat").children
@@ -1313,13 +1399,16 @@ class SosApp(App[None]):
         has_footer = isinstance(previous, ResponseMarkdown) and previous.generation is not None
         user.set_class(bool(children) and not has_footer, "next-turn")
         self.current_activity = HistoryActivity.live()
-        self.activate_activity()
+        self.activate_activity(monotonic() if steering else None)
         chat = self.query_one(HistoryViewport)
         mounted = chat.mount_live(user, self.current_activity)
-        if self.busy:
+        if steering:
+            chat.follow_response(user, mounted)
+        else:
+            chat.show_user_turn(user, mounted)
+        if self.busy and not steering:
             chat.start_generation_footer(self.generation_info(),
                                          self.request_started_at if self.request_started_at is not None else monotonic())
-        chat.show_user_turn(user, mounted)
         return UserTurnView(user, self.current_activity)
 
     def confirm_pending_turn(self, text: str) -> bool:
@@ -1420,6 +1509,14 @@ class SosApp(App[None]):
             return
         role = message["role"]
         if role == "system":
+            key = message.get("id", "")
+            if key.startswith("background_"):
+                _, command = self.background_jobs.pop(key, ("", ""))
+                if self.running_activity:
+                    self.running_activity.toggle.set_process_waiting(key, False)
+                # The system body is untrusted command output, not chat text.
+                label = f"Background command finished · {command}" if command else "Background command finished"
+                self.append_chat(label, "", MUTED_COLOR, classes="background-completion")
             return
         self.query_one(HistoryViewport).prepare_live_update()
         self.activity_source = (message.get("id", ""), 0)
@@ -1431,7 +1528,8 @@ class SosApp(App[None]):
             text = "\n".join(content["text"] for content in message["content"] if content["type"] == "text")
             turn = self.pending_turn
             if not self.confirm_pending_turn(text):
-                turn = self.mount_user_turn(text, (message.get("metadata") or {}).get("mode"))
+                turn = self.mount_user_turn(text, (message.get("metadata") or {}).get("mode"),
+                                            steering=message.get("id", "").startswith("steer_"))
             turn.user.set_images(message.get("images", ()))
             metadata = message.get("metadata") or {}
             if "invoked_skills" in metadata:
@@ -1485,6 +1583,12 @@ class SosApp(App[None]):
                     view = ToolView(content["callId"], "tool", {})
                     self.mount_activity(view)
                 view.set_result(content)
+                job = (content.get("metadata") or {}).get("background_job")
+                if isinstance(job, str) and job and isinstance(view, ToolView) and self.running_activity:
+                    key = f"background_{job}"
+                    command = view.arguments.get("mainCommand")
+                    self.background_jobs[key] = (view.process_status(), " ".join(command.split()) if isinstance(command, str) else "")
+                    self.running_activity.toggle.set_process_waiting(key, True, view.process_status())
                 item = {"toolName": view.tool if isinstance(view, ToolView) else "read", "callId": content["callId"],
                         "arguments": view.arguments, "result": content}
                 if was_ai_refused(item):
@@ -1519,6 +1623,11 @@ class SosApp(App[None]):
             self.running_activity.toggle.start_generation(self.generation_info(),
                                                          started_at if started_at is not None else self.request_started_at or monotonic())
             self.running_activity.toggle.set_spinner(self.active_info_bar().query_one(ModeButton).spinner_frame)
+            self.restore_background_status()
+
+    def restore_background_status(self) -> None:
+        for key, (status, _) in self.background_jobs.items():
+            self.running_activity.toggle.set_process_waiting(key, True, status)
 
     def observe_session(self, session_id: str | None, discussion_id: str = "") -> None:
         if self.observed_session_id != session_id:
@@ -1572,12 +1681,17 @@ class SosApp(App[None]):
             elif (kind in ("permission.resolved", "permission.dismissed")
                   and event["permissionId"] == self.observed_permission_id):
                 self.observed_permission_id = None
-            elif kind in ("execution.completed", "execution.failed", "execution.cancelled"):
+            elif kind in ("execution.completed", "execution.failed", "execution.cancelled", "message.retracted"):
                 self.observed_permission_id = None
         if publish_status:
             self.publish_session_status()
 
     def handle_daemon_event(self, event: dict[str, Any]) -> None:
+        request = event.get("requestId") or ""
+        if request.startswith("explain:"):
+            if self.running_explanation is not None and self.running_explanation.request_id == request:
+                self.running_explanation.finish(event)
+            return
         wait = event.get("info", {}).get("send_wait_ms")
         if wait is not None and (wait or self.send_deadline):
             self.send_deadline = monotonic() + wait / 1000 if wait else 0.0
@@ -1619,10 +1733,23 @@ class SosApp(App[None]):
             return
         kind = event["type"]
         queued = self.queued_message
+        if kind == "message.retracted":
+            if event["sessionId"] == self.session_id:
+                self.retract_turn(event)
+            return
+        if kind == "request.failed" and request and self.retractable and request == self.retractable.request_id:
+            self.clear_retraction()
+            self.call_later(self.show_input_error, event.get("error", "Could not undo send."))
+            return
         if kind == "message.queue_changed":
+            if event.get("sessionId") != self.session_id:
+                return
             if queued and queued.queue_id != queued.confirmed_id:
                 # Another peer won a concurrent append. Keep only our unsent suffix.
                 self.restore_queue_suffix(queued.confirmed_id)
+            if self.retractable and not event.get("queued") and self.queued_message:
+                # Steering can consume the pending draft before the undo reply arrives.
+                self.retractable.consumed.append(self.queued_message)
             self.take_queued_message()
             if event.get("continued"):
                 self.continue_queued_turn(event["continued"])
@@ -1810,6 +1937,11 @@ class SosApp(App[None]):
                 else:
                     model_screen.receive(event)
             return
+        if kind == "execution.command_slow":
+            view = self.pending_tools.get(event.get("callId"))
+            if isinstance(view, ToolView) and view.tool == "bash" and view.result is None:
+                view.post_message(ProcessWaiting(view.call_id, True, view.process_status()))
+            return
         if kind == "permission.requested":
             self.clear_permission_card()
             self.permission_card = PermissionCard(event)
@@ -1894,6 +2026,7 @@ class SosApp(App[None]):
             self.set_status("Preparing conversation…")
             entry.placeholder = "Preparing conversation…"
         elif kind in ("session.created", "message.accepted"):
+            self.clear_retraction()
             if "turnRequestId" in event:
                 # Another peer won a simultaneous send. Keep our unsent draft,
                 # even if both peers chose the same local request number.
@@ -1909,6 +2042,10 @@ class SosApp(App[None]):
             title = " ".join(event["session"]["title"].split())
             self.query_one("#session-title", Static).update(Text(title))
             if self.pending_request is not None and event.get("requestId") == self.pending_request:
+                if self.pending_retractable and event.get("retractMs", 0) > 0 and self.pending_turn:
+                    self.retractable = UndoSend(self, event["retractMs"])
+                    self.pending_turn.user.mount(self.retractable)
+                    self.update_retraction()
                 self.pending_request = None
                 self.pending_text = None
                 self.pending_sane_request = False
@@ -2215,6 +2352,7 @@ class SosApp(App[None]):
                     screen.notice("Daemon disconnected. Esc to close.")
             self.query_one(ImplementationWorkspace).show_loading(False)
             self.history_window.invalidate()
+            self.clear_retraction()
             self.connected = False
             self.starting = False
             self.startup_message = None
@@ -2267,6 +2405,8 @@ class SosApp(App[None]):
             self.walkthrough_requests.clear()
             self.compaction_request = None
             self.clear_running_compaction()
+            if self.running_explanation is not None:
+                self.running_explanation.finish({"error": "Daemon disconnected"})
             self.recap_request = None
             self.clear_running_recap()
             await client.close()
@@ -2317,6 +2457,8 @@ class SosApp(App[None]):
         return mounted
 
     async def on_message_input_submitted(self, event: MessageInput.Submitted) -> None:
+        if self.retractable and self.retractable.request_id:
+            return
         if event.interpret_commands and event.text.strip() == "/daemon":
             self.query_one("#message", MessageInput).text = ""
             self.action_choose_daemon()
@@ -2345,6 +2487,9 @@ class SosApp(App[None]):
             await self.turn_navigation.request(command == "/redo")
             return
         message = not command.startswith("/") or command_name in skill_commands(self.runtime_info.get("skills", []))
+        if self.running_explanation is not None and (message or command_name in ("/btw", "/recap", "/compact")):
+            self.notify("Wait for the explanation to finish. Your draft is preserved.", severity="warning")
+            return
         if (message or command_name == "/btw") and self.block_send():
             return
         if command_name == "/btw":
@@ -2420,6 +2565,9 @@ class SosApp(App[None]):
 
     async def send_user_message(self, text: str, images=(), *, sane_request: bool = False, implementation_request: bool = False,
                                 interpret_commands: bool = True) -> None:
+        self.clear_retraction()
+        self.pending_retractable = not (self.busy or sane_request or implementation_request
+                                        or self.runtime_info.get("implementation_view"))
         self.btw.collapse()
         self.recap_idle.activity()
         self.request_started_at = monotonic()
@@ -2436,6 +2584,8 @@ class SosApp(App[None]):
         request: dict[str, Any] = {
             "type": "message.send", "requestId": self.pending_request, "text": text, "mode": self.mode,
         }
+        if self.pending_retractable:
+            request["retractable"] = True
         if sane_request:
             request["sane_request"] = True
         if implementation_request:
@@ -2748,6 +2898,10 @@ class SosApp(App[None]):
         if self.runtime_info.get("implementation_view") and self.runtime_info.get("implementation_execution"):
             return  # Construction belongs to the workspace, never to the plan chat.
         self.query_one(HistoryViewport).remember_reply(messages)
+        if self.history_rendering or not self.history_window.latest:
+            for message in messages:
+                if message["role"] == "system":
+                    self.background_jobs.pop(message.get("id"), None)
         if self.history_rendering:
             self.history_live.extend(messages)
             return
@@ -2799,6 +2953,7 @@ class SosApp(App[None]):
             settings = record.get("generation") or self.generation_info()
         drawer.toggle.start_generation(settings, started_at)
         drawer.toggle.set_spinner(self.active_info_bar().query_one(ModeButton).spinner_frame)
+        self.restore_background_status()
 
     @work(exclusive=True, group="history-navigation")
     async def on_history_viewport_navigate(self, event: HistoryViewport.Navigate) -> None:
@@ -2924,6 +3079,8 @@ class SosApp(App[None]):
             self.publish_session_status()
 
     async def render_restored_session(self, event: dict[str, Any]) -> None:
+        self.clear_retraction()
+        self.background_jobs.clear()
         if event.get("info", {}).get("implementation_execution"):
             workspace = self.query_one(ImplementationWorkspace)
             workspace.display = True
@@ -3002,6 +3159,7 @@ class SosApp(App[None]):
 
     @work(exclusive=True, group="new-session")
     async def reset_session(self, event: dict[str, Any]) -> None:
+        self.clear_retraction()
         self.observe_session(None)
         self.take_queued_message()
         self.switch_request = None

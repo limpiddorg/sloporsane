@@ -17,6 +17,7 @@ enum class AgentEventType {
     COMPACTION_CANCELLED,
     EXECUTION_COMPLETED,
     EXECUTION_RETRY,
+    COMMAND_SLOW,
     EXECUTION_FAILED,
     EXECUTION_CANCELLED
 };
@@ -33,6 +34,7 @@ struct AgentEvent {
     std::optional<GenerationRetryStatus> retry;
     std::size_t compactionAttempt = 0;
     std::string subsessionTurn;
+    std::string slowCallId;
 
     bool isTerminal() const;
 };

@@ -17,6 +17,7 @@ public:
     void mutate(const std::vector<std::filesystem::path>& paths, const std::function<void()>& action,
         const std::function<void(const TurnSnapshot&)>& captured = {});
     void finish();
+    std::string explanationId(const std::string& session, const std::string& userId) const;
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     TurnSnapshot boundary() const;
     std::vector<ImplementationDiff> diffs(const TurnSnapshot& snapshot) const;

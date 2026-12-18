@@ -47,7 +47,7 @@ std::size_t SessionHistoryView::ensureGroup(const Message& message, std::size_t 
     previousGroup = currentGroup;
     groups.emplace(id, *currentGroup);
     records.push_back({Kind::ACTIVITY, id, source, {}, {}, true});
-    records.back().startedMs = message.role == MessageRole::USER ? std::optional<std::uint64_t>{0} : message.elapsedMs;
+    records.back().startedMs = message.startsTurn() ? std::optional<std::uint64_t>{0} : message.elapsedMs;
     records.back().generation = turnGeneration;
     turnGroups.push_back(*currentGroup);
     return *currentGroup;
@@ -73,8 +73,10 @@ void SessionHistoryView::update(const std::vector<Message>& history) {
         }
         if (message.role == MessageRole::SYSTEM && !message.turnOutcome) continue;
         if (message.role == MessageRole::USER) {
-            turnGroups.clear();
-            turnGeneration.reset();
+            if (message.startsTurn()) {
+                turnGroups.clear();
+                turnGeneration.reset();
+            }
             messages.emplace(message.id, visible.size());
             visible.push_back(records.size());
             records.push_back({Kind::MESSAGE, message.id, indexed, {}, {}, true});
@@ -347,7 +349,7 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
     if (detail) metadata = result->metadata;
     else {
         metadata.update(fileMetadata(result->metadata));
-        for (const auto* key : {"exit", "timedOut", "cancelled", "started", "refused_message_id", "mcp_server", "mcp_tool"})
+        for (const auto* key : {"exit", "timedOut", "background_job", "cancelled", "started", "refused_message_id", "mcp_server", "mcp_tool"})
             if (result->metadata.contains(key)) metadata[key] = result->metadata[key];
         const auto permissions = result->metadata.find("permissions");
         if (permissions != result->metadata.end() && permissions->is_array()) {

@@ -77,10 +77,17 @@ public:
     void saveRecap(const Message& recap);
     void setEventHandler(AgentEventHandler handler);
     void setSubsessionDepth(std::uint64_t depth) { subsessionDepth = depth; }
-    void sendMessage(const std::string& text, ExecutionMode mode,
+    struct SentTurn { std::int64_t id; std::string userId; };
+    SentTurn sendMessage(const std::string& text, ExecutionMode mode,
         std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(), std::vector<Image> images = {},
         std::vector<LoadedSkill> loadedSkills = {}, bool saneRequest = false, bool implementationRequest = false,
-        ImplementationPhase phase = ImplementationPhase::PLANNING, const std::string& recoveryEpoch = {});
+        ImplementationPhase phase = ImplementationPhase::PLANNING, const std::string& recoveryEpoch = {},
+        std::chrono::steady_clock::time_point graceUntil = {});
+    void setPendingInput(const std::string& text = {}, const std::vector<Image>& images = {},
+        const std::vector<LoadedSkill>& skills = {});
+    void acknowledgeInput();
+    bool cancelDuringGrace();
+    asio::awaitable<void> retract(std::int64_t turn, SessionInfo previous);
     void continueTurn();
     void setWaitingForInput(bool waiting);
     bool isExecuting() const;
@@ -109,7 +116,16 @@ public:
 
 private:
     std::string configureTurnTools(ExecutionMode mode, ImplementationPhase phase);
-    void runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId);
+    void runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId,
+        std::chrono::steady_clock::time_point graceUntil = {});
+    // The worker claims a revision exactly once. Until its event reaches the
+    // session mailbox, neither recall nor replacement may succeed.
+    struct DiscussionInput {
+        std::mutex mutex;
+        std::vector<Message> messages;
+        bool claimed = false;
+    };
+    std::shared_ptr<DiscussionInput> input;
     void captureSubmittedPlans(const std::vector<Message>& messages);
     void appendFinalizedPlans();
     void appendSkillCalls(const std::string& userId, const std::vector<LoadedSkill>& skills);

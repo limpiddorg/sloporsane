@@ -9,7 +9,6 @@ from sos_tui.message_input import MessageInput
 from sos_tui.mode_button import ModeButton
 from sos_tui.objective_workspace import ObjectiveWorkspace, ImplementationPlanWorkspace
 from sos_tui.response_markdown import ResponseMarkdown
-from sos_tui.implementation_workspace import ImplementationModeScreen
 
 
 def version(number, text):
@@ -181,7 +180,7 @@ class ObjectiveWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.app.busy = False
 
     async def test_accept_implementation_plan_starts_first_step_and_keeps_plan_in_diff_area(self):
-        from sos_tui.implementation_workspace import ImplementationModeScreen, ImplementationWorkspace
+        from sos_tui.implementation_workspace import ImplementationWorkspace
         from test_implementation_workspace import state
         self.app.session_id = "branch"
         plan = {"id": "accepted", "role": "assistant", "implementation_plan": {"steps": []},
@@ -190,12 +189,10 @@ class ObjectiveWorkspaceTest(unittest.IsolatedAsyncioTestCase):
                                    "implementation_plan": plan, "implementation_plan_ready": True})
         await self.pilot.pause()
         await self.pilot.click("#implementation-plan-start")
-        self.assertIsInstance(self.app.screen, ImplementationModeScreen)
-        await self.pilot.press("enter")
         await self.pilot.pause()
         request = self.app.client.send.call_args.args[0]
         self.assertEqual(request["type"], "implementation.start")
-        self.assertEqual(request["pace"], "step_by_step")
+        self.assertEqual(request["pace"], "everything")
         value = state()
         value.update(status="running", work_step=0, work_substep=0)
         value["steps"][0]["whole"]["complete"] = False

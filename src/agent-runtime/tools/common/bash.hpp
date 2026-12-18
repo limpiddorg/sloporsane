@@ -2,6 +2,9 @@
 #define SOS_BASH_TOOL_HPP
 
 #include "../tool.hpp"
+#include <atomic>
+#include <chrono>
+#include <future>
 #include <optional>
 
 struct BashArguments {
@@ -11,6 +14,26 @@ struct BashArguments {
     std::int64_t timeout = 120000;
 };
 void from_json(const nlohmann::json& json, BashArguments& arguments);
+
+// One supervised process per turn at a time. Never outlives the Agent worker.
+class BashJob {
+public:
+    explicit BashJob(std::function<bool()> pending, std::function<void(const std::string&)> slow = {})
+        : inputPending(std::move(pending)), onSlow(std::move(slow)) {}
+    ~BashJob();
+    ToolResult run(const BashArguments& params, const ToolContext& context, const std::filesystem::path& cwd, bool wait);
+    bool pending() const { return result.valid(); }
+    bool ready() const;
+    const std::string& id() const { return jobId; }
+    std::string finish();
+private:
+    std::function<bool()> inputPending;
+    std::function<void(const std::string&)> onSlow;
+    std::string jobId;
+    std::atomic<bool> stop = false;
+    std::atomic<std::chrono::steady_clock::time_point> started{};
+    std::future<ToolResult> result;
+};
 
 class BashTool : public Tool {
 public:

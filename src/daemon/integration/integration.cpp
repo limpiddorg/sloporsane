@@ -21,6 +21,7 @@ const char* eventName(AgentEventType type) {
         case AgentEventType::EXECUTION_COMPLETED: return "execution.completed";
         case AgentEventType::EXECUTION_FAILED: return "execution.failed";
         case AgentEventType::EXECUTION_RETRY: return "execution.retry";
+        case AgentEventType::COMMAND_SLOW: return "execution.command_slow";
         case AgentEventType::EXECUTION_CANCELLED: return "execution.cancelled";
     }
     throw std::logic_error("Unknown agent event");
@@ -106,6 +107,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["ephemeral"] = session ? info.ephemeral : temporaryDraft;
     result["send_wait_ms"] = attachment ? registry.sendWait(attachment->family, viewer).count() : 0;
     result["message_queue"] = true;
+    result["message_retract"] = true;
     result["permission_model"] = providers ? providers->permissionModelInfo() : nlohmann::json(nullptr);
     result["reasoning"] = selected.reasoning;
     const auto levels = cachedReasoningLevels(selected);
@@ -235,7 +237,7 @@ void Integration::prepareRequest(IntegrationRequest& request) {
         request.type != "session.list" && request.type != "session.unwatch" && request.type != "session.preview" && !switching &&
         !request.providerRequest && request.type != "permissions.select" && request.type != "permissions.get";
     if (request.blockedBySummary) return;
-    if (request.type == "session.compact" || request.type == "session.recap" || request.type == "walkthrough")
+    if (request.type == "session.compact" || request.type == "session.recap" || request.type == "walkthrough" || request.type == "changes.explain")
         summaryCancellation = std::make_shared<std::atomic<bool>>(false);
     if (request.providerRequest && (providerAuthOwner.expired() || providerAuthOwner.lock() == request.remoteSource.lock()))
         providerConnection.prepare(*request.providerRequest);
@@ -366,6 +368,11 @@ void Integration::subscribe() {
 
 asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& request) {
     using nlohmann::json;
+    if (request.type == "message.retract") co_return co_await retractMessage(request);
+    if (retraction && (std::chrono::steady_clock::now() >= retraction->deadline || request.type == "session.undo" ||
+            request.type == "session.redo" || request.type == "session.compact" || request.type == "session.recap" ||
+            request.type == "implementation.open" || request.type == "btw.send" || request.type == "workspace.switch" ||
+            request.type == "worktree.switch" || request.type == "worktree.create")) retraction.reset();
     if (request.type != "execution.cancel" && request.type != "mcp.cancel")
         registry.requireWorkspaceAvailable(currentWorkspace());
     if (request.type == "permissions.invalid") throw std::invalid_argument("Invalid AI Check settings; check the configuration fields and version");
@@ -379,6 +386,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.blockedBySummary) throw std::logic_error("Wait for summary generation to finish");
     if (request.type == "workspace.file") co_return co_await workspaceFile(request);
     if (request.type == "walkthrough") co_return co_await handleWalkthrough(request);
+    if (request.type == "changes.explain") co_return co_await explainChanges(request);
     if (request.type == "worktree.sizes" || request.type == "worktree.preview" || request.type == "worktree.list") {
         readWorktrees(request);
         co_return nullptr;
@@ -414,6 +422,8 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.type == "permission.manual") {
         if (!session || session->getInfo().id != request.sessionId) throw std::invalid_argument("Session is not attached");
         session->setManualApproval(request.refusedMessageId, request.manuallyApproved);
+        // A later human decision must never be rolled back with a chat message.
+        retraction.reset();
         co_return json{{"type", "permission.manual_updated"}, {"requestId", request.requestId},
             {"sessionId", request.sessionId}, {"states", session->manualApprovalStates()}};
     }
@@ -556,6 +566,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         const auto& id = session->getInfo().id;
         if (request.type == "message.unqueue") {
             if (!queuedMessage) throw std::logic_error("No pending message");
+            session->setPendingInput();
             queuedMessage.reset();
             co_return json{{"type", "message.unqueued"}, {"requestId", request.requestId}, {"sessionId", id}};
         }
@@ -567,10 +578,18 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         // event. Only the exact successful predecessor permits a late send.
         if (!session->isExecuting() && (!sameTurn || !turnCompleted))
             throw std::logic_error("The execution has ended");
-        queuedMessage = request;
-        queuedMessage->sessionId = id;
-        queuedMessage->messageMode = peer->mode;
-        queuedMessage->queuedRoot = configurationRoot(peer);
+        auto next = request;
+        next.sessionId = id;
+        next.messageMode = peer->mode;
+        next.queuedRoot = configurationRoot(peer);
+        // A different sender or mode needs its own permission scope. Keep the
+        // existing next-turn dispatcher rather than inheriting live grants.
+        if (session->isExecuting() && session->getInfo().discussionId.empty() &&
+                permissionOwner.lock() == peer && peer->mode == session->getInfo().mode) {
+            if (!next.images.empty()) co_await checkImageInput(true);
+            session->setPendingInput(next.text, next.images, loadSkills(next));
+        } else session->setPendingInput();
+        queuedMessage = std::move(next);
         registry.recordSend(attachment->family, request.remoteSource);
         json result{{"type", "message.queued"}, {"requestId", request.requestId}, {"sessionId", id}};
         if (!session->isExecuting()) co_await finishQueuedMessage(result, true);
@@ -698,6 +717,7 @@ void Integration::detachSession() {
     // A disconnected worker keeps its session until its last turn has finished saving.
     if (session) registry.scheduleExpiry((discussion ? discussion : session)->getInfo());
     temporaryDraft = false;
+    retraction.reset();
     queuedMessage.reset();
     replyWatch = {};
     turnRequestId.clear();
@@ -1120,7 +1140,7 @@ asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request
         } else if (record.value("role", "") == "user" || (page.hasOlder && index == (draft ? 1 : 0))) {
             // A long turn can start before this page. Carry its anchors on the
             // first retained message without adding a synthetic history row.
-            const bool continuation = record.at("role") != "user";
+            const bool continuation = record.at("role") != "user" || record.at("id").get_ref<const std::string&>().starts_with("steer_");
             auto summary = source->subsessionSummary(record.at("id"), continuation);
             if (!summary.is_null() && (!continuation || summary.contains("drawers")))
                 record["subsessions"] = std::move(summary);
@@ -1435,8 +1455,14 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (consumePreparationCancellation()) co_return cancelledReply(request, session->getInfo(), startedAt);
     permissions->setMode(mode);
     if (providers) session->setSubsessionDepth(providers->subsessionSettings().depth());
-    session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
-        request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING, registry.recoveryEpoch());
+    retraction.reset();
+    const bool grace = request.retractable && !request.requestId.empty() && !request.saneRequest &&
+        !request.implementationRequest && session->getInfo().discussionId.empty() && request.queuedRoot.empty();
+    const auto deadline = grace ? std::chrono::steady_clock::now() + std::chrono::seconds(5) : std::chrono::steady_clock::time_point{};
+    const auto previous = session->getInfo();
+    const auto turn = session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
+        request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING, registry.recoveryEpoch(), deadline);
+    if (grace) retraction = Retraction{request.remoteSource, deadline, previous, turn};
     // A queued message already reserved its window at submission, not at automatic dispatch.
     if (request.queuedRoot.empty()) registry.recordSend((discussion ? discussion : session)->getInfo().id, request.remoteSource);
     turnRequestId = request.requestId;
@@ -1444,6 +1470,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     turnCompleted = false;
     nlohmann::json accepted{{"type", created ? "session.created" : "message.accepted"},
         {"requestId", request.requestId}, {"session", session->getInfo()}};
+    if (grace) accepted["retractMs"] = std::max<std::int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now()).count());
     if (!replyWatch.id.empty()) accepted["replyWatchId"] = replyWatch.id;
     co_return accepted;
 }
@@ -1535,12 +1563,37 @@ asio::awaitable<nlohmann::json> Integration::handleRequest(const IntegrationRequ
             {"code", "image_input"}, {"error", error.what()}};
     }
     catch (const std::exception& error) {
-        if (request.type == "message.send" || request.type == "message.check") preparingCancellation.reset();
+        if (request.type == "message.send" || request.type == "message.check" ||
+                (request.type == "message.queue" && !request.images.empty())) preparingCancellation.reset();
         if (request.type == "session.attach" || request.type == "session.preview") historyCancellation.reset();
-        if ((request.type == "session.compact" || request.type == "session.recap" || request.type == "walkthrough") && !request.blockedBySummary)
+        if ((request.type == "session.compact" || request.type == "session.recap" || request.type == "walkthrough" || request.type == "changes.explain") && !request.blockedBySummary)
             summaryCancellation.reset();
         co_return nlohmann::json{{"type", "request.failed"}, {"requestId", request.requestId}, {"error", error.what()}};
     }
+}
+
+asio::awaitable<nlohmann::json> Integration::retractMessage(const IntegrationRequest& request) {
+    if (!session || !retraction || retraction->sender.lock() != peer || request.requestId.empty() ||
+            request.afterRequestId != turnRequestId || session->getInfo().id != request.sessionId ||
+            retraction->previous.id != request.sessionId || !session->cancelDuringGrace())
+        throw std::logic_error("This message can no longer be withdrawn");
+    // Signal cancellation before yielding. The worker gates mutations against
+    // this same monotonic deadline. Drain durable events without publishing a
+    // cancelled turn or automatically dispatching its queued follow-up.
+    auto saved = std::exchange(retraction, std::nullopt);
+    retracting = true;
+    struct Reset { bool& flag; ~Reset() { flag = false; } } reset{retracting};
+    co_await stopExecution();
+    if (selectedMode) permissions->setMode(*selectedMode);
+    co_await session->retract(saved->turn.id, std::move(saved->previous));
+    queuedMessage.reset();
+    pendingPermission = pendingQuestion = nullptr;
+    turnRequestId.clear();
+    turnCompleted = false;
+    replyWatch = {};
+    registry.publishSessionActivity(true);
+    co_return nlohmann::json{{"type", "message.retracted"}, {"requestId", request.requestId},
+        {"sessionId", request.sessionId}, {"messageId", saved->turn.userId}};
 }
 
 asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bool success) {
@@ -1567,12 +1620,21 @@ asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bo
 
 asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate& update) {
     const auto& event = update.event;
+    if (event.type == AgentEventType::COMMAND_SLOW)
+        co_return nlohmann::json{{"type", eventName(event.type)}, {"sessionId", session->getInfo().id}, {"callId", event.slowCallId}};
     if (!event.subsessionTurn.empty()) co_return nlohmann::json{{"type", "subsessions.updated"},
         {"sessionId", session->getInfo().id}, {"subsessions", session->subsessionSummary(event.subsessionTurn)}};
     nlohmann::json reply;
     try {
         std::optional<Message> outcome;
         if (!update.journaled) outcome = session->record(event);
+        if (queuedMessage && event.type == AgentEventType::HARNESS_MESSAGE_ARRIVED &&
+                std::ranges::any_of(event.messages, [](const auto& m) { return m.role == MessageRole::USER && m.id.starts_with("steer_"); })) {
+            session->acknowledgeInput();
+            if (queuedMessage->replyPush && replyWatch.subscribers.size() < 4) replyWatch.subscribe(*queuedMessage->replyPush);
+            queuedMessage.reset();
+            co_await sendReply({{"type", "message.queue_changed"}, {"sessionId", session->getInfo().id}});
+        }
         if (std::ranges::any_of(event.messages, [](const auto& message) { return message.role == MessageRole::USER; }))
             registry.publishSessionActivity(true);
         if (event.type == AgentEventType::EXECUTION_COMPLETED && !queuedMessage && peers.empty())
@@ -1623,6 +1685,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         if (event.type == AgentEventType::EXECUTION_COMPLETED)
             if (auto plan = session->latestImplementationPlan()) reply["messages"].push_back(*plan);
         co_await session->finishExecution();
+        if (retracting) co_return nullptr;
         if (turnCompleted && !closing)
             for (auto& push : watch.subscribers) notifyReply(std::move(push));
         co_await finishImplementationStep(event);
@@ -1634,6 +1697,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
                 (discussion ? discussion : session)->recordUnseenCompletion();
         }
     }
+    if (retracting) co_return nullptr;
     co_return reply;
 }
 
@@ -1768,6 +1832,7 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
     // Only session events cross connections. In particular never forward a
     // request ID (two TUIs may use the same one), history read or auth reply.
     if (type == "message.accepted") {
+        reply.erase("retractMs");
         reply["turnRequestId"] = turnRequestId;
     } else if (type == "message.queued" || type == "message.unqueued") {
         reply["type"] = "message.queue_changed";
@@ -1779,6 +1844,7 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
         // the saved result joins everyone's history.
         reply["type"] = "harness.message_arrived";
     } else if (type != "harness.message_arrived" && type != "provider.message_arrived" &&
+               type != "message.queue_changed" && type != "message.retracted" && type != "execution.command_slow" &&
                type != "session.updated" && type != "session.renamed" && type != "permission.requested" &&
                type != "permission.resolved" && type != "permission.dismissed" && type != "question.requested" &&
                type != "bash_prompt.requested" && type != "question.answered" && type != "bash_prompt.answered" &&

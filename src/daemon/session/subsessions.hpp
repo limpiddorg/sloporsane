@@ -11,7 +11,7 @@ class TurnSubsessions final : public Agent::Subsessions {
 public:
     TurnSubsessions(std::filesystem::path directory, SessionInfo info, std::string turn,
         SessionAgentFactory factory, ToolPermissionHandler permissions, AgentEventHandler emit, Agent& parent,
-        std::uint64_t depth);
+        std::uint64_t depth = 1);
     TurnSubsessions(const TurnSubsessions& parent, std::string owner);
     std::vector<std::unique_ptr<Tool>> tools() override;
     bool pending() const override;

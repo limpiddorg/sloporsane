@@ -4,6 +4,7 @@
 
 void to_json(nlohmann::json& json, const GenerationMetadata& metadata) {
     json = {{"model", metadata.model}, {"reasoning", metadata.reasoning}, {"duration_ms", metadata.durationMs}};
+    if (!metadata.explainChanges.empty()) json["explain_changes"] = metadata.explainChanges;
 }
 
 void from_json(const nlohmann::json& json, GenerationMetadata& metadata) {
@@ -13,6 +14,7 @@ void from_json(const nlohmann::json& json, GenerationMetadata& metadata) {
     if (!duration.is_number_integer() || (!duration.is_number_unsigned() && duration.get<std::int64_t>() < 0))
         throw std::invalid_argument("Invalid generation duration");
     duration.get_to(metadata.durationMs);
+    metadata.explainChanges = json.value("explain_changes", "");
 }
 
 void ModelCallMetadata::accumulate(const ModelCallMetadata& call) {
