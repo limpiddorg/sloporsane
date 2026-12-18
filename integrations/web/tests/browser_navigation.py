@@ -1,6 +1,7 @@
 """Worktree and turn navigation scenarios on the production UI and real daemon."""
 
 from pathlib import Path
+import re
 import subprocess
 
 from playwright.async_api import expect
@@ -15,16 +16,16 @@ async def command(page, name):
 
 async def check_worktrees(page, project, sent):
     dialog = page.get_by_role('dialog', name='Worktrees', exact=True)
-    confirmation = page.get_by_role('dialog', name='Confirm action', exact=True)
+    delete = dialog.get_by_role('button', name='Delete selected worktrees')
     toggle = page.get_by_role('switch', name='Slop mode', exact=True)
     await command(page, 'worktree')
     await expect(dialog.get_by_role('button', name='New worktree', exact=True)).to_be_disabled()
-    await expect(dialog.get_by_label('Worktrees', exact=True)).to_be_enabled()
+    await expect(dialog.get_by_text('Current · Primary')).to_be_visible()
     await dialog.get_by_role('button', name='Close', exact=True).click()
     await toggle.click()
     await expect(toggle).to_be_checked()
     await command(page, 'worktree')
-    await expect(dialog.get_by_role('button', name='Delete', exact=True)).to_be_disabled()
+    await expect(delete).to_have_count(0)
     await dialog.get_by_role('button', name='New worktree', exact=True).click()
     await dialog.get_by_label('Worktree name', exact=True).fill('browser-parity')
     await dialog.get_by_role('button', name='Create', exact=True).click()
@@ -37,31 +38,32 @@ async def check_worktrees(page, project, sent):
     await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
     await expect(toggle).to_be_checked()
     await command(page, 'worktree')
-    listing = dialog.get_by_label('Worktrees', exact=True)
-    await expect(listing).to_be_enabled()
-    selected = Path(await listing.input_value())
+    current = dialog.get_by_role('button', name='sos/browser-parity', exact=False)
+    await expect(current).to_be_enabled()
+    await expect(current).to_contain_text(re.compile(r'\d+ (MB|GB)'))
+    selected = Path(await current.get_attribute('title'))
     assert selected != project and selected.is_dir(), selected
-    await expect(dialog.get_by_role('button', name='Delete', exact=True)).to_be_disabled()
+    await expect(dialog.get_by_label('Select sos/browser-parity')).to_be_enabled()
     dirty = selected / 'uncommitted.txt'
     dirty.write_text('Do not delete dirty worktrees.\n')
-    await listing.select_option(str(project))
-    await dialog.get_by_role('button', name='Select', exact=True).click()
+    await dialog.get_by_title(str(project), exact=True).click()
     await expect(dialog).to_have_count(0)
     await command(page, 'worktree')
-    await expect(listing).to_be_enabled()
-    await listing.select_option(str(selected))
-    await dialog.get_by_role('button', name='Delete', exact=True).click()
-    await expect(confirmation.get_by_role('button', name='Cancel', exact=True)).to_be_focused()
-    await confirmation.get_by_role('button', name='Cancel', exact=True).click()
-    assert not any(item['type'] == 'worktree.delete' for item in sent)
-    await dialog.get_by_role('button', name='Delete', exact=True).click()
-    await confirmation.get_by_role('button', name='Continue', exact=True).click()
-    await expect(dialog.get_by_role('alert')).to_be_visible()
+    await dialog.get_by_label('Select sos/browser-parity').check()
+    await delete.click()
+    cancel = dialog.get_by_role('button', name='Cancel', exact=True)
+    await expect(cancel).to_be_focused()
+    await cancel.click()
+    await delete.click()
+    await dialog.get_by_role('button', name='Confirm deletion').click()
+    await expect(dialog.get_by_text('Discard uncommitted changes?')).to_be_visible()
+    await cancel.click()
+    assert not any(item['type'] == 'worktree.remove' for item in sent)
     assert dirty.read_text() == 'Do not delete dirty worktrees.\n'
     dirty.unlink()
-    await dialog.get_by_role('button', name='Delete', exact=True).click()
-    await confirmation.get_by_role('button', name='Continue', exact=True).click()
-    await expect(dialog.get_by_role('button', name='Refresh', exact=True)).to_be_enabled()
+    await delete.click()
+    await dialog.get_by_role('button', name='Confirm deletion').click()
+    await expect(dialog.get_by_text('1 deleted', exact=False)).to_be_visible()
     assert not selected.exists()
     subprocess.run(['git', '-C', str(project), 'show-ref', '--verify', 'refs/heads/sos/browser-parity'],
                    check=True, capture_output=True, timeout=5)

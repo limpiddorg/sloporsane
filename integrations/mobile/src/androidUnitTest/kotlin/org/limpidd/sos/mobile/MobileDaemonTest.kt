@@ -106,6 +106,7 @@ class MobileDaemonTest {
                     assertEquals("Inspector", child.str("name"))
                     val session = current().sessionId
                     val transcript = controller.subsession(session, summary.str("turn"), child.str("id"), 0)
+                    assertEquals("slop", transcript.first().obj("metadata").str("mode"))
                     assertEquals(listOf("Inspect the mobile fixture", "Inspection complete."), transcript.map { it.text() })
                     assertEquals(transcript.drop(1), controller.subsession(session, summary.str("turn"), child.str("id"), 1))
                     assertEquals(session, current().sessionId)

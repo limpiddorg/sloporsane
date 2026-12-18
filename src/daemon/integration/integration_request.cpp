@@ -3,13 +3,28 @@
 void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     json.at("type").get_to(request.type);
     request.requestId = json.value("requestId", "");
-    if (request.type == "workspace.file") {
+    if (request.type == "walkthrough") {
+        request.walkthrough = {json.at("action").get<std::string>(), json.value("scope", ""), json.value("base", ""),
+            json.value("id", std::int64_t{}), json.value("version", std::int64_t{}), json.value("query", ""),
+            json.value("offset", std::int64_t{}), json.value("confirmation", ""), json.value("end", ""), json.value("after", "")};
+    } else if (request.type == "workspace.file") {
         json.at("sessionId").get_to(request.sessionId);
         json.at("path").get_to(request.repositoryPath);
         if (request.repositoryPath.size() > 4096 || !json.at("offset").is_number_unsigned())
             throw std::invalid_argument("Invalid workspace file request");
         json.at("offset").get_to(request.fileOffset);
-    } else if (request.type == "worktree.list") {
+    } else if (request.type == "worktree.sizes") {
+        request.progressiveSizes = json.value("progressive", false);
+        request.sizeScan = json.value("scan", "");
+    } else if (request.type == "worktree.list" || request.type == "workspace.info") {
+    } else if (request.type == "workspace.browse" || request.type == "workspace.mkdir" || request.type == "workspace.switch") {
+        request.worktreePath = json.value("path", "");
+        request.worktreeName = json.value("name", "");
+    } else if (request.type == "worktree.preview" || request.type == "worktree.remove") {
+        json.at("paths").get_to(request.worktreePaths);
+        request.confirmation = json.value("confirmation", "");
+        request.acceptLoss = json.value("acceptLoss", false);
+        request.deleteSessions = json.value("deleteSessions", false);
     } else if (request.type == "worktree.create") {
         json.at("name").get_to(request.worktreeName);
     } else if (request.type == "worktree.switch" || request.type == "worktree.delete") {
@@ -39,6 +54,8 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("text").get_to(request.text);
         request.saneRequest = json.value("sane_request", false);
         request.implementationRequest = json.value("implementation_request", false);
+        if (!request.saneRequest && !request.implementationRequest && json.contains("replyPush"))
+            request.replyPush = ReplyPush::parse(json.at("replyPush"));
         if (request.implementationRequest && (request.saneRequest || request.text != "Implementation plan request" ||
             json.contains("images") || json.contains("skill") || json.contains("skills")))
             throw std::invalid_argument("Invalid implementation plan request");
@@ -175,6 +192,13 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     } else if (request.type == "session.rename") {
         json.at("sessionId").get_to(request.sessionId);
         json.at("title").get_to(request.text);
+    } else if (request.type == "session.set_tags" || request.type == "session.add_tags") {
+        json.at("sessionId").get_to(request.sessionId);
+        json.at("tags").get_to(request.tags);
+    } else if (request.type == "session.set_pinned") {
+        json.at("sessionId").get_to(request.sessionId);
+        json.at("pinned").get_to(request.pinned);
+        request.pinIfUnset = json.value("ifUnset", false);
     } else if (request.type == "session.attach" || request.type == "session.preview" || request.type == "session.delete") {
         json.at("sessionId").get_to(request.sessionId);
         if (request.type == "session.delete") request.stopRunning = json.value("stopRunning", false);
@@ -205,6 +229,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("pingId").get_to(request.pingId);
     } else if (request.type == "session.new") {
         request.workspace = json.value("workspace", "");
+        request.ephemeral = json.value("ephemeral", false);
     } else if (request.type == "integration.configure" || request.type == "mode.set") {
         request.mode = parseExecutionMode(json.at("mode").get<std::string>());
         if (request.type == "integration.configure") {

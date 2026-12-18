@@ -154,7 +154,8 @@ std::string line(std::string text) {
 // Source queries retain global ignore configuration. Private storage uses no global config.
 core::ProcessResult runGit(const fs::path& cwd, const std::vector<std::string>& arguments,
                            bool isolated = false, const core::ProcessOptions& options = {},
-                           const std::optional<fs::path>& indexFile = {}, const PreparationDeadline& deadline = {}) {
+                           const std::optional<fs::path>& indexFile = {}, const PreparationDeadline& deadline = {},
+                           const std::string& alternate = {}) {
     std::vector<std::string> args;
     for (auto variable = environ; *variable; ++variable) {
         const std::string entry(*variable);
@@ -166,6 +167,7 @@ core::ProcessResult runGit(const fs::path& cwd, const std::vector<std::string>& 
     args.insert(args.end(), {"GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"});
     if (isolated) args.insert(args.end(), {"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"});
     if (indexFile) args.push_back("GIT_INDEX_FILE=" + indexFile->string());
+    if (!alternate.empty()) args.push_back("GIT_ALTERNATE_OBJECT_DIRECTORIES=" + alternate);
     args.insert(args.end(), {"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
                              "-c", "core.autocrlf=false", "-c", "gc.auto=0"});
     args.insert(args.end(), arguments.begin(), arguments.end());
@@ -598,7 +600,7 @@ void GitSnapshot::excludeInternalFiles() {
     excludeInternalData = true;
 }
 
-void GitSnapshot::stageFiles(const std::vector<std::string>& paths, const fs::path& input, const fs::path& indexFile) const {
+GitSnapshot::Files GitSnapshot::stageFiles(const std::vector<std::string>& paths, const fs::path& input, const fs::path& indexFile) const {
     std::vector<std::pair<std::string, std::string>> entries;
     std::string hashInput;
     fs::create_directories(storage / "links");
@@ -623,16 +625,89 @@ void GitSnapshot::stageFiles(const std::vector<std::string>& paths, const fs::pa
         hashInput += quotePath(source.string());
     }
     writeBytes(input, hashInput);
-    std::istringstream hashes(git({"hash-object", "-w", "--no-filters", "--stdin-paths"}, input));
+    Files fingerprints;
+    std::vector<std::string> command{"hash-object"};
+    if (!indexFile.empty()) command.push_back("-w");
+    command.insert(command.end(), {"--no-filters", "--stdin-paths"});
+    std::istringstream hashes(git(command, input));
     std::string index;
     for (const auto& [mode, name] : entries) {
         deadline.check();
         std::string blob;
         if (!std::getline(hashes, blob) || !objectId(blob)) throw std::runtime_error("Invalid snapshot blob listing");
-        index += mode + " " + blob + '\t' + name + '\0';
+        if (indexFile.empty()) fingerprints.emplace(name, GitSnapshotFile{mode, blob});
+        else index += mode + " " + blob + '\t' + name + '\0';
     }
+    if (indexFile.empty()) return fingerprints;
     writeBytes(input, index);
     git({"update-index", "-z", "--index-info"}, input, indexFile);
+    return {};
+}
+
+GitSnapshot::Files GitSnapshot::fingerprints(const std::vector<fs::path>& paths, const fs::path& scope) const {
+    const StorageLock lock(storage, deadline);
+    std::vector<std::string> selected;
+    if (paths.empty()) {
+        const auto relative = scope.lexically_relative(worktree);
+        if (relative.empty() || *relative.begin() == "..") return {};
+        selected = records(success(runGit(worktree, {"--literal-pathspecs", "ls-files", "--cached", "--others",
+            "--exclude-standard", "-z", "--", relative.string()}, false, {}, {}, deadline)), deadline);
+        std::erase_if(selected, [&](const auto& name) {
+            return internalData(name) || fs::is_directory(fs::symlink_status(worktree / name));
+        });
+    } else for (const auto& path : paths) {
+        const auto relative = path.lexically_relative(worktree);
+        if (!internalData(relative) && covers(path)) selected.push_back(relative.generic_string());
+    }
+    return stageFiles(selected, storage / "input", {});
+}
+
+std::string GitSnapshot::readSource(const std::vector<std::string>& arguments) const {
+    return line(success(runGit(worktree, arguments, false, {}, {}, deadline)));
+}
+
+GitSnapshot GitSnapshot::walkthroughStorage(const fs::path& commonDirectory) const {
+    // Linked worktrees must be able to compare a version after its original checkout disappears.
+    GitSnapshot shared = *this;
+    shared.storage = storage.parent_path() / digest("walkthrough:" + commonDirectory.string());
+    const StorageLock lock(shared.storage, deadline);
+    shared.initialize();
+    return shared;
+}
+
+GitSnapshotId GitSnapshot::captureWalkthrough() const {
+    // Unlike undo, compare all tracked files (even if now ignored) against the actual commit.
+    const SnapshotIndex staging(storage, deadline);
+    auto paths = records(success(runGit(worktree, {"ls-files", "--cached", "--others", "--exclude-standard", "-z"})));
+    std::erase_if(paths, [](const auto& name) { return internalData(name); });
+    git({"read-tree", "--empty"}, {}, staging.file);
+    stageFiles(paths, staging.input, staging.file);
+    return {line(git({"write-tree"}, {}, staging.file))};
+}
+
+void GitSnapshot::pinWalkthrough(const GitSnapshotId& snapshot) const {
+    if (!objectId(snapshot.tree)) throw std::invalid_argument("Invalid walkthrough tree");
+    git({"update-ref", "refs/walkthrough/" + snapshot.tree, snapshot.tree});
+}
+
+std::string GitSnapshot::walkthroughBlob(const std::string& hash, std::size_t limit) const {
+    if (!objectId(hash) || std::stoull(walkthroughGit({"cat-file", "-s", hash})) > limit) return {};
+    return walkthroughGit({"cat-file", "blob", hash});
+}
+
+std::string GitSnapshot::compareCommit(const std::string& base, const GitSnapshotId& snapshot) const {
+    if (!objectId(base) || !objectId(snapshot.tree)) throw std::invalid_argument("Walkthrough requires SHA-1 Git trees");
+    return walkthroughGit({"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-abbrev", "--raw", "--patch", "-z",
+        base, snapshot.tree, "--", ":(exclude,glob)**/.sos/**"});
+}
+
+// Committed ranges live in the source object database, local snapshots in the private one.
+std::string GitSnapshot::walkthroughGit(const std::vector<std::string>& arguments) const {
+    const auto objects = fs::canonical(worktree / readSource({"rev-parse", "--git-path", "objects"})).string();
+    if (objects.contains(':')) throw std::invalid_argument("Unsupported Git object directory");
+    auto args = privateArgs(storage);
+    args.insert(args.end(), arguments.begin(), arguments.end());
+    return success(runGit(storage, args, true, {}, {}, deadline, objects));
 }
 
 GitSnapshotId GitSnapshot::capture() const {

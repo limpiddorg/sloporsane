@@ -57,14 +57,14 @@ test('completion replaces only the token at the cursor, including prose and skil
   }
 });
 test('worktree and turn navigation stay local and reject arguments', () => {
-  for (const name of ['worktree', 'undo', 'redo']) {
+  for (const name of ['worktree', 'walkthrough', 'undo', 'redo']) {
     assert.deepEqual(parseCommand(`/${name}`, info), { local: name });
     assert.deepEqual(commandSuggestions(`/${name}`, info), [name]);
     assert.match(parseCommand(`/${name} extra`, info).error, /does not accept arguments/);
   }
 });
 test('review rejects native session commands and preserves plain discussion', () => {
-  for (const command of ['new', 'resume', 'undo', 'redo', 'compact', 'worktree', 'btw', 'daemon', 'recap']) {
+  for (const command of ['new', 'resume', 'undo', 'redo', 'compact', 'worktree', 'walkthrough', 'btw', 'daemon', 'recap']) {
     assert.match(parseCommand(`/${command}`, info, true).error, /not available during review/);
   }
   assert.deepEqual(parseCommand('/model', info, true), { local: 'model' });

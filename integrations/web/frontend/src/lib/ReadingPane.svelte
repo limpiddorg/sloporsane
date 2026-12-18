@@ -51,14 +51,15 @@
       return rect.bottom > bounds.top && rect.top < bounds.bottom;
     });
     const anchor = direction === 'before' ? visible[0] : visible.at(-1);
-    const anchorId = anchor?.dataset.messageId, anchorTop = anchor?.getBoundingClientRect().top;
+    const anchorId = anchor?.dataset.messageId, textPart = anchor?.dataset.textPart, anchorTop = anchor?.getBoundingClientRect().top;
     loading = true; restoring = true;
     try {
       if (await loadPage(direction)) {
         await tick();
         if (active === key && viewport) {
           // Protocol-7 windows overlap. Keep the retained visible message stationary.
-          const retained = [...body.querySelectorAll<HTMLElement>('[data-message-id]')].find(node => node.dataset.messageId === anchorId);
+          const retained = [...body.querySelectorAll<HTMLElement>('[data-message-id]')].find(node =>
+            node.dataset.messageId === anchorId && node.dataset.textPart === textPart);
           if (retained && anchorTop !== undefined) viewport.scrollTop += retained.getBoundingClientRect().top - anchorTop;
           else viewport.scrollTop = direction === 'before' ? Math.max(0, viewport.scrollHeight - viewport.clientHeight - 1) : 1;
           lastTop = viewport.scrollTop;

@@ -737,6 +737,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                 throw std::logic_error("Wait for subsessions before changing workspace");
                             if (stepSubmitted) throw std::logic_error("Tool not executed: step completion already ended execution. Submit completion last.");
                             auto context = toolContext;
+                            context.callId = call.callId;
                             const auto previousCheck = context.checkCancelled;
                             context.checkCancelled = [checkCancelled, previousCheck] {
                                 checkCancelled();
@@ -787,7 +788,10 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             result.metadata = output.metadata;
                             images = output.images;
                         } catch (const std::exception& error) {
-                            if (awaitingPermission) started = false;
+                            if (awaitingPermission) {
+                                started = false;
+                                result.metadata["permission_denied"] = true;
+                            }
                             // A denied, unknown or failed tool is a result the model can react to.
                             result.output = error.what();
                             result.isError = true;

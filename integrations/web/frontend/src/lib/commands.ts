@@ -14,6 +14,7 @@ export const commandHelp: Record<string, string> = {
   redo: 'Restore an undone turn and its recorded edits without running tools again.',
   resume: 'Browse saved sessions and reopen a conversation.',
   undo: 'Undo the last turn and its recorded edits. Changes made through Bash are not restored.',
+  walkthrough: 'Create, update or open a walkthrough of changes in the current Git repository.',
   worktree: 'Switch to an existing Git worktree or create one from committed HEAD.',
 };
 export const nativeCommands = Object.keys(commandHelp);

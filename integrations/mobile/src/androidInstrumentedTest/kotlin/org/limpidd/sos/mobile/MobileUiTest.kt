@@ -60,6 +60,24 @@ class MobileUiTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun deletingWorktreeSessionsIsOptInAndNeedsLossConfirmation() {
+        val plan = obj("targets" to listOf(obj("path" to "/repo/test")), "primary" to obj("path" to "/repo"),
+            "conversations" to listOf(obj("title" to "Search layout", "remove" to false)))
+        var confirmed = false
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme { DeletionSheet(plan, emptyRecord, false, {}) { loss, delete -> confirmed = loss && delete } }
+            }
+        }
+        compose.onNodeWithText("Delete sessions on those worktrees").assertIsOff().performClick()
+        compose.onNodeWithContentDescription("Confirm deletion").performScrollTo().performClick()
+        compose.runOnIdle { assertFalse(confirmed) }
+        compose.onNodeWithText("Search layout").assertExists()
+        compose.onNodeWithContentDescription("Confirm permanent deletion").performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(confirmed) }
+    }
+
+    @Test
     fun markdownLaysOutMathButKeepsCodeAndInvalidLatexLiteral() {
         compose.runOnIdle {
             compose.activity.setContent {
@@ -84,7 +102,7 @@ class MobileUiTest {
 
     @Test
     fun opensOnAnEmptyChatAndNewReturnsToIt() {
-        compose.onNodeWithText("Build together, step by step.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("SOS").assertIsDisplayed()
         compose.onNodeWithContentDescription("Context usage unavailable").assertIsDisplayed()
         compose.onNodeWithText("Message SOS").assertIsDisplayed()
         compose.onNodeWithContentDescription("Composer tools").assertIsDisplayed()
@@ -102,7 +120,7 @@ class MobileUiTest {
         compose.onNodeWithText("Daemon", substring = false).assertIsDisplayed()
         compose.onNodeWithText("Conversations").assertIsDisplayed()
         compose.onNodeWithText("New chat").performClick()
-        compose.onNodeWithText("Build together, step by step.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("SOS").assertIsDisplayed()
     }
 
     @Test
@@ -202,7 +220,7 @@ class MobileUiTest {
         compose.onNodeWithText("Disconnect").assertIsDisplayed()
     }
 
-    private fun showDiscussion(state: MobileState) {
+    private fun showDiscussion(state: MobileState, onFolders: () -> Unit = {}) {
         val activity = compose.activity
         compose.runOnIdle {
             val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
@@ -211,10 +229,47 @@ class MobileUiTest {
                 MaterialTheme(colorScheme = SosColors) {
                     DiscussionScreen(state, controller, command = { false }, onParent = {}, onSide = {}, onPickSkills = {},
                         onConnect = {}, onSessions = {}, incomingSkill = "", consumeSkill = {}, locate = null, consumeLocate = {},
-                        currentDraft = { live.value.draft })
+                        currentDraft = { live.value.draft }, onFolders = onFolders)
                 }
             }
         }
+    }
+
+    @Test
+    fun subsessionReplacesTheComposerAndKeepsNavigationAndTheOpenDrawer() {
+        val name = "Mobile rendering performance on long search result lists"
+        val child = obj("id" to "sub_1", "name" to name, "running" to true, "revision" to 1, "messages" to 1)
+        val summary = obj("turn" to "u", "running" to true, "messages" to 1, "items" to listOf(child))
+        val user = obj("role" to "user", "id" to "u", "subsessions" to summary)
+        val group = obj("role" to "activity", "id" to "first", "count" to 1)
+        showDiscussion(MobileState(Endpoints(), records = listOf(user, group)))
+        compose.onNodeWithText("Subsessions").performClick()
+        compose.onNodeWithText("Read").performClick()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Open conversations").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Subsession running").assertIsDisplayed()
+        compose.onNodeWithText(name).assertIsDisplayed()
+        compose.onNodeWithText("Back").performClick()
+        compose.onNodeWithText("Read").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertIsDisplayed()
+    }
+
+    @Test
+    fun firstMessageStaysInPlaceWhenTurnActionsAppear() {
+        val text = "First message"
+        val pending = MobileState(Endpoints(), connected = true, work = Work.SENDING, unconfirmed = Draft(text))
+        showDiscussion(pending)
+        val message = compose.onNodeWithText(text)
+        val bounds = message.assertIsDisplayed().getUnclippedBoundsInRoot()
+        compose.onNodeWithContentDescription("Undo this turn").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Fork from this turn").assertDoesNotExist()
+
+        val user = obj("id" to "u", "role" to "user", "metadata" to obj("mode" to pending.mode),
+            "content" to listOf(obj("type" to "text", "text" to text)))
+        showDiscussion(pending.copy(session = obj("id" to "first"), work = Work.RUNNING, unconfirmed = null, records = listOf(user)))
+        compose.onNodeWithContentDescription("Undo this turn").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Fork from this turn").assertIsDisplayed()
+        assertEquals(bounds, message.getUnclippedBoundsInRoot())
     }
 
     @Test
@@ -394,8 +449,9 @@ class MobileUiTest {
             obj("id" to "history-$index", "role" to "assistant",
                 "content" to listOf(obj("type" to "text", "text" to "History message $index")))
         }
+        var explorerOpened = false
         showDiscussion(MobileState(Endpoints(), connected = true, session = obj("id" to "fixture-discussion", "workspace" to "/previous-worktree"),
-            info = obj("workspace" to workspace), records = records, page = obj("total" to 60, "hasOlder" to true)))
+            info = obj("workspace" to workspace), records = records, page = obj("total" to 60, "hasOlder" to true))) { explorerOpened = true }
         val arrow = compose.onNodeWithContentDescription("Jump to latest messages")
         val path = compose.onNodeWithText(workspace)
         compose.onNodeWithText("History message 30").assertIsDisplayed()
@@ -407,8 +463,8 @@ class MobileUiTest {
         compose.onNodeWithText("Earlier messages").assertIsDisplayed()
         compose.onNodeWithText("Jump in history").assertDoesNotExist()
         path.assertIsDisplayed().performClick()
-        compose.onNodeWithText("Workspace path").assertIsDisplayed()
-        compose.onNodeWithText("Done").performClick()
+        compose.runOnIdle { assertTrue(explorerOpened) }
+        compose.onNodeWithContentDescription("SOS").assertDoesNotExist()
         arrow.assertIsDisplayed().performClick()
         compose.onNodeWithText("History message 30").assertIsDisplayed()
         arrow.assertDoesNotExist()
