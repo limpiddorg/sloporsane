@@ -135,7 +135,7 @@ internal enum class Work(val label: String) {
 internal fun sendDeadline(ms: Long?) = ms?.takeIf { it > 0 }?.let { TimeSource.Monotonic.markNow() + it.milliseconds }
 
 internal data class RetractableSend(val requestId: String, val deadline: TimeMark, val draft: Draft,
-                                    val messageId: String = "", val undoId: String = "")
+                                    val messageId: String = "", val undoId: String = "", val cleared: Draft? = null)
 
 // Only the addition belongs back in the draft if replacing a pending message fails.
 internal data class QueueEdit(val requestId: String, val addition: Draft? = null, val replacement: Draft? = null)
@@ -234,7 +234,9 @@ internal data class MobileState(
     val busy get() = work != Work.IDLE || implementation.str("status").let { it == "running" || it == "revising" } || info.flag("auto_plan_running")
     val pending get() = queueEdit?.replacement ?: queued
     val sendingChange get() = queueEdit != null || !retractable?.undoId.isNullOrEmpty()
-    val needsSwitchConfirmation get() = busy && (!draft.blank || pending != null || unconfirmed != null)
+    val needsSwitchConfirmation get() = busy && (!draft.blank || queueEdit?.addition != null || unconfirmed != null)
+    val canQueue get() = canCompose && info.flag("message_queue") && turnRequestId.isNotBlank() &&
+        work in setOf(Work.RUNNING, Work.SENDING, Work.PREPARING) && !sendingChange && !uncertainSend
     val compacting get() = automaticCompaction || work == Work.COMPACT
     val sessionReady get() = connected && !historyBusy && unavailableSession.isEmpty()
     val bashPrompt get() = question.takeIf { it.kind == "bash_prompt.requested" }

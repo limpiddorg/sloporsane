@@ -348,6 +348,23 @@ class MobileUiTest {
     }
 
     @Test
+    fun pendingPreviewExpandsAboveTheDraftAndHasASeparateRecallAction() {
+        val image = ImageAsset("layout.png", "image/png", "AAAA", 3)
+        val queued = Draft("Check landscape mode too.", listOf(image))
+        showDiscussion(MobileState(Endpoints(), connected = true, work = Work.RUNNING, queued = queued, queueId = "q"))
+        val banner = compose.onNodeWithText("Pending")
+        val field = compose.onNode(hasSetTextAction())
+        assertTrue(banner.assertIsDisplayed().getUnclippedBoundsInRoot().bottom <= field.getUnclippedBoundsInRoot().top)
+        compose.onNodeWithContentDescription("Move pending message back to draft").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText(image.name).assertDoesNotExist()
+        banner.performClick()
+        compose.onNodeWithText(image.name, useUnmergedTree = true).assertIsDisplayed()
+        banner.performClick()
+        compose.onNodeWithText(image.name).assertDoesNotExist()
+        compose.onNodeWithText("Draft next message").assertIsDisplayed()
+    }
+
+    @Test
     fun waitLabelIsVisibleOnlyInLiveActivityEvenWhenCollapsed() {
         val activity = compose.activity
         val active = mutableStateOf(true)

@@ -192,20 +192,50 @@ class MobileDaemonTest {
                     val queuedPermission = waitingToRun.permission.str("permissionId")
                     controller.editDraft("Unsent queued follow-up")
                     controller.submit()
-                    await("daemon queue acknowledgement") { it.queueId.isNotBlank() }
+                    val queuedId = await("daemon queue acknowledgement") { it.queueId.isNotBlank() }.queueId
+                    assertFalse(current().needsSwitchConfirmation)
                     assertEquals("Unsent queued follow-up", current().queued?.text)
                     controller.attach(other)
+                    assertNull(current().queued)
                     yield()
                     controller.ask("session.list")
                     controller.attach(queuedSession)
+                    assertEquals(queuedId, current().queueId)
                     assertEquals("Unsent queued follow-up", current().queued?.text)
                     assertTrue(current().draft.blank)
-                    controller.unqueue()
-                    await("daemon queue recall") { it.pending == null }
-                    assertEquals("Unsent queued follow-up", current().draft.text)
                     assertFalse(Files.exists(root.resolve("workspace/queued-fixture.txt")))
                     assertEquals(queuedPermission, current().permission.str("permissionId"))
                     assertTrue(current().busy)
+                    val observer = MobileController(storage, dispatcher = dispatcher)
+                    try {
+                        observer.start()
+                        withTimeout(12_000) {
+                            observer.state.first { it.sessionReady && it.queueId == queuedId }
+                            observer.unqueue(queuedId)
+                            val recalled = observer.state.first { it.queued == null }
+                            assertEquals("Unsent queued follow-up", recalled.draft.text)
+                            assertTrue(await("remote recall") { it.queued == null }.draft.blank)
+
+                            val followUp = "Exercise queued draft while away"
+                            controller.editDraft(followUp)
+                            controller.submit()
+                            val next = await("second queue accepted") { it.queueId.isNotEmpty() }.queueId
+                            observer.state.first { it.queueId == next }
+                            controller.attach(other)
+                            observer.replyPermission(queuedPermission, "yes").join()
+                            // The daemon can steer this turn or dispatch a new one. Neither client resends.
+                            val continued = observer.state.first { it.permission.isNotEmpty() && it.permission.str("permissionId") != queuedPermission }
+                            assertNull(continued.queued)
+                            assertEquals(recalled.draft, continued.draft)
+                            controller.attach(queuedSession)
+                            assertEquals(1, current().records.count { it.str("role") == "user" && it.text() == followUp })
+                            assertTrue(current().draft.blank)
+                            assertNull(current().queued)
+                        }
+                    } finally {
+                        observer.disconnect().join()
+                        observer.close()
+                    }
                     controller.cancel().join()
                     val stopped = withTimeout(12_000) { controller.state.first { !it.busy } }
                     assertEquals("Execution cancelled", stopped.failure)

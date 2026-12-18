@@ -30,6 +30,8 @@ internal class MobileController(
     private var connectionCandidate: Job? = null
     private var retryCandidate: (() -> Unit)? = null
     private var reconnectWait: CompletableDeferred<Unit>? = null
+    // Turn and queue revisions must also be unique across devices and app restarts.
+    private val requestPrefix = "mobile-${Random.nextLong().toULong().toString(16)}-"
     private var serial = 0L
     private val replies = mutableMapOf<String, Reply>()
     private val historyRequests = mutableMapOf<String, HistoryRequest>()
@@ -539,7 +541,7 @@ internal class MobileController(
         replies.clear(); historyRequests.clear(); transfers.clear(); laterMessages.clear(); pageRequest = null
     }
 
-    private fun requestId() = "mobile-${++serial}"
+    private fun requestId() = "$requestPrefix${++serial}"
 
     private suspend fun transmit(id: String, kind: String, fields: Array<out Pair<String, Any?>>) {
         val socket = connection ?: throw ConnectionFailure("Not connected to a daemon.")
@@ -721,15 +723,13 @@ internal class MobileController(
                     replyWatchId = event.str("replyWatchId"), requestingWatch = false) }
             }
             "message.retracted" -> retracted(event)
-            "message.queued", "message.unqueued" -> if (id == s.queueEdit?.requestId) queueReply(event)
+            "message.queued", "message.unqueued" -> if (id == s.queueEdit?.requestId && event.str("sessionId") == s.sessionId) queueReply(event)
             "message.queue_changed" -> if (event.str("sessionId") == s.sessionId) {
                 val pending = event.obj("queued")
                 update { state ->
-                    // A consumed follow-up is part of the same retractable turn. Keep its original image bytes.
-                    val undo = state.retractable
-                    val consumed = state.queued.takeIf { pending.isEmpty() && event.str("continued").isEmpty() }
+                    // Clearing the slot can also mean another device recalled it. Only a steer event confirms consumption.
                     state.copy(queueId = pending.str("requestId"), queued = pending.queueDraft(),
-                        retractable = if (undo != null && consumed != null) undo.copy(draft = undo.draft.followedBy(consumed)) else undo)
+                        retractable = state.retractable?.copy(cleared = state.queued.takeIf { pending.isEmpty() }))
                 }
                 if (event.str("continued").isNotEmpty()) continueTurn(event.str("continued"))
             }
@@ -909,10 +909,8 @@ internal class MobileController(
         }
     }
 
-    fun unqueue() {
-        if (s.sendingChange || s.queued == null) return
-        if (s.queueId.isNotEmpty()) changeQueue()
-        else update { it.copy(draft = it.queued!!.followedBy(it.draft), queued = null) }
+    fun unqueue(revision: String) {
+        if (s.sessionReady && !s.sendingChange && s.queued != null && revision.isNotEmpty() && s.queueId == revision) changeQueue()
     }
 
     private fun changeQueue(replacement: Draft? = null) {
@@ -920,26 +918,21 @@ internal class MobileController(
         val fields = mutableListOf<Pair<String, Any?>>("sessionId" to s.sessionId, "afterRequestId" to s.turnRequestId,
             "previousQueueId" to s.queueId)
         if (replacement != null) {
-            val skills = if (replacement.commands) skillChain(replacement.text, s.info.items("skills")) else emptyList()
-            if (replacement.commands && replacement.text.trimStart().startsWith('/') && skills.isEmpty()) {
-                error("Unknown command or skill. Choose an action or send it as literal text.")
-                return
-            }
-            fields += "text" to replacement.text
+            try { fields += messageFields(replacement) }
+            catch (e: IllegalArgumentException) { error(e.message.orEmpty()); return }
             fields += "interpretCommands" to replacement.commands
-            if (skills.isNotEmpty()) fields += "skills" to skills
-            if (replacement.images.isNotEmpty()) fields += "images" to replacement.images.map { it.payload() }
             if (s.sessionId.isNotEmpty()) runCatching { storage.push?.prepare(ReplyTarget(s.endpoint, s.sessionId)) }.getOrNull()?.let {
                 fields += "replyPush" to it
             }
         }
         update { it.copy(queueEdit = QueueEdit(id, it.draft.takeIf { replacement != null }, replacement),
             draft = if (replacement == null) it.draft else Draft()) }
+        val source = connection
         task {
-            if (s.queueEdit?.requestId != id) return@task
+            if (connection !== source || s.queueEdit?.requestId != id) return@task
+            // A transport failure closes the socket. Reconcile with the live revision on reattach.
             try { transmit(id, if (replacement == null) "message.unqueue" else "message.queue", fields.toTypedArray()) }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { queueFailed(id, e.message.orEmpty()) }
+            catch (e: IllegalArgumentException) { queueFailed(id, e.message.orEmpty()) }
         }
     }
 
@@ -971,10 +964,8 @@ internal class MobileController(
         if (s.sendDeadline?.hasNotPassedNow() == true) return
         if (s.busy) {
             if (s.uncertainSend) { error("Review the unconfirmed draft before submitting it on an idle conversation."); return }
-            val queued = s.queued?.followedBy(draft) ?: draft
-            try { queued.checkBudget() } catch (e: IllegalArgumentException) { error(e.message.orEmpty()); return }
-            if (!s.implementationView && s.info.flag("message_queue") && s.turnRequestId.isNotEmpty()) changeQueue(queued)
-            else update { it.copy(queued = queued, draft = Draft()) }
+            if (!s.canQueue) { error("This turn does not support pending messages."); return }
+            changeQueue(s.queued?.followedBy(draft) ?: draft)
             return
         }
         task { sendDraft(draft, consumeDraft = true) }
@@ -986,17 +977,19 @@ internal class MobileController(
         }
     }
 
-    private suspend fun sendDraft(draft: Draft, consumeDraft: Boolean = false, plan: Boolean = false, fromQueue: Boolean = false) {
-        val skills = try {
-            require(s.canCompose && !s.busy) { "Wait for the current work to finish." }
-            draft.checkBudget()
-            (if (draft.commands) skillChain(draft.text, s.info.items("skills")) else emptyList()).also {
-                require(plan || !draft.commands || !draft.text.trimStart().startsWith('/') || it.isNotEmpty()) { "Unknown command or skill. Choose an action or send it as literal text." }
-            }
-        } catch (e: IllegalArgumentException) {
-            if (fromQueue) update { it.copy(draft = draft.followedBy(it.draft)) }
-            throw e
-        }
+    private fun messageFields(draft: Draft): MutableList<Pair<String, Any?>> {
+        draft.checkBudget()
+        val skills = if (draft.commands) skillChain(draft.text, s.info.items("skills")) else emptyList()
+        require(!draft.commands || !draft.text.trimStart().startsWith('/') || skills.isNotEmpty()) { "Unknown command or skill. Choose an action or send it as literal text." }
+        val fields = mutableListOf<Pair<String, Any?>>("text" to draft.text)
+        if (skills.isNotEmpty()) fields += "skills" to skills
+        if (draft.images.isNotEmpty()) fields += "images" to draft.images.map { it.payload() }
+        return fields
+    }
+
+    private suspend fun sendDraft(draft: Draft, consumeDraft: Boolean = false, plan: Boolean = false) {
+        require(s.canCompose && !s.busy) { "Wait for the current work to finish." }
+        val fields = messageFields(draft)
         val request = requestId()
         sendId = request
         didRecap = false
@@ -1009,11 +1002,9 @@ internal class MobileController(
         try {
             if (!s.latest) loadPage("latest", clean = true)
             if (sendId != request) return
-            val fields = mutableListOf<Pair<String, Any?>>("text" to draft.text, "mode" to if (plan) "sane" else s.mode)
+            fields += "mode" to if (plan) "sane" else s.mode
             if (plan) fields += "implementation_request" to true
-            else if (!s.implementationView && !fromQueue) fields += "retractable" to true
-            if (skills.isNotEmpty()) fields += "skills" to skills
-            if (draft.images.isNotEmpty()) fields += "images" to draft.images.map { it.payload() }
+            else if (!s.implementationView) fields += "retractable" to true
             sentReference = ""
             if (!plan) runCatching { storage.push?.prepare(ReplyTarget(s.endpoint, s.sessionId)) }.getOrNull()?.let {
                 fields += "replyPush" to it
@@ -1091,8 +1082,12 @@ internal class MobileController(
             val user = if (undo != null && undo.messageId.isEmpty()) messages.firstOrNull {
                 it.str("role") == "user" && !it.str("id").startsWith("steer_")
             } else null
-            val live = state.copy(liveShells = state.liveShells.withShellEvents(messages),
-                retractable = if (user != null) undo?.copy(messageId = user.str("id")) else undo)
+            val live = state.copy(liveShells = state.liveShells.withShellEvents(messages), retractable = when {
+                undo?.cleared != null && messages.any { it.str("role") == "user" && it.str("id").startsWith("steer_") } ->
+                    undo.copy(draft = undo.draft.followedBy(undo.cleared), cleared = null)
+                user != null -> undo?.copy(messageId = user.str("id"))
+                else -> undo
+            })
             if (!state.latest || state.implementationView && state.constructing) live
             else live.withHistory(HistoryWindow(state.records, state.page).append(messages)).copy(retry = emptyRecord)
         }
@@ -1107,8 +1102,7 @@ internal class MobileController(
 
     private fun finishWork(event: Record, success: Boolean) {
         append(event.items("messages"))
-        val queued = s.queued.takeIf { success && sendId == null && s.queueId.isEmpty() }
-        if (!success || sendId != null) restoreUnconfirmed()
+        if (sendId != null) restoreUnconfirmed()
         auxiliaryId = null
         val continued = event.str("continued")
         update { it.copy(work = if (continued.isEmpty()) Work.IDLE else Work.RUNNING,
@@ -1122,17 +1116,16 @@ internal class MobileController(
         if (event.str("queueError").isNotBlank()) error(event.str("queueError"))
         if (!success && event.str("error").isNotBlank()) error(event.str("error"))
         idleSince = TimeSource.Monotonic.markNow()
-        if (success && queued != null) {
-            if (s.canCompose && !s.constructing) task { sendDraft(queued, fromQueue = true) }
-            else update { it.copy(draft = queued.followedBy(it.draft)) }
-        }
     }
 
-    private fun unsentInput(uncertain: Boolean = false) = UnsentInput(
-        // A confirmed daemon queue follows its session, even when detached.
-        listOfNotNull(s.unconfirmed, s.queued.takeUnless { uncertain && s.queueId.isNotEmpty() },
-            s.queueEdit?.addition, s.draft).reduce(Draft::followedBy),
-        s.uncertainSend || (uncertain && (s.unconfirmed != null || s.queueEdit?.addition != null)))
+    private fun unsentInput(uncertain: Boolean = false, live: Record = emptyRecord): UnsentInput {
+        // An acknowledgement may have been lost even though the revision is live or already running.
+        val addition = s.queueEdit?.takeUnless {
+            it.requestId == live.obj("queued").str("requestId") || it.requestId == live.str("turnRequestId")
+        }?.addition
+        return UnsentInput(listOfNotNull(s.unconfirmed, addition, s.draft).reduce(Draft::followedBy),
+            s.uncertainSend || (uncertain && (s.unconfirmed != null || addition != null)))
+    }
 
     private fun currentDraftTarget(): DraftTarget {
         val session = s.sessionId.ifEmpty { preparingSession }
@@ -1146,8 +1139,9 @@ internal class MobileController(
     }
 
     private fun restoreUnconfirmed(disconnected: Boolean = false) {
-        val input = unsentInput(uncertain = disconnected)
-        update { it.copy(draft = input.draft, unconfirmed = null, queued = null, queueId = "", queueEdit = null,
+        val reconcile = disconnected && s.unconfirmed == null && s.sessionId.isNotEmpty() && s.queueEdit?.addition != null
+        val input = if (reconcile) UnsentInput(s.draft, s.uncertainSend) else unsentInput(uncertain = disconnected)
+        update { it.copy(draft = input.draft, unconfirmed = null, queued = null, queueId = "", queueEdit = it.queueEdit.takeIf { reconcile },
             turnRequestId = "", retractable = it.retractable.takeUnless { disconnected },
             liveShells = if (disconnected) emptyMap() else it.liveShells, uncertainSend = input.uncertain) }
         sendId = null; auxiliaryId = null
@@ -1187,7 +1181,7 @@ internal class MobileController(
 
     private fun installAttachment(page: HistoryPage, previous: DraftTarget) {
         val target = DraftTarget(previous.endpoint, page.session.str("id"), "")
-        val input = if (s.unavailableSession.isEmpty() && previous == target) unsentInput(uncertain = true) else {
+        val input = if (s.unavailableSession.isEmpty() && previous == target) unsentInput(uncertain = true, live = page.terminal.obj("live")) else {
             if (s.unavailableSession.isEmpty()) parkInput(previous)
             parkedInput.remove(target) ?: UnsentInput()
         }
@@ -1397,7 +1391,8 @@ internal class MobileController(
     }
 }
 
-private fun Record.queueDraft() = takeIf { it.isNotEmpty() }?.toDraft()?.copy(text = str("text"), commands = flag("interpretCommands"))
+private fun Record.queueDraft() = takeIf { it.isNotEmpty() }?.toDraft()?.copy(text = str("text"),
+    commands = "interpretCommands" !in this || flag("interpretCommands"))
 
 @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
 private fun Record.toDraft(): Draft {

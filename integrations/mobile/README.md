@@ -213,10 +213,13 @@ For up to five seconds after sending in Discussion, tap **Undo** beside your
 message to return it and its attachments to the draft, even after a quick reply.
 This countdown is separate from undoing a historical turn.
 
-During a turn, the daemon can incorporate a pending message before the reply
-finishes. Tap **Move back to draft** before that happens to edit it. Switching
-conversations leaves a confirmed pending message on the daemon. Older daemons
-without queue support keep the local fallback: switching returns it as a draft.
+During a turn, the up arrow queues a follow-up on the daemon. Tap the **Pending**
+strip above the draft to expand it or the return arrow to recall it into this
+device's draft. Other viewers see the strip disappear without receiving the draft.
+Switching conversations does not warn about an accepted follow-up or cancel it.
+The daemon can incorporate it during the turn or send it after a successful
+reply, even if the app disconnects. Queuing requires daemon support.
+
 `Always yes` applies to the live daemon integration, including reattachment while
 that integration survives. It is not a permanent approval saved in history.
 
