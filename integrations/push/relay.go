@@ -17,6 +17,11 @@ import (
 
 const perMinute = 30
 
+const (
+	expireChallenges = `DELETE FROM challenges WHERE created <= unixepoch() - 60`
+	expireAttempts   = `DELETE FROM attempts WHERE created <= unixepoch() - 86400`
+)
+
 var hexID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type relay struct {
@@ -30,9 +35,26 @@ func openStore(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	_, err = db.Exec(`
+	if err = initializeStore(db); err == nil {
+		err = cleanup(db)
+	}
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func initializeStore(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`
 		CREATE TABLE IF NOT EXISTS registrations (
-			delivery BLOB PRIMARY KEY, management BLOB UNIQUE NOT NULL, token TEXT NOT NULL
+			delivery BLOB PRIMARY KEY, management BLOB UNIQUE NOT NULL, token TEXT NOT NULL,
+			last_seen INTEGER NOT NULL
 		);
 		CREATE TABLE IF NOT EXISTS challenges (
 			proof BLOB, target BLOB NOT NULL, delivery BLOB NOT NULL, management BLOB NOT NULL,
@@ -49,10 +71,30 @@ func openStore(path string) (*sql.DB, error) {
 		CREATE INDEX IF NOT EXISTS recent ON attempts(delivery, created);
 		CREATE INDEX IF NOT EXISTS expiry ON attempts(created);`)
 	if err != nil {
-		db.Close()
-		return nil, err
+		return err
 	}
-	return db, nil
+	var tracked bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('registrations') WHERE name = 'last_seen')`).Scan(&tracked); err != nil {
+		return err
+	}
+	if !tracked {
+		// Older databases have no phone activity history. Start their grace period once.
+		if _, err := tx.Exec(`ALTER TABLE registrations ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0;
+			UPDATE registrations SET last_seen = unixepoch()`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func cleanup(db *sql.DB) error {
+	for _, query := range []string{expireChallenges, expireAttempts,
+		`DELETE FROM registrations WHERE last_seen <= unixepoch() - 90 * 86400`} {
+		if _, err := db.Exec(query); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s relay) routes() http.Handler {
@@ -99,7 +141,7 @@ func writeResult(w http.ResponseWriter, result sql.Result, err error) {
 
 type registration struct {
 	Token, Delivery, Management, Nonce, Proof string
-	Create                                   bool
+	Create                                    bool
 }
 
 func (s relay) register(w http.ResponseWriter, r *http.Request) {
@@ -115,7 +157,7 @@ func (s relay) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	challenge, status := s.verify(body)
-	if challenge != "" && !s.send(r.Context(), body.Token, map[string]string{"nonce": body.Nonce, "challenge": challenge}) {
+	if challenge != "" && !s.deliver(r, body.Token, map[string]string{"nonce": body.Nonce, "challenge": challenge}) {
 		status = http.StatusBadGateway
 	}
 	w.WriteHeader(status)
@@ -139,12 +181,15 @@ func (s relay) verify(body registration) (string, int) {
 		return "", http.StatusUnauthorized
 	}
 	if current == body.Token && body.Proof == "" {
+		if _, err := tx.Exec(`UPDATE registrations SET last_seen = unixepoch() WHERE delivery = ?`, delivery); err != nil || tx.Commit() != nil {
+			return "", http.StatusInternalServerError
+		}
 		return "", http.StatusNoContent
 	}
 	if !hexID.MatchString(body.Nonce) || (body.Proof != "" && !hexID.MatchString(body.Proof)) {
 		return "", http.StatusBadRequest
 	}
-	if _, err := tx.Exec(`DELETE FROM challenges WHERE created <= unixepoch() - 60`); err != nil {
+	if _, err := tx.Exec(expireChallenges); err != nil {
 		return "", http.StatusInternalServerError
 	}
 	if body.Proof == "" {
@@ -178,8 +223,9 @@ func (s relay) verify(body registration) (string, int) {
 	if _, err := tx.Exec(`UPDATE challenges SET proof = NULL WHERE delivery = ? AND management = ?`, delivery, management); err != nil {
 		return "", http.StatusInternalServerError
 	}
-	result, err := tx.Exec(`INSERT OR IGNORE INTO registrations VALUES (?, ?, ?)
-		ON CONFLICT(delivery) DO UPDATE SET token = excluded.token WHERE management = excluded.management`, delivery, management, body.Token)
+	result, err := tx.Exec(`INSERT OR IGNORE INTO registrations (delivery, management, token, last_seen) VALUES (?, ?, ?, unixepoch())
+		ON CONFLICT(delivery) DO UPDATE SET token = excluded.token, last_seen = excluded.last_seen
+		WHERE management = excluded.management`, delivery, management, body.Token)
 	if err != nil {
 		return "", http.StatusInternalServerError
 	}
@@ -209,7 +255,7 @@ func (s relay) notify(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		return
 	}
-	if !s.send(r.Context(), token, map[string]string{"reference": body.Reference}) {
+	if !s.deliver(r, token, map[string]string{"reference": body.Reference}) {
 		// Allow retries, but count failed FCM calls against the same budget.
 		_, err := s.db.Exec(`UPDATE attempts SET reference = NULL WHERE delivery = ? AND reference = ?`, delivery, reference)
 		if err != nil {
@@ -237,7 +283,7 @@ func (s relay) reserve(delivery, reference []byte) (string, int) {
 	if err != nil {
 		return "", http.StatusInternalServerError
 	}
-	if _, err := tx.Exec(`DELETE FROM attempts WHERE created <= unixepoch() - 86400`); err != nil {
+	if _, err := tx.Exec(expireAttempts); err != nil {
 		return "", http.StatusInternalServerError
 	}
 	result, err := tx.Exec(`INSERT OR IGNORE INTO attempts(delivery, reference) VALUES (?, ?)`, delivery, reference)

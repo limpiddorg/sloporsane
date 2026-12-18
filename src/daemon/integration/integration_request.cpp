@@ -40,6 +40,11 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.branchId = json.value("branchId", "");
         request.objectiveId = json.value("objectiveId", "");
         if (request.type == "btw.send") json.at("text").get_to(request.text);
+    } else if (request.type == "message.watch") {
+        // Reject malformed watch requests without logging credential-bearing input.
+        if (json.contains("sessionId") && json.at("sessionId").is_string()) json.at("sessionId").get_to(request.sessionId);
+        if (json.contains("replyWatchId") && json.at("replyWatchId").is_string()) json.at("replyWatchId").get_to(request.replyWatchId);
+        if (json.contains("replyPush")) request.replyPush = ReplyPush::parse(json.at("replyPush"));
     } else if (request.type == "message.unqueue") {
         request.sessionId = json.value("sessionId", "");
         request.afterRequestId = json.value("afterRequestId", "");

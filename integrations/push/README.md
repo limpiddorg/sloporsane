@@ -32,7 +32,22 @@ push.limpidd.com {
 
 4. Follow the [phone setup](../mobile/PUSH_NOTIFICATIONS.md#setup). Existing registrations survive upgrades; the old operator key is no longer read or accepted. Upgrade the app to create registrations or change FCM tokens.
 
-Protect `/data/push.sqlite` and any backups. SQLite holds device tokens in cleartext (needed to deliver), hashed capabilities, hashed references and attempt timestamps. Removing a registration also removes its attempt history. Losing this database requires enrolling again.
+Protect `/data/push.sqlite` and any backups. SQLite holds device tokens in cleartext (needed to deliver), hashed capabilities, hashed references and timestamps. Removing a registration also removes its attempt history. Losing this database requires enrolling again.
+
+## Retention
+
+The relay runs cleanup at startup and every 24 hours, without an external job.
+It removes attempts aged 24 hours, challenges aged 60 seconds and registrations
+inactive for 90 days. Sends and verification requests also clean up expired
+attempts and challenges respectively. Only successful phone registration or
+refresh updates `last_seen`, never notification delivery. On the first upgrade
+from a database without `last_seen`, existing registrations get a full 90 days
+from migration. Restarts do not reset this period.
+
+An FCM HTTP `404` with an `FcmError` detail of `UNREGISTERED` removes every
+registration using that token immediately. Other delivery errors do not remove
+registrations. Refreshing a missing registration returns `401`; the phone must
+enroll again with a fresh challenge.
 
 ## HTTPS contract
 

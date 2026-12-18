@@ -34,6 +34,7 @@ struct IntegrationRequest {
     std::string text;
     std::string previousQueueId;
     std::string afterRequestId;
+    std::string replyWatchId;
     std::optional<ReplyPush> replyPush;
     bool interpretCommands = true;
     bool saneRequest = false;
@@ -194,7 +195,7 @@ private:
     void prepareRequest(IntegrationRequest& request);
     std::optional<IntegrationRequest> queuedMessage;
     std::function<void(ReplyPush)> notifyReply;
-    std::optional<ReplyPush> turnReplyPush;
+    ReplyWatch replyWatch;
     std::string turnRequestId;
     bool turnCompleted = false;
     asio::awaitable<void> finishQueuedMessage(nlohmann::json& reply, bool success);

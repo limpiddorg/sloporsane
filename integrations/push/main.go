@@ -34,6 +34,13 @@ func main() {
 	if err != nil {
 		log.Fatal("Cannot initialize push database: ", err)
 	}
+	go func() {
+		for range time.Tick(24 * time.Hour) {
+			if err := cleanup(db); err != nil {
+				log.Print("Cannot clean up push database: ", err)
+			}
+		}
+	}()
 	server := http.Server{
 		Addr:         ":8080",
 		Handler:      relay{db, fcmSender(client, endpoint)}.routes(),
@@ -44,10 +51,28 @@ func main() {
 	log.Fatal(server.ListenAndServe())
 }
 
-type sender func(ctx context.Context, token string, data map[string]string) bool
+type sendResult int
+
+const (
+	failed sendResult = iota
+	accepted
+	unregistered
+)
+
+type sender func(ctx context.Context, token string, data map[string]string) sendResult
+
+func (s relay) deliver(r *http.Request, token string, data map[string]string) bool {
+	result := s.send(r.Context(), token, data)
+	if result == unregistered {
+		if _, err := s.db.Exec(`DELETE FROM registrations WHERE token = ?`, token); err != nil {
+			log.Print("Cannot remove unregistered push token")
+		}
+	}
+	return result == accepted
+}
 
 func fcmSender(client *http.Client, endpoint string) sender {
-	return func(ctx context.Context, token string, data map[string]string) bool {
+	return func(ctx context.Context, token string, data map[string]string) sendResult {
 		android := map[string]string{"priority": "HIGH"}
 		if data["challenge"] != "" {
 			android = map[string]string{"priority": "NORMAL", "ttl": "60s"}
@@ -58,19 +83,45 @@ func fcmSender(client *http.Client, endpoint string) sender {
 			"data":    data,
 		}})
 		if err != nil {
-			return false
+			return failed
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		if err != nil {
-			return false
+			return failed
 		}
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := client.Do(req)
 		if err != nil {
-			return false
+			return failed
 		}
 		defer resp.Body.Close()
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
-		return resp.StatusCode == http.StatusOK
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 8193))
+		if resp.StatusCode == http.StatusOK {
+			return accepted
+		}
+		if resp.StatusCode == http.StatusNotFound && err == nil && len(body) <= 8192 && tokenUnregistered(body) {
+			return unregistered
+		}
+		return failed
 	}
+}
+
+func tokenUnregistered(body []byte) bool {
+	var response struct {
+		Error struct {
+			Details []struct {
+				Type      string `json:"@type"`
+				ErrorCode string `json:"errorCode"`
+			}
+		}
+	}
+	if json.Unmarshal(body, &response) != nil {
+		return false
+	}
+	for _, detail := range response.Error.Details {
+		if detail.Type == "type.googleapis.com/google.firebase.fcm.v1.FcmError" && detail.ErrorCode == "UNREGISTERED" {
+			return true
+		}
+	}
+	return false
 }

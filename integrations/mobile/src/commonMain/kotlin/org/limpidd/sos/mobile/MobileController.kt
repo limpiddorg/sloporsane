@@ -37,11 +37,37 @@ internal class MobileController(
     private var pageRequest: String? = null
     private val laterMessages = mutableListOf<Record>()
     private var sendId: String? = null
-    private var pendingReference = ""
+    private var sentReference = ""
     val notificationTap = MutableStateFlow<ReplyTarget?>(null)
 
     fun viewing(target: ReplyTarget) = foreground && discussionVisible && s.sessionReady && s.latest &&
-        s.endpoint == target.endpoint && s.sessionId == target.session
+        target.session.isNotBlank() && s.endpoint == target.endpoint && s.sessionId == target.session
+
+    private fun observeReplies() {
+        if (s.sessionId.isBlank()) return
+        val target = ReplyTarget(s.endpoint, s.sessionId)
+        runCatching { storage.push?.observe(target, s.session.str("title"), viewing(target)) }
+    }
+
+    fun canWatchReply(target: ReplyTarget, turn: String) = storage.push?.canWatch(target, turn) == true
+
+    fun watchReply(target: ReplyTarget, turn: String) = task {
+        fun current() = s.endpoint == target.endpoint && s.sessionId == target.session &&
+            s.work == Work.RUNNING && turn.isNotBlank() && s.replyWatchId == turn
+        if (!current() || !s.sessionReady || s.requestingWatch || !canWatchReply(target, turn)) return@task
+        val push = storage.push ?: return@task
+        val route = push.prepare(target) ?: throw IllegalStateException("Reply notifications are unavailable on this phone.")
+        observeReplies()
+        update { it.copy(requestingWatch = true) }
+        try {
+            val ack = ask("message.watch", "sessionId" to target.session, "replyWatchId" to turn, "replyPush" to route)
+            check(ack.kind == "message.watched") { "The daemon did not confirm the notification." }
+            push.watched(route.str("reference"), turn)
+            if (current()) update { it.copy(replyWatchId = "", requestingWatch = false) }
+        } finally {
+            if (current()) update { it.copy(requestingWatch = false) }
+        }
+    }
 
     fun openReply(target: ReplyTarget) = task {
         // A cold start may already be restoring a different saved profile.
@@ -83,6 +109,15 @@ internal class MobileController(
 
     init {
         scope.launch {
+            var previous: MobileState? = null
+            state.collect { current ->
+                val old = previous
+                if (old == null || old.endpoint != current.endpoint || old.session != current.session ||
+                    old.sessionReady != current.sessionReady || old.latest != current.latest) observeReplies()
+                previous = current
+            }
+        }
+        scope.launch {
             while (isActive) {
                 delay(1_000)
                 if (!foreground || !discussionVisible || s.busy || !s.canCompose || s.sessionId.isEmpty() || s.implementationView) {
@@ -100,6 +135,7 @@ internal class MobileController(
     fun foreground(value: Boolean) {
         val resumed = value && !foreground
         foreground = value
+        if (resumed) observeReplies()
         if (!value) dictation?.cancel()
         idleSince = TimeSource.Monotonic.markNow()
         if (!resumed || s.connected || s.endpoints.selected.isEmpty() || connectionCandidate?.isActive == true) return
@@ -107,7 +143,11 @@ internal class MobileController(
         reconnectWait?.let { it.complete(Unit); return }
         if (!s.connecting && worker?.isActive != true) start()
     }
-    fun discussionVisible(value: Boolean) { discussionVisible = value; idleSince = TimeSource.Monotonic.markNow() }
+    fun discussionVisible(value: Boolean) {
+        discussionVisible = value
+        if (value) observeReplies()
+        idleSince = TimeSource.Monotonic.markNow()
+    }
 
     fun close() {
         retryCandidate = null
@@ -664,12 +704,18 @@ internal class MobileController(
             }
             "session.created", "message.accepted" -> if (id == sendId || replies[id]?.kind == "implementation.auto_plan") {
                 if (id == sendId) bindReply(event.obj("session").str("id"))
+                val turn = event.str("replyWatchId")
+                if (id == sendId && sentReference.isNotBlank() && turn.isNotBlank()) {
+                    runCatching { storage.push?.watched(sentReference, turn) }
+                }
+                sentReference = ""
                 sendId = null
                 preparingSession = ""
-                updateSession { it.copy(session = event.obj("session"), unconfirmed = null, work = Work.RUNNING) }
-            } else if (kind == "message.accepted" && event.str("turnRequestId").isNotEmpty()) {
+                updateSession { it.copy(session = event.obj("session"), unconfirmed = null, work = Work.RUNNING,
+                    replyWatchId = "", requestingWatch = false) }
+            } else if (kind == "message.accepted" && (event.str("turnRequestId").isNotEmpty() || event.str("replyWatchId").isNotEmpty())) {
                 // An observer's event must not acknowledge or clear this device's draft.
-                update { it.copy(work = Work.RUNNING) }
+                update { it.copy(work = Work.RUNNING, replyWatchId = event.str("replyWatchId"), requestingWatch = false) }
             }
             "execution.preparing" -> {
                 // A first turn can have a session ID before its input is accepted.
@@ -806,9 +852,8 @@ internal class MobileController(
     }
 
     private fun bindReply(session: String) {
-        if (pendingReference.isNotEmpty() && session.isNotBlank()) {
-            runCatching { storage.push?.bind(pendingReference, ReplyTarget(s.endpoint, session)) }
-            pendingReference = ""
+        if (sentReference.isNotEmpty() && session.isNotBlank() && s.sessionId.isEmpty()) {
+            runCatching { storage.push?.bind(sentReference, ReplyTarget(s.endpoint, session)) }
         }
     }
 
@@ -838,10 +883,11 @@ internal class MobileController(
             if (plan) fields += "implementation_request" to true
             if (skills.isNotEmpty()) fields += "skills" to skills
             if (draft.images.isNotEmpty()) fields += "images" to draft.images.map { it.payload() }
-            pendingReference = ""
+            sentReference = ""
             if (!plan) runCatching { storage.push?.prepare(ReplyTarget(s.endpoint, s.sessionId)) }.getOrNull()?.let {
                 fields += "replyPush" to it
-                if (s.sessionId.isEmpty()) pendingReference = it.str("reference")
+                sentReference = it.str("reference")
+                observeReplies()
             }
             transmit(request, "message.send", fields.toTypedArray())
         } catch (e: Exception) {
@@ -926,7 +972,8 @@ internal class MobileController(
         val queued = s.queued.takeIf { success && sendId == null }
         if (!success || sendId != null) restoreUnconfirmed()
         auxiliaryId = null
-        update { it.copy(work = Work.IDLE, permission = emptyRecord, question = emptyRecord, answering = false,
+        update { it.copy(work = Work.IDLE, replyWatchId = "", requestingWatch = false,
+            permission = emptyRecord, question = emptyRecord, answering = false,
             retry = emptyRecord, automaticCompaction = false, compactionAttempt = "", queued = null,
             notice = when { success -> ""; event.kind.endsWith("cancelled") -> "Execution cancelled."; else -> it.notice }) }
         if (!success && event.str("error").isNotBlank()) error(event.str("error"))
@@ -974,6 +1021,7 @@ internal class MobileController(
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         preparingSession = ""
         updateSession { it.copy(info = info, session = result.session, records = records, page = result.page,
+            replyWatchId = live.str("replyWatchId"), requestingWatch = false,
             sendDeadline = sendDeadline(info.long("send_wait_ms")),
             mode = result.session.str("mode").ifEmpty { "sane" }, work = if (live.flag("executing")) Work.RUNNING else Work.IDLE,
             implementation = live.obj("implementation"), implementationObservedAt = TimeSource.Monotonic.markNow(),
