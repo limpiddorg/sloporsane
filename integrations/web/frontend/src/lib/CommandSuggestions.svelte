@@ -1,30 +1,41 @@
 <script lang="ts">
   import { tick, onMount } from 'svelte';
-  import { completionAt, nativeCommands } from './commands';
+  import { on } from 'svelte/events';
+  import { completionAt, skillCatalog } from './commands';
+  import CommandHelp from './CommandHelp.svelte';
   import { floating } from './ui/overlays';
   import type { Payload } from './daemon';
   let { value = $bindable(''), info, target, review = false, literal = false, open = $bindable(false), quotes = [] }: {
     value?: string; info: Payload; target: string; review?: boolean; literal?: boolean; open?: boolean; quotes?: string[];
   } = $props();
-  let selected = $state(0), dismissed = $state<string | null>(null);
+  let selected = $state(0), dismissed = $state(false);
   let focused = $state(false);
   let cursor = $state(0);
   const id = $props.id();
-  let completion = $derived(literal ? null : completionAt(value, cursor, info, review));
-  let quote = $derived(/(?:^|\n)>\s*([^\n]*)$/.exec(value.slice(0, cursor)));
+  let completion = $derived(literal || cursor < 0 ? null : completionAt(value, cursor, info, review));
+  let quote = $derived(cursor < 0 ? null : /(?:^|\n)>\s*([^\n]*)$/.exec(value.slice(0, cursor)));
   let quoteOptions = $derived(quote ? quotes.filter(text => text.toLowerCase().includes(quote![1].toLowerCase())).slice(-8).reverse() : []);
   let options = $derived(completion?.options ?? quoteOptions);
-  let skill = $derived(!quote && (info.skills ?? []).find((item: Payload) => item.name === options[selected] && !nativeCommands.includes(item.name)));
+  let skills = $derived(skillCatalog(info));
   onMount(() => {
     const field = document.getElementById(target) as HTMLTextAreaElement;
-    const sync = () => { if (field) { cursor = field.selectionStart; focused = document.activeElement === field; } };
-    document.addEventListener('selectionchange', sync); field?.addEventListener('input', sync); field?.addEventListener('click', sync); sync();
-    return () => { document.removeEventListener('selectionchange', sync); field?.removeEventListener('input', sync); field?.removeEventListener('click', sync); };
+    const sync = () => {
+      focused = document.activeElement === field;
+      cursor = field.selectionStart === field.selectionEnd ? field.selectionStart : -1;
+    };
+    // A native blur can fire while Svelte is removing the review composer.
+    const events = ['focus', 'blur', 'input', 'click', 'selectionchange'] as const;
+    const cleanups = events.map(event => on(field, event, sync));
+    sync();
+    return () => { for (const cleanup of cleanups) cleanup(); };
   });
-  $effect(() => { value; selected = 0; });
-  $effect(() => { open = focused && options.length > 0 && dismissed !== value; });
+  $effect(() => { options; selected = 0; });
+  $effect(() => { value; cursor; dismissed = false; });
+  $effect(() => { open = focused && options.length > 0 && !dismissed; });
   function popup(node: HTMLElement) {
     const field = document.getElementById(target);
+    // Let mouse users inspect the preview without blurring the textarea.
+    node.onmousedown = event => event.preventDefault();
     if (field) return floating(node, { anchor: field.closest('form') ?? field, side: 'top', matchWidth: true, maxHeight: 340 });
   }
   async function choose(index: number) {
@@ -66,29 +77,46 @@
     if (!open || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return false;
     if (['Tab', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
       selected = (selected + (event.key === 'ArrowUp' || event.shiftKey ? -1 : 1) + options.length) % options.length;
-    } else if (event.key === 'Escape') dismissed = value;
+    } else if (event.key === 'Escape') dismissed = true;
     else if (event.key === 'Enter' && !event.shiftKey) void choose(selected);
     else return false;
     event.preventDefault(); event.stopPropagation(); return true;
   }
 </script>
-<svelte:window onfocusin={event => focused = (event.target as HTMLElement).id === target}
-  onfocusout={event => { if ((event.target as HTMLElement).id === target) focused = false; }} />
-{#if open}
-  <div class="command-suggestions ds-menu" role="listbox" aria-label="Commands" {id} use:popup>
-    {#each options as option, index}<button type="button" role="option" tabindex="-1" id={`${id}-${index}`} aria-selected={selected === index}
-      onmousedown={event => event.preventDefault()} onclick={() => choose(index)}>
-        {#if quote}{option.slice(0, 180)}{:else}
-          {@const entry = (info.skills ?? []).find((item: Payload) => item.name === option && !nativeCommands.includes(item.name))}
-          {#if entry}<span class="skill-name">/{option} {entry['argument-hint'] ?? ''} · Skill</span>{:else}/{option}{/if}
-        {/if}</button>{/each}
-    {#if skill}<div class="skill-help" role="presentation"><strong class="skill-name">{skill.name}</strong><p>{skill.description}</p>
-      <p class="secondary">Source: {skill.source} {skill.license ? `· License: ${skill.license}` : ''}</p>
-      {#if skill.compatibility}<p>{skill.compatibility}</p>{/if}
-      <ol>{#each [...new Set([...(skill.arguments ?? []), ...Object.keys(skill['argument-descriptions'] ?? {})])] as argument}<li>{argument}: {skill['argument-descriptions']?.[argument] ?? ''}</li>{/each}</ol>
-      {#each ['scripts', 'references', 'assets'] as category}<details><summary>{category}</summary>{#if skill[category + '_error']}<p>{skill[category + '_error']}</p>{:else}<pre>{(skill[category] ?? []).join('\n') || 'None'}</pre>{/if}</details>{/each}
-      {#if skill.metadata}<pre>{JSON.stringify(skill.metadata, null, 2)}</pre>{/if}
-    </div>{/if}
+{#if open && options.length}
+  <div class="command-suggestions ds-menu" use:popup>
+    <div role="listbox" aria-label="Commands" {id} class:quotes={!completion}>
+      {#each options as option, index}
+        {@const entry = completion && skills.get(option)}
+        <button type="button" class="ds-menu-item" role="option" tabindex="-1" id={`${id}-${index}`} aria-selected={selected === index}
+          aria-describedby={completion && selected === index ? `${id}-description` : undefined}
+          class:divider={!!completion && !entry && index > 0 && skills.has(options[index-1])}
+          onpointermove={event => { if (event.pointerType === 'mouse') selected = index; }} onclick={() => choose(index)}>
+          {#if !completion}{option.slice(0, 180)}
+          {:else if entry}
+            <span><span class="skill-name">/{option}</span> <span class="secondary">{entry['argument-hint'] ?? ''}</span></span>
+            <strong class="skill-name">Skill</strong>
+          {:else}<span class="command-name">/{option}</span>{/if}
+        </button>
+      {/each}
+    </div>
+    {#if completion && options[selected]}
+      {#key options[selected]}<CommandHelp name={options[selected]} skill={skills.get(options[selected])} descriptionId={`${id}-description`} />{/key}
+    {/if}
   </div>
 {/if}
-<style>.skill-help { padding: var(--space-3); } pre { white-space: pre-wrap; overflow-wrap: anywhere; }</style>
+
+<style>
+  .command-suggestions { display: grid; container: commands / inline-size; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: hidden;
+    --list-height: calc(7 * var(--menu-item-height) + var(--space-3)); }
+  [role='listbox'] { min-height: 0; overflow: auto; overscroll-behavior: contain; max-height: var(--list-height); }
+  .quotes { grid-column: 1 / -1; overflow-wrap: anywhere; }
+  .ds-menu-item { font-size: var(--text-body); font-weight: var(--font-weight-medium); }
+  .ds-menu-item[aria-selected='true'] { background: var(--color-selected); }
+  .ds-menu-item strong { font-size: var(--text-description); font-weight: 700; }
+  .divider { position: relative; margin-top: var(--space-3); }
+  .divider::before { content: ''; position: absolute; inset: calc(-1 * var(--space-2)) var(--control-padding-x) auto; border-top: var(--border-width) solid var(--border-default); }
+  @container commands (max-width: 499px) {
+    [role='listbox'] { grid-column: 1 / -1; max-height: calc(4 * var(--menu-item-height) + var(--space-3)); }
+  }
+</style>

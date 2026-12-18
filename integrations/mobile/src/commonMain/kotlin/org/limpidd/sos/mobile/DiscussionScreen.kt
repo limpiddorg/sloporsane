@@ -2,6 +2,11 @@
 
 package org.limpidd.sos.mobile
 
+import org.limpidd.sos.mobile.resources.Res
+import org.limpidd.sos.mobile.resources.logo_white
+import org.limpidd.sos.mobile.resources.session_anchor
+import org.jetbrains.compose.resources.painterResource
+
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.CubicBezierEasing
@@ -13,7 +18,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -22,6 +26,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -59,6 +64,25 @@ import kotlinx.serialization.json.JsonObject
 import kotlin.math.roundToInt
 
 @Composable
+private fun ReplyWatchAnchor(state: MobileState, controller: MobileController, active: Boolean, modifier: Modifier) {
+    val turn = state.replyWatchId
+    if (turn.isBlank() || state.sessionId.isBlank() || state.work != Work.RUNNING || !state.connected ||
+        state.archive || state.implementationView || state.restoring) return
+    val target = ReplyTarget(state.endpoint, state.sessionId)
+    val available by remember(target, turn, state.requestingWatch) {
+        derivedStateOf { controller.canWatchReply(target, turn) }
+    }
+    if (!available) return
+    var confirm by remember(target, turn) { mutableStateOf(false) }
+    IconButton(onClick = { confirm = true }, enabled = !state.requestingWatch && !state.historyBusy,
+        modifier = modifier.semantics { contentDescription = "Notify me when it’s done" }) {
+        AnimatedSignal(Res.drawable.session_anchor, Sand, Modifier.size(32.dp), active && !confirm)
+    }
+    if (confirm) Confirm("Notify me when it’s done?", "Get a notification on this phone for the current reply only.",
+        "Notify me", { confirm = false }) { controller.watchReply(target, turn) }
+}
+
+@Composable
 internal fun DiscussionScreen(
     state: MobileState,
     controller: MobileController,
@@ -75,9 +99,11 @@ internal fun DiscussionScreen(
     animateWaves: Boolean = true,
     waveAtlas: WaveAtlas = rememberWaveAtlas(),
     onWorktrees: () -> Unit = {},
+    onFolders: () -> Unit = {},
     modeModifier: Modifier = Modifier,
     currentDraft: () -> Draft = { state.draft },
     currentRecords: () -> List<Record> = { state.records },
+    reading: MutableState<Pair<String, String>?> = remember { mutableStateOf(null) },
 ) {
     var showStop by remember { mutableStateOf(false) }
     var pace by remember(state.sessionId) { mutableStateOf<(String) -> Unit>({}) }
@@ -92,17 +118,16 @@ internal fun DiscussionScreen(
     val turnStart = remember(state.sessionId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
-    val subsessions = remember(projected) { subsessionGroups(projected) }
-    var reading by remember(state.sessionId) { mutableStateOf<Pair<String, String>?>(null) }
-    SubsessionReader(reading, subsessions, state, controller, state.sessionId) { reading = null }
+    val subsessions = rememberSubsessions(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
-    val openImage = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
+    val openFile = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
         androidx.compose.runtime.key(state.endpoint, state.sessionId, state.info.str("workspace")) {
-            workspaceImageViewer(controller, state.sessionId)
+            workspaceFileViewer(controller, state.sessionId)
         }
     } else null
-    val rows = remember(projected, generating, outgoing, state.mode) {
-        if (outgoing == null && (!generating || projected.lastOrNull() is ActivityRow)) return@remember projected
+    val waiting = subsessions[projected.lastOrNull()?.key]?.summary?.flag("running") == true
+    val rows = remember(projected, generating, outgoing, state.mode, waiting) {
+        if (outgoing == null && (!generating || waiting || projected.lastOrNull() is ActivityRow)) return@remember projected
         buildList(projected.size + 2) {
             addAll(projected)
             if (outgoing != null) add(MessageRow("outgoing:local", outgoing.text,
@@ -127,7 +152,7 @@ internal fun DiscussionScreen(
     }
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
     val extras = if (state.queued != null || state.uncertainSend) 1 else 0
-    val emptyChat = state.sessionId.isEmpty() && state.unavailableSession.isEmpty() && !state.implementationView &&
+    val emptyChat = state.unavailableSession.isEmpty() && !state.implementationView &&
         !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
     val endIndex = 1 + rows.size + extras + if (liveCompaction) 1 else 0
     // Measure the last viewport straight away instead of composing the oldest messages and then jumping.
@@ -201,17 +226,22 @@ internal fun DiscussionScreen(
             controller.task { controller.navigateTurn(false, anchor) }
         }
     }
+    val parentHistory = rememberSaveableStateHolder()
+    reading.value?.let { selection ->
+        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, openFile) { reading.value = null }
+        return
+    }
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f).widthIn(max = 832.dp).fillMaxWidth().clipToBounds()) {
-            LazyColumn(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
+            parentHistory.ParentTimeline(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = menuHeight, bottom = if (state.latest) 36.dp else 56.dp)) {
                 item(key = "header") {
                     val reconnect = !state.connected && !state.connecting
                     val older = state.page.flag("hasOlder")
-                    if (emptyChat) Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                    val temporary = state.info.flag("ephemeral") && !state.implementationView && !older
+                    if (emptyChat && !temporary) Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(if (state.mode == "slop") "Describe it. Let SOS build." else "Build together, step by step.",
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Normal), textAlign = TextAlign.Center)
+                            androidx.compose.foundation.Image(painterResource(Res.drawable.logo_white), "SOS", Modifier.size(135.dp), alpha = .17f)
                             if (reconnect) Muted("Open the menu to connect a daemon.")
                         }
                     } else if (reconnect || older || state.unavailableSession.isNotEmpty() || state.implementationView ||
@@ -234,17 +264,30 @@ internal fun DiscussionScreen(
                         }
                         if (older) TextButton(onClick = { page("before") }, enabled = state.sessionReady) { Text("Earlier messages") }
                     }
+                    if (temporary) Column(Modifier.padding(bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            ChatIcon.TemporaryChat.Draw(MaterialTheme.colorScheme.onSurface, Modifier.size(17.dp))
+                            Text("Temporary chat", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text("Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row is ActivityRow }) { index, row ->
                     TimelineGap(rows.getOrNull(index - 1), row)
                     when (row) {
                         is MessageRow -> {
                             val parent = !state.implementationView
-                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openImage = openImage, actions = {
+                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile, actions = {
                                 val id = row.record.str("id")
-                                if (parent && !state.archive && state.sessionId.isNotBlank() && id.isNotBlank()) {
-                                    TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
-                                    TurnButton(ChatIcon.Fork, "Fork from this turn", state.canNavigateTurn) { controller.task { controller.forkTurn(id) } }
+                                if (parent && !state.archive) {
+                                    if (state.sessionId.isBlank() || id.isBlank()) {
+                                        // Keep the outgoing message at its confirmed height until turn actions appear.
+                                        Spacer(Modifier.height(TurnButtonSize))
+                                    } else {
+                                        TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
+                                        TurnButton(ChatIcon.Fork, "Fork from this turn", state.canNavigateTurn) { controller.task { controller.forkTurn(id) } }
+                                    }
                                 }
                             }) {
                                 if (parent) ObjectiveAt(row.record.str("id"), state, controller) { id ->
@@ -255,9 +298,9 @@ internal fun DiscussionScreen(
                         is ActivityRow -> {
                             ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
                                 details = controller::activity, turnStart = turnStart)
-                            subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading = selection } }
                         }
                     }
+                    subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading.value = selection } }
                     if (row is MessageRow && row.lastPart) {
                         val anchor = row.record.str("id")
                         for (thread in state.threads.values.filter { !it.branch.flag("review") && it.branch.str("anchor") in listOf(row.key, anchor) }) {
@@ -300,6 +343,7 @@ internal fun DiscussionScreen(
             Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(menuHeight).background(menuFade)
                 .padding(start = 6.dp, top = 4.dp)) {
                 ConversationMenu(onSessions)
+                ReplyWatchAnchor(state, controller, animateWaves, Modifier.align(Alignment.TopEnd).padding(end = 6.dp))
                 if (state.historyBusy && !state.restoring) {
                     var showBuoy by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) { kotlinx.coroutines.delay(300); showBuoy = true }
@@ -360,7 +404,7 @@ internal fun DiscussionScreen(
                 })
                 if (prompt == null && state.unavailableSession.isEmpty()) {
                     val workspace = state.info.str("workspace").ifEmpty { state.session.str("workspace") }
-                    if (workspace.isNotEmpty()) WorkspacePath(workspace, state.sessionReady && !state.busy && !state.implementationView, onWorktrees)
+                    if (workspace.isNotEmpty()) WorkspacePath(workspace, state, controller, onFolders, onWorktrees)
                 }
             }
         }
@@ -385,33 +429,40 @@ private fun ChatStatus(label: String) {
     }
 }
 
+private val TurnButtonSize = 36.dp
+
 @Composable
 private fun TurnButton(icon: ChatIcon, label: String, enabled: Boolean, action: () -> Unit) {
-    IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(36.dp).semantics { contentDescription = label },
+    IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(TurnButtonSize).semantics { contentDescription = label },
         colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
         icon.Draw(LocalContentColor.current)
     }
 }
 
 @Composable
-private fun WorkspacePath(path: String, canSwitch: Boolean, onWorktrees: () -> Unit) {
-    var showFullPath by remember(path) { mutableStateOf(false) }
-    Row(Modifier.padding(horizontal = 16.dp)
-        .clickable(role = Role.Button, onClickLabel = "Show full workspace path") { showFullPath = true }
-        .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        val color = MaterialTheme.colorScheme.onSurfaceVariant
-        ChatIcon.Folder.Draw(color, Modifier.size(15.dp))
-        LeadingEllipsisText(path, Modifier.weight(1f, fill = false),
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = color)
+private fun WorkspacePath(path: String, state: MobileState, controller: MobileController, onFolders: () -> Unit, onWorktrees: () -> Unit) {
+    val git = remember(path, state.endpoint) { LoadState<Record>() }
+    LaunchedEffect(git, state.sessionReady, state.busy) {
+        if (state.sessionReady && !state.busy) git.run { controller.ask("workspace.info") }
     }
-    if (showFullPath) AlertDialog(onDismissRequest = { showFullPath = false }, title = { Text("Workspace path") }, text = {
-        Column(Modifier.heightIn(max = 360.dp).verticalScrollCompat()) {
-            SelectionContainer { Text(path) }
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    val style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.weight(1f).clickable(enabled = state.sessionReady && !state.busy && !state.implementationView,
+            role = Role.Button, onClickLabel = "Choose workspace", onClick = onFolders).heightIn(min = 44.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            ChatIcon.Folder.Draw(color, Modifier.size(15.dp))
+            LeadingEllipsisText(path, Modifier.weight(1f), style = style, color = color)
         }
-    }, confirmButton = {
-        TextButton(onClick = { showFullPath = false; onWorktrees() }, enabled = canSwitch) { Text("Choose workspace") }
-    }, dismissButton = { TextButton(onClick = { showFullPath = false }) { Text("Done") } })
+        git.value?.takeIf { it.str("workspace") == path && it.str("branch").isNotEmpty() }?.let { repo ->
+            Row(Modifier.weight(1.2f).clickable(enabled = state.sessionReady && !state.archive, role = Role.Button,
+                onClickLabel = "Open worktrees", onClick = onWorktrees).heightIn(min = 44.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End)) {
+                ChatIcon.Branch.Draw(color, Modifier.size(15.dp))
+                LeadingEllipsisText("${repo.str("repository")} · ${repo.branchLabel()}", Modifier.weight(1f, fill = false), style = style, color = color)
+            }
+        }
+    }
 }
 
 @Composable
@@ -503,34 +554,12 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
         input = TextFieldValue(value, TextRange(start + text.length))
         controller.editDraft(value, draft.commands)
     }
-    val commandPattern = remember { Regex("(?<![\\w./\\\\-])(?<!\\w:)/[\\w-]*$") }
-    val reference = remember(input.text, input.selection.end) {
-        val slash = input.text.lastIndexOf('/', input.selection.end - 1)
-        if (slash < 0) null else commandPattern.find(input.text.take(input.selection.end), slash)
+    val catalog = remember(state.info["skills"], draft.commands) {
+        if (draft.commands) CommandCatalog(state.info.items("skills")) else null
     }
-    val suggestionStart = reference?.range?.first ?: 0
-    val matches = if (reference != null && draft.commands) {
-        val commands = remember(state.info["skills"]) {
-            state.info.items("skills").mapNotNull {
-                val name = "/${it.str("name")}"
-                if (name in nativeCommands) null else name to it.str("argument-hint")
-            } + nativeCommands.map { it to "" }
-        }
-        remember(commands, reference.value, suggestionStart) {
-            commands.asSequence().filter { it.first.startsWith(reference.value) && it.first != reference.value }
-                .filter { it.first !in nativeCommands || suggestionStart == 0 }.take(8).toList()
-        }
-    } else emptyList()
     val resize = if (LocalReducedMotion.current) Modifier else Modifier.animateContentSize(tween(240, easing = CubicBezierEasing(.22f, 1f, .36f, 1f)))
     Box(Modifier.fillMaxWidth().then(resize)) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (!recording && matches.isNotEmpty()) FlowActions {
-                for ((name, hint) in matches) SuggestionChip(onClick = {
-                    val tail = input.text.drop(input.selection.end).takeWhile { it.isLetterOrDigit() || it in "_-" }.length
-                    replace("$name ", suggestionStart, input.selection.end + tail)
-                }, label = { Text(listOf(name, hint).filter(String::isNotBlank).joinToString(" "), maxLines = 1,
-                    color = if (name in nativeCommands) Color.Unspecified else Mint) })
-            }
             if (!recording && draft.images.isNotEmpty()) FlowActions {
                 draft.images.forEachIndexed { index, asset ->
                     var inspect by remember(asset) { mutableStateOf(false) }
@@ -556,6 +585,12 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = if (draftFocused.value) 0.18f else 0.10f)),
             ) {
+                if (catalog != null && enabled && draftFocused.value && !recording && !tools) {
+                    CommandSuggestions(input, catalog) {
+                        input = it
+                        controller.editDraft(it.text, draft.commands)
+                    }
+                }
                 if (dictation?.recording != null) dictation.LiveDraft(input)
                 else Column(Modifier.pointerInput(enabled, keyboard) {
                     // The text field and buttons consume their own taps first.
@@ -574,6 +609,7 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                     }, modifier = Modifier.fillMaxWidth().focusRequester(draftFocus).onFocusChanged { draftFocused.value = it.isFocused },
                         enabled = !state.archive && state.unavailableSession.isEmpty(),
                         readOnly = !enabled, maxLines = 5, textStyle = textStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+                        visualTransformation = catalog.draftColors(input, draftFocused.value),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         decorationBox = { innerTextField ->
                             Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)) {

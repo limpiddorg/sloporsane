@@ -80,6 +80,10 @@ function snapshot(id: string): LiveState {
   const state = emptyState();
   state.connected = true;
   state.info = { provider: 'openai', model: 'Preview model', reasoning: 'medium', permission_mode: 'ask', workspace: '/preview/search',
+    skills: [{ name: 'check-api', source: 'workspace', description: 'Check HTTP routes in a source directory.',
+      'argument-hint': '[directory] [note]', arguments: ['directory', 'note'],
+      'argument-descriptions': { directory: 'Directory containing the routes.', note: 'Additional guidance.' }, metadata: { example: 'src/http' } },
+      { name: 'release', source: 'user', description: 'Check CI and publish the next release.' }],
     permission_check_version: 1, permission_confidence: 80, subsessions_enabled: true, max_subsession_depth: 1,
     permission_model: { protocol: 'typesafe', endpoint: 'https://api.typesafe.ai/v1/systemone', model: 'Preview decision model', has_key: true } };
   state.sessions = examples.map((item, index) => ({ id: item.id, title: item.title, mode: item.mode,
@@ -201,11 +205,17 @@ export class ScreenConnection extends DaemonConnection {
       return { type: 'mcp.listed', servers: structuredClone(this.servers) };
     }
     if (type === 'btw.list') return { branches: Object.values(this.state.threads).map(thread => thread.branch) };
+    if (type === 'workspace.info') return { workspace: '/preview/search', repository: 'search', branch: 'refs/heads/main' };
+    if (type === 'workspace.browse') return { path: fields.path, parent: fields.path.slice(0, fields.path.lastIndexOf('/')) || '/', folders: ['docs'], files: ['README.md'] };
     if (type === 'worktree.list') return { type: 'worktree.listed', worktrees: [
       { path: '/preview/search', branch: 'refs/heads/main', current: true, primary: true, deletable: false },
-      { path: '/preview/workspaces/search-ui', branch: 'refs/heads/sos/search-ui', deletable: true },
-      { path: '/preview/workspaces/search-api', branch: 'refs/heads/sos/search-api', opened: true, deletable: false },
+      { path: '/preview/workspaces/search-ui', branch: 'refs/heads/sos/search-ui', selectable: true },
+      { path: '/preview/workspaces/search-api', branch: 'refs/heads/sos/search-api', opened: true, selectable: true },
     ] };
+    if (type === 'worktree.sizes') return { sizes: { '/preview/search': 3200000000, '/preview/workspaces/search-ui': 920000000, '/preview/workspaces/search-api': 4100000000 } };
+    if (type === 'worktree.preview') return { type: 'worktree.previewed', targets: fields.paths.map((path: string) => ({ path, branch: 'sos/' + path.split('/').pop() })),
+      primary: { path: '/preview/search', branch: 'main' }, confirmation: 'preview',
+      conversations: [{ id: 'preview', title: 'Search layout', current: false, running: false, remove: false }], requiresLoss: false };
     if (type === 'session.activities' || type === 'session.activity_detail') {
       const group = this.state.messages.find(item => item.id === fields.groupId);
       if (!group?.activities) throw new Error('No recorded detail in this example.');

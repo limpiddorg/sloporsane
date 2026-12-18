@@ -23,6 +23,7 @@ differences rather than letting the two implementations drift.
 | Interaction | Web (`frontend/src/`) | Mobile (`commonMain`) |
 | --- | --- | --- |
 | Drawer, workspace and composer | `LiveApp.svelte`, `live.css` | `MobileApp.kt`, `WorkspaceScreens.kt`, `DiscussionScreen.kt`, `WorkspaceWaves.kt` |
+| Slash suggestions and draft colors | `lib/CommandSuggestions.svelte`, `lib/CommandHelp.svelte`, `lib/CommandDraft.svelte`, `lib/commands.ts` | `CommandSuggestions.kt`, `DiscussionScreen.kt`, `ImplementationScreen.kt` |
 | Settings | `LiveApp.svelte`, `lib/McpsDialog.svelte`, `lib/PermissionsDialog.svelte`, `lib/ProvidersDialog.svelte` | `Settings.kt`, `PolicyScreens.kt`, `ProviderScreens.kt` |
 | Conversation, outgoing messages and turn actions | `lib/LiveConversation.svelte`, `LiveApp.svelte` | `Timeline.kt`, `DiscussionScreen.kt`, `MobileController.kt` |
 | Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
@@ -34,6 +35,13 @@ Settings opens native screens, and the waves extend behind the navigation area
 while the workspace path stays tappable. Device-local drafts and saved daemon
 profiles are not synchronized through the daemon.
 
+Typing `/` opens a scrollable list above the composer without the web preview
+pane. Native commands show only their turquoise names. Skills show their green
+names, any argument hint and a bold green **Skill** label on the right. Tap to
+insert at the caret without sending. In the draft, the gray argument hint
+disappears as soon as input starts and never becomes part of the text. Literal
+text disables both suggestions and coloring.
+
 The drawer's **Settings** sheet summarizes the configuration workspace, permission
 policy and model. Open **MCP servers** to connect a server or switch its tools on
 or off independently. In **Permissions**, **Ask before** applies directly and
@@ -41,9 +49,22 @@ or off independently. In **Permissions**, **Ask before** applies directly and
 masked key in a draft until **Save** succeeds. **Providers** distinguishes the
 selected provider from other connected accounts.
 
-Working conversation titles share a turquoise shimmer. With reduced motion they
-stay turquoise. A yellow row marks a completion while away, and a red row means
-the daemon needs input. A filled pin marks a pinned conversation.
+Conversation titles slide 36 dp to make room for a signal. A coral waving hand means
+the daemon needs input, a turquoise buoy means work is in progress, and a yellow
+Admiralty anchor marks a completion while away. With reduced motion the icons
+stay on their first frame. Temporary chats keep their dashed bubble. During
+the deletion grace period a Mist Blue sailboat counts down and sinks over the
+last five seconds. Reduced motion updates the seconds without continuous motion.
+Only removal from the daemon catalog dissolves the row. A filled pin marks a pinned conversation. Pins and tags
+are shared with the web app through the daemon. Older device pins are imported
+only when the daemon has no saved pin or unpin for that conversation.
+
+Use the three dots beside **Search conversations** to **Filter by tag** or
+**Select**. Every active tag must match. In selection mode, tapping a row toggles
+it without opening it. The count includes pinned conversations and selections
+hidden by search. Use the blue tag at the bottom to add tags without replacing
+existing ones, or the red trash icon to review and confirm permanent deletion.
+If an edit fails, only unfinished conversations remain selected.
 
 Activity and Compaction headers have a 32 dp minimum height on mobile. They stack
 without extra gaps within a turn. Ordinary messages and new turns keep 12 dp of
@@ -59,9 +80,12 @@ without replaying tools. **Fork** copies through the selected reply into a new
 Discussion, sharing the workspace without changing files. Verify the original
 draft stays with its source and that incomplete transfers never replace history.
 
-## Future work
+## Android reply notifications
 
-- [ ] [Mobile push notifications and shared unread conversations](PUSH_NOTIFICATIONS.md). Deferred design, not available yet.
+Android controls [reply notifications](PUSH_NOTIFICATIONS.md) for all profiles
+using the [shared relay](../push/README.md). Without `google-services.json`
+the app still builds and skips the notification prompt. iOS push and
+cross-client read acknowledgements are not implemented.
 
 ## Build Android
 

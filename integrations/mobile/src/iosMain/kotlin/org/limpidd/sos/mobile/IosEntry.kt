@@ -64,13 +64,17 @@ interface IosHost {
     fun pickImage(result: IosImagePickerResult)
     fun pasteImage(): NSData?
     fun thumbnail(data: NSData, limit: Int): NSData?
+    fun preview(data: NSData, mime: String): platform.UIKit.UIView
+    fun pdfPreview(data: NSData, pages: PdfPages): platform.UIKit.UIView
+    fun showPage(view: platform.UIKit.UIView, index: Int)
+    fun exportFile(data: NSData, name: String): Boolean
 }
 
 class IosImagePickerResult internal constructor(private val complete: (NSData?, String?, String?) -> Unit) {
     fun finish(data: NSData?, name: String?, problem: String?) = complete(data, name, problem)
 }
 
-private val LocalIosHost = staticCompositionLocalOf<IosHost> { error("No iOS host") }
+internal val LocalIosHost = staticCompositionLocalOf<IosHost> { error("No iOS host") }
 
 @Composable
 internal actual fun rememberAttachments(result: (Result<ImageAsset>) -> Unit): AttachmentActions {

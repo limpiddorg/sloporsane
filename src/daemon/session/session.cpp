@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "../walkthrough/walkthrough.hpp"
 #include "subsessions.hpp"
 #include "../prompts.hpp"
 #include "../transport/await_future.hpp"
@@ -56,17 +57,23 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     json["execution_workspace"] = info.executionWorkspace.string();
     json["configuration_workspace"] = info.configurationWorkspace.string();
     if (info.unseenCompletion) json["unseenCompletion"] = true;
+    if (info.ephemeral) json["ephemeral"] = true;
     json["auto_plan_pace"] = info.autoPlanPace;
     json["auto_plan_error"] = info.autoPlanError;
+    json["tags"] = info.tags;
+    if (info.pinned) json["pinned"] = *info.pinned;
 }
 
 void from_json(const nlohmann::json& json, SessionInfo& info) {
     if (json.at("version") != 1) throw std::invalid_argument("Unsupported session version");
     json.at("id").get_to(info.id);
     json.at("title").get_to(info.title);
+    info.tags = json.value("tags", std::vector<std::string>{});
+    info.pinned = json.contains("pinned") ? std::optional{json.at("pinned").get<bool>()} : std::nullopt;
     info.workspace = json.at("workspace").get<std::string>();
     info.executionWorkspace = json.at("execution_workspace").get<std::string>();
     info.configurationWorkspace = json.at("configuration_workspace").get<std::string>();
+    if (json.contains("workspace_visits")) json.at("workspace_visits").get_to(info.workspaceVisits);
     json.at("model").get_to(info.model);
     json.at("createdAt").get_to(info.createdAt);
     json.at("updatedAt").get_to(info.updatedAt);
@@ -79,6 +86,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     json.at("terminalOpenings").get_to(info.terminalOpenings);
     info.lastOpenedAt = json.value("lastOpenedAt", std::uint64_t{0});
     info.unseenCompletion = json.value("unseenCompletion", false);
+    info.ephemeral = json.value("ephemeral", false);
     for (const auto& opening : info.terminalOpenings)
         info.lastOpenedAt = std::max(info.lastOpenedAt, opening.lastOpenedAt);
     json.at("discussion_id").get_to(info.discussionId);
@@ -135,18 +143,22 @@ void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {
     if (agentReady()) state.discussionAgent->setWorkspaceHandler(workspaceHandler);
 }
 
-asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root) {
+asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root,
+    bool replacingSource) {
     if (!state.info.discussionId.empty() || !state.info.activeImplementationId.empty() || !state.info.executionWorkspace.empty())
         throw std::logic_error("Close the active Implement before switching worktrees");
     const auto previous = state.info;
     if (!std::filesystem::is_directory(workspace)) throw std::runtime_error("Worktree destination is unavailable");
     const auto oldRoot = permissionRoot;
-    auto job = std::async(std::launch::async, [files = turnFiles, workspace, root] {
-        if (files) files->switchWorkspace(workspace, root);
-    });
-    co_await awaitFuture(job);
-    job.get();
-    if (state.info.configurationWorkspace.empty()) state.info.configurationWorkspace = state.info.workspace;
+    if (turnFiles) {
+        auto job = std::async(std::launch::async, [files = turnFiles, workspace, root] { files->switchWorkspace(workspace, root); });
+        co_await awaitFuture(job);
+        job.get();
+    }
+    state.info.workspaceVisits[previous.workspace.string()] = now();
+    state.info.workspaceVisits[workspace.string()] = now();
+    if (replacingSource) state.info.configurationWorkspace = workspace;
+    else if (state.info.configurationWorkspace.empty()) state.info.configurationWorkspace = state.info.workspace;
     state.info.workspace = workspace;
     permissionRoot = root;
     preparedTurn.reset();
@@ -163,12 +175,15 @@ asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& work
         std::rethrow_exception(failure);
     }
     // The running worktree tool adopts its context on the worker; the UI is idle.
-    if (!executing && agentReady()) state.discussionAgent->switchWorkspace(workspace, root);
+    if (replacingSource) state.discussionAgent.reset();
+    else if (!executing && agentReady()) state.discussionAgent->switchWorkspace(workspace, root);
 }
-void Session::rename(const std::string& title) {
-    if (!state.info.discussionId.empty()) throw std::logic_error("Rename the parent discussion instead");
+void Session::updateLabels(const std::string& title, const std::vector<std::string>& tags, std::optional<bool> pinned) {
+    if (!state.info.discussionId.empty()) throw std::logic_error("Edit the parent discussion instead");
     auto info = state.info;
     info.title = title;
+    info.tags = tags;
+    info.pinned = pinned;
     journal->save({}, info);
     state.info = std::move(info);
     publishInfo();
@@ -829,7 +844,9 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
     }
 }
 
-nlohmann::json Session::subsessionSummary(const std::string& turn) const {
+nlohmann::json Session::subsessionSummary(const std::string& message, bool continuation) const {
+    const auto turn = continuation ? journal->subsessionTurn(message, state.info.inheritedMessages) : message;
+    if (turn.empty()) return nullptr;
     if (subsessions && subsessions->turn == turn) {
         auto summary = subsessions->summary();
         if (!summary.is_null()) return summary;
@@ -842,6 +859,8 @@ std::vector<Message> Session::subsessionHistory(const std::string& turn, const s
 }
 
 void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId) {
+    state.discussionAgent->setMutationObserver(constructionTurn || state.info.mode == ExecutionMode::SLOP
+        ? walkthrough::observe(directory.parent_path(), state.info, userId) : MutationObserver{});
     if (factory && permissionHandler && state.info.discussionId.empty() && !userId.empty()) {
         subsessions = subsessionDepth ? std::make_shared<TurnSubsessions>(directory, state.info, userId, factory,
             permissionHandler, eventHandler, *state.discussionAgent, subsessionDepth) : nullptr;
@@ -874,6 +893,7 @@ std::optional<Message> Session::record(const AgentEvent& event) {
             if (event.messages.size() != 1 || !event.messages.front().compaction)
                 throw std::invalid_argument("Missing compaction checkpoint");
             saveCompaction(event.messages.front());
+            if (subsessions) subsessions->advance();
             if (event.persisted) event.persisted->set_value();
         } catch (...) {
             if (event.persisted) event.persisted->set_exception(std::current_exception());
@@ -909,7 +929,10 @@ std::optional<Message> Session::record(const AgentEvent& event) {
         submittedImplementationPlan.reset();
     }
     if (pendingSelection) state.info.providerContextStart = messageCount() + pending.size();
-    try { save(false); }
+    try {
+        save(false);
+        if (subsessions && event.type == AgentEventType::PROVIDER_MESSAGE_ARRIVED) subsessions->advance();
+    }
     catch (...) {
         if (event.persisted) event.persisted->set_exception(std::current_exception());
         throw;

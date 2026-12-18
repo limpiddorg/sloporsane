@@ -41,7 +41,27 @@ function math(parser: MarkdownIt) {
   };
 }
 
-const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false }).use(math);
+function richBlocks(parser: MarkdownIt) {
+  for (const kind of ['fence', 'code_block']) {
+    const render = parser.renderer.rules[kind]!;
+    parser.renderer.rules[kind] = (...args) => `<div class="md-code">${render(...args)}</div>`;
+  }
+  parser.core.ruler.after('inline', 'task-list', state => {
+    state.tokens.forEach((token, index) => {
+      if (token.type !== 'inline' || state.tokens[index - 2]?.type !== 'list_item_open') return;
+      const first = token.children?.[0];
+      if (first?.type !== 'text' || !/^\[[ xX]\]\s/.test(first.content)) return;
+      const box = new state.Token('task', 'input', 0);
+      box.content = first.content[1];
+      first.content = first.content.slice(3);
+      token.children!.unshift(box);
+      state.tokens[index - 2].attrSet('class', 'task');
+    });
+  });
+  parser.renderer.rules.task = (tokens, index) => `<input type="checkbox" disabled${tokens[index].content === ' ' ? '' : ' checked'}>`;
+}
+
+const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false }).use(math).use(richBlocks);
 markdown.validateLink = value => {
   try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password; }
   catch { return false; }
@@ -58,33 +78,34 @@ function workspacePath(value: string) {
   if (!value || /^[a-z][a-z\d+.-]*:/i.test(value) || /[?#]/.test(value)) return;
   try {
     const path = decodeURIComponent(value).replace(/^(?:\.\/)+/, '');
-    if (/[\\\x00-\x1f\x7f]/.test(path) || path.split('/').some(part => !part || part === '..' || part === '.')) return;
+    if (/[\\:?#\x00-\x1f\x7f]/.test(path) || path.split('/').some(part => !part || part === '..' || part === '.')) return;
     return path;
   } catch { return; }
 }
-const imagePath = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
+export const imagePath = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
+const documentPath = /\.(?:pdf|html?|md|markdown|txt|log|json|xml|ya?ml|toml|ini|css|jsx?|tsx?|svelte|py|java|kts?|swift|c|h|cpp|hpp|rs|go|rb|sh|bash|sql|diff|patch)$/i;
 const imageIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>';
 function fileUrl(files: string, path: string) {
   return files + path.split('/').map(encodeURIComponent).join('/');
 }
-function imageOpen(path: string, files?: string) {
+function previewOpen(path: string, files?: string) {
   const escaped = markdown.utils.escapeHtml(path);
   const tag = files ? `a target="_blank" rel="noopener noreferrer" href="${markdown.utils.escapeHtml(fileUrl(files, path))}"` : 'button type="button"';
-  return `<${tag} data-workspace-image="${escaped}" title="View current workspace image: ${escaped}">${imageIcon}`;
+  return `<${tag} data-workspace-preview="${escaped}" title="View current workspace file: ${escaped}">${imagePath.test(path) ? imageIcon : ''}`;
 }
-function conversationMarkdown(imagesOnly: boolean) {
-  const parser = new MarkdownIt(markdown.options).use(math);
+function conversationMarkdown(previewsOnly: boolean) {
+  const parser = new MarkdownIt(markdown.options).use(math).use(richBlocks);
   parser.validateLink = value => {
     const path = workspacePath(value);
-    return path ? !imagesOnly || imagePath.test(path) : markdown.validateLink(value);
+    return path ? !previewsOnly || imagePath.test(path) || documentPath.test(path) : markdown.validateLink(value);
   };
   parser.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
     const token = tokens[index];
     const path = workspacePath(token.attrGet('href') ?? '');
     env.inLink = true;
-    if (path && imagePath.test(path)) {
-      env.imageButton = !env.files;
-      return imageOpen(path, env.files);
+    if (path && (imagePath.test(path) || documentPath.test(path))) {
+      env.previewButton = !env.files;
+      return previewOpen(path, env.files);
     }
     if (path) {
       token.attrSet('href', fileUrl(env.files, path));
@@ -93,8 +114,8 @@ function conversationMarkdown(imagesOnly: boolean) {
     return markdown.renderer.rules.link_open!(tokens, index, options, env, renderer);
   };
   parser.renderer.rules.link_close = (_tokens, _index, _options, env) => {
-    const close = env.imageButton ? '</button>' : '</a>';
-    env.inLink = env.imageButton = false;
+    const close = env.previewButton ? '</button>' : '</a>';
+    env.inLink = env.previewButton = false;
     return close;
   };
   parser.renderer.rules.image = (tokens, index, options, env, renderer) => {
@@ -102,7 +123,7 @@ function conversationMarkdown(imagesOnly: boolean) {
     const path = workspacePath(token.attrGet('src') ?? '');
     // An image inside a Markdown link is its label, not a second interactive control.
     if (env.inLink || !path || !imagePath.test(path)) return markdown.renderer.rules.image!(tokens, index, options, env, renderer);
-    return imageOpen(path, env.files) + markdown.utils.escapeHtml(token.content || path.split('/').at(-1)!) + (env.files ? '</a>' : '</button>');
+    return previewOpen(path, env.files) + markdown.utils.escapeHtml(token.content || path.split('/').at(-1)!) + (env.files ? '</a>' : '</button>');
   };
   return parser;
 }

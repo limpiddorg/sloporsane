@@ -201,7 +201,7 @@ async def smoke():
                         assert boxes[2]['width'] > 0 and abs(boxes[0]['bottom'] - boxes[1]['bottom']) < 1
                         context = await touch.locator('.chat-context-usage').bounding_box()
                         composer = await touch.locator('.chat-composer').bounding_box()
-                        path = await touch.locator('.chat-workspace').bounding_box()
+                        path = await touch.locator('.chat-workspace').first.bounding_box()
                         assert abs(context['x'] + context['width']/2 - composer['x'] - composer['width']/2) < 1
                         assert path['y'] >= composer['y'] + composer['height']
                         assert composer['y'] + composer['height'] - boxes[0]['bottom'] <= 8

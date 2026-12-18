@@ -119,6 +119,18 @@ one short line centered in the remaining space above the bottom composer:
 The text follows the acknowledged mode; changing modes never clears the draft.
 The earlier `Buoy.svelte` relief example remains development-only in the playground.
 
+Pinned and recent titles start at the left when idle, slide 36px right over
+480ms to admit a signal, and return over 180ms as the signal dives away.
+Show one signal in priority order: a coral waving hand for requested input,
+the turquoise D8 buoy for work in progress, or a yellow Admiralty anchor for
+an unseen completion. All three use the buoy clock and its static first frame
+under reduced motion. Activity never tints the title or the row background.
+Temporary chats keep a dashed bubble next to the title. During the daemon's
+grace period a Mist Blue sailboat (`--color-text-secondary`) rides the D8 wave
+and sinks over the last five seconds. Its 20 × 30 atlas has one row per second.
+On confirmed catalog removal the row dissolves into particles and collapses.
+Reduced motion skips transitions and samples the countdown once per second.
+
 Only the main workspace receives a subtle background-to-lighter-bottom gradient
 (`--color-workspace-bottom`). The website's ASCII sea sits behind the composer at
 28% opacity. The resting sea starts 42px above the composer, with six additional
@@ -203,6 +215,8 @@ tiny native list text. Do not reserve empty preview space before a selection.
 | `ReadingPane` | Labelled keyboard-accessible scroll region; follows only while already at the bottom, preserves history-window anchors and per-view positions. |
 | `ResizablePanel` | Scrollable content and directly manipulated divider. Pointer capture, Left/Right and Home/End; constrained width. Manual resizing is never eased. Small screens stack navigation and inspection. |
 | `Composer` / live chat composer | Labelled draft, attachments, mode/model controls and submit/cancel. Drafts clear only after acknowledgement, retaining later edits. Intrinsic growth is observed independently of its animated wrapper. |
+| `CommandSuggestions` / `CommandHelp` | Floating list above the composer. Skills precede native commands. Hover, arrows and Tab update the adjacent preview, stacked under the list below 500px. Click or Enter inserts without sending. Escape dismisses the list first. |
+| `CommandDraft` | The native textarea owns editing and selection. Known skills use `--color-skill`, leading commands use `--color-info` and ordinary arguments keep the text color. A muted hint after a leading skill is display-only. Literal drafts bypass slash handling. |
 | `LiveConversation`, `LiveActivity`, `LiveImplementation` | Domain compositions of the shared primitives. Lazy historical loading, approval boundaries, review and import are retained. Historical messages do not receive per-token or repeating animation. |
 | `ImageViewer` | Compact image links in live replies open a right `ResizablePanel` (45% initially) or a full-screen native dialog at workspace widths up to 700px. Filename, Download and Close above a centered, fitted image. Wheel or +/− zoom, drag or arrows pan, 0 fits, Escape closes. |
 | `LiveDiff` | Always-visible one-line description (ellipsis and full title) with a single labelled chevron to expand/collapse the full explanation, beside thin Unified / Side by side tabs. No hide action or `E` shortcut. Code fills the remaining inspection height. Layout selection survives file navigation. Unified preserves literal patch signs and Copy. `SideBySideDiff` aligns historical lines with change markers, blank placeholders, synchronized vertical scrolling and independent horizontal scrolling/Copy. Above 4,000 combined lines, the initial display shows hunks with three context lines and an explicit 2,000-row limit; Full historical files exposes both complete snapshots as plain text, without per-line markup. Missing text is explicit; inconsistent patches fall back to unmarked snapshots, never the current checkout. |

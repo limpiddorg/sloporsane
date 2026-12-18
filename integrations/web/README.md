@@ -134,8 +134,9 @@ state. Never enter real credentials in a fixture.
 
 ## Live workflows
 
+- The three dots next to **Search conversations** offer **Filter by tag** and **Select**. Pick a suggestion or enter an existing tag with Space or Enter. All active tags must match. Select rows across both lists without opening them; the count includes selections hidden by search. Use the blue tag above the list to add tags without replacing existing ones, or the red trash icon to confirm permanent deletion. If an edit fails, only unfinished conversations remain selected.
 - Pull down at the top of Pinned or Conversations and release to refresh saved sessions. Returning to the app also checks for changes. The browser keeps the list in page memory and checks its version on refresh or reconnect. A fresh page or changed catalog loads the full metadata list so search and pins still cover every conversation.
-- Pin a conversation to move it from Conversations to Pinned above it. Click its filled pin to move it back. Search filters both lists, each ordered by the most recent user message. Pinned is hidden when empty. Pins are local to this browser and site; only conversation IDs are stored. The three-dot menu offers Rename and Delete, with confirmation before deletion.
+- Pin a conversation to move it from Conversations to Pinned above it. Click its filled pin to move it back. Search filters both lists, each ordered by the most recent user message. Pinned is hidden when empty. Pins and tags are shared across clients of the same daemon. Existing browser pins are imported unless the daemon already has a pin or unpin saved. The three-dot menu offers Rename, Tags and Delete, with confirmation before deletion.
 - Resume real sessions from single-line Recents, Resume session or `/resume`, with workspace grouping, last-activity dates, search and a read-only last-request preview. The collapsed sidebar keeps only icons; the active session title appears in a padded pill above the workspace. History windows load at scroll boundaries, preserving the visible message across overlapping pages. Create a session on the first accepted message and select Sane/Slop.
 - Start from a quiet mode-specific home line and bottom composer over a restrained animated ASCII sea. Enter sends; Shift+Enter inserts a newline. During execution, the send control becomes Cancel. The colored text-only Sane/Slop button is the toggle, with Click/Enter/Space support; it waits for daemon acknowledgement before updating. Mode changes stay disabled during execution and Implement.
 - Add UTF-8 text documents and PNG/JPEG/WebP images through the `+` control, file drop or clipboard image paste. Large pasted text folds into an inspectable attachment without interpreting its leading slash as a command. Attachment details show local text or image bytes before sending. Saved images remain filename/type labels in history, without fetching remote images or checkout files. Rejected drafts and files remain editable; acknowledgement never clears subsequent typing.
@@ -304,8 +305,16 @@ fills the screen on narrow layouts. Scroll over the image to zoom, drag to pan,
 or click another image to replace it. Download saves the displayed bytes. The
 viewer supports PNG, JPEG, GIF, WebP, AVIF and SVG up to 10 MiB each.
 
-Outside the portal, Ctrl/Cmd-click opens an image in a new tab. Other relative
-file links still open in a new tab or download. Text (including HTML) stays inert.
+Relative links such as `[Report](report.pdf)`, `[Demo](demo.html)`, `[Guide](README.md)`
+and `[Source](src/main.cpp)` use the same viewer and transfer limit. PDFs have
+page navigation in the viewer header. Markdown uses the chat renderer, including
+task lists, tables and copyable code blocks. Source and plain text have line numbers.
+UTF-8 Markdown and source previews are limited to 1 MiB. Self-contained HTML can
+run inline JavaScript in a separate sandbox, not in the application. External
+scripts, requests and relative assets are not supported.
+
+Outside the portal, Ctrl/Cmd-click opens a file in a new tab. Unsupported relative
+file links still open in a new tab or download. In a separate tab, text (including HTML) stays inert.
 The same-origin file URL expires on reconnect. The portal does not expose file URLs.
 No checkout mount is needed. Absolute paths, parent traversal, symbolic links and
 special files are rejected. Frozen Discussion and historical Implement views never

@@ -68,6 +68,7 @@ from .tool_view import ReadView, ToolView
 from .turn_activity import ActivityToggle, TurnActivity
 from .resume_screen import RenameSessionScreen, ResumeScreen
 from .worktree_screen import WorktreeScreen
+from .walkthrough_screen import WalkthroughScreen
 from .worktree_delete_screen import DeleteScreen
 from .workspace_path import WorkspacePath
 from .terminal_identity import resolve_terminal_identity
@@ -331,7 +332,8 @@ class SosApp(App[None]):
         self.mcps_screen: McpsScreen | None = None
         self.mcps_requests: dict[str, McpsScreen] = {}
         self.worktree_screen: WorktreeScreen | None = None
-        self.worktree_requests: dict[str, WorktreeScreen] = {}
+        self.worktree_requests: dict[str, tuple[WorktreeScreen, bool]] = {}
+        self.walkthrough_requests: dict[str, WalkthroughScreen] = {}
         self.model_requests: dict[str, ModelScreen] = {}
         self.permissions_screen: PermissionsScreen | None = None
         self.permissions_requests: dict[str, PermissionsScreen] = {}
@@ -626,7 +628,7 @@ class SosApp(App[None]):
         self.query_one(ImplementationWorkspace).toggle_diff_explanation()
 
     def action_tab_key(self, direction: int = 1) -> None:
-        if isinstance(self.screen, DaemonScreen) or self.implementation.discussion_preview:
+        if isinstance(self.screen, (DaemonScreen, WalkthroughScreen)) or self.implementation.discussion_preview:
             self.screen.focus_next() if direction > 0 else self.screen.focus_previous()
             return
         workspace = self.query_one(ImplementationWorkspace)
@@ -871,6 +873,9 @@ class SosApp(App[None]):
             self.screen.action_close()
             return
         if isinstance(self.screen, (DeleteScreen, RenameSessionScreen)):
+            self.screen.action_back()
+            return
+        if isinstance(self.screen, WalkthroughScreen):
             self.screen.action_back()
             return
         if self.worktree_screen is not None:
@@ -1405,9 +1410,11 @@ class SosApp(App[None]):
                 self.call_after_refresh(lambda: drawer.query_one(Collapsible.Contents).mount(ResponseMarkdown(text)))
                 self.running_compaction = None
             else:
-                chat.mount_live(ChatCollapsible(ResponseMarkdown(text), title="Compaction",
-                                                classes="compaction chat-message" + (" sane-compaction" if message.get("compaction", {}).get("mode") == "sane" else ""), collapsed=True,
-                                                collapsed_symbol="▸", expanded_symbol="▾"))
+                drawer = ChatCollapsible(ResponseMarkdown(text), title="Compaction",
+                                         classes="compaction chat-message" + (" sane-compaction" if message.get("compaction", {}).get("mode") == "sane" else ""), collapsed=True,
+                                         collapsed_symbol="▸", expanded_symbol="▾")
+                chat.mount_live(drawer)
+            chat.register_message(message, drawer)
             self.current_activity = None
             self.activity_after_text = False
             return
@@ -1734,14 +1741,28 @@ class SosApp(App[None]):
                     self.queued_ready = self.queued_message is not None
                     self.dispatch_queued_message()
                 return
-        worktree_screen = self.worktree_requests.pop(event.get("requestId", ""), None)
-        if worktree_screen is not None:
+        walkthrough = self.walkthrough_requests.pop(event.get("requestId", ""), None)
+        if walkthrough is not None:
+            if self.screen is walkthrough:
+                walkthrough.receive(event)
+            return
+        worktree_request = self.worktree_requests.pop(event.get("requestId", ""), None)
+        if worktree_request is not None:
+            worktree_screen, measuring = worktree_request
+            if measuring and event['requestId'] != worktree_screen.size_request:
+                return
+            if kind == "worktree.deleted" and event.get("info"):
+                self.handle_event({"type": "session.updated", "info": event["info"]}, publish_status=False)
             if kind == "worktree.switched":
                 self.session_id = event.get("sessionId", self.session_id)
                 self.handle_event({"type": "session.updated", "info": event["info"]}, publish_status=False)
                 self.observe_session(self.session_id, event["info"].get("discussion_id", ""))
             if self.worktree_screen is worktree_screen and not worktree_screen.finished:
                 worktree_screen.receive(event)
+            elif kind == 'worktree.previewed' and event.get('changed'):
+                self.notify('Worktrees changed. Nothing was deleted. Review the selection again.', severity='warning')
+            elif event.get('error') and not measuring:
+                self.notify(event['error'], title='Worktrees', severity='error', markup=False)
             return
         mcps_screen = self.mcps_requests.pop(event.get("requestId", ""), None)
         if mcps_screen is not None:
@@ -1800,7 +1821,7 @@ class SosApp(App[None]):
             if self.permission_card is not None and self.permission_card.permission_id == event["permissionId"]:
                 self.clear_permission_card()
             return
-        if kind == "session.reset" and event.get("requestId") == self.new_request:
+        if kind == "session.reset" and (not event.get("requestId") or event.get("requestId") == self.new_request):
             self.reset_session(event)
             return
         if kind == "session.renamed" and "requestId" not in event:
@@ -2240,6 +2261,10 @@ class SosApp(App[None]):
             self.live_restore_events = None
             self.resume_requests.clear()
             self.worktree_requests.clear()
+            for screen in self.walkthrough_requests.values():
+                if self.screen is screen:
+                    screen.receive({"error": "Daemon disconnected"})
+            self.walkthrough_requests.clear()
             self.compaction_request = None
             self.clear_running_compaction()
             self.recap_request = None
@@ -2358,10 +2383,14 @@ class SosApp(App[None]):
             return
         if await self.open_settings_command(command, entry):
             return
-        if command == "/worktree":
-            if self.busy:
-                await self.show_input_error("Wait for the current execution to finish before using /worktree.", warning=True)
+        if command == "/walkthrough":
+            if self.busy or self.walkthrough_requests:
+                await self.show_input_error("Wait for the current operation to finish before using /walkthrough.", warning=True)
                 return
+            entry.text = ""
+            await self.push_screen(WalkthroughScreen())
+            return
+        if command == "/worktree":
             if self.worktree_screen is None:
                 entry.text = ""
                 self.worktree_screen = WorktreeScreen()
@@ -2579,7 +2608,10 @@ class SosApp(App[None]):
             return
         self.request_number += 1
         request_id = str(self.request_number)
-        self.worktree_requests[request_id] = event.screen
+        measuring = event.payload['type'] == 'worktree.sizes'
+        self.worktree_requests[request_id] = (event.screen, measuring)
+        if measuring:
+            event.screen.size_request = request_id
         try:
             await self.client.send({**event.payload, "requestId": request_id})
         except (OSError, ValueError) as error:

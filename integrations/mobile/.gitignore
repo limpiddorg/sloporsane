@@ -3,5 +3,7 @@
 /.cxx/
 /build/
 /local.properties
+google-services.json
+firebase.json
 /iosApp/DerivedData/
 /iosApp/**/xcuserdata/

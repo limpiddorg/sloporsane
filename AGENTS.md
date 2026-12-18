@@ -36,7 +36,7 @@ and returns control. The product's Slop mode does not change this agreement.
 - Communicate in French, directly and briefly. Code, comments and application text
   remain in English. Explain actual changes and checks, distinguish uncertainties,
   then wait for the next instruction.
-- Do not delegate to subagents, commit or push without an explicit request.
+- Do not commit or push without an explicit request.
 - Commit messages: `type(scope): description`, with lowercase type and scope
   and an English description. Possible types: `fix`, `feature`, `tests`, `docs`,
   `build`, `ci`, `refactor`, `chore`, according to the intent of the change.
@@ -54,6 +54,20 @@ steps.** The user's understanding and involvement are part of the result.
 - Discussion, branches, diffs, snapshots and validations support this experience
   without replacing it. Slop remains a legitimate choice for greater delegation.
 - Do not take future adoption for granted: it still needs to be validated through use.
+
+## Web and mobile design
+
+- Start from the closest existing interaction. Reuse its components, typography,
+  spacing, colors and icons. Keep counts and disk totals plain, without badges,
+  decorative success icons or size bars.
+- Match `Select` and selected rows to the active conversation surface, not the
+  Sane accent: `--color-selected` on web and 8% `onSurface` on mobile.
+- In the mobile worktree list, tapping switches worktrees. Only `Select` enters
+  selection mode, initially empty. Taps then toggle rows; `Cancel` clears the
+  selection and exits. No long press.
+- Use an accessible, icon-only trash action (`trash` on web, `TrashIcon` on
+  mobile) in Slop red on a 14% tint, 22% on hover, including in confirmations.
+  Use Sand for worktree statuses and MISC for impacted conversation names.
 
 ## Technical invariants
 

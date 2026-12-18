@@ -43,6 +43,7 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}" -E chdir "${TUI_DIST_DIR}"
         "${CMAKE_COMMAND}" -E tar cfz "${TUI_ARCHIVE}" --format=gnutar sos
     DEPENDS sosd sos-web-native sos-voice "${PROJECT_SOURCE_DIR}/integrations/voice/catalog/whisper.json"
+        "${WEB_SOURCE_DIR}/frontend/src/walkthrough/viewer.js"
         "${CMAKE_CURRENT_BINARY_DIR}/VERSION" "${CMAKE_CURRENT_BINARY_DIR}/WEB_IMAGE" ${TUI_SOURCES} ${WEB_SOURCES}
         "${TUI_SOURCE_DIR}/pyproject.toml" "${WEB_SOURCE_DIR}/pyproject.toml" "${WEB_SOURCE_DIR}/uv.lock"
         "${CMAKE_CURRENT_SOURCE_DIR}/sos.spec" "${CMAKE_CURRENT_SOURCE_DIR}/entrypoint.py" "${PROJECT_SOURCE_DIR}/LICENSE"

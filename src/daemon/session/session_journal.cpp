@@ -20,8 +20,8 @@ nlohmann::json btwBody(const BtwConversation& branch) {
 }
 }
 
-SessionJournal::SessionJournal(std::filesystem::path directory, core::CancellationCheck cancelled)
-    : directory(std::move(directory)), db(this->directory / "session.sqlite") {
+SessionJournal::SessionJournal(std::filesystem::path directory, core::CancellationCheck cancelled, bool readOnly)
+    : directory(std::move(directory)), db(this->directory / "session.sqlite", readOnly) {
     core::checkCancellation(cancelled);
     initialize(cancelled);
 }
@@ -261,6 +261,8 @@ void SessionJournal::insert(const std::vector<Message>& messages, std::uint64_t 
 void SessionJournal::storeInfo(const SessionInfo& info) {
     Statement statement(db, "INSERT INTO session_info VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET data=excluded.data");
     Json data = info;
+    // Visit history belongs to local storage, not to session.list or attach frames.
+    if (!info.workspaceVisits.empty()) data["workspace_visits"] = info.workspaceVisits;
     if (const auto& recovery = info.recovery)
         data["recovery"] = {{"epoch", recovery->epoch}, {"turn", recovery->turn},
             {"construction", recovery->construction}, {"waiting", recovery->waiting}};
@@ -320,7 +322,9 @@ void SessionJournal::publishInfo() const {
     std::ofstream stream;
     stream.exceptions(std::ios::failbit | std::ios::badbit);
     stream.open(temporary, std::ios::binary | std::ios::trunc);
-    stream << Json(*metadata).dump(2) << '\n';
+    Json data = *metadata;
+    if (!metadata->workspaceVisits.empty()) data["workspace_visits"] = metadata->workspaceVisits;
+    stream << data.dump(2) << '\n';
     stream.close();
     std::filesystem::rename(temporary, target);
     if (metadata->discussionId.empty()) invalidateCatalog();
