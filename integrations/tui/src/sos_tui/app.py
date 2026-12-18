@@ -440,7 +440,7 @@ class SosApp(App[None]):
                 or self.turn_navigation.request_id is not None
                 or self.connect_requests or self.model_requests or self.permissions_requests
                 or self.manual_requests or self.resume_requests or self.permission_card is not None
-                or self.quit_deadline is not None or isinstance(self.screen, ModalScreen)
+                or self.quit_deadline is not None or not self.screen_stack or isinstance(self.screen, ModalScreen)
                 or not (entry := next(iter(self.query("#message")), None)) or entry.disabled):
             self.recap_idle.pause()
             return

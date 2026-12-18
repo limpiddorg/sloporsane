@@ -1,7 +1,7 @@
 """Idle time belongs to the open TUI, not persisted session/daemon timestamps."""
 
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 from sos_tui.app import SosApp
 from sos_tui.conversation_recap import ConversationRecap
@@ -58,6 +58,11 @@ class AutoRecapTest(unittest.IsolatedAsyncioTestCase):
                                "info": {"last_history_is_recap": outcome == "recap.completed"},
                                "messages": [{"id": "r1", "role": "assistant", "recap": True,
                                              "content": [{"type": "text", "text": "A quick reminder."}]}]})
+
+    async def test_timer_after_last_screen_closed_does_not_request_recap(self):
+        with patch.object(SosApp, "screen_stack", new_callable=PropertyMock, return_value=[]):
+            await self.check(300)
+        self.app.client.send.assert_not_awaited()
 
     async def test_exact_threshold_preserves_draft_selection_and_local_spinner(self):
         self.entry.text = "Unsent draft"

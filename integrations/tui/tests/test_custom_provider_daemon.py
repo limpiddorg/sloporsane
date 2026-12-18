@@ -24,7 +24,7 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="sos-custom-", dir="/tmp")
         self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name)
+        self.root = Path(self.directory.name).resolve()
         (self.root / "sample.txt").write_text("A local tool result", encoding="utf-8")
         self.requests = []
         self.http = await asyncio.start_server(self.serve_http, "127.0.0.1", 0)

@@ -7,6 +7,7 @@ from textual.widgets import Collapsible
 from rich.console import Console
 from rich.style import Style
 
+from async_fixture import wait_until
 from sos_tui.config import DEPTH_MD, MUTED_COLOR
 from sos_tui.history_detail import ActivityDetailRequested, HistoryToolView
 from sos_tui.tool_file_paths import ToolPathTitle, tool_files
@@ -269,7 +270,7 @@ class FileToolViewsTest(unittest.IsolatedAsyncioTestCase):
         await self.app.mount(root)
         root.record_permission({"permissionId": "p", "decision": "manually_approved", "confidence": .17,
                                 "tool": "apply_patch", "details": {"arguments": {"patchText": PATCH}}})
-        await self.pilot.pause()
+        await wait_until(self.pilot, lambda: not root.file_sync_running, "replayed patch file rows")
         self.assertEqual(len(root.file_views), 2)
         self.assertTrue(all(not header.display for header in root.call_headers))
         self.assertEqual(root.file_views[0].title_text().plain,
