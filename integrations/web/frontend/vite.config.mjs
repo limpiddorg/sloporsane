@@ -27,8 +27,12 @@ export default {
   base: '/',
   publicDir: false,
   cacheDir: join(build, 'web-frontend/vite-cache'),
-  // The syntax worker loads later; discovering its dependency then reloads the UI.
-  optimizeDeps: { include: ['highlight.js/lib/common'] },
+  optimizeDeps: {
+    // The syntax worker loads later; discovering its dependency then reloads the UI.
+    include: ['highlight.js/lib/common'],
+    // The PDF worker is a URL asset, not a module to pre-bundle.
+    exclude: ['pdfjs-dist/build/pdf.worker.min.mjs?url'],
+  },
   resolve: { alias: [...svelteAliases,
     { find: 'highlight.js', replacement: join(dependencies, 'highlight.js') },
     { find: 'pdfjs-dist', replacement: join(dependencies, 'pdfjs-dist') },

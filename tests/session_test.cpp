@@ -15,6 +15,7 @@
 #include <agent-runtime/tools/common/bash.hpp>
 #include <agent-runtime/core/process.hpp>
 #include <asio/co_spawn.hpp>
+#include <asio/experimental/awaitable_operators.hpp>
 #include <asio/post.hpp>
 #include <asio/use_future.hpp>
 #include <gtest/gtest.h>
@@ -1188,8 +1189,10 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
         co_await remote.send({{"type", "mode.set"}, {"mode", "slop"}, {"requestId", "private"}});
         EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "mode.updated");
         co_await local.send({{"type", "message.send"}, {"requestId", "1"}, {"text", "Shared question"}});
-        std::string watchId;
-        for (auto* client : {&remote, &local}) {
+        // The daemon broadcasts to both sockets. Drain both while the provider waits
+        // for the remote subscription, even on systems with small Unix socket buffers.
+        const auto readTurn = [&](ConnectionSocket* client) -> asio::awaitable<std::string> {
+            std::string watchId;
             bool accepted = false, user = false, answer = false;
             for (;;) {
                 const auto event = co_await receiveEvent(*client);
@@ -1198,12 +1201,12 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
                     accepted = true;
                     EXPECT_EQ(event.at("session").at("mode"), "sane");
                     EXPECT_EQ(event.contains("requestId"), client == &local);
+                    watchId = event.at("replyWatchId");
                     if (client == &remote) {
                         EXPECT_EQ(event.at("turnRequestId"), "1");
-                        watchId = event.at("replyWatchId");
                         co_await remote.send({{"type", "message.watch"}, {"requestId", "watch"}, {"sessionId", id}, {"replyWatchId", watchId},
                             {"replyPush", {{"delivery", std::string(64, 'b')}, {"reference", std::string(64, '2')}}}});
-                    } else EXPECT_EQ(event.at("replyWatchId"), watchId);
+                    }
                     EXPECT_EQ(event.at("info").at("send_wait_ms") > 0, client == &remote);
                 }
                 if (event.at("type") == "message.watched") {
@@ -1219,7 +1222,11 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
                 EXPECT_NE(event.at("type"), "request.failed") << event.dump();
             }
             EXPECT_TRUE(accepted && user && answer);
-        }
+            co_return watchId;
+        };
+        using asio::experimental::awaitable_operators::operator&&;
+        const auto [localWatch, remoteWatch] = co_await (readTurn(&local) && readTurn(&remote));
+        EXPECT_EQ(localWatch, remoteWatch);
         EXPECT_EQ(provider->inputs.size(), 1u);
         EXPECT_EQ(notifications.size(), 1u);
         for (const auto* type : {"message.send", "message.queue", "btw.send"}) {
