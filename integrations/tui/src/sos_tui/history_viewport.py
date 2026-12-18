@@ -440,6 +440,7 @@ class HistoryViewport(StableScroll):
             old = [d for d in previous if d.summary['turn'] == summary['turn']]
             opened = {item['id'] for d in old if d.toggle.expanded for item in d.summary['items']}
             items = {item['id']: item for item in summary['items']}
+            names = {key: item['name'] for key, item in items.items()}
             for group in summary.get('drawers', [summary]):
                 ids = group.get('ids', list(items))
                 if latest and group['running'] and all(items[key]['running'] for key in ids):
@@ -450,7 +451,7 @@ class HistoryViewport(StableScroll):
                     target = next((w for _, w in turn if isinstance(w, HistoryActivity) and w.toggle.step_count), None)
                 if target is None:
                     continue
-                data = dict(group, turn=summary['turn'], items=[items[key] for key in ids])
+                data = dict(group, turn=summary['turn'], items=[items[key] for key in ids], names=names)
                 drawer = next((d for d in old if [item['id'] for item in d.summary['items']] == ids), None)
                 if drawer is None:
                     drawer = SubsessionDrawer(data, self.window, self.send)

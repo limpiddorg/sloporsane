@@ -29,8 +29,9 @@
     <span class="secondary statistics">• {metrics(summary)}</span>
   {/snippet}
   {#each summary.items as row (row.id)}
+    {@const label = row.parentName ? `${row.parentName} › ${row.name}` : row.name}
     <div class="subsession">
-      <span class="label"><span class="name" title={row.name}>{row.name}</span>{#if row.running}<LoadingBuoy />{/if}</span>
+      <span class="label"><span class="name" title={label}>{label}</span>{#if row.running}<LoadingBuoy />{/if}</span>
       <span class="statistics"><span class="separator">• </span>{metrics(row)}</span>
       <Button onclick={() => onread(row.id)}>Read</Button>
     </div>

@@ -93,6 +93,9 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["model"] = selected.model;
     result["provider"] = selected.provider;
     result["permission_mode"] = permissionModeName(providers ? providers->permissionMode() : PermissionMode::ASK);
+    const auto delegation = providers ? providers->subsessionSettings() : SubsessionSettings{};
+    result["subsessions_enabled"] = delegation.enabled;
+    result["max_subsession_depth"] = delegation.maxDepth;
     result["has_permission_key"] = providers && providers->hasPermissionKey();
     result["permission_confidence"] = providers ? providers->permissionConfidence() : 80;
     result["permission_check_version"] = 1;
@@ -269,10 +272,12 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
         try { request = json->get<IntegrationRequest>(); }
         catch (const std::exception&) {
             const auto type = json->value("type", "");
-            if (!type.starts_with("mcp.") && type != "permissions.select" && !type.starts_with("bash_prompt.")) throw;
+            if (!type.starts_with("mcp.") && type != "permissions.select" && type != "subsessions.configure" &&
+                !type.starts_with("bash_prompt.")) throw;
             // Never echo parse diagnostics that could contain a credential.
             request = IntegrationRequest{};
             request.type = type == "permissions.select" ? "permissions.invalid" :
+                type == "subsessions.configure" ? "subsessions.invalid" :
                 type.starts_with("bash_prompt.") ? "bash_prompt.invalid" : "mcp.invalid";
             request.requestId = json->value("requestId", "");
             request.invalidMcp = type.starts_with("mcp.");
@@ -407,6 +412,12 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         co_return output;
     }
     if (request.providerRequest) co_return co_await handleProvider(request);
+    if (request.type == "subsessions.invalid") throw std::invalid_argument("Expected a boolean enabled or a positive integer max_depth");
+    if (request.type == "subsessions.configure") {
+        if (!providers) throw std::logic_error("Settings are unavailable");
+        providers->saveSubsessionSettings(request.subsessionsEnabled, request.maxSubsessionDepth);
+        co_return json{{"type", "subsessions.configured"}, {"requestId", request.requestId}};
+    }
     if (request.type == "permissions.select") co_return co_await selectPermissions(request);
     if (request.type == "permission.manual") {
         if (!session || session->getInfo().id != request.sessionId) throw std::invalid_argument("Session is not attached");
@@ -872,6 +883,7 @@ asio::awaitable<void> Integration::recoverTurn(const SessionRegistry::Interrupte
         permissions->setManualActions(session->manualActions());
         if (!co_await session->prepareAgent(cancelled) || closing) co_return;
         turnRequestId = "recovery_" + turn.sessionId + "_" + std::to_string(session->messageCount());
+        if (providers) session->setSubsessionDepth(providers->subsessionSettings().depth());
         session->continueTurn();
     }
 }
@@ -1442,6 +1454,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (closing) { consumePreparationCancellation(); co_return nullptr; }
     if (consumePreparationCancellation()) co_return cancelledReply(request, session->getInfo(), startedAt);
     permissions->setMode(mode);
+    if (providers) session->setSubsessionDepth(providers->subsessionSettings().depth());
     retraction.reset();
     const bool grace = request.retractable && !request.requestId.empty() && !request.saneRequest &&
         !request.implementationRequest && session->getInfo().discussionId.empty() && request.queuedRoot.empty();

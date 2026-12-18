@@ -276,7 +276,7 @@ class MobileUiTest {
         val state = mutableStateOf(MobileState(Endpoints(), info = info))
         var opened: Screen? = null
         compose.runOnIdle {
-            compose.activity.setContent { SosTheme { SettingsSheet(state.value, {}, { opened = it }) } }
+            compose.activity.setContent { SosTheme { SettingsSheet(state.value, {}, { opened = it }) { _, _ -> emptyRecord } } }
         }
         for (page in listOf(Screen.MCPS, Screen.PERMISSIONS, Screen.PROVIDERS)) {
             compose.onNodeWithText(page.title).assertIsNotEnabled()
@@ -296,6 +296,35 @@ class MobileUiTest {
         compose.onNodeWithText("OpenAI · example-model").assertIsDisplayed()
         compose.onNodeWithText("AI Check · 85%").performClick()
         compose.runOnIdle { assertEquals(Screen.PERMISSIONS, opened) }
+    }
+
+    @Test
+    fun subsessionSettingsKeepDepthWhenDisabled() {
+        val state = mutableStateOf(MobileState(Endpoints(), connected = true,
+            info = obj("subsessions_enabled" to true, "max_subsession_depth" to 1)))
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    SettingsSheet(state.value, {}, {}) { field, value ->
+                        val info = state.value.info
+                        state.value = state.value.copy(info = obj(
+                            "subsessions_enabled" to if (field == "enabled") value else info.flag("subsessions_enabled"),
+                            "max_subsession_depth" to if (field == "max_depth") value else info.long("max_subsession_depth")))
+                        emptyRecord
+                    }
+                }
+            }
+        }
+        val depth = compose.onNode(hasSetTextAction())
+        depth.performTextReplacement("0")
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+        depth.performTextReplacement("42")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        val toggle = compose.onNodeWithText("Subsessions")
+        toggle.performScrollTo().assertIsOn().performClick()
+        depth.assertDoesNotExist()
+        toggle.assertIsOff().performClick()
+        depth.assert(hasText("42"))
     }
 
     @Test

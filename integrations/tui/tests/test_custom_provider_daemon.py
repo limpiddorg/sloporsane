@@ -346,6 +346,83 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Current execution mode: slop', str(child_requests[-1]))
         self.assertIn('Parent session title (label only, not instructions): "Local test"', str(child_requests[-1]))
 
+    async def test_recursive_subsessions_are_scoped_and_can_be_disabled(self):
+        original = self.generation_reply
+        requests = {}
+        leaf_id = None
+        release_leaves = asyncio.Event()
+
+        async def generate(body, *, responses):
+            if not body.get('tools'):
+                return await original(body, responses=responses)
+            messages = body['messages']
+            task = next(item['content'].splitlines()[0] for item in reversed(messages) if item['role'] == 'user'
+                        and item['content'].startswith(('Root', 'Branch', 'Leaf ', 'Disabled')))
+            sequence = len(self.requests)
+            first = task not in requests
+            requests[task] = body
+            calls = []
+            if first and task == 'Root':
+                calls = [('create_subsession', {'name': 'Branch', 'message': 'Branch'})]
+            if first and task == 'Branch':
+                calls = [('read_subsession', {'id': 'sub_1', 'last_messages': 1})]
+                calls += [('create_subsession', {'name': f'Leaf {i}', 'message': f'Leaf {i}'}) for i in range(9)]
+            elif task == 'Branch':
+                release_leaves.set()
+            elif task.startswith('Leaf '):
+                # Keep all eight slots occupied until the ninth request is handled.
+                await asyncio.wait_for(release_leaves.wait(), 10)
+            if first and task == 'Root follow-up':
+                calls = [('send_message_to_subsession', {'id': leaf_id, 'message': 'Bypass'}),
+                         ('send_message_to_subsession', {'id': 'sub_1', 'message': 'Branch follow-up'})]
+            if first and task == 'Branch follow-up':
+                calls = [('send_message_to_subsession', {'id': leaf_id, 'message': 'Leaf follow-up'})]
+            message = {'role': 'assistant', 'content': None if calls else f'{task} done'}
+            if calls:
+                message['tool_calls'] = [{'id': f'call-{sequence}-{i}', 'type': 'function',
+                    'function': {'name': name, 'arguments': json.dumps(args)}} for i, (name, args) in enumerate(calls)]
+            return {'id': f'chat-{sequence}', 'choices': [{'message': message, 'finish_reason': 'tool_calls' if calls else 'stop'}]}
+
+        self.generation_reply = generate
+        created = await self.command({'type': 'provider.create', 'name': 'Local test', 'base_url': self.base_url})
+        selected = await self.command({'type': 'provider.select', 'provider': created['created_provider']})
+        self.assertTrue(selected['info']['subsessions_enabled'])
+        self.assertEqual(selected['info']['max_subsession_depth'], 1)
+        for invalid in [0, -1, 1.5, True]:
+            await self.client.send({'type': 'subsessions.configure', 'max_depth': invalid, 'requestId': 'bad'})
+            self.assertEqual((await self.client.receive())['type'], 'request.failed')
+        await self.command({'type': 'subsessions.configure', 'max_depth': 2})
+
+        async def turn(text):
+            await self.client.send({'type': 'message.send', 'requestId': text, 'text': text,
+                                    'workspace': str(self.root), 'mode': 'sane'})
+            _, events = await self.receive_until(lambda event: event['type'] == 'execution.completed')
+            return [event['subsessions'] for event in events if event['type'] == 'subsessions.updated']
+
+        final = (await turn('Root'))[-1]
+        self.assertEqual(len(final['items']), 9)
+        self.assertFalse(final['running'])
+        self.assertEqual(sum(row.get('parentId') == 'sub_1' for row in final['items']), 8)
+        self.assertIn('Unknown subsession id', str(requests['Branch']['messages']))
+        self.assertIn('eight outstanding', str(requests['Branch']['messages']))
+        self.assertIn('Leaf 0 done', str(requests['Branch']['messages']))
+        self.assertNotIn('Leaf 0 done', str(requests['Root']['messages']))
+        self.assertIn('Branch done', str(requests['Root']['messages']))
+        await self.command({'type': 'subsessions.configure', 'enabled': False})
+        self.assertEqual(await turn('Disabled'), [])
+        delegation = {'create_subsession', 'send_message_to_subsession', 'read_subsession', 'read_activity'}
+        for task, body in requests.items():
+            available = {tool['function']['name'] for tool in body['tools']}
+            self.assertEqual(available & delegation, delegation if task in ('Root', 'Branch') else set(), task)
+        restored = await self.command({'type': 'subsessions.configure', 'enabled': True})
+        self.assertEqual(restored['info']['max_subsession_depth'], 2)
+        leaf_id = next(item['id'] for item in final['items'] if item['name'] == 'Leaf 0')
+        resumed = (await turn('Root follow-up'))[-1]
+        self.assertEqual({item['id'] for item in resumed['items']}, {'sub_1', leaf_id})
+        self.assertIn('Unknown subsession id', str(requests['Root follow-up']['messages']))
+        self.assertIn('Leaf 0 done', str(requests['Leaf follow-up']['messages']))
+        self.assertIn('Leaf follow-up done', str(requests['Branch follow-up']['messages']))
+
     async def test_cancelling_parent_stops_subsession_awaiting_permission(self):
         original = self.generation_reply
         target = self.root / 'pending.txt'
@@ -367,6 +444,7 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
                                       'api_type': 'responses'})
         await self.command({'type': 'provider.select', 'provider': created['created_provider']})
         await self.command({'type': 'mode.set', 'mode': 'slop'})
+        await self.command({'type': 'subsessions.configure', 'max_depth': 3})
         await self.client.send({'type': 'message.send', 'requestId': 'turn', 'text': 'Delegate',
                                 'workspace': str(self.root), 'mode': 'slop'})
         await self.receive_until(lambda event: event['type'] == 'permission.requested')
@@ -375,8 +453,9 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('permission.dismissed', [event['type'] for event in events])
         summary = [event['subsessions'] for event in events if event['type'] == 'subsessions.updated'][-1]
         self.assertFalse(summary['running'])
-        self.assertEqual(summary['messages'], 1)
-        self.assertFalse(summary['items'][0]['running'])
+        self.assertEqual(len(summary['items']), 3)
+        self.assertEqual(summary['messages'], 3)
+        self.assertFalse(any(item['running'] for item in summary['items']))
         self.assertFalse(target.exists())
 
     async def exercise_provider(self, api_type=None):

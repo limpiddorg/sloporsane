@@ -891,8 +891,8 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
         });
     }
     if (factory && permissionHandler && state.info.discussionId.empty() && !userId.empty()) {
-        subsessions = std::make_shared<TurnSubsessions>(directory, state.info, userId, factory,
-            permissionHandler, eventHandler, *state.discussionAgent);
+        subsessions = subsessionDepth ? std::make_shared<TurnSubsessions>(directory, state.info, userId, factory,
+            permissionHandler, eventHandler, *state.discussionAgent, subsessionDepth) : nullptr;
         state.discussionAgent->setSubsessions(subsessions);
     }
     executionReasoning = state.info.reasoning;

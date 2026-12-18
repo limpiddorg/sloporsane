@@ -76,6 +76,7 @@ public:
     void applyCompaction(CompactionResult result);
     void saveRecap(const Message& recap);
     void setEventHandler(AgentEventHandler handler);
+    void setSubsessionDepth(std::uint64_t depth) { subsessionDepth = depth; }
     struct SentTurn { std::int64_t id; std::string userId; };
     SentTurn sendMessage(const std::string& text, ExecutionMode mode,
         std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(), std::vector<Image> images = {},
@@ -141,6 +142,7 @@ private:
     void publishInfo() const;
     SessionState state;
     std::shared_ptr<TurnSubsessions> subsessions;
+    std::uint64_t subsessionDepth = 1;
     std::filesystem::path directory;
     std::shared_ptr<SessionJournal> journal;
     SessionAgentFactory factory;

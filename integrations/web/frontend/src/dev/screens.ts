@@ -84,7 +84,7 @@ function snapshot(id: string): LiveState {
       'argument-hint': '[directory] [note]', arguments: ['directory', 'note'],
       'argument-descriptions': { directory: 'Directory containing the routes.', note: 'Additional guidance.' }, metadata: { example: 'src/http' } },
       { name: 'release', source: 'user', description: 'Check CI and publish the next release.' }],
-    permission_check_version: 1, permission_confidence: 80,
+    permission_check_version: 1, permission_confidence: 80, subsessions_enabled: true, max_subsession_depth: 1,
     permission_model: { protocol: 'typesafe', endpoint: 'https://api.typesafe.ai/v1/systemone', model: 'Preview decision model', has_key: true } };
   state.sessions = examples.map((item, index) => ({ id: item.id, title: item.title, mode: item.mode,
     workspace: index % 3 ? '/preview/search' : '/preview/another-project', updatedAt: Date.UTC(2026, 0, 15, 14, 30) - index * 3600000 }));
@@ -171,6 +171,12 @@ export class ScreenConnection extends DaemonConnection {
   override release() { this.state.connected = false; this.show(); }
   override async request(type: string, fields: Payload = {}): Promise<Payload> {
     if (type === 'session.list') return { sessions: this.state.sessions };
+    if (type === 'subsessions.configure') {
+      const info = this.state.info;
+      this.state.info = { ...info, subsessions_enabled: fields.enabled ?? info.subsessions_enabled,
+        max_subsession_depth: fields.max_depth ?? info.max_subsession_depth };
+      this.show(); return { type: 'subsessions.configured', info: this.state.info };
+    }
     if (type === 'session.attach' || type === 'session.new') {
       this.current = fields.sessionId ?? 'home'; this.connect(); return { type: 'session.attached' };
     }

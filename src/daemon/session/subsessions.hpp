@@ -6,11 +6,13 @@
 #include "subsession_report.hpp"
 #include <map>
 
-// One parent turn. Only its worker starts/joins agents; children publish under the lock.
+// Each parent owns its own jobs. All branches share one turn journal and clock.
 class TurnSubsessions final : public Agent::Subsessions {
 public:
     TurnSubsessions(std::filesystem::path directory, SessionInfo info, std::string turn,
-        SessionAgentFactory factory, ToolPermissionHandler permissions, AgentEventHandler emit, Agent& parent);
+        SessionAgentFactory factory, ToolPermissionHandler permissions, AgentEventHandler emit, Agent& parent,
+        std::uint64_t depth = 1);
+    TurnSubsessions(const TurnSubsessions& parent, std::string owner);
     std::vector<std::unique_ptr<Tool>> tools() override;
     bool pending() const override;
     std::vector<Message> receive(bool wait, const std::function<void()>& check) override;
@@ -27,13 +29,16 @@ private:
         void finish(Clock::time_point now);
     };
     struct Child {
-        std::string id, name, answer, after;
+        std::string id, name, owner, answer, after;
         SubsessionReport report;
         std::vector<std::pair<std::int64_t, std::int64_t>> intervals;
         Timer timer;
         std::size_t count = 0, revision = 0;
+    };
+    struct Job {
         std::unique_ptr<Agent> agent;
-        std::shared_future<void> job;
+        std::shared_future<void> completion;
+        Child* child = nullptr;
     };
     ToolResult execute(const std::string& tool, const nlohmann::json& args, const ToolContext& context);
     void record(Child& child, AgentEvent event);
@@ -46,11 +51,17 @@ private:
     ToolPermissionHandler permissions;
     AgentEventHandler emit;
     Agent& parent;
-    mutable std::mutex mutex;
-    std::unique_ptr<SessionDatabase> db;
-    Timer timer;
-    std::string tail;
-    std::map<std::string, Child> children;
+    struct Tree {
+        std::mutex mutex;
+        std::unique_ptr<SessionDatabase> db;
+        Timer timer;
+        std::string tail;
+        std::map<std::string, Child> children;
+    };
+    std::shared_ptr<Tree> tree;
+    std::uint64_t depth;
+    std::string owner;
+    std::map<std::string, Job> jobs;
 };
 
 #endif // SOS_SUBSESSIONS_HPP

@@ -6,8 +6,9 @@ from rich.text import Text
 from textual import work
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Static
+from textual.widgets import Button, Input, Static, Switch
 
+from .dialog_screen import DialogScreen
 from .implementation_review_chat import ImplementationReviewChat
 from .manual_approval import CompactActionButton
 from .turn_activity import ActivityToggle, format_duration
@@ -17,6 +18,70 @@ def metrics(item, delta):
     duration = item['duration_ms'] + (delta if item['running'] else 0)
     count = item['messages']
     return f"{format_duration(duration)} • {count} {'message' if count == 1 else 'messages'}"
+
+
+class SubsessionSettings(DialogScreen):
+    DEFAULT_CSS = """
+    SubsessionSettings .popup-dialog { max-width: 62; overflow-y: auto; }
+    SubsessionSettings Horizontal, SubsessionSettings #depth-row { height: auto; }
+    SubsessionSettings .popup-heading { width: 1fr; margin-top: 1; }
+    SubsessionSettings Button { margin: 1 0; }
+    """
+
+    def __init__(self, info):
+        super().__init__()
+        self.toggle = Switch(info['subsessions_enabled'])
+        self.depth = Input(str(info['max_subsession_depth']), type='integer')
+        self.notice = Static('Tab Next · Space Toggle · Esc Close', classes='popup-status', markup=False)
+        self.request_id = None
+
+    def compose(self):
+        with Vertical(classes='popup-dialog'):
+            with Horizontal():
+                yield Static('Subsessions', classes='popup-heading')
+                yield self.toggle
+            yield Static('Allow up to eight parallel tasks per agent from the next turn.', classes='popup-status')
+            with Vertical(id='depth-row'):
+                yield Static('Maximum subsessions depth')
+                yield self.depth
+                yield Static('At 1, only the main agent can delegate.', classes='popup-status')
+            yield Button('Save')
+            yield self.notice
+
+    def on_mount(self):
+        self.query_one('#depth-row').display = self.toggle.value
+
+    def on_switch_changed(self, event):
+        self.query_one('#depth-row').display = event.value
+
+    async def on_input_submitted(self):
+        await self.on_button_pressed()
+
+    async def on_button_pressed(self):
+        if self.request_id:
+            return
+        payload = {'type': 'subsessions.configure', 'enabled': self.toggle.value}
+        if self.toggle.value:
+            try:
+                depth = int(self.depth.value)
+                if depth < 1:
+                    raise ValueError
+            except ValueError:
+                self.notice.update('Enter a positive integer.')
+                self.depth.focus()
+                return
+            payload['max_depth'] = depth
+        self.app.request_number += 1
+        self.request_id = str(self.app.request_number)
+        self.notice.update('Saving…')
+        try:
+            await self.app.client.send(dict(payload, requestId=self.request_id))
+        except (OSError, ValueError) as error:
+            self.fail(str(error))
+
+    def fail(self, error):
+        self.request_id = None
+        self.notice.update(error)
 
 
 class SubsessionToggle(ActivityToggle):
@@ -73,7 +138,9 @@ class SubsessionDrawer(Vertical):
             key = item['id']
             if key not in self.rows:
                 self.rows[key] = Static('', classes='sub-metrics')
-                self.body.mount(Horizontal(Static(Text(item['name'], no_wrap=True, overflow='ellipsis'), classes='sub-name'),
+                parent = summary['names'].get(item.get('parentId'))
+                label = f"{parent} › {item['name']}" if parent else item['name']
+                self.body.mount(Horizontal(Static(Text(label, no_wrap=True, overflow='ellipsis'), classes='sub-name'),
                                            self.rows[key], CompactActionButton('Read', name=key)))
         self.tick()
 

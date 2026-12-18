@@ -36,7 +36,11 @@ export function subsessionDrawers(rows: Row[], live: boolean) {
         for (const drawer of summary.drawers as Payload[]) {
           const anchored = turn.find(row => matches(row, drawer.after)) ??
             (rows[start].record.id === summary.turn && drawer.after === `${summary.turn}/activity/0` ? first : undefined);
-          const children = drawer.ids.map((id: string) => items.get(id));
+          const children = drawer.ids.map((id: string) => {
+            const item = items.get(id)!;
+            const parent = items.get(item.parentId);
+            return parent ? { ...item, parentName: parent.name } : item;
+          });
           const target = live && drawer.running && children.every((item: Payload) => item.running) ? last : anchored;
           if (target) drawers.set(target, { ...drawer, turn: summary.turn, items: children });
         }

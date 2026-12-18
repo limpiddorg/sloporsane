@@ -78,8 +78,13 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 
 ## Subsessions
 
-- Only the principal model can start a subsession, send follow-ups, read all
-  exchanges or the last K messages, and inspect an Activity by ID. These actions
+- `Subsessions` defaults to on. Show `Maximum subsessions depth` only when
+  enabled, retaining its value when hidden. The minimum and default are 1
+  (only the principal model can delegate); impose no product maximum.
+  Settings apply to subsequent Discussion turns across sessions.
+- Each agent below the depth limit can start up to eight concurrent direct
+  children. Only their direct parent can send follow-ups, read all exchanges
+  or the last K messages, and inspect an Activity by ID. These actions
   appear in the parent's Activity; incoming replies do not.
 - Deliver one report between generations when the child turn completes. Keep
   its text and compact Activity summaries in order, as in `read_subsession`.
@@ -103,7 +108,8 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   Show Activity's indicator beside `Subsessions` while any child in that drawer
   runs and beside each running name in the indented list.
 - Show live totals such as `Subsessions • 3 subsessions • 10s • 18 messages`.
-  Count overlapping work once. Each row has its assigned name, active duration,
+  Count overlapping work once across all levels. Each row has its assigned
+  name, parent name for nested agents, active duration,
   message count and `Read`. Resume clocks on follow-up; exclude idle time and tool traffic.
 - Count a parent request when sent and a nonempty child answer once on successful
   completion. Progress text, failure and cancellation do not add replies.

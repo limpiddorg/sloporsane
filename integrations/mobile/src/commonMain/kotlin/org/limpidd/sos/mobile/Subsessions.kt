@@ -44,7 +44,11 @@ internal fun subsessionGroups(rows: List<TimelineRow>, latest: Boolean = true): 
         }
         for (drawer in drawers) {
             val after = drawer.str("after")
-            val children = drawer.words("ids").mapNotNull(items::get)
+            val children = drawer.words("ids").mapNotNull { id ->
+                val item = items[id] ?: return@mapNotNull null
+                val parent = items[item.str("parentId")] ?: return@mapNotNull item
+                JsonObject(item + obj("parentName" to parent.str("name")))
+            }
             val follow = latest && drawer.flag("running") && children.all { it.flag("running") }
             val target = if (follow) turn.last() else turn.lastOrNull {
                 it.key == after || it is MessageRow && it.record.str("id") == after
@@ -112,7 +116,9 @@ internal fun SubsessionDrawer(mode: String, group: SubsessionGroup, read: (Pair<
         items.forEach { item ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(item.str("name"), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    val parent = item.str("parentName")
+                    val label = if (parent.isEmpty()) item.str("name") else "$parent › ${item.str("name")}"
+                    Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall)
                     if (item.flag("running")) LoadingBuoy(Lagoon)
                     Muted("• ${metrics(item)}")

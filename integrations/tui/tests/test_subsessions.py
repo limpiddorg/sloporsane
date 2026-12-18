@@ -4,10 +4,38 @@ from unittest.mock import AsyncMock, patch
 from sos_tui.app import SosApp
 from sos_tui.history_viewport import HistoryViewport
 from sos_tui.message_input import MessageInput
-from sos_tui.subsessions import SubsessionDrawer, SubsessionReader
+from sos_tui.subsessions import SubsessionDrawer, SubsessionReader, SubsessionSettings
 
 
 class SubsessionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_toggle_hides_depth_without_discarding_it(self):
+        app = SosApp()
+        with patch.object(app, 'listen'), patch.object(app.client, 'send', AsyncMock()) as send:
+            async with app.run_test(size=(90, 30)) as pilot:
+                app.connected = True
+                app.runtime_info.update(subsessions_enabled=True, max_subsession_depth=1)
+                await app.open_settings_command('/subsessions', app.query_one(MessageInput))
+                await pilot.pause()
+                screen = app.screen
+                self.assertIsInstance(screen, SubsessionSettings)
+                screen.depth.value = '0'
+                await pilot.click('SubsessionSettings Button')
+                send.assert_not_awaited()
+                screen.depth.value = '42'
+                await pilot.click(screen.toggle)
+                self.assertFalse(screen.query_one('#depth-row').display)
+                await pilot.click(screen.toggle)
+                self.assertTrue(screen.query_one('#depth-row').display)
+                screen.depth.focus()
+                await pilot.press('enter')
+                self.assertEqual(send.call_args.args[0], {'type': 'subsessions.configure', 'requestId': screen.request_id,
+                                                         'enabled': True, 'max_depth': 42})
+                app.handle_event({'type': 'subsessions.configured', 'requestId': screen.request_id,
+                                  'info': {'subsessions_enabled': True, 'max_subsession_depth': 42}})
+                await pilot.pause()
+                self.assertIsNot(app.screen, screen)
+                self.assertEqual(app.runtime_info['max_subsession_depth'], 42)
+
     async def test_open_drawer_splits_and_only_running_children_move(self):
         app = SosApp()
         with patch.object(app, 'listen'):
@@ -17,7 +45,7 @@ class SubsessionTest(unittest.IsolatedAsyncioTestCase):
                 app.display_message(dict(id='u', role='user', content=[dict(type='text', text='Investigate')]))
                 app.display_message(dict(id='calls', role='assistant', content=[dict(type='tool_call',
                     toolName='create_subsession', callId='a', arguments={'name': 'Cache'})]))
-                done = dict(id='a', name='Cache', messages=2, duration_ms=4000, running=False)
+                done = dict(id='a', name='Cache', parentId='b', messages=2, duration_ms=4000, running=False)
                 live = dict(id='b', name='Rendering', messages=1, duration_ms=6000, running=True)
                 first = dict(after='u/activity/0', ids=['a'], messages=2, duration_ms=4000, running=False)
                 last = dict(after='progress', ids=['b'], messages=1, duration_ms=6000, running=True)
@@ -32,6 +60,7 @@ class SubsessionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(list(frozen.rows), ['a'])
                 self.assertEqual(list(moving.rows), ['b'])
                 self.assertTrue(frozen.body.display and moving.body.display)
+                self.assertEqual(frozen.query_one('.sub-name').render().plain, 'Rendering › Cache')
                 self.assertIn('1 subsession • 4s • 2 messages', frozen.toggle.render().plain)
                 app.display_message(dict(id='more', role='assistant', content=[dict(type='text', text='Checking again')]))
                 await pilot.pause()
