@@ -76,6 +76,10 @@ class GenerationFooterTest(unittest.IsolatedAsyncioTestCase):
         markdown = self.app.query_one(ResponseMarkdown)
         self.assertIsNone(markdown.generation)
 
+    async def click_explanation(self, button):
+        await wait_until(self.pilot, lambda: not button.has_class("-active"), "explanation button release")
+        await self.pilot.click(button)
+
     async def test_explanation_is_private_collapsed_and_only_for_marked_final_text(self):
         self.app.connected = True
         self.app.session_id = "discussion"
@@ -115,7 +119,7 @@ class GenerationFooterTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(str(button.label).startswith("▸ Explain changes "))
         self.assertIsNotNone(action.spinner)
         self.assertFalse(self.app.busy)
-        await self.pilot.click(button)
+        await self.click_explanation(button)
         self.assertIsNone(action.body)
         entry.focus()
         await self.pilot.press("enter")
@@ -127,12 +131,12 @@ class GenerationFooterTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(action.spinner)
         self.assertEqual(str(button.label), "▸ Explain changes")
         self.assertFalse(action.query(ResponseMarkdown))
-        await self.pilot.click(button)
+        await self.click_explanation(button)
         await self.pilot.pause()
         self.assertEqual(str(button.label), "▾ Explain changes")
         self.assertEqual(action.query_one(ResponseMarkdown)._markdown, answer)
         self.assertGreaterEqual(action.body.region.y, action.footer.region.bottom)
-        await self.pilot.click(button)
+        await self.click_explanation(button)
         self.assertFalse(action.body.display)
         self.app.client.send.assert_awaited_once()
         self.assertEqual(entry.text, "Unsent draft")
@@ -160,8 +164,7 @@ class GenerationFooterTest(unittest.IsolatedAsyncioTestCase):
         self.app.handle_event({"type": "request.failed", "requestId": request["requestId"], "error": "Offline"})
         self.assertIsNone(action.spinner)
         self.assertEqual(str(action.button.label), "Explain changes")
-        await wait_until(self.pilot, lambda: not action.button.has_class("-active"), "explanation button release")
-        await self.pilot.click(action.button)
+        await self.click_explanation(action.button)
         retry = self.app.client.send.call_args.args[0]
         self.assertNotEqual(request["requestId"], retry["requestId"])
         self.app.handle_event({**request, "type": "changes.explained", "text": "stale"})

@@ -1157,10 +1157,11 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
                 if (status.at("openedBy") == openedBy && status.at("working") == working) co_return;
             }
         };
+        // The first attachment owns openedBy; socket readiness order is platform-dependent.
         co_await local.send({{"type", "session.attach"}, {"sessionId", id}});
-        co_await remote.send({{"type", "session.attach"}, {"sessionId", id}});
         EXPECT_EQ((co_await receiveEvent(local)).at("type"), "session.attached");
         co_await activityEvent(id, "web", false);
+        co_await remote.send({{"type", "session.attach"}, {"sessionId", id}});
         EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "session.attached");
         // Drain the catalog updates queued by both attachments before editing.
         co_await local.send({{"type", "session.list"}});
