@@ -87,6 +87,14 @@ using the [shared relay](../push/README.md). Without `google-services.json`
 the app still builds and skips the notification prompt. iOS push and
 cross-client read acknowledgements are not implemented.
 
+## Install Android
+
+Download `sos-android.apk` from the [latest stable release](https://github.com/limpiddorg/sloporsane/releases/latest)
+on Android 8 or later. Open the APK and, if prompted, allow installs from your
+browser or file manager. Confirm the installation and connect to a remote daemon.
+Install newer signed releases over the existing app. A local debug build uses
+a different key and must be uninstalled first, which removes its local data.
+
 ## Build Android
 
 Use JDK 17 and the Android SDK Command-line Tools. Set `JAVA_HOME`, add its

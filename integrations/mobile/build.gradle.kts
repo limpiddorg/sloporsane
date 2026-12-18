@@ -89,8 +89,8 @@ android {
             providers.gradleProperty("sosTranscribeSource").orNull?.let { arguments += "-DFETCHCONTENT_SOURCE_DIR_TRANSCRIBE=$it" }
         }
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-dev"
+        versionCode = providers.gradleProperty("sosVersionCode").orNull?.toInt() ?: 1
+        versionName = providers.gradleProperty("sosVersionName").getOrElse("0.1.0-dev")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     sourceSets["main"].manifest.srcFile("src/androidMain/AndroidManifest.xml")
