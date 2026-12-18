@@ -1,5 +1,6 @@
 """Repository walkthrough picker and offline browser handoff."""
 import asyncio
+from datetime import datetime
 import json
 from pathlib import Path
 import tempfile
@@ -52,26 +53,61 @@ def open_document(document):
             directory.cleanup()
 
 
+def date(seconds):
+    return datetime.fromtimestamp(seconds).strftime('%Y-%m-%d %H:%M') if seconds else 'Date unavailable'
+
+
+def saved_label(entry, *, previous=False):
+    local = entry['scope'] == 'snapshot'
+    kind = 'Local snapshot' if local else 'Commit range' if entry['scope'] == 'range' else 'Walkthrough'
+    if entry['version'] > 1:
+        kind += ' (update)'
+    end = 'Local edits' if local else entry['head'][:7]
+    label = 'Previous walkthrough' if previous else kind
+    return f"{label}  {entry['base'][:7]} → {end}  {date(entry['created'])}"
+
+
+def commit_label(commit):
+    return f"{commit['hash'][:7]}  {commit['date']}  {commit['subject']}"
+
+
+def count(n, unit):
+    plural = 'activities' if unit == 'activity' else unit + 's'
+    return f'{n} {unit if n == 1 else plural}'
+
+
 class WalkthroughScreen(DialogScreen):
     BINDINGS = [Binding('escape', 'back', show=False, priority=True),
                 Binding('enter', 'confirm', show=False, priority=True)]
-    DEFAULT_CSS = 'WalkthroughScreen OptionList { height: auto; max-height: 45vh; margin: 1 0; }'
+    DEFAULT_CSS = '''
+    WalkthroughScreen .popup-dialog { overflow-y: auto; }
+    WalkthroughScreen OptionList { height: auto; max-height: 45vh; margin: 1 0;
+        text-wrap: nowrap; text-overflow: ellipsis; }
+    WalkthroughScreen #range { text-wrap: nowrap; text-overflow: ellipsis; }
+    WalkthroughScreen .popup-heading { text-overflow: ellipsis; }
+    WalkthroughScreen #sources { max-height: 20vh; margin-top: 0; }
+    '''
 
     def compose(self):
         with Vertical(classes='popup-dialog'):
-            yield Static('Walkthrough', classes='popup-heading')
+            yield Static('Walkthrough', classes='popup-heading', markup=False)
             yield Static('', id='range', markup=False)
-            yield Input(placeholder='Branch or commit')
-            yield OptionList(classes='popup-list')
+            yield Input(placeholder='Search messages or paste a commit hash')
+            yield OptionList(id='choices', classes='popup-list')
+            yield Static('Conversations used for this walkthrough', id='source-title', classes='popup-section')
+            yield OptionList(id='sources', classes='popup-list')
             yield Static('', id='walkthrough-status', classes='popup-status', markup=False)
 
     async def on_mount(self):
         self.page = 'scopes'
         self.choices = []
         self.field = self.query_one(Input)
-        self.listing = self.query_one(OptionList)
-        self.field.display = False
-        await self.request(action='list')
+        self.listing = self.query_one('#choices', OptionList)
+        self.sources = self.query_one('#sources', OptionList)
+        self.source_title = self.query_one('#source-title', Static)
+        self.field.display = self.listing.display = self.sources.display = self.source_title.display = False
+        self.notice = ''
+        await self.request(action='list', scope='range')
 
     def status(self, text):
         self.query_one('#walkthrough-status', Static).update(text)
@@ -92,143 +128,202 @@ class WalkthroughScreen(DialogScreen):
     def receive(self, event):
         self.pending = False
         if 'error' in event:
-            if self.page == 'scopes' and self.sent['action'] == 'preview':
-                self.edit_base(self.sent)
-            self.status(event['error'] + ' · Esc Back')
+            self.show_choices('error', event['error'], [('Reload', 'reload')])
         elif 'commits' in event:
-            start = self.sent['offset']
-            self.commits = (self.commits if start else []) + event['commits']
-            self.head, self.more, self.search_text = event['head'], event['more'], self.sent['query']
-            self.show_history(start)
+            offset = self.sent['offset']
+            self.commits = (self.commits if offset else []) + event['commits']
+            self.more, self.search_text = event['more'], self.sent['query']
+            self.show_history(offset)
         elif 'preview' in event:
-            self.show_preview(event['preview'])
+            preview = event['preview']
+            if preview['head'] != self.tip['hash'] or preview['branch'] != self.branch:
+                self.show_choices('error', 'History changed.', [('Reload', 'reload')])
+                return
+            self.preview = preview
+            self.show_preview()
         elif 'document' in event:
-            document = event['document']
-            key = (document['id'], document['version'])
-            if not any((item['id'], item['version']) == key for item in self.entries):
-                entry = dict(id=key[0], version=key[1], title=document['content']['title'])
-                self.entries.insert(0, entry)
-                if self.branch and document.get('branch') == self.branch:
-                    self.resume = dict(entry, base=document['base'])
-            self.show_scopes()
             self.pending = True
-            self.run_worker(self.open(event))
+            self.status('Opening in browser…')
+            self.run_worker(self.open(event['document']))
         else:
-            self.target = event.get('target', '')
-            self.branch = event.get('branch', '')
+            self.branch = event['branch']
+            self.repository = event['repository']
             self.entries = event['entries']
-            self.resume = event.get('resume')
+            self.updates = [item for item in self.entries if item['compatible']]
+            self.tip, self.default_start = event.get('tip'), event.get('start')
             self.show_scopes()
+            if self.notice:
+                self.status(self.notice + ' · Esc Close')
+                self.notice = ''
 
-    def show_scopes(self):
-        choices = []
-        if last := self.resume:
-            label = f"Continue · {last['title']} · v{last['version']} · since {last['base'][:8]}"
-            choices.append((label, dict(action='preview', id=last['id'], version=last['version'])))
-        self.show_choices('scopes', self.branch or 'Detached HEAD', choices + [
-            ('Current branch', dict(action='generate', scope='branch')),
-            ('Since commit', dict(action='history', query='', offset=0)),
-            ('Uncommitted changes', dict(action='generate', scope='local')),
-            ('Existing walkthrough', dict(action='existing')),
-        ])
-
-    def show_history(self, index):
-        choices = [(f"{item['hash'][:8]}  {item['date']}  {item['subject']}",
-                    dict(action='preview', scope='since', base=item['hash'])) for item in self.commits]
-        if self.more:
-            choices.append(('Load older commits', dict(action='history', offset=len(self.commits), query=self.search_text, base=self.head)))
-        self.field.placeholder = 'Search messages or paste a commit hash'
-        self.field.value = self.search_text
-        self.show_choices('history', f"Since commit · {self.branch or 'Detached HEAD'}", choices)
+    def show_choices(self, page, heading, choices, index=0):
+        self.page = page
+        title = 'Walkthrough'
+        if page == 'preview':
+            title = {'range': 'Commit range', 'snapshot': 'Uncommitted changes', 'update': 'Update walkthrough'}[self.scope]
+            title += ' · ' + (self.branch or 'Detached HEAD')
+        self.query_one('.popup-heading', Static).update(title)
+        self.query_one('#range', Static).update(heading)
+        self.field.display = page == 'history'
+        self.sources.display = self.source_title.display = False
+        self.choices = choices
+        self.listing.display = bool(choices)
+        self.listing.clear_options()
+        self.listing.add_options([Option(Text(label)) for label, _ in choices])
         if choices:
             self.listing.highlighted = min(index, len(choices) - 1)
-            self.status('↑↓ Browse · Tab Search · Enter Preview · Esc Back')
+            self.listing.focus()
+        self.status('Enter Select · Esc Close' if page == 'scopes' else 'Enter Select · Esc Back')
+
+    def show_scopes(self):
+        choices = [('Update walkthrough', 'update')] if self.updates else []
+        choices.extend([('Commit range', 'range'), ('Uncommitted changes', 'snapshot'),
+                        ('Saved walkthroughs', 'saved')])
+        self.show_choices('scopes', f"{self.repository} · {self.branch or 'Detached HEAD'}", choices)
+
+    def show_saved(self, previous=False):
+        entries = self.updates if previous else self.entries
+        if not entries:
+            self.status('No saved walkthroughs yet.')
+            return
+        self.show_choices('previous' if previous else 'saved',
+                          'Previous walkthrough' if previous else 'Saved walkthroughs · Created ↓',
+                          [(saved_label(entry), entry) for entry in entries],
+                          entries.index(self.previous) if previous else 0)
+        if not previous:
+            self.status('Enter Open in browser · Esc Back')
+
+    async def fetch_history(self, query='', offset=0):
+        fields = dict(action='history', base=self.tip['hash'], query=query, offset=offset)
+        if self.endpoint == 'end':
+            fields['after'] = self.previous['head'] if self.previous else self.start['hash']
+        await self.request(**fields)
+
+    def show_history(self, offset):
+        choices = []
+        index = 0
+        for i, item in enumerate(self.commits):
+            if self.endpoint == 'start' and item['hash'] == self.tip['hash']:
+                continue
+            if i < offset:
+                index += 1
+            choices.append((commit_label(item), item))
+        if self.more:
+            choices.append(('Load older commits', 'more'))
+        self.field.value = self.search_text
+        heading = 'Start after' if self.endpoint == 'start' else 'New End Commit' if self.previous else 'End at'
+        self.show_choices('history', heading, choices, index)
+        if choices:
+            self.status('↑↓ Browse · Tab Search · Enter Select · Esc Back')
         else:
             self.field.focus()
             self.status('No matching commits. · Enter Search · Esc Back')
 
-    def show_preview(self, preview):
-        self.return_page = self.page
-        self.return_index = self.listing.highlighted
-        summary = (f"Since {preview['base'][:8]} · {preview['subject']}\n"
-                   f"Commits: {preview['commits']} · Changed files: {preview['files']} · +{preview['added']} −{preview['removed']}\n"
-                   'Includes uncommitted changes.' + (' No new changes.' if preview['unchanged'] else ''))
-        update = 'id' in self.sent
-        label = 'Open saved version' if preview['unchanged'] else ('Update' if update else 'Generate')
-        confirm = dict(self.sent, action='update' if update else 'generate', confirmation=preview['confirmation'])
-        self.show_choices('preview', summary, [(label, confirm), ('Back', dict(action='back'))])
+    async def fetch_preview(self):
+        fields = dict(action='preview', scope='snapshot' if self.scope == 'snapshot' else 'range')
+        if self.previous:
+            fields.update(id=self.previous['id'], version=self.previous['version'], end=self.end['hash'])
+        elif self.scope == 'range':
+            fields.update(base=self.start['hash'], end=self.end['hash'])
+        self.selection = fields
+        await self.request(**fields)
 
-    def edit_base(self, choice):
-        self.page = 'base'
-        self.selection = choice
-        self.listing.display = False
-        self.field.display = True
-        branch = choice.get('scope') == 'branch'
-        self.field.value = self.target if branch else ''
-        self.field.placeholder = 'Branch or commit' if branch else 'Leave blank to keep the original base'
-        self.field.focus()
-        self.status('Target branch · Enter Generate' if branch else 'Starting commit · Enter Confirm')
+    def show_preview(self):
+        preview = self.preview
+        if self.previous:
+            choices = [(saved_label(self.previous, previous=True), 'previous'),
+                       ('New End Commit  ' + commit_label(self.end), 'end')]
+        elif self.scope == 'range':
+            choices = [('Start after  ' + commit_label(self.start), 'start'),
+                       ('End at       ' + commit_label(self.end), 'end')]
+        else:
+            choices = []
+        sources = sorted(preview.get('conversations', []), key=lambda source: source['date'], reverse=True)
+        summary = preview.get('error')
+        if not summary:
+            activities = sum(item['activities'] for item in sources)
+            summary = ' · '.join([count(preview['commits'], 'new commit'), count(preview['files'], 'file'),
+                                  count(activities, 'activity')])
+            if preview['files'] and not preview['unchanged']:
+                choices.append(('Create', 'create'))
+            else:
+                summary += ' · No new changes.'
+        if self.scope == 'snapshot':
+            summary = f'Latest commit  {commit_label(self.tip)}\n{summary}'
+        self.show_choices('preview', summary, choices, max(0, len(choices) - 1))
+        if sources:
+            self.sources.clear_options()
+            self.sources.add_options([Option(Text(f"{date(item['date'])}  {count(item['activities'], 'activity')}  "
+                                                 f"{' '.join(item['title'].split()) or 'Untitled conversation'}"))
+                                      for item in sources])
+            self.sources.display = self.source_title.display = True
+            self.status('Enter Select · Tab Conversations · Esc Back')
+        elif not choices:
+            self.status('Esc Back')
 
-    def show_versions(self):
-        if not self.entries:
-            self.status('No saved walkthroughs yet.')
-            return
-        choices = []
-        seen = set()
-        for item in self.entries:
-            key = dict(id=item['id'], version=item['version'])
-            label = f"{item['title']} · v{item['version']}"
-            choices.append(('Open · ' + label, dict(action='open', **key)))
-            if item['id'] not in seen:
-                choices.append(('Update · ' + label, dict(action='update', **key)))
-                seen.add(item['id'])
-        self.show_choices('versions', 'Saved versions', choices)
-
-    def show_choices(self, page, heading, choices):
-        self.page = page
-        self.query_one('#range', Static).update(heading)
-        self.field.display = page == 'history'
-        self.choices = choices
-        self.listing.display = True
-        self.listing.clear_options()
-        self.listing.add_options([Option(Text(label, no_wrap=True, overflow='ellipsis')) for label, _ in choices])
-        if choices:
-            self.listing.highlighted = 0
-            self.listing.focus()
-        self.status('Enter Select · Esc Close' if page == 'scopes' else 'Enter Select · Esc Back')
-
-    async def open(self, event):
+    async def open(self, document):
         try:
-            opened = await asyncio.to_thread(open_document, event['document'])
-            self.status(('No new changes. ' if event.get('unchanged') else '') +
-                        ('Opened in browser.' if opened else 'No browser. Open the saved version on web or mobile.') + ' · Esc Close')
+            opened = await asyncio.to_thread(open_document, document)
+            message = 'Opened in browser.' if opened else 'No browser. Open the saved version on web or mobile.'
         except (OSError, webbrowser.Error) as error:
-            self.status(str(error))
-        finally:
+            message = str(error)
+        if self.sent['action'] == 'open':
             self.pending = False
+            self.status(message + ' · Esc Back')
+        else:
+            # Refresh eligibility and timestamps from the daemon after saving a revision.
+            self.notice = message
+            await self.request(action='list', scope='range')
+
+    async def on_option_list_option_selected(self, event):
+        if event.option_list is self.listing:
+            await self.action_confirm()
 
     async def action_confirm(self):
-        if self.pending:
+        if self.pending or self.sources.has_focus:
             return
         if self.page == 'history' and self.field.has_focus:
-            await self.request(action='history', query=self.field.value.strip(), offset=0)
-        elif self.page == 'base':
-            await self.request(**self.selection, base=self.field.value.strip())
-        elif self.listing.highlighted is not None:
-            _, choice = self.choices[self.listing.highlighted]
-            if choice['action'] == 'existing':
-                self.show_versions()
-            elif choice['action'] == 'back':
-                self.action_back()
-            elif choice.get('scope') == 'branch' or (self.page == 'versions' and choice['action'] == 'update'):
-                self.edit_base(choice)
+            await self.fetch_history(self.field.value.strip())
+            return
+        if self.listing.highlighted is None:
+            return
+        _, choice = self.choices[self.listing.highlighted]
+        if self.page == 'saved':
+            await self.request(action='open', id=choice['id'], version=choice['version'])
+        elif self.page == 'previous':
+            self.previous, self.end = choice, self.tip
+            await self.fetch_preview()
+        elif self.page == 'history':
+            if choice == 'more':
+                await self.fetch_history(self.search_text, len(self.commits))
+                return
+            if self.endpoint == 'start':
+                self.start, self.end = choice, self.tip
             else:
-                await self.request(**choice)
+                self.end = choice
+            await self.fetch_preview()
+        elif choice == 'reload':
+            await self.request(action='list', scope='range')
+        elif choice in ('saved', 'previous'):
+            self.show_saved(previous=choice == 'previous')
+        elif choice in ('start', 'end'):
+            self.endpoint = choice
+            await self.fetch_history()
+        elif choice == 'create':
+            await self.request(**dict(self.selection, action='update' if self.previous else 'generate',
+                                      confirmation=self.preview['confirmation']))
+        elif not self.tip or (choice == 'range' and not self.default_start):
+            self.status('No earlier commit.' if self.tip else 'No commits yet.')
+        else:
+            self.scope = choice
+            self.previous = self.updates[0] if choice == 'update' else None
+            self.start, self.end = self.default_start, self.tip
+            await self.fetch_preview()
 
     def action_back(self):
-        if self.pending or self.page == 'scopes':
+        if self.pending or self.page in ('scopes', 'error'):
             self.dismiss()
-        elif self.page == 'preview' and self.return_page == 'history':
-            self.show_history(self.return_index)
+        elif self.page in ('history', 'previous'):
+            self.show_preview()
         else:
             self.show_scopes()

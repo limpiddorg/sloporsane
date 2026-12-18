@@ -2,6 +2,7 @@
 #include <agent-runtime/tools/common/output_capture.hpp>
 #include <sstream>
 #include <algorithm>
+#include <chrono>
 
 namespace walkthrough {
 namespace {
@@ -136,24 +137,14 @@ void embedImages(const GitSnapshot& git, Json& content, const std::vector<Change
     }
 }
 
-Json history(const GitSnapshot& git, const Request& request) {
-    constexpr int pageSize = 30;
-    if (request.offset < 0 || request.query.size() > 256 || request.query.find_first_of("\r\n\0", 0, 3) != std::string::npos)
-        throw std::invalid_argument("Invalid history search");
-    const auto head = resolve(git, "HEAD");
-    if (request.offset && request.base != head) throw std::invalid_argument("HEAD moved. Restart the search.");
-    std::vector<std::string> args{"log", "--no-show-signature", "--encoding=UTF-8", "--format=%H%x00%cs%x00%<(160,trunc)%s",
-        "--skip=" + std::to_string(request.offset), "--max-count=" + std::to_string(pageSize + 1)};
-    std::string match;
-    if (request.query.size() >= 4 && request.query.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
-        try {
-            const auto candidate = resolve(git, request.query);
-            if (git.readSource({"merge-base", head, candidate}) == candidate) match = candidate;
-        } catch (const std::runtime_error&) {} // Not a unique reachable commit. Try the message instead.
-    }
-    if (!match.empty()) args.push_back("--no-walk");
-    else if (!request.query.empty()) args.insert(args.end(), {"--fixed-strings", "--regexp-ignore-case", "--grep=" + request.query});
-    args.insert(args.end(), {match.empty() ? head : match, "--"});
+bool ancestor(const GitSnapshot& git, const std::string& base, const std::string& head) {
+    try { return git.readSource({"merge-base",base,head}) == base; }
+    catch (const std::runtime_error&) { return false; } // Unrelated or pruned history.
+}
+
+Json logEntries(const GitSnapshot& git, std::vector<std::string> args) {
+    args.insert(args.begin(), {"log", "--no-show-signature", "--encoding=UTF-8", "--format=%H%x00%cs%x00%<(2048,trunc)%s"});
+    args.push_back("--");
     std::istringstream log(git.readSource(args));
     Json commits = Json::array();
     std::string hash, date, subject;
@@ -161,9 +152,95 @@ Json history(const GitSnapshot& git, const Request& request) {
         subject.erase(subject.find_last_not_of(' ') + 1);
         commits.push_back({{"hash",hash},{"date",date},{"subject",subject}});
     }
+    return commits;
+}
+
+Json history(const GitSnapshot& git, const Request& request) {
+    constexpr int pageSize = 30;
+    if (request.offset < 0 || request.query.size() > 256 || request.query.find_first_of("\r\n\0", 0, 3) != std::string::npos)
+        throw std::invalid_argument("Invalid history search");
+    const auto head = resolve(git, "HEAD");
+    if ((request.offset || !request.base.empty()) && request.base != head) throw std::invalid_argument("HEAD moved. Restart the search.");
+    const auto after = request.after.empty() ? std::string{} : resolve(git, request.after);
+    if (!after.empty() && !ancestor(git,after,head)) throw std::invalid_argument("Starting commit is not in this history");
+    std::vector<std::string> args{"--skip=" + std::to_string(request.offset), "--max-count=" + std::to_string(pageSize + 1)};
+    std::string match;
+    if (request.query.size() >= 4 && request.query.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
+        try {
+            const auto candidate = resolve(git, request.query);
+            if (git.readSource({"merge-base", head, candidate}) == candidate) match = candidate;
+        } catch (const std::runtime_error&) {} // Not a unique reachable commit. Try the message instead.
+    }
+    if (!match.empty()) {
+        if (!after.empty() && (match == after || !ancestor(git,after,match)))
+            return {{"commits",Json::array()},{"more",false},{"head",head}};
+        args.insert(args.end(), {"--no-walk",match});
+    } else {
+        if (!request.query.empty()) args.insert(args.end(), {"--fixed-strings", "--regexp-ignore-case", "--grep=" + request.query});
+        if (!after.empty()) args.insert(args.end(), {"--ancestry-path",after + ".." + head});
+        else args.push_back(head);
+    }
+    auto commits = logEntries(git,std::move(args));
     const bool more = commits.size() > pageSize;
     if (more) commits.erase(pageSize);
     return {{"commits", commits}, {"more", more}, {"head",head}};
+}
+
+struct Branch {
+    std::string target, split;
+};
+
+Branch branchInfo(const GitSnapshot& git, const std::string& name, const std::string& head) {
+    Branch branch{defaultTarget(git), {}};
+    if (branch.target.empty() || name.empty()) return branch;
+    const auto target = resolve(git,branch.target);
+    if (branch.target == "origin/HEAD") {
+        try {
+            const auto ref = git.readSource({"symbolic-ref","--short","refs/remotes/origin/HEAD"});
+            if (ref.starts_with("origin/")) branch.target = ref.substr(7);
+        } catch (const std::runtime_error&) {}
+    }
+    if (branch.target != name) {
+        try { branch.split = git.readSource({"merge-base",head,target}); }
+        catch (const std::runtime_error&) {} // Orphan branch.
+    }
+    return branch;
+}
+
+// Only show points that are on a single ancestry path. A merge can cover many
+// commits: count them, but don't draw unrelated parents as successive commits.
+Json graph(const GitSnapshot& git, const Branch& branch, const std::string& base, const std::string& prior,
+           const std::string& end, const std::string& head) {
+    const bool fork = !branch.split.empty() && branch.split != head && ancestor(git,branch.split,base);
+    std::vector<std::string> anchors{fork ? branch.split : base};
+    for (const auto& hash : {base,prior,end,head}) if (!hash.empty() && anchors.back() != hash) anchors.push_back(hash);
+    constexpr std::size_t MAX_POINTS = 5;
+    std::vector<std::string> ids;
+    std::map<std::string,std::int64_t> gaps;
+    // Sample backwards from each boundary. Never enumerate a large branch in the client.
+    for (auto i = anchors.size(); i-- > 0;) {
+        const auto& hash = anchors[i];
+        ids.push_back(hash);
+        if (!i && fork) break;
+        auto remaining = i ? std::stoll(git.readSource({"rev-list","--count",anchors[i-1]+".."+hash})) - 1 : 0;
+        if (ids.size()+i < MAX_POINTS && (!i || remaining > 0)) {
+            std::istringstream parents(git.readSource({"rev-list","--first-parent","--parents","-n4",hash}));
+            for (std::string row; ids.size()+i < MAX_POINTS && std::getline(parents,row);) {
+                const auto space = row.find(' ');
+                if (space == row.npos || row.find(' ',space+1) != row.npos) break;
+                const auto parent = row.substr(space+1);
+                if (i && parent == anchors[i-1]) break;
+                ids.push_back(parent);
+                if (i) --remaining;
+            }
+        }
+        if (remaining > 0) gaps[ids.back()] = remaining;
+    }
+    std::vector<std::string> args{"--no-walk=unsorted"};
+    args.insert(args.end(),ids.rbegin(),ids.rend());
+    auto points = logEntries(git,std::move(args));
+    for (auto& point : points) point["gap"] = gaps[point.at("hash").get<std::string>()];
+    return {{"points",points},{"target",fork ? branch.target : ""}};
 }
 
 Json preview(const GitSnapshot& git, const std::string& base, const std::string& head,
@@ -189,6 +266,39 @@ Json read(SessionDatabase& db, const std::string& repo, const Request& request) 
     if (!read.step()) throw std::invalid_argument("Walkthrough not found in this repository");
     return Json::parse(read.text(0));
 }
+
+Json picker(SessionDatabase& db, const std::string& repo, const GitSnapshot& git) {
+    const auto name = git.readSource({"branch","--show-current"});
+    Json result{{"repository",git.root().filename().string()},{"branch",name},{"entries",Json::array()}};
+    std::string head;
+    try { head = resolve(git,"HEAD"); } catch (const std::runtime_error&) {} // Saved versions still open on unborn branches.
+    if (!head.empty()) {
+        const auto branch = branchInfo(git,name,head);
+        const auto commits = logEntries(git,{"--first-parent","-n2",head});
+        result["tip"] = commits.at(0);
+        if (!branch.split.empty()) result["start"] = logEntries(git,{"-n1",branch.split}).at(0);
+        else if (commits.size()>1) result["start"] = commits.at(1);
+    }
+    Statement list(db, "SELECT id,version,json_extract(document,'$.base'),json_extract(document,'$.head'),"
+        "coalesce(json_extract(document,'$.scope'),'legacy'),coalesce(json_extract(document,'$.created'),0) AS created,"
+        "json_extract(document,'$.branch'),max(version) OVER (PARTITION BY id) "
+        "FROM walkthroughs WHERE repo=? ORDER BY created DESC,rowid DESC");
+    list.bind(1,repo);
+    std::map<std::string,bool> reachable;
+    while (list.step()) {
+        const auto id = list.integer(0);
+        const auto end = list.text(3);
+        bool compatible = list.integer(1) == list.integer(7) && list.text(4) == "range" && !name.empty() &&
+            list.text(6) == name && !head.empty() && end != head;
+        if (compatible) {
+            if (!reachable.contains(end)) reachable[end] = ancestor(git,end,head);
+            compatible = reachable.at(end);
+        }
+        result["entries"].push_back({{"id",id},{"version",list.integer(1)},{"base",list.text(2)},{"head",end},
+            {"scope",list.text(4)},{"created",list.integer(5)},{"compatible",compatible}});
+    }
+    return result;
+}
 }
 
 Json run(const fs::path& sessions, const fs::path& workspace, const Request& request, const Generate& generate) {
@@ -199,17 +309,23 @@ Json run(const fs::path& sessions, const fs::path& workspace, const Request& req
     SessionDatabase db(sessions / "walkthrough.sqlite");
     initialize(db);
     db.execute("CREATE TABLE IF NOT EXISTS walkthroughs(repo TEXT,id INTEGER,version INTEGER,title TEXT,document TEXT,PRIMARY KEY(repo,id,version))");
+    const bool range = request.scope == "range";
+    const bool modern = range || request.scope == "snapshot";
     if (request.action == "list") {
-        Statement list(db, "SELECT id,version,title FROM walkthroughs WHERE repo=? ORDER BY id DESC,version DESC");
+        if (range) return picker(db,repo,checkout);
+        Statement list(db, "SELECT id,version,title,coalesce(json_extract(document,'$.scope'),'legacy') "
+            "FROM walkthroughs WHERE repo=? ORDER BY id DESC,version DESC");
         list.bind(1, repo);
         Json entries = Json::array();
-        while (list.step()) entries.push_back({{"id",list.integer(0)}, {"version",list.integer(1)}, {"title",list.text(2)}});
+        while (list.step()) entries.push_back({{"id",list.integer(0)}, {"version",list.integer(1)}, {"title",list.text(2)},
+            {"readOnly",list.text(3) != "legacy"}});
         const auto branch = checkout.readSource({"branch", "--show-current"});
         Json result{{"entries", entries}, {"target", defaultTarget(checkout)}, {"branch",branch}};
         // A newly appended version can be more recent than a higher document ID.
         if (!branch.empty()) {
             Statement last(db, "SELECT id,version,title,json_extract(document,'$.base') FROM walkthroughs w "
                 "WHERE repo=? AND version=(SELECT MAX(version) FROM walkthroughs WHERE repo=w.repo AND id=w.id) "
+                "AND coalesce(json_extract(document,'$.scope'),'legacy') NOT IN ('range','snapshot') "
                 "AND json_extract(document,'$.branch')=? ORDER BY rowid DESC LIMIT 1");
             last.bind(1,repo); last.bind(2,branch);
             if (last.step()) result["resume"] = {{"id",last.integer(0)}, {"version",last.integer(1)},
@@ -224,43 +340,67 @@ Json run(const fs::path& sessions, const fs::path& workspace, const Request& req
     const auto git = checkout.walkthroughStorage(repo);
     const auto head = resolve(git, "HEAD");
     const auto branch = git.readSource({"branch", "--show-current"});
+    const auto end = range && !request.end.empty() ? resolve(git,request.end) : head;
+    if (end != head && !ancestor(git,end,head)) throw std::invalid_argument("End commit is not an ancestor of HEAD");
     Json previous;
-    std::string base;
+    std::string base, prior;
     if (update) {
         previous = read(db,repo,request);
         if (read(db,repo,{"open",{},{},request.id}).at("version") != previous.at("version"))
             throw std::runtime_error("A newer revision exists. Reopen the walkthrough.");
         base = previous.at("base");
-        if (!request.base.empty()) base = resolve(git,request.base);
-        else {
-            const auto priorHead = previous.at("head").get<std::string>();
-            bool continuous = false;
-            try { continuous = branch == previous.at("branch").get<std::string>() && git.readSource({"merge-base", head, priorHead}) == priorHead; }
-            catch (const std::runtime_error&) {} // No common ancestor, or the old commit has been pruned.
-            if (!continuous) throw std::invalid_argument("History changed. Confirm the starting commit to update.");
-        }
-    } else if (request.scope == "local") base = head;
-    else if (request.scope == "since") base = resolve(git,request.base);
+        prior = previous.at("head");
+        const auto scope = previous.value("scope", "legacy");
+        if (scope == "snapshot" || request.scope == "snapshot") throw std::invalid_argument("Local snapshots cannot be updated");
+        if (range || scope == "range") {
+            if (!range || scope != "range" || (!request.base.empty() && request.base != base) ||
+                branch.empty() || branch != previous.at("branch").get<std::string>() || prior == end || !ancestor(git,prior,end))
+                throw std::invalid_argument("Choose a later commit on the same branch to extend this walkthrough");
+        } else if (!request.base.empty()) base = resolve(git,request.base);
+        else if (branch != previous.at("branch").get<std::string>() || !ancestor(git,prior,head))
+            throw std::invalid_argument("History changed. Confirm the starting commit to update.");
+    } else if (request.scope == "local" || request.scope == "snapshot") base = head;
+    else if (request.scope == "since" || range) base = resolve(git,request.base);
     else if (request.scope == "branch") {
         const auto target = request.base.empty() ? defaultTarget(git) : request.base;
         base = git.readSource({"merge-base", head, resolve(git,target)});
     } else throw std::invalid_argument("Choose a walkthrough scope");
-    if (git.readSource({"merge-base", base, head}) != base) throw std::invalid_argument("Starting commit is not an ancestor of HEAD");
-    const auto snapshot = git.captureWalkthrough();
+    if ((range && base == end && !checking) || !ancestor(git,base,end)) throw std::invalid_argument("Choose a starting commit before the end commit");
+    const auto snapshot = range ? GitSnapshotId{git.readSource({"rev-parse","--verify",end+"^{tree}"})} : git.captureWalkthrough();
     if (resolve(git,"HEAD") != head || git.readSource({"branch", "--show-current"}) != branch)
         throw std::runtime_error("HEAD moved during capture. Try again.");
-    const auto confirmation = base + ":" + head + ":" + snapshot.tree + ":" + branch;
-    if (!request.confirmation.empty() && request.confirmation != confirmation)
+    const auto confirmation = base + ":" + head + ":" + snapshot.tree + ":" + end + ":" + prior + ":" +
+        std::to_string(request.id) + ":" + std::to_string(request.version) + ":" + branch;
+    if (((modern && !checking) || !request.confirmation.empty()) && request.confirmation != confirmation)
         throw std::invalid_argument("Changes since preview. Go back and review the range again.");
     const bool unchanged = update && snapshot.tree == previous.at("tree").get<std::string>() &&
         previous.at("base").get<std::string>() == base;
     if (unchanged && !checking) return {{"document",previous},{"unchanged",true}};
-    const auto changes = parseComparison(git.compareCommit(base, snapshot));
-    if (changes.empty() && !update) throw std::invalid_argument("No changes in this range");
-    if (checking) return preview(git,base,head,changes,confirmation,unchanged);
+    std::vector<Change> changes, newChanges;
+    try {
+        changes = parseComparison(git.compareCommit(base, snapshot));
+        if (update && (modern || !checking)) newChanges = parseComparison(git.compareCommit(previous.at("tree").get<std::string>(), snapshot));
+    } catch (const std::length_error& error) {
+        // Keep the endpoints editable even when a whole branch is too large to explain.
+        if (!checking || !range) throw;
+        return {{"preview", {{"base",base},{"end",end},{"head",head},{"branch",branch},{"error",error.what()},
+            {"graph",graph(git,branchInfo(git,branch,head),base,prior,end,head)}}}};
+    }
+    if (changes.empty() && !update && !(checking && modern)) throw std::invalid_argument("No changes in this range");
+    if (checking && !modern) return preview(git,base,head,changes,confirmation,unchanged);
+    const auto& delta = update ? newChanges : changes;
+    auto matched = context(db,sessions,repo,delta);
+    if (checking) {
+        const auto count = git.readSource({"rev-list","--count",(update ? prior : base)+".."+end});
+        Json conversations = Json::array();
+        for (const auto& [session,source] : matched.sources)
+            conversations.push_back({{"title",source.title},{"date",source.date},{"activities",source.activities.size()}});
+        return {{"preview", {{"base",base},{"end",end},{"head",head},{"branch",branch},{"commits",std::stoll(count)},
+            {"files",delta.size()},{"unchanged",unchanged},{"confirmation",confirmation},{"conversations",conversations},
+            {"graph",graph(git,branchInfo(git,branch,head),base,prior,end,head)}}}};
+    }
     Json files = Json::object(), input = Json::object();
     for (const auto& change : changes) files[change.path] = change.patch;
-    const auto delta = update ? parseComparison(git.compareCommit(previous.at("tree").get<std::string>(), snapshot)) : changes;
     std::set<std::string> affected;
     std::string updateDiff;
     for (const auto& change : delta) {
@@ -273,7 +413,7 @@ Json run(const fs::path& sessions, const fs::path& workspace, const Request& req
         input["updateDiff"] = updateDiff.substr(0, MODEL_PATCH / 2);
     }
     input["changedPaths"] = affected;
-    input["privateContext"] = context(db,sessions,repo,delta);
+    input["privateContext"] = std::move(matched.requests);
     std::string patch;
     std::size_t codeBudget = 12000;
     for (const auto& change : changes) if (affected.contains(change.path)) {
@@ -302,7 +442,7 @@ Json run(const fs::path& sessions, const fs::path& workspace, const Request& req
     }
     if (update) content["changedPaths"] = affected;
     embedImages(git, content, changes);
-    git.pinWalkthrough(snapshot);
+    if (!range) git.pinWalkthrough(snapshot);
     SessionDatabase::Transaction transaction(db);
     auto id = request.id;
     if (!update) {
@@ -311,7 +451,9 @@ Json run(const fs::path& sessions, const fs::path& workspace, const Request& req
     } else if (read(db,repo,{"open",{},{},id}).at("version") != previous.at("version"))
         throw std::runtime_error("A newer revision exists. Reopen the walkthrough.");
     const auto version = update ? previous.at("version").get<std::int64_t>() + 1 : 1;
-    Json doc{{"id",id},{"version",version},{"head",head},{"branch",branch},{"base",base},{"tree",snapshot.tree},
+    const auto created = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    Json doc{{"id",id},{"version",version},{"head",end},{"branch",branch},{"base",base},{"tree",snapshot.tree},
+        {"scope",modern ? request.scope : "legacy"},{"created",created},
         {"files",files},{"content",content},{"truncated",input["truncated"]}};
     Statement save(db, "INSERT INTO walkthroughs VALUES(?,?,?,?,?)");
     save.bind(1,repo); save.bind(2,id); save.bind(3,version); save.bind(4,content.at("title").get<std::string>()); save.bind(5,doc.dump());

@@ -2223,7 +2223,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(generating).to_have_count(0)
         await expect(draft).to_have_value('Rejected message\nKeep this too')
 
-    async def test_walkthrough_continues_branch_or_previews_selected_commit(self):
+    async def test_walkthrough_updates_or_previews_selected_commit_range(self):
         await self.emit({'type': 'execution.completed', 'info': {'workspace': '/projects/main'}})
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await draft.fill('/walkthrough ')
@@ -2237,33 +2237,52 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.emit(dict(type='walkthrough.result', requestId=request['requestId'], **fields))
             return request
 
-        commit = dict(hash='a' * 40, subject='Fix search', date='2026-02-01')
-        preview = dict(base=commit['hash'], subject=commit['subject'], commits=4, files=2, added=9, removed=1,
-                       unchanged=False, confirmation='reviewed')
-        await reply('list', entries=[], branch='topic', target='main',
-                    resume=dict(id=7, version=2, title='Search', base=commit['hash']))
-        await expect(picker.get_by_label('Changes to explain')).to_have_value('resume')
-        await picker.get_by_role('button', name='Preview').click()
+        points = [dict(hash=c * 40, subject='Fix search ' + c * 140, date='2026-02-01', gap=0) for c in 'abcd']
+        points[2]['gap'] = 117
+        base, prior, end, tip = [p['hash'] for p in points]
+        branch = 'topic/' + 'very-long-' * 15
+        preview = dict(base=base, head=tip, end=tip, branch=branch, commits=119, files=2,
+                       graph=dict(points=points, target='main'), unchanged=False, confirmation='reviewed',
+                       conversations=[dict(title='Search discussion', activities=3, date=1770000000)])
+        await reply('list', repository='repo', branch=branch, tip=points[-1], start=points[0],
+                    entries=[dict(id=7, version=2, scope='range', base=base, head=prior, created=1770000000, compatible=True)])
         request = await reply('preview', preview=preview)
-        self.assertEqual((request['id'], request['version'], request['base']), (7, 2, ''))
-        await picker.get_by_role('button', name='Back').click()
-        await picker.get_by_label('Changes to explain').select_option('since')
-        await reply('history', commits=[commit], head='head', more=True)
-        await picker.get_by_role('button', name='Load older commits').click()
-        page = await reply('history', commits=[dict(commit, hash='b' * 40)], head='head', more=False)
-        self.assertEqual((page['offset'], page['base']), (1, 'head'))
+        self.assertEqual((request['id'], request['version'], request['end']), (7, 2, tip))
+        await expect(picker.get_by_role('tab', name='Update walkthrough')).to_have_attribute('aria-selected', 'true')
+        await expect(picker.get_by_text('Search discussion')).to_be_visible()
+        await expect(picker.get_by_text('+117')).to_be_visible()
+        button = picker.get_by_role('button', name='New End Commit')
+        self.assertTrue(await button.evaluate('el => el.scrollWidth <= el.clientWidth'))
+        await button.click()
+        options = await reply('history', commits=points[2:], head=tip, more=False)
+        self.assertEqual(options['after'], prior)
+        await picker.get_by_role('menuitemradio', name=re.compile('ccccccc')).click()
+        selected = await reply('preview', preview=dict(preview,end=end))
+        self.assertEqual(selected['end'],end)
+        await picker.get_by_role('tab', name='Commit range').click()
+        await reply('preview', preview=preview)
+        await picker.get_by_role('button', name=re.compile('bbbbbbb')).click()
+        await reply('preview', preview=dict(preview,base=prior))
+        await picker.get_by_role('button', name=re.compile('ccccccc')).click()
+        clicked = await reply('preview', preview=dict(preview,base=prior,end=end))
+        self.assertEqual((clicked['base'], clicked['end']), (prior,end))
+        await picker.get_by_role('button', name='Start after').click()
+        await reply('history', commits=[points[1]], head=tip, more=True)
+        await picker.get_by_role('menuitem', name='Load older commits').click()
+        page = await reply('history', commits=[points[0]], head=tip, more=False)
+        self.assertEqual((page['offset'], page['base']), (1, tip))
         search = picker.get_by_label('Search commits')
         await search.fill('Fix search')
         await search.press('Enter')
-        query = await reply('history', commits=[commit], head='head', more=False)
+        query = await reply('history', commits=[points[0]], head=tip, more=False)
         self.assertEqual((query['query'], query['offset']), ('Fix search', 0))
-        await picker.get_by_role('button', name=re.compile('aaaaaaaa')).click()
+        await picker.get_by_role('menuitemradio', name=re.compile('aaaaaaa')).click()
         selected = await reply('preview', preview=preview)
-        self.assertEqual(selected['base'], commit['hash'])
-        await expect(picker.get_by_text(re.compile('Changed files: 2'))).to_be_visible()
-        await picker.get_by_role('button', name='Generate').click()
+        self.assertEqual(selected['base'], base)
+        await expect(picker.get_by_text('119 new commits · 2 files · 3 activities')).to_be_visible()
+        await picker.get_by_role('button', name='Create').click()
         confirm = await self.next_request('walkthrough')
-        self.assertEqual((confirm['action'], confirm['scope'], confirm['confirmation']), ('generate', 'since', 'reviewed'))
+        self.assertEqual((confirm['action'], confirm['scope'], confirm['confirmation']), ('generate', 'range', 'reviewed'))
 
     async def test_walkthrough_opens_inline_with_interactive_demo_and_linked_code(self):
         page = self.page
@@ -2274,12 +2293,20 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await draft.press('Enter')
         listing = await self.next_request('walkthrough')
         self.assertEqual(listing['action'], 'list')
-        await self.emit({'type': 'walkthrough.result', 'requestId': listing['requestId'], 'target': 'main', 'entries': []})
+        tip = dict(hash='def4567', date='2026-02-01', subject='Fix search', gap=0)
+        await self.emit({'type': 'walkthrough.result', 'requestId': listing['requestId'], 'branch': 'main', 'tip': tip, 'entries': []})
         picker = page.get_by_role('dialog', name='Walkthrough', exact=True)
-        await expect(picker.get_by_label('Target branch')).to_have_value('main')
-        await picker.get_by_role('button', name='Generate').click()
+        await expect(picker.get_by_role('tab',name='Update walkthrough')).to_have_count(0)
+        await picker.get_by_role('tab',name='Uncommitted changes').click()
+        preview = await self.next_request('walkthrough')
+        self.assertEqual(preview['action'], 'preview')
+        await self.emit(dict(type='walkthrough.result',requestId=preview['requestId'],preview=dict(
+            base=tip['hash'],head=tip['hash'],end=tip['hash'],branch='main',commits=0,files=1,conversations=[],
+            graph=dict(target='',points=[tip]),confirmation='snapshot')))
+        await expect(picker.get_by_text('Local edits')).to_be_visible()
+        await picker.get_by_role('button', name='Create').click()
         request = await self.next_request('walkthrough')
-        self.assertEqual((request['scope'], request['base']), ('branch', 'main'))
+        self.assertEqual((request['scope'], request['confirmation']), ('snapshot', 'snapshot'))
         document = {'version': 1, 'branch': 'feature', 'base': 'abcd123', 'head': 'def4567',
                     'files': {'file': '@@ -1 +1 @@\n-old\n+new'},
                     'content': {'title': 'Fix search', 'overview': 'Latest result wins.', 'how': 'Match IDs.',
@@ -2298,10 +2325,13 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await picker.get_by_role('button', name='Versions').click()
         listing = await self.next_request('walkthrough')
         await self.emit({'type': 'walkthrough.result', 'requestId': listing['requestId'], 'target': 'main',
-                         'entries': [{'id': 42, 'version': 1, 'title': 'Fix search'}]})
-        await picker.get_by_role('button', name='Update').click()
-        update = await self.next_request('walkthrough')
-        self.assertEqual((update['action'], update['id'], update['version']), ('update', 42, 1))
+                         'entries': [dict(id=42, version=v, base='abcd123', head='def4567', scope='range',
+                                          created=1770000000+v) for v in [2,1]]})
+        rows = picker.get_by_role('button',name=re.compile('Commit range'))
+        await expect(rows).to_have_count(2)
+        await rows.last.click()
+        opened = await self.next_request('walkthrough')
+        self.assertEqual((opened['action'], opened['id'], opened['version']), ('open', 42, 1))
 
     async def test_first_worktree_history_rejection_before_header_offers_reconnect(self):
         page = self.page

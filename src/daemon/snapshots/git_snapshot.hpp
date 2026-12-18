@@ -84,6 +84,7 @@ private:
     std::string git(const std::vector<std::string>& arguments, const std::optional<std::filesystem::path>& input = {},
         const std::optional<std::filesystem::path>& indexFile = {}) const;
     void initialize() const;
+    std::string walkthroughGit(const std::vector<std::string>& arguments) const;
     bool ignored(const std::filesystem::path& relative) const;
     bool safeParents(const std::filesystem::path& relative) const;
     std::optional<GitSnapshotFile> inspect(const std::filesystem::path& relative) const;

@@ -39,6 +39,7 @@ std::string identity(const Files& files, const fs::path& path) {
 struct Observation {
     fs::path sessions;
     std::string repo, branch, head, session, message, activity, reason;
+    std::int64_t created = 0;
 
     void save(const Files& before, const Files& after) const {
         std::set<fs::path> paths;
@@ -83,28 +84,34 @@ MutationObserver observe(const fs::path& sessions, const SessionInfo& info, cons
     };
 }
 
-Json context(SessionDatabase& db, const fs::path& sessions, const std::string& repo, const std::vector<Change>& changes) {
-    Json result = Json::array();
+Context context(SessionDatabase& db, const fs::path& sessions, const std::string& repo, const std::vector<Change>& changes) {
+    Context result;
     std::set<std::pair<std::string,std::string>> seen;
     for (const auto& change : changes) {
-        if (result.size() >= 16) break;
         // Walk backwards through exact transitions. Reject ambiguous predecessors and broken chains.
         auto hash = change.after;
         std::int64_t ceiling = INT64_MAX;
         std::vector<Observation> chain;
         while (hash != change.before && chain.size() < 64) {
-            Statement previous(db, "SELECT rowid,prior,session,message,reason FROM mutations WHERE repo=? AND path=?"
+            Statement previous(db, "SELECT rowid,prior,session,message,reason,activity,created FROM mutations WHERE repo=? AND path=?"
                 " AND result=? AND rowid<? ORDER BY rowid DESC LIMIT 2");
             previous.bind(1, repo); previous.bind(2, change.path); previous.bind(3, hash); previous.bind(4, ceiling);
             if (!previous.step()) break;
             ceiling = previous.integer(0);
             hash = previous.text(1);
-            chain.push_back({{}, {}, {}, {}, previous.text(2), previous.text(3), {}, previous.text(4)});
+            chain.push_back({{}, {}, {}, {}, previous.text(2), previous.text(3), previous.text(5), previous.text(4), previous.integer(6)});
             if (previous.step()) { chain.clear(); break; }
         }
         if (hash != change.before) continue;
         for (const auto& entry : chain) {
-            if (result.size() >= 16 || !seen.emplace(entry.session, entry.message).second) continue;
+            const auto key = std::pair{entry.session, entry.message};
+            if (seen.contains(key)) {
+                auto& source = result.sources.at(entry.session);
+                source.date = std::max(source.date, entry.created);
+                source.activities.emplace(entry.message,entry.activity);
+                continue;
+            }
+            if (result.requests.size() >= 16) continue;
             const auto path = sessions / entry.session / "session.sqlite";
             if (!fs::is_regular_file(path) || fs::is_symlink(path) || fs::is_symlink(path.parent_path())) continue;
             SessionDatabase history(path);
@@ -113,7 +120,15 @@ Json context(SessionDatabase& db, const fs::path& sessions, const std::string& r
             if (!lookup.step()) continue; // Undone or discarded.
             const auto message = Json::parse(lookup.text(0)).get<Message>();
             for (const auto& part : message.content) if (const auto* text = std::get_if<TextContent>(&part)) {
-                result.push_back({{"path", change.path}, {"intent", text->text.substr(0, 1200)}, {"rationale", entry.reason}});
+                seen.insert(key);
+                result.requests.push_back({{"path", change.path}, {"intent", text->text.substr(0, 1200)}, {"rationale", entry.reason}});
+                auto& source = result.sources[entry.session];
+                if (source.activities.empty()) {
+                    Statement title(history, "SELECT json_extract(data,'$.title') FROM session_info WHERE singleton=1");
+                    if (title.step()) source.title = title.text(0);
+                }
+                source.activities.emplace(entry.message,entry.activity);
+                source.date = std::max(source.date, entry.created);
                 break;
             }
         }

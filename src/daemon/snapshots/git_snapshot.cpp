@@ -691,17 +691,22 @@ void GitSnapshot::pinWalkthrough(const GitSnapshotId& snapshot) const {
 }
 
 std::string GitSnapshot::walkthroughBlob(const std::string& hash, std::size_t limit) const {
-    if (!objectId(hash) || std::stoull(git({"cat-file", "-s", hash})) > limit) return {};
-    return git({"cat-file", "blob", hash});
+    if (!objectId(hash) || std::stoull(walkthroughGit({"cat-file", "-s", hash})) > limit) return {};
+    return walkthroughGit({"cat-file", "blob", hash});
 }
 
 std::string GitSnapshot::compareCommit(const std::string& base, const GitSnapshotId& snapshot) const {
     if (!objectId(base) || !objectId(snapshot.tree)) throw std::invalid_argument("Walkthrough requires SHA-1 Git trees");
+    return walkthroughGit({"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-abbrev", "--raw", "--patch", "-z",
+        base, snapshot.tree, "--", ":(exclude,glob)**/.sos/**"});
+}
+
+// Committed ranges live in the source object database, local snapshots in the private one.
+std::string GitSnapshot::walkthroughGit(const std::vector<std::string>& arguments) const {
     const auto objects = fs::canonical(worktree / readSource({"rev-parse", "--git-path", "objects"})).string();
     if (objects.contains(':')) throw std::invalid_argument("Unsupported Git object directory");
     auto args = privateArgs(storage);
-    args.insert(args.end(), {"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-abbrev", "--raw", "--patch", "-z",
-        base, snapshot.tree, "--", ":(exclude,glob)**/.sos/**"});
+    args.insert(args.end(), arguments.begin(), arguments.end());
     return success(runGit(storage, args, true, {}, {}, deadline, objects));
 }
 

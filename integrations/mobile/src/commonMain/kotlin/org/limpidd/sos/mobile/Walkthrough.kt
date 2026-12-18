@@ -123,7 +123,7 @@ internal fun WalkthroughScreen(state: MobileState, controller: MobileController)
             if (mode == "existing") {
                 val entries = listing.items("entries")
                 if (entries.isEmpty() && !result.busy) Muted("No saved walkthroughs yet.")
-                else Field("Starting commit for update (optional)", base, { base = it })
+                else if (entries.any { !it.flag("readOnly") }) Field("Starting commit for update (optional)", base, { base = it })
                 val seen = mutableSetOf<Long?>()
                 for (entry in entries) {
                     val latest = seen.add(entry.long("id"))
@@ -131,7 +131,7 @@ internal fun WalkthroughScreen(state: MobileState, controller: MobileController)
                         Text("${entry.str("title")} · v${entry.str("version")}")
                         FlowActions {
                             TextButton(enabled = enabled, onClick = { request("open", entry) }) { Text("Open") }
-                            if (latest) TextButton(enabled = enabled, onClick = { request("update", entry) }) { Text("Update") }
+                            if (latest && !entry.flag("readOnly")) TextButton(enabled = enabled, onClick = { request("update", entry) }) { Text("Update") }
                         }
                     }
                 }

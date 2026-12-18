@@ -6,7 +6,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     if (request.type == "walkthrough") {
         request.walkthrough = {json.at("action").get<std::string>(), json.value("scope", ""), json.value("base", ""),
             json.value("id", std::int64_t{}), json.value("version", std::int64_t{}), json.value("query", ""),
-            json.value("offset", std::int64_t{}), json.value("confirmation", "")};
+            json.value("offset", std::int64_t{}), json.value("confirmation", ""), json.value("end", ""), json.value("after", "")};
     } else if (request.type == "workspace.file") {
         json.at("sessionId").get_to(request.sessionId);
         json.at("path").get_to(request.repositoryPath);
