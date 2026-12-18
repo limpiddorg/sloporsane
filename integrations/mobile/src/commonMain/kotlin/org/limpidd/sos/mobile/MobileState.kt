@@ -22,6 +22,9 @@ internal data class ReplyTarget(val endpoint: String, val session: String)
 
 internal interface ReplyPush {
     fun profileAdded() {}
+    fun canWatch(target: ReplyTarget, turn: String): Boolean = false
+    fun watched(reference: String, turn: String) {}
+    fun observe(target: ReplyTarget, title: String, visible: Boolean) {}
     fun prepare(target: ReplyTarget): Record?
     fun bind(reference: String, target: ReplyTarget)
     fun disable(endpoint: String)
@@ -167,6 +170,8 @@ internal data class MobileState(
     val restoring: Boolean = false,
     val waitingToReconnect: Boolean = false,
     val connectingInEditor: Boolean = false,
+    val replyWatchId: String = "",
+    val requestingWatch: Boolean = false,
 ) {
     val sessionId get() = session.str("id")
     val pendingTitle get() = sessionId.isEmpty() && unconfirmed != null

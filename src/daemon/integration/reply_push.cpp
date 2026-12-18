@@ -1,10 +1,38 @@
 #include "reply_push.hpp"
 #include <cpr/cpr.h>
 #include <nlohmann/json.hpp>
+#include <openssl/rand.h>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <future>
 #include <mutex>
+#include <stdexcept>
+
+namespace {
+constexpr std::size_t MAX_PUSHES = 4;
+}
+
+ReplyWatch ReplyWatch::start(const std::optional<ReplyPush>& sender) {
+    ReplyWatch watch;
+    if (sender) watch.subscribers.push_back(*sender);
+    // Randomness failure must not block chat or lose the sender's notification.
+    unsigned char bytes[16];
+    if (RAND_bytes(bytes, sizeof(bytes)) != 1) return watch;
+    constexpr char HEX[] = "0123456789abcdef";
+    for (auto byte : bytes) {
+        watch.id += HEX[byte >> 4];
+        watch.id += HEX[byte & 15];
+    }
+    return watch;
+}
+
+void ReplyWatch::subscribe(const ReplyPush& push) {
+    // Reattaching the same device must not replace its original reference.
+    if (std::ranges::find(subscribers, push.delivery, &ReplyPush::delivery) != subscribers.end()) return;
+    if (subscribers.size() >= MAX_PUSHES) throw std::logic_error("Too many reply subscribers");
+    subscribers.push_back(push);
+}
 
 std::optional<ReplyPush> ReplyPush::parse(const nlohmann::json& value) {
     const auto valid = [&](const char* key) {
@@ -34,7 +62,7 @@ void notify(ReplyPush push) {
 void ReplyPush::schedule(ReplyPush push) noexcept {
     // Drop excess notifications instead of queuing secrets or blocking the session loop.
     static std::mutex mutex;
-    static std::array<std::future<void>, 4> requests;
+    static std::array<std::future<void>, MAX_PUSHES> requests;
     try {
         std::lock_guard lock(mutex);
         for (auto& request : requests) {

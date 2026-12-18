@@ -95,13 +95,81 @@ class MobileControllerTest {
     }
 
     @Test
+    fun watchAnExternalReplyOnlyForTheSelectedRunningTurn() = runTest {
+        val storage = MemoryStorage()
+        val target = ReplyTarget("wss://daemon.test/sos", "s1")
+        val payload = obj("reference" to "1".repeat(64), "delivery" to "a".repeat(64))
+        val watched = mutableSetOf<String>()
+        storage.push = object : ReplyPush {
+            override fun prepare(target: ReplyTarget) = payload
+            override fun canWatch(target: ReplyTarget, turn: String) = turn !in watched
+            override fun watched(reference: String, turn: String) {
+                assertEquals(payload.str("reference"), reference)
+                watched += turn
+            }
+            override fun bind(reference: String, target: ReplyTarget) = Unit
+            override fun disable(endpoint: String) = Unit
+        }
+        withController(storage = storage) { controller, (wire) ->
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("s1"), emptyList(),
+                live = obj("executing" to true, "replyWatchId" to "external"))
+            runCurrent()
+            wire.finishBtwList()
+            assertEquals("external", controller.state.value.replyWatchId)
+            controller.watchReply(target, "stale")
+            controller.watchReply(target.copy(session = "wrong"), "external")
+            runCurrent()
+            wire.assertNoRequest()
+            controller.watchReply(target, "external")
+            controller.watchReply(target, "external")
+            runCurrent()
+            val watch = wire.take("message.watch")
+            assertEquals("s1", watch.str("sessionId"))
+            assertEquals("external", watch.str("replyWatchId"))
+            assertEquals(payload, watch.obj("replyPush"))
+            assertTrue(controller.state.value.requestingWatch)
+            wire.assertNoRequest()
+            wire.reply(watch, "message.watched")
+            runCurrent()
+            assertEquals("", controller.state.value.replyWatchId)
+            assertFalse(controller.canWatchReply(target, "external"))
+            wire.emit("execution.completed")
+            wire.emit("message.accepted", "turnRequestId" to "web", "replyWatchId" to "next")
+            runCurrent()
+            assertEquals("next", controller.state.value.replyWatchId)
+            controller.watchReply(target, "next")
+            runCurrent()
+            wire.reply(wire.take("message.watch"), "request.failed", "error" to "Not available")
+            runCurrent()
+            assertFalse(controller.state.value.requestingWatch)
+            assertEquals("next", controller.state.value.replyWatchId)
+            assertTrue(controller.canWatchReply(target, "next"))
+            controller.clearError()
+            wire.emit("execution.cancelled")
+            runCurrent()
+            assertEquals("", controller.state.value.replyWatchId)
+            val own = firstMessage(controller, wire)
+            wire.reply(own, "message.accepted", "session" to session("s1"), "replyWatchId" to "own")
+            runCurrent()
+            assertEquals("", controller.state.value.replyWatchId)
+            assertFalse(controller.canWatchReply(target, "own"))
+        }
+    }
+
+    @Test
     fun replyNotificationOnlyTargetsTheSendingProfileAndAcceptedConversation() = runTest {
         val storage = MemoryStorage()
         val payload = obj("reference" to "1".repeat(64), "delivery" to "a".repeat(64))
         var bound: ReplyTarget? = null
+        var observed: Triple<ReplyTarget, String, Boolean>? = null
         var profilesAdded = 0
         storage.push = object : ReplyPush {
             override fun profileAdded() { profilesAdded++ }
+            override fun observe(target: ReplyTarget, title: String, visible: Boolean) {
+                observed = Triple(target, title, visible)
+            }
             override fun prepare(target: ReplyTarget) = payload
             override fun bind(reference: String, target: ReplyTarget) {
                 assertEquals(payload.str("reference"), reference)
@@ -118,13 +186,26 @@ class MobileControllerTest {
             runCurrent()
             val target = ReplyTarget("wss://daemon.test/sos", "first")
             assertEquals(target, bound)
+            controller.discussionVisible(false)
+            wire.emit("session.renamed", "sessionId" to "first", "title" to "Android alerts")
+            runCurrent()
+            assertEquals(Triple(target, "Android alerts", false), observed)
+            controller.discussionVisible(true)
+            assertEquals(Triple(target, "Android alerts", true), observed)
             assertTrue(controller.viewing(target))
             assertFalse(controller.viewing(target.copy(endpoint = "other")))
             controller.foreground(false)
             assertFalse(controller.viewing(target))
             controller.foreground(true)
+            controller.discussionVisible(false)
             connectSession(controller, wire)
             assertFalse(controller.viewing(target))
+            val second = target.copy(session = "s1")
+            assertEquals(second, observed?.first)
+            assertEquals(false, observed?.third)
+            controller.discussionVisible(true)
+            assertEquals(second, observed?.first)
+            assertEquals(true, observed?.third)
             controller.openReply(target)
             runCurrent()
             assertEquals("first", wire.take("session.attach").str("sessionId"))

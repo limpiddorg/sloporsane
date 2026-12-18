@@ -4,6 +4,7 @@ package org.limpidd.sos.mobile
 
 import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.logo_white
+import org.limpidd.sos.mobile.resources.session_anchor
 import org.jetbrains.compose.resources.painterResource
 
 import androidx.compose.animation.Crossfade
@@ -61,6 +62,25 @@ import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlin.math.roundToInt
+
+@Composable
+private fun ReplyWatchAnchor(state: MobileState, controller: MobileController, active: Boolean, modifier: Modifier) {
+    val turn = state.replyWatchId
+    if (turn.isBlank() || state.sessionId.isBlank() || state.work != Work.RUNNING || !state.connected ||
+        state.archive || state.implementationView || state.restoring) return
+    val target = ReplyTarget(state.endpoint, state.sessionId)
+    val available by remember(target, turn, state.requestingWatch) {
+        derivedStateOf { controller.canWatchReply(target, turn) }
+    }
+    if (!available) return
+    var confirm by remember(target, turn) { mutableStateOf(false) }
+    IconButton(onClick = { confirm = true }, enabled = !state.requestingWatch && !state.historyBusy,
+        modifier = modifier.semantics { contentDescription = "Notify me when it’s done" }) {
+        AnimatedSignal(Res.drawable.session_anchor, Sand, Modifier.size(32.dp), active && !confirm)
+    }
+    if (confirm) Confirm("Notify me when it’s done?", "Get a notification on this phone for the current reply only.",
+        "Notify me", { confirm = false }) { controller.watchReply(target, turn) }
+}
 
 @Composable
 internal fun DiscussionScreen(
@@ -323,6 +343,7 @@ internal fun DiscussionScreen(
             Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(menuHeight).background(menuFade)
                 .padding(start = 6.dp, top = 4.dp)) {
                 ConversationMenu(onSessions)
+                ReplyWatchAnchor(state, controller, animateWaves, Modifier.align(Alignment.TopEnd).padding(end = 6.dp))
                 if (state.historyBusy && !state.restoring) {
                     var showBuoy by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) { kotlinx.coroutines.delay(300); showBuoy = true }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -47,13 +48,13 @@ func TestProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { db.Close() })
-		return relay{db, func(_ context.Context, token string, data map[string]string) bool {
+		return relay{db, func(_ context.Context, token string, data map[string]string) sendResult {
 			if data["nonce"] == nonce && hexID.MatchString(data["challenge"]) && len(data) == 2 {
 				code = data["challenge"]
-				return true
+				return accepted
 			}
 			sent = append(sent, token+data["reference"])
-			return true
+			return accepted
 		}}
 	}
 	s := open()
@@ -112,9 +113,9 @@ func TestChallengeExpiryAndBudget(t *testing.T) {
 	}
 	defer db.Close()
 	var code string
-	h := relay{db, func(_ context.Context, _ string, data map[string]string) bool {
+	h := relay{db, func(_ context.Context, _ string, data map[string]string) sendResult {
 		code = data["challenge"]
-		return true
+		return accepted
 	}}.routes()
 	const path = "/v1/registrations"
 	for range 5 {
@@ -135,11 +136,14 @@ func TestRateAndRetry(t *testing.T) {
 	}
 	defer db.Close()
 	calls := 0
-	h := relay{db, func(context.Context, string, map[string]string) bool {
+	h := relay{db, func(context.Context, string, map[string]string) sendResult {
 		calls++
-		return calls != 1
+		if calls == 1 {
+			return failed
+		}
+		return accepted
 	}}.routes()
-	if _, err := db.Exec(`INSERT INTO registrations VALUES (?, ?, 'phone')`, digest(delivery), digest(management)); err != nil {
+	if _, err := db.Exec(`INSERT INTO registrations VALUES (?, ?, 'phone', unixepoch())`, digest(delivery), digest(management)); err != nil {
 		t.Fatal(err)
 	}
 	check(t, h, "POST", "/v1/notify", delivery, notify, 502)
@@ -173,7 +177,103 @@ func TestFCMDataOnly(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	if !fcmSender(upstream.Client(), upstream.URL)(t.Context(), "phone", map[string]string{"reference": reference}) {
+	if fcmSender(upstream.Client(), upstream.URL)(t.Context(), "phone", map[string]string{"reference": reference}) != accepted {
 		t.Fatal("expected FCM success")
+	}
+}
+
+func TestMigrationAndCleanup(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "db")
+	db, err := sql.Open("sqlite3", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE TABLE registrations (delivery BLOB PRIMARY KEY, management BLOB UNIQUE NOT NULL, token TEXT NOT NULL)`)
+	exec(`INSERT INTO registrations VALUES (?, ?, 'phone')`, digest(delivery), digest(management))
+	reopen := func() http.Handler {
+		db.Close()
+		db, err = openStore(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return relay{db, func(context.Context, string, map[string]string) sendResult { return accepted }}.routes()
+	}
+	h := reopen()
+	defer func() { db.Close() }()
+	assertCounts := func(registrations, attempts, challenges int) {
+		t.Helper()
+		for table, want := range map[string]int{"registrations": registrations, "attempts": attempts, "challenges": challenges} {
+			var got int
+			if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&got); err != nil || got != want {
+				t.Fatalf("%s: got %d, want %d: %v", table, got, want, err)
+			}
+		}
+	}
+	assertCounts(1, 0, 0)
+	const path = "/v1/registrations"
+	exec(`UPDATE registrations SET last_seen = unixepoch() - 90 * 86400`)
+	check(t, h, "POST", path, management, register, 204)
+	check(t, h, "POST", "/v1/notify", delivery, notify, 204)
+	change := strings.Replace(register, "phone", "fresh", 1)
+	check(t, h, "POST", path, management, change, 202)
+	if err := cleanup(db); err != nil {
+		t.Fatal(err)
+	}
+	assertCounts(1, 1, 1)
+	exec(`UPDATE attempts SET created = unixepoch() - 86400`)
+	exec(`UPDATE challenges SET created = unixepoch() - 60`)
+	if err := cleanup(db); err != nil {
+		t.Fatal(err)
+	}
+	assertCounts(1, 0, 0)
+	exec(`UPDATE registrations SET last_seen = unixepoch() - 90 * 86400`)
+	check(t, h, "POST", "/v1/notify", delivery, notify, 204)
+	check(t, h, "POST", path, management, change, 202)
+	h = reopen()
+	assertCounts(0, 0, 1)
+	check(t, h, "POST", path, management, register, 401)
+}
+
+func TestFCMTokenRemoval(t *testing.T) {
+	const body = `{"error":{"details":[{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"UNREGISTERED"}]}}`
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   int
+	}{
+		{404, body, 1},
+		{503, body, 3},
+		{404, `{"error":{"message":"UNREGISTERED"}}`, 3},
+		{404, strings.Replace(body, "FcmError", "Other", 1), 3},
+		{404, strings.Replace(body, "UNREGISTERED", "INVALID_ARGUMENT", 1), 3},
+		{404, body + "!", 3},
+	} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			fmt.Fprint(w, tc.body)
+		}))
+		defer upstream.Close()
+		db, err := openStore(filepath.Join(t.TempDir(), "db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Exec(`INSERT INTO registrations VALUES (?, ?, 'phone', unixepoch()),
+			('d2','m2','phone',unixepoch()), ('d3','m3','other',unixepoch())`, digest(delivery), digest(management)); err != nil {
+			t.Fatal(err)
+		}
+		h := relay{db, fcmSender(upstream.Client(), upstream.URL)}.routes()
+		check(t, h, "POST", "/v1/notify", delivery, notify, 502)
+		var count int
+		var other bool
+		if err := db.QueryRow(`SELECT count(*), max(token = 'other') FROM registrations`).Scan(&count, &other); err != nil || count != tc.want || !other {
+			t.Fatalf("FCM %d %s: got %d registrations, want %d including other: %v", tc.status, tc.body, count, tc.want, err)
+		}
 	}
 }

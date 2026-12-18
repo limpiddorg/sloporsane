@@ -527,6 +527,14 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         co_await checkImageInput(request.hasImages);
         co_return json{{"type", "message.checked"}, {"requestId", request.requestId}};
     }
+    if (request.type == "message.watch") {
+        if (!peer->isRemote() || !request.replyPush) throw std::invalid_argument("Invalid reply push request");
+        if (!session || !session->isExecuting() || session->getInfo().id != request.sessionId ||
+            replyWatch.id.empty() || request.replyWatchId != replyWatch.id)
+            throw std::logic_error("This turn is no longer available for notifications");
+        replyWatch.subscribe(*request.replyPush);
+        co_return json{{"type", "message.watched"}, {"requestId", request.requestId}};
+    }
     if (request.type == "message.queue" || request.type == "message.unqueue") {
         const bool sameTurn = !request.afterRequestId.empty() && request.afterRequestId == turnRequestId;
         if (!session || (request.sessionId.empty() && !sameTurn) ||
@@ -680,7 +688,7 @@ void Integration::detachSession() {
     if (session) registry.scheduleExpiry((discussion ? discussion : session)->getInfo());
     temporaryDraft = false;
     queuedMessage.reset();
-    turnReplyPush.reset();
+    replyWatch = {};
     turnRequestId.clear();
     turnCompleted = false;
     attachment.reset();
@@ -908,7 +916,10 @@ asio::awaitable<void> Integration::sendAttachedHistory(const IntegrationRequest&
     nlohmann::json live;
     if (restoreLive) {
         live = {{"executing", session->isExecuting()}, {"permission", pendingPermission}, {"question", pendingQuestion}};
-        if (session->isExecuting()) live["turnRequestId"] = turnRequestId;
+        if (session->isExecuting()) {
+            live["turnRequestId"] = turnRequestId;
+            if (!replyWatch.id.empty()) live["replyWatchId"] = replyWatch.id;
+        }
         if (implementationRun && runSessionId == session->getInfo().id && implementationRun->exists())
             live["implementation"] = implementationRun->view(implementationSummaries());
     }
@@ -1416,10 +1427,12 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     // A queued message already reserved its window at submission, not at automatic dispatch.
     if (request.queuedRoot.empty()) registry.recordSend((discussion ? discussion : session)->getInfo().id, request.remoteSource);
     turnRequestId = request.requestId;
-    turnReplyPush = request.replyPush;
+    replyWatch = request.saneRequest || request.implementationRequest ? ReplyWatch{} : ReplyWatch::start(request.replyPush);
     turnCompleted = false;
-    co_return nlohmann::json{{"type", created ? "session.created" : "message.accepted"},
+    nlohmann::json accepted{{"type", created ? "session.created" : "message.accepted"},
         {"requestId", request.requestId}, {"session", session->getInfo()}};
+    if (!replyWatch.id.empty()) accepted["replyWatchId"] = replyWatch.id;
+    co_return accepted;
 }
 
 void Integration::startReader() {
@@ -1591,13 +1604,14 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         close();
     }
     if (event.isTerminal()) {
-        auto push = std::exchange(turnReplyPush, std::nullopt);
+        auto watch = std::exchange(replyWatch, {});
         turnCompleted = event.type == AgentEventType::EXECUTION_COMPLETED;
         pendingQuestion = nullptr;
         if (event.type == AgentEventType::EXECUTION_COMPLETED)
             if (auto plan = session->latestImplementationPlan()) reply["messages"].push_back(*plan);
         co_await session->finishExecution();
-        if (push && turnCompleted && !closing) notifyReply(std::move(*push));
+        if (turnCompleted && !closing)
+            for (auto& push : watch.subscribers) notifyReply(std::move(push));
         co_await finishImplementationStep(event);
         co_await finishAutoPlan(event);
         if (selectedMode) permissions->setMode(*selectedMode);
@@ -1771,7 +1785,7 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
 
 asio::awaitable<void> Integration::sendTo(std::shared_ptr<IntegrationPeer> destination, nlohmann::json reply) {
     if (destination->owner.lock().get() != this) co_return;
-    if (reply["type"] != "sessions.changed") reply["info"] = runtimeInfo(destination);
+    if (reply["type"] != "sessions.changed" && reply["type"] != "message.watched") reply["info"] = runtimeInfo(destination);
     if (reply["type"] == "implementation.diff" || reply["type"] == "implementation.version") {
         // Check the final envelope, including JSON escaping and the Unix newline.
         // An unavailable detail is a read error, not a transport failure.

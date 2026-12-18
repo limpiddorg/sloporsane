@@ -1598,7 +1598,28 @@ these fields in memory only, never in model input, history, logs, events, queue
 snapshots or restored drafts. Replacing or recalling a queued message discards
 its notification; dispatch binds it to its own turn, even after disconnection.
 
-On that turn's `execution.completed` only, the daemon asynchronously POSTs
+An authenticated WebSocket client attached to an ordinary running chat turn can
+also subscribe after acceptance, even if a web or terminal client sent it.
+`session.created` and `message.accepted` (including observer copies) carry an
+optional top-level `replyWatchId`. Attaching during that same turn returns it in
+`session.attached.live.replyWatchId`. This opaque random ID identifies one turn,
+not the sender's reusable `requestId`. If absent, do not subscribe. Synthetic
+planning requests, construction and idle sessions do not advertise a watch.
+
+```json
+{"type":"message.watch","requestId":"watch-1","sessionId":"<attached-session>","replyWatchId":"<current-watch>","replyPush":{"delivery":"<64-lowercase-hex>","reference":"<64-lowercase-hex>"}}
+{"type":"message.watched","requestId":"watch-1"}
+```
+
+The acknowledgement is private and contains only `type` and `requestId`.
+Watching does not reserve the send window or require it to be free. A turn accepts
+up to four distinct deliveries, including the sender's. Repeating a delivery is
+idempotent and keeps its first reference. Local, malformed, stale, wrong-session
+and excess subscriptions return `request.failed`. Accepted subscriptions survive
+disconnection but expire at the end of the turn, never carrying over to a queued
+follow-up. Neither the watch ID nor subscriptions persist across daemon restarts.
+
+On that turn's `execution.completed` only, the daemon asynchronously POSTs once per subscriber
 `{"reference":"<reference>"}` as JSON to `https://push.limpidd.com/v1/notify`
 with `Authorization: Bearer <delivery>`. Delivery is best effort, without redirects
 or retries, bounded to four concurrent requests and five seconds per request.
@@ -2340,8 +2361,9 @@ not add the aggregate again.
 
 ### Model and context
 
-Every daemon message (including `daemon.ready`, replies and notifications) includes
-an `info` object. Before attachment, it describes the defaults with unknown context.
+Daemon messages (including `daemon.ready`, replies and notifications) generally include
+an `info` object. `sessions.changed` and `message.watched` omit it.
+Before attachment, it describes the defaults with unknown context.
 Once attached, it describes the session. Example values:
 
 ```json

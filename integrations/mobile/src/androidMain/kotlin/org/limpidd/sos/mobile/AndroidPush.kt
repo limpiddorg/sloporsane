@@ -53,17 +53,27 @@ internal object PushVerification {
         if (validToken(challenge)) pending[nonce]?.complete(challenge)
     }
 
-    suspend fun register(keys: Record, token: String, create: Boolean, post: (Record) -> Int) {
+    suspend fun sync(existing: Record?, token: String, post: (Record) -> Int): Record? {
+        if (existing != null && register(existing, token, false, post)) return null
+        val fresh = obj("delivery" to randomKey(), "management" to randomKey())
+        register(fresh, token, true, post)
+        return fresh
+    }
+
+    // Only a missing registration can trigger a fresh enrollment. Never reuse a revoked grant.
+    suspend fun register(keys: Record, token: String, create: Boolean, post: (Record) -> Int): Boolean {
         val nonce = randomKey()
         val body = JsonObject(keys + obj("token" to token, "nonce" to nonce, "create" to create))
         val reply = CompletableDeferred<String>()
         pending[nonce] = reply
         try {
             val status = post(body)
-            if (!create && status == 204) return
+            if (!create && status == 204) return true
+            if (!create && status == 401) return false
             check(status == 202)
             val proof = withTimeoutOrNull(30_000) { reply.await() } ?: error("Verification timed out")
             check(post(JsonObject(body + obj("proof" to proof))) == 204)
+            return true
         } finally {
             pending.remove(nonce)
         }
@@ -81,6 +91,23 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
         manager.areNotificationsEnabled(), manager.getNotificationChannel(ReplyChannel)?.let { it.importance != NotificationManager.IMPORTANCE_NONE })
 
     fun allowed() = configured() && permission() == ReplyPermission.On
+
+    // Re-evaluate the open discussion when enrollment completes or Android permissions change.
+    private var registered by mutableStateOf(emptySet<String>())
+
+    override fun canWatch(target: ReplyTarget, turn: String): Boolean {
+        if (target.endpoint !in registered) return false
+        val now = System.currentTimeMillis()
+        return routes.all.keys.none { ref ->
+            val item = route(ref, now)
+            item?.str("turn") == turn && item.str("endpoint") == target.endpoint && item.str("session") == target.session
+        }
+    }
+
+    override fun watched(reference: String, turn: String) {
+        val item = route(reference, System.currentTimeMillis()) ?: return
+        routes.edit().putString(reference, JsonObject(item + obj("turn" to turn)).toString()).apply()
+    }
 
     override fun prepare(target: ReplyTarget): Record? {
         if (!allowed()) return null
@@ -104,6 +131,33 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
         return Json.parseToJsonElement(value).jsonObject.takeIf { it.str("expires").toLong() > now }
     }
 
+    override fun observe(target: ReplyTarget, title: String, visible: Boolean) {
+        val now = System.currentTimeMillis()
+        val editor = routes.edit()
+        var tracked = false
+        for (ref in routes.all.keys) {
+            val item = route(ref, now)
+            if (item == null) { editor.remove(ref); continue }
+            if (item.str("endpoint") != target.endpoint || item.str("session") != target.session) continue
+            tracked = true
+            if (title.isNotBlank() && item.str("title") != title) {
+                editor.putString(ref, JsonObject(item + obj("title" to title.take(200))).toString())
+            }
+        }
+        editor.apply()
+        if (tracked && visible) ReplyNotifications.clear(context, target)
+    }
+
+    fun receive(reference: String, controller: MobileController?) {
+        if (!allowed()) return
+        val target = target(reference) ?: return
+        val item = route(reference, System.currentTimeMillis()) ?: return
+        if (item.flag("received")) return
+        routes.edit().putString(reference, JsonObject(item + obj("received" to true)).toString()).apply()
+        if (controller?.viewing(target) == true) return
+        ReplyNotifications.show(context, target, reference, item.str("title"), item.long("expires") ?: return)
+    }
+
     fun target(reference: String): ReplyTarget? {
         if (!validToken(reference)) return null
         val route = route(reference, System.currentTimeMillis()) ?: return null
@@ -111,9 +165,6 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
         if (keys(endpoint) == null || Endpoints.load(storage).saved.none { it.id == endpoint }) return null
         return ReplyTarget(endpoint, route.str("session"))
     }
-
-    private suspend fun register(keys: Record, token: String, create: Boolean = false) =
-        PushVerification.register(keys, token, create) { request(keys.str("management"), it) }
 
     private fun request(bearer: String, body: Record? = null): Int {
         val request = Request.Builder().url("https://push.limpidd.com/v1/registrations")
@@ -132,9 +183,14 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
             // Permission callbacks, resume, pairing and FCM token rotation can overlap.
             registrationLock.withLock {
                 val profiles = Endpoints.load(storage).saved
+                registered = if (allowed()) profiles.mapNotNull { profile ->
+                    profile.id.takeIf { keys(it) != null }
+                }.toSet() else emptySet()
                 if (profiles.isEmpty()) return@launch
                 if (!allowed()) {
-                    profiles.forEach { runCatching { disable(it.id) } }
+                    withContext(Dispatchers.Main) {
+                        if (!allowed()) profiles.forEach { runCatching { disable(it.id) } }
+                    }
                     return@launch
                 }
                 val current = token ?: runCatching { currentToken() }.getOrNull() ?: return@launch
@@ -145,25 +201,29 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
 
     private suspend fun sync(endpoint: String, token: String) {
         if (!allowed()) return
-        val existing = keys(endpoint)
-        if (existing != null) return register(existing, token)
-        val fresh = obj("delivery" to randomKey(), "management" to randomKey())
-        register(fresh, token, create = true)
+        val fresh = PushVerification.sync(keys(endpoint), token) { request(it.str("management"), it) } ?: return
         // A profile may have been removed while the silent challenge was in flight.
         withContext(Dispatchers.Main) {
             if (allowed() && Endpoints.load(storage).saved.any { it.id == endpoint }) {
                 storage.saveToken("push:$endpoint", fresh.toString())
+                registered = registered + endpoint
             } else background.launch { runCatching { request(fresh.str("management")) } }
         }
     }
 
     override fun disable(endpoint: String) {
+        registered = registered - endpoint
         val keys = keys(endpoint) ?: return
         storage.saveToken("push:$endpoint", null)
         val editor = routes.edit()
-        for (ref in routes.all.keys) if (route(ref, System.currentTimeMillis())?.str("endpoint") == endpoint) {
-            manager.cancel(ref, 1)
-            editor.remove(ref)
+        for (ref in routes.all.keys) {
+            val item = route(ref, System.currentTimeMillis())
+            if (item == null) editor.remove(ref)
+            else if (item.str("endpoint") == endpoint) {
+                manager.cancel(ref, 1) // Legacy per-reference notification.
+                ReplyNotifications.clear(context, ReplyTarget(endpoint, item.str("session")), ref)
+                editor.remove(ref)
+            }
         }
         editor.apply()
         background.launch { runCatching { request(keys.str("management")) } }
@@ -180,7 +240,7 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
             // Android 8–12 have no runtime permission. A refusal starts the channel
             // muted; only Android settings control its importance thereafter.
             val importance = if (!runtimePermission && !accept) NotificationManager.IMPORTANCE_NONE
-                else NotificationManager.IMPORTANCE_DEFAULT
+                else NotificationManager.IMPORTANCE_HIGH
             if (manager.getNotificationChannel(ReplyChannel) == null) {
                 manager.createNotificationChannel(NotificationChannel(ReplyChannel, "Replies", importance))
             }

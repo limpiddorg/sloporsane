@@ -797,6 +797,77 @@ TEST_F(SessionTest, RemoteReplyPushFollowsEachTurnWithoutEnteringHistory) {
     EXPECT_EQ(json(journal.readAll()).dump().find(secret), std::string::npos);
 }
 
+TEST_F(SessionTest, ReplyWatchBindsSubscribersToOneTurnEvenWithReusedRequestId) {
+    std::promise<void> first, second;
+    provider->respond = [one = first.get_future().share(), two = second.get_future().share()](const json&, std::size_t call) {
+        if ((call == 1 ? one : two).wait_for(std::chrono::seconds(3)) != std::future_status::ready)
+            throw std::runtime_error("Missing reply watch request");
+        return reply("done-" + std::to_string(call), "Done");
+    };
+    const std::string original(64, '1'), reference(64, '2'), delivery(64, 'b');
+    std::string sessionId, watchId;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        const auto until = [&](const std::string& type) -> asio::awaitable<json> {
+            for (;;) {
+                auto event = co_await receiveEvent(client);
+                EXPECT_FALSE(event.dump().contains(delivery));
+                EXPECT_FALSE(event.dump().contains(reference));
+                if (event.at("type") == type) co_return event;
+                if (event.at("type") == "request.failed" || event.at("type") == "execution.failed")
+                    throw std::runtime_error("Unexpected failure waiting for " + type);
+            }
+        };
+        co_await until("daemon.ready");
+        co_await client.send({{"type", "message.send"}, {"requestId", "same"}, {"text", "Start"},
+            {"replyPush", {{"delivery", std::string(64, 'a')}, {"reference", original}}}});
+        const auto created = co_await until("session.created");
+        sessionId = created.at("session").at("id");
+        watchId = created.at("replyWatchId");
+        EXPECT_FALSE(watchId.empty());
+        co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
+        EXPECT_EQ((co_await until("session.attached")).at("live").at("replyWatchId"), watchId);
+        json watch{{"type", "message.watch"}, {"requestId", "watch"}, {"sessionId", sessionId}, {"replyWatchId", watchId},
+            {"replyPush", {{"delivery", delivery}, {"reference", reference}}}};
+        for (const std::string field : {"sessionId", "replyWatchId", "replyPush"}) {
+            auto invalid = watch;
+            invalid[field] = field == "sessionId" ? json("other") : json(nullptr);
+            co_await client.send(invalid);
+            EXPECT_EQ((co_await until("request.failed")).at("requestId"), "watch");
+        }
+        const json ack{{"type", "message.watched"}, {"requestId", "watch"}};
+        for (char key : {'b', 'c', 'd', 'a', 'b'}) {
+            watch["replyPush"]["delivery"] = std::string(64, key);
+            co_await client.send(watch);
+            EXPECT_EQ(co_await until("message.watched"), ack);
+        }
+        watch["replyPush"]["delivery"] = std::string(64, 'e');
+        co_await client.send(watch);
+        co_await until("request.failed");
+        EXPECT_TRUE(notifications.empty());
+        first.set_value();
+        co_await until("execution.completed");
+        EXPECT_EQ(notifications.size(), 4u);
+        co_await client.send(watch);
+        co_await until("request.failed");
+        co_await client.send({{"type", "message.send"}, {"requestId", "same"}, {"text", "Next"}});
+        EXPECT_NE((co_await until("message.accepted")).at("replyWatchId"), watchId);
+        co_await client.send(watch);
+        co_await until("request.failed");
+        second.set_value();
+        co_await until("execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, {}, {}, true);
+    ASSERT_EQ(notifications.size(), 4u);
+    EXPECT_EQ(notifications.front().reference, original);
+    EXPECT_EQ(notifications[1].delivery, delivery);
+    EXPECT_EQ(notifications[1].reference, reference);
+    SessionJournal journal(directory / "sessions" / sessionId);
+    for (const auto& field : {delivery, reference, watchId}) {
+        EXPECT_FALSE(json(provider->inputs).dump().contains(field));
+        EXPECT_FALSE(json(journal.readAll()).dump().contains(field));
+    }
+}
+
 TEST_F(SessionTest, ReplyPushIgnoresLocalFailedAndCancelledTurns) {
     for (const std::string terminal : {"execution.completed", "execution.failed", "execution.cancelled"}) {
         provider = std::make_shared<ProviderState>();
@@ -809,6 +880,12 @@ TEST_F(SessionTest, ReplyPushIgnoresLocalFailedAndCancelledTurns) {
                 {"replyPush", {{"delivery", std::string(64, 'a')}, {"reference", std::string(64, '0')}}}});
             if (provider->waitForCancellation) {
                 co_await awaitFuture(entered);
+                json created;
+                do { created = co_await receiveEvent(client); } while (created.at("type") != "session.created");
+                co_await client.send({{"type", "message.watch"}, {"requestId", "cancel"}, {"sessionId", created.at("session").at("id")},
+                    {"replyWatchId", created.at("replyWatchId")},
+                    {"replyPush", {{"delivery", std::string(64, 'b')}, {"reference", std::string(64, '1')}}}});
+                while ((co_await receiveEvent(client)).at("type") != "message.watched") {}
                 co_await client.send({{"type", "execution.cancel"}});
             }
             while ((co_await receiveEvent(client)).at("type") != terminal) {}
@@ -882,8 +959,13 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
     const auto webLaunch = fs::canonical(directory) / "web";
     fs::create_directory(webLaunch);
     const auto target = directory / "reattached.txt";
-    provider->respond = [target](const json&, std::size_t call) {
-        if (call == 1) return reply("shared", "One shared answer");
+    std::promise<void> watched;
+    provider->respond = [target, ready = watched.get_future().share()](const json&, std::size_t call) {
+        if (call == 1) {
+            if (ready.wait_for(std::chrono::seconds(2)) != std::future_status::ready)
+                throw std::runtime_error("Remote observer did not subscribe");
+            return reply("shared", "One shared answer");
+        }
         if (call > 2) return reply("finished", "Completed through the new attachment");
         auto response = reply("reattach-permission", "Assistant text between Activity groups");
         auto& output = response.at("output");
@@ -920,8 +1002,13 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
     auto accepted = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
         auto first = co_await server.accept();
         auto second = co_await server.accept();
-        contexts.push_back(std::make_shared<Integration>(io, std::move(first), registry));
-        contexts.push_back(std::make_shared<Integration>(io, std::make_unique<RemoteSessionChannel>(std::move(second)), registry, SessionTitleGenerator{}));
+        const auto add = [&](std::unique_ptr<MessageChannel> channel) {
+            contexts.push_back(std::make_shared<Integration>(io, std::move(channel), registry, SessionTitleGenerator{},
+                Integration::ReasoningEffortsLoader{}, IntegrationHealthSettings{}, nullptr, CompactionService::ProviderFactory{},
+                Integration::BtwProviderFactory{}, nullptr, directory, [this](ReplyPush push) { notifications.push_back(std::move(push)); }));
+        };
+        add(std::make_unique<ConnectionSocket>(std::move(first)));
+        add(std::make_unique<RemoteSessionChannel>(std::move(second)));
         for (const auto& context : contexts) runs.push_back(asio::co_spawn(io, context->run(), asio::use_future));
     }, asio::use_future);
     auto interaction = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
@@ -971,7 +1058,8 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
         co_await remote.send({{"type", "mode.set"}, {"mode", "slop"}, {"requestId", "private"}});
         EXPECT_EQ((co_await receiveEvent(remote)).at("type"), "mode.updated");
         co_await local.send({{"type", "message.send"}, {"requestId", "1"}, {"text", "Shared question"}});
-        for (auto* client : {&local, &remote}) {
+        std::string watchId;
+        for (auto* client : {&remote, &local}) {
             bool accepted = false, user = false, answer = false;
             for (;;) {
                 const auto event = co_await receiveEvent(*client);
@@ -980,8 +1068,18 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
                     accepted = true;
                     EXPECT_EQ(event.at("session").at("mode"), "sane");
                     EXPECT_EQ(event.contains("requestId"), client == &local);
-                    if (client == &remote) EXPECT_EQ(event.at("turnRequestId"), "1");
+                    if (client == &remote) {
+                        EXPECT_EQ(event.at("turnRequestId"), "1");
+                        watchId = event.at("replyWatchId");
+                        co_await remote.send({{"type", "message.watch"}, {"requestId", "watch"}, {"sessionId", id}, {"replyWatchId", watchId},
+                            {"replyPush", {{"delivery", std::string(64, 'b')}, {"reference", std::string(64, '2')}}}});
+                    } else EXPECT_EQ(event.at("replyWatchId"), watchId);
                     EXPECT_EQ(event.at("info").at("send_wait_ms") > 0, client == &remote);
+                }
+                if (event.at("type") == "message.watched") {
+                    EXPECT_EQ(client, &remote);
+                    EXPECT_EQ(event.at("requestId"), "watch");
+                    watched.set_value();
                 }
                 if (event.contains("messages")) {
                     user |= event.at("messages").dump().contains("Shared question");
@@ -993,6 +1091,7 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
             EXPECT_TRUE(accepted && user && answer);
         }
         EXPECT_EQ(provider->inputs.size(), 1u);
+        EXPECT_EQ(notifications.size(), 1u);
         for (const auto* type : {"message.send", "message.queue", "btw.send"}) {
             co_await remote.send({{"type", type}, {"requestId", "1"}, {"sessionId", id}, {"text", "Not yet"}});
             const auto blocked = co_await receiveEvent(remote);
@@ -1004,6 +1103,7 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
         co_await remote.send({{"type", "session.attach"}, {"sessionId", id}});
         const auto refreshed = co_await receiveEvent(remote);
         EXPECT_EQ(refreshed.at("type"), "session.attached");
+        EXPECT_FALSE(refreshed.at("live").contains("replyWatchId"));
         EXPECT_GT(refreshed.at("info").at("send_wait_ms"), 0);
         co_await remote.send({{"type", "session.attach"}, {"sessionId", other}});
         const auto switched = co_await receiveEvent(remote);
@@ -1051,6 +1151,10 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
         if (!restored.contains("live")) co_return;
         EXPECT_TRUE(restored.at("live").at("executing"));
         EXPECT_EQ(restored.at("live").at("permission").at("permissionId"), permission);
+        co_await local.send({{"type", "message.watch"}, {"requestId", "local"}, {"sessionId", other},
+            {"replyWatchId", restored.at("live").at("replyWatchId")},
+            {"replyPush", {{"delivery", std::string(64, 'c')}, {"reference", std::string(64, '3')}}}});
+        EXPECT_EQ((co_await receiveWebEvent(local)).at("type"), "request.failed");
         const auto& messages = restored.at("messages");
         EXPECT_EQ(messages.size(), 4);
         EXPECT_NE(messages.dump().find("Write only after reattachment"), std::string::npos);
@@ -2277,6 +2381,7 @@ TEST_F(SessionTest, ImplementationPlanRequestReturnsFinalPlanOnTheWire) {
             {"implementation_request", true}, {"mode", "sane"}});
         for (;;) {
             const auto event = co_await receiveEvent(client);
+            EXPECT_FALSE(event.contains("replyWatchId"));
             if (event.at("type") != "execution.completed") continue;
             EXPECT_TRUE(event.at("info").at("implementation_plan_ready"));
             EXPECT_TRUE(event.at("messages").is_array());
@@ -4705,6 +4810,7 @@ TEST_F(SessionTest, QuestionChoiceFlowsThroughToolBeforeFinalPlan) {
         bool question = false, completed = false, published = false;
         while (!completed) {
             const auto event = co_await receiveEvent(client);
+            EXPECT_FALSE(event.contains("replyWatchId"));
             if (event.contains("info") && !event.at("info").at("objective_plans").empty()) {
                 EXPECT_TRUE(question);
                 if (event.at("type") != "execution.completed") published = true;
