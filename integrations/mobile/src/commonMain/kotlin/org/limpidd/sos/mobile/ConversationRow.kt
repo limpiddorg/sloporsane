@@ -170,14 +170,14 @@ internal fun TrashIcon() {
 }
 
 @Composable
-internal fun sessionShimmer(active: Boolean): State<Float>? {
+internal fun textShimmer(active: Boolean, durationMs: Int = 3000): State<Float>? {
     if (!active || LocalReducedMotion.current) return null
-    val transition = rememberInfiniteTransition(label = "Working conversations")
-    return transition.animateFloat(-0.5f, 1.5f, infiniteRepeatable(tween(3000, easing = LinearEasing)), label = "Title highlight")
+    val transition = rememberInfiniteTransition(label = "Working text")
+    return transition.animateFloat(-0.5f, 1.5f, infiniteRepeatable(tween(durationMs, easing = LinearEasing)), label = "Text highlight")
 }
 
 // Match the web sidebar's shared 110-degree sweep. Read the clock only while drawing the text.
-private fun Modifier.sessionHighlight(phase: State<Float>?) = if (phase == null) this else
+internal fun Modifier.textHighlight(phase: State<Float>?) = if (phase == null) this else
     graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
         drawContent()
         if (size.width > 0f) {
@@ -220,7 +220,7 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
             if (status.isNotEmpty()) stateDescription = status
         }
             .clickable(enabled = canOpen, onClick = open), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, Modifier.weight(1f).padding(start = 12.dp).sessionHighlight(if (working) shimmer else null),
+            Text(title, Modifier.weight(1f).padding(start = 12.dp).textHighlight(if (working) shimmer else null),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                 color = when { working -> Lagoon; elsewhere -> secondary; else -> MaterialTheme.colorScheme.onSurface })
             IconToggleButton(pinned, { togglePin() }, Modifier.semantics {

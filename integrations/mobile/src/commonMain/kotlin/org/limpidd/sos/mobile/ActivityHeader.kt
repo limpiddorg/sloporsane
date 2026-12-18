@@ -77,7 +77,7 @@ internal fun ActivityHeader(active: Boolean, expanded: Boolean, count: Int, kind
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     TimelineHeader(mode, active, expanded, color, toggle) {
         Muted("Activity")
-        if (active) LoadingBuoy(color)
+        if (active) LoadingBuoy(Lagoon)
         fun markerColor(kind: String) = when (kind) {
             "reasoning" -> Lagoon
             "read" -> Sand

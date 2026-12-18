@@ -74,7 +74,7 @@ private fun ImageViewer(path: String, controller: MobileController, sessionId: S
                 TextButton(onClick = { download.launch(name) }, enabled = image.value != null && !save.busy) { Text("Download") }
                 TextButton(onClick = close) { Text("Close") }
             }
-            if (save.error.isNotEmpty()) Text(save.error)
+            Failure(save.error)
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds(), contentAlignment = Alignment.Center) {
                 val bounds = constraints
                 val transform = rememberTransformableState { zoom, delta, _ ->
@@ -85,8 +85,8 @@ private fun ImageViewer(path: String, controller: MobileController, sessionId: S
                 }
                 val data = image.value
                 when {
-                    image.error.isNotEmpty() -> Text(image.error)
-                    data == null -> CircularProgressIndicator()
+                    image.error.isNotEmpty() -> Failure(image.error)
+                    data == null -> Progress("Loading image…")
                     else -> {
                         val loader = remember {
                             ImageLoader.Builder(context).components {
@@ -103,8 +103,8 @@ private fun ImageViewer(path: String, controller: MobileController, sessionId: S
                             modifier = Modifier.fillMaxSize().transformable(transform).graphicsLayer {
                                 scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y
                             },
-                            loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() } },
-                            error = { Text("Cannot display this image on this device.") })
+                            loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Progress("Loading image…") } },
+                            error = { Failure("Cannot display this image on this device.") })
                     }
                 }
             }

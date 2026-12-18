@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -319,12 +320,31 @@ internal fun ActivityCard(row: ActivityRow, state: MobileState, controller: Mobi
             }
             items.forEachIndexed { index, item -> key(item.str("callId"), index) { ToolItem(importedGroup, item, state, loader) } }
         }
-        if (active) {
-            val status = remember(loaded) {
-                loaded.lastOrNull { it.str("toolName") == "wait" && it.obj("result").isEmpty() }?.obj("arguments")?.str("status").orEmpty().trimEnd('.')
-            }
-            if (status.isNotBlank()) Progress(status)
-        }
+        if (active) remember(loaded) { waitStatus(loaded) }?.let { WaitStatus(it, row.mode) }
+    }
+}
+
+internal fun waitStatus(items: List<Record>): String? {
+    val wait = items.firstOrNull { it.str("toolName") == "wait" && it.obj("result").isEmpty() } ?: return null
+    return wait.obj("arguments").str("status").trim().split(Regex("\\s+")).take(5).joinToString(" ")
+        .trimEnd(' ', '.', '…').ifBlank { "Waiting for process completion" }
+}
+
+@Composable
+private fun WaitStatus(label: String, mode: String) {
+    val phase = textShimmer(active = true, durationMs = 3500)
+    var dots by remember(label, phase) { mutableIntStateOf(if (phase == null) 3 else 1) }
+    if (phase != null) LaunchedEffect(label) {
+        while (true) { delay(500); dots = dots % 3 + 1 }
+    }
+    // Align with Activity, reserving all three dots outside the highlight.
+    Row(Modifier.padding(start = timelineIndent(mode) + 18.dp)) {
+        Muted(label, Modifier.weight(1f, fill = false).alignByBaseline().textHighlight(phase))
+        Text(buildAnnotatedString {
+            append("...")
+            if (dots < 3) addStyle(SpanStyle(color = Color.Transparent), dots, 3)
+        }, Modifier.alignByBaseline().clearAndSetSemantics { }, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -529,7 +549,7 @@ internal fun retryStatus(retry: Record, elapsedSeconds: Long): String {
     val reason = retry.str("error").ifBlank { retry.str("reason") }
     val seconds = (retry.long("seconds") ?: 0) - elapsedSeconds
     val status = if (seconds > 0) "Retrying in ${seconds}s" else "Reconnecting…"
-    return "$reason Retry $attempt$limit · $status".trimStart()
+    return "$reason\nRetry $attempt$limit · $status".trimStart()
 }
 
 @Composable
@@ -543,5 +563,8 @@ internal fun RetryNotice(retry: Record) {
         }
     }
     val status = retryStatus(retry, elapsed)
-    if (status.isNotEmpty()) Progress(status)
+    if (status.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LoadingBuoy(SlopModeColor)
+        Text(status, style = MaterialTheme.typography.bodySmall, color = SlopModeColor, fontWeight = FontWeight.Bold)
+    }
 }

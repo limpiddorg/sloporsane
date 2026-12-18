@@ -639,7 +639,7 @@ internal class MobileController(
                         JsonObject(record + ("subsessions" to summary)) else record
                 })
             }
-            "execution.retry" -> update { it.copy(retry = event.obj("retry")) }
+            "execution.retry" -> update { it.copy(retry = event.activeRetry()) }
             "execution.completed", "execution.failed", "execution.cancelled" -> finishWork(event, kind == "execution.completed")
             "recap.started" -> update { it.copy(work = Work.RECAP) }
             "compaction.started", "compaction.progress" -> {
@@ -705,6 +705,9 @@ internal class MobileController(
         }
     }
 
+    // The daemon sends attempt zero to resume normal progress after recovery.
+    private fun Record.activeRetry() = obj("retry").takeIf { (it.int("attempt") ?: 0) > 0 } ?: emptyRecord
+
     private suspend fun consumeSideThread(event: Record): Boolean {
         val request = event.str("requestId")
         if (event.kind in listOf("btw.accepted", "btw.listed")) return false
@@ -724,7 +727,7 @@ internal class MobileController(
             }
             "btw.retry" -> {
                 val branch = event.str("branchId")
-                s.threads[branch]?.let { thread -> update { it.copy(threads = it.threads + (branch to thread.copy(retry = event.obj("retry")))) } }
+                s.threads[branch]?.let { thread -> update { it.copy(threads = it.threads + (branch to thread.copy(retry = event.activeRetry()))) } }
             }
         }
         return true

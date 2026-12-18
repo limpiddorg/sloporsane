@@ -50,7 +50,7 @@ internal fun SubsessionDrawer(mode: String, summary: Record, read: (Pair<String,
         return "${duration(elapsed)} • $messages " + if (messages == 1) "message" else "messages"
     }
     TimelineHeader(mode, active, expanded, color, { expanded = !expanded }) {
-        if (active) LoadingBuoy(color)
+        if (active) LoadingBuoy(Lagoon)
         val count = if (items.size == 1) "1 subsession" else "${items.size} subsessions"
         Muted("$count • ${metrics(summary)}")
     }

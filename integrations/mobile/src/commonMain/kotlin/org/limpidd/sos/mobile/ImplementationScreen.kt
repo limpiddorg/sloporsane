@@ -186,12 +186,14 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
             if (!online) Muted("Waiting for the daemon. The workspace below is read only until reattached.")
             Failure(action.error)
             Failure(live.str("error").takeUnless { archived }.orEmpty())
+            if (!archived && state.retry.isNotEmpty()) RetryNotice(state.retry)
         }
         when {
             autoPlan -> Panel {
                 Section("Implementation plan")
-                if (state.busy || action.busy) Progress("Generating implementation plan…")
-                else {
+                if (state.busy || action.busy) {
+                    if (state.retry.isEmpty()) Progress("Generating implementation plan…", Lagoon)
+                } else {
                     Failure(state.info.str("auto_plan_error").ifBlank { "Automatic planning is paused." })
                     val pace = state.info.str("auto_plan_pace")
                     Button(onClick = { request("implementation.auto_plan", "pace" to pace) }, enabled = online && pace in setOf("step_by_step", "everything")) { Text("Retry auto plan") }
@@ -360,7 +362,7 @@ private fun StepContent(plan: Record, built: Record, selected: Int, active: Bool
     val def = definitions.getOrNull(selected)
     Panel {
         Section(def?.str("title") ?: if (selected == TechnicalValidation) "Validating the step" else plan.str("title"))
-        if (revising || built.flag("preparing")) Progress("Preparing…")
+        if ((revising || built.flag("preparing")) && state.retry.isEmpty()) Progress("Preparing…", Lagoon)
         if (selected == StepSummary) {
             val correction = built.str("correction_request")
             Markdown(correction.ifBlank { whole.str("explanation").ifBlank { plan.str("objective") } })
@@ -387,17 +389,20 @@ private fun StepContent(plan: Record, built: Record, selected: Int, active: Bool
     }
 }
 
+private val TimelineRow?.showsProgress get() = this is ActivityRow || compactionStarted || checkpoint
+
 @Composable
 private fun EvidenceActivity(item: Record, active: Boolean, state: MobileState, controller: MobileController) {
     val rows = remember(item) { project(item.items("activity")) }
     val last = rows.lastOrNull()
+    val working = active && state.retry.isEmpty()
     Column {
         for ((index, row) in rows.withIndex()) key(row.key) {
             TimelineGap(rows.getOrNull(index - 1), row)
-            EvidenceRow(row, active && row === last, state, controller, state.compactionAttempt)
+            EvidenceRow(row, working && row === last, state, controller, state.compactionAttempt)
         }
     }
-    if (active && last !is ActivityRow && !last.compactionStarted && !last.checkpoint) Progress("Working…")
+    if (working && !last.showsProgress) Progress("Working…", Lagoon)
 }
 
 @Composable
@@ -431,6 +436,7 @@ private fun ReviewConversation(state: MobileState, controller: MobileController,
     val thread = state.threads[branch]
     val ready = enabled && !running && !send.busy && (branch.isEmpty() || thread != null)
     val rows = remember(thread?.messages) { project(thread?.messages.orEmpty()) }
+    val live = thread?.branch?.str("status") == "running" && thread.retry.isEmpty()
     val list = rememberLazyListState()
     FollowLatest(list, true, rows.lastOrNull()?.key, rows.size)
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -450,11 +456,11 @@ private fun ReviewConversation(state: MobileState, controller: MobileController,
                     }
                     itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
                         TimelineGap(rows.getOrNull(index - 1), row)
-                        EvidenceRow(row, thread?.branch?.str("status") == "running" && index == rows.lastIndex, state, controller)
+                        EvidenceRow(row, live && index == rows.lastIndex, state, controller)
                     }
                 }
                 if (thread?.retry?.isNotEmpty() == true) RetryNotice(thread.retry)
-                else if (running && !rows.lastOrNull().compactionStarted) Progress("Reviewing…")
+                else if (running && !(live && rows.lastOrNull().showsProgress)) Progress("Reviewing…", Lagoon)
                 Failure(thread?.branch?.str("error").orEmpty())
                 Failure(send.error)
                 val dictation = if (enabled) rememberDictation(state, controller, current, input, target) { value, commands ->
@@ -504,7 +510,7 @@ private fun ReviewConversation(state: MobileState, controller: MobileController,
 @Composable
 private fun ReadReviewThread(thread: SideThread, state: MobileState, controller: MobileController) {
     val rows = remember(thread.messages) { project(thread.messages) }
-    val running = thread.branch.str("status") == "running"
+    val running = thread.branch.str("status") == "running" && thread.retry.isEmpty()
     Column {
         for ((index, row) in rows.withIndex()) key(row.key) {
             TimelineGap(rows.getOrNull(index - 1), row)

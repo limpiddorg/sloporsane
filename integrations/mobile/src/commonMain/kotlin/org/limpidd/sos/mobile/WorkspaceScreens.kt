@@ -268,7 +268,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         val endpointUrl = state.endpoint
         val activity = state.sessionActivity
         val busy = state.busy
-        val shimmer = sessionShimmer(open && state.connected && (busy || activity.values.any {
+        val shimmer = textShimmer(open && state.connected && (busy || activity.values.any {
             it is Record && it.flag("working") && it.str("waitingFor").isEmpty()
         }))
         val changing = saving || state.historyBusy

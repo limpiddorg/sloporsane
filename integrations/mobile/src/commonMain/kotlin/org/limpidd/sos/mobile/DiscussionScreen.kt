@@ -88,7 +88,7 @@ internal fun DiscussionScreen(
     val running = state.latest && !state.archive && (state.work == Work.RUNNING || outgoing != null)
     val liveCompaction = state.latest && !state.archive && state.connected && !state.restoring && state.compacting
     val prompt = state.bashPrompt
-    val generating = running && !liveCompaction && prompt == null
+    val generating = running && !liveCompaction && prompt == null && state.retry.isEmpty()
     val turnStart = remember(state.sessionId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
@@ -331,7 +331,11 @@ internal fun DiscussionScreen(
         }
         if (prompt == null && !state.archive && !state.compacting && (state.retry.isNotEmpty() || state.busy && !generating)) {
             Box(Modifier.widthIn(max = 832.dp).padding(horizontal = 16.dp, vertical = 4.dp)) {
-                if (state.retry.isNotEmpty()) RetryNotice(state.retry) else ChatStatus(state.work.label)
+                when {
+                    state.retry.isNotEmpty() -> RetryNotice(state.retry)
+                    state.work == Work.SENDING || state.work == Work.CANCELLING -> ChatStatus(state.work.label)
+                    else -> Progress(state.work.label, Lagoon)
+                }
             }
         }
         // Keep the wave layer visible, but never let scrolling messages show through below the fade.

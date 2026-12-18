@@ -63,7 +63,7 @@ internal fun SideConversationScreen(state: MobileState, controller: MobileContro
             items(rows, key = { it.key }) { row -> if (row is MessageRow) MessageCard(row) }
         }
         if (selected?.retry?.isNotEmpty() == true) RetryNotice(selected.retry)
-        else if (running) Progress("Answering side question…")
+        else if (running) Progress("Answering side question…", Lagoon)
         if (!available) Muted("Open a live conversation with at least one message to use side conversations.")
         Field("Side question", text, { drafts[id] = it }, lines = 2)
         Button(onClick = {
