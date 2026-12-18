@@ -1322,12 +1322,29 @@ or `request.failed`). The command never appends a conversation message.
 
 | `action` | Input | Result |
 | --- | --- | --- |
-| `list` | none | Current `branch`, suggested `target`, `entries` (`id`, `version`, `title`) and optional `resume` (entry plus `base`) for the last updated walkthrough on this branch |
-| `history` | Optional `query` (literal message search or commit hash); `offset` and previous `head` as `base` for more results | Up to 30 reachable `commits` (`hash`, `date`, `subject`), `head`, `more` |
+| `list` | none | Current `branch`, suggested `target`, `entries` (`id`, `version`, `title`, `readOnly`) and optional `resume` (entry plus `base`) for the last compatible walkthrough on this branch |
+| `list` | `scope: "range"` | `repository`, `branch`, optional `tip` and default `start` commits, `entries` in reverse creation order (`id`, `version`, `scope`, `base`, `head`, `created`, `compatible`) |
+| `history` | Optional `query` (literal message search or commit hash), `after` to restrict to strict descendants; `offset` and previous `head` as `base` for more results | Up to 30 reachable `commits` (`hash`, `date`, `subject`), `head`, `more` |
 | `preview` | Same range as `generate`, or `id` and latest `version` as for `update` | `preview` with `base`, `subject`, cumulative `commits`, `files`, `added`, `removed`, `unchanged` and `confirmation` |
 | `generate` | `scope`: `branch` with target `base`, `since` with starting `base`, or `local` | `document` at version 1 |
 | `open` | numeric `id`, optional numeric `version` (latest by default) | Saved `document`, without calling the provider |
 | `update` | numeric `id`, latest `version`, optional confirmed starting commit `base` | New `document`, or the existing one with `unchanged: true` |
+
+The web and TUI pickers use two additional scopes for `preview` and `generate`:
+`range` takes an exclusive `base` and inclusive `end` (defaults to HEAD),
+both reachable commits in ancestry order. It reads committed trees only.
+`snapshot` compares HEAD to eligible local edits and cannot be updated.
+To extend a `compatible` entry, use `preview` then `update` with `scope: "range"`,
+`id`, `version` and `end`. Only the latest version on the current named branch
+can be extended, keeping its base and advancing its end along the current history.
+These scopes require `confirmation` on creation/update. Their preview includes
+`head` (checkout), `branch`, `base`, `end`, `graph` (`target` or empty and up
+to five `points` with `gap` counting preceding hidden commits), `commits`,
+`files`, `unchanged` and private `conversations` (`title`, `date`, `activities`).
+Counts and context cover only the new delta on update. An oversized range
+returns the editable graph and `error` without a confirmation. `created` and
+conversation `date` are Unix seconds (generation and last matched activity,
+respectively); zero means unknown. Old documents are listed as `legacy`.
 
 `history` and `preview` do not invoke a provider or save a revision. Repeat the
 preview request with `action` changed to `generate` or `update` and echo its
@@ -1337,7 +1354,7 @@ commit after a history change. Detached HEAD has no automatic suggestion.
 
 The repository key is the canonical common Git directory. Linked worktrees
 share versions; separate clones do not. `document` contains `id`, `version`,
-`branch`, `head`, `base`, snapshot `tree`, `files` (path to patch), `truncated`
+`branch`, `head` (selected end), `base`, snapshot `tree`, `scope`, `created`, `files` (path to patch), `truncated`
 and `content` (title, overview, how, blocks, insights, decisions). Treat these
 as untrusted data. Render with the client's bundled reader, not remote scripts.
 PNG and JPEG previews are embedded from the snapshot with a combined 512 KiB
@@ -1345,7 +1362,8 @@ budget. The Git comparison limit is 600 KiB. The reader indicates when the
 model saw only a prefix of a diff; the saved full patch is unaffected.
 
 The daemon keeps `walkthrough.sqlite` in the session storage directory and
-pins trees in private snapshot storage. It observes authorized tool mutations,
+pins local trees in private snapshot storage. Committed ranges use Git objects
+for comparisons; the saved reader needs only the captured document. The daemon observes authorized tool mutations,
 including before/after differences for shell commands, independently of undo.
 Generation sends the selected provider the changes, bounded code excerpts and
 matching request context across sessions, not the current chat history. Broken

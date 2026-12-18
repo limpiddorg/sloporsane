@@ -428,10 +428,32 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 ## Walkthrough
 
 - `/walkthrough` starts at the active Git repository, not at a conversation.
-  Current branch uses the merge base with the target; Since commit uses a
+- On web and in the TUI, Commit range covers committed changes only, after the starting
+  commit through the selected end. Default to the branch split through HEAD,
+  or the latest commit on the default branch. A root commit has no earlier
+  starting point. On web, show the branch name above the colored line, keep both
+  selected endpoints visible, and group intervening commits on long ranges.
+  The graph and searchable selectors control the same preview. The TUI uses
+  the selectors without the graph. Preserve the hash and date when ellipsizing
+  a long subject and show the subject on hover on web.
+- Offer Update walkthrough first only for the latest saved revision of each
+  committed range on this branch whose end strictly precedes HEAD in Git
+  history. Preserve its start. The new end must descend from the saved end.
+  Uncommitted changes creates an independent, non-updatable local snapshot.
+- Preview new commit, file and matched activity counts plus conversation
+  titles, dates and counts. Updates count only the extension. Never embed
+  this private list in the reader. Saved walkthroughs shows one row per
+  generation, newest first, with its exact range and generation date. Use the
+  branch or update icon on web and identify updates in text in the TUI.
+  Open the selected immutable version. In the TUI, Enter on a saved row opens
+  it directly in the system browser without a second prompt or a model call.
+  Do not infer missing dates or committed-only ranges for older snapshots.
+- Mobile retains the original selectors. Current branch uses the merge base
+  with the target; Since commit uses a
   chosen ancestor; both include local changes. Uncommitted changes compares
-  against HEAD. Existing walkthrough opens saved versions or updates the latest.
-- When the current branch has a saved walkthrough, offer Continue first. Use
+  against HEAD. Existing walkthrough opens saved versions or updates the latest
+  compatible one. Web and TUI ranges and snapshots are read-only on mobile.
+- On mobile, when the current branch has a compatible saved walkthrough, offer Continue first. Use
   the last saved revision on that branch, retaining its original starting commit.
   Continue updates the same document, not a new independent walkthrough.
 - Since commit browses the current history newest first, with more results on

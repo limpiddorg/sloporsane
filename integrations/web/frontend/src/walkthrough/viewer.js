@@ -134,7 +134,8 @@ export function renderWalkthrough(host, documentData) {
     }
   }
   const footer = el(main, 'footer');
-  el(footer, 'span', `Revision ${version} · ${base.slice(0,7)} to ${head.slice(0,7)} + local snapshot`);
+  const end = documentData.scope === 'snapshot' ? 'Local edits' : head.slice(0,7) + (documentData.scope === 'range' ? '' : ' + local snapshot');
+  el(footer, 'span', `Revision ${version} · ${base.slice(0,7)} to ${end}`);
 
   const panel = el(root, 'dialog');
   panel.setAttribute('aria-label','Walkthrough details');

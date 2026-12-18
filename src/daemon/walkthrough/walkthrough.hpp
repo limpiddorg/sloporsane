@@ -11,7 +11,7 @@ struct Request {
     std::int64_t id = 0, version = 0;
     std::string query;
     std::int64_t offset = 0;
-    std::string confirmation;
+    std::string confirmation, end, after;
 };
 
 struct Change {
@@ -22,7 +22,16 @@ MutationObserver observe(const std::filesystem::path& sessions, const SessionInf
 void forget(const std::filesystem::path& sessions, const std::string& session);
 std::string repository(const GitSnapshot& git);
 void initialize(SessionDatabase& db);
-nlohmann::json context(SessionDatabase& db, const std::filesystem::path& sessions, const std::string& repo,
+struct Conversation {
+    std::string title;
+    std::int64_t date = 0;
+    std::set<std::pair<std::string,std::string>> activities;
+};
+struct Context {
+    nlohmann::json requests = nlohmann::json::array();
+    std::map<std::string,Conversation> sources;
+};
+Context context(SessionDatabase& db, const std::filesystem::path& sessions, const std::string& repo,
     const std::vector<Change>& changes);
 
 // The provider is lazy: opening a revision, listing and no-op updates are entirely offline.
