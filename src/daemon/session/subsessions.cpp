@@ -149,7 +149,7 @@ Conversation resumeContext(std::vector<Message> history, const SessionInfo& pare
 }
 
 std::string SessionJournal::subsessionTurn(const std::string& message, std::size_t minimumSource) const {
-    Statement parent(db, "SELECT id FROM messages WHERE role=? AND position>=? AND "
+    Statement parent(db, "SELECT id FROM messages WHERE role=? AND id NOT GLOB 'steer_*' AND position>=? AND "
         "position<=(SELECT position FROM messages WHERE id=?) ORDER BY position DESC LIMIT 1");
     parent.bind(1, static_cast<std::int64_t>(MessageRole::USER));
     parent.bind(2, minimumSource);

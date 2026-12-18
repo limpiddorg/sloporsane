@@ -85,6 +85,7 @@ set(DAEMON_SESSION_SOURCES
     providers/provider_connection.hpp
     providers/provider_connection.cpp
     integration/integration_request.cpp
+    integration/integration_explain.cpp
     providers/provider_connections.hpp
     providers/provider_connections.cpp
     permissions/execution_mode.hpp

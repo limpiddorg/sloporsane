@@ -2,13 +2,14 @@
 
 from time import monotonic
 from rich.text import Text
+from textual.containers import Horizontal, Vertical
 from textual.content import Content
-from textual.widgets import Markdown, Static
+from textual.widgets import Button, Markdown, Static
 from textual.widgets._markdown import MarkdownFence, MarkdownBlock
 
 from .config import MUTED_COLOR
 from .code_colors import highlighted_code
-from .turn_activity import format_duration, reasoning_label
+from .turn_activity import ActivityToggle, format_duration, reasoning_label
 
 
 class GenerationFooter(Static):
@@ -56,6 +57,93 @@ class CodeFence(MarkdownFence):
         return Content.from_rich_text(highlighted_code(code, language=language))
 
 
+class ChangeExplanation(Vertical):
+    """A private, on-demand explanation beside a completed Slop turn's metadata."""
+
+    DEFAULT_CSS = """
+    ChangeExplanation { height: auto; }
+    ChangeExplanation > Horizontal { height: 1; }
+    ChangeExplanation Button { height: 1; width: auto; min-width: 0; padding: 0; border: none; margin-right: 1; }
+    ChangeExplanation ResponseMarkdown { height: auto; padding: 0 0 0 2; margin: 0; }
+    """
+
+    def __init__(self, footer: GenerationFooter):
+        super().__init__()
+        self.footer = footer
+        self.turn_id = footer.metadata["explain_changes"]
+        self.button = Button("Explain changes", classes="explain-changes", compact=True)
+        self.button.FOCUS_ON_CLICK = False
+        self.request_id = None
+        self.spinner = None
+        self.frame = 0
+        self.text = ""
+        self.body = None
+
+    def compose(self):
+        yield Horizontal(self.button, self.footer)
+
+    async def on_button_pressed(self, event: Button.Pressed):
+        event.stop()
+        if self.text:
+            if self.body is None:
+                self.body = ResponseMarkdown(self.text)
+                self.mount(self.body)
+            else:
+                self.body.display = not self.body.display
+            self.button.label = ("▾" if self.body.display else "▸") + " Explain changes"
+            return
+        if self.request_id:
+            return
+        app = self.app
+        if (not app.connected or not app.session_id or app.busy or app.pending_request or app.switch_request
+                or app.history_loads or app.runtime_info.get("implementation_view")
+                or app.runtime_info.get("active_implementation_id") or app.running_explanation):
+            self.notify("Wait until Discussion is idle to explain changes.", severity="warning")
+            return
+        app.request_number += 1
+        self.request_id = f"explain:{app.request_number}"
+        self.session_id = app.session_id
+        app.running_explanation = self
+        self.advance_spinner()
+        self.spinner = self.set_interval(1 / 8, self.advance_spinner)
+        try:
+            await app.client.send({"type": "changes.explain", "requestId": self.request_id,
+                                   "sessionId": self.session_id, "turnId": self.turn_id})
+        except (OSError, ValueError) as error:
+            self.finish({"error": str(error)})
+
+    def advance_spinner(self):
+        if not self.request_id:
+            return
+        frames = ActivityToggle.SPINNER_FRAMES
+        self.button.label = f"▸ Explain changes {frames[self.frame]}"
+        self.frame = (self.frame + 1) % len(frames)
+
+    def stop_loading(self):
+        if self.spinner is not None:
+            self.spinner.stop()
+            self.spinner = None
+            self.request_id = None
+            self.app.running_explanation = None
+
+    def on_unmount(self):
+        self.stop_loading()
+
+    def finish(self, event: dict):
+        if not self.request_id:
+            return
+        self.stop_loading()
+        if not self.is_attached or self.session_id != self.app.session_id:
+            return
+        if (event.get("type") == "changes.explained" and event.get("sessionId") == self.session_id
+                and event.get("turnId") == self.turn_id and isinstance(event.get("text"), str) and event["text"].strip()):
+            self.text = event["text"]
+            self.button.label = "▸ Explain changes"
+        else:
+            self.button.label = "Explain changes"
+            self.notify(event.get("error") or "Could not explain changes. Try again.", severity="error", markup=False)
+
+
 class ResponseMarkdown(Markdown):
     BLOCKS = {**Markdown.BLOCKS, "fence": CodeFence, "code_block": CodeFence}
 
@@ -95,4 +183,9 @@ class ResponseMarkdown(Markdown):
             margin = last.styles.margin
             last.styles.margin = (margin.top, margin.right, 0, margin.left)
             if self.generation is not None and self.external_footer is None and not self.query(GenerationFooter):
-                self.mount(GenerationFooter(self.generation, prefix=self.footer_prefix))
+                footer = GenerationFooter(self.generation, prefix=self.footer_prefix)
+                turn_id = self.generation.get("explain_changes")
+                if isinstance(turn_id, str) and turn_id and self.parent is not None and self.parent.id == "chat":
+                    self.mount(ChangeExplanation(footer))
+                else:
+                    self.mount(footer)

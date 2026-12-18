@@ -37,6 +37,7 @@ struct IntegrationRequest {
     std::string replyWatchId;
     std::optional<ReplyPush> replyPush;
     bool interpretCommands = true;
+    bool retractable = false;
     bool saneRequest = false;
     bool implementationRequest = false;
     std::string implementationPace;
@@ -77,6 +78,7 @@ struct IntegrationRequest {
     bool progressiveSizes = false;
     std::string sizeScan;
     walkthrough::Request walkthrough;
+    std::string explanationTurn;
     std::vector<Image> images;
     bool hasImages = false;
     std::string workspace;
@@ -194,6 +196,15 @@ private:
     void cancelClientOperations();
     void prepareRequest(IntegrationRequest& request);
     std::optional<IntegrationRequest> queuedMessage;
+    struct Retraction {
+        std::weak_ptr<IntegrationPeer> sender;
+        std::chrono::steady_clock::time_point deadline;
+        SessionInfo previous;
+        Session::SentTurn turn;
+    };
+    std::optional<Retraction> retraction;
+    bool retracting = false;
+    asio::awaitable<nlohmann::json> retractMessage(const IntegrationRequest& request);
     std::function<void(ReplyPush)> notifyReply;
     ReplyWatch replyWatch;
     std::string turnRequestId;
@@ -264,6 +275,7 @@ private:
     asio::awaitable<nlohmann::json> compactSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> recapSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleWalkthrough(const IntegrationRequest& request);
+    asio::awaitable<nlohmann::json> explainChanges(const IntegrationRequest& request);
     asio::awaitable<std::optional<CompactionResult>> generateCompaction(const SessionInfo& info, const std::string& requestId);
     SessionInfo makeSessionInfo(const IntegrationRequest& request);
     asio::awaitable<bool> createSession(SessionInfo info, const std::string& text);

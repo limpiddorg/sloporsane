@@ -89,7 +89,7 @@ std::vector<Message> SessionJournal::forkHistory(const std::string& anchor) cons
     user.bind(1, anchor);
     user.bind(2, static_cast<std::int64_t>(MessageRole::USER));
     if (!user.step()) throw std::invalid_argument("Fork target is not an active user message");
-    Statement next(db, "SELECT id,position FROM messages WHERE position>? AND role=? ORDER BY position LIMIT 1");
+    Statement next(db, "SELECT id,position FROM messages WHERE position>? AND role=? AND id NOT GLOB 'steer_*' ORDER BY position LIMIT 1");
     next.bind(1, user.integer(0));
     next.bind(2, static_cast<std::int64_t>(MessageRole::USER));
     auto end = count();
@@ -108,9 +108,11 @@ std::vector<Message> SessionJournal::forkHistory(const std::string& anchor) cons
 }
 
 TurnSnapshot SessionJournal::beginTurn(TurnSnapshot turn) {
-    if (navigationPending()) throw std::runtime_error("Finish the pending /undo or /redo before sending a message");
     SessionDatabase::Transaction transaction(db);
-    db.execute("DELETE FROM undo_turns WHERE undone=1");
+    if (navigationPending()) throw std::runtime_error("Finish the pending /undo or /redo before sending a message");
+    // Hide the previous redo stack (undone=2) until this send can no longer be
+    // withdrawn. Starting another turn or navigating discards it permanently.
+    db.execute("DELETE FROM undo_turns WHERE undone=2; UPDATE undo_turns SET undone=2 WHERE undone=1");
     db.execute("INSERT INTO undo_turns(undone,operation,body) VALUES(0,'','{}')");
     Statement next(db, "SELECT last_insert_rowid()");
     next.step();
@@ -143,16 +145,46 @@ std::optional<TurnSnapshot> SessionJournal::navigationTurn(bool redo) const {
     return Json::parse(query.text(0)).get<TurnSnapshot>();
 }
 
-void SessionJournal::navigate(const TurnSnapshot& turn, const SessionInfo& info) {
-    if (turn.start > count()) throw std::runtime_error("Invalid undo history boundary");
-    SessionDatabase::Transaction transaction(db);
+SessionJournal::ExplainedTurn SessionJournal::explanationSource(const std::string& turnId) const {
+    const std::invalid_argument unavailable("No saved changes for this Slop turn");
+    Statement lookup(db, "SELECT body FROM undo_turns WHERE id=? AND undone=0 AND operation=''");
+    lookup.bind(1, turnId);
+    if (!lookup.step() || navigationPending()) throw unavailable;
+    auto turn = Json::parse(lookup.text(0)).get<TurnSnapshot>();
+    if (turnId != std::to_string(turn.id) || !turn.complete || turn.modeAfter != "slop" ||
+        !turn.root.empty() || !turn.workspaces.empty()) throw unavailable;
+
+    // Skip harness messages and tool payloads. Steering belongs to this request,
+    // but an ordinary user message starts another turn even in untracked history.
+    Statement rows(db, "SELECT position,role,json_extract(summary,'$.metadata.explain_changes'),id FROM messages "
+        "WHERE position>=? AND role IN (?,?) ORDER BY position");
+    rows.bind(1, static_cast<std::int64_t>(turn.start));
+    rows.bind(2, static_cast<int>(MessageRole::USER));
+    rows.bind(3, static_cast<int>(MessageRole::ASSISTANT));
+    auto read = reader({}, false);
+    if (!rows.step() || rows.integer(1) != static_cast<int>(MessageRole::USER)) throw unavailable;
+    auto request = read(rows.integer(0));
+    if (!request.userMetadata || request.userMetadata->mode != "slop") throw unavailable;
+    while (rows.step()) {
+        if (rows.integer(1) == static_cast<int>(MessageRole::USER)) {
+            if (!rows.text(3).starts_with("steer_")) break;
+            const auto steering = read(rows.integer(0));
+            for (const auto& part : steering.content)
+                if (const auto* text = std::get_if<TextContent>(&part)) request.content.push_back(TextContent{"\n" + text->text});
+        } else if (rows.text(2) == turnId) return {std::move(turn), std::move(request), read(rows.integer(0))};
+    }
+    throw unavailable;
+}
+
+void SessionJournal::truncateHistory(std::size_t start) {
+    if (start > count()) throw std::runtime_error("Invalid undo history boundary");
     // Rebuild the projections in the same transaction as the active message tail.
     db.execute("DROP TABLE pending_tool_calls; DROP TABLE resolved_tool_calls; DROP TABLE refused_actions;"
         "DROP TABLE approval_events; DROP TABLE approval_states;"
         "DROP TABLE history_records; DROP TABLE history_visible; DROP TABLE history_groups;"
         "DROP TABLE history_items; DROP TABLE history_calls; DROP TABLE history_turns; DROP TABLE history_state;");
     Statement remove(db, "DELETE FROM messages WHERE position>=?");
-    remove.bind(1, static_cast<std::int64_t>(turn.start));
+    remove.bind(1, static_cast<std::int64_t>(start));
     remove.step();
     recoveryIndex.create();
     displayIndex.create();
@@ -162,6 +194,39 @@ void SessionJournal::navigate(const TurnSnapshot& turn, const SessionInfo& info)
         recoveryIndex.append(Json::parse(retained.text(1)).get<Message>(), position);
         displayIndex.append(Json::parse(retained.text(2)).get<Message>(), position);
     }
+}
+
+void SessionJournal::retractTurn(std::int64_t turnId, const SessionInfo& previous) {
+    SessionDatabase::Transaction transaction(db);
+    const auto turn = navigationTurn(false);
+    if (!turn || turn->id != turnId || !turn->operation.empty() || turn->undone || !previous.discussionId.empty() ||
+        !turn->edits.empty() || !turn->root.empty() || !turn->workspaces.empty())
+        throw std::runtime_error("Cannot withdraw this discussion turn");
+
+    Statement remove(db, "DELETE FROM undo_turns WHERE id=?");
+    remove.bind(1, turnId);
+    remove.step();
+    db.execute("UPDATE undo_turns SET undone=1 WHERE undone=2");
+
+    // Only collect pixels from the withdrawn tail. The same image may still
+    // belong to earlier messages, a redo snapshot or an independent BTW branch.
+    Statement images(db, "DELETE FROM images WHERE id IN (SELECT json_extract(i.value,'$.id') "
+        "FROM messages m,json_each(m.body,'$.images') i WHERE m.position>=?1) "
+        "AND NOT EXISTS (SELECT 1 FROM messages WHERE position<?1 AND instr(body,images.id)) "
+        "AND NOT EXISTS (SELECT 1 FROM undo_turns WHERE instr(body,images.id)) "
+        "AND NOT EXISTS (SELECT 1 FROM btw WHERE instr(snapshot,images.id) OR instr(body,images.id))");
+    images.bind(1, static_cast<std::int64_t>(turn->start));
+    images.step();
+    truncateHistory(turn->start);
+    storeInfo(previous);
+    transaction.commit();
+    reload();
+}
+
+void SessionJournal::navigate(const TurnSnapshot& turn, const SessionInfo& info) {
+    SessionDatabase::Transaction transaction(db);
+    db.execute("DELETE FROM undo_turns WHERE undone=2");
+    truncateHistory(turn.start);
     if (!turn.undone) insert(turn.messages, info.updatedAt, turn.start);
     Statement touched(db, "UPDATE messages SET updated_at=? WHERE position=(SELECT MAX(position) FROM messages)");
     touched.bind(1, static_cast<std::int64_t>(info.updatedAt));
@@ -470,7 +535,7 @@ Message SessionJournal::summarize(const Message& message) {
                 if (replay.at("tool") == "read" && replay.at("arguments").contains("filePath"))
                     value.metadata["approved_action"]["arguments"] = {{"filePath", replay.at("arguments").at("filePath")}};
             }
-            for (const auto* key : {"exit", "timedOut", "cancelled", "started", "refused_message_id", "mcp_server", "mcp_tool"})
+            for (const auto* key : {"exit", "timedOut", "background_job", "cancelled", "started", "refused_message_id", "mcp_server", "mcp_tool"})
                 if (tool->metadata.contains(key)) value.metadata[key] = tool->metadata[key];
             value.metadata.update(SessionHistoryView::fileMetadata(tool->metadata));
             if (const auto permissions = tool->metadata.find("permissions"); permissions != tool->metadata.end() && permissions->is_array()) {

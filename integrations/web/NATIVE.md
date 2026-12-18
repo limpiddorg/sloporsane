@@ -204,8 +204,11 @@ Tab identity and update-return metadata live in sessionStorage. Drafts and attac
 page memory: leaving or reloading a connected tab asks for native confirmation. Ordinary socket disconnection does not.
 Sending clears only the acknowledged draft, not subsequent typing. Review drafts
 survive tab switches. Saved image metadata remains escaped filename/type labels.
-Queued messages dispatch only on successful terminal execution/summary events,
-once history restoration finishes; failures and disconnects restore the draft.
+Discussion sends offer Undo for the daemon's remaining five-second window.
+On `message.retracted`, clear cached live state and restore the sender's drafts.
+Daemon-queued input joins the next safe tool boundary or continues as a new turn
+after a successful reply. Never resend a consumed pending message. Client-only
+queued drafts wait for success and history restoration; failures restore the draft.
 Recap idle periods use a monotonic client timer, not saved timestamps.
 
 Historical syntax runs in a short-lived worker with whole-document lexical state,

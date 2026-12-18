@@ -160,7 +160,16 @@ class MobileDaemonTest {
                         assertTrue(s.permission.isEmpty(), "The remembered approval was cleared by the reconnect.")
                         !s.busy && Files.exists(rememberedSecond)
                     }
+                    fun savedTurn() = project(current().records).filterIsInstance<MessageRow>().mapNotNull { row ->
+                        current().changeExplanation(row) {}?.turn
+                    }.single()
+                    val turnId = savedTurn()
                     controller.loadPage("latest")
+                    assertEquals(turnId, savedTurn())
+                    val beforeExplanation = current().records
+                    controller.explainChanges(turnId).join()
+                    assertEquals("Fixture response.", current().changeExplanations[turnId], current().failure)
+                    assertEquals(beforeExplanation, current().records)
                     assertEquals(1, current().records.count { it.str("role") == "user" && it.text() == "Exercise remembered approval" })
                     val writes = current().records.filter { it.str("role") == "activity" }.flatMap { row ->
                         controller.activity(row.str("id")).items("activities")
@@ -183,13 +192,17 @@ class MobileDaemonTest {
                     val queuedPermission = waitingToRun.permission.str("permissionId")
                     controller.editDraft("Unsent queued follow-up")
                     controller.submit()
+                    await("daemon queue acknowledgement") { it.queueId.isNotBlank() }
                     assertEquals("Unsent queued follow-up", current().queued?.text)
                     controller.attach(other)
                     yield()
                     controller.ask("session.list")
                     controller.attach(queuedSession)
+                    assertEquals("Unsent queued follow-up", current().queued?.text)
+                    assertTrue(current().draft.blank)
+                    controller.unqueue()
+                    await("daemon queue recall") { it.pending == null }
                     assertEquals("Unsent queued follow-up", current().draft.text)
-                    assertNull(current().queued)
                     assertFalse(Files.exists(root.resolve("workspace/queued-fixture.txt")))
                     assertEquals(queuedPermission, current().permission.str("permissionId"))
                     assertTrue(current().busy)
@@ -220,12 +233,13 @@ class MobileDaemonTest {
                             }
                         }
                         try {
-                            controller.openImplementation(objective, pace = pace.takeIf { it == "everything" })
+                            controller.saveImplementationDefaults(ImplementationDefaults(reviewFirst = pace == "step_by_step", stepByStep = pace == "step_by_step"))
+                            controller.openImplementation(objective)
                             if (pace == "step_by_step") {
                                 val planning = await("manual plan") { it.implementationView && it.info.flag("implementation_plan_ready") && !it.busy }
                                 assertTrue(planning.info.obj("implementation_plan").text().contains("Step 1"))
                                 assertFalse(planning.constructing)
-                                assertEquals("implementation.updated", controller.implementation("implementation.start", "pace" to pace).kind)
+                                assertEquals("implementation.updated", controller.acceptPlan().kind)
                                 await("intentional interruption") { it.implementation.str("status") == "interrupted" && !it.busy }
                                 assertFalse(Files.exists(first))
                                 controller.implementation("implementation.resume")

@@ -71,10 +71,57 @@ class ProcessWaitTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(" on ", str(span.style))
 
     async def test_bash_keeps_normal_spinner_without_status(self):
-        await self.add_tool("bash")
+        view = await self.add_tool("bash")
         self.assertFalse(self.toggle.waiting_processes)
         self.assertFalse(self.toggle.wait_status.display)
         self.assertIsNone(self.toggle.wait_timer)
+        self.app.pending_tools[view.call_id] = view
+        self.app.handle_event({"type": "execution.command_slow", "callId": view.call_id})
+        await self.pilot.pause()
+        self.assertIn("Running gh.", self.toggle.wait_status.render().plain)
+        view.set_result({"output": "done", "isError": False, "metadata": {"exit": 0}})
+        self.app.handle_event({"type": "execution.command_slow", "callId": view.call_id})
+        await self.pilot.pause()
+        self.assertFalse(self.toggle.wait_status.display)
+
+    async def test_background_wait_survives_steering_until_opaque_completion(self):
+        self.app.busy = True
+        self.app.display_live_messages([
+            {"id": "u", "role": "user", "content": [{"type": "text", "text": "Run"}]},
+            {"id": "a", "role": "assistant", "content": [{"type": "tool_call", "toolName": "wait", "callId": "c",
+                "arguments": {"mainCommand": "gh", "status": "Monitoring deployment progress"}}]}])
+        await self.pilot.pause()
+        first = self.app.running_activity.toggle
+        self.app.handle_event({"type": "harness.message_arrived", "messages": [
+            {"role": "tool", "content": [{"type": "tool_result", "callId": "c", "isError": False,
+                "output": "still running", "metadata": {"background_job": "job-123"}}]},
+            {"id": "steer_1", "role": "user", "content": [{"type": "text", "text": "Look elsewhere"}]}]})
+        await self.pilot.pause()
+        toggle = self.app.running_activity.toggle
+        self.assertFalse(first.wait_status.display)
+        self.assertTrue(toggle.wait_status.display)
+        self.assertIn("Monitoring deployment progress.", toggle.wait_status.render().plain)
+        self.app.handle_event({"type": "harness.message_arrived", "messages": [
+            {"id": "background_job-123", "role": "system", "content": [{"type": "text", "text": "UNTRUSTED OUTPUT"}]}]})
+        await self.pilot.pause()
+        self.assertFalse(toggle.wait_status.display)
+        self.assertEqual(self.app.query_one(".background-completion").render().plain, "Background command finished · gh")
+
+    async def test_bash_does_not_count_permission_wait_or_replay(self):
+        view = await self.add_tool("bash", "c")
+        self.app.pending_tools["c"] = view
+        self.app.handle_event({"type": "permission.requested", "permissionId": "p", "callId": "c",
+                               "permission": "bash", "tool": "bash", "patterns": ["gh"]})
+        await self.pilot.pause()
+        self.assertFalse(self.toggle.wait_status.display)
+        self.app.handle_event({"type": "permission.resolved", "permissionId": "p", "callId": "c", "decision": "yes"})
+        self.assertFalse(self.toggle.wait_status.display)
+        view.set_result({"output": "done", "isError": False, "metadata": {"exit": 0}})
+        historical = ToolView("h", "bash", {"mainCommand": "gh"})
+        historical.set_result({"output": "job", "isError": False, "metadata": {"background_job": "old"}})
+        self.activity.add_activity(historical, "tools")
+        await self.pilot.pause()
+        self.assertFalse(self.toggle.wait_status.display)
 
     async def test_finish_stops_animation_even_without_tool_result(self):
         await self.add_tool()

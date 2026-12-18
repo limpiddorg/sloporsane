@@ -247,6 +247,57 @@ TEST_F(CommonToolsTest, WaitReturnsOnlyAfterExitDespiteIntermediateOutput) {
     EXPECT_NE(std::find(schema["required"].begin(), schema["required"].end(), "status"), schema["required"].end());
 }
 
+TEST_F(CommonToolsTest, ShortBashStaysForegroundWithQueuedInputAndWaitStaysForegroundWithoutIt) {
+    bool pending = true;
+    BashJob job([&] { return pending; });
+    context.bashJob = &job;
+    const json args{{"command", "printf early; sleep .1; printf late"}, {"mainCommand", "test"}, {"status", "Running tests"}};
+    const auto quick = BashTool{}.execute(args, context);
+    EXPECT_FALSE(job.pending());
+    EXPECT_TRUE(quick.output.starts_with("earlylate"));
+    EXPECT_EQ(quick.metadata.at("exit"), 0);
+    pending = false;
+    const auto slow = WaitTool{}.execute(args, context);
+    EXPECT_FALSE(job.pending());
+    EXPECT_EQ(quick.output, slow.output);
+    EXPECT_EQ(quick.metadata, slow.metadata);
+}
+
+TEST_F(CommonToolsTest, SlowBashYieldsAfterTenSecondsWithoutRestarting) {
+    context.callId = "slow";
+    std::vector<std::string> announced;
+    BashJob job([] { return true; }, [&](const auto& call) { announced.push_back(call); });
+    context.bashJob = &job;
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = BashTool{}.execute({{"command", "printf 'before '; sleep 11; printf after"},
+        {"mainCommand", "test"}, {"timeout", 15000}}, context);
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
+    EXPECT_EQ(announced, std::vector<std::string>{"slow"});
+    ASSERT_TRUE(job.pending());
+    EXPECT_EQ(result.metadata.at("background_job"), job.id());
+    EXPECT_TRUE(job.finish().starts_with("before after"));
+}
+
+TEST_F(CommonToolsTest, DiscussionWaitChecksPermissionBeforeStartingAndPreservesTimeoutAfterYielding) {
+    BashJob job([] { return true; });
+    context.bashJob = &job;
+    const json args{{"command", "printf started; sleep 10"}, {"mainCommand", "test"}, {"status", "Running tests"}, {"timeout", 250}};
+    const auto ask = context.ask;
+    context.ask = [](const auto&) { throw std::runtime_error("Denied"); };
+    EXPECT_THROW(WaitTool{}.execute(args, context), std::runtime_error);
+    EXPECT_FALSE(job.pending());
+    context.ask = ask;
+    const auto result = WaitTool{}.execute(args, context);
+    ASSERT_TRUE(job.pending());
+    EXPECT_EQ(result.metadata.at("background_job"), job.id());
+    EXPECT_EQ(result.output.find("started"), std::string::npos);
+    EXPECT_EQ(permissions.front().metadata.at("timeout"), 250);
+    const auto final = job.finish();
+    EXPECT_FALSE(job.pending());
+    EXPECT_TRUE(final.starts_with("started"));
+    EXPECT_NE(final.find("exceeding timeout 250 ms"), std::string::npos);
+}
+
 TEST_F(CommonToolsTest, WaitValidatesStatusBeforeExecutionAndLabelDoesNotAffectPermissions) {
     for (const auto& status : {json(""), json(" \t"), json("one two three four five six"), json("line\nbreak"),
             json(std::string(81, 'x')), json(42), json(nullptr)}) {

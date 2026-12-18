@@ -184,6 +184,8 @@ def result_widgets(tool: str, arguments: dict[str, Any], result: dict[str, Any])
         else:
             widgets.append(Static(Text(output)))
     elif tool in SHELL_TOOLS:
+        if isinstance(metadata.get("background_job"), str):
+            return [Static("Command moved to the background.")]
         # The same status is presented separately using structured metadata.
         if "exit" in metadata:
             output = re.sub(r"\n\n<shell_metadata>\n.*?</shell_metadata>$", "", output, flags=re.DOTALL)
@@ -313,11 +315,16 @@ class ToolView(ChatCollapsible):
     def on_mount(self) -> None:
         super().on_mount()
         if self.tool == "wait" and self.result is None:
-            status = self.arguments.get("status")
-            self.post_message(ProcessWaiting(self.call_id, True,
-                                            status if isinstance(status, str) else "Waiting for process completion"))
+            self.post_message(ProcessWaiting(self.call_id, True, self.process_status()))
         if self.multi_file:
             self.request_file_sync()
+
+    def process_status(self) -> str:
+        if self.tool == "wait":
+            status = self.arguments.get("status")
+            return status if isinstance(status, str) else "Waiting for process completion"
+        command = self.arguments.get("mainCommand")
+        return f"Running {command}" if isinstance(command, str) and command.strip() else "Running bash"
 
     def display_path(self) -> str:
         files = tool_files(self.tool, self.arguments, self.result)
@@ -434,7 +441,7 @@ class ToolView(ChatCollapsible):
 
     def set_result(self, result: dict[str, Any]) -> None:
         self.result = result
-        if self.tool == "wait" and self.is_mounted:
+        if self.tool in ("wait", "bash") and self.is_mounted:
             self.post_message(ProcessWaiting(self.call_id, False))
         self.rendered = False
         metadata = result.get("metadata") or {}
@@ -452,6 +459,8 @@ class ToolView(ChatCollapsible):
         failed = (result["isError"] and not command_returned) or (self.tool in SHELL_TOOLS and metadata.get("timedOut"))
         self.set_class(self.activity_kind == "skill", "skill-call")
         self.base_title = self.status_title('Failed' if failed else 'Completed')
+        if isinstance(metadata.get("background_job"), str):
+            self.base_title = self.status_title("Moved to background")
         if metadata.get("cancelled"):
             self.base_title = self.status_title('Cancelled' if metadata.get('started') else 'Not run')
         if command_returned:

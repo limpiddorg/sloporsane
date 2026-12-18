@@ -294,7 +294,7 @@ std::vector<Session::ObjectivePlanTurn> Session::objectivePlanTurns() const {
             continue;
         }
         if (message.recap || message.compaction) continue;
-        if (message.role == MessageRole::USER) {
+        if (message.startsTurn()) {
             finishTurn();
             current.messageId.clear();
             current.updated = false;
@@ -744,13 +744,13 @@ void Session::continueTurn() {
             "Interrupted tools may already have had effects. Check the current state before proceeding; "
             "never blindly repeat a command or assume an approval. Ask if the outcome cannot be verified."}}});
     const auto& summaries = journal->summaries();
-    const auto user = std::find_if(summaries.rbegin(), summaries.rend(), [](const auto& m) { return m.role == MessageRole::USER; });
+    const auto user = std::ranges::find_if(summaries.rbegin(), summaries.rend(), &Message::startsTurn);
     runAgent(std::chrono::steady_clock::now(), user == summaries.rend() ? "" : user->id);
 }
 
-void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chrono::steady_clock::time_point startedAt,
+Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mode, std::chrono::steady_clock::time_point startedAt,
     std::vector<Image> images, std::vector<LoadedSkill> loadedSkills, bool saneRequest, bool implementationRequest,
-    ImplementationPhase phase, const std::string& recoveryEpoch) {
+    ImplementationPhase phase, const std::string& recoveryEpoch, std::chrono::steady_clock::time_point graceUntil) {
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
     if (!state.info.activeImplementationId.empty()) throw std::logic_error("Freeze the implementation branch before continuing Discussion");
     if (!state.info.discussionId.empty() && (mode != ExecutionMode::SANE || saneRequest))
@@ -837,11 +837,12 @@ void Session::sendMessage(const std::string& text, ExecutionMode mode, std::chro
     try {
         state.discussionAgent->append(message);
         appendSkillCalls(message.id, loadedSkills);
-        runAgent(startedAt, message.id);
+        runAgent(startedAt, message.id, graceUntil);
     } catch (...) {
         cancel();
         throw;
     }
+    return {turnId, std::move(message.id)};
 }
 
 nlohmann::json Session::subsessionSummary(const std::string& message, bool continuation) const {
@@ -858,9 +859,37 @@ std::vector<Message> Session::subsessionHistory(const std::string& turn, const s
     return journal->subsessionHistory(turn, id, offset);
 }
 
-void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId) {
+void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId,
+        std::chrono::steady_clock::time_point graceUntil) {
+    if (state.info.discussionId.empty()) {
+        input = std::make_shared<DiscussionInput>();
+        state.discussionAgent->setDiscussionInput([slot = input] {
+            std::lock_guard lock(slot->mutex);
+            return !slot->messages.empty();
+        }, [slot = input] {
+            std::lock_guard lock(slot->mutex);
+            if (!slot->messages.empty()) slot->claimed = true;
+            return std::exchange(slot->messages, {});
+        }, graceUntil);
+    }
     state.discussionAgent->setMutationObserver(constructionTurn || state.info.mode == ExecutionMode::SLOP
         ? walkthrough::observe(directory.parent_path(), state.info, userId) : MutationObserver{});
+    if (eventHandler && state.info.mode == ExecutionMode::SLOP && state.info.discussionId.empty()) {
+        // Tag the display event, not the agent's conversation. The final message and
+        // execution.completed supply the same footer to live and restored clients.
+        state.discussionAgent->setEventHandler([send = eventHandler, files = turnFiles, session = state.info.id,
+                userId, handle = std::string{}](AgentEvent event) mutable {
+            if (event.type == AgentEventType::PROVIDER_MESSAGE_ARRIVED) {
+                for (auto& message : event.messages) if (message.metadata) {
+                    handle = files->explanationId(session, userId);
+                    message.metadata->explainChanges = handle;
+                }
+            }
+            if (event.type == AgentEventType::EXECUTION_COMPLETED && event.metadata)
+                event.metadata->explainChanges = handle;
+            send(std::move(event));
+        });
+    }
     if (factory && permissionHandler && state.info.discussionId.empty() && !userId.empty()) {
         subsessions = std::make_shared<TurnSubsessions>(directory, state.info, userId, factory,
             permissionHandler, eventHandler, *state.discussionAgent);
@@ -873,17 +902,50 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
     executing = true;
 }
 
-void Session::appendSkillCalls(const std::string& userId, const std::vector<LoadedSkill>& skills) {
+namespace {
+void addSkillCalls(std::vector<Message>& messages, const std::string& userId, const std::vector<Session::LoadedSkill>& skills) {
     for (std::size_t index = 0; index < skills.size(); ++index) {
         const auto& skill = skills[index];
         const auto callId = "skill_" + userId + (index ? "_" + std::to_string(index) : "");
         Message call{callId, MessageRole::ASSISTANT,
             {ToolCallContent{callId, "skill", nlohmann::json(skill.invocation)}}};
         call.userSkill = skill.invocation.name;
-        state.discussionAgent->append(call);
-        state.discussionAgent->append(Message{callId + "_result", MessageRole::TOOL,
+        messages.push_back(std::move(call));
+        messages.push_back(Message{callId + "_result", MessageRole::TOOL,
             {ToolResultContent{callId, skill.content, false, {}, skill.metadata}}});
     }
+}
+}
+
+void Session::appendSkillCalls(const std::string& userId, const std::vector<LoadedSkill>& skills) {
+    std::vector<Message> messages;
+    addSkillCalls(messages, userId, skills);
+    for (const auto& message : messages) state.discussionAgent->append(message);
+}
+
+void Session::setPendingInput(const std::string& text, const std::vector<Image>& images, const std::vector<LoadedSkill>& skills) {
+    if (!input || !executing) return;
+    std::vector<Message> messages;
+    if (!text.empty() || !images.empty()) {
+        const auto id = "steer_" + state.info.id + "_" + std::to_string(messageCount());
+        Message message{id, MessageRole::USER, {TextContent{text}}};
+        message.userMetadata = UserMessageMetadata{executionModeName(state.info.mode), false, false};
+        message.images = images;
+        if (!skills.empty()) {
+            message.providerText = skillRequest(skills);
+            for (const auto& skill : skills) message.userMetadata->invokedSkills.push_back(skill.invocation.name);
+        }
+        messages.push_back(std::move(message));
+        addSkillCalls(messages, id, skills);
+    }
+    std::lock_guard lock(input->mutex);
+    if (input->claimed) throw std::logic_error("The pending message has already been integrated");
+    input->messages = std::move(messages);
+}
+
+void Session::acknowledgeInput() {
+    std::lock_guard lock(input->mutex);
+    input->claimed = false;
 }
 
 std::optional<Message> Session::record(const AgentEvent& event) {
@@ -1006,6 +1068,8 @@ asio::awaitable<void> Session::finishExecution() {
         turnFiles.reset();
     }
     executing = false;
+    input.reset();
+    if (agentReady()) state.discussionAgent->setEventHandler(eventHandler);
     if (finalizedImplementationPlan && agentReady()) {
         // Mirror the journaled plan in model context without recording it twice.
         state.discussionAgent->setEventHandler({});
@@ -1044,6 +1108,33 @@ asio::awaitable<Message> Session::navigate(bool redo) {
 }
 
 bool Session::canRedo() const { return journal->canRedo(); }
+
+bool Session::cancelDuringGrace() {
+    return agentReady() && state.discussionAgent->cancelDuringGrace();
+}
+
+asio::awaitable<void> Session::retract(std::int64_t turn, SessionInfo previous) {
+    if (executing || state.info.id != previous.id || !state.info.discussionId.empty())
+        throw std::logic_error("This message can no longer be withdrawn");
+    // Keep unrelated label, selection and visit changes made while the worker ran.
+    auto info = state.info;
+    info.mode = previous.mode;
+    info.context = previous.context;
+    info.providerContextStart = previous.providerContextStart;
+    info.updatedAt = previous.updatedAt;
+    info.lastUserMessageAt = previous.lastUserMessageAt;
+    info.recovery.reset();
+    auto job = std::async(std::launch::async, [path = directory, turn, info] {
+        SessionJournal(path).retractTurn(turn, info);
+    });
+    co_await awaitFuture(job);
+    job.get();
+    journal->reload();
+    state.info = std::move(info);
+    subsessions.reset();
+    state.discussionAgent.reset(); // Rebuild provider context lazily from the restored journal.
+    publishInfo();
+}
 
 asio::awaitable<Session::Navigation> Session::navigate(bool redo, const std::string& anchor) {
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");

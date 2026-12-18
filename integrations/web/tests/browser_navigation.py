@@ -97,7 +97,16 @@ async def check_turn_navigation(page, project, provider, sent):
     original = target.read_text()
     await expect(undo).to_be_enabled()
     await expect(redo).to_have_count(0)
-    await expect(page.get_by_role('button', name=f'Choose workspace: {project}', exact=True)).to_have_text(str(project))
+    explain = page.get_by_role('button', name='Explain changes', exact=True)
+    await explain.click()
+    await expect(explain).to_have_attribute('aria-expanded', 'false')
+    await expect(explain).to_be_enabled(timeout=15000)
+    await explain.click()
+    await expect(page.get_by_text('Added a fixture to exercise undo and redo.', exact=True)).to_be_visible()
+    await explain.click()
+    assert sum(item['type'] == 'changes.explain' for item in sent) == 1
+    # Deep worktrees shorten the visible path, but the tooltip always identifies the workspace.
+    await expect(page.get_by_role('button', name=f'Choose workspace: {project}', exact=True)).to_have_attribute('title', str(project))
     await draft.fill('Keep this navigation draft')
     before = sum(item['type'] == 'session.undo' for item in sent)
     await undo.click()
@@ -114,14 +123,26 @@ async def check_turn_navigation(page, project, provider, sent):
     assert target.read_text() == 'An unrelated human edit.\n'
     await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_be_visible()
     target.write_text(original)
+    # A fast reply is still retractable, without navigating or replaying the previous write.
+    await draft.fill('Retract this quick reply.')
+    await draft.press('Enter')
+    await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_have_count(2)
+    await draft.fill('New typing')
+    await page.get_by_role('button', name=re.compile(r'^Undo · [1-5]s$')).click(timeout=5000)
+    await expect(draft).to_have_value('Retract this quick reply.\nNew typing')
+    await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_have_count(1)
+    await expect(redo).to_have_count(0)
+    assert target.read_text() == original
     await draft.fill('A later turn excluded from the fork.')
     await draft.press('Enter')
     await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_have_count(2)
     await expect(undo).to_be_enabled()
+    await expect(explain).to_have_count(1)
     calls = provider.calls
     await first.get_by_role('button', name='Fork from this turn', exact=True).click()
     fork = page.get_by_role('heading', name='Fork: Browser implementation', exact=True)
     await expect(fork).to_be_visible()
+    await expect(explain).to_have_count(0)
     await expect(page.get_by_text('A later turn excluded from the fork.', exact=True)).to_have_count(0)
     await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_have_count(1)
     assert target.read_text() == original

@@ -57,7 +57,9 @@ class LocalProvider:
                 return web.json_response({'error': {'message': 'Controlled rejection', 'type': 'invalid_request_error'}}, status=400)
             content = 'The parity conversation is ready.'
         elif self.navigation:
-            if not self.navigation_writes:
+            if not tools:
+                content = 'Added a **fixture** to exercise undo and redo.'
+            elif not self.navigation_writes:
                 self.navigation_writes += 1
                 tool('write', {'filePath': 'navigation.txt', 'content': 'Created once for undo and redo.\n'})
             else:

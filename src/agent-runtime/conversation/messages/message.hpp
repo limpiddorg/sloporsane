@@ -86,6 +86,8 @@ struct Message {
     std::optional<TurnOutcome> turnOutcome;
 
     bool displayOnly() const { return manualApproval.has_value() || recap || turnOutcome.has_value(); }
+    // Steering splits the visible Activity, not the snapshot or execution.
+    bool startsTurn() const { return role == MessageRole::USER && !recap && !id.starts_with("steer_"); }
 };
 
 #endif // SOS_MESSAGE_HPP
