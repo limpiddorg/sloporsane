@@ -82,6 +82,23 @@ steps.** The user's understanding and involvement are part of the result.
 - Centralize global C++ paths in `PathResolution`
   (`src/agent-runtime/common/path_resolution.hpp/.cpp`).
 
+## Cross-integration consistency
+
+- For each feature or fix touching shared behavior, trace the affected flow from
+  `sosd` to the relevant TUI, web and mobile clients before editing. Compare the
+  existing implementations and tests against the [product contracts](docs/product-contracts.md)
+  and [daemon protocol](docs/daemon-protocol.md). See the [web/mobile map](integrations/mobile/README.md#web-and-mobile-parity)
+  and [TUI/mobile checklist](integrations/mobile/PARITY.md) for intentional differences.
+- Use the same domain terms, responsibilities and state transitions. Reuse daemon
+  decisions rather than reimplementing business rules in each client. Keep rendering,
+  input and device-local state native. Do not force identical code or file layouts.
+- Align only the code needed for the requested change. Flag unrelated drift or a
+  proposed protocol or ownership change instead of silently expanding the task.
+- Before refactoring, cover existing behavior. For a shared change, test the same
+  inputs and expected outcomes in the affected suites, including a relevant edge
+  case. Reuse fixtures where practical. Report intentional differences and any
+  client or scenario left unverified.
+
 ## Storage and secrets
 
 All global paths use a `sos/` subdirectory under the XDG base directories:
