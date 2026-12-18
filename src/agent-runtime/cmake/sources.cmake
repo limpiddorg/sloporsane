@@ -89,6 +89,7 @@ set(AGENT_RUNTIME_SOURCES
     conversation/conversation.cpp
     conversation/conversation.hpp
     conversation/messages/message.hpp
+    conversation/messages/subsession_reply.hpp
     conversation/messages/generation_metadata.hpp
     conversation/messages/generation_metadata.cpp
     conversation/messages/text_content.hpp

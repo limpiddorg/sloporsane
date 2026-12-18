@@ -16,7 +16,7 @@ from sos_tui.config import ALGAE_MD, MISC_MD, MUTED_COLOR
 
 class SlashCommandsTest(unittest.TestCase):
     def test_matching_is_alphabetical_and_only_for_a_command_prefix(self):
-        self.assertEqual(matching_commands("/"), ("/btw", "/compact", "/connect", "/daemon", "/mcps", "/model", "/new", "/permissions", "/recap", "/redo", "/resume", "/undo", "/voice", "/worktree"))
+        self.assertEqual(matching_commands("/"), ("/btw", "/compact", "/connect", "/daemon", "/mcps", "/model", "/new", "/permissions", "/recap", "/redo", "/resume", "/undo", "/voice", "/walkthrough", "/worktree"))
         self.assertEqual(matching_commands("/re"), ("/recap", "/redo", "/resume"))
         self.assertEqual(COMMANDS, tuple(sorted(COMMANDS)))
         self.assertEqual(matching_commands("/co"), ("/compact", "/connect"))

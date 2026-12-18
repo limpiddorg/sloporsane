@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
+import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.imageResource
 import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.d8
@@ -110,32 +111,57 @@ private fun ActivityMetrics(count: Int, group: Record, turnStart: TimeMark?, col
     Text("· $steps" + if (metrics.isBlank()) "" else " • $metrics", color = color, style = MaterialTheme.typography.bodySmall)
 }
 
-private val BuoyCell = IntSize(128, 96)
-
 internal fun buoyFrame(elapsedNanos: Long): Int =
     ((elapsedNanos % 2_500_000_000L) * 200 / 2_500_000_000L).toInt()
 
 @Composable
-internal fun LoadingBuoy(color: Color, modifier: Modifier = Modifier.size(32.dp, 24.dp), active: Boolean = true) {
+internal fun LoadingBuoy(color: Color, modifier: Modifier = Modifier.size(32.dp, 24.dp), active: Boolean = true) =
+    AnimatedSignal(Res.drawable.d8, color, modifier, active)
+
+@Composable
+internal fun AnimatedSignal(resource: DrawableResource, color: Color, modifier: Modifier, active: Boolean, expiry: TimeMark? = null) {
     // The lowest density qualifier prevents Compose from downsampling the cached atlas.
-    val sheet = imageResource(Res.drawable.d8)
+    val sheet = imageResource(resource)
+    val columns = if (expiry == null) 10 else 20
+    val rows = if (expiry == null) 20 else 30
+    val cell = IntSize(sheet.width / columns, sheet.height / rows)
     val tint = remember(color) { ColorFilter.tint(color) }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     var visible by remember { mutableStateOf(false) }
-    val running = active && visible && lifecycle.isAtLeast(Lifecycle.State.RESUMED) && !LocalReducedMotion.current
-    val frame = remember(running) { mutableIntStateOf(0) }
-    if (running) LaunchedEffect(Unit) {
-        val start = withFrameNanos { it }
-        while (true) withFrameNanos { frame.intValue = buoyFrame(it - start) }
+    val reduced = LocalReducedMotion.current
+    val running = active && visible && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    val frame = remember(running, reduced, expiry) {
+        mutableIntStateOf(expiry?.let { sailFrame(-it.elapsedNow().inWholeMilliseconds, reduced) } ?: 0)
+    }
+    if (running) LaunchedEffect(frame) {
+        if (expiry != null) {
+            val step = if (reduced) 1000L else 50L
+            while (true) {
+                val remaining = -expiry.elapsedNow().inWholeMilliseconds
+                frame.intValue = sailFrame(remaining, reduced)
+                if (remaining <= 0) break
+                delay((remaining - 1) % step + 1)
+            }
+        } else if (!reduced) {
+            val start = withFrameNanos { it }
+            while (true) withFrameNanos { frame.intValue = buoyFrame(it - start) }
+        }
     }
     Canvas(modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }.graphicsLayer()) {
         val i = frame.intValue
-        val source = IntOffset(i % 10 * BuoyCell.width, i / 10 * BuoyCell.height)
-        val fit = minOf(size.width / BuoyCell.width, size.height / BuoyCell.height)
-        translate(center.x - BuoyCell.width * fit / 2, center.y - BuoyCell.height * fit / 2) {
+        val source = IntOffset(i % columns * cell.width, i / columns * cell.height)
+        val fit = minOf(size.width / cell.width, size.height / cell.height)
+        translate(center.x - cell.width * fit / 2, center.y - cell.height * fit / 2) {
             scale(fit, pivot = Offset.Zero) {
-                drawImage(sheet, srcOffset = source, srcSize = BuoyCell, dstSize = BuoyCell, colorFilter = tint)
+                drawImage(sheet, srcOffset = source, srcSize = cell, dstSize = cell, colorFilter = tint)
             }
         }
     }
+}
+
+// One atlas row per second. Reduced motion samples only the first pose of each row.
+internal fun sailFrame(remaining: Long, reduced: Boolean): Int {
+    if (remaining <= 0) return 599
+    val elapsed = 30000 - remaining.coerceAtMost(30000).toInt()
+    return if (reduced) elapsed / 1000 * 20 else elapsed / 50
 }

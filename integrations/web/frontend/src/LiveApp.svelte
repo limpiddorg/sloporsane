@@ -4,6 +4,9 @@
   import WorkspaceWaves from './lib/WorkspaceWaves.svelte';
   import ModelPicker from './lib/ModelPicker.svelte';
   import WorktreeDialog from './lib/WorktreeDialog.svelte';
+  import FolderDialog from './lib/FolderDialog.svelte';
+  import buoy from './assets/logo-white.png';
+  import WalkthroughDialog from './lib/WalkthroughDialog.svelte';
   import PermissionsDialog from './lib/PermissionsDialog.svelte';
   import McpsDialog from './lib/McpsDialog.svelte';
   import ProvidersDialog from './lib/ProvidersDialog.svelte';
@@ -11,12 +14,12 @@
   import ResumeDialog from './lib/ResumeDialog.svelte';
   import ConnectionDialog from './lib/ConnectionDialog.svelte';
   import { searchSessions } from './lib/session-search';
-  import { readTags, saveTags, splitTags, tagsKey } from './lib/session-tags';
+  import { legacyTags, forgetLegacyTags, splitTags } from './lib/session-tags';
   import BtwDialog from './lib/BtwDialog.svelte';
   import BashPrompt from './lib/BashPrompt.svelte';
   import PermissionCard from './lib/PermissionCard.svelte';
   import AttachmentDialog from './lib/AttachmentDialog.svelte';
-  import ImageViewer from './lib/ImageViewer.svelte';
+  import FileViewer from './lib/FileViewer.svelte';
   import RetryStatus from './lib/RetryStatus.svelte';
   import StatusBox from './lib/StatusBox.svelte';
   import WaitStatus from './lib/WaitStatus.svelte';
@@ -25,8 +28,11 @@
   import { RecapIdle } from './lib/recap-idle';
   import ModePicker from './lib/ModePicker.svelte';
   import Icon from './lib/ui/Icon.svelte';
+  import Tooltip from './lib/ui/Tooltip.svelte';
   import IconMenu from './lib/ui/IconMenu.svelte';
+  import Toast from './lib/ui/Toast.svelte';
   import AgentStatus from './lib/ui/AgentStatus.svelte';
+  import LoadingBuoy from './lib/ui/LoadingBuoy.svelte';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
   import Disclosure from './lib/ui/Disclosure.svelte';
@@ -36,14 +42,17 @@
   import Choice from './lib/ui/Choice.svelte';
   import { confirmAction } from './lib/ui/confirmation.svelte';
   import { modal } from './lib/ui/overlays';
-  import { resize } from './lib/ui/motion';
+  import { loop, resize } from './lib/ui/motion';
+  import { expireRow, sail, signalMotion, swapSignal } from './lib/ui/sessionMotion';
   import wordmark from './assets/logomark-white.png';
   import ReadingPane from './lib/ReadingPane.svelte';
   import SafeContent from './lib/SafeContent.svelte';
   import LiveConversation from './lib/LiveConversation.svelte';
+  import SubsessionReader from './lib/SubsessionReader.svelte';
   import LiveImplementation from './lib/LiveImplementation.svelte';
   import KeyboardHelp from './lib/KeyboardHelp.svelte';
   import CommandSuggestions from './lib/CommandSuggestions.svelte';
+  import CommandDraft from './lib/CommandDraft.svelte';
   import { parseCommand } from './lib/commands';
   import { contextUsage } from './lib/context-usage';
   import { workspaceLabel } from './lib/workspace-label';
@@ -124,14 +133,18 @@
   let previewLoaded = $state(false);
   let pace = $state('step_by_step');
   let planWidth = $state<number | undefined>();
-  let imageWidth = $state<number | undefined>();
-  let image = $state.raw<{ path: string; trigger: HTMLElement; sessionId: string; workspace: string; fileKey: string }>();
+  let previewWidth = $state<number | undefined>();
+  let filePreview = $state.raw<{ path: string; trigger: HTMLElement; sessionId: string; workspace: string; fileKey: string }>();
   let autoObjective: { id: string; branch: string } | null = null;
   let paceDialog: HTMLDialogElement;
   let settings = $state(false);
   let settingsSection = $state('general');
   let showKeyboardHelp = $state(true);
   let worktreesOpen = $state(false);
+  let foldersOpen = $state(false);
+  let gitLabel = $state('');
+  let gitPath = '';
+  let walkthroughOpen = $state(false);
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
   let sessionQuery = $state('');
@@ -140,19 +153,35 @@
   let renameId = '';
   let renameTitle = $state('');
   const pinsKey = 'sos.web.pinnedSessions';
-  let pinnedSessions = $state.raw(readPins());
+  const legacyPins = readPins();
+  const attemptedImports = new Set<string>();
+  let importingPin = $state(false);
   const catalog = $derived(live.sessions);
-  let sessionTags = $state.raw(readTags());
+  const pinnedSessions = $derived(live.info.session_pins
+    ? new Set<string>(catalog.filter(session => session.pinned).map(session => session.id)) : legacyPins);
   let tagFilter = $state<string[]>([]);
-  const availableTags = $derived([...new Set(catalog.flatMap(session => sessionTags.get(session.id) ?? []))].sort());
+  let filterInput = $state<HTMLInputElement>();
+  let filtering = $state(false);
+  let filterText = $state('');
+  let selecting = $state(false);
+  let selected = $state<string[]>([]);
+  let deletingSelection: HTMLDialogElement;
+  let batchNotice = $state('');
+  let batchError = $state('');
+  const selectionLabel = $derived(`${selected.length} conversation${selected.length === 1 ? '' : 's'}`);
+  const availableTags = $derived([...new Set<string>(catalog.flatMap(session => session.tags ?? []))].sort());
   const filteredSessions = $derived(!tagFilter.length ? catalog : catalog.filter(session =>
-    tagFilter.every(tag => sessionTags.get(session.id)?.includes(tag))));
+    tagFilter.every(tag => session.tags?.includes(tag))));
   const sidebarSessions = $derived(searchSessions(filteredSessions, sessionQuery, pinnedSessions));
+  const hasSessionFilters = $derived(sessionQuery.trim() !== '' || tagFilter.length > 0);
+  const pendingTitle = $derived(!live.session && !!live.outgoing && !hasSessionFilters && !selecting);
   let tagsDialog: HTMLDialogElement;
   let tagInput: HTMLInputElement;
-  let taggingId = '';
+  let taggingId = $state('');
   let draftTags = $state<string[]>([]);
   let pendingTag = $state('');
+  let hasLocalTags = $state(false);
+  let tagError = $state('');
   let pullHint = $state('');
   function pullSessions(node: HTMLElement) {
     let start: Touch | undefined;
@@ -211,26 +240,54 @@
   let updateBlocked = $derived(updating(update) || (update.phase === 'completed' && update.current?.replace(/^v/, '') !== __SOS_VERSION__.replace(/^v/, '')));
   let canSwitch = $derived(live.connected && !live.restoring && !live.navigating && !busy && !updateBlocked);
   let ready = $derived(canSwitch && !sending);
+  const canEditSelection = $derived(ready && !readingFiles && selected.length > 0);
   let implementing = $derived(!!live.info.implementation_view);
+  let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
   let frozenDiscussion = $derived(implementing && tab === 'discussion');
   let archived = $derived(!!live.info.implementation_archive);
   let complete = $derived(live.implementation?.status === 'completed' && live.implementation.steps.every((step: Payload) => step.whole.reviewed));
   let displayMessages = $derived(frozenDiscussion ? preview : live.outgoing && !live.page.hasNewer ? [...live.messages, live.outgoing] : live.messages);
-  let page = $derived(frozenDiscussion ? previewPage : live.page);
-  let home = $derived(!live.session && !implementing && !displayMessages.length);
-  let working = $derived(!!live.outgoing || live.running || !!live.summary);
-  let workspace = $derived(live.info.workspace || live.session?.workspace || '');
-  const fileKey = $derived(live.connected && !live.restoring && !live.navigating && live.session && !implementing && !archived ? live.fileKey : undefined);
-  function viewImage(path: string, trigger: HTMLElement) {
-    if (fileKey && live.session) image = { path, trigger, sessionId: live.session.id, workspace, fileKey };
+  const discussionId = $derived(frozenDiscussion ? live.info.discussion_id : live.session?.id ?? '');
+  let reading = $state.raw<{ sessionId: string; turn: string; id: string; trigger: Element | null }>();
+  const child = $derived(reading && reading.sessionId === discussionId && !inspecting ?
+    displayMessages.find(record => record.subsessions?.turn === reading?.turn)?.subsessions?.items.find((item: Payload) => item.id === reading?.id) : undefined);
+  const title = $derived(child?.name ?? live.session?.title);
+  $effect(() => { if (reading && !child) reading = undefined; });
+  function backToParent() {
+    const trigger = reading?.trigger;
+    filePreview = undefined;
+    reading = undefined;
+    if (trigger instanceof HTMLElement) void tick().then(() => trigger.focus({ preventScroll: true }));
   }
-  function closeImage() {
-    const trigger = image?.trigger;
-    image = undefined;
+  let page = $derived(frozenDiscussion ? previewPage : live.page);
+  let working = $derived(!!live.outgoing || live.running || !!live.summary);
+  let home = $derived(!live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
+  let workspace = $derived(live.info.workspace || live.session?.workspace || '');
+  const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
+  $effect(() => {
+    const path = gitQuery;
+    if (!path) return;
+    let active = true;
+    if (path !== gitPath) gitLabel = '';
+    void connection.request('workspace.info').then(reply => {
+      if (active && reply.workspace === path) {
+        gitPath = path;
+        gitLabel = reply.branch ? `${reply.repository} · ${reply.branch.replace(/^refs\/heads\//, '')}` : '';
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  });
+  const fileKey = $derived(live.connected && !live.restoring && !live.navigating && live.session && !implementing && !archived ? live.fileKey : undefined);
+  function viewFile(path: string, trigger: HTMLElement) {
+    if (fileKey && live.session) filePreview = { path, trigger, sessionId: live.session.id, workspace, fileKey };
+  }
+  function closePreview() {
+    const trigger = filePreview?.trigger;
+    filePreview = undefined;
     if (!editable(document.activeElement)) void tick().then(() => trigger?.focus({ preventScroll: true }));
   }
   $effect(() => {
-    if (image && (image.fileKey !== fileKey || image.sessionId !== live.session?.id || image.workspace !== workspace)) image = undefined;
+    if (filePreview && (filePreview.fileKey !== fileKey || filePreview.sessionId !== live.session?.id || filePreview.workspace !== workspace)) filePreview = undefined;
   });
   const context = $derived(contextUsage(live.info));
   let canNavigateTurn = $derived(ready && !working && !implementing && !!live.session && !readingFiles && !composer.queued &&
@@ -248,9 +305,9 @@
   let generating = $derived(liveTail && !live.restoring &&
     (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question && !waiting.length);
   let canSend = $derived(ready && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
-  let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
-    image && !suggestionsOpen ? [['Esc', 'Close image']] :
+    filePreview && !suggestionsOpen ? [['Esc', 'Close preview']] :
+    child ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Back']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
@@ -265,26 +322,66 @@
     } catch { /* Missing or invalid preferences must not block the sidebar. */ }
     return new Set();
   }
-  function setPinned(id: string, pinned: boolean) {
-    if (pinnedSessions.has(id) === pinned) return;
-    const next = new Set(pinnedSessions);
-    if (pinned) next.add(id); else next.delete(id);
-    pinnedSessions = next;
-    try { localStorage.setItem(pinsKey, JSON.stringify([...next])); }
-    catch { /* Keep pins usable on this page if browser storage is unavailable. */ }
+  function forgetLegacyPin(id: string) {
+    if (!legacyPins.delete(id)) return;
+    const remaining = readPins();
+    if (!remaining.delete(id)) return;
+    try {
+      if (remaining.size) localStorage.setItem(pinsKey, JSON.stringify([...remaining]));
+      else localStorage.removeItem(pinsKey);
+    } catch { /* The daemon's saved choice takes precedence on the next visit. */ }
   }
-  async function togglePin(id: string) {
-    setPinned(id, !pinnedSessions.has(id));
+  $effect(() => {
+    if (!legacyPins.size || !ready || !live.info.session_pins || importingPin) return;
+    for (const { id, pinned } of catalog) {
+      if (!legacyPins.has(id)) continue;
+      if (typeof pinned === 'boolean') { forgetLegacyPin(id); continue; }
+      if (attemptedImports.has(id)) continue;
+      if (live.sessionActivity[id]?.openedBy && id !== (live.info.discussion_id || live.session?.id)) continue;
+      attemptedImports.add(id);
+      importingPin = true;
+      void connection.request('session.set_pinned', { sessionId: id, pinned: true, ifUnset: true })
+        .catch(failure => error = String(failure)).finally(() => importingPin = false);
+      break;
+    }
+  });
+  async function togglePin(id: string, pinned: boolean) {
+    if (!await request('session.set_pinned', { sessionId: id, pinned: !pinned })) return;
     // Moving between lists replaces the focused button.
     await tick();
     document.getElementById(`session-pin-${id}`)?.focus();
   }
-  function toggleFilter(tag: string) {
-    tagFilter = tagFilter.includes(tag) ? tagFilter.filter(t => t !== tag) : [...tagFilter, tag];
+  async function showFilter() {
+    filtering = true;
+    await tick();
+    filterInput?.focus();
   }
-  function editTags(id: string) {
-    taggingId = id;
-    draftTags = sessionTags.get(id) ?? [];
+  function applyFilter(words: string[]) {
+    if (!words.length) return;
+    const matches = new Set(tagFilter);
+    for (const word of words) {
+      const match = availableTags.find(tag => tag.toLowerCase() === word.toLowerCase());
+      if (!match) return;
+      matches.add(match);
+    }
+    tagFilter = [...matches];
+    filtering = false;
+    filterText = '';
+  }
+  function selectMode(enabled: boolean) {
+    selecting = enabled;
+    filtering = false;
+    filterText = '';
+    selected = [];
+    batchError = '';
+    batchNotice = '';
+  }
+  function editTags(session?: Payload) {
+    taggingId = session?.id ?? '';
+    const saved: string[] = session?.tags ?? [];
+    draftTags = session ? [...new Set([...saved, ...legacyTags(session.id)])] : [];
+    hasLocalTags = draftTags.length > saved.length;
+    tagError = '';
     pendingTag = '';
     tagsDialog.showModal();
     tagInput.focus();
@@ -294,11 +391,50 @@
     pendingTag = words.pop() ?? '';
     if (words.length) draftTags = splitTags([...draftTags, ...words].join(' '));
   }
-  function submitTags(event: SubmitEvent) {
+  async function submitTags(event: SubmitEvent) {
     event.preventDefault();
-    sessionTags = saveTags(sessionTags, taggingId, splitTags([...draftTags, pendingTag].join(' ')));
+    if (!ready || !live.info.session_tags) return;
+    tagError = '';
+    const tags = splitTags([...draftTags, pendingTag].join(' '));
+    if (!taggingId) {
+      if (tags.length && selected.length) await applySelection({ tags });
+      return;
+    }
+    const reply = await request('session.set_tags', { sessionId: taggingId, tags });
+    if (!reply) { tagError = error || 'Could not save tags.'; return; }
+    forgetLegacyTags(taggingId);
     tagsDialog.close();
   }
+  async function applySelection(action: 'delete' | { tags: string[] }) {
+    if (!canEditSelection) return;
+    const ids = selected;
+    const label = selectionLabel;
+    batchError = '';
+    if (action === 'delete') {
+      deletingSelection.close();
+      const current = live.info.discussion_id || live.session?.id;
+      if (ids.includes(current) && !await navigate(null)) return;
+    }
+    // Acknowledge one conversation at a time. On failure keep the unfinished IDs for retry.
+    for (const id of ids) {
+      const reply = action === 'delete' ? await request('session.delete', { sessionId: id, stopRunning: true })
+        : await request('session.add_tags', { sessionId: id, tags: action.tags });
+      if (!reply) {
+        batchError = `${selected.length} remaining. ${error || 'Could not update conversations.'}`;
+        if (action !== 'delete') tagError = batchError;
+        return;
+      }
+      selected = selected.filter(other => other !== id);
+    }
+    if (action !== 'delete') tagsDialog.close();
+    selectMode(false);
+    batchNotice = action === 'delete' ? `Deleted ${label}` : `Added ${action.tags.map(tag => `“${tag}”`).join(', ')} to ${label}`;
+  }
+  $effect(() => {
+    if (!selecting || busy || !live.connected) return;
+    const ids = new Set(catalog.map(session => session.id));
+    if (selected.some(id => !ids.has(id))) selected = selected.filter(id => ids.has(id));
+  });
   $effect(() => {
     if (tagFilter.some(tag => !availableTags.includes(tag))) tagFilter = tagFilter.filter(tag => availableTags.includes(tag));
   });
@@ -310,6 +446,8 @@
   }
   function receiveState(next: LiveState) {
     const id = next.session?.id ?? '';
+    // The bridge can finish a switch while disconnected, without navigate() completing here.
+    if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
         id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
     // A refused attachment can still be retried here, but must not trap a reload.
@@ -348,8 +486,8 @@
     updates.resume(); start(); void updates.poll();
     const unsubscribe = connection.subscribe(event => {
       if (event.type === 'session.deleted') {
-        setPinned(event.sessionId, false);
-        if (sessionTags.has(event.sessionId)) sessionTags = saveTags(sessionTags, event.sessionId, []);
+        forgetLegacyPin(event.sessionId);
+        forgetLegacyTags(event.sessionId);
         if (taggingId === event.sessionId) tagsDialog.close();
       }
       if (event.code === 'send_cooldown') pulse++;
@@ -458,7 +596,7 @@
       else busy = false;
     }
   }
-  async function navigate(id: string | null) {
+  async function navigate(id: string | null, temporary = false) {
     if (composer.queued && !composer.queued.queueId) restoreQueued();
     if ((composer.text || composer.attachments.length) && !await confirmAction('Discard this unsent draft and its attachments?')) return false;
     const source = composer, previousDraft = source.text, previousAttachments = source.attachments;
@@ -469,13 +607,12 @@
     departingActivity = live.sessionActivity[live.info.discussion_id || live.session?.id];
     switchingSession = true; destination = id;
     sidebarOpen = false;
-    const result = await request(id ? 'session.attach' : 'session.new', id ? { sessionId: id } : {});
+    const result = await request(id ? 'session.attach' : 'session.new', id ? { sessionId: id } : temporary ? { ephemeral: true } : {});
     switchingSession = false; destination = null;
     enabled.forEach(control => control.classList.remove('session-lock'));
     if (result) {
       if (source.text === previousDraft) { source.text = ''; source.literal = false; }
       if (source.attachments === previousAttachments) source.attachments = [];
-      preview = []; previewLoaded = false;
       mode = live.session?.mode ?? 'sane'; tab = live.info.implementation_view ? 'implement' : 'discussion';
     }
     return !!result;
@@ -686,9 +823,10 @@
       if (name === 'recap') recapIdle.markRequested();
       return !!await request(`session.${name}`);
     } else if (name === 'new') return await navigate(null);
-    else if (['worktree', 'undo', 'redo'].includes(name)) {
-      if (working || !ready) { error = `Wait for the current operation to finish before using /${name}.`; return false; }
+    else if (['worktree', 'walkthrough', 'undo', 'redo'].includes(name)) {
+      if ((working && name !== 'worktree') || !ready) { error = `Wait for the current operation to finish before using /${name}.`; return false; }
       if (name === 'worktree') worktreesOpen = true;
+      else if (name === 'walkthrough') walkthroughOpen = true;
       else return navigateTurn(name as 'undo' | 'redo', undefined, true);
     }
     return true;
@@ -757,8 +895,21 @@
       return;
     }
     if (event.ctrlKey && event.key === 'q') { event.preventDefault(); if (!event.repeat) void disconnect(); return; }
-    if (image && event.key === 'Escape') { event.preventDefault(); closeImage(); return; }
-    if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-image]'))) return;
+    if (event.key === 'Escape' && (selecting || filtering)) {
+      event.preventDefault();
+      if (!busy) selectMode(false);
+      return;
+    }
+    if (target.closest('.session-sidebar') && event.key === 'Enter') return;
+    if (filePreview && event.key === 'Escape') { event.preventDefault(); closePreview(); return; }
+    if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-preview]'))) return;
+    if (child) {
+      if (event.key === 'Escape') { event.preventDefault(); backToParent(); }
+      else if (event.key === 'PageUp' || event.key === 'PageDown') {
+        event.preventDefault(); pageScroll(document.querySelector('.subsession-reader .reading-pane'), event.key === 'PageUp' ? -1 : 1);
+      }
+      return;
+    }
     if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
     if (live.question?.type === 'bash_prompt.requested') {
       if (event.key === 'Escape' && !event.ctrlKey) { event.preventDefault(); bashPrompt?.cancel(); }
@@ -795,13 +946,21 @@
 
 <svelte:document onvisibilitychange={foreground} />
 <svelte:window onkeydown={keydown} onbeforeunload={beforeUnload} onpagehide={pageHide} onpageshow={pageShow}
-  onstorage={event => {
-    if (event.key === pinsKey || event.key === null) pinnedSessions = readPins();
-    if (event.key === tagsKey || event.key === null) sessionTags = readTags();
-  }}
   onfocus={foreground} onfocusin={event => focused = event.target as HTMLElement} />
-<main class="native-shell live-shell" class:switching-session={switchingSession}>
+<main class="native-shell live-shell" class:switching-session={switchingSession}
+  class:sidebar-busy={live.connected && !updateBlocked && (!ready || readingFiles)}>
   <ConfirmDialog />
+  {#if batchNotice}
+    <div class="selection-notice"><Toast message={batchNotice} onclose={() => batchNotice = ''} /></div>
+  {/if}
+  <dialog bind:this={deletingSelection} use:modal class="ds-modal selection-delete" aria-labelledby="delete-selection-title">
+    <h2 id="delete-selection-title">Delete {selectionLabel}?</h2>
+    <p>Any running work will stop. The selected conversations and their implementation history will be permanently deleted. Project files will be kept.</p>
+    <div class="dialog-actions">
+      <Button onclick={() => deletingSelection.close()}>Cancel</Button>
+      <Button class="delete-confirm" disabled={!canEditSelection} onclick={() => applySelection('delete')}>Delete</Button>
+    </div>
+  </dialog>
   {#snippet tagChips(tags: string[], label: string, remove: (tag: string) => void)}
     {#if tags.length}
       <div class="tag-chips">
@@ -811,16 +970,34 @@
       </div>
     {/if}
   {/snippet}
-  <dialog bind:this={tagsDialog} use:modal class="ds-modal" aria-label="Tags">
+  {#snippet tagSuggestions(chosen: string[], pending: string, add: (tag: string) => void, filter = false)}
+    {@const options = availableTags.filter(tag => !chosen.includes(tag) && tag.toLowerCase().startsWith(pending.toLowerCase()))}
+    {#if options.length}
+      <div class="tag-chips tag-suggestions" role="group" aria-label="Suggested tags">
+        {#each options as tag (tag)}
+          <Button variant="ghost" aria-label={`Add tag: ${tag}`} onclick={() => add(tag)}><span>{tag}</span><Icon name="plus" size="xs" /></Button>
+        {/each}
+      </div>
+    {:else if filter}
+      <p class="session-search-empty secondary" role="status">No matching tags</p>
+    {/if}
+  {/snippet}
+  <dialog bind:this={tagsDialog} use:modal class="ds-modal tag-editor" aria-labelledby="tags-title" oncancel={event => { if (busy) event.preventDefault(); }}>
     <form class="daemon-form" onsubmit={submitTags}>
-      <h2>Tags</h2>
-      <label>Add tags <input bind:this={tagInput} autocomplete="off" autocapitalize="none" spellcheck="false"
-        bind:value={() => pendingTag, typeTags} /></label>
-      <p class="secondary">Press Space after each tag.</p>
-      {@render tagChips(draftTags, 'Remove tag', tag => draftTags = draftTags.filter(t => t !== tag))}
-      <div>
-        <Button type="submit">Save</Button>
-        <Button onclick={() => tagsDialog.close()}>Cancel</Button>
+      <h2 id="tags-title">{taggingId ? 'Tags' : `Tag ${selectionLabel}`}</h2>
+      <fieldset disabled={busy}>
+        <label>Add tags <input bind:this={tagInput} autocomplete="off" autocapitalize="none" spellcheck="false"
+          bind:value={() => pendingTag, typeTags} /></label>
+        <p class="secondary">Press Space after each tag.{!taggingId ? ' Existing tags will be kept.' : ''}</p>
+        {@render tagChips(draftTags, 'Remove tag', tag => draftTags = draftTags.filter(t => t !== tag))}
+        {#if hasLocalTags}<p class="secondary">Includes tags from this browser. Save to share them on this daemon.</p>{/if}
+        {@render tagSuggestions(draftTags, pendingTag, tag => { draftTags = [...draftTags, tag]; pendingTag = ''; tagInput.focus(); })}
+      </fieldset>
+      {#if !live.info.session_tags}<p role="alert">Update the daemon to save tags.</p>
+      {:else if tagError}<p role="alert">{tagError}</p>{/if}
+      <div class="dialog-actions">
+        <Button disabled={busy} onclick={() => tagsDialog.close()}>Cancel</Button>
+        <Button type="submit" disabled={!ready || !live.info.session_tags || (!taggingId && (!selected.length || (!draftTags.length && !pendingTag.trim())))}>{taggingId ? 'Save' : 'Apply'}</Button>
       </div>
     </form>
   </dialog>
@@ -857,7 +1034,9 @@
   {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
   {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
-  {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} />{/if}
+  {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} onerror={message => error = message} />{/if}
+  {#if foldersOpen}<FolderDialog {connection} {workspace} {mode} onclose={() => foldersOpen = false} onerror={message => error = message} />{/if}
+  {#if walkthroughOpen}<WalkthroughDialog {connection} onclose={() => walkthroughOpen = false} />{/if}
   <dialog bind:this={settingsDialog} use:modal class="settings-dialog" aria-labelledby="settings-title"
     onbeforetoggle={event => { if (event.newState === 'closed') settings = false; }}
     onclose={() => { if (!settingsDialog.open) settings = false; }}
@@ -919,42 +1098,95 @@
         <Icon name="link" size="sm" /><span class="portal-status-label">{portalStatus}</span>
       </div>
     {/if}
-    <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canSwitch || readingFiles} onclick={() => navigate(null)}>
-      <Icon name="newChat" />
-      <span class="sidebar-label">New chat</span>
-    </Button>
+    {#if selecting}
+      <div class="selection-actions">
+        <span aria-live="polite">{selected.length} selected</span>
+        <div class="selection-tools">
+          <button class="icon-control selection-tag" aria-label="Tag selected conversations" title="Tag selected conversations"
+            disabled={!canEditSelection || !live.info.session_tags} onclick={() => editTags()}><Icon name="tag" /></button>
+          <button class="icon-control selection-trash" aria-label="Delete selected conversations" title="Delete selected conversations"
+            disabled={!canEditSelection} onclick={() => deletingSelection.showModal()}><Icon name="trash" /></button>
+        </div>
+        <button class="icon-control selection-cancel" aria-label="Cancel selection" title="Cancel selection" disabled={busy} onclick={() => selectMode(false)}><Icon name="close" /><span>Cancel</span></button>
+      </div>
+      {#if batchError}<p class="selection-error" role="alert">{batchError}</p>{/if}
+    {:else}
+      <div class="new-chat-actions">
+        <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canSwitch || readingFiles} onclick={() => navigate(null)}>
+          <Icon name="newChat" />
+          <span class="sidebar-label">New chat</span>
+        </Button>
+        {#if live.info.temporary_chats}
+          <Tooltip label="New temporary chat" align="end">
+            <button type="button" class="icon-control temporary-chat" aria-label="New temporary chat" disabled={!canSwitch || readingFiles} onclick={() => navigate(null, true)}>
+              <Icon name="temporaryChat" />
+            </button>
+          </Tooltip>
+        {/if}
+      </div>
+    {/if}
     <div class="sidebar-sessions" use:pullSessions>
       {#if pullHint}<span class="session-refresh" role="status">{pullHint}</span>{/if}
       {#snippet sessionRow(session: Payload, pinned: boolean)}
         {@const current = session.id === (live.info.discussion_id || live.session?.id)}
         {@const activity = live.sessionActivity[session.id]}
         {@const openElsewhere = !current && !!activity?.openedBy}
+        {@const exclusive = openElsewhere && !live.info.shared_sessions}
         {@const active = !!activity?.working || (current && working)}
         {@const unseen = !current && !openElsewhere && session.unseenCompletion}
         {@const waiting = activity?.waitingFor === 'permission' ? 'Approval needed' : activity?.waitingFor === 'question' ? 'Reply needed' : activity?.waitingFor === 'bash_prompt' ? 'Input needed' : ''}
+        {@const expiry = session.ephemeral && !openElsewhere && !current ? activity?.expiry : undefined}
+        {@const signal = waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : expiry != null ? 'sail' : undefined}
         {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', waiting || (active ? 'Working' : '')].filter(Boolean).join(' · ')}
-        {@const description = status || (unseen ? 'Finished while away' : '')}
+        {@const description = [session.ephemeral ? 'Temporary chat' : '', status || (unseen ? 'Finished while away' : signal === 'sail' ? 'Deletion countdown' : '')].filter(Boolean).join(' · ')}
         {@const title = session.title || 'Untitled session'}
+        {#if selecting}
+          <label class="recent-session-row recent-session selectable-session" class:open-elsewhere={openElsewhere} title={status || title}>
+            <input type="checkbox" disabled={!ready || readingFiles || (openElsewhere && !selected.includes(session.id))} checked={selected.includes(session.id)}
+              onchange={event => selected = event.currentTarget.checked ? [...selected, session.id] : selected.filter(id => id !== session.id)} />
+            <span class="selection-check"><Icon name="check" size="sm" /></span>
+            <span class="recent-session-title">{title}</span>
+          </label>
+        {:else}
         <div class="recent-session-row" class:pinned class:departing={openElsewhere && activity === departingActivity}
-          data-activity={waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : undefined}>
-          <button class="recent-session" class:open-elsewhere={openElsewhere}
-            disabled={!canSwitch || readingFiles || (openElsewhere && !live.info.shared_sessions)} title={[session.title, description].filter(Boolean).join(' · ')}
+          data-activity={signal} out:expireRow|global={() => !catalog.some(item => item.id === session.id)}>
+          <button class="recent-session" class:open-elsewhere={openElsewhere} class:exclusive
+            disabled={!canSwitch || readingFiles || exclusive} title={[session.title, description].filter(Boolean).join(' · ')}
             aria-describedby={description ? `session-status-${session.id}` : undefined}
             aria-current={current ? 'page' : undefined}
             onclick={() => current ? sidebarOpen = false : navigate(session.id)}>
+            {#if signal}
+              <span class="session-signal" aria-hidden="true" in:signalMotion out:signalMotion>
+                {#key signal}
+                  <span class="signal-icon" in:swapSignal={-8} out:swapSignal={10}>
+                    {#if signal === 'working'}
+                      <LoadingBuoy active={live.connected} />
+                    {:else if signal === 'sail'}
+                      <span class="session-sail" use:sail={{ expiry: expiry!, active: live.connected }}></span>
+                    {:else}
+                      <span class="session-sprite" class:anchor={signal === 'unseen'} use:loop={{ kind: 'buoy', active: live.connected }}></span>
+                    {/if}
+                  </span>
+                {/key}
+              </span>
+            {/if}
+            {#if session.ephemeral}<Icon name="temporaryChat" size="sm" />{/if}
             <span class="recent-session-title">{session.title}</span>
           </button>
           {#if description}<span hidden id={`session-status-${session.id}`}>{description}</span>{/if}
-          <button id={`session-pin-${session.id}`} class="icon-control pin-session" type="button" title={pinned ? 'Unpin session' : 'Pin session'}
+          <button id={`session-pin-${session.id}`} class="icon-control pin-session" class:unsupported={!live.info.session_pins} type="button"
+            title={!live.info.session_pins ? 'Update the daemon to pin conversations' : pinned ? 'Unpin session' : 'Pin session'}
+            disabled={!ready || !live.info.session_pins || openElsewhere}
             aria-label={`Pin session: ${title}`} aria-pressed={pinned}
-            onclick={() => togglePin(session.id)}><Icon name="pin" size="sm" /></button>
+            onclick={() => togglePin(session.id, pinned)}><Icon name="pin" size="sm" /></button>
           <IconMenu class="more-session" label={`More actions: ${title}`} title={status || 'More actions'} align="end" side={pinned ? 'top' : 'bottom'}
             disabled={!ready || readingFiles || openElsewhere} items={[
               { label: 'Rename', icon: 'pencil', onselect: () => editTitle(session.id, session.title ?? '') },
-              { label: 'Tags', icon: 'tag', onselect: () => editTags(session.id) },
+              { label: 'Tags', icon: 'tag', onselect: () => editTags(session) },
               { label: 'Delete', icon: 'trash', danger: true, onselect: () => deleteSession(session.id, session.title) },
-            ]}><Icon name="more" /></IconMenu>
+          ]}><Icon name="more" /></IconMenu>
         </div>
+        {/if}
       {/snippet}
       {#if sidebarSessions.pinned.length}
         <h2 class="recents-heading" id="pinned-heading">Pinned</h2>
@@ -966,19 +1198,38 @@
       {/if}
       <h2 class="recents-heading" id="recents-heading">Conversations</h2>
       <div class="session-filters">
-        <IconMenu class="tag-filter" label="Filter by tags" title="Filter by tags" disabled={!availableTags.length}
-          items={availableTags.map(tag => ({ label: tag, icon: tagFilter.includes(tag) ? 'check' : undefined, onselect: () => toggleFilter(tag) }))}>
-          <Icon name="tag" />
-        </IconMenu>
         <input class="session-search" type="search" aria-label="Search conversations" placeholder="Search conversations" bind:value={sessionQuery} />
+        {#if !selecting}
+          <IconMenu class="conversation-actions" label="Conversation actions" title="Conversation actions" align="end" disabled={!ready}
+            items={[
+              { label: 'Filter by tag', icon: 'tag', onselect: showFilter },
+              { label: 'Select', icon: 'select', onselect: () => selectMode(true) },
+            ]}><Icon name="more" /></IconMenu>
+        {/if}
       </div>
-      {@render tagChips(tagFilter, 'Remove filter', toggleFilter)}
+      {#if filtering}
+        <form class="session-filters tag-editor" onsubmit={event => { event.preventDefault(); applyFilter(splitTags(filterText)); }}>
+          <input class="session-search" bind:this={filterInput} aria-label="Filter by tag" placeholder="Filter by tag" autocapitalize="none" autocomplete="off" spellcheck="false"
+            value={filterText} oninput={event => {
+              filterText = event.currentTarget.value;
+              if (/\s$/.test(filterText)) applyFilter(splitTags(filterText));
+            }} />
+          <button type="button" class="icon-control" aria-label="Clear tag filter" onclick={() => { filtering = false; filterText = ''; tagFilter = []; }}><Icon name="close" /></button>
+        </form>
+        {@render tagSuggestions(tagFilter, filterText, tag => applyFilter([tag]), true)}
+      {/if}
+      {@render tagChips(tagFilter, 'Remove filter', tag => tagFilter = tagFilter.filter(t => t !== tag))}
       <nav class="recent-sessions" aria-labelledby="recents-heading">
+        {#if pendingTitle}
+          <div class="pending-session-title" role="status" aria-label="Generating title">
+            <LoadingBuoy active={live.connected} />
+          </div>
+        {/if}
         {#each sidebarSessions.conversations as session (session.id)}
           {@render sessionRow(session, false)}
         {:else}
-          {#if !sidebarSessions.pinned.length}
-            <p class="session-search-empty secondary">{sessionQuery.trim() || tagFilter.length ? 'No matching conversations' : 'No saved conversations'}</p>
+          {#if !pendingTitle && !sidebarSessions.pinned.length}
+            <p class="session-search-empty secondary">{hasSessionFilters ? 'No matching conversations' : 'No saved conversations'}</p>
           {/if}
         {/each}
       </nav>
@@ -988,29 +1239,43 @@
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
     <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>
     <div class="mobile-toolbar"><button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button><span>SOS</span></div>
-    {#if live.session?.title}<div class="session-heading"><h1 class="session-title" title={live.session.title}>{live.session.title}</h1></div>{/if}
-    {#if implementing}<header class="workspace-header">
+    {#if title}<div class="session-heading"><h1 class="session-title" {title}>{title}</h1>
+      {#if child}<Button variant="ghost" aria-label="Back" onclick={backToParent}>← Back</Button>{/if}
+    </div>{/if}
+    {#if implementing && !child}<header class="workspace-header">
       <TabBar id="workspace-tab" panelId="workspace-panel" label="Workspace tabs" value={tab} disabled={!ready}
         items={[{ id: 'discussion', label: 'Discussion' }, { id: 'implement', label: 'Implement' }]}
         onselect={value => { if (value === 'discussion') void discussion(); else tab = 'implement'; }} />
     </header>{/if}
     {#if !feature && live.providerAuth}<Button onclick={() => openSettings('providers')}>Continue provider authorization</Button>{/if}
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
-    <div class="workspace-body" id="workspace-panel" role={implementing ? 'tabpanel' : undefined} aria-labelledby={implementing ? `workspace-tab-${tab}` : undefined}>
+    <div class="workspace-body" id="workspace-panel" role={implementing && !child ? 'tabpanel' : undefined} aria-labelledby={implementing && !child ? `workspace-tab-${tab}` : undefined}>
       {#if implementing && tab === 'implement' && live.implementation}
         {#key live.session?.id}<LiveImplementation bind:this={inspection} bind:help={implementationHelp} bind:drafts={reviewDrafts} {focused} state={live} {connection} {initialInspection} status={implementationStatus} {sendTimer} {blockSend} {attention} {reviewPositions} blocked={updateBlocked} memory={inspectionMemory} positions={inspectionPositions} oncommand={localCommand} onfinish={discussion} onerror={message => error = message} />{/key}
       {:else}
-        <div class="discussion-column" class:empty-home={home}>
-          {#if home}<div class="home-intro" aria-live="polite"><p>{mode === 'sane' ? 'Build together, step by step.' : 'Describe it. Let SOS build.'}</p></div>
+        {#if reading && child}
+          {#key reading}
+            <SubsessionReader {connection} sessionId={discussionId} turn={reading.turn} item={child} info={live.info}
+              fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined} attention={!!live.permission || !!live.question} />
+          {/key}
+        {/if}
+        <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
+          {#if home}<div class="home-intro"><img src={buoy} alt="" /></div>
           {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions} followLatest={!page.hasNewer}
             outgoingId={frozenDiscussion ? undefined : live.outgoing?.id}
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
+             {#if live.info.ephemeral && !page.hasOlder}
+               <div class="temporary-notice">
+                 <strong class="temporary-label"><Icon name="temporaryChat" />Temporary chat</strong>
+                 Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.
+               </div>
+             {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
-               fileKey={managedView ? undefined : fileKey} onimage={fileKey ? viewImage : undefined}
+               fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined}
                permissions={frozenDiscussion ? {} : live.activityPermissions}
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
                groupAssistant bundleActivities={!frozenDiscussion} {generating} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
-              sessionId={frozenDiscussion ? live.info.discussion_id : live.session?.id ?? ''}
+              sessionId={discussionId} onread={(turn, id) => { filePreview = undefined; reading = { sessionId: discussionId, turn, id, trigger: document.activeElement }; }}
                readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective}
                turnActions={!implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
                onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
@@ -1056,12 +1321,12 @@
                       onclick={() => composer.attachments = composer.attachments.filter(item => item.id !== attachment.id)}><span>{attachment.name}</span><span aria-hidden="true">×</span></button>
                   {/each}
                 </div>{/if}
-                <textarea id="live-draft" aria-label={implementing ? 'Planning draft' : 'Discussion draft'} data-composer
-                   bind:value={composer.text} placeholder="What would you like to build?" rows="3" disabled={!live.connected || live.restoring || live.navigating}
+                <CommandDraft id="live-draft" aria-label={implementing ? 'Planning draft' : 'Discussion draft'} data-composer info={live.info} literal={composer.literal}
+                   bind:value={composer.text} placeholder="What would you like to build?" rows={3} disabled={!live.connected || live.restoring || live.navigating}
                    oninput={event => { if (!event.currentTarget.value) composer.literal = false; }}
                    onpaste={paste} ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
                    ondrop={event => { if (event.dataTransfer?.files.length) { event.preventDefault(); void attachFiles(event.dataTransfer.files); } }}
-                   onkeydown={composerKey}></textarea>
+                   onkeydown={composerKey} />
                 <div class="chat-composer-toolbar">
                   <div class="composer-toolbar-start">
                   <input bind:this={fileInput} type="file" accept={ACCEPT_ATTACHMENTS} multiple hidden aria-label="Choose attachments"
@@ -1085,20 +1350,26 @@
                 </div>
                 {#if readingFiles}<span class="attachment-loading" role="status">Reading files…</span>{/if}
               </form>
+              <div class="workspace-controls">
               <button type="button" class="chat-workspace" aria-label={`Choose workspace: ${workspace || 'Workspace unavailable'}`} aria-haspopup="dialog"
-                title={workspace} disabled={!ready || working || implementing || !workspace} onclick={() => worktreesOpen = true}>
+                title={workspace} disabled={!ready || working || implementing || !workspace} onclick={() => foldersOpen = true}>
                 <Icon name="folder" size="sm" /><span use:workspaceLabel={workspace || 'Workspace unavailable'}></span>
               </button>
+              {#if gitLabel}<button type="button" class="chat-workspace git-workspace" aria-label={`Open worktrees: ${gitLabel}`} aria-haspopup="dialog"
+                title={gitLabel} disabled={!live.connected || live.restoring || live.navigating || archived} onclick={() => worktreesOpen = true}>
+                <Icon name="branch" size="sm" /><span>{gitLabel}</span>
+              </button>{/if}
+              </div>
               {/if}
               </div></div>
               </div>
             </div>
           {:else}{@render status()}<p class="secondary">{archived ? 'Historical implementation · read-only.' : 'Finish implementation before sending a Discussion message.'}</p>{/if}
         </div>
-        {#if image}
-          {#key image}
-            <ImageViewer {connection} path={image.path} fileKey={image.fileKey} sessionId={image.sessionId} compact={workspaceWidth <= 700}
-              bind:width={imageWidth} onclose={closeImage} />
+        {#if filePreview}
+          {#key filePreview}
+            <FileViewer {connection} path={filePreview.path} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId} compact={workspaceWidth <= 700}
+              bind:width={previewWidth} onclose={closePreview} />
           {/key}
         {:else if implementing && tab === 'implement' && live.info.implementation_plan}
           <ResizablePanel label="implementation plan" side="right" class="live-plan" bind:width={planWidth}><h2>Implementation plan</h2><SafeContent html={renderMarkdown(textContent(live.info.implementation_plan))} />

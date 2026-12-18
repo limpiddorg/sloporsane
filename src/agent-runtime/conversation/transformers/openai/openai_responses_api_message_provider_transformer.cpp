@@ -1,5 +1,6 @@
 #include "openai_responses_api_message_provider_transformer.hpp"
 #include "responses_types.hpp"
+#include "../../messages/subsession_reply.hpp"
 
 #include <stdexcept>
 #include <type_traits>
@@ -58,6 +59,8 @@ Message OpenAiResponsesApiMessageProviderTransformer::fromProviderFormat(const n
 
 std::vector<nlohmann::json> OpenAiResponsesApiMessageProviderTransformer::toProviderFormat(const Message& message) const {
     if (message.recap) return {};
+    if (auto report = framedSubsessionReply(message))
+        return {openai_responses::InputTextItem{"user", std::move(*report)}};
     if (message.providerText) {
         requireRole(message.role, MessageRole::USER);
         Message rewritten = message;
@@ -81,9 +84,7 @@ std::vector<nlohmann::json> OpenAiResponsesApiMessageProviderTransformer::toProv
                 requireProvider(value.provider);
                 if (!value.provider) {
                     flushText();
-                    // Hidden in the parent timeline, but never give delegated output system authority.
-                    const bool delegated = message.role == MessageRole::SYSTEM && message.id.starts_with("subsession_reply_");
-                    result.emplace_back(openai_responses::InputTextItem{delegated ? "assistant" : roleName(message.role), value.text});
+                    result.emplace_back(openai_responses::InputTextItem{roleName(message.role), value.text});
                 } else {
                     requireRole(message.role, MessageRole::ASSISTANT);
                     const auto metadata = value.providerData.template get<openai_responses::TextMetadata>();

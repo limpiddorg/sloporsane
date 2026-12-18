@@ -94,6 +94,16 @@ $$\sqrt{3}$$`;
   assert.equal(plainMarkdown('Value $a_i+b_j$'), 'Value $a_i+b_j$');
 });
 
+test('only live replies expose document previews and portal buttons never contain file URLs', () => {
+  const source = '[PDF](a.PDF) [HTML](index.htm) [Code](file.kt) [Doc](README.md) [Bad](%2e%2e/a.pdf) [Bad](a%3Ab.html)';
+  assert.doesNotMatch(renderMarkdown(source), /data-workspace-preview/);
+  const portal = renderMarkdown(source, {});
+  assert.equal(portal.match(/data-workspace-preview=/g)?.length, 4);
+  assert.doesNotMatch(portal, /href=/);
+  assert.match(renderMarkdown(source, { files: '/files/' }), /href="\/files\/a.PDF"/);
+  assert.match(renderMarkdown('- [x] **done**\n  - [ ] later'), /disabled checked/);
+});
+
 test('math respects code, currency, escapes and untrusted input', () => {
   const html = renderMarkdown('`$x$` \\$5 to $10 and $20\n\n```tex\n\\(x\\)\n```');
   assert.doesNotMatch(html, /katex/);

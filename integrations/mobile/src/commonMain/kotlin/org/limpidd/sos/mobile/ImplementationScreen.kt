@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
@@ -430,6 +431,10 @@ private fun ReviewConversation(state: MobileState, controller: MobileController,
     val current = drafts[target] ?: Draft()
     val draft = current.text
     var input by remember(target) { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+    var focused by remember(target) { mutableStateOf(false) }
+    val catalog = remember(state.info["skills"], current.commands, skills) {
+        if (current.commands) CommandCatalog(if (skills) state.info.items("skills") else emptyList(), reviewSettings.keys) else null
+    }
     LaunchedEffect(draft) { if (input.text != draft) input = TextFieldValue(draft, TextRange(draft.length)) }
     fun edit(text: String) = controller.editReviewDraft(target, current.copy(text = text))
     val send = remember(target) { LoadState<Unit>() }
@@ -468,27 +473,21 @@ private fun ReviewConversation(state: MobileState, controller: MobileController,
                     controller.editReviewDraft(target, Draft(value.text, commands = commands))
                 } else null
                 if (dictation?.recording != null) dictation.LiveDraft(input)
-                else TextField(input, { input = it; edit(it.text) }, Modifier.fillMaxWidth().heightIn(max = 132.dp),
-                    label = { Text("Review question or request") }, minLines = 2, colors = fieldColors(),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
-                if (!current.commands) Muted("Literal text · slash actions disabled")
-                if (dictation?.recording == null && current.commands && skills && draft.trimStart().startsWith('/')) {
-                    val leading = draft.trimStart().takeWhile { !it.isWhitespace() }
-                    val suggestions = state.info.items("skills").filter { "/${it.str("name")}" !in nativeCommands && "/${it.str("name")}".startsWith(leading) }.take(4)
-                    if (suggestions.isNotEmpty()) FlowActions {
-                        for (skill in suggestions) SuggestionChip(onClick = { edit(draft.replaceFirst(leading, "/${skill.str("name")} ")) }, label = {
-                            Text(listOf("/${skill.str("name")}", skill.str("argument-hint")).filter(String::isNotBlank).joinToString(" "), color = Mint)
-                        })
-                    }
+                else Box {
+                    if (focused && catalog != null) CommandSuggestions(input, catalog) { input = it; edit(it.text) }
+                    TextField(input, { input = it; edit(it.text) }, Modifier.fillMaxWidth().heightIn(max = 132.dp).onFocusChanged { focused = it.isFocused },
+                        visualTransformation = catalog.draftColors(input, focused),
+                        label = { Text("Review question or request") }, minLines = 2, colors = fieldColors(),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
                 }
+                if (!current.commands) Muted("Literal text · slash actions disabled")
                 if (dictation?.recording == null) FlowActions {
                     dictation?.Button()
                     Button(onClick = {
                         val trimmed = draft.trim()
                         val command = if (current.commands) trimmed.takeWhile { !it.isWhitespace() } else ""
                         val invocations = if (current.commands && skills) skillChain(draft, state.info.items("skills")) else emptyList()
-                        val settings = mapOf("/connect" to Screen.PROVIDERS, "/model" to Screen.MODELS, "/permissions" to Screen.PERMISSIONS, "/mcps" to Screen.MCPS)
-                        if (command in settings && command == trimmed) { edit(""); onSettings(settings.getValue(command)) }
+                        if (command in reviewSettings && command == trimmed) { edit(""); onSettings(reviewSettings.getValue(command)) }
                         else if (command.startsWith('/') && (command in nativeCommands || invocations.isEmpty())) {
                             send.error = "This command is not available in read-only review."
                         } else controller.task { send.run {

@@ -2224,6 +2224,35 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(activity.toggle.step_count, 2)
         self.assertTrue(chat.query(ResponseMarkdown))
 
+    async def test_review_preserves_activity_order_within_one_response_live_and_restored(self):
+        from sos_tui.implementation_review_chat import ImplementationReviewChat
+        from sos_tui.response_markdown import ResponseMarkdown
+        from sos_tui.turn_activity import TurnActivity
+        chat = self.workspace.query_one("#implementation-review-history", ImplementationReviewChat)
+        records = [
+            {"role": "user", "content": [{"type": "text", "text": "Check this"}]},
+            {"role": "assistant", "model_call": {"model": "test", "reasoning": "high", "duration_ms": 1000}, "content": [
+                {"type": "reasoning", "text": "First check"},
+                {"type": "text", "text": "Checking the model"},
+                {"type": "tool_call", "callId": "r", "toolName": "read", "arguments": {"filePath": "model.py"}},
+                {"type": "reasoning", "text": "Next check"},
+                {"type": "text", "text": "Checking the tests"},
+                {"type": "tool_call", "callId": "t", "toolName": "read", "arguments": {"filePath": "test.py"}},
+            ]},
+        ]
+        await chat.show_records(records[:1], True)
+        for running in (True, False):
+            await chat.show_records(records, running)
+            self.assertEqual([type(widget) for widget in list(chat.children)[1:]],
+                             [TurnActivity, ResponseMarkdown, TurnActivity, ResponseMarkdown, TurnActivity])
+            first, middle, last = chat.query(TurnActivity)
+            self.assertEqual([drawer.toggle.step_count for drawer in (first, middle, last)], [1, 2, 1])
+            self.assertEqual([drawer.toggle.model_call_count for drawer in (first, middle, last)], [1, 0, 0])
+            self.assertTrue(first.toggle.has_reasoning and middle.toggle.has_reads and middle.toggle.has_reasoning)
+            self.assertTrue(last.toggle.has_reads)
+            self.assertIs(chat.running, last if running else None)
+            await chat.reset_history()
+
     async def test_review_history_does_not_add_empty_activity_after_answer(self):
         from sos_tui.implementation_review_chat import ImplementationReviewChat
         from sos_tui.turn_activity import TurnActivity

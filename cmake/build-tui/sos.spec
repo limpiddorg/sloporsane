@@ -8,6 +8,7 @@ from PyInstaller.utils.hooks import collect_all, copy_metadata
 source = Path(os.environ["SOS_TUI_SOURCE"])
 web_source = Path(os.environ["SOS_WEB_SOURCE"])
 datas = [(str(source.parents[1] / "LICENSE"), "."),
+         (str(web_source / "frontend/src/walkthrough/viewer.js"), "sos_tui"),
          (os.environ["SOS_WHISPER_LICENSE"], "licenses/whisper.cpp"),
          (str(source.parent / "voice/catalog/whisper.json"), "sos_tui"),
          (os.environ["SOS_VERSION_FILE"], "sos_tui"),

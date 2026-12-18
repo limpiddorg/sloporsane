@@ -208,7 +208,7 @@ async def smoke(packaged=False, docker_image=None):
                     page.on('websocket', lambda ws: ws.on('framereceived', measure))
                     await page.goto(server.public_url)
                     await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
-                    await expect(page.locator('.home-intro')).to_have_text('Build together, step by step.')
+                    await expect(page.locator('.home-intro img')).to_have_css('opacity', '0.17')
                     await expect(page.locator('.home-mark')).to_have_count(0)
                     await expect(page.get_by_role('heading', name='Conversations', exact=True)).to_be_visible()
                     for label in ('Discussion', 'Older messages', 'Newer messages', 'Latest', 'Refresh sessions'):
@@ -235,7 +235,7 @@ async def smoke(packaged=False, docker_image=None):
                     await page.screenshot(path=str(artifacts / 'live-home.png'), full_page=True)
                     await page.set_viewport_size({'width': 1100, 'height': 720})
                     assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-                    compact_box = await page.locator('.chat-workspace').bounding_box()
+                    compact_box = await page.locator('.chat-workspace').first.bounding_box()
                     help_box = await page.locator('.keyboard-help').bounding_box()
                     assert 12 <= help_box['y'] - compact_box['y'] - compact_box['height'] <= 32, compact_box
                     await page.screenshot(path=str(artifacts / 'live-home-compact.png'), full_page=True)
@@ -258,7 +258,7 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(toggle).to_have_css('background-color', 'rgb(245, 29, 83)')
                     await expect(toggle).to_have_text('Slop')
                     await expect(toggle.locator('*')).to_have_count(0)
-                    await expect(page.locator('.home-intro')).to_have_text('Describe it. Let SOS build.')
+                    await expect(page.locator('.home-intro img')).to_be_visible()
                     await expect(page.get_by_role('menu', name='Mode', exact=True)).to_have_count(0)
                     await page.screenshot(path=str(artifacts / 'live-home-slop-mobile.png'), full_page=True)
                     await toggle.press('Space')
@@ -267,7 +267,7 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(toggle).to_have_css('background-color', 'rgb(5, 176, 125)')
                     await expect(toggle).to_have_text('Sane')
                     await expect(toggle.locator('*')).to_have_count(0)
-                    await expect(page.locator('.home-intro')).to_have_text('Build together, step by step.')
+                    await expect(page.locator('.home-intro img')).to_be_visible()
                     await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('Keep my mode draft')
                     assert [item['mode'] for item in sent if item['type'] == 'mode.set'] == ['slop', 'sane']
                     await page.get_by_label('Discussion draft', exact=True).fill('')

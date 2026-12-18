@@ -1,5 +1,10 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -8,7 +13,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -205,7 +216,7 @@ private fun MessageFooter(metadata: Record) {
 }
 
 @Composable
-internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openImage: ((String) -> Unit)? = null,
+internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openFile: ((String) -> Unit)? = null,
                          child: Boolean = false, actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
@@ -257,7 +268,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openI
         else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (record["implementation_plan"] is JsonObject) Muted("Implementation plan")
             else MessageAuthor("Assistant", row.mode)
-            Markdown(row.text, markdown, openImage.takeIf { record.str("role") == "assistant" })
+            Markdown(row.text, markdown, openFile.takeIf { record.str("role") == "assistant" })
             if (row.lastPart) {
                 MessageFooter(record.obj("metadata"))
                 objective()
@@ -331,15 +342,31 @@ internal fun waitStatus(items: List<Record>): String? {
 }
 
 @Composable
+private fun Modifier.waitHighlight(): Modifier {
+    if (LocalReducedMotion.current) return this
+    val phase = rememberInfiniteTransition(label = "Wait").animateFloat(-0.25f, 1.25f,
+        infiniteRepeatable(tween(3500, easing = LinearEasing)), label = "Wait highlight")
+    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+        drawContent()
+        if (size.width > 0f) {
+            val middle = Offset(size.width * phase.value, center.y)
+            val spread = Offset(size.width * .25f, 0f)
+            val edge = Color.White.copy(alpha = 0f)
+            drawRect(Brush.linearGradient(listOf(edge, Color.White, edge), middle - spread, middle + spread), blendMode = BlendMode.SrcAtop)
+        }
+    }
+}
+
+@Composable
 private fun WaitStatus(label: String, mode: String) {
-    val phase = textShimmer(active = true, durationMs = 3500)
-    var dots by remember(label, phase) { mutableIntStateOf(if (phase == null) 3 else 1) }
-    if (phase != null) LaunchedEffect(label) {
+    val reduced = LocalReducedMotion.current
+    var dots by remember(label, reduced) { mutableIntStateOf(if (reduced) 3 else 1) }
+    if (!reduced) LaunchedEffect(label) {
         while (true) { delay(500); dots = dots % 3 + 1 }
     }
     // Align with Activity, reserving all three dots outside the highlight.
     Row(Modifier.padding(start = timelineIndent(mode) + 18.dp)) {
-        Muted(label, Modifier.weight(1f, fill = false).alignByBaseline().textHighlight(phase))
+        Muted(label, Modifier.weight(1f, fill = false).alignByBaseline().waitHighlight())
         Text(buildAnnotatedString {
             append("...")
             if (dots < 3) addStyle(SpanStyle(color = Color.Transparent), dots, 3)

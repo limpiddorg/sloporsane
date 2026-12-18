@@ -150,11 +150,11 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await gif.locator('img').evaluate('img => img.naturalWidth'), 1)
         self.assertEqual((await page.request.get(gif.url)).status, 403)
         (project / 'notes é.txt').write_text('Created after rendering')
-        await expect((await open_link('Text')).locator('body')).to_have_text('Created after rendering')
+        await expect((await open_link('Text', ['ControlOrMeta'])).locator('body')).to_have_text('Created after rendering')
         await expect((await open_link('Empty')).locator('body')).to_have_text('')
         for label in ('File', 'Directory'):
             await expect((await open_link(label)).locator('body')).to_contain_text('File unavailable')
-        html = await open_link('HTML')
+        html = await open_link('HTML', ['ControlOrMeta'])
         self.assertEqual(await html.evaluate('document.contentType'), 'text/plain')
         await expect(html.locator('body')).to_have_text('<script>window.pwned=true</script>')
         async with page.expect_download(timeout=5000) as download:

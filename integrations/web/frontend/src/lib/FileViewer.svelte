@@ -2,6 +2,10 @@
   import { onMount } from 'svelte';
   import type { DaemonConnection } from './daemon';
   import Icon from './ui/Icon.svelte';
+  import CodeBlock from './ui/CodeBlock.svelte';
+  import SafeContent from './SafeContent.svelte';
+  import PdfPreview from './PdfPreview.svelte';
+  import { imagePath, renderMarkdown } from './markdown';
   import ResizablePanel from './ui/ResizablePanel.svelte';
   import { modal } from './ui/overlays';
 
@@ -10,9 +14,14 @@
     compact: boolean; width?: number; onclose: () => void;
   } = $props();
   const name = $derived(path.split('/').at(-1)!);
+  const image = $derived(imagePath.test(path));
+  const label = $derived(image ? 'image' : 'file');
+  let mime = $state(''), text = $state('');
+  let pdf = $state.raw<Uint8Array>();
+  let page = $state(1), pageCount = $state(0);
   const helpId = $props.id();
   let source = $state(''), error = $state('');
-  let viewport: HTMLDivElement;
+  let viewport = $state<HTMLDivElement>();
   let viewWidth = $state(0), viewHeight = $state(0);
   let naturalWidth = $state(0), naturalHeight = $state(0);
   let zoom = $state(1), x = $state(0), y = $state(0);
@@ -25,14 +34,37 @@
 
   function openDialog(node: HTMLDialogElement) { node.showModal(); }
   onMount(() => {
-    viewport.focus({ preventScroll: true });
-    void connection.request('workspace.image', { sessionId, fileKey, path }).then(result => {
-      if (result.type !== 'workspace.image' || !/^image\/(png|jpeg|gif|webp|avif|svg\+xml)$/.test(result.mime) ||
-          typeof result.data !== 'string' || /[^A-Za-z0-9+/=]/.test(result.data)) throw new Error('Invalid image response.');
-      // Keep SVG inert as an image, never inline markup or a same-origin document.
-      source = `data:${result.mime};base64,${result.data}`;
+    viewport?.focus({ preventScroll: true });
+    const type = image ? 'workspace.image' : 'workspace.preview';
+    void connection.request(type, { sessionId, fileKey, path }).then(result => {
+      const allowed = image ? /^image\/(png|jpeg|gif|webp|avif|svg\+xml)$/ : /^(application\/pdf|text\/(plain|markdown|html))$/;
+      if (result.type !== type || !allowed.test(result.mime) || typeof result.data !== 'string' || /[^A-Za-z0-9+/=]/.test(result.data))
+        throw new Error('Invalid preview response.');
+      mime = result.mime;
+      // Never create a same-origin HTML or SVG document, including the download URL.
+      source = `data:${image ? mime : 'application/octet-stream'};base64,${result.data}`;
+      if (image) return;
+      const bytes = Uint8Array.from(atob(result.data), c => c.charCodeAt(0));
+      if (mime === 'application/pdf') pdf = bytes;
+      else {
+        if (bytes.length > 1048576 && mime !== 'text/html') throw new Error('Text preview is limited to 1 MiB. Download to read the full file.');
+        if (bytes.includes(0)) throw new Error('Expected a UTF-8 text file.');
+        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      }
     }).catch(reason => error = reason.message);
   });
+
+  function sandbox(frame: HTMLIFrameElement) {
+    function ready(event: MessageEvent) {
+      if (event.source !== frame.contentWindow || event.origin !== 'null' || event.data !== 'sos:preview-ready' || !event.ports[0]) return;
+      window.removeEventListener('message', ready);
+      event.ports[0].postMessage(text);
+      event.ports[0].close();
+    }
+    window.addEventListener('message', ready);
+    frame.src = '/assets/preview.html';
+    return { destroy: () => window.removeEventListener('message', ready) };
+  }
 
   function scale(factor: number, anchorX = 0, anchorY = 0) {
     const next = Math.max(1, Math.min(16, zoom * factor));
@@ -69,13 +101,34 @@
 
 {#snippet viewer()}
   <div class="viewer">
-    <header>
+    <header class:paginated={pageCount > 0}>
       <h2 class="type-subsection" title={path}>{name}</h2>
-      {#if naturalWidth && !error}
-        <a class="icon-control" aria-label="Download image" title="Download image" href={source} download={name}><Icon name="download" /></a>
+      {#if pageCount}
+        <div class="pagination" role="group" aria-label="PDF pages">
+          <button class="icon-control" type="button" aria-label="Previous page" title="Previous page" disabled={page === 1} onclick={() => page--}><Icon name="chevronLeft" /></button>
+          <span aria-live="polite" aria-atomic="true">{page} / {pageCount}</span>
+          <button class="icon-control" type="button" aria-label="Next page" title="Next page" disabled={page === pageCount} onclick={() => page++}><Icon name="chevronRight" /></button>
+        </div>
       {/if}
-      <button class="icon-control" type="button" aria-label="Close image viewer" title="Close (Esc)" onclick={onclose}><Icon name="close" /></button>
+      <div class="actions">
+        {#if source && (!image || naturalWidth)}
+          <a class="icon-control" aria-label={`Download ${label}`} title={`Download ${label}`} href={source} download={name}><Icon name="download" /></a>
+        {/if}
+        <button class="icon-control" type="button" aria-label={`Close ${label} viewer`} title="Close (Esc)" onclick={onclose}><Icon name="close" /></button>
+      </div>
     </header>
+    {#if !image}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable document) -->
+      <div class="document" role="region" tabindex="0" aria-label="File preview" bind:this={viewport}>
+        {#if error}<p role="alert">{error}</p>
+        {:else if !source}<p role="status">Loading file…</p>
+        {:else if pdf}<PdfPreview bytes={pdf} {page} bind:pageCount />
+        {:else if !text}<p>Empty file</p>
+        {:else if mime === 'text/html'}<iframe title="HTML preview" sandbox="allow-scripts" referrerpolicy="no-referrer" use:sandbox></iframe>
+        {:else if mime === 'text/markdown'}<SafeContent html={renderMarkdown(text)} />
+        {:else}<CodeBlock code={text} {path} label={name} numbered />{/if}
+      </div>
+    {:else}
     <span class="sr-only" id={helpId}>Zoom with the wheel or plus and minus keys. Drag or use arrow keys to pan. Press 0 to fit.</span>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (The image viewport supports keyboard zoom and panning.) -->
     <div class="viewport" role="region" tabindex="0" aria-label="Image preview" aria-describedby={helpId}
@@ -83,7 +136,7 @@
       class:zoomed={zoom > 1} class:dragging={!!drag}
       onpointerdown={event => {
         if (zoom === 1 || event.button !== 0 || !event.isPrimary) return;
-        viewport.setPointerCapture(event.pointerId);
+        event.currentTarget.setPointerCapture(event.pointerId);
         drag = { id: event.pointerId, x: event.clientX - left, y: event.clientY - top };
       }}
       onpointermove={event => {
@@ -97,15 +150,16 @@
           onerror={() => error = 'This file could not be displayed as an image.'} />
       {:else}<p class="secondary" role="status">Loading image…</p>{/if}
     </div>
+    {/if}
   </div>
 {/snippet}
 
 {#if compact}
-  <dialog aria-label="Image viewer" use:modal use:openDialog oncancel={event => { event.preventDefault(); onclose(); }}>
+  <dialog aria-label={image ? 'Image viewer' : 'File viewer'} use:modal use:openDialog oncancel={event => { event.preventDefault(); onclose(); }}>
     {@render viewer()}
   </dialog>
 {:else}
-  <ResizablePanel label="image viewer" side="right" class="image-dock" bind:width>
+  <ResizablePanel label={`${label} viewer`} side="right" class="image-dock" bind:width>
     {@render viewer()}
   </ResizablePanel>
 {/if}
@@ -113,10 +167,16 @@
 <style>
   dialog { width: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; background: var(--color-inspection); color: var(--color-text-primary); }
   .viewer { display: flex; flex-direction: column; height: 100%; gap: var(--space-3); padding: var(--space-4) var(--panel-padding) var(--panel-padding); }
-  header { display: flex; align-items: center; gap: var(--space-2); }
-  h2 { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); }
+  header.paginated { grid-template-columns: minmax(0, 1fr) auto 1fr; }
+  h2 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .pagination, .actions { display: flex; align-items: center; gap: var(--space-2); }
+  .pagination { font-size: var(--text-control); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .actions { justify-self: end; }
   .viewport { flex: 1; min-height: 0; display: grid; place-items: center; grid-template: minmax(0, 1fr) / minmax(0, 1fr); overflow: clip; user-select: none; }
   img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+  .document { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+  iframe { display: block; width: 100%; height: 100%; border: 0; background: white; }
   .zoomed { cursor: grab; touch-action: none; }
   .dragging { cursor: grabbing; }
   p[role="alert"] { color: var(--color-error); text-align: center; }
