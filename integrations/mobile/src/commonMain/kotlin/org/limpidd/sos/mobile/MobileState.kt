@@ -89,6 +89,10 @@ internal data class Draft(val text: String = "", val images: List<ImageAsset> = 
     }
 }
 
+internal data class PendingMessage(val id: String, val draft: Draft)
+// Only the new input belongs to this device until acknowledged. A recall adds no input.
+internal data class QueueRequest(val id: String, val addition: Draft?)
+
 internal data class SideThread(val branch: Record, val messages: List<Record>, val retry: Record = emptyRecord)
 internal data class ReviewDraftTarget(val endpoint: String, val session: String, val version: Int, val context: String)
 
@@ -128,7 +132,9 @@ internal data class MobileState(
     val mode: String = "sane",
     val work: Work = Work.IDLE,
     val draft: Draft = Draft(),
-    val queued: Draft? = null,
+    val turnRequestId: String = "",
+    val queued: PendingMessage? = null,
+    val queueRequest: QueueRequest? = null,
     val unconfirmed: Draft? = null,
     val uncertainSend: Boolean = false,
     val unavailableSession: String = "",
@@ -162,7 +168,9 @@ internal data class MobileState(
     val archive get() = info.flag("implementation_archive")
     val constructing get() = info.flag("implementation_execution") || info.flag("auto_plan_pending")
     val busy get() = work != Work.IDLE || implementation.str("status").let { it == "running" || it == "revising" } || info.flag("auto_plan_running")
-    val needsSwitchConfirmation get() = busy && (!draft.blank || queued != null || unconfirmed != null)
+    val needsSwitchConfirmation get() = busy && (!draft.blank || queueRequest?.addition != null || unconfirmed != null)
+    val canQueue get() = canCompose && info.flag("message_queue") && turnRequestId.isNotBlank() &&
+        work in setOf(Work.RUNNING, Work.SENDING, Work.PREPARING) && queueRequest == null && !uncertainSend
     val compacting get() = automaticCompaction || work == Work.COMPACT
     val sessionReady get() = connected && !historyBusy && unavailableSession.isEmpty()
     val bashPrompt get() = question.takeIf { it.kind == "bash_prompt.requested" }
@@ -170,7 +178,7 @@ internal data class MobileState(
         (implementationView || info.str("active_implementation_id").isEmpty())
     val canStartNew get() = canCompose || (connected && !historyBusy && unavailableSession.isNotEmpty())
     val latest get() = !page.flag("hasNewer")
-    val canNavigateTurn get() = canCompose && !implementationView && sessionId.isNotBlank() && !busy && queued == null &&
+    val canNavigateTurn get() = canCompose && !implementationView && sessionId.isNotBlank() && !busy && queued == null && queueRequest == null &&
         unconfirmed == null && threads.values.none { it.branch.str("status") == "running" }
 }
 

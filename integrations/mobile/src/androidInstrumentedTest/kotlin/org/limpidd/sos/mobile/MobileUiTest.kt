@@ -218,6 +218,23 @@ class MobileUiTest {
     }
 
     @Test
+    fun pendingPreviewExpandsAboveTheDraftAndHasASeparateRecallAction() {
+        val image = ImageAsset("layout.png", "image/png", "AAAA", 3)
+        val queued = PendingMessage("q", Draft("Check landscape mode too.", listOf(image)))
+        showDiscussion(MobileState(Endpoints(), connected = true, work = Work.RUNNING, queued = queued))
+        val banner = compose.onNodeWithText("Pending")
+        val field = compose.onNode(hasSetTextAction())
+        assertTrue(banner.assertIsDisplayed().getUnclippedBoundsInRoot().bottom <= field.getUnclippedBoundsInRoot().top)
+        compose.onNodeWithContentDescription("Move pending message back to draft").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText(image.name).assertDoesNotExist()
+        banner.performClick()
+        compose.onNodeWithText(image.name, useUnmergedTree = true).assertIsDisplayed()
+        banner.performClick()
+        compose.onNodeWithText(image.name).assertDoesNotExist()
+        compose.onNodeWithText("Draft next message").assertIsDisplayed()
+    }
+
+    @Test
     fun bashPromptReplacesDraftAndAdvancesOneFieldAtATime() {
         val question = obj("type" to "bash_prompt.requested", "questionId" to "q1", "command" to "example \"\$TOKEN\" \"\$PATH\"",
             "workdir" to "/example", "fields" to obj("TOKEN" to true, "PATH" to false))

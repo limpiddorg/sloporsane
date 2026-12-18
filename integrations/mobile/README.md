@@ -185,7 +185,14 @@ draft. The daemon remembers it for this conversation and as the default for new 
 Resuming another conversation restores its own choice without changing that default.
 
 An unsent draft and its attachments are kept in memory for their original session.
-Switching away and back restores any queued message as a draft, not as a send.
+During a turn, the up arrow queues a follow-up on the daemon. Once accepted, it
+appears in the **Pending** strip above the draft. Tap the preview to expand it or
+the return arrow to recall it into this device's draft. Other viewers see the
+strip disappear without receiving the draft. Switching conversations does not
+warn about an accepted follow-up or cancel it. The daemon starts it after a
+successful turn even if the app disconnects. The queue lives in daemon memory,
+not in saved history.
+
 `Always yes` applies to the live daemon integration, including reattachment while
 that integration survives. It is not a permanent approval saved in history.
 

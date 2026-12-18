@@ -89,7 +89,7 @@ internal fun DiscussionScreen(
     val liveCompaction = state.latest && !state.archive && state.connected && !state.restoring && state.compacting
     val prompt = state.bashPrompt
     val generating = running && !liveCompaction && prompt == null
-    val turnStart = remember(state.sessionId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
+    val turnStart = remember(state.sessionId, state.turnRequestId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
     val subsessions = remember(projected) { subsessionGroups(projected) }
@@ -126,7 +126,7 @@ internal fun DiscussionScreen(
         (projected.lastOrNull { it is MessageRow && it.record.str("role") == "assistant" && !it.checkpoint } as? MessageRow)?.text.orEmpty()
     }
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
-    val extras = if (state.queued != null || state.uncertainSend) 1 else 0
+    val extras = if (state.uncertainSend) 1 else 0
     val emptyChat = state.sessionId.isEmpty() && state.unavailableSession.isEmpty() && !state.implementationView &&
         !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
     val endIndex = 1 + rows.size + extras + if (liveCompaction) 1 else 0
@@ -268,13 +268,9 @@ internal fun DiscussionScreen(
                 if (liveCompaction) item(key = "pending:compaction") {
                     CompactionDrawer(rows.lastOrNull()?.mode.orEmpty(), attempt = state.compactionAttempt)
                 }
-                if (extras != 0) item(key = "live-status") {
-                    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (state.uncertainSend) Failure("The last send was not confirmed. Check the conversation before resending the restored draft.")
-                        state.queued?.let { draft -> Panel {
-                            Text("Pending", color = Sky); if (draft.text.isNotBlank()) Text(draft.text); draft.images.forEach { Muted(it.name) }
-                            TextButton(onClick = controller::unqueue) { Text("Move back to draft") }
-                        } }
+                if (state.uncertainSend) item(key = "live-status") {
+                    Box(Modifier.padding(top = 12.dp)) {
+                        Failure("The last send was not confirmed. Check the conversation before resending the restored draft.")
                     }
                 }
                 // Scrolling to a message aligns its start, which can leave several screens below it.
@@ -464,6 +460,30 @@ internal fun PaceDialog(close: () -> Unit, select: (String) -> Unit) {
 private enum class ModelPanel { PREFERENCES, CONTEXT }
 
 @Composable
+private fun PendingBanner(message: PendingMessage, enabled: Boolean, recall: () -> Unit) {
+    val draft = message.draft
+    var expanded by remember(message.id) { mutableStateOf(false) }
+    val divider = MaterialTheme.colorScheme.onSurface.copy(alpha = .12f)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClickLabel = if (expanded) "Collapse pending message" else "Read pending message") {
+            expanded = !expanded
+        }.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Pending", color = Lagoon, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+            VerticalDivider(Modifier.height(16.dp), color = divider)
+            if (expanded) Column(Modifier.weight(1f).heightIn(max = 144.dp).verticalScrollCompat().padding(vertical = 8.dp)) {
+                if (draft.text.isNotBlank()) Text(draft.text, style = MaterialTheme.typography.bodyMedium)
+                draft.images.forEach { Muted(it.name) }
+            } else Text(draft.text.ifBlank { draft.images.firstOrNull()?.name.orEmpty() }, Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton(onClick = recall, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Move pending message back to draft" }) {
+            ChatIcon.Undo.Draw(LocalContentColor.current, Modifier.size(20.dp))
+        }
+    }
+    HorizontalDivider(Modifier.padding(horizontal = 10.dp), color = divider)
+}
+
+@Composable
 private fun Composer(state: MobileState, controller: MobileController, answer: String, skillsScreen: () -> Unit, modeModifier: Modifier,
                      currentDraft: () -> Draft, draftFocused: MutableState<Boolean>, onEdit: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
     val draft = currentDraft()
@@ -496,7 +516,7 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
             kotlinx.coroutines.delay((remaining - 1) % 1_000 + 1)
         }
     }
-    val disabledSend = !enabled || draft.blank || state.answering || waitSeconds > 0
+    val disabledSend = !enabled || draft.blank || state.answering || waitSeconds > 0 || state.queueRequest != null
     LaunchedEffect(draft.text) { if (draft.text != input.text) input = TextFieldValue(draft.text, TextRange(draft.text.length)) }
     fun replace(text: String, start: Int, end: Int) {
         val value = input.text.replaceRange(start, end, text)
@@ -564,6 +584,9 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                         keyboard?.show()
                     })
                 }.padding(4.dp)) {
+                    state.queued?.let { pending ->
+                        PendingBanner(pending, state.sessionReady && state.queueRequest == null) { controller.unqueue(pending.id) }
+                    }
                     ComposerContext(state, waitSeconds, draft.blank, onContext = { openPanel(ModelPanel.CONTEXT) }) {
                         controller.task { controller.navigateTurn(true) }
                     }
@@ -632,7 +655,7 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                         }
                         dictation?.Button()
                         if (state.busy) {
-                            IconButton(onClick = onSend, enabled = !disabledSend,
+                            IconButton(onClick = onSend, enabled = !disabledSend && state.canQueue,
                                 modifier = Modifier.semantics { contentDescription = "Queue message" }) { VerticalArrow() }
                         }
                         FilledIconButton(
