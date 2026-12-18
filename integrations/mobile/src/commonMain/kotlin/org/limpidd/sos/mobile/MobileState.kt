@@ -11,10 +11,23 @@ import kotlin.time.TimeSource
 import kotlin.time.Duration.Companion.milliseconds
 
 internal interface MobileStorage {
+    val push: ReplyPush? get() = null
     fun preferences(): String?
     fun savePreferences(value: String)
     fun token(endpoint: String): String?
     fun saveToken(endpoint: String, token: String?)
+}
+
+internal data class ReplyTarget(val endpoint: String, val session: String)
+
+internal interface ReplyPush {
+    fun profileAdded() {}
+    fun canWatch(target: ReplyTarget, turn: String): Boolean = false
+    fun watched(reference: String, turn: String) {}
+    fun observe(target: ReplyTarget, title: String, visible: Boolean) {}
+    fun prepare(target: ReplyTarget): Record?
+    fun bind(reference: String, target: ReplyTarget)
+    fun disable(endpoint: String)
 }
 
 internal expect fun daemonHttpClient(): HttpClient
@@ -27,8 +40,9 @@ internal data class PortalAccount(val origin: String, val username: String) {
     val address = origin.removePrefix("https://")
 }
 
+// Device-only pins and tags from earlier clients are retained until migrated.
 internal data class Endpoint(val directName: String, val url: String, val pins: Set<String> = emptySet(), val portal: PortalAccount? = null,
-                            val lastSession: String = "", val tags: Map<String, Set<String>> = emptyMap()) {
+                            val lastSession: String = "", val legacyTags: Map<String, Set<String>> = emptyMap()) {
     val name = portal?.username?.replaceFirstChar { it.uppercase() } ?: directName
     val label = portal?.let { "$name (${it.address})" } ?: name
 
@@ -36,11 +50,17 @@ internal data class Endpoint(val directName: String, val url: String, val pins: 
     // overwrite the original profile, or send a device credential to another origin.
     val id = portal?.let { "${it.origin}|$url|${it.username}" } ?: url
 }
-internal data class Endpoints(val selected: String = "", val saved: List<Endpoint> = emptyList()) {
-    fun encode() = obj("selected" to selected, "saved" to saved.map {
+internal data class ImplementationDefaults(val reviewFirst: Boolean = false, val stepByStep: Boolean = false) {
+    val pace get() = if (stepByStep) "step_by_step" else "everything"
+}
+
+internal data class Endpoints(val selected: String = "", val saved: List<Endpoint> = emptyList(),
+                              val implementation: ImplementationDefaults = ImplementationDefaults()) {
+    fun encode() = obj("selected" to selected, "implementation" to obj(
+        "reviewFirst" to implementation.reviewFirst, "stepByStep" to implementation.stepByStep), "saved" to saved.map {
         obj("name" to it.directName, "url" to it.url, "pins" to it.pins.toList(),
             "portal" to it.portal?.origin, "username" to it.portal?.username, "lastSession" to it.lastSession,
-            "tags" to Json.encodeToJsonElement(it.tags))
+            "tags" to Json.encodeToJsonElement(it.legacyTags))
     }).toString()
 
     companion object {
@@ -57,7 +77,8 @@ internal data class Endpoints(val selected: String = "", val saved: List<Endpoin
                         tags.keys.associateWith { tags.words(it).toSet() })
                 }.getOrNull()
             }
-            Endpoints(stored.str("selected"), saved)
+            val defaults = stored.obj("implementation")
+            Endpoints(stored.str("selected"), saved, ImplementationDefaults(defaults.flag("reviewFirst"), defaults.flag("stepByStep")))
         }.getOrDefault(Endpoints())
     }
 }
@@ -89,10 +110,6 @@ internal data class Draft(val text: String = "", val images: List<ImageAsset> = 
     }
 }
 
-internal data class PendingMessage(val id: String, val draft: Draft)
-// Only the new input belongs to this device until acknowledged. A recall adds no input.
-internal data class QueueRequest(val id: String, val addition: Draft?)
-
 internal data class SideThread(val branch: Record, val messages: List<Record>, val retry: Record = emptyRecord)
 internal data class ReviewDraftTarget(val endpoint: String, val session: String, val version: Int, val context: String)
 
@@ -117,6 +134,44 @@ internal enum class Work(val label: String) {
 
 internal fun sendDeadline(ms: Long?) = ms?.takeIf { it > 0 }?.let { TimeSource.Monotonic.markNow() + it.milliseconds }
 
+internal data class RetractableSend(val requestId: String, val deadline: TimeMark, val draft: Draft,
+                                    val messageId: String = "", val undoId: String = "", val cleared: Draft? = null)
+
+// Only the addition belongs back in the draft if replacing a pending message fails.
+internal data class QueueEdit(val requestId: String, val addition: Draft? = null, val replacement: Draft? = null)
+
+internal data class LiveShell(val label: String, val job: String = "", val slow: Boolean = false)
+
+internal fun Map<String, LiveShell>.withShellEvents(messages: List<Record>): Map<String, LiveShell> {
+    val shells = toMutableMap()
+    for (message in messages) {
+        if (message.str("role") == "system" && message.str("id").startsWith("background_")) {
+            val job = message.str("id").removePrefix("background_")
+            shells.entries.removeAll { it.value.job.isNotEmpty() && it.value.job == job }
+            continue
+        }
+        for (part in message.items("content")) {
+            val call = part.str("callId")
+            if (call.isBlank()) continue
+            when (part.kind) {
+                "tool_call" -> if (part.str("toolName") == "wait" || part.str("toolName") == "bash") {
+                    val args = part.obj("arguments")
+                    val waiting = part.str("toolName") == "wait"
+                    val command = args.str("mainCommand").trim().ifBlank { part.str("toolName") }
+                    val status = if (waiting) args.str("status").trimEnd('.') else ""
+                    shells[call] = LiveShell(status.ifBlank { "Running $command..." })
+                }
+                "tool_result" -> {
+                    val shell = shells.remove(call) ?: continue
+                    val job = part.obj("metadata").str("background_job")
+                    if (job.isNotBlank()) shells[call] = shell.copy(job = job)
+                }
+            }
+        }
+    }
+    return shells
+}
+
 internal data class MobileState(
     val endpoints: Endpoints,
     val endpoint: String = "",
@@ -125,6 +180,7 @@ internal data class MobileState(
     val connectionLabel: String = "Not connected",
     val info: Record = emptyRecord,
     val sessionActivity: Record = emptyRecord,
+    val sessionExpiries: Map<String, TimeMark> = emptyMap(),
     val catalogRevision: Long = 0,
     val catalogUpdate: Record? = null,
     val sendDeadline: TimeMark? = null,
@@ -132,9 +188,12 @@ internal data class MobileState(
     val mode: String = "sane",
     val work: Work = Work.IDLE,
     val draft: Draft = Draft(),
+    val queued: Draft? = null,
+    val queueId: String = "",
+    val queueEdit: QueueEdit? = null,
     val turnRequestId: String = "",
-    val queued: PendingMessage? = null,
-    val queueRequest: QueueRequest? = null,
+    val retractable: RetractableSend? = null,
+    val liveShells: Map<String, LiveShell> = emptyMap(),
     val unconfirmed: Draft? = null,
     val uncertainSend: Boolean = false,
     val unavailableSession: String = "",
@@ -161,16 +220,23 @@ internal data class MobileState(
     val restoring: Boolean = false,
     val waitingToReconnect: Boolean = false,
     val connectingInEditor: Boolean = false,
+    val replyWatchId: String = "",
+    val requestingWatch: Boolean = false,
+    val explainingTurn: String = "",
+    val changeExplanations: Map<String, String> = emptyMap(),
 ) {
     val sessionId get() = session.str("id")
+    val pendingTitle get() = sessionId.isEmpty() && unconfirmed != null
     val discussionId get() = info.str("discussion_id").ifEmpty { session.str("discussion_id") }.ifEmpty { sessionId }
     val implementationView get() = info.flag("implementation_view")
     val archive get() = info.flag("implementation_archive")
     val constructing get() = info.flag("implementation_execution") || info.flag("auto_plan_pending")
     val busy get() = work != Work.IDLE || implementation.str("status").let { it == "running" || it == "revising" } || info.flag("auto_plan_running")
-    val needsSwitchConfirmation get() = busy && (!draft.blank || queueRequest?.addition != null || unconfirmed != null)
+    val pending get() = queueEdit?.replacement ?: queued
+    val sendingChange get() = queueEdit != null || !retractable?.undoId.isNullOrEmpty()
+    val needsSwitchConfirmation get() = busy && (!draft.blank || queueEdit?.addition != null || unconfirmed != null)
     val canQueue get() = canCompose && info.flag("message_queue") && turnRequestId.isNotBlank() &&
-        work in setOf(Work.RUNNING, Work.SENDING, Work.PREPARING) && queueRequest == null && !uncertainSend
+        work in setOf(Work.RUNNING, Work.SENDING, Work.PREPARING) && !sendingChange && !uncertainSend
     val compacting get() = automaticCompaction || work == Work.COMPACT
     val sessionReady get() = connected && !historyBusy && unavailableSession.isEmpty()
     val bashPrompt get() = question.takeIf { it.kind == "bash_prompt.requested" }
@@ -178,11 +244,11 @@ internal data class MobileState(
         (implementationView || info.str("active_implementation_id").isEmpty())
     val canStartNew get() = canCompose || (connected && !historyBusy && unavailableSession.isNotEmpty())
     val latest get() = !page.flag("hasNewer")
-    val canNavigateTurn get() = canCompose && !implementationView && sessionId.isNotBlank() && !busy && queued == null && queueRequest == null &&
+    val canNavigateTurn get() = canCompose && !implementationView && sessionId.isNotBlank() && !busy && !sendingChange && explainingTurn.isEmpty() && queued == null &&
         unconfirmed == null && threads.values.none { it.branch.str("status") == "running" }
 }
 
-internal val nativeCommands = setOf("/daemon", "/new", "/resume", "/connect", "/model", "/permissions", "/mcps", "/worktree", "/btw", "/recap", "/compact", "/undo", "/redo", "/about")
+internal val nativeCommands = setOf("/daemon", "/new", "/resume", "/connect", "/model", "/permissions", "/mcps", "/worktree", "/walkthrough", "/btw", "/recap", "/compact", "/undo", "/redo", "/about")
 
 internal fun skillChain(text: String, catalog: List<Record>): List<Record> {
     val leading = leadingSkills(text, catalog)
@@ -207,6 +273,15 @@ internal fun String.dropSkillPrefix(commands: List<String>): String =
     commands.fold(trimStart()) { rest, command -> rest.removePrefix(command).trimStart() }
 
 internal data class HistoryWindow(val records: List<Record>, val page: Record) {
+    fun beforeTurn(id: String): HistoryWindow? {
+        val index = records.indexOfFirst { it.str("role") == "user" && it.str("id") == id }
+        if (index < 0) return null
+        val retained = records.take(index)
+        val anchors = retained.mapNotNull { it.historyAnchor() }
+        return HistoryWindow(retained, obj("first" to anchors.firstOrNull().orEmpty(), "last" to anchors.lastOrNull().orEmpty(),
+            "hasOlder" to page.flag("hasOlder"), "hasNewer" to false))
+    }
+
     fun append(incoming: List<Record>): HistoryWindow {
         if (incoming.isEmpty() || page.flag("hasNewer")) return this
         val additions = if (incoming.size == 1) {
@@ -234,7 +309,13 @@ internal data class HistoryWindow(val records: List<Record>, val page: Record) {
         val bounds = JsonObject(page - setOf("start", "end", "total") + obj(
             "first" to first.orEmpty(), "last" to anchors.lastOrNull().orEmpty(),
             "hasOlder" to (page.flag("hasOlder") || trim > 0), "hasNewer" to false))
-        return HistoryWindow(if (trim == 0) combined else combined.drop(trim), bounds)
+        if (trim == 0) return HistoryWindow(combined, bounds)
+        val retained = combined.drop(trim).toMutableList()
+        if (retained.first().str("role") != "user") {
+            val parent = combined.subList(0, trim).lastOrNull { it.str("role") == "user" || "subsessions" in it }
+            parent?.get("subsessions")?.let { retained[0] = JsonObject(retained.first() + ("subsessions" to it)) }
+        }
+        return HistoryWindow(retained, bounds)
     }
 }
 

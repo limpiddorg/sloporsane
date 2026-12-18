@@ -38,6 +38,9 @@ struct ApprovedToolAction {
 };
 
 using FileMutationHandler = std::function<void(const std::vector<std::filesystem::path>&, const std::function<void()>&, const std::string&)>;
+// Optional observation of an authorized mutation. The returned function runs even on partial failure.
+using MutationObserver = std::function<std::function<void()>(const std::filesystem::path&,
+    const std::vector<std::filesystem::path>&, const std::string&, const std::string&)>;
 
 using BashPromptFields = std::map<std::string, bool>;
 using BashPromptValues = std::map<std::string, std::string>;
@@ -61,6 +64,10 @@ struct ToolContext {
     // mutation lock; Bash passes no paths and does not hold it during execution.
     FileMutationHandler mutateFiles;
     BashPromptHandler askBashPrompt;
+    MutationObserver observeMutation;
+    std::string callId;
+    // Only the principal Discussion worker may yield an authorized shell process.
+    class BashJob* bashJob = nullptr;
 };
 
 class Tool {

@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="280" android:viewportHeight="280">
+    <!-- The launcher's pink panels become cutouts in Android's monochrome mask. -->
+    <group android:translateX="12" android:translateY="12">
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="
+                M139,1 C209,1 261,63 255,125 C249,196 189,254 114,254 C46,254 -4,204 1,130 C6,62 65,1 139,1 Z
+                M144,94 C161,95 166,109 162,131 C158,149 136,164 117,162 C100,161 90,143 94,122 C97,106 119,92 144,94 Z
+                M101,17 C61,30 34,58 19,95 C37,92 67,103 86,118 C93,104 105,93 121,86 C107,68 97,36 101,17 Z
+                M162,83 C171,54 205,30 218,47 C245,80 251,117 239,155 C222,140 195,132 172,133 C175,103 158,97 162,83 Z
+                M132,170 C129,192 139,220 151,237 C109,254 67,235 43,212 C30,199 64,156 84,159 C98,162 103,174 132,170 Z" />
+    </group>
+</vector>

@@ -49,16 +49,96 @@ test('history requires correlation, contiguous parts and exact completion count'
 
 test('partial history leaves the old view intact and disables input', () => {
   const connection = new Connection(() => {});
+  connection.state.session = { id: 'old' };
+  connection.state.info = { discussion_id: 'old' };
   connection.state.messages = [record];
-  connection.receive({ ...header, type: 'session.attach_started' });
+  connection.receive({ ...header, type: 'session.attach_started', info: { discussion_id: 's' } });
   assert.equal(connection.state.restoring, true);
   assert.equal(connection.state.recovery, null);
   assert.deepEqual(connection.state.messages, [record]);
   connection.receive(chunk);
+  assert.equal(connection.state.info.discussion_id, 'old');
   connection.receive({ ...header, type: 'session.attached', live: { executing: true, permission: { permissionId: 'p' } } });
+  assert.equal(connection.state.info.discussion_id, 's');
   assert.equal(connection.state.restoring, false);
   assert.equal(connection.state.running, true);
   assert.equal(connection.state.permission.permissionId, 'p');
+});
+
+for (const legacy of [false, true]) test(`live updates retain split assistant text ${legacy ? 'without' : 'with'} textPart`, () => {
+  const connection = new Connection(() => {});
+  const fragment = (text, textPart) => ({ id: 'reply', role: 'assistant', content: [{ type: 'text', text }],
+    ...(!legacy && { textPart }) });
+  const records = [fragment('first', 0), { id: 'activity', role: 'activity', content: [] }, fragment('last', 2)];
+  const page = { ...header, messageCount: records.length };
+  connection.receive({ ...page, type: 'session.attach_started' });
+  records.forEach((item, messageIndex) => connection.receive({ ...chunk, messageIndex, data: JSON.stringify(item) }));
+  connection.receive({ ...page, type: 'session.attached' });
+  const live = { type: 'harness.message_arrived', sessionId: 's', messages: [record] };
+  connection.receive(live);
+  connection.receive(live);
+  assert.deepEqual(connection.state.messages.map(item => [item.id, item.content]),
+    [...records, record].map(item => [item.id, item.content]));
+});
+
+test('late messages and completion cannot overwrite a different conversation', () => {
+  const connection = new Connection(() => {});
+  connection.state.session = header.session;
+  connection.state.info = { discussion_id: 's' };
+  connection.state.outgoing = record;
+  connection.state.running = true;
+  const late = { sessionId: 'old', info: { discussion_id: 'old' }, messages: [record] };
+  connection.receive({ type: 'harness.message_arrived', ...late });
+  connection.receive({ type: 'execution.completed', ...late });
+  connection.receive({ type: 'message.retracted', sessionId: 'old', messageId: record.id });
+  assert.equal(connection.state.info.discussion_id, 's');
+  assert.deepEqual(connection.state.messages, []);
+  assert.equal(connection.state.outgoing, record);
+  assert.equal(connection.state.running, true);
+  assert.deepEqual(connection.requests, []);
+});
+
+test('a retraction immediately removes just the withdrawn turn, including steering and replies', () => {
+  const connection = new Connection(() => {});
+  const { state } = connection;
+  state.session = header.session;
+  state.running = true;
+  state.permission = { permissionId: 'p' };
+  state.messages = [record, { ...record, id: 'target' }, { ...record, id: 'steer_1' }, { ...record, id: 'answer', role: 'assistant' }];
+  connection.receive({ type: 'message.retracted', sessionId: 's', messageId: 'target' });
+  assert.deepEqual(state.messages, [record]);
+  assert.equal(state.running, false);
+  assert.equal(state.permission, null);
+  assert.ok(connection.requests.some(({ type, fields }) => type === 'session.history' && fields.direction === 'latest'));
+});
+
+test('only live shell calls start timers, and results end them even while browsing older history', () => {
+  const connection = new Connection(() => {});
+  const { state } = connection;
+  const call = { id: 'call', role: 'assistant', content: [{ type: 'tool_call', toolName: 'bash', callId: 'c', arguments: { mainCommand: 'npm' } }] };
+  connection.receive({ ...header, type: 'session.attach_started' });
+  connection.receive({ ...chunk, data: JSON.stringify(call) });
+  connection.receive({ ...header, type: 'session.attached', live: { executing: true } });
+  assert.deepEqual(state.commands, []);
+  connection.receive({ type: 'provider.message_arrived', sessionId: 's', messages: [call] });
+  assert.equal(state.commands.length, 1);
+  state.page = { ...state.page, hasNewer: true };
+  connection.receive({ type: 'harness.message_arrived', sessionId: 's', messages: [
+    { id: 'done', role: 'tool', content: [{ type: 'tool_result', callId: 'c' }] }] });
+  assert.deepEqual(state.commands, []);
+  assert.deepEqual(state.messages, [call]);
+});
+
+test('cancellation before session.created still releases the first outgoing message', async t => {
+  const { connection, sockets: [socket] } = reconnectingConnection(t);
+  socket.emit({ type: 'daemon.ready', protocolVersion: 7 });
+  const sending = connection.request('message.send', { text: 'First message' });
+  const requestId = socket.sent.at(-1).requestId;
+  socket.emit({ type: 'execution.preparing', requestId, sessionId: 'new' });
+  socket.emit({ type: 'execution.cancelled', requestId, sessionId: 'new', messages: [] });
+  await sending;
+  assert.equal(connection.state.outgoing, null);
+  assert.equal(connection.state.running, false);
 });
 
 test('refreshing the displayed conversation keeps input available; restoring it after reload does not', () => {
@@ -570,6 +650,19 @@ test(`worktree history ${timeout ? 'timeout' : 'failure'} ${withHeader ? 'after'
   assert.equal(socket.sent.filter(request => request.type === 'worktree.create').length, 1);
 });
 
+test('reconnect after a switch drops the previous page before receiving live messages', t => {
+  const { connection, sockets } = reconnectingConnection(t);
+  restoreSnapshot(sockets[0])();
+  connection.state.page.hasNewer = true;
+  sockets[0].end(); t.mock.timers.tick(1000);
+  sockets[1].emit({ type: 'daemon.ready', protocolVersion: 7, session: { id: 'other' }, live: { executing: true } });
+  assert.equal(connection.state.restoring, true);
+  assert.deepEqual(connection.state.messages, []);
+  const next = { ...record, id: 'next' };
+  sockets[1].emit({ type: 'harness.message_arrived', sessionId: 'other', messages: [next] });
+  assert.deepEqual(connection.state.messages, [next]);
+});
+
 test('automatic reconnect keeps the snapshot and tab identity, blocks mutations and never replays requests', async t => {
   const { connection, sockets } = reconnectingConnection(t);
   restoreSnapshot(sockets[0])();
@@ -704,6 +797,12 @@ test('pull, foreground and reconnect share the catalog but always refresh activi
   await pull;
   assert.equal(connection.state.sessions, cached);
   assert.equal(connection.state.sessionActivity.s.working, true);
+  const before = performance.now();
+  socket.emit({ type: 'sessions.changed', activity: { s: { expiresInMs: 4800 } } });
+  const deadline = connection.state.sessionActivity.s.expiry;
+  assert.ok(deadline >= before + 4800 && deadline <= performance.now() + 4800);
+  socket.emit({ type: 'sessions.changed', activity: { s: { openedBy: 'mobile' } } });
+  assert.equal(connection.state.sessionActivity.s.expiry, undefined);
   socket.emit({ type: 'sessions.changed', catalogChanged: true, catalogVersion: 'two', sessions: [{ id: 'new' }], activity: {} });
   socket.end(); connection.foreground();
   restoreSnapshot(sockets[1])();

@@ -16,7 +16,7 @@
 // constructing a journal and reading an individual message do not load it.
 class SessionJournal {
 public:
-    explicit SessionJournal(std::filesystem::path directory, core::CancellationCheck cancelled = {});
+    explicit SessionJournal(std::filesystem::path directory, core::CancellationCheck cancelled = {}, bool readOnly = false);
     void append(const std::vector<Message>& messages, std::uint64_t updatedAt);
     void save(const std::vector<Message>& messages, const SessionInfo& info);
     std::optional<SessionInfo> info() const;
@@ -39,6 +39,7 @@ public:
     BtwConversation readBtw(const std::string& id) const;
     std::vector<BtwConversation> listBtw() const;
     nlohmann::json subsessionSummary(const std::string& turn) const;
+    std::string subsessionTurn(const std::string& message, std::size_t minimumSource) const;
     std::vector<Message> subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const;
     std::vector<Message> readAll(core::CancellationCheck cancelled = {}) const;
     std::vector<Message> readFrom(std::size_t start) const;
@@ -49,7 +50,13 @@ public:
     const SessionHistoryIndex& historyIndex() const { return displayIndex; }
     TurnSnapshot beginTurn(TurnSnapshot turn);
     void saveTurn(const TurnSnapshot& turn);
+    void retractTurn(std::int64_t turnId, const SessionInfo& previous);
     std::optional<TurnSnapshot> navigationTurn(bool redo) const;
+    struct ExplainedTurn {
+        TurnSnapshot snapshot;
+        Message request, answer;
+    };
+    ExplainedTurn explanationSource(const std::string& turnId) const;
     bool navigationPending() const;
     bool canRedo() const;
     std::size_t undoStart(const std::string& anchor) const;
@@ -63,6 +70,7 @@ private:
     bool planReady(bool implementation) const;
     static Message summarize(const Message& message);
     void initialize(core::CancellationCheck cancelled);
+    void truncateHistory(std::size_t start);
     void insert(const std::vector<Message>& messages, std::uint64_t time, std::size_t first,
         core::CancellationCheck cancelled = {});
     void storeInfo(const SessionInfo& info);

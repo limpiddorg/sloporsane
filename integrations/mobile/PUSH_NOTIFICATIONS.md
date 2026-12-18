@@ -1,10 +1,38 @@
-# TODO: Mobile notifications for completed turns
+# Android reply notifications
 
-**Status: deferred design.** No relay, push registration or delivery is implemented by this document. The protocol and deployment ideas below are proposals, not configuration instructions for current installations.
+## Setup
+
+1. On first launch, choose **Yes** for reply notifications and allow the Android permission request on Android 13+. SOS remembers only that it asked, locally for this installation. To change your choice later, use Android's notification settings for SOS and the **Replies** channel, then return to the app. Android 8–12 use the channel instead of a runtime permission.
+2. Connect to a remote `sosd` supporting [replyPush](../../docs/daemon-protocol.md). The daemon only needs outbound HTTPS to the [shared relay](../push/README.md). No portal account, local relay or Firebase setup is needed by users. When system notifications are enabled, SOS automatically registers existing and new profiles through a silent FCM challenge. Android Keystore protects separate delivery and management secrets for each profile. A changed FCM token requires a fresh challenge.
+3. Send a message, wait for acceptance, lock the phone and check for the conversation title and **Response ready**. When no title is cached or Android hides sensitive details, the fallback is **SOS / Your response is ready.** Tap to reopen the saved daemon and conversation. Repeat from another conversation and after closing the app (not force stop). Check no alert for a visible chat on this phone, a cancelled turn, or a message sent on web, TUI or another device. Disable in Settings and repeat.
+
+## Watching a reply from another client
+
+Open a running discussion started on another device or in the web or terminal client. With notifications enabled and this profile registered, a yellow animated anchor appears opposite the menu, fixed above the scrolling timeline. Tap it to open **Notify me when it’s done?**. Cancel keeps the anchor available. **Notify me** subscribes this phone to that turn only. The anchor disappears when the daemon confirms or the turn ends. Older daemons without `replyWatchId` do not offer this action.
+
+To check, start a long message on the web, open it on Android, scroll, confirm, then switch away or lock the phone. Expect one grouped notification on success. Reopening the running chat should not offer the same subscription again. Check cancellation, a later turn, and a message sent directly from this phone. No subscription transfers to the next turn.
+
+## Grouped replies
+
+The summary opens the oldest outstanding conversation when Android forwards the tap (some devices expand the stack instead). Each child opens its own conversation. Repeated replies update the title and destination without resetting the original order. Check that tapping the summary after A, B and C reply opens A, navigating to C inside SOS removes C, and the remaining entry opens B.
+
+Android groups replies by app. Expand the group to open or dismiss individual conversations. A new reply for the same profile and conversation replaces the previous entry. Viewing that chat's latest page on the phone removes its notification. Swiping only dismisses the notification, without marking anything read. Titles come from the local conversation, never from FCM. The system controls group layout and lock-screen visibility.
+
+New **Replies** channels request high importance for heads-up banners. Existing channels keep their settings: enable pop-up alerts in Android settings if needed. Replies arriving within three seconds of an alert are added silently. To check grouping, let A, B and C finish in the background, expand the group, dismiss B, then open A. C should remain independently accessible. Check that the last dismissal removes the group.
+
+Registrations expire after 90 days without a phone sync. When the relay reports a missing registration, SOS automatically registers fresh keys through a new silent challenge. Temporary service failures do not rotate keys.
+
+For maintainers: register `org.limpidd.sos.mobile` in the relay's Firebase project. Put its client `google-services.json` in `integrations/mobile/` beside `build.gradle.kts` before [building Android](README.md#build-android). Never put the service account key in the build. Google Play services are required, not Play Store publication. Challenge verification proves receipt, not APK authenticity.
+
+Delivery is best effort. Only regular messages sent from this installation opt in automatically. The relay and Google see delivery metadata, not conversation text. Android resolves a random reference locally for up to 24 hours. If connectivity is lost before a new chat's ID arrives, choose the conversation from the drawer. Visibility is checked on this phone at delivery, not via read receipts. A daemon restart loses pending sends. Disabling or deleting a profile removes local authorization and attempts relay deletion; an offline deletion can leave a stale registration on the relay.
+
+## Future design
+
+The following describes the longer-term design, including iOS and shared unread state. The Android relay already supports public registration; visibility is still local to the phone.
 
 ## User experience
 
-A user sends a message from SOS Mobile, locks the phone, and receives one notification when the entire turn finishes successfully. Tapping it opens the right daemon and conversation. The default notification is **SOS** / **Your response is ready.** Do not include the title, workspace or response, even on an unlocked phone.
+A user sends a message from SOS Mobile, locks the phone, and receives one notification when the entire turn finishes successfully. Tapping it opens the right daemon and conversation. Never send titles, workspace names or reply content to the relay.
 
 The **yellow conversation title** means a completed reply has not been viewed. It is not a dot, a delivery receipt or a mobile-only state. All integrations should agree on it, whether or not push is enabled.
 
@@ -13,7 +41,7 @@ The **yellow conversation title** means a completed reply has not been viewed. I
 | Sent from this phone, no client viewing the latest reply | Yes | Yes, on this installation only |
 | Sent from this phone, another conversation is open or the web tab is in the background | Yes | Yes |
 | Sent from this phone, the reply is visible in the foreground on the phone, web or TUI | No after viewing is acknowledged | No |
-| Sent from web, TUI or another phone, reply not viewed | Yes | Not on this phone |
+| Sent from web, TUI or another phone, reply not viewed | Yes | Only if explicitly watched on this phone |
 | Notification delivered, dismissed or ignored without viewing the reply | Stays yellow | Do not send it again |
 | Latest reply viewed from any integration | Clear everywhere | Remove the outstanding notification where possible |
 
@@ -40,8 +68,8 @@ User's sosd (VM, Kubernetes, NAS or workstation)
 
 The daemon decides **whether and whom** to notify. The relay authenticates a narrowly scoped delivery request and sends it to the platform provider. The OS can display a notification even if SOS is not running, subject to permissions, connectivity and platform restrictions. Delivery is not guaranteed. A persistent mobile WebSocket or polling alone cannot provide equivalent behavior in the background.
 
-- [ ] Make push opt-in per daemon in Settings. No relay traffic just because `sosd` was installed. Allow operators to disable push. Keep local notifications and remote delivery deduplicated if both are supported.
-- [ ] For official builds, operate one shared open-source relay, independent of user installations. No mandatory SOS account, inbound port, per-user relay, Firebase project or Apple developer enrollment for someone running a daemon. The relay is not a required component of the daemon Helm chart.
+- [x] Use Android notification settings for all profiles, without an additional per-daemon toggle. No relay traffic just because `sosd` was installed.
+- [x] For official builds, operate one shared open-source relay, independent of user installations. No mandatory SOS account, inbound port, per-user relay, Firebase project or Apple developer enrollment for someone running a daemon. The relay is not a required component of the daemon Helm chart.
 - [ ] Support disabled operation without any relay, including normal yellow titles. Document self-hosting with an operator's own provider credentials and matching mobile builds. Evaluate UnifiedPush separately for Android without Google Play Services. Native iOS remote push still requires APNs.
 - [ ] Decide whether to deploy the relay separately or inside an existing backend. Define its API, retention, availability, abuse limits and operator configuration before implementation. Do not let an untrusted client direct a daemon to arbitrary URLs.
 

@@ -5,6 +5,21 @@ import kotlin.test.*
 
 class WireTest {
     @Test
+    fun walkthroughEmbedsOnlyEscapedDataInTheLocalViewer() {
+        assertTrue("/walkthrough" in nativeCommands)
+        val document = obj("id" to 42, "version" to 1, "branch" to "../topic", "files" to obj("file" to "+café"),
+            "content" to obj("title" to "</script><script>external()"))
+        val file = WalkthroughFile("function renderWalkthrough() {}", document)
+        assertEquals("walkthrough-42-v1.html", file.name)
+        val html = file.html
+        assertTrue("function renderWalkthrough() {}" in html)
+        assertTrue("+café" in html)
+        assertTrue("default-src 'none'" in html)
+        assertFalse("</script><script>external()" in html)
+        assertTrue("\\u003c/script>" in html)
+    }
+
+    @Test
     fun portalOriginsDefaultToHttpsAndRejectCredentialsOrPaths() {
         assertEquals("https://example.test", normalizedPortal(" Example.Test/ "))
         assertEquals("https://example.test:8443", normalizedPortal("example.test:8443"))

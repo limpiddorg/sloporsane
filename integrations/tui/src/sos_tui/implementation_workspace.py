@@ -9,6 +9,7 @@ from textual.visual import Padding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from .stable_scroll import StableScroll
 from .implementation_step_list import ImplementationStepList
+from .implementation_settings import implementation_defaults
 from textual.widgets import Button, OptionList, Static, Tree
 from textual.widgets.option_list import Option
 from .question_screen import QuestionScreen
@@ -29,12 +30,6 @@ from .implementation_revision_plan import ImplementationRevisionPlan, RevisionPl
 from .response_markdown import ResponseMarkdown
 from .implementation_step_view import ImplementationStepView, substep_progress, UNNECESSARY_DESCRIPTION, performance_summary
 from .config import MISC_MD, TITLE_MD, BOLD_MD, SANE_COLOR, MUTED_COLOR
-
-
-class ImplementationModeScreen(QuestionScreen):
-    def __init__(self):
-        super().__init__({"questionId": "", "sessionId": "", "question": "How should the implementation run?",
-                          "options": ["Step by step", "Everything"]})
 
 
 class ReviewInput(MessageInput):
@@ -332,13 +327,10 @@ class ImplementationWorkspace(Vertical):
                 self.query_one(ImplementationChangesTree).fail_directory(key, path)
             self.app.notify(str(error), title="Implement", severity="error", markup=False)
 
-    def choose_mode(self):
-        self.app.push_screen(ImplementationModeScreen(), self.mode_chosen)
-
-    def mode_chosen(self, choice):
-        if choice is not None:
-            self.session_id = self.app.session_id
-            self.command("implementation.start", pace=("step_by_step", "everything")[choice])
+    def start_reviewed_plan(self):
+        self.session_id = self.app.session_id
+        _, pace = implementation_defaults()
+        self.command("implementation.start", pace=pace)
 
     @property
     def archive(self):

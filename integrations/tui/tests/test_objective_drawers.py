@@ -1,12 +1,15 @@
 """Historical Objective Plan drawers at the end of Discussion turns."""
+import os
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 from async_fixture import wait_until
 
-from textual.widgets import Button, Collapsible
+from textual.widgets import Button, Collapsible, Select, Static
 
 from sos_tui.app import SosApp
 from sos_tui.history_viewport import HistoryViewport
+from sos_tui.implementation_settings import ImplementationSettings, implementation_defaults
 from sos_tui.message_input import MessageInput
 from sos_tui.objective_drawer import ObjectivePlanDrawer
 from sos_tui.objective_workspace import ObjectiveWorkspace, ImplementationPlanWorkspace
@@ -24,6 +27,8 @@ def message(id, role="assistant", text="Reply"):
 
 class ObjectiveDrawerTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        config = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=config))
         self.app = SosApp()
         self.enterContext(patch.object(self.app, "listen"))
         self.pilot = await self.enterAsyncContext(self.app.run_test(size=(120, 35)))
@@ -126,8 +131,8 @@ class ObjectiveDrawerTest(unittest.IsolatedAsyncioTestCase):
                          ["Objective plan · updated", "Objective plan", "Objective plan · updated"])
         self.assertTrue(all(drawer.collapsed and not drawer.built for drawer in drawers))
         from textual.color import Color
-        for drawer, color in zip(drawers, ("sane", "muted", "sane")):
-            expected = Color.parse(self.app.get_css_variables()[color])
+        for drawer in drawers:
+            expected = Color.parse(self.app.get_css_variables()["sane"])
             self.assertEqual(drawer.query_one(".objective-separator").styles.color, expected)
             self.assertEqual(drawer.query_one("CollapsibleTitle").styles.color, expected)
         children = list(self.chat.children)
@@ -208,8 +213,7 @@ class ObjectiveDrawerTest(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(footer.region.y, drawer.region.bottom)
             await self.restore([], [], [])
 
-    async def test_direct_action_chooses_pace_and_keeps_focus_and_objective(self):
-        from sos_tui.implementation_workspace import ImplementationModeScreen
+    async def test_settings_save_both_choices_and_explain_each_without_starting(self):
         plan = version(1, "Plan")
         await self.restore([message("a")], [{"message_id": "a", "objective_id": plan["id"], "updated": True}], [plan])
         drawer = self.chat.query_one(ObjectivePlanDrawer)
@@ -218,15 +222,29 @@ class ObjectiveDrawerTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.app.query_one(MessageInput).has_focus)
         buttons = list(drawer.query(".objective-actions Button"))
         self.assertTrue(all(not button.can_focus for button in drawer.query(Button)))
-        self.assertEqual(buttons[0].size, buttons[1].size)
+        self.assertEqual([str(button.label) for button in buttons], ["Implement", "Settings"])
+        self.assertEqual(buttons[0].region.y, buttons[1].region.y)
+        await self.pilot.click(buttons[1])
+        settings = self.app.screen
+        self.assertIsInstance(settings, ImplementationSettings)
+        self.assertTrue(settings.query_one(Button).has_focus)
+        self.assertIn("as soon", str(settings.query_one("#planning-help", Static).render()))
+        self.assertIn("still validate", str(settings.query_one("#pace-help", Static).render()))
+        await self.pilot.press("tab", "enter", "up", "enter", "tab", "enter", "up", "enter")
+        self.assertIn("adjust", str(settings.query_one("#planning-help", Static).render()))
+        self.assertIn("after each", str(settings.query_one("#pace-help", Static).render()))
+        self.assertEqual(implementation_defaults(), ("auto", "everything"))
+        await self.pilot.click(settings.query_one(Button))
+        self.assertEqual(implementation_defaults(), ("review", "step_by_step"))
+        self.assertTrue(self.app.query_one(MessageInput).has_focus)
+        await self.pilot.click(buttons[1])
+        self.assertEqual([field.value for field in self.app.screen.query(Select)], ["review", "step_by_step"])
+        self.app.screen.query_one("#planning", Select).value = "auto"
+        await self.pilot.press("escape")
+        self.app.client.send.assert_not_awaited()
         with patch.object(self.app.implementation, "request", new_callable=AsyncMock) as request:
-            await self.pilot.click(buttons[1])
-            self.assertIsInstance(self.app.screen, ImplementationModeScreen)
-            await self.pilot.press("escape")
-            request.assert_not_awaited()
-            await self.pilot.click(buttons[1])
-            await self.pilot.press("down", "enter")
-            request.assert_awaited_once_with("implementation.open", "", objective_id=plan["id"], auto_plan_pace="everything")
+            await self.pilot.click(buttons[0])
+            request.assert_awaited_once_with("implementation.open", objective_id=plan["id"], auto_plan_pace="")
 
     async def test_preview_drawer_has_no_actions_and_keeps_full_width(self):
         from sos_tui.discussion_preview import DiscussionPreview
@@ -251,15 +269,14 @@ class ObjectiveDrawerTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(preview.query_one("#discussion-preview-open").display)
         self.assertIn("Historical objective", drawer.query_one(ResponseMarkdown)._markdown)
 
-    async def test_direct_defaults_to_step_by_step(self):
+    async def test_direct_defaults_to_auto_plan_everything(self):
         plan = version(1, "Plan")
         await self.restore([message("a")], [{"message_id": "a", "objective_id": plan["id"], "updated": True}], [plan])
         drawer = self.chat.query_one(ObjectivePlanDrawer)
         await self.open(drawer)
         with patch.object(self.app.implementation, "request", new_callable=AsyncMock) as request:
-            await self.pilot.click(drawer.query_one(".objective-auto-implement", Button))
-            await self.pilot.press("enter")
-            request.assert_awaited_once_with("implementation.open", "", objective_id=plan["id"], auto_plan_pace="step_by_step")
+            await self.pilot.click(drawer.query_one(".objective-implement", Button))
+            request.assert_awaited_once_with("implementation.open", objective_id=plan["id"], auto_plan_pace="everything")
 
     async def test_busy_and_existing_branch_actions(self):
         plan = version(1, "Plan")

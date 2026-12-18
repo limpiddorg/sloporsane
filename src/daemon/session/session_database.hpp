@@ -12,7 +12,7 @@ struct sqlite3_stmt;
 // Small ownership layer. Connections are serialized by their session owner.
 class SessionDatabase {
 public:
-    explicit SessionDatabase(const std::filesystem::path& path);
+    explicit SessionDatabase(const std::filesystem::path& path, bool readOnly = false);
     ~SessionDatabase();
     SessionDatabase(const SessionDatabase&) = delete;
     SessionDatabase& operator=(const SessionDatabase&) = delete;

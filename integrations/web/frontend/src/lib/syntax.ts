@@ -5,7 +5,8 @@ const languages: Record<string, string> = { js: 'javascript', jsx: 'javascript',
   cpp: 'cpp', hpp: 'cpp', c: 'c', h: 'c', rs: 'rust', go: 'go', sh: 'bash', bash: 'bash', html: 'xml', svelte: 'xml', xml: 'xml',
   css: 'css', json: 'json', yml: 'yaml', yaml: 'yaml', md: 'markdown', java: 'java', rb: 'ruby', sql: 'sql', diff: 'diff' };
 export function highlightLines(text: string, path: string): string[] {
-  const language = languages[path.split('.').at(-1)?.toLowerCase() ?? ''];
+  const extension = path.split('.').at(-1)?.toLowerCase() ?? '';
+  const language = Object.hasOwn(languages, extension) ? languages[extension] : extension;
   if (!language || !hljs.getLanguage(language) || text.length > 2000000) return text.split('\n').map(escapeCode);
   const html = hljs.highlight(text, { language, ignoreIllegals: true }).value;
   // Reopen lexical spans on every line without retokenizing the source. All

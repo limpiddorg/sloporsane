@@ -7,7 +7,40 @@ import kotlin.test.*
 
 class HistoryEvidenceTest {
     @Test
-    fun subsessionsFollowOnlyTheirFirstVisibleActivity() {
+    fun liveShellSurvivesSteeringAndBackgroundCompletionHidesOpaqueOutput() {
+        fun call(tool: String, id: String) = obj("type" to "tool_call", "toolName" to tool, "callId" to id,
+            "arguments" to obj("mainCommand" to "gradle", "status" to "Waiting for CI..."))
+        fun result(id: String, meta: Record = emptyRecord) = obj("type" to "tool_result", "callId" to id, "metadata" to meta)
+        val user = obj("id" to "u", "role" to "user", "metadata" to obj("mode" to "slop"))
+        val calls = obj("id" to "a", "role" to "assistant", "content" to listOf(call("bash", "build"), call("wait", "ci")))
+        val active = emptyMap<String, LiveShell>().withShellEvents(listOf(calls))
+        val bash = active.getValue("build")
+        assertEquals("Running gradle...", bash.label)
+        assertEquals("Waiting for CI", active.getValue("ci").label)
+        assertFalse(bash.slow)
+        val steer = textRecord("steer_1", "user", "Change direction")
+        val results = obj("id" to "r", "role" to "tool", "content" to listOf(
+            result("build", obj("background_job" to "job_1")), result("ci")))
+        val more = obj("id" to "b", "role" to "assistant", "content" to listOf(call("read", "read")))
+        val pending = active.withShellEvents(listOf(results, more))
+        assertEquals("job_1", pending.values.single().job)
+        assertEquals(bash.label, pending.values.single().label)
+        val completion = textRecord("background_job_1", "system", "Never display this raw output")
+        assertTrue(pending.withShellEvents(listOf(completion)).isEmpty())
+        val projection = TimelineProjection()
+        val start = listOf(user, calls)
+        projection.update(start)
+        val rows = projection.update(start + listOf(steer, results, more, completion))
+        val activities = rows.filterIsInstance<ActivityRow>()
+        assertEquals(listOf("u/activity/0", "steer_1/activity/0"), activities.map { it.key })
+        assertEquals("slop", activities.last().mode)
+        assertTrue(activities.first().items.all { "result" in it })
+        assertEquals("read", activities.last().items.single().str("callId"))
+        assertEquals("Background command finished", (rows.last() as MessageRow).text)
+    }
+
+    @Test
+    fun legacySubsessionsFollowTheirFirstVisibleActivity() {
         val summary = obj("turn" to "u", "items" to listOf(obj("id" to "sub_1")))
         val user = obj("id" to "u", "role" to "user", "subsessions" to summary)
         val activity = obj("id" to "first", "role" to "activity", "count" to 1)
@@ -16,6 +49,29 @@ class HistoryEvidenceTest {
             textRecord("progress", "assistant", "Working"), activity, textRecord("answer", "assistant", "Result"),
             obj("id" to "last", "role" to "activity", "count" to 2)))
         assertEquals(mapOf("first" to summary), subsessionGroups(rows))
+    }
+
+    @Test
+    fun runningChildrenFollowTheTailWhileFinishedChildrenKeepTheirAnchor() {
+        val done = obj("id" to "a", "messages" to 2)
+        val active = obj("id" to "b", "running" to true, "messages" to 1)
+        val first = obj("after" to "u/activity/0", "ids" to listOf("a"), "messages" to 2)
+        val last = obj("after" to "progress", "ids" to listOf("b"), "messages" to 1, "running" to true)
+        val summary = obj("turn" to "u", "items" to listOf(done, active), "drawers" to listOf(first, last))
+        val records = listOf(obj("id" to "u", "role" to "user", "subsessions" to summary),
+            obj("id" to "u/activity/0", "role" to "activity", "count" to 1), textRecord("progress", "assistant", "Working"))
+        val groups = subsessionGroups(project(records))
+        assertEquals(listOf(done), groups.getValue("u/activity/0").items("items"))
+        assertEquals(listOf(active), groups.getValue("progress:0").items("items"))
+        val more = subsessionGroups(project(records + obj("role" to "activity", "id" to "later", "count" to 2)))
+        assertEquals(setOf("u/activity/0", "later"), more.keys)
+        assertEquals(1, more.getValue("later").int("messages"))
+        assertEquals(groups.getValue("u/activity/0"), more.getValue("u/activity/0"))
+        val longTurn = HistoryWindow(records, emptyRecord).append((1..25).map { textRecord("m$it", "assistant", "Update") })
+        val retained = subsessionGroups(project(longTurn.records))
+        assertEquals(setOf("m25:0"), retained.keys)
+        assertEquals(listOf(active), retained.values.single().items("items"))
+        assertTrue(subsessionGroups(project(longTurn.records), latest = false).isEmpty())
     }
 
     @Test

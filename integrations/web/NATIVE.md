@@ -129,13 +129,16 @@ connections and TLS handshake deadlines. Static serving rejects traversal,
 symlinks and directory listing. CSP allows local scripts/connections only;
 Markdown HTML remains disabled and remote images are not fetched.
 
-Workspace image previews use `workspace.image` on the existing browser WebSocket,
+Workspace previews use `workspace.image` for images and `workspace.preview` for documents on the existing browser WebSocket,
 including through the managed portal. The bridge checks the tab's current `fileKey`,
-attached session and image extension. It uses the same private `workspace.file`
+attached session and allowed file extension. It uses the same private `workspace.file`
 reads as local file navigation, rejecting changes to size, device, inode or mtime
 between chunks. The 10 MiB limit keeps the base64 reply below the 16 MiB frame
 limit. Only the requesting viewer receives the bytes, never conversation history.
-The viewer uses an `img` data URL, not inline SVG or an executable document.
+Images use an `img` data URL, never inline SVG. The static `/assets/preview.html`
+receiver requires a sandbox without same-origin access, a restrictive CSP and a
+one-shot `MessageChannel` for self-contained HTML. The app does not receive
+commands from the frame. The workspace-file HTTP route still serves inert text.
 
 ## Browser state
 
@@ -201,8 +204,11 @@ Tab identity and update-return metadata live in sessionStorage. Drafts and attac
 page memory: leaving or reloading a connected tab asks for native confirmation. Ordinary socket disconnection does not.
 Sending clears only the acknowledged draft, not subsequent typing. Review drafts
 survive tab switches. Saved image metadata remains escaped filename/type labels.
-Queued messages dispatch only on successful terminal execution/summary events,
-once history restoration finishes; failures and disconnects restore the draft.
+Discussion sends offer Undo for the daemon's remaining five-second window.
+On `message.retracted`, clear cached live state and restore the sender's drafts.
+Daemon-queued input joins the next safe tool boundary or continues as a new turn
+after a successful reply. Never resend a consumed pending message. Client-only
+queued drafts wait for success and history restoration; failures restore the draft.
 Recap idle periods use a monotonic client timer, not saved timestamps.
 
 Historical syntax runs in a short-lived worker with whole-document lexical state,

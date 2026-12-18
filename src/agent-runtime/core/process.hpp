@@ -27,6 +27,7 @@ struct ProcessOptions {
     std::function<void(std::string_view)> onStdout;
     std::optional<std::filesystem::path> inputFile;
     std::map<std::string, std::string> environmentOverrides;
+    std::function<void(std::chrono::steady_clock::time_point)> onStarted;
 };
 
 // Executes an argv directly, without a shell. A false onLine result stops the process.

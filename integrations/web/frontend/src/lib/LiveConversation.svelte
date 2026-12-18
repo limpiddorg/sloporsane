@@ -2,9 +2,10 @@
   import { SvelteSet } from 'svelte/reactivity';
   import Button from './Button.svelte';
   import SafeContent from './SafeContent.svelte';
+  import ChangeExplanation from './ChangeExplanation.svelte';
   import LiveActivity from './LiveActivity.svelte';
   import Subsessions from './Subsessions.svelte';
-  import SubsessionReader from './SubsessionReader.svelte';
+  import { subsessionDrawers } from './subsessionDrawers';
   import ExecutionTiming from './ExecutionTiming.svelte';
   import Disclosure from './ui/Disclosure.svelte';
   import LoadingBuoy from './ui/LoadingBuoy.svelte';
@@ -15,28 +16,29 @@
   import { activityEntries, activityRows, type ActivitySource } from './activity';
   import { appear } from './ui/motion';
   import { renderMarkdown, textContent } from './markdown';
-  import type { DaemonConnection, Payload, RecordMessage, SideThread } from './daemon';
+  import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
   import type { Mode } from './protocol';
-  let { records, info = {}, connection, sessionId, fileKey, onimage, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, onundo = () => {}, onfork = () => {}, child = false }: {
+  let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings }: {
     child?: boolean;
+    onread?: (turn: string, id: string) => void;
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
-    onimage?: (path: string, trigger: HTMLElement) => void;
-    onobjective?: (id: string, branch: string, auto: boolean) => void;
+    onpreview?: (path: string, trigger: HTMLElement) => void;
+    onobjective?: (id: string, branch: string) => void;
+    onsettings?: () => void;
     animate?: boolean; generating?: boolean; startedAt?: number; bundleActivities?: boolean; groupAssistant?: boolean;
     compaction?: Payload | null; permissions?: Record<string, Payload[]>;
     threads?: Record<string, SideThread>; expandedThreads?: string[]; onbtw?: (id: string) => void;
     turnActions?: boolean; turnActionsEnabled?: boolean; onundo?: (id: string) => void; onfork?: (id: string) => void;
+    retract?: { messageId: string; seconds: number; disabled: boolean; run: () => void };
   } = $props();
   let results = $derived(new Map(records.flatMap(record => record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part] as const))));
   const expandedActivities = new SvelteSet<string>();
   const expandedSubsessions = new SvelteSet<string>();
-  let reading = $state<{ turn: string; id: string }>();
-  const selected = $derived(records.find(record => record.id === reading?.turn)?.subsessions?.items.find((item: Payload) => item.id === reading?.id));
   const liveModel = $derived(info.execution_model || info.model);
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
   const clockStart = $derived(generating ? startedAt || Date.now() : 0);
-  const workspace = $derived(onimage && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
+  const workspace = $derived(onpreview && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
   function invokedPrefix(text: string, names: string[] = []) {
     let end = 0;
     for (const name of names) {
@@ -46,12 +48,12 @@
     }
     return end;
   }
-  function viewImage(event: MouseEvent) {
-    const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-image]');
-    if (!trigger?.dataset.workspaceImage || !onimage || event.defaultPrevented) return;
+  function viewFile(event: MouseEvent) {
+    const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-preview]');
+    if (!trigger?.dataset.workspacePreview || !onpreview || event.defaultPrevented) return;
     if (trigger instanceof HTMLAnchorElement && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return;
     event.preventDefault();
-    onimage(trigger.dataset.workspaceImage, trigger);
+    onpreview(trigger.dataset.workspacePreview, trigger);
   }
   // Activity and reply text share one assistant heading in the discussion.
   let discussion = $derived.by(() => {
@@ -59,7 +61,6 @@
     let headed = false;
     let activeId = '';
     let turnId = '', group = 0;
-    let pending: Payload | undefined;
     let adjacent: ActivitySource[] | undefined;
     const rows = activityRows(records, bundleActivities).flatMap(row => {
       const { record } = row;
@@ -69,7 +70,7 @@
       const message = !history && !!(textContent(record) || record.images?.length);
       // Join adjacent drawers, not their data: each saved group owns its lazy detail indices.
       const source = { record, inline: history ? undefined : entries, measured: history || row.bundled };
-      const boundary = message || record.role === 'user' || record.compaction || record.recap ||
+      const boundary = message || record.role === 'user' || record.backgroundDone || record.compaction || record.recap ||
         record.id.startsWith('compaction-status-') || record.metadata?.model ||
         Object.values(threads).some(thread => thread.branch.anchor === record.id) ||
         info.objective_plan_turns?.some((turn: Payload) => turn.message_id === record.id);
@@ -78,31 +79,33 @@
       const sources = [source];
       if (activity && !boundary) adjacent = sources;
       if (!activity && record.model_call) adjacent = undefined;
-      if (record.role === 'user') { mode = record.metadata?.mode; headed = false; activeId = ''; }
+      if (record.role === 'user') {
+        mode = record.metadata?.mode ?? (record.id.startsWith('steer_') ? mode : undefined);
+        headed = false; activeId = '';
+      }
       if (record.recap) headed = false;
-      if (record.compaction || record.recap) activeId = '';
+      if (record.compaction || record.recap || record.backgroundDone) activeId = '';
       const assistant = groupAssistant && !record.compaction && !record.recap && (history || record.role === 'assistant' || row.bundled);
       const heading = assistant && !headed && (activity || message);
       if (heading) headed = true;
       if (assistant && (message || activity)) activeId = activity ? record.id : '';
       // The persisted summary replaces raw calls with a different record ID.
       // Match the same Activity by its position within the user's turn.
-      if (record.role === 'user') { turnId = record.id; group = 0; pending = record.subsessions; }
-      const subsessions = activity ? pending : undefined;
-      if (activity) pending = undefined;
+      if (record.role === 'user') { turnId = record.id; group = 0; }
       const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
       const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
-      return [{ ...row, mode, heading, activity, message, assistant, sources, activityKey, footer, subsessions }];
+      return [{ ...row, mode, heading, activity, message, assistant, sources, activityKey, footer }];
     });
+    const drawers = subsessionDrawers(rows, generating);
     const liveFooter = generating && !rows.at(-1)?.footer;
     // Reserve the next inline drawer before its first entry, without a history source.
-    if (generating && !activeId) {
+    if (generating && !activeId && !drawers.get(rows[rows.length - 1])?.running) {
       activeId = 'pending:activity';
       rows.push({ record: { id: activeId, role: 'activity', content: [] }, bundled: false,
         mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
-        activityKey: `${sessionId}/turn/${turnId}/${group}`, subsessions: pending });
+        activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
-    return { rows, activeId, mode, liveFooter };
+    return { rows, activeId, mode, liveFooter, drawers };
   });
 </script>
 
@@ -126,9 +129,10 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Delegate clicks from native links and buttons in rendered Markdown.) -->
-<div class="conversation" onclick={viewImage}>
-  {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${row.record.id}`)}
+<div class="conversation" onclick={viewFile}>
+  {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${recordKey(row.record)}`)}
     {@const record = row.record}
+    {@const subsessions = discussion.drawers.get(row)}
     {@const active = generating && discussion.activeId === record.id}
     {@const expansion = { open: expandedActivities.has(row.activityKey), onchange: (open: boolean) => {
       if (open) expandedActivities.add(row.activityKey); else expandedActivities.delete(row.activityKey);
@@ -137,23 +141,31 @@
     {@const plan = turn && (info.objective_plans ?? []).find((item: Payload) => item.id === turn.objective_id)}
     {@const branch = plan && (info.implementation_branches ?? []).find((item: Payload) => item.objective_id === plan.id)}
     <div class="conversation-record" class:turn-start={record.role === 'user'} class:turn-has-mode={!!row.mode} data-message-id={row.sources.length ? record.id : undefined}
-      aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
+      data-text-part={record.textPart ?? record.legacyPart} aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
       {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant</strong></div>{/if}
       {#if record.compaction}
         {@render compactionDrawer(record)}
+      {:else if record.role === 'system' && record.backgroundDone}
+        <p class="secondary" role="status">Background command finished · {record.backgroundDone}</p>
       {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
         {#if row.message}
-          {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('outgoing:')}
-           <article class="conversation-message" class:user-message={record.role === 'user'} class:recap-message={record.recap} class:has-turn-actions={showActions} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
+          {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('steer_') && !record.id.startsWith('outgoing:')}
+          {@const undo = record.role === 'user' && retract?.messageId === record.id ? retract : undefined}
+           <article class="conversation-message" class:user-message={record.role === 'user'} class:recap-message={record.recap} class:has-turn-actions={showActions || !!undo} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
             {#if !row.assistant || row.heading}<strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}{child ? 'Parent' : 'You'}
               {:else if record.recap}Conversation Recap
               {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant{/if}
             </strong>{/if}
-            {#if showActions}
+            {#if showActions || undo}
               <div class="message-turn-actions" role="group" aria-label="Turn actions">
-                <button type="button" class="icon-control" aria-label="Undo this turn" title="Undo this turn and all later turns" disabled={!turnActionsEnabled} onclick={() => onundo(record.id)}><Icon name="undo" size="sm" /></button>
-                <button type="button" class="icon-control" aria-label="Fork from this turn" title="Fork this conversation through the reply" disabled={!turnActionsEnabled} onclick={() => onfork(record.id)}><Icon name="branch" size="sm" /></button>
+                {#if undo}
+                  <button type="button" class="retract type-metadata" title="Withdraw this message" disabled={undo.disabled} onclick={undo.run}>Undo · {undo.seconds}s</button>
+                {/if}
+                {#if showActions}
+                  <button type="button" class="icon-control" aria-label="Undo this turn" title="Undo this turn and all later turns" disabled={!turnActionsEnabled} onclick={() => onundo(record.id)}><Icon name="undo" size="sm" /></button>
+                  <button type="button" class="icon-control" aria-label="Fork from this turn" title="Fork this conversation through the reply" disabled={!turnActionsEnabled} onclick={() => onfork(record.id)}><Icon name="branch" size="sm" /></button>
+                {/if}
               </div>
             {/if}
             {#if textContent(record)}
@@ -173,32 +185,44 @@
           </article>
         {/if}
         {#if row.activity}<LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt} {...expansion} />{/if}
-        {#if row.subsessions?.items.length}
-          {@const turnId = row.subsessions.turn}
-          <Subsessions summary={row.subsessions} open={expandedSubsessions.has(turnId)}
-            onchange={open => open ? expandedSubsessions.add(turnId) : expandedSubsessions.delete(turnId)}
-            onread={id => reading = { turn: turnId, id }} />
-        {/if}
         {#if record.model_call && !row.bundled && record.role !== 'activity'}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}
           <Disclosure class={turn.updated ? 'live-objective updated' : 'live-objective'} title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
+            {#snippet actions()}
+              {#if !readonly && branch}<Button onclick={() => onobjective(plan.id, branch.id)}>Implementation</Button>{/if}
+            {/snippet}
             {#if plan.objective_stack}<p class="secondary">{plan.objective_stack}</p>{/if}
             <SafeContent html={renderMarkdown(textContent(plan))} />
-            {#if !readonly}
+            {#if !readonly && !branch}
               <div class="plan-actions">
-                <Button onclick={() => onobjective(plan.id, branch?.id ?? '', false)}>{branch ? 'Implementation' : 'Implementation plan'}</Button>
-                {#if !branch}<Button onclick={() => onobjective(plan.id, '', true)}>Implement (Auto plan)</Button>{/if}
+                <Button implementGlow onclick={() => onobjective(plan.id, '')}>Implement</Button>
+                <button type="button" class="icon-control" aria-label="Implementation settings" title="Implementation settings" aria-haspopup="dialog" onclick={onsettings}><Icon name="settings" /></button>
               </div>
             {/if}
           </Disclosure>
         {/if}
-        {#if row.footer}{@render messageFooter(record.metadata)}{/if}
+      {/if}
+      {#if onread && subsessions?.items.length}
+        {@const keys = subsessions.items.map((item: Payload) => `${sessionId}/${subsessions.turn}/${item.id}`)}
+        <Subsessions summary={subsessions} open={keys.some((key: string) => expandedSubsessions.has(key))}
+          onchange={open => { for (const key of keys) open ? expandedSubsessions.add(key) : expandedSubsessions.delete(key); }}
+          onread={id => onread?.(subsessions.turn, id)} />
+      {/if}
+      {#if row.footer && (record.role !== 'system' || record.id.startsWith('review-integrated-'))}
+        {@const turnId = record.metadata.explain_changes}
+        {#if turnActions && record.role === 'assistant' && row.message && !record.recap && row.mode !== 'sane' && typeof turnId === 'string' && turnId}
+          {#key turnId}
+            <ChangeExplanation {connection} {sessionId} {turnId} disabled={!turnActionsEnabled || !!info.active_implementation_id}>
+              {@render messageFooter(record.metadata)}
+            </ChangeExplanation>
+          {/key}
+        {:else}{@render messageFooter(record.metadata)}{/if}
       {/if}
       {#each Object.values(threads).filter(item => item.branch.anchor === record.id) as thread (thread.branch.id)}
         <div class:btw-nested={!thread.branch.standalone} data-btw-id={thread.branch.id}>
           <Disclosure title={`${thread.branch.id} · ${thread.branch.status}`} open={expandedThreads.includes(thread.branch.id)}
             onchange={open => expandedThreads = open ? [...expandedThreads, thread.branch.id] : expandedThreads.filter(id => id !== thread.branch.id)}>
-            {#each thread.records as message (message.id)}<article><strong>{message.role === 'user' ? 'You' : thread.branch.id}</strong>
+            {#each thread.records as message (recordKey(message))}<article><strong>{message.role === 'user' ? 'You' : thread.branch.id}</strong>
               {#if message.role === 'user'}<p class="plain-message">{textContent(message)}</p>{:else}<SafeContent html={renderMarkdown(textContent(message), message.role === 'assistant' ? workspace : undefined)} />{/if}
             </article>{/each}
             {#if thread.branch.error}<p role="alert">{thread.branch.error}</p>{/if}
@@ -217,13 +241,12 @@
     {@render messageFooter({ model: liveModel, reasoning: liveReasoning }, true)}
   {/if}
 </div>
-{#if reading && selected}
-  <SubsessionReader {connection} {sessionId} turn={reading.turn} item={selected} onback={() => reading = undefined} />
-{/if}
 <style>
-  .conversation :global([data-workspace-image]) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
-  .conversation :global([data-workspace-image] > svg) { width: var(--icon-sm); height: var(--icon-sm); vertical-align: -0.1em; margin-right: var(--space-2); stroke-width: var(--icon-stroke-width); }
+  .conversation :global([data-workspace-preview]) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
+  .conversation :global([data-workspace-preview] > svg) { width: var(--icon-sm); height: var(--icon-sm); vertical-align: -0.1em; margin-right: var(--space-2); stroke-width: var(--icon-stroke-width); }
   .btw-nested { margin-inline-start: var(--space-6); }
   .has-turn-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .has-turn-actions > p, .has-turn-actions > ul { grid-column: 1 / -1; }
+  .retract { height: var(--control-height-compact); padding: 0 var(--space-2); background: none; border: 0; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+  .retract:is(:hover, :focus-visible):not(:disabled) { text-decoration: underline; }
 </style>

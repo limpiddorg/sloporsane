@@ -1,5 +1,6 @@
 #include <daemon/snapshots/turn_files.hpp>
 #include <daemon/session/session_journal.hpp>
+#include <daemon/walkthrough/walkthrough.hpp>
 #include <agent-runtime/core/process.hpp>
 #include <agent-runtime/tools/fs/write.hpp>
 #include <agent-runtime/tools/fs/edit.hpp>
@@ -104,6 +105,24 @@ TEST_F(TurnFilesTest, ExplicitJournalRestoresOnlyChangedPathsAcrossWorkspaces) {
     EXPECT_EQ(read("added"), "new\n");
     EXPECT_EQ(fs_tools::readText(second / "added"), "partial");
     EXPECT_EQ(read("bash-only"), "keep");
+}
+
+TEST_F(TurnFilesTest, ExplanationRequiresNetChangesAndUsesRecordedShellObservations) {
+    gitInit();
+    TurnFiles files(store, TurnFiles::Policy::ExplicitFiles);
+    begin(files);
+    auto ctx = context(files);
+    ctx.observeMutation = walkthrough::observe(root, *SessionJournal(store).info(), "user");
+    EXPECT_TRUE(files.explanationId("test", "user").empty());
+    WriteTool{}.execute({{"filePath", "temporary"}, {"content", "draft"}}, ctx);
+    EXPECT_FALSE(files.explanationId("test", "user").empty());
+    ApplyPatchTool{}.execute({{"patchText", "*** Begin Patch\n*** Delete File: temporary\n*** End Patch"}}, ctx);
+    EXPECT_TRUE(files.explanationId("test", "user").empty());
+    BashTool{}.execute({{"command", "printf keep > bash-only"}, {"mainCommand", "printf"}}, ctx);
+    EXPECT_FALSE(files.explanationId("test", "user").empty());
+    EXPECT_TRUE(files.explanationId("test", "other").empty());
+    BashTool{}.execute({{"command", "rm bash-only"}, {"mainCommand", "rm"}}, ctx);
+    EXPECT_TRUE(files.explanationId("test", "user").empty());
 }
 
 TEST_F(TurnFilesTest, ExplicitJournalKeepsBashOnlyTurnsNavigableWithoutRestoringFiles) {

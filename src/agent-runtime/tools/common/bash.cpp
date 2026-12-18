@@ -2,6 +2,7 @@
 #include "bash_analysis.hpp"
 #include "output_capture.hpp"
 #include "../fs/common.hpp"
+#include "../../core/cancellation.hpp"
 #include "../../core/process.hpp"
 
 #include <stdexcept>
@@ -29,8 +30,8 @@ void from_json(const nlohmann::json& json, BashArguments& arguments) {
 ToolDefinition BashTool::getDefinition() const {
     return {"bash", "Execute a command using /bin/bash in the specified workdir (default: workspace directory). "
         "Supports pipes, redirects and &&. Use workdir instead of cd and quote paths containing spaces. "
-        "Use this tool for package installation, builds, tests, git and launching programs; prefer the filesystem tools for file operations. "
-        "To monitor an external operation until it finishes (such as a CI run or deployment), use wait instead. "
+        "Use this tool for quick commands; prefer the filesystem tools for file operations. "
+        "For anticipated slow work such as builds, tests or installations, and to monitor CI or deployments, prefer wait instead. "
         "Read files with read, not cat, head or sed; use glob and grep for discovery and search. "
         "Each call is a fresh non-interactive shell with stdin closed: shell variables and cd do not persist. "
         "timeout is in milliseconds and defaults to 120000. "
@@ -49,7 +50,37 @@ ToolDefinition BashTool::getDefinition() const {
 }
 
 namespace {
-ToolResult runBash(const BashArguments& params, const ToolContext& context, const BashPromptFields& fields = {}) {
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+
+ToolResult executeAuthorized(const BashArguments& params, const ToolContext& context, const std::filesystem::path& cwd,
+    const std::string& command, core::ProcessOptions options) {
+    OutputCapture capture(context.worktree / ".sos/tool-output");
+    options.timeout = std::chrono::milliseconds(params.timeout);
+    options.mergeError = true;
+    options.captureOutput = false;
+    options.onOutput = [&](std::string_view chunk) { capture.append(chunk); };
+    core::ProcessResult result{};
+    std::string output;
+    // The owner checkpoints the workspace and already-journaled fallback files,
+    // including when runProcess throws. Bash does not supply new journal paths.
+    fs_tools::mutate(context, {}, [&] {
+        result = core::runProcess("/bin/bash", {"-c", command}, cwd, context.checkCancelled, {}, options);
+        output = capture.finish();
+    });
+    if (output.empty()) output = "(no output)";
+    if (capture.isTruncated()) output = "...output truncated...\n\nFull output saved to: " + capture.getPath().string() + "\n\n" + output;
+    output += "\n\n<shell_metadata>\n";
+    if (result.timedOut) output += "Command terminated after exceeding timeout " + std::to_string(params.timeout) + " ms.\n";
+    else output += "Exit code: " + std::to_string(result.exitCode) + "\n";
+    output += "</shell_metadata>";
+    nlohmann::json metadata{{"exit", result.timedOut ? nlohmann::json(nullptr) : nlohmann::json(result.exitCode)},
+        {"timedOut", result.timedOut}, {"truncated", capture.isTruncated()}};
+    if (capture.isTruncated()) metadata["outputPath"] = capture.getPath().string();
+    return {params.command, output, metadata, {}};
+}
+
+ToolResult runBash(const BashArguments& params, const ToolContext& context, const BashPromptFields& fields = {}, bool wait = false) {
     const auto cwd = fs_tools::resolve(context, params.workdir.value_or(context.directory.string()));
     const auto analysis = analyzeBash(params.command, cwd, fields);
     if (analysis.promptVariables.size() != fields.size())
@@ -66,12 +97,8 @@ ToolResult runBash(const BashArguments& params, const ToolContext& context, cons
     if (!std::filesystem::is_directory(cwd)) throw std::invalid_argument("workdir must be an existing directory");
     fs_tools::checkExternal(pathContext, cwd, true);
     for (const auto& path : analysis.paths) fs_tools::checkExternal(pathContext, path, std::filesystem::is_directory(path));
-    OutputCapture capture(context.worktree / ".sos/tool-output");
+    if (context.bashJob && fields.empty()) return context.bashJob->run(params, context, cwd, wait);
     core::ProcessOptions options;
-    options.timeout = std::chrono::milliseconds(params.timeout);
-    options.mergeError = true;
-    options.captureOutput = false;
-    options.onOutput = [&](std::string_view chunk) { capture.append(chunk); };
     if (!fields.empty()) {
         const auto values = context.askBashPrompt(params.command, cwd, fields, context.checkCancelled);
         if (values.size() != fields.size()) throw std::invalid_argument("Bash prompt reply does not match the requested fields");
@@ -81,26 +108,62 @@ ToolResult runBash(const BashArguments& params, const ToolContext& context, cons
             options.environmentOverrides.emplace(analysis.promptVariables.at(name), value);
         }
     }
-    core::ProcessResult result{};
-    std::string output;
-    // The owner checkpoints the workspace and already-journaled fallback files,
-    // including when runProcess throws. Bash does not supply new journal paths.
-    fs_tools::mutate(context, {}, [&] {
-        result = core::runProcess("/bin/bash", {"-c", fields.empty() ? params.command : analysis.promptCommand},
-            cwd, context.checkCancelled, {}, options);
-        output = capture.finish();
-    });
-    if (output.empty()) output = "(no output)";
-    if (capture.isTruncated()) output = "...output truncated...\n\nFull output saved to: " + capture.getPath().string() + "\n\n" + output;
-    output += "\n\n<shell_metadata>\n";
-    if (result.timedOut) output += "Command terminated after exceeding timeout " + std::to_string(params.timeout) + " ms.\n";
-    else output += "Exit code: " + std::to_string(result.exitCode) + "\n";
-    output += "</shell_metadata>";
-    nlohmann::json metadata{{"exit", result.timedOut ? nlohmann::json(nullptr) : nlohmann::json(result.exitCode)},
-        {"timedOut", result.timedOut}, {"truncated", capture.isTruncated()}};
-    if (capture.isTruncated()) metadata["outputPath"] = capture.getPath().string();
-    return {params.command, output, metadata, {}};
+    return executeAuthorized(params, context, cwd, fields.empty() ? params.command : analysis.promptCommand, std::move(options));
 }
+}
+
+BashJob::~BashJob() {
+    // Provider failures, cancellation and exceptions must all drain mutation hooks before terminal events.
+    stop = true;
+    if (pending()) result.wait();
+}
+
+bool BashJob::ready() const {
+    return pending() && result.wait_for(0ms) == std::future_status::ready;
+}
+
+ToolResult BashJob::run(const BashArguments& params, const ToolContext& context, const std::filesystem::path& cwd, bool wait) {
+    if (pending()) throw std::logic_error("Another shell command is still running");
+    // Permissions have already been resolved on the Agent worker. Never move its
+    // stack-bound ask callback or a reference to the current tool into the job.
+    ToolContext process;
+    process.directory = context.directory;
+    process.worktree = context.worktree;
+    process.callId = context.callId;
+    process.mutateFiles = context.mutateFiles;
+    process.observeMutation = context.observeMutation;
+    process.checkCancelled = [this, check = context.checkCancelled] {
+        if (stop) throw core::Cancelled();
+        if (check) check();
+    };
+    started = Clock::time_point{};
+    result = std::async(std::launch::async, [this, params, cwd, process = std::move(process)] {
+        core::ProcessOptions options;
+        options.onStarted = [this](auto time) { started = time; };
+        return executeAuthorized(params, process, cwd, params.command, std::move(options));
+    });
+    bool announced = false;
+    while (result.wait_for(20ms) != std::future_status::ready) {
+        const auto start = started.load();
+        if (start == Clock::time_point{} || (!wait && Clock::now() - start < 10s)) continue;
+        // The UI and steering share a single clock, excluding approvals, grace
+        // and any earlier tool calls from this batch.
+        if (!wait && !announced && onSlow) {
+            onSlow(context.callId);
+            announced = true;
+        }
+        if (!inputPending() || ready()) continue;
+        jobId = std::to_string(start.time_since_epoch().count());
+        return {params.command, "Command still running (job " + jobId + "). Do not restart or poll it. "
+            "Continue only with independent local reads. To wait, end your response without tools; "
+            "the final output will be delivered automatically.", {{"background_job", jobId}}};
+    }
+    return result.get();
+}
+
+std::string BashJob::finish() {
+    try { return result.get().output; }
+    catch (const std::exception& error) { return std::string("Command failed: ") + error.what(); }
 }
 
 ToolResult BashTool::execute(const nlohmann::json& arguments, const ToolContext& context) const {
@@ -147,17 +210,16 @@ ToolDefinition WaitTool::getDefinition() const {
     auto definition = BashTool::getDefinition();
     definition.id = "wait";
     definition.description =
-        "Wait for an external operation to finish by running a monitoring command using /bin/bash. "
-        "Use only to observe an external operation, such as a specific CI run, deployment or remote job. "
+        "Run a command using /bin/bash. Prefer wait for anticipated slow builds, tests, installations or other long commands. "
+        "Also use it to monitor a specific CI run, deployment or remote job. "
         "Provide a short status phrase (at most five words, preferably four or five) describing what is being awaited, "
         "e.g. Waiting for CI completion or Monitoring deployment progress. Waiting is common but not required. "
         "Do not include trailing dots; the UI animates them. This label does not affect execution or permissions. "
-        "Use bash for ordinary execution, including tests, builds and installations, regardless of duration. "
-        "Prefer an existing waiting command, e.g. gh run watch <run-id> --exit-status. "
+        "Use bash for quick commands. For external operations, prefer an existing waiting command, e.g. gh run watch <run-id> --exit-status. "
         "If none exists, supply a bounded polling script with explicit success and failure conditions, "
         "a delay between checks and bounded retries for transient errors. A sleep alone does not verify completion. "
         "The command must stay alive until the observed condition is met; merely triggering a job is not enough. "
-        "No intermediate output wakes the model: this tool returns only on process exit, timeout or cancellation. "
+        "Intermediate output does not wake the model. New user input in Discussion can leave the command running in the background. "
         "Timeout defaults to 3600000 ms (one hour); choose an explicit duration when appropriate. "
         "Timeout or cancellation stops the local process group, not the remote operation. "
         "Uses the same permissions, workdir, closed stdin and output capture as bash. "
@@ -180,5 +242,5 @@ ToolResult WaitTool::execute(const nlohmann::json& arguments, const ToolContext&
         throw std::invalid_argument("status must be a single-line phrase of at most five words and 80 bytes");
     auto params = arguments;
     if (!params.contains("timeout")) params["timeout"] = 3600000;
-    return BashTool::execute(params, context);
+    return runBash(params.get<BashArguments>(), context, {}, true);
 }

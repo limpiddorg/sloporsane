@@ -36,7 +36,7 @@ and returns control. The product's Slop mode does not change this agreement.
 - Communicate in French, directly and briefly. Code, comments and application text
   remain in English. Explain actual changes and checks, distinguish uncertainties,
   then wait for the next instruction.
-- Do not delegate to subagents, commit or push without an explicit request.
+- Do not commit or push without an explicit request.
 - Commit messages: `type(scope): description`, with lowercase type and scope
   and an English description. Possible types: `fix`, `feature`, `tests`, `docs`,
   `build`, `ci`, `refactor`, `chore`, according to the intent of the change.
@@ -55,6 +55,20 @@ steps.** The user's understanding and involvement are part of the result.
   without replacing it. Slop remains a legitimate choice for greater delegation.
 - Do not take future adoption for granted: it still needs to be validated through use.
 
+## Web and mobile design
+
+- Start from the closest existing interaction. Reuse its components, typography,
+  spacing, colors and icons. Keep counts and disk totals plain, without badges,
+  decorative success icons or size bars.
+- Match `Select` and selected rows to the active conversation surface, not the
+  Sane accent: `--color-selected` on web and 8% `onSurface` on mobile.
+- In the mobile worktree list, tapping switches worktrees. Only `Select` enters
+  selection mode, initially empty. Taps then toggle rows; `Cancel` clears the
+  selection and exits. No long press.
+- Use an accessible, icon-only trash action (`trash` on web, `TrashIcon` on
+  mobile) in Slop red on a 14% tint, 22% on hover, including in confirmations.
+  Use Sand for worktree statuses and MISC for impacted conversation names.
+
 ## Technical invariants
 
 - Separate construction, read-only review and human validation. Only the harness
@@ -67,6 +81,23 @@ steps.** The user's understanding and involvement are part of the result.
   patterns without loading old messages in full to fill them in.
 - Centralize global C++ paths in `PathResolution`
   (`src/agent-runtime/common/path_resolution.hpp/.cpp`).
+
+## Cross-integration consistency
+
+- For each feature or fix touching shared behavior, trace the affected flow from
+  `sosd` to the relevant TUI, web and mobile clients before editing. Compare the
+  existing implementations and tests against the [product contracts](docs/product-contracts.md)
+  and [daemon protocol](docs/daemon-protocol.md). See the [web/mobile map](integrations/mobile/README.md#web-and-mobile-parity)
+  and [TUI/mobile checklist](integrations/mobile/PARITY.md) for intentional differences.
+- Use the same domain terms, responsibilities and state transitions. Reuse daemon
+  decisions rather than reimplementing business rules in each client. Keep rendering,
+  input and device-local state native. Do not force identical code or file layouts.
+- Align only the code needed for the requested change. Flag unrelated drift or a
+  proposed protocol or ownership change instead of silently expanding the task.
+- Before refactoring, cover existing behavior. For a shared change, test the same
+  inputs and expected outcomes in the affected suites, including a relevant edge
+  case. Reuse fixtures where practical. Report intentional differences and any
+  client or scenario left unverified.
 
 ## Storage and secrets
 

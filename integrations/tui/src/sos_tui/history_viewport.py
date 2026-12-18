@@ -373,9 +373,13 @@ class HistoryViewport(StableScroll):
             record["images"] = message["images"]
         if message.get("turn_outcome"):
             record["turn_outcome"] = message["turn_outcome"]
+        elif message.get("compaction") is not None:
+            record["compaction"] = message["compaction"]
         else:
             self.message_ids[widget] = record["id"]
         self.rendered.append((record, widget))
+        if record['role'] == 'assistant':
+            self.move_running_drawer(widget)
         self._grow_extent()
         self.call_later(self.trim_live_window)
 
@@ -384,24 +388,94 @@ class HistoryViewport(StableScroll):
             self.window.page["total"] += 1
             self.window.page["end"] = self.window.page["total"]
 
+    def retract(self, message_id: str) -> None:
+        index = next((i for i, (record, _) in enumerate(self.rendered)
+                      if record["role"] == "user" and record["id"] == message_id), None)
+        if self.replacing or self.window.loading or index is None:
+            # A page in flight or an evicted turn boundary needs a fresh snapshot.
+            if self.replacing or self.window.loading or (self.window.latest and self.window.page.get("hasOlder")):
+                self.post_message(self.Navigate("latest"))
+            return
+        first = self.rendered[index][1]
+        children = list(self.children)
+        if first in children:
+            self.remove_children(children[children.index(first):])
+        del self.rendered[index:]
+        del self.window.records[index:]
+        self.message_ids = {widget: self.message_ids[widget] for _, widget in self.rendered if widget in self.message_ids}
+        self.remember_reply([record for record, _ in self.rendered], replace=True)
+        page = self.window.page
+        page["hasNewer"] = False
+        if self.message_ids:
+            page["last"] = next(reversed(self.message_ids.values()))
+        else:
+            page.pop("first", None)
+            page.pop("last", None)
+            if page.get("hasOlder"):
+                self.post_message(self.Navigate("latest"))
+        if "total" in page:
+            page["end"] = page["total"] = page.get("start", 0) + len(self.rendered)
+        self.sync_objective_plans()
+
     def register_activity(self, drawer):
         if not drawer.group_id or any(widget is drawer for _, widget in self.rendered):
             return
         self.rendered.append(({"id": drawer.group_id, "role": "activity", "content": []}, drawer))
+        self.move_running_drawer(drawer)
         self._grow_extent()
 
-    def update_subsessions(self, summary):
+    def move_running_drawer(self, widget):
         for drawer in self.query(SubsessionDrawer):
-            if drawer.summary['turn'] == summary['turn']:
-                drawer.sync(summary)
-                return
-        found = False
-        for record, widget in self.rendered:
-            if record['role'] == 'user':
-                found = record['id'] == summary['turn']
-            elif found and isinstance(widget, HistoryActivity) and widget.toggle.step_count:
-                self.mount(SubsessionDrawer(summary, self.window, self.send), after=widget)
-                return
+            if drawer.summary['running'] and all(item['running'] for item in drawer.summary['items']):
+                self.move_child(drawer, after=widget)
+
+    def subsession_drawers(self, rendered, previous, latest):
+        starts = [i for i, (record, _) in enumerate(rendered) if record.get('subsessions') or record['role'] == 'user']
+        for start, end in zip(starts, starts[1:] + [len(rendered)]):
+            summary = rendered[start][0].get('subsessions')
+            if not summary or not summary['items']:
+                continue
+            turn = rendered[start:end]
+            targets = {record['id']: widget for record, widget in turn}
+            old = [d for d in previous if d.summary['turn'] == summary['turn']]
+            opened = {item['id'] for d in old if d.toggle.expanded for item in d.summary['items']}
+            items = {item['id']: item for item in summary['items']}
+            for group in summary.get('drawers', [summary]):
+                ids = group.get('ids', list(items))
+                if latest and group['running'] and all(items[key]['running'] for key in ids):
+                    target = turn[-1][1]
+                elif 'after' in group:
+                    target = targets.get(group['after'])
+                else:
+                    target = next((w for _, w in turn if isinstance(w, HistoryActivity) and w.toggle.step_count), None)
+                if target is None:
+                    continue
+                data = dict(group, turn=summary['turn'], items=[items[key] for key in ids])
+                drawer = next((d for d in old if [item['id'] for item in d.summary['items']] == ids), None)
+                if drawer is None:
+                    drawer = SubsessionDrawer(data, self.window, self.send)
+                    drawer.toggle.expanded = drawer.body.display = bool(opened.intersection(ids))
+                else:
+                    drawer.sync(data)
+                yield target, drawer
+
+    def update_subsessions(self, summary):
+        turn = summary['turn']
+        start = next((i for i, (record, _) in enumerate(self.rendered)
+                      if record['id'] == turn or record.get('subsessions', {}).get('turn') == turn), None)
+        if start is None:
+            return
+        self.rendered[start][0]['subsessions'] = summary
+        end = next((i for i in range(start + 1, len(self.rendered)) if self.rendered[i][0]['role'] == 'user'), len(self.rendered))
+        old = [d for d in self.query(SubsessionDrawer) if d.summary['turn'] == turn]
+        for target, drawer in self.subsession_drawers(self.rendered[start:end], old, self.window.latest):
+            if drawer in old:
+                old.remove(drawer)
+                self.move_child(drawer, after=target)
+            else:
+                self.mount(drawer, after=target)
+        for drawer in old:
+            drawer.remove()
 
     async def trim_live_window(self) -> None:
         if self.replacing or not self.window.latest:
@@ -425,7 +499,11 @@ class HistoryViewport(StableScroll):
             follow_input_number = self.follow_input_number
             with self.app.batch_update():
                 await self.remove_children(removed)
+                parent = next((record for record, widget in reversed(self.rendered) if widget in removed
+                               and (record['role'] == 'user' or 'subsessions' in record)), None)
                 self.rendered = [(record, widget) for record, widget in self.rendered if widget not in removed]
+                if parent and 'subsessions' in parent and self.rendered and self.rendered[0][0]['role'] != 'user':
+                    self.rendered[0][0]['subsessions'] = parent['subsessions']
                 if "end" in self.window.page:
                     self.window.page["start"] = self.window.page["end"] - len(self.rendered)
                 self.message_ids = {widget: id for widget, id in self.message_ids.items() if widget not in removed}
@@ -616,23 +694,15 @@ class HistoryViewport(StableScroll):
                         else ResponseMarkdown(text, classes="chat-message", generation=record.get("metadata") if last_text else None)))
             widgets = self.objective_widgets(rendered, result["session"]["id"])
             seen_activity = False
-            summary = None
-            drawers = {d.summary['turn']: d for d in self.query(SubsessionDrawer)} if same_session else {}
             for record, widget in rendered:
                 if record["role"] == "user" and not record.get("recap"):
                     seen_activity = False
-                    summary = record.get('subsessions')
                 elif isinstance(widget, HistoryActivity):
                     widget.activity_separator.display = seen_activity
                     seen_activity = True
-                    if summary and widget.toggle.step_count:
-                        child = drawers.get(summary['turn'])
-                        if child is None:
-                            child = SubsessionDrawer(summary, self.window, self.send)
-                        else:
-                            child.sync(summary)
-                        widgets.insert(widgets.index(widget) + 1, child)
-                        summary = None
+            drawers = list(self.query(SubsessionDrawer)) if same_session else []
+            for target, drawer in self.subsession_drawers(rendered, drawers, not result.get('page', {}).get('hasNewer')):
+                widgets.insert(widgets.index(target) + 1, drawer)
             if preview is not None:
                 widgets.extend(preview)
             elif (not result.get("page", {}).get("hasNewer", False) and widgets

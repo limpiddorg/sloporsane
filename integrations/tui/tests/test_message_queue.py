@@ -49,6 +49,89 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
         self.app.handle_event({"type": "provider.message_arrived", "messages": [
             {"id": id, "role": "assistant", "content": content}]})
 
+    async def accept_retractable(self):
+        self.app.busy = False
+        self.app.set_mode("slop")
+        await self.enqueue("Retract me")
+        send = self.app.client.send.call_args.args[0]
+        self.assertTrue(send["retractable"])
+        self.app.handle_event({"type": "message.accepted", "requestId": send["requestId"],
+                               "session": {"id": "s", "title": "Chat"}, "retractMs": 4600})
+        self.app.handle_event({"type": "harness.message_arrived", "messages": [
+            {"id": "u", "role": "user", "content": [{"type": "text", "text": send["text"]}]}]})
+        await self.settle()
+
+    async def test_retract_after_completion_removes_only_latest_turn(self):
+        await self.accept_retractable()
+        self.assistant("answer", [{"type": "text", "text": "Finished"}])
+        self.app.handle_event({"type": "execution.completed"})
+        await self.settle()
+        self.assertIn("Undo ·", str(self.app.retractable.label))
+        await self.pilot.press("f6", "f6")
+        self.assertEqual(self.app.client.send.await_count, 2)
+        undo = self.app.client.send.call_args.args[0]
+        self.app.handle_event({"type": "message.retracted", "sessionId": "s", "messageId": "u", "requestId": undo["requestId"]})
+        await self.settle()
+        self.assertEqual(self.entry.text, "Retract me")
+        self.assertEqual([w.text for w in self.app.query(UserMessage)], ["Current turn"])
+        self.assertEqual([r["id"] for r, _ in self.viewport.rendered], ["current", "current/activity/0"])
+        self.assertEqual(self.viewport.quote_source, "")
+        self.assertEqual(self.app.history_window.page["last"], "current")
+
+    async def test_retract_expires_and_peer_ack_never_restores_my_draft(self):
+        await self.accept_retractable()
+        with patch("sos_tui.app.monotonic", return_value=self.app.retractable.deadline):
+            self.app.update_retraction()
+        await self.pilot.press("f6")
+        self.app.client.send.assert_awaited_once()
+        self.assertFalse(self.app.query(".undo-send"))
+        self.entry.text = "New draft"
+        self.app.handle_event({"type": "message.retracted", "sessionId": "s", "messageId": "u"})
+        await self.settle()
+        self.assertFalse(self.app.busy)
+        self.assertEqual(self.entry.text, "New draft")
+
+    async def test_retraction_failure_preserves_turn_and_new_draft(self):
+        await self.accept_retractable()
+        self.entry.text = "New draft"
+        await self.pilot.press("f6")
+        self.app.handle_event({"type": "request.failed", "requestId": self.app.retractable.request_id, "error": "Expired"})
+        await self.settle()
+        self.assertEqual(self.entry.text, "New draft")
+        self.assertTrue(self.app.busy)
+        self.assertFalse(self.app.query(".undo-send"))
+        self.assertEqual(len(self.app.query(UserMessage)), 2)
+
+    async def test_implementation_chat_does_not_offer_retraction(self):
+        self.app.busy = False
+        self.app.runtime_info["implementation_view"] = True
+        await self.enqueue("Revise plan")
+        request = self.app.client.send.call_args.args[0]
+        self.assertNotIn("retractable", request)
+        self.app.handle_event({"type": "message.accepted", "requestId": request["requestId"],
+                               "session": {"id": "s", "title": "Plan"}, "retractMs": 5000})
+        self.assertIsNone(self.app.retractable)
+
+    async def test_steering_starts_separate_activity_without_another_turn(self):
+        first = self.app.running_activity
+        self.app.client.info["message_queue"] = True
+        self.app.turn_request_id = "current"
+        await self.enqueue("Steer")
+        self.app.handle_event({"type": "message.queued", "requestId": self.app.queued_message.queue_id})
+        self.app.handle_event({"type": "message.queue_changed", "sessionId": "s"})
+        self.app.handle_event({"type": "harness.message_arrived", "messages": [
+            {"id": "steer_1", "role": "user", "content": [{"type": "text", "text": "Steer"}]}]})
+        self.assistant("tool", [{"type": "tool_call", "toolName": "read", "callId": "r", "arguments": {"filePath": "a"}}])
+        await self.settle()
+        self.assertIsNone(self.app.queued_message)
+        self.assertEqual(self.app.running_activity.group_id, "steer_1/activity/0")
+        self.assertEqual(self.app.running_activity.toggle.step_count, 1)
+        self.assertIsNone(first.toggle.started_at)
+        self.assertTrue(self.app.busy)
+        self.assertEqual(self.app.turn_request_id, "current")
+        self.assertEqual(self.entry.text, "")
+        self.app.client.send.assert_awaited_once()
+
     async def test_shared_turn_blocks_queue_and_send_without_losing_draft(self):
         self.app.client.info["message_queue"] = True
         self.app.busy = False
@@ -204,6 +287,7 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
         self.app.client.send.assert_awaited_once()
         request = self.app.client.send.call_args.args[0]
         self.assertEqual((request["type"], request["text"], request["mode"]), ("message.send", "One\nTwo", "slop"))
+        self.assertNotIn("retractable", request)
         self.assertEqual(self.entry.text, "Unsent next draft")
         preview = self.app.pending_turn.user
         self.app.handle_event({"type": "message.accepted", "requestId": request["requestId"], "session": {"id": "s", "title": "Chat"}})

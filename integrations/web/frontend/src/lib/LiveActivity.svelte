@@ -85,7 +85,7 @@
       <ActivityIndicators kinds={activityKinds(items.map(({ item }) => item), sources.flatMap(({ record }) => record.kinds ?? []))} />
       <span class="step-separator">·</span>
     </span>
-    <span class="step-count">{count} {count === 1 ? 'step' : 'steps'}</span>{#if active}{' • '}<ExecutionTiming startedAt={clockStart} {model} />{:else if summary}{' • '}<span class="statistics">{summary}</span>{/if}
+    <span class="step-count secondary">{count} {count === 1 ? 'step' : 'steps'}</span>{#if active}{' • '}<ExecutionTiming startedAt={clockStart} {model} />{:else if summary}{' • '}<span class="secondary statistics">{summary}</span>{/if}
     {#if loading}{' · Loading…'}{/if}
   {/snippet}
   {#if error}<p role="alert">{error}</p><Button onclick={load}>Retry</Button>{/if}

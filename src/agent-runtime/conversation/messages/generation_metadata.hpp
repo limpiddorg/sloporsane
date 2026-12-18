@@ -10,6 +10,7 @@ struct GenerationMetadata {
     std::string model;
     std::string reasoning;
     std::uint64_t durationMs = 0;
+    std::string explainChanges; // Display-only handle to the originating Slop turn.
 };
 
 void to_json(nlohmann::json& json, const GenerationMetadata& metadata);

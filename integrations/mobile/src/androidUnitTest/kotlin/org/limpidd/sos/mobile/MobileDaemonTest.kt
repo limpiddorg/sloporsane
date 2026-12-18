@@ -106,6 +106,7 @@ class MobileDaemonTest {
                     assertEquals("Inspector", child.str("name"))
                     val session = current().sessionId
                     val transcript = controller.subsession(session, summary.str("turn"), child.str("id"), 0)
+                    assertEquals("slop", transcript.first().obj("metadata").str("mode"))
                     assertEquals(listOf("Inspect the mobile fixture", "Inspection complete."), transcript.map { it.text() })
                     assertEquals(transcript.drop(1), controller.subsession(session, summary.str("turn"), child.str("id"), 1))
                     assertEquals(session, current().sessionId)
@@ -159,7 +160,16 @@ class MobileDaemonTest {
                         assertTrue(s.permission.isEmpty(), "The remembered approval was cleared by the reconnect.")
                         !s.busy && Files.exists(rememberedSecond)
                     }
+                    fun savedTurn() = project(current().records).filterIsInstance<MessageRow>().mapNotNull { row ->
+                        current().changeExplanation(row) {}?.turn
+                    }.single()
+                    val turnId = savedTurn()
                     controller.loadPage("latest")
+                    assertEquals(turnId, savedTurn())
+                    val beforeExplanation = current().records
+                    controller.explainChanges(turnId).join()
+                    assertEquals("Fixture response.", current().changeExplanations[turnId], current().failure)
+                    assertEquals(beforeExplanation, current().records)
                     assertEquals(1, current().records.count { it.str("role") == "user" && it.text() == "Exercise remembered approval" })
                     val writes = current().records.filter { it.str("role") == "activity" }.flatMap { row ->
                         controller.activity(row.str("id")).items("activities")
@@ -182,15 +192,16 @@ class MobileDaemonTest {
                     val queuedPermission = waitingToRun.permission.str("permissionId")
                     controller.editDraft("Unsent queued follow-up")
                     controller.submit()
-                    val queued = assertNotNull(await("queue accepted") { it.queued != null }.queued)
-                    assertEquals("Unsent queued follow-up", queued.draft.text)
+                    val queuedId = await("daemon queue acknowledgement") { it.queueId.isNotBlank() }.queueId
                     assertFalse(current().needsSwitchConfirmation)
+                    assertEquals("Unsent queued follow-up", current().queued?.text)
                     controller.attach(other)
                     assertNull(current().queued)
                     yield()
                     controller.ask("session.list")
                     controller.attach(queuedSession)
-                    assertEquals(queued, current().queued)
+                    assertEquals(queuedId, current().queueId)
+                    assertEquals("Unsent queued follow-up", current().queued?.text)
                     assertTrue(current().draft.blank)
                     assertFalse(Files.exists(root.resolve("workspace/queued-fixture.txt")))
                     assertEquals(queuedPermission, current().permission.str("permissionId"))
@@ -199,20 +210,21 @@ class MobileDaemonTest {
                     try {
                         observer.start()
                         withTimeout(12_000) {
-                            observer.state.first { it.sessionReady && it.queued == queued }
-                            observer.unqueue(queued.id)
+                            observer.state.first { it.sessionReady && it.queueId == queuedId }
+                            observer.unqueue(queuedId)
                             val recalled = observer.state.first { it.queued == null }
                             assertEquals("Unsent queued follow-up", recalled.draft.text)
                             assertTrue(await("remote recall") { it.queued == null }.draft.blank)
 
-                            val followUp = "Exercise queued draft on the next turn"
+                            val followUp = "Exercise queued draft while away"
                             controller.editDraft(followUp)
                             controller.submit()
-                            val next = assertNotNull(await("second queue accepted") { it.queued != null }.queued)
-                            observer.state.first { it.queued == next }
+                            val next = await("second queue accepted") { it.queueId.isNotEmpty() }.queueId
+                            observer.state.first { it.queueId == next }
                             controller.attach(other)
                             observer.replyPermission(queuedPermission, "yes").join()
-                            val continued = observer.state.first { it.turnRequestId == next.id && it.permission.isNotEmpty() }
+                            // The daemon can steer this turn or dispatch a new one. Neither client resends.
+                            val continued = observer.state.first { it.permission.isNotEmpty() && it.permission.str("permissionId") != queuedPermission }
                             assertNull(continued.queued)
                             assertEquals(recalled.draft, continued.draft)
                             controller.attach(queuedSession)
@@ -251,12 +263,13 @@ class MobileDaemonTest {
                             }
                         }
                         try {
-                            controller.openImplementation(objective, pace = pace.takeIf { it == "everything" })
+                            controller.saveImplementationDefaults(ImplementationDefaults(reviewFirst = pace == "step_by_step", stepByStep = pace == "step_by_step"))
+                            controller.openImplementation(objective)
                             if (pace == "step_by_step") {
                                 val planning = await("manual plan") { it.implementationView && it.info.flag("implementation_plan_ready") && !it.busy }
                                 assertTrue(planning.info.obj("implementation_plan").text().contains("Step 1"))
                                 assertFalse(planning.constructing)
-                                assertEquals("implementation.updated", controller.implementation("implementation.start", "pace" to pace).kind)
+                                assertEquals("implementation.updated", controller.acceptPlan().kind)
                                 await("intentional interruption") { it.implementation.str("status") == "interrupted" && !it.busy }
                                 assertFalse(Files.exists(first))
                                 controller.implementation("implementation.resume")

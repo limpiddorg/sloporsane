@@ -3,7 +3,7 @@ import copy
 import unittest
 from unittest.mock import AsyncMock, patch
 from sos_tui.app import SosApp
-from sos_tui.implementation_workspace import ImplementationWorkspace, ImplementationModeScreen, ReviewInput
+from sos_tui.implementation_workspace import ImplementationWorkspace, ReviewInput
 from sos_tui.message_input import MessageInput
 from sos_tui.question_screen import QuestionScreen
 from sos_tui.implementation_code import HistoricalCode, change_zones
@@ -1432,18 +1432,11 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         await self.pilot.press("enter")
         self.assertEqual(self.app.client.send.await_count, 0)
 
-    async def test_mode_popup_has_only_two_paces_and_escape_does_not_start(self):
-        self.workspace.choose_mode()
+    async def test_start_reviewed_plan_uses_saved_pace_without_prompt(self):
+        with patch("sos_tui.implementation_workspace.implementation_defaults", return_value=("review", "step_by_step")):
+            self.workspace.start_reviewed_plan()
         await self.pilot.pause()
-        self.assertIsInstance(self.app.screen, ImplementationModeScreen)
-        self.assertEqual(self.app.screen.options, ["Step by step", "Everything"])
-        await self.pilot.press("escape")
-        self.assertNotIsInstance(self.app.screen, QuestionScreen)
-        self.assertEqual(self.app.client.send.await_count, 0)
-        self.workspace.choose_mode()
-        await self.pilot.press("down", "enter")
-        await self.pilot.pause()
-        self.assertEqual(self.app.client.send.call_args.args[0]["pace"], "everything")
+        self.assertEqual(self.app.client.send.call_args.args[0]["pace"], "step_by_step")
 
     async def test_validate_confirmation_cancel_and_permanent_summary(self):
         await self.pilot.press("enter", "down", "enter")
@@ -2223,6 +2216,35 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(activity.toggle.has_reads)
         self.assertEqual(activity.toggle.step_count, 2)
         self.assertTrue(chat.query(ResponseMarkdown))
+
+    async def test_review_preserves_activity_order_within_one_response_live_and_restored(self):
+        from sos_tui.implementation_review_chat import ImplementationReviewChat
+        from sos_tui.response_markdown import ResponseMarkdown
+        from sos_tui.turn_activity import TurnActivity
+        chat = self.workspace.query_one("#implementation-review-history", ImplementationReviewChat)
+        records = [
+            {"role": "user", "content": [{"type": "text", "text": "Check this"}]},
+            {"role": "assistant", "model_call": {"model": "test", "reasoning": "high", "duration_ms": 1000}, "content": [
+                {"type": "reasoning", "text": "First check"},
+                {"type": "text", "text": "Checking the model"},
+                {"type": "tool_call", "callId": "r", "toolName": "read", "arguments": {"filePath": "model.py"}},
+                {"type": "reasoning", "text": "Next check"},
+                {"type": "text", "text": "Checking the tests"},
+                {"type": "tool_call", "callId": "t", "toolName": "read", "arguments": {"filePath": "test.py"}},
+            ]},
+        ]
+        await chat.show_records(records[:1], True)
+        for running in (True, False):
+            await chat.show_records(records, running)
+            self.assertEqual([type(widget) for widget in list(chat.children)[1:]],
+                             [TurnActivity, ResponseMarkdown, TurnActivity, ResponseMarkdown, TurnActivity])
+            first, middle, last = chat.query(TurnActivity)
+            self.assertEqual([drawer.toggle.step_count for drawer in (first, middle, last)], [1, 2, 1])
+            self.assertEqual([drawer.toggle.model_call_count for drawer in (first, middle, last)], [1, 0, 0])
+            self.assertTrue(first.toggle.has_reasoning and middle.toggle.has_reads and middle.toggle.has_reasoning)
+            self.assertTrue(last.toggle.has_reads)
+            self.assertIs(chat.running, last if running else None)
+            await chat.reset_history()
 
     async def test_review_history_does_not_add_empty_activity_after_answer(self):
         from sos_tui.implementation_review_chat import ImplementationReviewChat
