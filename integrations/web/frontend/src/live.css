@@ -120,7 +120,19 @@
 .git-workspace > span:last-child { text-overflow: ellipsis; }
 .live-shell .chat-composer-host { --composer-bottom-space: var(--space-7); width: 100%; padding: var(--space-5) 0 var(--composer-bottom-space); border: 0; }
 .composer-input-region { position: relative; isolation: isolate; }
-.composer-input-region, .composer-status { padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); }
+.composer-input-region, .composer-status { --composer-inset: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); padding-inline: var(--composer-inset); }
+.workspace-body:has(> .recovery-pill) { position: relative; }
+.recovery-pill {
+  position: absolute; z-index: 1; right: var(--composer-inset, var(--panel-padding)); bottom: var(--space-4);
+  border: var(--border-width) solid var(--border-strong); border-radius: var(--radius-full);
+  background: var(--color-surface); color: var(--color-text-secondary); font-size: var(--text-control); box-shadow: var(--shadow-sm);
+  pointer-events: none;
+}
+.composer-input-region > .recovery-pill { bottom: calc(100% + var(--space-4)); }
+.recovery-pill:not(:has(button)), .recovery-pill button {
+  display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4) var(--space-2) 0;
+}
+.recovery-pill button { pointer-events: auto; color: var(--color-attention); border-radius: inherit; }
 .chat-composer { container: composer / inline-size; padding: var(--space-3) var(--space-4) var(--space-2); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm); background: var(--color-surface); }
 .chat-composer:focus-within { border-color: var(--border-strong); }
 .composer-location { position: relative; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--space-2); padding-bottom: var(--space-2); }
@@ -407,7 +419,7 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
   .live-shell .session-sidebar { display: none; }
   .live-shell .session-sidebar.sidebar-open { display: flex; position: absolute; inset: 0 auto 0 0; width: min(var(--sidebar-expanded-width), 90vw); z-index: var(--z-popover); box-shadow: var(--shadow-lg); }
   .live-shell .chat-composer-host { --composer-bottom-space: var(--space-3); padding-top: var(--space-3); }
-  .composer-input-region, .composer-status { padding-inline: var(--space-3); }
+  .composer-input-region, .composer-status { --composer-inset: var(--space-3); }
   .workspace-body:has(.live-plan), .implementation-workspace { flex-direction: column; }
   .live-plan { border-left: 0; border-top: var(--space-1) solid var(--color-sane); flex-basis: 45%; max-height: none; }
   .settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }

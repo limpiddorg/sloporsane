@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -205,20 +206,20 @@ internal fun Confirm(title: String, text: String, accept: String, close: () -> U
 @Composable
 internal fun Failure(text: String, close: (() -> Unit)? = null) {
     if (text.isBlank()) return
-    Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = Ink, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            SelectionContainer(Modifier.weight(1f).padding(vertical = 8.dp)) { Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer) }
+            SelectionContainer(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                Text(text, style = MaterialTheme.typography.bodySmall, color = SlopModeColor, fontWeight = FontWeight.Bold)
+            }
             if (close != null) TextButton(onClick = close) { Text("Dismiss") }
         }
     }
 }
 
 @Composable
-internal fun Progress(text: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-        Text(text, style = MaterialTheme.typography.bodySmall, color = Lagoon)
-    }
+internal fun Progress(label: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier: Modifier = Modifier.size(32.dp, 24.dp)) {
+    LoadingBuoy(color, modifier.progressSemantics().semantics { contentDescription = label })
 }
 
 @Composable

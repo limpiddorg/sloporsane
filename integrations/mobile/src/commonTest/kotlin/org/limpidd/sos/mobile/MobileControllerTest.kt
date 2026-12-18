@@ -982,6 +982,28 @@ class MobileControllerTest {
     }
 
     @Test
+    fun providerRetryClearsOnRecoveryOrTerminalFailure() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            wire.emit("message.accepted", "turnRequestId" to "other")
+            val retry = obj("attempt" to 1, "error" to "OpenAI HTTP error 503", "seconds" to 2)
+            wire.emit("execution.retry", "retry" to retry)
+            runCurrent()
+            assertEquals(retry, controller.state.value.retry)
+            wire.emit("execution.retry", "retry" to obj("attempt" to 0))
+            runCurrent()
+            assertTrue(controller.state.value.retry.isEmpty())
+            assertTrue(controller.state.value.busy)
+            wire.emit("execution.retry", "retry" to retry)
+            wire.emit("execution.failed", "error" to "Generation failed")
+            runCurrent()
+            assertTrue(controller.state.value.retry.isEmpty())
+            assertFalse(controller.state.value.busy)
+            assertEquals("Generation failed", controller.state.value.failure)
+        }
+    }
+
+    @Test
     fun compactionShowsOnlyCorrectionCountsAndResumesOnlyAnAutomaticTurn() = runTest {
         withController { controller, (wire) ->
             connectSession(controller, wire)

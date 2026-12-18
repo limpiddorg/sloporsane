@@ -283,7 +283,10 @@ class MobileUiTest {
         }
         compose.runOnIdle { state.value = state.value.copy(connected = true, historyBusy = true) }
         compose.onNodeWithText("Permissions").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Loading conversation…").assertIsDisplayed()
+        compose.onNodeWithText("Loading conversation…").assertDoesNotExist()
         compose.runOnIdle { state.value = state.value.copy(historyBusy = false, work = Work.RUNNING) }
+        compose.onNodeWithContentDescription("Loading conversation…").assertDoesNotExist()
         for (page in listOf(Screen.MCPS, Screen.PERMISSIONS, Screen.PROVIDERS)) {
             compose.onNodeWithText(page.title).performClick()
             compose.runOnIdle { assertEquals(page, opened) }
@@ -359,6 +362,26 @@ class MobileUiTest {
         banner.performClick()
         compose.onNodeWithText(image.name).assertDoesNotExist()
         compose.onNodeWithText("Draft next message").assertIsDisplayed()
+    }
+
+    @Test
+    fun waitLabelIsVisibleOnlyInLiveActivityEvenWhenCollapsed() {
+        val activity = compose.activity
+        val active = mutableStateOf(true)
+        val wait = obj("toolName" to "wait", "callId" to "ci", "arguments" to obj("status" to "Waiting for CI..."))
+        val row = ActivityRow("group", items = listOf(wait))
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent {
+                SosTheme {
+                    Column { ActivityCard(row, MobileState(Endpoints()), controller, active = active.value) }
+                }
+            }
+        }
+        compose.onNodeWithText("Waiting for CI").assertIsDisplayed()
+        compose.runOnIdle { active.value = false }
+        compose.onNodeWithText("Waiting for CI").assertDoesNotExist()
+        compose.onNodeWithText("Activity").assertIsDisplayed()
     }
 
     @Test

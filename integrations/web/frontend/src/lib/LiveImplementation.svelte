@@ -24,7 +24,7 @@
   import ExecutionTiming from './ExecutionTiming.svelte';
   import StatusBox from './StatusBox.svelte';
   import type { DaemonConnection, LiveState, Payload } from './daemon';
-  let { state: live, connection, onerror, initialInspection, oncommand, onfinish, status, sendTimer, blockSend, attention, blocked = false, help = $bindable([]), drafts = $bindable({}), focused, memory = new Map<string, Payload>(), positions = new Map<string, number>(), reviewPositions = new Map<string, ReadingPosition>() }: {
+  let { state: live, connection, onerror, initialInspection, oncommand, onfinish, status, sendTimer, blockSend, attention, draftDisabled, blocked = false, help = $bindable([]), drafts = $bindable({}), focused, memory = new Map<string, Payload>(), positions = new Map<string, number>(), reviewPositions = new Map<string, ReadingPosition>() }: {
     state: LiveState; connection: DaemonConnection; onerror: (message: string) => void;
     initialInspection?: { substep: number; diff: number; review?: boolean };
     oncommand: (name: string) => void; help?: KeyHint[]; drafts?: Record<string, string>; focused?: HTMLElement;
@@ -35,6 +35,7 @@
     blockSend?: () => boolean;
     attention?: Snippet; reviewPositions?: Map<string, ReadingPosition>;
     blocked?: boolean;
+    draftDisabled: boolean;
   } = $props();
   let selected = $state(0);
   let selectedPart = $state(untrack(() => initialInspection?.substep ?? -1));
@@ -591,7 +592,7 @@
         {:else if reviewThread?.status === 'interrupted'}<StatusBox>Review interrupted. You can continue the discussion.</StatusBox>{/if}
       </div>
       <CommandSuggestions bind:this={suggestions} bind:value={() => draft, setDraft} bind:open={suggestionsOpen} info={live.info} target="live-review-draft" review />
-      <Composer id="live-review-draft" label="Review draft" reviewInfo={live.info} bind:value={() => draft, setDraft} disabled={!live.connected || live.restoring} mode={null} hint="" busy={reviewBusy}
+      <Composer id="live-review-draft" label="Review draft" reviewInfo={live.info} bind:value={() => draft, setDraft} disabled={draftDisabled} mode={null} hint="" busy={reviewBusy}
         busyLabel={reviewRunning ? 'Reviewing…' : 'Sending…'} submitDisabled={!ready || !canReview || revisionPreparing || !draft.trim()}
         onkeydown={reviewKey} onsubmit={review}>
         {#snippet secondaryActions()}
