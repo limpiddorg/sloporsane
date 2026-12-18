@@ -1,6 +1,7 @@
 """Opt-in Playwright tests of production input, approvals, review and reconnection."""
 
 import asyncio
+import base64
 import json
 from pathlib import Path
 import re
@@ -812,6 +813,61 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.session['id']: {'openedBy': 'tui', 'working': False}}})
         await expect(previous).to_be_disabled()
         await expect(previous).to_have_css('opacity', disabled_opacity)
+
+    async def test_workspace_documents_use_private_reads_and_isolate_scripts(self):
+        page = self.page
+        await self.emit({'type': 'provider.message_arrived', 'messages': [
+            {'id': 'docs', 'role': 'assistant', 'content': [{'type': 'text', 'text':
+                '[Markup](demo.html) [Report](report.pdf) [Source](demo.js) [Readme](README.md)'}]}]})
+        await expect(page.get_by_role('link', name='Markup')).to_be_visible()
+        self.assertFalse(any(r['type'] == 'workspace.file' for r in self.requests))
+
+        async def preview(label, data):
+            await page.get_by_role('link', name=label, exact=True).click()
+            request = await self.next_request('workspace.file')
+            await self.emit({'type': 'workspace.file_chunk', 'requestId': request['requestId'], 'size': len(data),
+                             'device': 1, 'inode': 2, 'mtime': 123, 'data': base64.b64encode(data).decode()})
+
+        viewer = page.get_by_role('region', name='File preview')
+        await preview('Readme', b'- [x] Ready\n\n| Key | Value |\n|---|---|\n|a|**bold**|\n\n```js\nconst demo = 1\n```')
+        await expect(viewer.get_by_role('checkbox')).to_be_checked()
+        await expect(viewer.locator('td strong')).to_have_text('bold')
+        await expect(viewer.get_by_role('button', name='Copy js')).to_be_visible()
+        await expect(viewer.locator('.hljs-keyword')).to_have_text('const')
+        await preview('Source', b'const text = "<script>";')
+        await expect(viewer.locator('.numbered code')).to_have_text('const text = "<script>";')
+        await preview('Markup', b'''<button onclick="this.textContent='OK'">Try</button>
+            <script>try { parent.document.body.textContent='unsafe' } catch {}
+            fetch('/blocked').catch(() => document.body.dataset.blocked='yes')</script>''')
+        frame = page.frame_locator('iframe[title="HTML preview"]')
+        await expect(frame.locator('body')).to_have_attribute('data-blocked', 'yes')
+        await frame.get_by_role('button', name='Try').click()
+        await expect(frame.get_by_role('button', name='OK')).to_be_visible()
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_be_visible()
+        sheet = await self.browser.new_page()
+        await sheet.set_content('<p>First</p><p style="break-before:page">Second</p>')
+        pdf = await sheet.pdf()
+        await sheet.close()
+        await preview('Report', pdf)
+        await expect(viewer.locator('canvas')).to_have_attribute('aria-label', 'Page 1')
+        pages = page.get_by_role('group', name='PDF pages')
+        previous = pages.get_by_role('button', name='Previous page')
+        following = pages.get_by_role('button', name='Next page')
+        await expect(page.get_by_label('Find in PDF')).to_have_count(0)
+        await expect(previous).to_be_disabled()
+        await following.click()
+        await expect(viewer.locator('canvas')).to_have_attribute('aria-label', 'Page 2')
+        await expect(pages.get_by_text('2 / 2')).to_be_visible()
+        await expect(following).to_be_disabled()
+        await previous.click()
+        await expect(viewer.locator('canvas')).to_have_attribute('aria-label', 'Page 1')
+        async with page.expect_download() as downloaded:
+            await page.get_by_role('link', name='Download file').click()
+        saved = await downloaded.value
+        self.assertEqual(saved.suggested_filename, 'report.pdf')
+        self.assertEqual((await saved.path()).read_bytes(), pdf)
+        await page.get_by_role('button', name='Close file viewer').click()
+        await expect(viewer).to_have_count(0)
 
     async def test_small_scroll_up_pauses_live_follow_until_returning_to_bottom(self):
         pane = self.page.locator('.discussion-column > .reading-pane')

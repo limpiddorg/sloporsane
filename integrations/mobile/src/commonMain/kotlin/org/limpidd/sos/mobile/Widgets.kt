@@ -55,6 +55,9 @@ import kotlinx.coroutines.withContext
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.flavours.gfm.GFMElementTypes
+import org.intellij.markdown.flavours.gfm.GFMTokenTypes
+import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.parser.MarkdownParser
 
 internal val Sand = Color(0xFFE9C46A)
@@ -238,7 +241,7 @@ internal fun OpenLink(url: String, label: String = "Open in browser") {
 private fun safeLink(url: String) = (url.startsWith("https://", true) || url.startsWith("http://", true)) && url.none { it.isISOControl() }
 
 @Composable
-internal fun CodeBlock(text: String, language: String = "", diff: Boolean = false) {
+internal fun CodeBlock(text: String, language: String = "", diff: Boolean = false, numbered: Boolean = false) {
     if (text.isEmpty()) return
     val typography = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 19.sp)
     Surface(color = Ink, shape = RoundedCornerShape(10.dp)) {
@@ -247,10 +250,16 @@ internal fun CodeBlock(text: String, language: String = "", diff: Boolean = fals
                 Muted(language.ifEmpty { if (diff) "Diff" else "Text" }, Modifier.weight(1f)); Copy(text)
             }
             val lines = remember(text) { text.lines() }
-            if (lines.size > 80) {
-                CodeViewport(370.dp) {
-                    items(lines) { line ->
-                        Text(remember(line, diff) { codeLine(line, diff) }, style = typography, softWrap = false)
+            if (numbered || lines.size > 80) {
+                SelectionContainer {
+                    CodeViewport(if (numbered) null else 370.dp) {
+                        items(lines.size) { index ->
+                            val line = lines[index]
+                            Row {
+                                if (numbered) Text("${(index + 1).toString().padStart(lines.size.toString().length)}  ", style = typography, color = SosColors.onSurfaceVariant)
+                                Text(remember(line, diff) { codeLine(line, diff) }, style = typography, softWrap = false)
+                            }
+                        }
                     }
                 }
             } else {
@@ -262,10 +271,10 @@ internal fun CodeBlock(text: String, language: String = "", diff: Boolean = fals
 }
 
 @Composable
-internal fun CodeViewport(height: Dp, state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
+internal fun CodeViewport(height: Dp?, state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Measure the visible rows together. Per-row scrollers would each clamp the shared offset to their own width.
-        LazyColumn(Modifier.height(height).horizontalScroll(rememberScrollState()).widthIn(min = maxWidth), state = state, content = content)
+        LazyColumn(Modifier.height(height ?: maxHeight).horizontalScroll(rememberScrollState()).widthIn(min = maxWidth), state = state, content = content)
     }
 }
 
@@ -297,35 +306,51 @@ internal fun codeLine(line: String, diff: Boolean): AnnotatedString = buildAnnot
 }
 
 internal const val LinkOrCode = "!?\\[([^\\]]*)]\\(([^\\s)]+)(?: \\\"[^\\\"]*\\\")?\\)|`([^`]+)`"
-private val inlineMd = Regex("$LinkOrCode|\\*\\*([^*]+)\\*\\*|__([^_]+)__|\\*([^*]+)\\*|_([^_]+)_|~~([^~]+)~~")
+private val inlineParser by lazy { MarkdownParser(GFMFlavourDescriptor()) }
 
-internal fun inlineText(text: String, openImage: ((String) -> Unit)? = null): AnnotatedString = buildAnnotatedString {
-    var start = 0
-    inlineMd.findAll(text).forEach { match ->
-        append(text.substring(start, match.range.first))
-        val group = match.groupValues
-        when {
-            group[2].isNotEmpty() -> {
+internal fun inlineText(text: String, openFile: ((String) -> Unit)? = null): AnnotatedString = buildAnnotatedString {
+    fun ASTNode.raw() = text.substring(startOffset, endOffset)
+    fun render(node: ASTNode, depth: Int) {
+        if (depth > 32) { append(node.raw()); return }
+        fun children(trim: Int) {
+            for (child in node.children) if (child.startOffset >= node.startOffset + trim && child.endOffset <= node.endOffset - trim)
+                render(child, depth + 1)
+        }
+        when (node.type) {
+            MarkdownElementTypes.IMAGE -> node.children.firstOrNull { it.type == MarkdownElementTypes.INLINE_LINK }
+                ?.let { render(it, depth + 1) } ?: append(node.raw())
+            MarkdownElementTypes.INLINE_LINK, MarkdownElementTypes.AUTOLINK, GFMTokenTypes.GFM_AUTOLINK -> {
+                val target = (node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_DESTINATION }?.raw() ?: node.raw()).removeSurrounding("<", ">")
+                val label = node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT }
+                fun title() {
+                    if (label == null) append(target)
+                    else if (label.raw().length == 2) append(target.substringAfterLast('/'))
+                    else render(label, depth + 1)
+                }
                 val style = TextLinkStyles(style = SpanStyle(color = SosColors.onSurface, textDecoration = TextDecoration.Underline))
-                val path = workspaceImagePath(group[2])
+                val path = workspacePreviewPath(target)
                 when {
-                    safeLink(group[2]) -> withLink(LinkAnnotation.Url(group[2], style)) { append(group[1]) }
-                    path != null && openImage != null -> withLink(LinkAnnotation.Clickable(path, style) { openImage(path) }) {
-                        append(group[1].ifBlank { path.substringAfterLast('/') })
+                    safeLink(target) -> withLink(LinkAnnotation.Url(target, style)) { title() }
+                    path != null && openFile != null -> withLink(LinkAnnotation.Clickable(path, style) { openFile(path) }) {
+                        if (label?.raw() == "[]") append(path.substringAfterLast('/')) else title()
                     }
-                    else -> append(group[1])
+                    else -> title()
                 }
             }
-            group[3].isNotEmpty() -> withStyle(SpanStyle(background = Color(0xFF111313), fontFamily = FontFamily.Monospace)) { append(group[3]) }
-            group[4].isNotEmpty() || group[5].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                append(inlineText(group[4].ifEmpty { group[5] }, openImage))
+            MarkdownElementTypes.LINK_TEXT -> children(1)
+            MarkdownElementTypes.STRONG -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { children(2) }
+            MarkdownElementTypes.EMPH -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { children(1) }
+            GFMElementTypes.STRIKETHROUGH -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { children(2) }
+            MarkdownElementTypes.CODE_SPAN -> withStyle(SpanStyle(background = Ink, fontFamily = FontFamily.Monospace)) {
+                append(node.raw().removeSurrounding(node.children.first().raw()))
             }
-            group[6].isNotEmpty() || group[7].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(group[6].ifEmpty { group[7] }) }
-            group[8].isNotEmpty() -> withStyle(SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough)) { append(group[8]) }
+            MarkdownElementTypes.PARAGRAPH -> children(0)
+            else -> append(node.raw())
         }
-        start = match.range.last + 1
     }
-    append(text.substring(start))
+    if (text.none { it in "*~_`[<:\\" }) { append(text); return@buildAnnotatedString }
+    val tree = runCatching { inlineParser.parseInline(MarkdownElementTypes.PARAGRAPH, text, 0, text.length) }.getOrNull()
+    if (tree == null) append(text) else render(tree, 0)
 }
 
 private const val MarkdownCacheSize = 16
@@ -362,17 +387,39 @@ internal class MarkdownCache {
 }
 
 @Composable
-internal fun Markdown(text: String, cache: MarkdownCache? = null, openImage: ((String) -> Unit)? = null) {
+internal fun Markdown(text: String, cache: MarkdownCache? = null, openFile: ((String) -> Unit)? = null) {
     val ast = remember(text, cache) { runCatching { (cache ?: MarkdownCache()).parse(text) }.getOrNull() }
     if (ast == null) SelectionContainer { Text(text) }
-    else Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { ast.children.forEach { MarkdownBlock(it, text, openImage) } }
+    else Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { ast.children.forEach { MarkdownBlock(it, text, openFile) } }
 }
 
 @Composable
-private fun MarkdownBlock(node: ASTNode, source: String, openImage: ((String) -> Unit)?) {
+internal fun MarkdownBlock(node: ASTNode, source: String, openFile: ((String) -> Unit)?, depth: Int = 0) {
     val text = remember(node, source) { source.substring(node.startOffset, node.endOffset).trimEnd() }
     if (text.isBlank()) return
+    if (depth > 12) { Text(text); return }
     when (node.type) {
+        GFMElementTypes.TABLE -> MarkdownTable(node, source, openFile)
+        MarkdownElementTypes.UNORDERED_LIST, MarkdownElementTypes.ORDERED_LIST -> {
+            val entries = node.children.filter { it.type == MarkdownElementTypes.LIST_ITEM }
+            val start = text.trimStart().takeWhile { it.isDigit() }.toIntOrNull() ?: 1
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                entries.forEachIndexed { index, entry ->
+                    val check = entry.children.firstOrNull { it.type == GFMTokenTypes.CHECK_BOX }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        when {
+                            check != null -> Checkbox(source[check.startOffset + 1] != ' ', null, Modifier.size(20.dp))
+                            node.type == MarkdownElementTypes.ORDERED_LIST -> Text("${start + index}.", style = MaterialTheme.typography.bodyMedium)
+                            else -> Text("•", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            entry.children.filterNot { it.type == MarkdownTokenTypes.LIST_BULLET || it.type == MarkdownTokenTypes.LIST_NUMBER || it == check }
+                                .forEach { MarkdownBlock(it, source, openFile, depth + 1) }
+                        }
+                    }
+                }
+            }
+        }
         MarkdownElementTypes.CODE_FENCE -> {
             val first = text.substringBefore('\n')
             val delimiter = first.trimStart().takeWhile { it == '`' || it == '~' }
@@ -383,16 +430,15 @@ private fun MarkdownBlock(node: ASTNode, source: String, openImage: ((String) ->
         MarkdownElementTypes.CODE_BLOCK -> CodeBlock(text.lines().joinToString("\n") { it.removePrefix("    ") })
         else -> when {
             node.type.toString().contains("ATX_") || node.type.toString().contains("SETEXT_") ->
-                SelectionContainer { MarkdownText(text.trimStart('#', ' ').substringBefore('\n'), openImage,
+                SelectionContainer { MarkdownText(text.trimStart('#', ' ').substringBefore('\n'), openFile,
                     color = if (text.startsWith("###")) SosColors.onSurfaceVariant else SosColors.onSurface, style = MaterialTheme.typography.titleMedium) }
             node.type == MarkdownElementTypes.BLOCK_QUOTE -> Panel(color = Ink) {
-                MarkdownText(text.lines().joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }, openImage,
+                MarkdownText(text.lines().joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }, openFile,
                     color = SosColors.onSurfaceVariant)
             }
             node.type == MarkdownElementTypes.LINK_DEFINITION -> Unit
             node.type.toString().contains("HORIZONTAL_RULE") -> HorizontalDivider()
-            node.type.toString().contains("TABLE") -> CodeBlock(text, "Table")
-            else -> SelectionContainer { MarkdownText(text, openImage, style = MaterialTheme.typography.bodyMedium) }
+            else -> SelectionContainer { MarkdownText(text, openFile, style = MaterialTheme.typography.bodyMedium) }
         }
     }
 }

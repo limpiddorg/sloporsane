@@ -60,6 +60,59 @@ class MobileUiTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun fileToolbarKeepsPagesAndActionsOnOneLine() {
+        val pages = PdfPages()
+        var downloaded = false
+        var closed = false
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    Column(Modifier.widthIn(max = 344.dp)) {
+                        FileToolbar("long-survey-report.pdf", pages, { downloaded = true }, false) { closed = true }
+                    }
+                }
+            }
+        }
+        val next = compose.onNodeWithContentDescription("Next page")
+        val previous = compose.onNodeWithContentDescription("Previous page")
+        val download = compose.onNodeWithContentDescription("Download file")
+        val close = compose.onNodeWithContentDescription("Close file viewer")
+        next.assertDoesNotExist()
+        compose.runOnIdle { pages.update(0, 2) }
+        previous.assertIsNotEnabled()
+        next.assertIsDisplayed().performClick()
+        next.assertIsNotEnabled()
+        val counter = compose.onNodeWithText("2 / 2").getUnclippedBoundsInRoot()
+        for (button in listOf(previous, next, download, close)) {
+            val bounds = button.assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(bounds.top <= counter.top && bounds.bottom >= counter.bottom)
+        }
+        previous.performClick()
+        compose.onNodeWithText("1 / 2").assertIsDisplayed()
+        download.performClick()
+        close.performClick()
+        compose.runOnIdle { assertTrue(downloaded && closed) }
+    }
+
+    @Test
+    fun markdownTableAlignsCellsAndExpandsWithoutShowingSource() {
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    Markdown("- [x] Done\n  - **Nested**\n\n| Key | Detail |\n|---|---|\n| A | **One** |\n| B | `Two` |")
+                }
+            }
+        }
+        compose.onNodeWithText("Nested").assertIsDisplayed()
+        val header = compose.onNodeWithText("Detail").getUnclippedBoundsInRoot()
+        val cell = compose.onNodeWithText("Two").getUnclippedBoundsInRoot()
+        assertEquals(header.left, cell.left)
+        compose.onNodeWithText("Expand table").performClick()
+        compose.onNodeWithText("Close").assertIsDisplayed().performClick()
+        compose.onNodeWithText("One").assertIsDisplayed()
+    }
+
+    @Test
     fun markdownLaysOutMathButKeepsCodeAndInvalidLatexLiteral() {
         compose.runOnIdle {
             compose.activity.setContent {

@@ -96,9 +96,9 @@ internal fun DiscussionScreen(
     var reading by remember(state.sessionId) { mutableStateOf<Pair<String, String>?>(null) }
     SubsessionReader(reading, subsessions, state, controller, state.sessionId) { reading = null }
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
-    val openImage = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
+    val openFile = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
         androidx.compose.runtime.key(state.endpoint, state.sessionId, state.info.str("workspace")) {
-            workspaceImageViewer(controller, state.sessionId)
+            workspaceFileViewer(controller, state.sessionId)
         }
     } else null
     val rows = remember(projected, generating, outgoing, state.mode) {
@@ -240,7 +240,7 @@ internal fun DiscussionScreen(
                     when (row) {
                         is MessageRow -> {
                             val parent = !state.implementationView
-                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openImage = openImage, actions = {
+                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile, actions = {
                                 val id = row.record.str("id")
                                 if (parent && !state.archive && state.sessionId.isNotBlank() && id.isNotBlank()) {
                                     TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }

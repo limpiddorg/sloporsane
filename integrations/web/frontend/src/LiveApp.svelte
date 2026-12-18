@@ -16,7 +16,7 @@
   import BashPrompt from './lib/BashPrompt.svelte';
   import PermissionCard from './lib/PermissionCard.svelte';
   import AttachmentDialog from './lib/AttachmentDialog.svelte';
-  import ImageViewer from './lib/ImageViewer.svelte';
+  import FileViewer from './lib/FileViewer.svelte';
   import RetryStatus from './lib/RetryStatus.svelte';
   import StatusBox from './lib/StatusBox.svelte';
   import WaitStatus from './lib/WaitStatus.svelte';
@@ -124,8 +124,8 @@
   let previewLoaded = $state(false);
   let pace = $state('step_by_step');
   let planWidth = $state<number | undefined>();
-  let imageWidth = $state<number | undefined>();
-  let image = $state.raw<{ path: string; trigger: HTMLElement; sessionId: string; workspace: string; fileKey: string }>();
+  let previewWidth = $state<number | undefined>();
+  let filePreview = $state.raw<{ path: string; trigger: HTMLElement; sessionId: string; workspace: string; fileKey: string }>();
   let autoObjective: { id: string; branch: string } | null = null;
   let paceDialog: HTMLDialogElement;
   let settings = $state(false);
@@ -221,16 +221,16 @@
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const fileKey = $derived(live.connected && !live.restoring && !live.navigating && live.session && !implementing && !archived ? live.fileKey : undefined);
-  function viewImage(path: string, trigger: HTMLElement) {
-    if (fileKey && live.session) image = { path, trigger, sessionId: live.session.id, workspace, fileKey };
+  function viewFile(path: string, trigger: HTMLElement) {
+    if (fileKey && live.session) filePreview = { path, trigger, sessionId: live.session.id, workspace, fileKey };
   }
-  function closeImage() {
-    const trigger = image?.trigger;
-    image = undefined;
+  function closePreview() {
+    const trigger = filePreview?.trigger;
+    filePreview = undefined;
     if (!editable(document.activeElement)) void tick().then(() => trigger?.focus({ preventScroll: true }));
   }
   $effect(() => {
-    if (image && (image.fileKey !== fileKey || image.sessionId !== live.session?.id || image.workspace !== workspace)) image = undefined;
+    if (filePreview && (filePreview.fileKey !== fileKey || filePreview.sessionId !== live.session?.id || filePreview.workspace !== workspace)) filePreview = undefined;
   });
   const context = $derived(contextUsage(live.info));
   let canNavigateTurn = $derived(ready && !working && !implementing && !!live.session && !readingFiles && !composer.queued &&
@@ -250,7 +250,7 @@
   let canSend = $derived(ready && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let inspecting = $derived(implementing && tab === 'implement' && !!live.implementation);
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
-    image && !suggestionsOpen ? [['Esc', 'Close image']] :
+    filePreview && !suggestionsOpen ? [['Esc', 'Close preview']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
@@ -757,8 +757,8 @@
       return;
     }
     if (event.ctrlKey && event.key === 'q') { event.preventDefault(); if (!event.repeat) void disconnect(); return; }
-    if (image && event.key === 'Escape') { event.preventDefault(); closeImage(); return; }
-    if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-image]'))) return;
+    if (filePreview && event.key === 'Escape') { event.preventDefault(); closePreview(); return; }
+    if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-preview]'))) return;
     if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
     if (live.question?.type === 'bash_prompt.requested') {
       if (event.key === 'Escape' && !event.ctrlKey) { event.preventDefault(); bashPrompt?.cancel(); }
@@ -1006,7 +1006,7 @@
             outgoingId={frozenDiscussion ? undefined : live.outgoing?.id}
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
-               fileKey={managedView ? undefined : fileKey} onimage={fileKey ? viewImage : undefined}
+               fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined}
                permissions={frozenDiscussion ? {} : live.activityPermissions}
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
                groupAssistant bundleActivities={!frozenDiscussion} {generating} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
@@ -1095,10 +1095,10 @@
             </div>
           {:else}{@render status()}<p class="secondary">{archived ? 'Historical implementation · read-only.' : 'Finish implementation before sending a Discussion message.'}</p>{/if}
         </div>
-        {#if image}
-          {#key image}
-            <ImageViewer {connection} path={image.path} fileKey={image.fileKey} sessionId={image.sessionId} compact={workspaceWidth <= 700}
-              bind:width={imageWidth} onclose={closeImage} />
+        {#if filePreview}
+          {#key filePreview}
+            <FileViewer {connection} path={filePreview.path} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId} compact={workspaceWidth <= 700}
+              bind:width={previewWidth} onclose={closePreview} />
           {/key}
         {:else if implementing && tab === 'implement' && live.info.implementation_plan}
           <ResizablePanel label="implementation plan" side="right" class="live-plan" bind:width={planWidth}><h2>Implementation plan</h2><SafeContent html={renderMarkdown(textContent(live.info.implementation_plan))} />
