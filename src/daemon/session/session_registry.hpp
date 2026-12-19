@@ -9,6 +9,7 @@
 
 class Integration;
 class IntegrationPeer;
+class FlowStore;
 
 struct CheckoutPreparationSettings {
     std::chrono::milliseconds timeout{60000};
@@ -31,7 +32,10 @@ public:
     const CheckoutPreparationSettings& checkoutSettings() const { return checkout; }
     void requireCheckoutIdle(const std::string& id) const;
     std::shared_ptr<std::atomic<bool>> claimCheckoutPreparation(const std::string& id);
-    std::shared_ptr<Session> create(SessionInfo info);
+    std::shared_ptr<Session> create(SessionInfo info, const std::string& flowInstructions = {});
+    FlowStore& flows();
+    void publishFlows();
+    std::uint64_t flowRevision() const { return flowsVersion; }
     std::shared_ptr<Session> createFork(Session& source, const std::string& anchor);
     std::shared_ptr<Session> createImplementation(Session& discussion, const std::string& objectiveId = {});
     void freezeImplementation(Session& discussion, Session& implementation);
@@ -89,6 +93,8 @@ private:
     std::shared_ptr<Session> readSession(const std::string& id, std::optional<ProviderSelection> selection,
         core::CancellationCheck cancelled = {}) const;
     std::filesystem::path directory;
+    std::shared_ptr<FlowStore> flowStore;
+    std::uint64_t flowsVersion = 0;
     std::string catalogId;
     std::string epoch;
     SessionAgentFactory factory;

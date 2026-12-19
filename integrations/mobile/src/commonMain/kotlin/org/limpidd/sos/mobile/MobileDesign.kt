@@ -71,6 +71,8 @@ private fun sosTypography(): Typography {
 }
 
 internal enum class ChatIcon(path: String) {
+    Flows("M9 2H15V8H9Z M2 16H8V22H2Z M16 16H22V22H16Z M12 8V12 M5 16V12H19V16"),
+    Bell("M6 8A6 6 0 0 1 18 8Q18 14 21 17H3Q6 14 6 8 M10 21Q12 23 14 21"),
     Branch("M6 3V15M9 18A3 3 0 1 1 3 18A3 3 0 1 1 9 18M21 6A3 3 0 1 1 15 6A3 3 0 1 1 21 6M18 9Q18 17 9 18"),
     Lock("M5 11H19V21H5ZM8 11V7A4 4 0 0 1 16 7V11M12 15V17"),
     Up("M12 20V4M5 11L12 4L19 11"),

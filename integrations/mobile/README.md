@@ -26,6 +26,7 @@ differences rather than letting the two implementations drift.
 | Slash suggestions and draft colors | `lib/CommandSuggestions.svelte`, `lib/CommandHelp.svelte`, `lib/CommandDraft.svelte`, `lib/commands.ts` | `CommandSuggestions.kt`, `DiscussionScreen.kt`, `ImplementationScreen.kt` |
 | Settings | `LiveApp.svelte`, `lib/McpsDialog.svelte`, `lib/PermissionsDialog.svelte`, `lib/ProvidersDialog.svelte` | `Settings.kt`, `PolicyScreens.kt`, `ProviderScreens.kt` |
 | Conversation, outgoing messages and turn actions | `lib/LiveConversation.svelte`, `LiveApp.svelte` | `Timeline.kt`, `DiscussionScreen.kt`, `MobileController.kt` |
+| Agent flows, trigger navigation and per-agent results | `lib/flows/`, `lib/LiveConversation.svelte` | `FlowsScreen.kt`, `FlowEditor.kt`, `FlowRunDiscussion.kt`, `Timeline.kt` |
 | Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
 | Colors, typography and Markdown | `tokens.css`, `typography.css`, `components.css` | `MobileDesign.kt`, `Widgets.kt` |
 
@@ -34,6 +35,18 @@ to touch, the keyboard and system bars: the drawer replaces a permanent sidebar,
 Settings opens native screens, and the waves extend behind the navigation area
 while the workspace path stays tappable. Device-local drafts and saved daemon
 profiles are not synchronized through the daemon.
+
+On a daemon advertising `agent_flows`, open **Flows** in the drawer to create,
+edit, pause or resume a flow and add tasks. Set each agent's mode in the editor:
+**Slop** (the default for new agents) can make changes subject to your permissions;
+**Sane** has read-only access. **Add task** lists the modes independently of the
+current chat. Parallel agents share a numbered stage in the mobile editor.
+Tap a node in the graph to filter runs and see
+waiting results in consumption order. In a run, **Triggers** opens both the
+sessions that supplied its inputs and the sessions it triggered. **Fork to chat**
+starts an independent Discussion. Flow definitions, queues and unread results
+are shared with the web client. The TUI can attach to sessions but does not
+manage flows.
 
 Typing `/` opens a scrollable list above the composer without the web preview
 pane. Native commands show only their turquoise names. Skills show their green

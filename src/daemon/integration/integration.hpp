@@ -81,6 +81,9 @@ struct IntegrationRequest {
     std::string sizeScan;
     walkthrough::Request walkthrough;
     std::string explanationTurn;
+    std::string flowId, flowRunId;
+    bool flowPaused = false;
+    nlohmann::json flowDefinition;
     std::vector<Image> images;
     bool hasImages = false;
     std::string workspace;
@@ -281,6 +284,11 @@ private:
     asio::awaitable<nlohmann::json> compactSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> recapSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleWalkthrough(const IntegrationRequest& request);
+    nlohmann::json handleFlow(const IntegrationRequest& request);
+    void dispatchFlows(const std::string& workspace);
+    asio::awaitable<void> launchFlowTurn();
+    void finishFlowTurn(std::string error);
+    std::string flowRunId, flowWorkspace, flowText, flowPrompt;
     asio::awaitable<nlohmann::json> explainChanges(const IntegrationRequest& request);
     asio::awaitable<std::optional<CompactionResult>> generateCompaction(const SessionInfo& info, const std::string& requestId);
     SessionInfo makeSessionInfo(const IntegrationRequest& request);

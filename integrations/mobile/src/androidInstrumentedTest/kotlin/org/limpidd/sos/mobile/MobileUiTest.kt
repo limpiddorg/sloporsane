@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -31,6 +33,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -472,6 +475,79 @@ class MobileUiTest {
         compose.onNodeWithText("Rendering").assertIsDisplayed()
         compose.onNodeWithText("Back").performClick()
         compose.onNodeWithText(name).assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertIsDisplayed()
+    }
+
+    @Test
+    fun flowMonitorOpensTheEditorAndNavigatesToTheSelectedSession() {
+        val source = FlowAgent(id = "a", name = "Build", instructions = "Build the app.")
+        val review = FlowAgent(id = "b", name = "Review", mode = "sane", instructions = "Review the app.", rules = listOf(FlowRule("a")))
+        val flow = Flow("f", "Delivery", listOf(listOf(source), listOf(review)))
+        val run = FlowRun(id = "r", flowId = "f", taskId = "1", agentId = "a", agentName = "Build", sessionId = "s1", status = "success")
+        val state = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow),
+            listOf(FlowTask("1", "f", "Check the release", "running")), listOf(run), listOf(FlowQueue("f", "b", "a", listOf("r")))))
+        var opened = ""
+        val activity = compose.activity
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent { SosTheme { FlowsScreen(state, controller, "", {}) { opened = it } } }
+        }
+        compose.onNodeWithText("Delivery").performClick()
+        compose.onNodeWithText("Edit flow").performClick()
+        compose.onNodeWithText("Save flow").assertIsEnabled()
+        compose.onNodeWithText("Slop").performScrollTo().assertIsSelected()
+        compose.onNodeWithText("Sane").performClick().assertIsSelected()
+        compose.onNodeWithText("This agent has read-only access.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Add task").performClick()
+        compose.onNodeWithText("What needs to be done?").assertExists()
+        compose.onNodeWithText("Build · Slop").assertExists()
+        compose.onNodeWithText("Review · Sane").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Review").performClick()
+        compose.onNodeWithText("Results waiting for Review").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("#1").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("s1", opened) }
+    }
+
+    @Test
+    fun runNavigationAndComposerStaySeparateFromTheForkedTranscript() {
+        val source = FlowRun(id = "source", taskId = "1", agentName = "Implement", sessionId = "s1", status = "success", output = "Implemented.")
+        val run = FlowRun(id = "tests", taskId = "1", agentName = "Tests", sessionId = "s2", status = "running", parents = listOf(source.id), anchor = "work")
+        val task = FlowTask(id = "1", request = "Deliver the fixture.")
+        val work = obj("id" to "work", "role" to "user", "metadata" to obj("mode" to "slop"),
+            "content" to listOf(obj("type" to "text", "text" to task.request)))
+        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "s2"), agentFlows = true,
+            flowState = FlowState(tasks = listOf(task), runs = listOf(source, run)), work = Work.RUNNING, records = listOf(work))
+        showDiscussion(state)
+        compose.onNodeWithContentDescription("Fork to chat").assertIsEnabled()
+        compose.onNodeWithText("Cancel execution").assertIsEnabled()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+
+        val done = run.copy(status = "failure", output = "Tests failed.")
+        val next = FlowRun(id = "next", taskId = "1", agentName = "Handoff", status = "queued", parents = listOf(run.id))
+        val reply = obj("id" to "answer", "role" to "assistant", "content" to listOf(obj("type" to "text",
+            "text" to """{"success":false,"output":"Tests failed."}""")))
+        val complete = state.copy(work = Work.IDLE, records = listOf(work, reply),
+            flowState = state.flowState.copy(runs = listOf(source, done, next)))
+        showDiscussion(complete)
+        compose.onNodeWithText("SOS · New work").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Slop").assertCountEquals(2)
+        compose.onNodeWithText("Success").assertIsDisplayed()
+        compose.onNodeWithText("Failure").assertIsDisplayed()
+        compose.onNodeWithText("Implemented.").assertIsDisplayed()
+        compose.onNodeWithText("Tests failed.").assertIsDisplayed()
+        compose.onNodeWithText("Triggers").performClick()
+        compose.onNodeWithText("Triggered by").assertIsDisplayed()
+        compose.onNodeWithText("Triggered").assertIsDisplayed()
+        compose.onNodeWithText("Handoff #1 · queued").assertIsNotEnabled()
+        compose.onNodeWithText("Implement #1 · success").performClick()
+
+        showDiscussion(complete.copy(session = obj("id" to "fork")))
+        compose.onNodeWithText("Implemented.").assertIsDisplayed()
+        compose.onNodeWithText("Tests failed.").assertIsDisplayed()
+        compose.onNodeWithText("Triggers").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Fork to chat").assertDoesNotExist()
         compose.onNode(hasSetTextAction()).assertIsDisplayed()
     }
 

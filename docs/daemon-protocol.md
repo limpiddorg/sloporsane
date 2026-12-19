@@ -605,6 +605,61 @@ images, but not permission grants, side conversations, or undo snapshots. The
 fork uses the existing workspace without modifying its files or starting a model
 turn.
 
+## Agent flows
+
+`info.agent_flows` advertises the flow commands. Only web and native mobile
+clients expose flow management. The TUI has no flow editor or dashboard.
+Runs use the normal Discussion journals, live attachment, questions,
+permission requests and cancellation on all integrations. A flow belongs to
+the connection's launch workspace, never to a path supplied in a flow request.
+
+| Request | Fields |
+| --- | --- |
+| `flow.list` | None |
+| `flow.save` | `flow` with `id` (empty for creation), `name`, `paused`, `stages` |
+| `flow.submit` | `flowId`, `request` (nonempty text) |
+| `flow.pause` | `flowId`, `paused` (hold new launches, not already accepted turns) |
+| `flow.read` | `runId` (acknowledge a result notification) |
+
+Replies are `flow.state` with the request ID, `flowId`, `flowRevision` and
+`state: {flows, tasks, runs, queues}`. For large replies, `flow.chunk` frames
+carry the state JSON as `data` with consecutive zero-based `partIndex` values
+and the same request ID; the final `flow.state` supplies `parts` instead of
+`state`. Assemble all parts before publishing. `sessions.changed` carries the revision
+so watching clients can refresh with `flow.list`. Run IDs are independent of
+session IDs. A run's `parents` are the IDs of exactly the runs consumed at
+launch; the inverse links give its children. The `sessionId` becomes available
+when the daemon binds the run to its own session. Use `session.attach` as usual.
+`anchor` is the recorded user message ID, also preserved in independent forks.
+
+Stages are ordered arrays of parallel agents. Each agent has `id`, `name`,
+`icon`, `color`, `mode` (`slop` or `sane`), `instructions`, `criterion`, `onSuccess`, `onFailure`, three
+independent notification flags (`notify`, `notifySuccess`, `notifyFailure`),
+`scope` (`task` or `flow`), `policy` (`all`, `any`, `minimum`), `minimum` and
+`rules`. A rule names an `agentId` in the previous stage, an `event` (`success`,
+`failure`, `finished` or `contains`), a positive `count`, literal `match` text
+and a `required` flag for the minimum policy. The first stage has no rules.
+Only complete matching groups are consumed, oldest completion first per
+receiver. Same-task rules start at most once per agent and task. Collecting
+multiple results from a once-per-task source requires `flow` scope. Across-task
+queues never mix flow revisions or providers; the final contributing result
+supplies the downstream task. Each new agent defaults to Slop in the editor.
+Clients save an explicit mode per agent. Each run uses its agent's mode from the
+task's frozen definition, never the submitting conversation's mode or a parent's
+mode. Sane remains read-only and Slop follows normal permission checks. Tasks
+retain their model selection. Notifications and pausing are live settings.
+
+The system context contains the role and result contract. The initial user
+message contains the human task. Only the model input includes each actual
+parent's verdict and untrusted output; AI Check uses the human task alone.
+The last model reply must be a JSON object with boolean `success` and nonblank
+string `output`. Invalid replies, cancellations and execution errors do not
+match even `finished`. State and outstanding queues are stored by the daemon
+in private `flows.json` beside the session directories. On restart interrupted
+runs become errors rather than replaying tools. A `session.fork` from the
+first user message also works during a live run. It copies only complete tool
+batches, drops the flow system instructions and never contributes a result.
+
 ## SOS skills
 
 The catalog merges workspace `.sos/skills/` and user `$XDG_CONFIG_HOME/sos/skills/`

@@ -18,8 +18,10 @@
   import { renderMarkdown, textContent } from './markdown';
   import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
   import type { Mode } from './protocol';
+  import type { FlowRun } from './flows/types';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings }: {
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings, flowWork }: {
+    flowWork?: { run: FlowRun; inputs: FlowRun[]; request: string };
     child?: boolean;
     onread?: (turn: string, id: string) => void;
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
@@ -32,12 +34,20 @@
     turnActions?: boolean; turnActionsEnabled?: boolean; onundo?: (id: string) => void; onfork?: (id: string) => void;
     retract?: { messageId: string; seconds: number; disabled: boolean; run: () => void };
   } = $props();
+  function isFlowResult(record: RecordMessage, run: FlowRun) {
+    if (record.role !== 'assistant' || !['success', 'failure'].includes(run.status)) return false;
+    try {
+      const result = JSON.parse(textContent(record));
+      return result?.success === (run.status === 'success') && result.output === run.output;
+    } catch { return false; }
+  }
   let results = $derived(new Map(records.flatMap(record => record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part] as const))));
   const expandedActivities = new SvelteSet<string>();
   const expandedSubsessions = new SvelteSet<string>();
   const expandedBranches = new SvelteSet<string>();
   const liveModel = $derived(info.execution_model || info.model);
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
+  const runSession = $derived(sessionId === flowWork?.run.sessionId);
   const clockStart = $derived(generating ? startedAt || Date.now() : 0);
   const workspace = $derived(onpreview && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
   function invokedPrefix(text: string, names: string[] = []) {
@@ -95,7 +105,7 @@
       if (record.role === 'user') { turnId = record.id; group = 0; }
       const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
       const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
-      return [{ ...row, mode, heading, activity, message, assistant, sources, activityKey, footer }];
+      return [{ ...row, turnId, mode, heading, activity, message, assistant, sources, activityKey, footer }];
     });
     const drawers = subsessionDrawers(rows, generating);
     const liveFooter = generating && !rows.at(-1)?.footer;
@@ -103,7 +113,7 @@
     if (generating && !activeId && !drawers.get(rows[rows.length - 1])?.running) {
       activeId = 'pending:activity';
       rows.push({ record: { id: activeId, role: 'activity', content: [] }, bundled: false,
-        mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
+        turnId, mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
     return { rows, activeId, mode, liveFooter, drawers };
@@ -133,6 +143,8 @@
 <div class="conversation" onclick={viewFile}>
   {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${recordKey(row.record)}`)}
     {@const record = row.record}
+    {@const work = flowWork && record.id === flowWork.run.anchor}
+    {@const verdict = flowWork && isFlowResult(record, flowWork.run)}
     {@const subsessions = discussion.drawers.get(row)}
     {@const active = generating && discussion.activeId === record.id}
     {@const expansion = { open: expandedActivities.has(row.activityKey), onchange: (open: boolean) => {
@@ -141,7 +153,8 @@
     {@const turn = (info.objective_plan_turns ?? []).find((item: Payload) => item.message_id === record.id)}
     {@const plan = turn && (info.objective_plans ?? []).find((item: Payload) => item.id === turn.objective_id)}
     {@const branch = plan && (info.implementation_branches ?? []).find((item: Payload) => item.objective_id === plan.id)}
-    <div class="conversation-record" class:turn-start={record.role === 'user'} class:turn-has-mode={!!row.mode} data-message-id={row.sources.length ? record.id : undefined}
+    <div class="conversation-record" class:turn-start={record.role === 'user'} class:turn-has-mode={!!row.mode}
+      class:flow-turn={row.turnId === flowWork?.run.anchor} data-message-id={row.sources.length ? record.id : undefined}
       data-text-part={record.textPart ?? record.legacyPart} aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
       {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant</strong></div>{/if}
       {#if record.compaction}
@@ -154,9 +167,9 @@
           {@const undo = record.role === 'user' && retract?.messageId === record.id ? retract : undefined}
            <article class="conversation-message" class:user-message={record.role === 'user'} class:recap-message={record.recap} class:has-turn-actions={showActions || !!undo} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
             {#if !row.assistant || row.heading}<strong>
-              {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}{child ? 'Parent' : 'You'}
+              {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}{child ? 'Parent' : work ? 'SOS · New work' : 'You'}
               {:else if record.recap}Conversation Recap
-              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant{/if}
+              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{verdict ? flowWork?.run.agentName : 'Assistant'}{/if}
             </strong>{/if}
             {#if showActions || undo}
               <div class="message-turn-actions" role="group" aria-label="Turn actions">
@@ -170,7 +183,18 @@
               </div>
             {/if}
             {#if textContent(record)}
-              {#if record.role === 'user'}
+              {#if flowWork && work}
+                <p class="plain-message">{flowWork.request}</p>
+                {#each flowWork.inputs as input (input.id)}
+                  <div class="flow-input">
+                    <strong>{input.agentName} #{input.taskId}</strong> · <span class:failure={input.status === 'failure'}>{input.status === 'success' ? 'Success' : 'Failure'}</span>
+                    <p class="plain-message">{input.output}</p>
+                  </div>
+                {/each}
+              {:else if flowWork && verdict}
+                {#if !row.assistant || row.heading} · {/if}<strong class:failure={flowWork.run.status === 'failure'}>{flowWork.run.status === 'success' ? 'Success' : 'Failure'}</strong>
+                <SafeContent html={renderMarkdown(flowWork.run.output, workspace)} />
+              {:else if record.role === 'user'}
                 {@const text = textContent(record)}
                 {@const end = invokedPrefix(text, record.metadata?.invoked_skills)}
                 <p class="plain-message">{#if end}<span class="skill-name">{text.slice(0, end)}</span>{/if}{text.slice(end)}</p>
@@ -186,7 +210,7 @@
           </article>
         {/if}
         {#if row.activity}<LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt} {...expansion} />{/if}
-        {#if record.model_call && !row.bundled && record.role !== 'activity'}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
+        {#if !runSession && record.model_call && !row.bundled && record.role !== 'activity'}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}
           <Disclosure class={turn.updated ? 'live-objective updated' : 'live-objective'} title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
             {#snippet actions()}
@@ -207,7 +231,7 @@
         <Subsessions summary={subsessions} {sessionId} {expandedSubsessions} {expandedBranches}
           onread={id => onread?.(subsessions.turn, id)} />
       {/if}
-      {#if row.footer && (record.role !== 'system' || record.id.startsWith('review-integrated-'))}
+      {#if row.footer && !runSession && !work && !verdict && (record.role !== 'system' || record.id.startsWith('review-integrated-'))}
         {@const turnId = record.metadata.explain_changes}
         {#if turnActions && record.role === 'assistant' && row.message && !record.recap && row.mode !== 'sane' && typeof turnId === 'string' && turnId}
           {#key turnId}
@@ -236,16 +260,18 @@
     <div class="conversation-record" class:turn-has-mode={!!discussion.mode} role="status">
       {@render compactionDrawer()}
     </div>
-  {:else if discussion.liveFooter && liveModel}
+  {:else if discussion.liveFooter && liveModel && !runSession}
     {@render messageFooter({ model: liveModel, reasoning: liveReasoning }, true)}
   {/if}
 </div>
 <style>
+  .flow-turn.turn-has-mode { --activity-indent: calc(.95 * var(--text-conversation)); }
+  .flow-turn :global(.mode-glyph) { width: .6em; height: .6em; vertical-align: .025em; }
   .conversation :global([data-workspace-preview]) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
   .conversation :global([data-workspace-preview] > svg) { width: var(--icon-sm); height: var(--icon-sm); vertical-align: -0.1em; margin-right: var(--space-2); stroke-width: var(--icon-stroke-width); }
   .btw-nested { margin-inline-start: var(--space-6); }
   .has-turn-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-  .has-turn-actions > p, .has-turn-actions > ul { grid-column: 1 / -1; }
+  .has-turn-actions > p, .has-turn-actions > ul, .has-turn-actions > .flow-input { grid-column: 1 / -1; }
   .retract { height: var(--control-height-compact); padding: 0 var(--space-2); background: none; border: 0; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
   .retract:is(:hover, :focus-visible):not(:disabled) { text-decoration: underline; }
 </style>

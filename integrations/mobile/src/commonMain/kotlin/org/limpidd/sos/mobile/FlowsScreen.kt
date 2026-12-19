@@ -1,0 +1,314 @@
+package org.limpidd.sos.mobile
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import org.limpidd.sos.mobile.resources.Res
+import org.limpidd.sos.mobile.resources.session_anchor
+
+@Composable
+private fun UnreadBell(failed: Boolean) {
+    ChatIcon.Bell.Draw(if (failed) Rose else Mint, Modifier.size(18.dp).semantics { contentDescription = "Unread results" })
+}
+
+@Composable
+internal fun FlowSignals(flows: List<Flow>, runs: List<FlowRun>) {
+    val running = remember(flows, runs) {
+        val enabled = flows.associate { flow -> flow.id to flow.stages.flatten().filter { it.notify }.map { it.id }.toSet() }
+        runs.any { it.status == "running" && enabled[it.flowId]?.contains(it.agentId) == true }
+    }
+    if (running) LoadingBuoy(Lagoon)
+    if (runs.any { it.unread }) UnreadBell(runs.any { it.unread && it.status != "success" })
+}
+
+@Composable
+private fun FlowHeader(title: String, back: () -> Unit, actions: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        IconButton(onClick = back, modifier = Modifier.semantics { contentDescription = "Back" }) {
+            ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
+        }
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        actions()
+    }
+}
+
+@Composable
+internal fun FlowsScreen(state: MobileState, controller: MobileController, initialFlow: String, home: () -> Unit, open: (String) -> Unit) {
+    var selected by remember { mutableStateOf(initialFlow) }
+    var editing by remember { mutableStateOf<Flow?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var tasks by remember(selected) { mutableStateOf(false) }
+    var filter by remember(selected) { mutableStateOf("") }
+    val live = state.flowState
+    val flow = live.flows.find { it.id == selected }
+    val busy = state.flowBusy || !state.connected || !state.agentFlows
+    fun back() {
+        if (state.updatingFlow && (editing != null || adding)) return
+        when {
+            adding -> adding = false
+            editing != null -> editing = null
+            selected.isNotEmpty() -> selected = ""
+            else -> home()
+        }
+    }
+    PlatformBack(true, ::back)
+    editing?.let { draft ->
+        // A refresh from a running agent must not dismiss the keyboard during an edit.
+        FlowEditor(draft, state.updatingFlow, !busy, state.flowError, { updated ->
+            controller.saveFlow(updated) { id ->
+                selected = id
+                editing = null
+                tasks = false
+                filter = ""
+            }
+        }, ::back)
+        return
+    }
+    Column(Modifier.fillMaxSize()) {
+        FlowHeader(flow?.name ?: "Flows", ::back) {
+            if (flow == null) {
+                Button(onClick = { editing = Flow() }, enabled = !busy, shape = CompactShape) { Text("New flow") }
+            } else {
+                FlowSignals(listOf(flow), live.runs.filter { it.flowId == flow.id })
+                Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape) { Text("Add task") }
+            }
+        }
+        if (!adding) state.flowError?.let { error ->
+            Failure(error)
+            TextButton(onClick = { controller.listFlows() }, enabled = !busy) { Text("Retry") }
+        }
+        if (flow == null) {
+            val grouped = remember(live.runs) { live.runs.groupBy { it.flowId } }
+            LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
+                if (live.flows.isEmpty()) item { if (busy) Progress("Loading flows…") else Muted("No flows yet.") }
+                items(live.flows, key = { it.id }) { item ->
+                    Row(Modifier.fillMaxWidth().clickable { selected = item.id }.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ChatIcon.Flows.Draw(LocalContentColor.current)
+                        Text(item.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        if (item.paused) Muted("Paused")
+                        FlowSignals(listOf(item), grouped[item.id].orEmpty())
+                        ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            return@Column
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { controller.pauseFlow(flow.id, !flow.paused) }, enabled = !busy) {
+                Text(if (flow.paused) "Resume flow" else "Pause flow")
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
+        }
+        FlowActivity(live, flow, tasks, filter, { showTasks, agent -> tasks = showTasks; filter = agent }) { run ->
+            if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unread) controller.readFlow(run.id)
+        }
+        if (adding) {
+            var request by remember { mutableStateOf("") }
+            AlertDialog(onDismissRequest = { if (!busy) adding = false }, title = { Text("Add task") }, text = {
+                Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Field("What needs to be done?", request, { request = it }, lines = 4, enabled = !state.updatingFlow)
+                    for (agent in flow.stages.flatten()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ModeGlyph(agent.mode)
+                            Text("${agent.name} · ${agent.mode.replaceFirstChar { it.uppercase() }}", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    Muted("Sane agents have read-only access. Slop agents can make changes, subject to your permissions.")
+                    state.flowError?.let { Failure(it) }
+                }
+            }, dismissButton = { TextButton(onClick = ::back, enabled = !busy) { Text("Cancel") } }, confirmButton = {
+                Button(enabled = !busy && request.isNotBlank(), onClick = {
+                    controller.submitFlow(flow.id, request) { adding = false; tasks = flow.paused; filter = "" }
+                }) { Text("Add task") }
+            })
+        }
+    }
+}
+
+// Keep links across tasks even when the user filters the list to a single agent.
+internal class FlowActivityIndex(live: FlowState, flow: Flow) {
+    val agents = flow.stages.flatten().associateBy { it.id }
+    val runs = live.runs.asReversed().filter { it.flowId == flow.id }
+    val tasks = live.tasks.asReversed().filter { it.flowId == flow.id }
+    val requests = tasks.associate { it.id to it.request }
+    val byId = runs.associateBy { it.id }
+    val byTask = runs.groupBy { it.taskId }
+    val byAgent = runs.groupBy { it.agentId }
+    val children = mutableMapOf<String, MutableList<FlowRun>>()
+    val queues = live.queues.filter { it.flowId == flow.id }.groupBy { it.agentId }
+    init {
+        for (run in runs) for (parent in run.parents) children.getOrPut(parent) { mutableListOf() }.add(run)
+    }
+}
+
+@Composable
+private fun FlowActivity(live: FlowState, flow: Flow, tasks: Boolean, filter: String, view: (Boolean, String) -> Unit, open: (FlowRun) -> Unit) {
+    val index = remember(live, flow) { FlowActivityIndex(live, flow) }
+    val selected = index.agents[filter]
+    val runs = remember(index, selected) {
+        (if (selected == null) index.runs else index.byAgent[selected.id].orEmpty()).sortedByDescending { it.status == "running" }
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+        item { FlowGraph(flow, index, filter) { view(false, if (it == filter) "" else it) } }
+        items(index.runs.filter { it.unread }, key = { "unread:${it.id}" }) { run ->
+            TextButton(onClick = { open(run) }, modifier = Modifier.fillMaxWidth(), shape = CompactShape) {
+                UnreadBell(run.status != "success")
+                Text("${run.agentName} #${run.taskId} · ${run.status}", Modifier.weight(1f).padding(start = 8.dp))
+                ChatIcon.Right.Draw(LocalContentColor.current)
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                @Composable fun tab(label: String, active: Boolean, action: () -> Unit) {
+                    TextButton(onClick = action, shape = CompactShape, colors = ButtonDefaults.textButtonColors(
+                        containerColor = if (active) SelectedSurface else MaterialTheme.colorScheme.background)) { Text(label) }
+                }
+                tab("Runs ${runs.size}", !tasks) { view(false, "") }
+                tab("Tasks ${index.tasks.size}", tasks) { view(true, "") }
+                Spacer(Modifier.weight(1f))
+                val count = runs.count { it.status == "running" }
+                Muted((if (flow.paused) "Paused · " else "") + "$count running")
+            }
+        }
+        if (tasks) {
+            if (index.tasks.isEmpty()) item { Muted("No tasks yet.") }
+            items(index.tasks, key = { "task:${it.id}" }) { task ->
+                val related = index.byTask[task.id].orEmpty()
+                val target = related.firstOrNull { it.status == "running" && it.sessionId.isNotEmpty() }
+                    ?: related.firstOrNull { it.sessionId.isNotEmpty() }
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth().clickable(enabled = target != null) { target?.let(open) }.padding(vertical = 10.dp)) {
+                    Text("#${task.id} ${task.request}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Muted(task.status.replaceFirstChar { it.uppercase() })
+                }
+                RelatedRuns("Runs", related, open)
+            }
+        } else {
+            if (selected != null) item {
+                TextButton(onClick = { view(false, "") }) { Text(selected.name); ChatIcon.Close.Draw(LocalContentColor.current) }
+                WaitingResults(selected, index, open)
+            }
+            if (runs.isEmpty()) item { Muted("No runs yet.") }
+            items(runs, key = { it.id }) { run ->
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth().clickable(enabled = run.sessionId.isNotEmpty()) { open(run) }.padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (run.status == "running") LoadingBuoy(Lagoon)
+                    else if (run.status != "queued") AnimatedSignal(Res.drawable.session_anchor, Sand, Modifier.size(32.dp), true)
+                    Column(Modifier.weight(1f)) {
+                        Text(run.agentName, style = MaterialTheme.typography.titleMedium)
+                        Text("#${run.taskId} ${index.requests[run.taskId].orEmpty()}", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(run.status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelLarge,
+                        color = if (run.status == "failure" || run.status == "error") Rose else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (run.sessionId.isEmpty() && run.output.isNotBlank()) Failure(run.output)
+                RelatedRuns("Triggered by", run.parents.mapNotNull { index.byId[it] }, open)
+                RelatedRuns("Triggered", index.children[run.id].orEmpty(), open)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RelatedRuns(label: String, runs: List<FlowRun>, open: (FlowRun) -> Unit) {
+    if (runs.isEmpty()) return
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Muted(label, Modifier.width(84.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            runs.forEach { run ->
+                TextButton(onClick = { open(run) }, enabled = run.sessionId.isNotEmpty()) {
+                    if (run.status == "running") LoadingBuoy(Lagoon)
+                    Text("${run.agentName} #${run.taskId}")
+                    if (run.status == "failure" || run.status == "error") Text(" · ${run.status}", color = Rose)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WaitingResults(agent: FlowAgent, index: FlowActivityIndex, open: (FlowRun) -> Unit) {
+    val pending = index.queues[agent.id].orEmpty().associate { it.sourceId to it.runIds }
+    if (pending.values.none { it.isNotEmpty() }) return
+    Panel {
+        Text("Results waiting for ${agent.name}", style = MaterialTheme.typography.titleMedium)
+        Muted((if (agent.scope == "flow") "Across tasks · " else "") + "Oldest first")
+        for (source in agent.rules.map { it.agentId }.toSet() + pending.keys) {
+            val ids = pending[source].orEmpty()
+            val name = index.agents[source]?.name ?: index.byId[ids.firstOrNull()]?.agentName ?: source
+            Muted("$name · ${ids.size} waiting")
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                ids.mapNotNull { index.byId[it] }.forEach { run ->
+                    TextButton(enabled = run.sessionId.isNotBlank(), onClick = { open(run) }) { Text("#${run.taskId}") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FlowGraph(flow: Flow, index: FlowActivityIndex, filter: String, select: (String) -> Unit) {
+    val gap = 10.dp
+    val width = 148.dp
+    val line = MaterialTheme.colorScheme.outline
+    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            flow.stages.forEachIndexed { i, stage ->
+                if (i > 0) {
+                    val previous = flow.stages[i - 1]
+                    Canvas(Modifier.width((width + gap) * maxOf(previous.size, stage.size)).height(28.dp)) {
+                        fun x(position: Int, count: Int) = center.x + (position - (count - 1) / 2f) * (width + gap).toPx()
+                        for (a in previous.indices) for (b in stage.indices) {
+                            val start = x(a, previous.size)
+                            val end = x(b, stage.size)
+                            drawPath(Path().apply {
+                                moveTo(start, 0f)
+                                cubicTo(start, center.y, end, center.y, end, size.height - 2.dp.toPx())
+                            }, line, style = Stroke(1.dp.toPx()))
+                            for (sign in listOf(-1, 1)) drawLine(line, Offset(end, size.height - 2.dp.toPx()),
+                                Offset(end + sign * 4.dp.toPx(), size.height - 7.dp.toPx()), 1.dp.toPx())
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    stage.forEach { agent ->
+                        val runs = index.byAgent[agent.id].orEmpty()
+                        val running = runs.count { it.status == "running" }
+                        Surface(onClick = { select(agent.id) }, shape = CompactShape, modifier = Modifier.width(width),
+                            color = if (filter == agent.id) SelectedSurface else Slate) {
+                            Row(Modifier.heightIn(min = 50.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                FlowAgentIcon(agent)
+                                Text(agent.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (runs.any { it.unread }) UnreadBell(runs.any { it.unread && it.status != "success" })
+                                if (running > 0 && agent.notify) LoadingBuoy(Lagoon, Modifier.size(20.dp))
+                                if (running > 0) Muted(running.toString())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

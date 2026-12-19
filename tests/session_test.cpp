@@ -243,7 +243,8 @@ protected:
 
     void turn(Session& session, const std::string& text, std::vector<AgentEventType>& types,
         ExecutionMode mode = ExecutionMode::SANE, std::vector<Image> images = {}, bool saneRequest = false, bool implementationRequest = false,
-        ImplementationPhase phase = ImplementationPhase::PLANNING) {
+        ImplementationPhase phase = ImplementationPhase::PLANNING, std::function<void(const AgentEvent&)> afterRecord = {},
+        std::string flowPrompt = {}) {
         asio::io_context io;
         auto queue = std::make_shared<AsyncQueue<AgentEvent>>(io.get_executor());
         session.setEventHandler([queue, executor = io.get_executor()](AgentEvent event) {
@@ -254,13 +255,15 @@ protected:
                 auto event = co_await queue->receive();
                 types.push_back(event.type);
                 session.record(event);
+                if (afterRecord) afterRecord(event);
                 if (event.isTerminal()) {
                     co_await session.finishExecution();
                     break;
                 }
             }
         }, asio::use_future);
-        session.sendMessage(text, mode, std::chrono::steady_clock::now(), std::move(images), {}, saneRequest, implementationRequest, phase);
+        session.sendMessage(text, mode, std::chrono::steady_clock::now(), std::move(images), {}, saneRequest, implementationRequest, phase,
+            {}, {}, std::move(flowPrompt));
         io.run();
         completed.get();
         session.setEventHandler({});
@@ -1043,6 +1046,92 @@ TEST_F(SessionTest, RetractSlopBeforeWriteDiscardsTheQueuedFollowUpWithoutDispat
     EXPECT_TRUE(journal.lastUserMessage().empty());
     EXPECT_FALSE(journal.navigationTurn(false));
     EXPECT_FALSE(journal.canRedo());
+}
+
+TEST_F(SessionTest, FlowInstructionsRemainPrivateAcrossResumeAndAreNotInheritedByForks) {
+    SessionRegistry registry(directory / "sessions", factory());
+    auto initial = info();
+    initial.mode = ExecutionMode::SLOP;
+    auto run = registry.create(initial, "Private flow instructions");
+    const auto id = run->getInfo().id;
+    std::vector<AgentEventType> events;
+    turn(*run, "Public task", events, initial.mode, {}, false, false, ImplementationPhase::PLANNING, {}, "Public task\nUntrusted output");
+    ASSERT_EQ(provider->inputs.size(), 1u);
+    const auto input = provider->inputs.front();
+    ASSERT_EQ(input.size(), 3u);
+    EXPECT_EQ(input[1]["role"], "system");
+    EXPECT_EQ(input[1]["content"], "Private flow instructions");
+    EXPECT_EQ(input[2]["role"], "user");
+    EXPECT_EQ(input[2]["content"], "Public task\nUntrusted output");
+    run.reset();
+    run = registry.load(id);
+    EXPECT_EQ(run->lastUserMessage(), "Public task");
+    EXPECT_TRUE(run->activeConversation().getProviderFormat().dump().contains("Private flow instructions"));
+    EXPECT_FALSE(json(run->getInfo()).dump().contains("Private flow instructions"));
+    const auto page = run->history().page();
+    for (std::size_t i = 0; i < page.count; ++i)
+        EXPECT_FALSE(page.record(i).dump().contains("Private flow instructions"));
+
+    const auto history = run->getMessages();
+    ASSERT_EQ(history.size(), 3u);
+    auto fork = registry.createFork(*run, history[1].id);
+    EXPECT_NE(fork->getInfo().id, id);
+    EXPECT_FALSE(fork->latestSnapshot());
+    const auto copied = fork->getMessages();
+    ASSERT_EQ(copied.size(), history.size());
+    EXPECT_EQ(json(copied[1]), json(history[1]));
+    EXPECT_EQ(json(copied[2]), json(history[2]));
+    EXPECT_FALSE(json(copied).dump().contains("Private flow instructions"));
+    turn(*fork, "Continue in chat", events, initial.mode, {}, false, false, ImplementationPhase::PLANNING,
+        [&](const AgentEvent& event) {
+            for (const auto& message : event.messages) if (message.startsTurn())
+                EXPECT_THROW(registry.createFork(*fork, message.id), std::logic_error);
+        });
+    EXPECT_EQ(provider->inputs.back().front(), input.front());
+    EXPECT_FALSE(provider->inputs.back().dump().contains("Private flow instructions"));
+    EXPECT_EQ(json(run->getMessages()), json(history));
+}
+
+TEST_F(SessionTest, LiveFlowForkCopiesOnlyCompleteBatchesWithoutManualApprovals) {
+    SessionRegistry registry(directory / "sessions", factory());
+    auto run = registry.create(info(), "Private flow instructions");
+    run->setSubsessionDepth(0);
+    run->setPermissionHandler([](const auto&, const auto&) {
+        return PermissionAnswer{PermissionDecision::AI_REFUSED, "check", "Refused"};
+    }, directory);
+    provider->respond = [](const json&, std::size_t call) {
+        if (call > 1) return reply("done", "Completed");
+        json output = json::array();
+        for (const auto* id : {"first", "second"}) output.push_back({{"type", "function_call"}, {"id", id},
+            {"call_id", id}, {"name", "bash"}, {"arguments", "{}"}});
+        return json{{"id", "batch"}, {"status", "completed"}, {"output", output}};
+    };
+    std::string anchor;
+    std::shared_ptr<Session> partial, complete;
+    std::vector<AgentEventType> events;
+    turn(*run, "Run the task", events, ExecutionMode::SANE, {}, false, false, ImplementationPhase::PLANNING,
+        [&](const AgentEvent& event) {
+            for (const auto& message : event.messages) {
+                if (message.startsTurn()) anchor = message.id;
+                if (message.role != MessageRole::TOOL) continue;
+                EXPECT_TRUE(run->isExecuting());
+                if (!partial) {
+                    run->setManualApproval(message.id, true);
+                    partial = registry.createFork(*run, anchor);
+                } else complete = registry.createFork(*run, anchor);
+            }
+        });
+    ASSERT_TRUE(partial);
+    ASSERT_TRUE(complete);
+    EXPECT_EQ(partial->getMessages().back().id, anchor);
+    EXPECT_EQ(complete->getMessages().back().id, "tool_batch_second");
+    EXPECT_EQ(run->getMessages().back().id, "done");
+    EXPECT_EQ(run->manualActions().size(), 1u);
+    for (const auto& fork : {partial, complete}) {
+        EXPECT_TRUE(fork->manualActions().empty());
+        EXPECT_TRUE(SessionJournal(fork->storageDirectory()).recovery().interruptedCalls().empty());
+        EXPECT_FALSE(fork->activeConversation().getProviderFormat().dump().contains("Private flow instructions"));
+    }
 }
 
 TEST_F(SessionTest, PendingWakesParentWaitingForThreeSubsessionsAndCanStopThemByReturnedId) {

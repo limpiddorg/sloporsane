@@ -60,7 +60,7 @@ public:
     bool navigationPending() const;
     bool canRedo() const;
     std::size_t undoStart(const std::string& anchor) const;
-    std::vector<Message> forkHistory(const std::string& anchor) const;
+    std::vector<Message> forkHistory(const std::string& anchor, bool live = false) const;
     void navigate(const TurnSnapshot& turn, const SessionInfo& info);
     void reload() { display.clear(); displayLoaded = false; }
 

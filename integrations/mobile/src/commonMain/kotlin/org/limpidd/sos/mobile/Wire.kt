@@ -134,6 +134,31 @@ internal class WebSocketWire(private val session: DefaultClientWebSocketSession)
     }
 }
 
+/** A flow snapshot is either inline or a single JSON document split across ordered frames. */
+internal class FlowTransfer {
+    private val data = StringBuilder()
+    private var parts = 0
+
+    fun append(event: Record) {
+        val chunk = event["data"] as? JsonPrimitive
+        require(event["partIndex"] == JsonPrimitive(parts) && chunk != null && chunk.isString && chunk.content.isNotEmpty() &&
+            data.length + chunk.content.length <= 64 * 1024 * 1024) { "Invalid flow fragment." }
+        data.append(chunk.content)
+        parts++
+    }
+
+    suspend fun finish(event: Record): FlowState {
+        require(event.kind == "flow.state") { "Unexpected flow response." }
+        if (parts == 0) {
+            require("parts" !in event) { "Incomplete flow state." }
+            return event.obj("state").flowState()
+        }
+        require(event["parts"] == JsonPrimitive(parts) && "state" !in event) { "Incomplete flow state." }
+        fun decode() = Json.parseToJsonElement(data.toString()).jsonObject.flowState()
+        return if (data.length < LargePayload) decode() else withContext(Dispatchers.Default) { decode() }
+    }
+}
+
 internal data class HistoryPage(val session: Record, val page: Record, val messages: List<Record>, val terminal: Record)
 
 /** Frames are correlated and assembled before installing a new page or replacing a branch. */

@@ -1,5 +1,6 @@
 #include "session_journal.hpp"
 #include <agent-runtime/conversation/messages/message_json.hpp>
+#include <algorithm>
 #include <fstream>
 #include <utility>
 
@@ -84,7 +85,7 @@ std::size_t SessionJournal::undoStart(const std::string& anchor) const {
     throw std::runtime_error("No undo snapshot is available for this turn");
 }
 
-std::vector<Message> SessionJournal::forkHistory(const std::string& anchor) const {
+std::vector<Message> SessionJournal::forkHistory(const std::string& anchor, bool live) const {
     Statement user(db, "SELECT position FROM messages WHERE id=? AND role=?");
     user.bind(1, anchor);
     user.bind(2, static_cast<std::int64_t>(MessageRole::USER));
@@ -99,9 +100,15 @@ std::vector<Message> SessionJournal::forkHistory(const std::string& anchor) cons
         try { end = undoStart(next.text(0)); }
         catch (const std::runtime_error&) { /* Older history can have no snapshot. */ }
     }
+    if (live) {
+        // A provider message and its results commit separately. Copy only whole tool batches.
+        Statement pending(db, "SELECT position FROM pending_tool_calls ORDER BY position LIMIT 1");
+        if (pending.step()) end = std::min(end, static_cast<std::size_t>(pending.integer(0)));
+    }
     auto read = reader();
     std::vector<Message> result;
     for (std::size_t i = 0; i < end; ++i) result.push_back(read(i));
+    if (live) return result;
     while (!result.empty() && (result.back().recap || result.back().compaction || result.back().displayOnly()) &&
            !result.back().turnOutcome) result.pop_back();
     return result;

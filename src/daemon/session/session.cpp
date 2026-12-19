@@ -754,7 +754,7 @@ void Session::continueTurn() {
 
 Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mode, std::chrono::steady_clock::time_point startedAt,
     std::vector<Image> images, std::vector<LoadedSkill> loadedSkills, bool saneRequest, bool implementationRequest,
-    ImplementationPhase phase, const std::string& recoveryEpoch, std::chrono::steady_clock::time_point graceUntil) {
+    ImplementationPhase phase, const std::string& recoveryEpoch, std::chrono::steady_clock::time_point graceUntil, std::string flowPrompt) {
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
     if (!state.info.activeImplementationId.empty()) throw std::logic_error("Freeze the implementation branch before continuing Discussion");
     if (!state.info.discussionId.empty() && (mode != ExecutionMode::SANE || saneRequest))
@@ -821,7 +821,9 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
             "to restart planning. Discuss unresolved decisions first; publication does not authorize execution. "
             "The UI renders the submitted plan; keep the chat response concise and do not repeat it.";
     }
-    if (saneTurn) {
+    // Keep parent outputs in model context, never in the human request used by AI Check.
+    if (!flowPrompt.empty()) message.providerText = std::move(flowPrompt);
+    else if (saneTurn) {
         message.providerText = message.providerText.value_or(text) +
             "\n\nSane discussion maintains a live Objective Plan alongside chat. Update it only when useful and fully ready to use, "
             "with submit_objective_plan (full replacement) or patch_objective_plan (exact targeted replacements). Write all plan and stack content in English, even when the user writes in another language. "

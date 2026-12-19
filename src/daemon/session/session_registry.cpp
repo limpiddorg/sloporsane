@@ -128,7 +128,7 @@ std::shared_ptr<std::atomic<bool>> SessionRegistry::claimCheckoutPreparation(con
     return cancellation;
 }
 
-std::shared_ptr<Session> SessionRegistry::create(SessionInfo info) {
+std::shared_ptr<Session> SessionRegistry::create(SessionInfo info, const std::string& flowInstructions) {
     requireWorkspaceAvailable(info.workspace);
     if (!info.workspace.is_absolute() || !fs::is_directory(info.workspace))
         throw std::invalid_argument("Session workspace must be an existing absolute directory");
@@ -140,10 +140,16 @@ std::shared_ptr<Session> SessionRegistry::create(SessionInfo info) {
     try {
         auto agent = factory(info);
         if (!agent) throw std::invalid_argument("Session factory returned no agent");
-        agent->append(Message{"system_" + info.id, MessageRole::SYSTEM, {TextContent{
+        Message system{"system_" + info.id, MessageRole::SYSTEM, {TextContent{
             std::string(prompts::DISCUSSION_SYSTEM_PROMPT) + "\nYour working directory is " + info.workspace.string() + ".\n" +
                 prompts::executionModeAnnouncement(info.mode)
-        }}});
+        }}};
+        if (!flowInstructions.empty()) {
+            // Compaction keeps the first message verbatim. Keep the run-only part separable for forks.
+            system.id = "flow_system_" + info.id;
+            system.content.push_back(TextContent{flowInstructions});
+        }
+        agent->append(system);
         const auto initial = agent->getMessages();
         auto session = std::make_shared<Session>(SessionState{info, std::move(agent)}, path, factory);
         session->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, initial, {}, info.context});
@@ -172,13 +178,24 @@ std::shared_ptr<Session> SessionRegistry::load(const std::string& id, std::optio
 
 std::shared_ptr<Session> SessionRegistry::createFork(Session& source, const std::string& anchor) {
     const auto& original = source.getInfo();
-    if (source.isExecuting() || !original.discussionId.empty() || !original.activeImplementationId.empty())
+    if (!original.discussionId.empty() || !original.activeImplementationId.empty())
         throw std::logic_error("Forking requires an idle Discussion without an active implementation");
-    source.save();
-    SessionJournal journal(source.storageDirectory());
+    const bool live = source.isExecuting();
+    if (!live) source.save();
+    SessionJournal journal(source.storageDirectory(), {}, true);
     if (journal.navigationPending()) throw std::logic_error("Finish the pending /undo or /redo before forking");
-    auto snapshot = journal.forkHistory(anchor);
-    const auto user = std::find_if(snapshot.begin(), snapshot.end(), [&](const auto& message) { return message.id == anchor; });
+    auto snapshot = journal.forkHistory(anchor, live);
+    const bool flow = !snapshot.empty() && snapshot.front().role == MessageRole::SYSTEM &&
+        snapshot.front().id == "flow_system_" + original.id;
+    if (live && !flow) throw std::logic_error("Forking requires an idle Discussion without an active implementation");
+    if (flow) {
+        auto& system = snapshot.front();
+        system.id = "system_" + original.id;
+        system.content.resize(1);
+    }
+    const auto user = live ? std::ranges::find_if(snapshot, &Message::startsTurn) : std::ranges::find(snapshot, anchor, &Message::id);
+    if (live && (user == snapshot.end() || user->id != anchor))
+        throw std::invalid_argument("Fork a running flow from its first user message");
     SessionInfo info;
     info.title = "Fork: " + original.title;
     info.workspace = original.workspace;

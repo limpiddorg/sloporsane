@@ -11,9 +11,170 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.*
 
 class MobileControllerTest {
+    @Test
+    fun flowCommandsAreCapabilityGatedAndUseOnlyDaemonIdentifiers() = runTest {
+        withController { controller, (wire) ->
+            assertFalse(controller.state.value.agentFlows)
+            controller.listFlows()
+            controller.saveFlow(Flow())
+            wire.emit("sessions.changed", "flowRevision" to 1)
+            runCurrent()
+            wire.assertNoRequest()
+        }
+        withController(info = flowInfo) { controller, (wire) ->
+            assertTrue(controller.state.value.agentFlows)
+            assertTrue(wire.take("session.list").flag("watch"))
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            val source = FlowAgent(id = "a", instructions = "Implement", notify = true)
+            val review = FlowAgent(id = "b", instructions = "Review", mode = "sane", notifyFailure = true, scope = "flow", policy = "minimum",
+                rules = listOf(FlowRule("a", "contains", 2, "done", true)))
+            val flow = Flow(name = "Develop", stages = listOf(listOf(source), listOf(review)), paused = true)
+            var savedId = ""
+            controller.saveFlow(flow) { savedId = it }
+            runCurrent()
+            val save = wire.take("flow.save")
+            assertFalse("workspace" in save)
+            val definition = save.obj("flow")
+            assertEquals("", definition.str("id"))
+            assertEquals(listOf("slop", "sane"), definition.getValue("stages").jsonArray.map { it.jsonArray.single().jsonObject.str("mode") })
+            val saved = obj("flows" to listOf(definition), "tasks" to emptyList<Record>(), "runs" to emptyList<Record>(), "queues" to emptyList<Record>())
+            assertEquals("", savedId)
+            wire.reply(save, "flow.state", "flowId" to "f", "flowRevision" to 2, "state" to saved)
+            runCurrent()
+            assertEquals("f", savedId)
+            assertEquals(flow, controller.state.value.flowState.flows.single())
+            controller.pauseFlow("f", false)
+            runCurrent()
+            val pause = wire.take("flow.pause")
+            assertEquals("f", pause.str("flowId"))
+            assertEquals(obj("paused" to false)["paused"], pause["paused"])
+            wire.reply(pause, "flow.state", "flowRevision" to 3, "state" to flowSnapshot)
+            runCurrent()
+            var submitted = false
+            controller.submitFlow("f", "  implement  ") { submitted = true }
+            controller.submitFlow("f", "duplicate")
+            runCurrent()
+            val submit = wire.take("flow.submit")
+            assertEquals("f", submit.str("flowId"))
+            assertEquals("implement", submit.str("request"))
+            assertFalse("mode" in submit)
+            assertFalse("workspace" in submit)
+            wire.assertNoRequest()
+            wire.reply(submit, "request.failed", "error" to "No provider")
+            runCurrent()
+            assertFalse(submitted)
+            assertEquals("No provider", controller.state.value.flowError)
+            assertFalse(controller.state.value.flowBusy)
+            assertEquals("", controller.state.value.failure)
+            controller.readFlow("run")
+            runCurrent()
+            val read = wire.take("flow.read")
+            assertEquals("run", read.str("runId"))
+            wire.reply(read, "flow.state", "flowRevision" to 4, "state" to saved)
+            runCurrent()
+            assertNull(controller.state.value.flowError)
+        }
+    }
+
+    @Test
+    fun watchedFlowRevisionsCoalesceAndIncompleteSnapshotsNeverReplaceState() = runTest {
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            val list = wire.take("flow.list")
+            val json = flowSnapshot.toString()
+            wire.reply(list, "flow.chunk", "partIndex" to 0, "data" to json.take(20))
+            wire.emit("flow.chunk", "requestId" to "another", "partIndex" to 1, "data" to "wrong")
+            wire.reply(list, "flow.chunk", "partIndex" to 1, "data" to json.drop(20))
+            controller.stopWatchingSessions()
+            runCurrent()
+            assertTrue(controller.state.value.flowBusy)
+            assertEquals(FlowState(), controller.state.value.flowState)
+            wire.assertNoRequest()
+            wire.reply(list, "flow.state", "parts" to 2, "flowRevision" to 7)
+            runCurrent()
+            val current = controller.state.value.flowState
+            assertEquals(listOf("first"), current.runs.single().parents)
+            assertEquals(listOf("run"), current.queues.single().runIds)
+            assertEquals("Implement", current.tasks.single().request)
+            wire.emit("sessions.changed", "flowRevision" to 7)
+            runCurrent()
+            wire.assertNoRequest()
+            wire.emit("sessions.changed", "flowRevision" to 8, "catalogChanged" to false)
+            runCurrent()
+            val refresh = wire.take("flow.list")
+            wire.emit("sessions.changed", "flowRevision" to 9)
+            wire.emit("sessions.changed", "flowRevision" to 10)
+            runCurrent()
+            wire.assertNoRequest()
+            wire.reply(refresh, "flow.state", "state" to flowSnapshot, "flowRevision" to 8)
+            runCurrent()
+            val latest = wire.take("flow.list")
+            wire.assertNoRequest()
+            wire.reply(latest, "flow.chunk", "partIndex" to 0, "data" to "{}")
+            wire.reply(latest, "flow.state", "parts" to 2, "flowRevision" to 10)
+            runCurrent()
+            assertEquals("Incomplete flow state.", controller.state.value.flowError)
+            assertEquals(current, controller.state.value.flowState)
+            controller.listFlows()
+            runCurrent()
+            val retry = wire.take("flow.list")
+            wire.reply(retry, "flow.chunk", "partIndex" to 1, "data" to json)
+            wire.reply(retry, "flow.state", "parts" to 1, "flowRevision" to 10)
+            runCurrent()
+            assertEquals("Invalid flow fragment.", controller.state.value.flowError)
+            assertEquals(current, controller.state.value.flowState)
+            assertTrue(controller.state.value.connected)
+            controller.disconnect().join()
+            assertEquals(FlowState(), controller.state.value.flowState)
+            assertFalse(controller.state.value.agentFlows)
+            assertNull(controller.state.value.flowError)
+        }
+    }
+
+    @Test
+    fun liveRunBlocksOrdinarySendsButAllowsIndependentForkAtItsRecordedAnchor() = runTest {
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            val message = textRecord("work", "user", "Implement")
+            wire.history(wire.take("session.attach"), session("s1"), listOf(message), info = queueInfo,
+                live = obj("executing" to true, "turnRequestId" to "turn"))
+            runCurrent()
+            wire.finishBtwList()
+            val run = assertNotNull(controller.state.value.flowRun)
+            assertTrue(controller.state.value.busy)
+            assertFalse(controller.state.value.canQueue)
+            assertFalse(controller.state.value.canCompose)
+            assertTrue(controller.state.value.canStartNew)
+            controller.editDraft("Not for a run")
+            controller.submit()
+            assertFailsWith<IllegalArgumentException> { controller.forkFlow(run.copy(anchor = "other")) }
+            runCurrent()
+            wire.assertNoRequest()
+            controller.task { controller.forkFlow(run) }
+            runCurrent()
+            val fork = wire.take("session.fork")
+            assertEquals("work", fork.str("anchor"))
+            assertEquals("s1", fork.str("sessionId"))
+            wire.history(fork, session("independent"), listOf(message), info = queueInfo)
+            runCurrent()
+            wire.finishBtwList()
+            assertTrue(controller.state.value.canCompose)
+            assertNull(controller.state.value.flowRun)
+            assertTrue(controller.state.value.draft.blank)
+            assertEquals(run, controller.state.value.flowState.runs.single())
+        }
+    }
+
     @Test
     fun undoAfterCompletionRestoresOnlyTheSendersOriginalAndNewInput() = runTest {
         withController { controller, (wire) ->
@@ -1971,9 +2132,16 @@ class MobileControllerTest {
 }
 
 private val queueInfo = obj("message_queue" to true, "workspace" to "/fixture")
+private val flowInfo = obj("agent_flows" to true, "session_watch" to true)
+private val flowSnapshot = obj("flows" to emptyList<Record>(),
+    "tasks" to listOf(obj("id" to "1", "flowId" to "f", "request" to "Implement", "status" to "running")),
+    "runs" to listOf(obj("id" to "run", "sessionId" to "s1", "anchor" to "work", "status" to "running", "flowId" to "f",
+        "taskId" to "1", "parents" to listOf("first"))),
+    "queues" to listOf(obj("flowId" to "f", "agentId" to "b", "sourceId" to "a", "runIds" to listOf("run"))))
 
-private suspend fun TestScope.withController(connectionCount: Int = 1, storage: MemoryStorage = MemoryStorage(), test: suspend (MobileController, List<TestWire>) -> Unit) {
-    val wires = List(connectionCount) { TestWire().apply { emit("daemon.ready", "protocolVersion" to 7, "info" to queueInfo) } }
+private suspend fun TestScope.withController(connectionCount: Int = 1, storage: MemoryStorage = MemoryStorage(), info: Record = queueInfo,
+                                             test: suspend (MobileController, List<TestWire>) -> Unit) {
+    val wires = List(connectionCount) { TestWire().apply { emit("daemon.ready", "protocolVersion" to 7, "info" to info) } }
     var connection = 0
     val controller = MobileController(storage, dispatcher = StandardTestDispatcher(testScheduler), dial = { url, token ->
         assertEquals("wss://daemon.test/sos", url)

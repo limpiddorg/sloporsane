@@ -5,7 +5,7 @@
   import { floating, menuKeys } from './overlays';
 
   type Item = {
-    label: string; icon?: ComponentProps<typeof Icon>['name']; disabled?: boolean; danger?: boolean; onselect: () => void;
+    label: string; group?: string; icon?: ComponentProps<typeof Icon>['name']; disabled?: boolean; danger?: boolean; onselect: () => void;
   };
   let { label, title, class: className, children, disabled, items, side, align }: {
     label: string; title?: string; class: string; children: Snippet; disabled: boolean; items: Item[];
@@ -45,7 +45,8 @@
   {#if open}
     <div bind:this={menu} {id} class="ds-menu" role="menu" aria-label={label}
       use:floating={{ anchor: trigger, side, align }} use:menuKeys={close}>
-      {#each items as item}
+      {#each items as item, index}
+        {#if item.group && item.group !== items[index - 1]?.group}<div class="group secondary" role="presentation">{item.group}</div>{/if}
         <button type="button" class="ds-menu-item" class:danger={item.danger} role="menuitem" tabindex="-1"
           disabled={disabled || item.disabled} onclick={() => { close(true); item.onselect(); }}>
           <span>{item.label}</span>{#if item.icon}<Icon name={item.icon} size="sm" />{/if}
@@ -56,5 +57,6 @@
 </div>
 
 <style>
+  .group { padding: var(--space-2) var(--control-padding-x); font-size: var(--text-description); }
   .ds-menu-item.danger { color: var(--color-error); }
 </style>

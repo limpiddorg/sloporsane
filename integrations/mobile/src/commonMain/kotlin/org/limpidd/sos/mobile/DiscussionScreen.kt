@@ -109,6 +109,8 @@ internal fun DiscussionScreen(
     currentDraft: () -> Draft = { state.draft },
     currentRecords: () -> List<Record> = { state.records },
     reading: MutableState<Pair<String, String>?> = remember { mutableStateOf(null) },
+    onFlow: (String) -> Unit = {},
+    onOpenRun: (FlowRun) -> Unit = {},
 ) {
     var showStop by remember { mutableStateOf(false) }
     var showDefaults by remember(state.sessionId) { mutableStateOf(false) }
@@ -122,6 +124,8 @@ internal fun DiscussionScreen(
     val turnStart = remember(state.sessionId, state.turnRequestId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
+    val run = state.flowRun
+    val flow = remember(state.flowState, state.sessionId, projected) { state.runDiscussion(projected) }
     val subsessions = rememberSubsessions(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
     val openFile = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
@@ -283,10 +287,10 @@ internal fun DiscussionScreen(
                     when (row) {
                         is MessageRow -> {
                             val parent = !state.implementationView
-                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile,
+                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile, flow = flow,
                                 explanation = state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
                                 val id = row.record.str("id")
-                                if (parent && !state.archive && !id.startsWith("steer_")) {
+                                if (run == null && parent && !state.archive && !id.startsWith("steer_")) {
                                     if (state.sessionId.isBlank() || id.isBlank()) {
                                         // Keep the outgoing message at its confirmed height until turn actions appear.
                                         Spacer(Modifier.height(TurnButtonSize))
@@ -302,7 +306,7 @@ internal fun DiscussionScreen(
                                     }
                                 }
                             }) {
-                                if (parent) ObjectiveAt(row.record.str("id"), state, controller) { showDefaults = true }
+                                if (parent && run == null) ObjectiveAt(row.record.str("id"), state, controller) { showDefaults = true }
                             }
                         }
                         is ActivityRow -> {
@@ -350,9 +354,14 @@ internal fun DiscussionScreen(
             }
             Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(menuHeight).background(menuFade)
                 .padding(start = 6.dp, top = 4.dp)) {
-                ConversationMenu(onSessions)
-                ReplyWatchAnchor(state, controller, animateWaves, Modifier.align(Alignment.TopEnd).padding(end = 6.dp))
-                if (state.historyBusy && !state.restoring) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ConversationMenu(onSessions)
+                    if (flow != null && run != null) FlowRunHeader(flow, state.sessionReady && !state.restoring, onFlow, onOpenRun) {
+                        controller.task { controller.forkFlow(run) }
+                    }
+                }
+                if (run == null) ReplyWatchAnchor(state, controller, animateWaves, Modifier.align(Alignment.TopEnd).padding(end = 6.dp))
+                if (run == null && state.historyBusy && !state.restoring) {
                     var showBuoy by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) { kotlinx.coroutines.delay(300); showBuoy = true }
                     if (showBuoy) Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
@@ -380,7 +389,7 @@ internal fun DiscussionScreen(
                 }
             }
         }
-        if (prompt == null && !state.archive && !state.compacting && (state.retry.isNotEmpty() || state.busy && !generating)) {
+        if (run == null && prompt == null && !state.archive && !state.compacting && (state.retry.isNotEmpty() || state.busy && !generating)) {
             Box(Modifier.widthIn(max = 832.dp).padding(horizontal = 16.dp, vertical = 4.dp)) {
                 when {
                     state.retry.isNotEmpty() -> RetryNotice(state.retry)
@@ -391,7 +400,7 @@ internal fun DiscussionScreen(
         }
         // Keep the wave layer visible, but never let scrolling messages show through below the fade.
         Box(Modifier.fillMaxWidth().background(WorkspaceBottom)) {
-            if (!state.archive) WorkspaceWaves(Modifier.matchParentSize(), animateWaves && prompt == null && !expandDraft && !showStop && !showDefaults, waveAtlas)
+            if (!state.archive && (run == null || prompt != null)) WorkspaceWaves(Modifier.matchParentSize(), animateWaves && prompt == null && !expandDraft && !showStop && !showDefaults, waveAtlas)
             Column(Modifier.widthIn(max = 832.dp).fillMaxWidth().align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
                 if (state.archive) Box(Modifier.padding(16.dp)) { Muted("Archived implementation · Read only") }
@@ -399,6 +408,10 @@ internal fun DiscussionScreen(
                     BashPrompt(prompt, enabled = state.sessionReady && !state.answering) { values ->
                         controller.replyQuestion(prompt.str("questionId"), values = values)
                     }
+                }
+                else if (run != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    ReplyWatchAnchor(state, controller, animateWaves, Modifier.padding(start = 6.dp))
+                    FlowRunStatus(run, state) { showStop = true }
                 }
                 else Composer(state, controller, lastAnswer, onPickSkills, modeModifier, currentDraft, draftFocused, onEdit = { expandDraft = true }, onStop = { showStop = true }, onSend = {
                     val draft = currentDraft()
@@ -413,7 +426,7 @@ internal fun DiscussionScreen(
                         }
                     }
                 })
-                if (prompt == null && state.unavailableSession.isEmpty()) {
+                if (run == null && prompt == null && state.unavailableSession.isEmpty()) {
                     val workspace = state.info.str("workspace").ifEmpty { state.session.str("workspace") }
                     if (workspace.isNotEmpty()) WorkspacePath(workspace, state, controller, onFolders, onWorktrees)
                 }
