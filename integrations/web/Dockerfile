@@ -4,11 +4,12 @@ ENV SOS_VERSION=${SOS_VERSION}
 RUN apt-get update && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+COPY integrations/web/frontend/package*.json integrations/web/frontend/tasks.mjs integrations/web/frontend/
+RUN node integrations/web/frontend/tasks.mjs install
 COPY integrations/web/frontend/ integrations/web/frontend/
 COPY integrations/web/src/sos_web/design_tokens.py integrations/web/src/sos_web/design_tokens.py
 COPY integrations/tui/src/sos_tui/visual_tokens.py integrations/tui/src/sos_tui/visual_tokens.py
-RUN node integrations/web/frontend/tasks.mjs install \
-    && node integrations/web/frontend/tasks.mjs build
+RUN node integrations/web/frontend/tasks.mjs build
 
 FROM debian:bookworm-slim AS native
 RUN apt-get update && apt-get install -y --no-install-recommends \

@@ -5,10 +5,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /src
 COPY CMakeLists.txt ./
 COPY cmake/boost.cmake cmake/boost.cmake
-COPY src/ src/
+COPY src/agent-runtime/ src/agent-runtime/
+COPY src/daemon/ src/daemon/
+ARG BUILD_JOBS=2
 RUN cmake -S . -B build-ai -G Ninja -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
     -DCMAKE_BUILD_TYPE=Release -DSOS_BUILD_TEXTUAL=OFF -DBUILD_TESTING=OFF \
-    && cmake --build build-ai --target sosd --parallel 2
+    && cmake --build build-ai --target sosd --parallel "$BUILD_JOBS"
 
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends \

@@ -5,19 +5,27 @@ on:
     paths:
       - 'integrations/mobile/**'
       - 'integrations/voice/**'
+      - 'integrations/web/frontend/src/walkthrough/viewer.js'
       - 'src/agent-runtime/**'
       - 'src/daemon/**'
       - 'CMakeLists.txt'
+      - 'cmake/boost.cmake'
+      - '.github/actions/ccache/**'
       - '.github/workflows/mobile-ci.yml'
+      - '!**/*.md'
   pull_request:
     branches: [main]
     paths:
       - 'integrations/mobile/**'
       - 'integrations/voice/**'
+      - 'integrations/web/frontend/src/walkthrough/viewer.js'
       - 'src/agent-runtime/**'
       - 'src/daemon/**'
       - 'CMakeLists.txt'
+      - 'cmake/boost.cmake'
+      - '.github/actions/ccache/**'
       - '.github/workflows/mobile-ci.yml'
+      - '!**/*.md'
   workflow_dispatch:
 permissions:
   contents: read
@@ -43,12 +51,26 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1'
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-ai/mobile-gradle/wrapper/dists
+            build-ai/mobile-gradle/caches/modules-2
+          key: >-
+            mobile-gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(
+            'integrations/mobile/*.gradle.kts', 'integrations/mobile/gradle.properties',
+            'integrations/mobile/gradle/wrapper/gradle-wrapper.properties') }}
+      - uses: ./.github/actions/ccache
+        with:
+          scope: mobile
       - name: Build the remote daemon fixture
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++-14 ninja-build libcurl4-openssl-dev libssl-dev libxml2-dev openssl
+          sudo apt-get install -y g++-14 ccache ninja-build libcurl4-openssl-dev libssl-dev libxml2-dev openssl
           CC=gcc-14 CXX=g++-14 cmake -S . -B build-ai/mobile-daemon -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DSOS_BUILD_TEXTUAL=OFF -DBUILD_TESTING=OFF
           cmake --build build-ai/mobile-daemon --parallel "$(nproc)" --target sosd
       - name: Run JVM checks against the remote daemon
@@ -104,6 +126,17 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-35 build-tools;35.0.0'
+      - name: Cache Gradle and Kotlin/Native dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-ai/mobile-ios/gradle/wrapper/dists
+            build-ai/mobile-ios/gradle/caches/modules-2
+            build-ai/mobile-ios/konan
+          key: >-
+            mobile-gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(
+            'integrations/mobile/*.gradle.kts', 'integrations/mobile/gradle.properties',
+            'integrations/mobile/gradle/wrapper/gradle-wrapper.properties') }}
       - name: Build the Swift and Kotlin application for Simulator
         run: |
           xcodebuild -version

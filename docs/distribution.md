@@ -2,12 +2,24 @@
 
 ## Workflows
 
-`.github/workflows/ci.yml` builds and tests pushes to `main`, as well as pull
-requests targeting `main`. `.github/workflows/release.yml` builds the
-exact commit tagged `vMAJOR.MINOR.PATCH` (optionally with a prerelease suffix).
-Both use `.github/actions/build` for native tests, Textual tests, installer tests,
-web protocol and Chromium tests, bundling and real standalone TUI/web startup
-smoke tests. The archive includes `sos`, the native `sos web` launcher/relay and the
+`.github/workflows/ci.yml` uses `.github/ci.py` to select checks for pull requests
+against `main` and pushes since the last successful `main` run. This includes
+changes from cancelled or failed pushes. Missing comparisons and unknown paths
+select all CI jobs. Documentation-only changes run just the selection checks;
+mobile has its own workflow.
+
+Linux builds the host binaries once and shares them with the relevant parallel
+jobs: Textual and installer tests, web and Chromium tests, live and packaged
+browser checks, and Docker checks. Both host platforms run native tests for
+runtime changes and smoke-test each archive they build. Kubernetes runs for
+changes to the deployment, its images or its test dependencies. CI caches native
+objects, Docker layers and tool dependencies, not passing test results.
+
+Run CI manually to bypass path selection and include the full macOS integration
+suites. `.github/workflows/release.yml` always builds and tests the exact commit
+tagged `vMAJOR.MINOR.PATCH` (optionally with a prerelease suffix) on both hosts,
+without relying on CI artifacts. Both workflows use `.github/actions/build` and
+`.github/actions/integration-tests`. The archive includes `sos`, the native `sos web` launcher/relay and the
 shared daemon, without fixture pages or galleries. Web assets live in the single
 `ghcr.io/limpiddorg/sos-web` image. No provider credentials are
 needed. All project build, test and installation paths are under `build-ai/`.

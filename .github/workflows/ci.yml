@@ -4,6 +4,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 env:
@@ -13,16 +14,41 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            platform: macos-arm64
-          - runner: ubuntu-24.04
-            platform: linux-x86_64
-    runs-on: ${{ matrix.runner }}
+  changes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      linux: ${{ steps.select.outputs.linux }}
+      macos: ${{ steps.select.outputs.macos }}
+      native: ${{ steps.select.outputs.native }}
+      suites: ${{ steps.select.outputs.suites }}
+      kubernetes: ${{ steps.select.outputs.kubernetes }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout: .github
+      - run: python3 -B -m unittest discover -s .github
+      - id: select
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # A newer push can cancel a run. Include every change since the last green main.
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            BASE=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty') || BASE=''
+          fi
+          python3 -B .github/ci.py "$BASE" | tee -a "$GITHUB_OUTPUT"
+
+  macos:
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -30,14 +56,85 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/build
         with:
-          platform: ${{ matrix.platform }}
+          platform: macos-arm64
+          checks: ${{ github.event_name == 'workflow_dispatch' && 'all' || needs.changes.outputs.native == 'true' && 'native' || 'bundle' }}
       - uses: actions/upload-artifact@v4
         with:
-          name: sos-${{ matrix.platform }}
+          name: sos-macos-arm64
           path: build-ai/release/*.tar.gz
           if-no-files-found: error
           retention-days: 7
+
+  linux:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build
+        with:
+          platform: linux-x86_64
+          checks: ${{ needs.changes.outputs.native == 'true' && 'native' || 'bundle' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sos-linux-x86_64
+          path: build-ai/release/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.suites != '[]'
+        with:
+          name: linux-test-binaries
+          path: |
+            build-ai/bin/sosd
+            build-ai/bin/sos-web-native
+            build-ai/bin/session-fixture
+          if-no-files-found: error
+          retention-days: 7
+
+  integration:
+    needs: [changes, linux]
+    if: needs.changes.outputs.suites != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.changes.outputs.suites) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-test-binaries
+          path: build-ai/bin
+      - uses: actions/download-artifact@v4
+        if: matrix.suite == 'live' || matrix.suite == 'docker'
+        with:
+          name: sos-linux-x86_64
+          path: build-ai/tui/dist
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.8.22'
+      - name: Prepare test runner
+        run: |
+          chmod +x build-ai/bin/{sosd,sos-web-native,session-fixture}
+          echo "SOS_BUILD_JOBS=$(nproc)" >> "$GITHUB_ENV"
+          if ! command -v rg; then
+            sudo apt-get update
+            sudo apt-get install -y ripgrep
+          fi
+      - uses: ./.github/actions/integration-tests
+        with:
+          suite: ${{ matrix.suite }}
+
   kubernetes:
+    needs: changes
+    if: needs.changes.outputs.kubernetes == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
