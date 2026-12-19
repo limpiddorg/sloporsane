@@ -46,6 +46,7 @@ export interface FlowRun {
   status: 'queued' | 'running' | 'success' | 'failure' | 'error';
   output: string;
   unread: boolean;
+  canResume?: boolean;
 }
 
 export interface FlowTask { id: string; flowId: string; request: string; status: string }

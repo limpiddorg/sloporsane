@@ -326,6 +326,7 @@ test('a shared turn blocks local sends and queues until the session deadline, wi
   assert.equal(connection.state.running, true);
   assert.equal(connection.state.sendDeadline, 10100);
   await assert.rejects(connection.request('message.send', { text: 'Not yet' }), /countdown/);
+  await assert.rejects(connection.request('flow.resume', { sessionId: 's', runId: 'run', text: 'Not yet' }), /countdown/);
   await assert.rejects(connection.request('btw.send', { text: 'Not yet' }), /countdown/);
   await assert.rejects(connection.request('implementation.review', { text: 'Not yet' }), /countdown/);
   now += 9999;

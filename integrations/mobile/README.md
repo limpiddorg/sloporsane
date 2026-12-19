@@ -44,7 +44,9 @@ current chat. Parallel agents share a numbered stage in the mobile editor.
 Tap a node in the graph to filter runs and see
 waiting results in consumption order. In a run, **Triggers** opens both the
 sessions that supplied its inputs and the sessions it triggered. **Fork to chat**
-starts an independent Discussion. Flow definitions, queues and unread results
+starts an independent Discussion. If a failure has no downstream consumer or
+waiting trigger, open the run and send a message to resume the same agent in
+context. Unpause the flow first if needed. Flow definitions, queues and unread results
 are shared with the web client. The TUI can attach to sessions but does not
 manage flows.
 

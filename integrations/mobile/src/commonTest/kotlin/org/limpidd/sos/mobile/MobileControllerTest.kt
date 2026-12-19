@@ -138,6 +138,64 @@ class MobileControllerTest {
     }
 
     @Test
+    fun resumeUsesTheAttachedRunAndRestoresRejectedInput() = runTest {
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            val failed = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(), "queues" to emptyList<Record>(),
+                "runs" to listOf(obj("id" to "run", "sessionId" to "s1", "anchor" to "work", "status" to "failure", "canResume" to true)))
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to failed, "flowRevision" to 1)
+            runCurrent()
+            val run = controller.state.value.flowState.runs.single()
+            assertTrue(run.canResume)
+            controller.editDraft("Unrelated chat")
+            controller.resumeFlow(run)
+            runCurrent()
+            wire.assertNoRequest()
+            connectSession(controller, wire)
+            controller.editDraft(" \n ")
+            controller.resumeFlow(run)
+            runCurrent()
+            wire.assertNoRequest()
+            val text = "/new is literal here"
+            controller.editDraft(text, commands = false)
+            controller.submit()
+            controller.resumeFlow(run.copy(id = "other"))
+            controller.resumeFlow(run.copy(sessionId = "other"))
+            runCurrent()
+            wire.assertNoRequest()
+            controller.resumeFlow(run)
+            controller.resumeFlow(run)
+            runCurrent()
+            val send = wire.take("flow.resume")
+            assertEquals(obj("type" to "flow.resume", "requestId" to send.str("requestId"), "runId" to "run",
+                "sessionId" to "s1", "text" to text), send)
+            wire.assertNoRequest()
+            assertEquals(Work.SENDING, controller.state.value.work)
+            wire.reply(send, "request.failed", "error" to "Flow is paused")
+            runCurrent()
+            assertEquals(text, controller.state.value.draft.text)
+            assertEquals("Flow is paused", controller.state.value.failure)
+            controller.resumeFlow(run)
+            runCurrent()
+            val retry = wire.take("flow.resume")
+            wire.reply(retry, "message.accepted", "session" to session("s1"))
+            wire.emit("sessions.changed", "flowRevision" to 2)
+            runCurrent()
+            assertTrue(controller.state.value.draft.blank)
+            assertNull(controller.state.value.unconfirmed)
+            assertEquals(Work.RUNNING, controller.state.value.work)
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 2)
+            wire.reply(retry, "execution.completed")
+            runCurrent()
+            assertFalse(assertNotNull(controller.state.value.flowRun).canResume)
+            controller.editDraft("Old action")
+            controller.resumeFlow(run)
+            runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun liveRunBlocksOrdinarySendsButAllowsIndependentForkAtItsRecordedAnchor() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")

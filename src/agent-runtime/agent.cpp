@@ -31,7 +31,7 @@ public:
     explicit WorktreeTool(Agent::WorkspaceHandler handler) : handler(std::move(handler)) {}
     ToolDefinition getDefinition() const override {
         return {"worktree", "List Git worktrees, or create/select a worktree and move this SOS conversation into it. "
-            "Only create or switch when the user directly asks you to do so; never do it proactively. "
+            "Only create or switch on a direct user request or clear instructions in a user-invoked skill or workflow, including your configured flow role. "
             "Creation starts from committed HEAD, not local changes. Configuration stays inherited from the source project. "
             "No extra confirmation is requested. Commit, merge and push remain separate Bash operations. "
             "Creation and switching are allowed in Sane on explicit request, but unavailable during an active Implement. Worktrees are not sandboxes.",
@@ -59,6 +59,7 @@ public:
     ToolDefinition getDefinition() const override {
         return {"workspace", "Move this SOS conversation to an existing directory, with or without Git, including another repository or worktree. "
             "Only switch on a direct user request or when a skill/workflow explicitly invoked by the user clearly prescribes it; never proactively. "
+            "In a flow, a worktree request includes entering its unambiguous target repository first. "
             "No extra confirmation is requested. Allowed in Sane, but unavailable during active Implement or review. "
             "Skills and MCP configuration remain inherited from the original workspace. Files are not copied or created. "
             "The worktree tool still creates/selects worktrees and moves the conversation within the current repository.",

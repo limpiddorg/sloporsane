@@ -209,6 +209,68 @@ TEST_F(FlowStoreTest, MinimumReservesMandatorySourcesAndEitherStartsOncePerTask)
     EXPECT_TRUE(state["queues"].empty());
 }
 
+TEST_F(FlowStoreTest, ResumesOnlyTheFailedNodeAndRoutesItsReplacementVerdictOnce) {
+    auto definition = flow({{agent("A")}, {agent("B", {rule("A")})}, {agent("C", {rule("B")})}});
+    definition["stages"][1][0]["mode"] = "sane";
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, definition);
+    initial.submit(ROOT, id, "Audit", ProviderSelection{"local", "example", "medium"});
+    complete(initial, initial.ready(ROOT).at(0));
+    const auto b = initial.ready(ROOT).at(0);
+    initial.start(b.runId, "session-b");
+    initial.setAnchor(b.runId, "first");
+    initial.finish(b.runId, false, "Blocked");
+    definition["id"] = id;
+    definition["stages"][1][0]["mode"] = "slop";
+    initial.save(ROOT, definition);
+
+    FlowStore store(directory);
+    EXPECT_TRUE(store.list(ROOT)["runs"][1]["canResume"]);
+    EXPECT_THROW(store.resume("/elsewhere", b.runId, "session-b"), std::invalid_argument);
+    EXPECT_THROW(store.resume(ROOT, b.runId, "fork"), std::invalid_argument);
+    store.pause(ROOT, id, true);
+    EXPECT_FALSE(store.list(ROOT)["runs"][1]["canResume"]);
+    EXPECT_THROW(store.resume(ROOT, b.runId, "session-b"), std::logic_error);
+    store.pause(ROOT, id, false);
+    const auto settings = store.resumeSettings(ROOT, b.runId, "session-b");
+    EXPECT_EQ(settings.mode, ExecutionMode::SANE);
+    EXPECT_EQ(settings.selection.model, "example");
+    store.resume(ROOT, b.runId, "session-b");
+    EXPECT_THROW(store.resume(ROOT, b.runId, "session-b"), std::logic_error);
+    auto state = store.list(ROOT);
+    EXPECT_EQ(state["tasks"][0]["status"], "running");
+    EXPECT_EQ(state["runs"][1]["output"], "");
+    EXPECT_FALSE(state["runs"][1]["unread"]);
+    store.finish(b.runId, false, "Still blocked");
+    store.resume(ROOT, b.runId, "session-b");
+    store.finish(b.runId, true, "Fixed");
+    EXPECT_THROW(store.resume(ROOT, b.runId, "session-b"), std::logic_error);
+    state = store.list(ROOT);
+    ASSERT_EQ(state["runs"].size(), 3);
+    EXPECT_EQ(state["runs"][1]["anchor"], "first");
+    EXPECT_EQ(state["runs"][1]["parents"], json::array({state["runs"][0]["id"]}));
+    EXPECT_EQ(state["runs"][2]["parents"], json::array({b.runId}));
+    ASSERT_EQ(store.ready(ROOT).size(), 1);
+    EXPECT_TRUE(store.ready(ROOT).front().prompt.ends_with("Fixed"));
+}
+
+TEST_F(FlowStoreTest, PendingAndConsumedFailuresCannotBeRewritten) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, flow({{agent("A"), agent("B")}, {agent("Join", {rule("A", "failure"), rule("B")})}}));
+    store.submit(ROOT, id, "Audit");
+    const auto first = store.ready(ROOT);
+    const auto& a = first.at(0).runId;
+    store.start(a, "session-a");
+    store.setAnchor(a, "anchor");
+    store.finish(a, false, "Blocked");
+    EXPECT_FALSE(store.list(ROOT)["runs"][0]["canResume"]);
+    EXPECT_THROW(store.resume(ROOT, a, "session-a"), std::logic_error);
+    complete(store, first.at(1));
+    ASSERT_EQ(store.ready(ROOT).size(), 1);
+    EXPECT_FALSE(store.list(ROOT)["runs"][0]["canResume"]);
+    EXPECT_THROW(store.resume(ROOT, a, "session-a"), std::logic_error);
+}
+
 TEST_F(FlowStoreTest, InterruptionsAndTechnicalErrorsDoNotReplayOrReleaseFinishedTriggers) {
     std::string id;
     {

@@ -73,6 +73,7 @@
     let activeId = '';
     let turnId = '', group = 0;
     let adjacent: ActivitySource[] | undefined;
+    let reply: RecordMessage | undefined;
     const rows = activityRows(records, bundleActivities).flatMap(row => {
       const { record } = row;
       const history = record.role === 'activity';
@@ -103,6 +104,11 @@
       // The persisted summary replaces raw calls with a different record ID.
       // Match the same Activity by its position within the user's turn.
       if (record.role === 'user') { turnId = record.id; group = 0; }
+      // Only an attached run can continue past its anchor. Later fork turns are ordinary chat.
+      if (flowWork && (runSession || turnId === flowWork.run.anchor)) {
+        if (record.role === 'user') reply = undefined;
+        if (record.role === 'assistant' && message && !record.compaction && !record.recap) reply = record;
+      }
       const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
       const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
       return [{ ...row, turnId, mode, heading, activity, message, assistant, sources, activityKey, footer }];
@@ -116,7 +122,8 @@
         turnId, mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
-    return { rows, activeId, mode, liveFooter, drawers };
+    const verdict = flowWork && reply && isFlowResult(reply, flowWork.run) ? reply : undefined;
+    return { rows, activeId, mode, liveFooter, drawers, verdict };
   });
 </script>
 
@@ -144,7 +151,7 @@
   {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${recordKey(row.record)}`)}
     {@const record = row.record}
     {@const work = flowWork && record.id === flowWork.run.anchor}
-    {@const verdict = flowWork && isFlowResult(record, flowWork.run)}
+    {@const verdict = record === discussion.verdict}
     {@const subsessions = discussion.drawers.get(row)}
     {@const active = generating && discussion.activeId === record.id}
     {@const expansion = { open: expandedActivities.has(row.activityKey), onchange: (open: boolean) => {
@@ -154,7 +161,7 @@
     {@const plan = turn && (info.objective_plans ?? []).find((item: Payload) => item.id === turn.objective_id)}
     {@const branch = plan && (info.implementation_branches ?? []).find((item: Payload) => item.objective_id === plan.id)}
     <div class="conversation-record" class:turn-start={record.role === 'user'} class:turn-has-mode={!!row.mode}
-      class:flow-turn={row.turnId === flowWork?.run.anchor} data-message-id={row.sources.length ? record.id : undefined}
+      class:flow-turn={runSession || row.turnId === flowWork?.run.anchor} data-message-id={row.sources.length ? record.id : undefined}
       data-text-part={record.textPart ?? record.legacyPart} aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
       {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant</strong></div>{/if}
       {#if record.compaction}

@@ -409,6 +409,13 @@ internal fun DiscussionScreen(
                         controller.replyQuestion(prompt.str("questionId"), values = values)
                     }
                 }
+                else if (run?.canResume == true && !state.busy && state.question.isEmpty() && state.permission.isEmpty()) key(state.endpoint, run.id) {
+                    ResumeComposer(run, state, currentDraft(), { controller.editDraft(it, commands = false) }) {
+                        controller.resumeFlow(run)
+                        focus.clearFocus()
+                        if (state.latest) forceJump++
+                    }
+                }
                 else if (run != null) Row(verticalAlignment = Alignment.CenterVertically) {
                     ReplyWatchAnchor(state, controller, animateWaves, Modifier.padding(start = 6.dp))
                     FlowRunStatus(run, state) { showStop = true }
@@ -596,6 +603,25 @@ private fun PendingBanner(draft: Draft, enabled: Boolean, recall: () -> Unit) {
         }
     }
     HorizontalDivider(Modifier.padding(horizontal = 10.dp), color = divider)
+}
+
+@Composable
+private fun ResumeComposer(run: FlowRun, state: MobileState, draft: Draft, edit: (String) -> Unit, resume: () -> Unit) {
+    val enabled = state.sessionReady && !state.restoring
+    val waitSeconds = deadlineSeconds(state.sendDeadline)
+    var confirm by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        TextField(draft.text, edit, Modifier.weight(1f), enabled = enabled, maxLines = 5, colors = fieldColors(),
+            label = { Text(if (waitSeconds > 0) "Resume in ${waitSeconds}s" else "Message ${run.agentName} to resume this run",
+                maxLines = 1, overflow = TextOverflow.Ellipsis) })
+        FilledIconButton(onClick = { if (state.uncertainSend) confirm = true else resume() },
+            enabled = enabled && waitSeconds == 0 && draft.text.isNotBlank() && draft.images.isEmpty(), shape = CompactShape,
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface,
+                contentColor = MaterialTheme.colorScheme.background),
+            modifier = Modifier.semantics { contentDescription = "Resume run" }) { VerticalArrow() }
+    }
+    if (confirm) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history. Sending now resumes this run.",
+        "Resume run", { confirm = false }) { confirm = false; resume() }
 }
 
 @Composable

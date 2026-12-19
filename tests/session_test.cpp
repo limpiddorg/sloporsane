@@ -1092,6 +1092,75 @@ TEST_F(SessionTest, FlowInstructionsRemainPrivateAcrossResumeAndAreNotInheritedB
     EXPECT_EQ(json(run->getMessages()), json(history));
 }
 
+TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtraMessage) {
+    prepareImplementationRepository();
+    const auto launch = configurationDirectory.string(); // A plain directory outside the repository.
+    const json agent{{"id", "build"}, {"name", "Build"}, {"icon", "book"}, {"color", "blue"}, {"mode", "slop"},
+        {"instructions", "Create a worktree for this change"}, {"criterion", "Build passes"}, {"onSuccess", "Report"},
+        {"onFailure", "Report blockers"}, {"notify", true}, {"notifySuccess", true}, {"notifyFailure", true},
+        {"scope", "task"}, {"policy", "all"}, {"minimum", 1}, {"rules", json::array()}};
+    const json definition{{"id", ""}, {"name", "Build flow"}, {"paused", false}, {"stages", json::array({json::array({agent})})}};
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call <= 2) {
+            EXPECT_TRUE(input.dump().contains("use workspace to enter it before calling worktree"));
+            auto result = submitImplementation({}, call);
+            result["output"][0]["name"] = call == 1 ? "workspace" : "worktree";
+            result["output"][0]["arguments"] = call == 1 ? json{{"path", directory.string()}}.dump() :
+                json{{"action", "create"}, {"name", "flow-test"}}.dump();
+            return result;
+        }
+        if (call == 3) return reply("blocked", R"({"success":false,"output":"Missing detail"})");
+        EXPECT_TRUE(input.dump().contains("Create a worktree for this change"));
+        EXPECT_TRUE(input.dump().contains("Initial task"));
+        EXPECT_TRUE(input.dump().contains("Missing detail"));
+        EXPECT_EQ(input.back().at("content"), "Use the existing target");
+        return reply("fixed", R"({"success":true,"output":"Done"})");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", launch}, {"mode", "sane"}, {"kind", "web"}});
+        co_await receiveWebEvent(client);
+        co_await client.send({{"type", "flow.save"}, {"flow", definition}});
+        const auto saved = co_await receiveWebEvent(client);
+        co_await client.send({{"type", "flow.submit"}, {"flowId", saved.at("flowId")}, {"request", "Initial task"}});
+        auto run = (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
+        while (run.at("status") == "running") {
+            while ((co_await receiveEvent(client)).at("type") != "sessions.changed") {}
+            co_await client.send({{"type", "flow.list"}});
+            run = (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
+        }
+        EXPECT_EQ(run.at("canResume"), true) << run.dump();
+        const auto sessionId = run.at("sessionId");
+        co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
+        const auto attached = co_await receiveWebEvent(client);
+        const auto workspace = attached.at("info").at("workspace").get<std::string>();
+        EXPECT_EQ(fs::path(workspace).filename(), "flow-test");
+        EXPECT_EQ(attached.at("info").at("configuration_workspace"), launch);
+        json resume{{"type", "flow.resume"}, {"requestId", "resume"}, {"runId", run.at("id")}, {"sessionId", sessionId},
+            {"text", " "}, {"mode", "sane"}, {"model", "override"}};
+        co_await client.send(resume);
+        EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
+        resume["text"] = "Use the existing target";
+        co_await client.send(resume);
+        auto event = co_await receiveWebEvent(client);
+        if (event.at("type") == "execution.preparing") event = co_await receiveWebEvent(client);
+        EXPECT_EQ(event.at("type"), "message.accepted") << event.dump();
+        EXPECT_EQ(event.at("session").at("id"), sessionId);
+        EXPECT_EQ(event.at("info").at("workspace"), workspace);
+        while ((co_await receiveWebEvent(client)).at("type") != "execution.completed") {}
+        co_await client.send({{"type", "flow.list"}});
+        const auto runs = (co_await receiveWebEvent(client)).at("state").at("runs");
+        EXPECT_EQ(runs.size(), 1);
+        EXPECT_EQ(runs[0]["id"], run.at("id"));
+        EXPECT_EQ(runs[0]["anchor"], run.at("anchor"));
+        EXPECT_EQ(runs[0]["status"], "success");
+        EXPECT_EQ(runs[0]["output"], "Done");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    EXPECT_EQ(provider->inputs.size(), 4);
+    EXPECT_NE(provider->model, "override");
+}
+
 TEST_F(SessionTest, LiveFlowForkCopiesOnlyCompleteBatchesWithoutManualApprovals) {
     SessionRegistry registry(directory / "sessions", factory());
     auto run = registry.create(info(), "Private flow instructions");

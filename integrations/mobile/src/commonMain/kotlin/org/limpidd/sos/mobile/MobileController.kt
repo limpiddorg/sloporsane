@@ -356,6 +356,18 @@ internal class MobileController(
     fun pauseFlow(flowId: String, paused: Boolean) = flowRequest("flow.pause", "flowId" to flowId, "paused" to paused)
     fun readFlow(runId: String) = flowRequest("flow.read", "runId" to runId)
 
+    // Unlike dashboard requests, a resume is acknowledged by message.accepted.
+    fun resumeFlow(run: FlowRun) = task {
+        val attached = s.flowRun ?: return@task
+        if (!attached.canResume || attached.id != run.id || attached.sessionId != run.sessionId ||
+            !s.sessionReady || s.restoring || s.busy || s.sendDeadline?.hasNotPassedNow() == true) return@task
+        val draft = s.draft
+        if (draft.text.isBlank() || draft.images.isNotEmpty()) return@task
+        sendTurn(draft, consumeDraft = true) { request ->
+            transmit(request, "flow.resume", arrayOf("runId" to run.id, "sessionId" to run.sessionId, "text" to draft.text))
+        }
+    }
+
     private fun flowRequest(kind: String, vararg fields: Pair<String, Any?>, onSuccess: (String) -> Unit = {}) {
         val source = connection ?: return
         if (!s.agentFlows) return
@@ -1069,11 +1081,26 @@ internal class MobileController(
     private suspend fun sendDraft(draft: Draft, consumeDraft: Boolean = false, plan: Boolean = false) {
         require(s.canCompose && !s.busy) { "Wait for the current work to finish." }
         val fields = messageFields(draft)
+        sendTurn(draft.takeUnless { plan }, consumeDraft) { request ->
+            fields += "mode" to if (plan) "sane" else s.mode
+            if (plan) fields += "implementation_request" to true
+            else if (!s.implementationView) fields += "retractable" to true
+            if (!plan) runCatching { storage.push?.prepare(ReplyTarget(s.endpoint, s.sessionId)) }.getOrNull()?.let {
+                fields += "replyPush" to it
+                sentReference = it.str("reference")
+                observeReplies()
+            }
+            transmit(request, "message.send", fields.toTypedArray())
+        }
+    }
+
+    private suspend fun sendTurn(draft: Draft?, consumeDraft: Boolean, send: suspend (String) -> Unit) {
         val request = requestId()
         sendId = request
+        sentReference = ""
         didRecap = false
         idleSince = TimeSource.Monotonic.markNow()
-        update { it.copy(work = Work.SENDING, unconfirmed = draft.takeUnless { plan }, uncertainSend = false,
+        update { it.copy(work = Work.SENDING, unconfirmed = draft, uncertainSend = false,
             turnRequestId = request, retractable = null,
             draft = if (consumeDraft) Draft() else it.draft, failure = "", retry = emptyRecord,
             groupDetails = emptyMap(), itemDetails = emptyMap(), decisions = emptyMap(), detailsEpoch = it.detailsEpoch + 1,
@@ -1081,16 +1108,7 @@ internal class MobileController(
         try {
             if (!s.latest) loadPage("latest", clean = true)
             if (sendId != request) return
-            fields += "mode" to if (plan) "sane" else s.mode
-            if (plan) fields += "implementation_request" to true
-            else if (!s.implementationView) fields += "retractable" to true
-            sentReference = ""
-            if (!plan) runCatching { storage.push?.prepare(ReplyTarget(s.endpoint, s.sessionId)) }.getOrNull()?.let {
-                fields += "replyPush" to it
-                sentReference = it.str("reference")
-                observeReplies()
-            }
-            transmit(request, "message.send", fields.toTypedArray())
+            send(request)
         } catch (e: Exception) {
             if (sendId == request) {
                 restoreUnconfirmed(disconnected = e is ConnectionFailure)

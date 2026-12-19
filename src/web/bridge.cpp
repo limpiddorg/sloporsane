@@ -412,7 +412,7 @@ void BrowserIntegration::request(Json value) {
         throw std::invalid_argument("Invalid browser request");
     if (!config.managedSocket.empty() && kind == "auth.start" && value.value("method", "") == "browser")
         throw std::invalid_argument("Use device authorization for a portal daemon");
-    if (kind == "message.send") {
+    if (kind == "message.send" || kind == "flow.resume") {
         if (remote) value.erase("workspace");
         else if (!session) value["workspace"] = workspace.empty() ? config.workspace : workspace;
         executionRequest = id;
