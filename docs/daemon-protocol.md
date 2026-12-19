@@ -612,6 +612,10 @@ clients expose flow management. The TUI has no flow editor or dashboard.
 Runs use the normal Discussion journals, live attachment, questions,
 permission requests and cancellation on all integrations. A flow belongs to
 the connection's launch workspace, never to a path supplied in a flow request.
+Each agent starts there, but may move its own session. A worktree request in
+the task or configured role authorizes using `workspace` first to enter the
+clearly identified target repository. Neither this move nor creating a worktree
+changes the flow's launch workspace or moves other agents.
 
 | Request | Fields |
 | --- | --- |
@@ -620,8 +624,19 @@ the connection's launch workspace, never to a path supplied in a flow request.
 | `flow.submit` | `flowId`, `request` (nonempty text) |
 | `flow.pause` | `flowId`, `paused` (hold new launches, not already accepted turns) |
 | `flow.read` | `runId` (acknowledge a result notification) |
+| `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
 
-Replies are `flow.state` with the request ID, `flowId`, `flowRevision` and
+`flow.resume` uses the ordinary turn acknowledgement (`message.accepted`) and
+execution events, not `flow.state`. Only the original session can resume, and
+only when the daemon reports `canResume: true`: an unpaused flow with a
+`failure` verdict neither consumed by a child nor waiting in any trigger queue.
+Clients treat an absent flag as false. The daemon checks again before starting
+the turn. The run returns to `running` with the same task, session, work anchor,
+parents, history, workspace, role, mode and model. The follow-up is literal user
+text. A new verdict replaces the previous output and routes normally; prior
+messages remain in history. Forks, successes and technical errors cannot resume.
+
+Other replies are `flow.state` with the request ID, `flowId`, `flowRevision` and
 `state: {flows, tasks, runs, queues}`. For large replies, `flow.chunk` frames
 carry the state JSON as `data` with consecutive zero-based `partIndex` values
 and the same request ID; the final `flow.state` supplies `parts` instead of

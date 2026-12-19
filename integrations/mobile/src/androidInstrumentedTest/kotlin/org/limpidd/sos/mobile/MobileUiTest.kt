@@ -537,18 +537,27 @@ class MobileUiTest {
         compose.onNodeWithText("Failure").assertIsDisplayed()
         compose.onNodeWithText("Implemented.").assertIsDisplayed()
         compose.onNodeWithText("Tests failed.").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
         compose.onNodeWithText("Triggers").performClick()
         compose.onNodeWithText("Triggered by").assertIsDisplayed()
         compose.onNodeWithText("Triggered").assertIsDisplayed()
         compose.onNodeWithText("Handoff #1 · queued").assertIsNotEnabled()
         compose.onNodeWithText("Implement #1 · success").performClick()
 
-        showDiscussion(complete.copy(session = obj("id" to "fork")))
+        val failed = complete.copy(flowState = complete.flowState.copy(runs = listOf(source, done.copy(canResume = true))))
+        showDiscussion(failed.copy(session = obj("id" to "fork")))
+        compose.onNodeWithContentDescription("Resume run").assertDoesNotExist()
         compose.onNodeWithText("Implemented.").assertIsDisplayed()
         compose.onNodeWithText("Tests failed.").assertIsDisplayed()
         compose.onNodeWithText("Triggers").assertDoesNotExist()
         compose.onNodeWithContentDescription("Fork to chat").assertDoesNotExist()
         compose.onNode(hasSetTextAction()).assertIsDisplayed()
+
+        showDiscussion(failed)
+        compose.onNodeWithText("Message Tests to resume this run").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Resume run").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextInput("Retry with the fix.")
+        compose.onNodeWithContentDescription("Resume run").assertIsEnabled()
     }
 
     @Test

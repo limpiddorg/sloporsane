@@ -1433,7 +1433,15 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (session && !session->getInfo().discussionId.empty() &&
         (request.saneRequest || (request.messageMode && *request.messageMode != ExecutionMode::SANE)))
         throw std::logic_error("Implement accepts ordinary Sane messages only");
-    if (session) selectSender(request);
+    const bool resumingFlow = !request.flowRunId.empty();
+    if (resumingFlow) {
+        if (!peer || !session || request.sessionId != session->getInfo().id || !session->getInfo().activeImplementationId.empty())
+            throw std::logic_error("Open the original flow session before resuming");
+        const auto settings = registry.flows().resumeSettings(peer->launchWorkspace.string(), request.flowRunId, request.sessionId);
+        providerConnection.restoreSelection(settings.selection);
+        selectSender(request);
+        selectedMode = settings.mode;
+    } else if (session) selectSender(request);
     auto loadedSkills = loadSkills(request);
     if (!request.model.empty()) providerConnection.setModel(request.model);
     if (request.reasoning) providerConnection.setReasoning(*request.reasoning);
@@ -1489,12 +1497,26 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         !request.implementationRequest && session->getInfo().discussionId.empty() && request.queuedRoot.empty();
     const auto deadline = grace ? std::chrono::steady_clock::now() + std::chrono::seconds(5) : std::chrono::steady_clock::time_point{};
     const auto previous = session->getInfo();
-    const auto turn = session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
-        request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING,
-        flowRunId.empty() ? registry.recoveryEpoch() : std::string{}, deadline, std::exchange(flowPrompt, {}));
+    if (resumingFlow) {
+        // Recheck after asynchronous preparation, before any worker can run.
+        if (!peer) throw std::logic_error("Flow session disconnected");
+        flowWorkspace = peer->launchWorkspace.string();
+        registry.flows().resume(flowWorkspace, request.flowRunId, request.sessionId);
+        flowRunId = request.flowRunId;
+        flowPrompt = request.text;
+    }
+    Session::SentTurn turn;
+    try {
+        turn = session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
+            request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING,
+            flowRunId.empty() ? registry.recoveryEpoch() : std::string{}, deadline, std::exchange(flowPrompt, {}));
+    } catch (const std::exception& error) {
+        if (resumingFlow) finishFlowTurn(error.what());
+        throw;
+    }
     if (grace) retraction = Retraction{request.remoteSource, deadline, previous, turn};
     if (!flowRunId.empty()) {
-        registry.flows().setAnchor(flowRunId, turn.userId);
+        if (!resumingFlow) registry.flows().setAnchor(flowRunId, turn.userId);
         registry.publishFlows();
     }
     // A queued message already reserved its window at submission, not at automatic dispatch.

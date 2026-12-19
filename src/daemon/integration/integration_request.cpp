@@ -8,6 +8,16 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.flowDefinition = json.at("flow");
     } else if (request.type == "flow.read") {
         json.at("runId").get_to(request.flowRunId);
+    } else if (request.type == "flow.resume") {
+        // Use the ordinary send path (including cancellation and cooldown), but
+        // never accept client overrides for a flow's workspace, model or mode.
+        json.at("runId").get_to(request.flowRunId);
+        json.at("sessionId").get_to(request.sessionId);
+        json.at("text").get_to(request.text);
+        if (request.flowRunId.empty()) throw std::invalid_argument("Missing flow run ID");
+        request.type = "message.send";
+        request.model.clear();
+        request.interpretCommands = false;
     } else if (request.type == "flow.submit" || request.type == "flow.pause") {
         json.at("flowId").get_to(request.flowId);
         if (request.type == "flow.submit") json.at("request").get_to(request.text);

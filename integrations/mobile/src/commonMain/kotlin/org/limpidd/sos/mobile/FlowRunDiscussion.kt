@@ -36,10 +36,11 @@ internal fun MobileState.runDiscussion(rows: List<TimelineRow>): FlowRunDiscussi
     }
     val byId = runs.associateBy { it.id }
     val request = flowState.tasks.find { it.id == source.taskId }?.request
-    // Only decorate a result actually present in this turn. A fork taken while the
-    // agent was working must never acquire its later answer or relabel a chat reply.
-    val turn = messages.indexOfFirst { it.key == source.anchor } + 1
-    val reply = messages.asSequence().drop(turn).takeWhile { it.record.str("role") != "user" }
+    // Resuming adds a turn without moving the work anchor. In a fork, later
+    // turns can be ordinary chat and must not inherit the run's verdict.
+    val turn = if (attached != null) messages.indexOfLast { it.record.str("role") == "user" }
+        else messages.indexOfFirst { it.key == source.anchor }
+    val reply = messages.asSequence().drop(turn + 1).takeWhile { it.record.str("role") != "user" }
         .lastOrNull { it.record.str("role") == "assistant" && !it.checkpoint && !it.record.flag("recap") }
     return FlowRunDiscussion(source, attached != null, request, source.parents.mapNotNull(byId::get),
         if (attached != null) runs.filter { source.id in it.parents } else emptyList(),

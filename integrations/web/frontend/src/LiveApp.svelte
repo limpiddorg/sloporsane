@@ -702,13 +702,14 @@
     error = '';
     // The daemon processes a session switch after the send, preserving the running turn.
     // Keep their locks independent so either acknowledgement releases only its own lock.
-    if (type === 'message.send') sending = true;
+    const message = type === 'message.send' || type === 'flow.resume';
+    if (message) sending = true;
     else busy = true;
     connection.clearError();
     try { return await connection.request(type, fields); }
     catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
     finally {
-      if (type === 'message.send') sending = false;
+      if (message) sending = false;
       else busy = false;
     }
   }
@@ -784,6 +785,14 @@
     }
     if (!ready || readingFiles || frozenDiscussion || archived) return;
     const source = composer, text = source.text, submitted = source.attachments;
+    if (run) {
+      if (!run.canResume || working || !text.trim() || blockSend()) return;
+      const { id: runId, sessionId } = run;
+      if (live.page.hasNewer && !await request('session.history', { sessionId, direction: 'latest' })) return;
+      const result = await request('flow.resume', { runId, sessionId, text });
+      if (result?.type === 'message.accepted' && source.text === text) source.text = '';
+      return;
+    }
     const command = source.literal ? {} : parseCommand(text, live.info);
     if (command.error) { error = command.error; return; }
     if (command.local) {
@@ -1475,6 +1484,15 @@
                   {#snippet actions()}<Button variant="ghost" disabled={!ready} onclick={cancel}>Cancel execution</Button>{/snippet}
                 </StatusBox>
               {/if}
+              {#if run.canResume && !working && !live.question && !live.permission}
+                <form class="chat-composer run-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
+                  <textarea rows="2" aria-label="Resume message" placeholder={`Message ${run.agentName} to resume this run`}
+                    bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
+                  {@render sendTimer()}
+                  <button type="submit" class="icon-control send-control" aria-label="Resume run" title="Resume run (Enter) · New line (Shift+Enter)"
+                    disabled={!canSend} aria-disabled={!!sendWait || !canSend}><Icon name="arrowUp" size="lg" /></button>
+                </form>
+              {/if}
             </div>
           {:else if !frozenDiscussion && !archived}
             <div class="composer-host chat-composer-host">
@@ -1649,5 +1667,6 @@
   .web-version { position: absolute; top: var(--space-3); right: var(--space-4); color: var(--color-text-secondary); font-size: var(--text-control); pointer-events: none; }
    .composer-notices { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); margin-bottom: var(--space-2); }
   .composer-notices:not(:has(:global(*))) { display: none; }
+  .run-composer { display: flex; align-items: center; gap: var(--space-2); --composer-min-height: var(--control-height); }
   @media (max-width: 700px) { .composer-notices { padding-inline: var(--space-3); } }
 </style>

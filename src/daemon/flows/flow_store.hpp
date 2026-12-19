@@ -32,6 +32,9 @@ public:
     // Persist the session binding before starting any tools. Only queued runs are dispatchable.
     std::vector<FlowLaunch> ready(const std::string& workspace) const;
     void start(const std::string& runId, const std::string& sessionId);
+    struct ResumeSettings { ExecutionMode mode; ProviderSelection selection; };
+    ResumeSettings resumeSettings(const std::string& workspace, const std::string& runId, const std::string& sessionId) const;
+    void resume(const std::string& workspace, const std::string& runId, const std::string& sessionId);
     void setAnchor(const std::string& runId, const std::string& userId);
     // nullopt denotes an execution error, not a negative verdict from the agent.
     void finish(const std::string& runId, std::optional<bool> success, const std::string& output);

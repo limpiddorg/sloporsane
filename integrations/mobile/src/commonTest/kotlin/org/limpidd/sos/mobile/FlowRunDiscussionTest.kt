@@ -28,6 +28,22 @@ class FlowRunDiscussionTest {
     }
 
     @Test
+    fun resumedVerdictFollowsTheLatestUserMessageOnlyInTheRun() {
+        val followUp = textRecord("followup", "user", "Try again.")
+        val result = textRecord("retry", "assistant", """{"success":true,"output":"Done."}""")
+        val resumed = state.copy(flowState = state.flowState.copy(runs = listOf(review, tests,
+            handoff.copy(status = "success", output = "Done."))))
+        val rows = project(listOf(work, reply, followUp, result))
+        val discussion = assertNotNull(resumed.runDiscussion(rows))
+        assertEquals("work", discussion.source.anchor)
+        assertEquals(listOf(review, tests), discussion.inputs)
+        assertEquals("retry:0", discussion.resultKey)
+        assertEquals("retry:0", resumed.runDiscussion(project(listOf(followUp, result)))?.resultKey)
+        assertNull(state.runDiscussion(project(listOf(work, reply, followUp)))?.resultKey)
+        assertNull(resumed.copy(session = obj("id" to "fork")).runDiscussion(rows)?.resultKey)
+    }
+
+    @Test
     fun forksRetainEvidenceButNeverControlsOrRepliesAfterTheFork() {
         val fork = state.copy(session = obj("id" to "fork"))
         assertNull(fork.flowRun)
