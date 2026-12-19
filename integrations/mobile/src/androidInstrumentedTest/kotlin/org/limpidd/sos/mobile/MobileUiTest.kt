@@ -192,6 +192,26 @@ class MobileUiTest {
     }
 
     @Test
+    fun cancelAfterConversationDeletionKeepsTheWorktrees() {
+        val plan = obj("targets" to listOf(obj("path" to "/repo/test", "dirty" to true)), "requiresLoss" to true)
+        var cancelled = false
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    DeletionSheet(plan, emptyRecord, false, { cancelled = true }, sessionDeleted = true) { _, _ ->
+                        error("Cancel must not confirm deletion")
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("The conversation was deleted. Cancel to keep its worktrees.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Confirm deletion").performScrollTo().performClick()
+        compose.onNodeWithText("Discard uncommitted changes?").assertExists()
+        compose.onNodeWithText("Cancel").performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(cancelled) }
+    }
+
+    @Test
     fun markdownLaysOutMathButKeepsCodeAndInvalidLatexLiteral() {
         compose.runOnIdle {
             compose.activity.setContent {

@@ -3,6 +3,7 @@
 #include "../transport/await_future.hpp"
 #include <algorithm>
 #include <asio/co_spawn.hpp>
+#include <ranges>
 
 namespace {
 using nlohmann::json;
@@ -18,6 +19,28 @@ struct Reservation {
     bool transferred = false;
     ~Reservation() { if (!transferred) for (const auto& path : paths) registry.endWorktreeDeletion(path); }
 };
+}
+
+json Integration::deletedSession(const IntegrationRequest& request, const SessionInfo& deleted) {
+    json reply{{"type", "session.deleted"}, {"requestId", request.requestId}, {"sessionId", deleted.id}};
+    if (!peer || viewingArchive || (session && !session->getInfo().discussionId.empty())) return reply;
+
+    // Managed worktrees share a storage directory per repository. Keep one
+    // confirmation per Primary, even when the user has since switched projects.
+    std::map<fs::path, IntegrationPeer::Cleanup> groups;
+    for (const auto& [path, identity] : deleted.createdWorktrees) {
+        if (!identity.empty() && AgentWorktree::identity(path) == identity)
+            groups[fs::path(path).parent_path()].emplace(path, identity);
+    }
+    for (auto& [directory, group] : groups) {
+        const auto token = std::to_string(++peer->cleanupSequence);
+        std::vector<std::string> paths;
+        for (const auto& [path, identity] : group) paths.push_back(path);
+        peer->worktreeCleanups.emplace(token, std::move(group));
+        reply["createdWorktrees"].push_back({{"cleanup", token}, {"paths", paths}});
+    }
+    if (!groups.empty() && peer->mode != ExecutionMode::SLOP) reply["requiresSlop"] = true;
+    return reply;
 }
 
 asio::awaitable<void> Integration::collectImpact(json& plan, const std::vector<std::string>& paths) const {
@@ -51,9 +74,22 @@ asio::awaitable<json> Integration::manageDeletion(IntegrationRequest request, st
     if (!sender || sender->mode != ExecutionMode::SLOP || viewingArchive) throw std::logic_error("Delete worktrees in Slop, not Sane");
     const auto& paths = request.worktreePaths;
     const auto source = currentWorkspace();
-    auto inspect = std::async(std::launch::async, [source, paths] { return AgentWorktree(source).deletionPlan(paths); });
+    auto repository = source;
+    if (!request.worktreeCleanup.empty()) {
+        const auto& group = sender->cleanup(request.worktreeCleanup);
+        if (!std::ranges::equal(paths, std::views::keys(group)))
+            throw std::invalid_argument("Worktrees do not match the deleted session");
+        repository = group.begin()->first;
+    }
+    auto inspect = std::async(std::launch::async, [repository, paths] { return AgentWorktree(repository).deletionPlan(paths); });
     co_await awaitFuture(inspect);
     auto plan = inspect.get();
+    if (!request.worktreeCleanup.empty()) {
+        const auto& group = sender->cleanup(request.worktreeCleanup);
+        for (const auto& target : plan.at("targets"))
+            if (group.at(target.at("path").get<std::string>()) != target.at("identity").get<std::string>())
+                throw std::logic_error("A worktree was replaced. No worktrees were deleted.");
+    }
     co_await collectImpact(plan, paths);
     if (closing || sender->owner.lock().get() != this || currentWorkspace() != source || sender->mode != ExecutionMode::SLOP || viewingArchive)
         throw std::logic_error("Conversation changed. Review the selection again.");
@@ -168,6 +204,7 @@ asio::awaitable<json> Integration::manageDeletion(IntegrationRequest request, st
             owner->events->push(WorktreeReply{sender, std::move(result)});
         });
     reservation.transferred = true;
+    sender->worktreeCleanups.erase(request.worktreeCleanup);
     co_return nullptr;
 }
 

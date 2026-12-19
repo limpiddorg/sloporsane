@@ -20,10 +20,11 @@ class DeleteScreen(DialogScreen):
     DeleteScreen Button.selected-action { background: $depth-md !important; color: $foreground !important; }
     """
 
-    def __init__(self, kind, *lines):
+    def __init__(self, kind, *lines, action_label='Delete'):
         super().__init__()
         self.kind = kind
         self.lines = lines
+        self.action_label = action_label
         self.selected_action = "cancel"
 
     def compose(self):
@@ -33,7 +34,7 @@ class DeleteScreen(DialogScreen):
                 yield line if isinstance(line, (Checkbox, Static)) else Static(line, markup=False)
             with Horizontal(id=f"{self.kind}-delete-actions"):
                 yield Button("Cancel", id=f"{self.kind}-delete-cancel", classes="selected-action")
-                yield Button("Validate" if self.kind == "worktree" else "Delete", id=f"{self.kind}-delete-validate")
+                yield Button(self.action_label, id=f"{self.kind}-delete-validate")
             yield Static("←/→ Action · Enter Confirm · Esc Cancel", classes="popup-status")
 
     def action_select_action(self, action):
@@ -68,7 +69,7 @@ class WorktreeDeleteScreen(DeleteScreen):
         for line, paths, prefix, suffix in self.size_lines:
             line.update(prefix + size(paths) + suffix)
 
-    def __init__(self, plan, size, warning, delete_sessions=False):
+    def __init__(self, plan, size, warning, delete_sessions=False, *, cleanup=False):
         self.size_lines = []
         self.delete_sessions = delete_sessions
         self.toggle = None
@@ -80,6 +81,8 @@ class WorktreeDeleteScreen(DeleteScreen):
         def conversation(item):
             return Text.assemble((item['title'], MISC_MD), ('  Current' if item['current'] else '', TITLE_MD))
         lines = []
+        if cleanup:
+            lines.append('Session deleted. Cancel keeps the worktrees created by the session.')
         if warning:
             self.heading = 'Confirm permanent deletion'
             dirty = [item for item in targets if item['dirty']]
@@ -112,7 +115,7 @@ class WorktreeDeleteScreen(DeleteScreen):
         lines.extend(map(conversation, removing))
         if any(c['running'] for c in plan['conversations']):
             lines.append(Text('Running tasks in affected conversations will be stopped.', TITLE_MD))
-        super().__init__('worktree', *lines)
+        super().__init__('worktree', *lines, action_label='Validate')
 
     def action_toggle_sessions(self):
         if self.toggle is not None:

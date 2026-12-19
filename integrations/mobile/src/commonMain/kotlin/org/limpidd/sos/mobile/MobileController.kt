@@ -1021,7 +1021,13 @@ internal class MobileController(
         }
     }
 
-    fun setMode(mode: String) = task { if (!s.implementationView && s.sessionReady) ask("mode.set", "mode" to mode) }
+    fun setMode(mode: String) = task { if (!s.implementationView && s.sessionReady) awaitMode(mode) }
+
+    suspend fun awaitMode(mode: String) {
+        check(!s.implementationView && s.sessionReady) { "Mode change unavailable." }
+        val result = ask("mode.set", "mode" to mode)
+        check(result.kind == "mode.updated" && result.str("mode") == mode && s.mode == mode) { "Mode change was not confirmed." }
+    }
 
     fun summarize(recap: Boolean) = task {
         require(s.canCompose && !s.busy && s.sessionId.isNotBlank()) { "Open an idle conversation first." }
@@ -1234,13 +1240,15 @@ internal class MobileController(
         } finally { update { it.copy(historyBusy = false) } }
     }
 
-    suspend fun deleteSession(endpoint: String, id: String) {
+    suspend fun deleteSession(endpoint: String, id: String): Record {
         val source = connection
         check(source != null && s.endpoint == endpoint && !s.historyBusy && id.isNotBlank()) { "Conversation unavailable. Try again." }
         if (s.discussionId == id) resetSession()
         check(connection === source) { "Daemon changed. Try again." }
-        ask("session.delete", "sessionId" to id, "stopRunning" to true)
+        val result = ask("session.delete", "sessionId" to id, "stopRunning" to true)
+        check(result.kind == "session.deleted" && result.str("sessionId") == id) { "Conversation deletion was not confirmed." }
         forgetConversation(endpoint, id)
+        return result
     }
 
     suspend fun loadPage(direction: String, anchor: String? = null, clean: Boolean = false) {

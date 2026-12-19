@@ -1840,6 +1840,25 @@ detached execution and wait for it to finish saving before deletion. Another
 attached client still prevents deletion. A failed deletion does not automatically
 reattach the session.
 
+After explicit deletion, `session.deleted` can also include `createdWorktrees`,
+one group per repository, for example:
+
+```json
+{"type":"session.deleted","requestId":"delete-1","sessionId":"32-character-hex-id","requiresSlop":true,"createdWorktrees":[{"cleanup":"1","paths":["/absolute/path/to/checkout"]}]}
+```
+
+Only successful SOS creations are recorded in private session metadata. Visits,
+inherited workspaces and historical tool results do not confer ownership. Missing
+or replaced checkouts are omitted. No offer is made in an Implement-only view.
+`requiresSlop: true` means the peer is in Sane (including after `session.new`):
+ask before switching via `mode.set` and wait for `mode.updated` before previewing.
+Process groups sequentially, since a connection has one active worktree preview.
+Pass the group's connection-local `cleanup` token to `worktree.preview`,
+`worktree.sizes` (including scan continuations) and `worktree.remove`. Repeat the
+exact `paths` on preview and remove. These requests operate on the offered group
+without switching repositories. Normal worktree validation, loss confirmation
+and impact handling still apply. Dismissing an offer sends no removal request.
+
 Attach to an existing session, cancelling and saving an active principal if needed:
 
 A Discussion with an active Implement branch resumes directly into that branch.

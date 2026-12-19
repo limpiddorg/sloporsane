@@ -328,6 +328,7 @@ void SessionJournal::storeInfo(const SessionInfo& info) {
     Json data = info;
     // Visit history belongs to local storage, not to session.list or attach frames.
     if (!info.workspaceVisits.empty()) data["workspace_visits"] = info.workspaceVisits;
+    if (!info.createdWorktrees.empty()) data["created_worktrees"] = info.createdWorktrees;
     if (const auto& recovery = info.recovery)
         data["recovery"] = {{"epoch", recovery->epoch}, {"turn", recovery->turn},
             {"construction", recovery->construction}, {"waiting", recovery->waiting}};
@@ -364,6 +365,7 @@ std::optional<SessionInfo> SessionJournal::info() const {
     if (!statement.step()) return std::nullopt;
     const auto data = Json::parse(statement.text(0));
     auto info = data.get<SessionInfo>();
+    if (data.contains("created_worktrees")) data.at("created_worktrees").get_to(info.createdWorktrees);
     if (const auto it = data.find("recovery"); it != data.end())
         info.recovery = TurnRecovery{it->at("epoch"), it->at("turn"), it->at("construction"), it->at("waiting")};
     return info;

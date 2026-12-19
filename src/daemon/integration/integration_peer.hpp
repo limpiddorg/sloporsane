@@ -7,6 +7,7 @@
 #include <asio/steady_timer.hpp>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <stdexcept>
 
@@ -34,6 +35,14 @@ public:
     std::string kind = "unknown";
     std::string terminalSessionId;
     nlohmann::json worktreePreview;
+    using Cleanup = std::map<std::string, std::string>; // Offered paths and their creation identities.
+    std::map<std::string, Cleanup> worktreeCleanups;
+    std::uint64_t cleanupSequence = 0;
+    const Cleanup& cleanup(const std::string& token) const {
+        const auto group = worktreeCleanups.find(token);
+        if (group == worktreeCleanups.end()) throw std::logic_error("Worktree cleanup expired. Reopen worktrees.");
+        return group->second;
+    }
     std::uint64_t previewSequence = 0;
     std::shared_ptr<WorktreeSizeScan> sizeScan;
     std::uint64_t sizeSequence = 0;

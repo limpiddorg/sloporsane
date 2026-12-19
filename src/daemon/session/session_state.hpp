@@ -54,6 +54,8 @@ struct SessionInfo {
     std::filesystem::path configurationWorkspace;
     std::optional<TurnRecovery> recovery;
     std::map<std::string, std::uint64_t> workspaceVisits;
+    // Private journal metadata. A visit (including a fork) never implies creation.
+    std::map<std::string, std::string> createdWorktrees;
     std::vector<std::string> tags;
     // An explicit unpin must win over legacy pins imported from another device.
     std::optional<bool> pinned;

@@ -533,8 +533,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
                 }
             }
         }
-        registry.deleteSession(request.sessionId);
-        co_return json{{"type", "session.deleted"}, {"requestId", request.requestId}, {"sessionId", request.sessionId}};
+        co_return deletedSession(request, registry.deleteSession(request.sessionId));
     }
     if (request.type == "session.unwatch") {
         peer->watchSessions = false;

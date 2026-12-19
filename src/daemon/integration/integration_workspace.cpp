@@ -72,6 +72,7 @@ struct WorktreeSizeScan {
         bool olderThan(std::chrono::steady_clock::time_point cutoff) const { return ready() && job.get().finished < cutoff; }
     };
     std::string id;
+    std::string cleanup;
     fs::path source;
     std::map<std::string, Measurement> folders;
     std::size_t completed = 0;
@@ -122,18 +123,26 @@ private:
 };
 
 asio::awaitable<json> measure(asio::io_context& io, fs::path source, std::shared_ptr<IntegrationPeer> client,
-                              bool progressive, std::string cursor) {
+                              bool progressive, std::string cursor, std::string cleanup) {
     auto scan = client->sizeScan;
     if (cursor.empty()) {
         const auto sequence = ++client->sizeSequence;
-        auto listing = std::async(std::launch::async, [source] { return AgentWorktree(source).list(); });
-        co_await awaitFuture(listing);
+        auto entries = json::array();
+        if (cleanup.empty()) {
+            auto listing = std::async(std::launch::async, [source] { return AgentWorktree(source).list(); });
+            co_await awaitFuture(listing);
+            entries = listing.get();
+        } else {
+            for (const auto& [path, identity] : client->cleanup(cleanup))
+                if (AgentWorktree::identity(path) == identity) entries.push_back({{"path", path}});
+        }
         scan = std::make_shared<WorktreeSizeScan>();
+        scan->cleanup = cleanup;
         scan->source = source;
         scan->id = std::to_string(sequence);
-        asio::use_service<DiskMeasurements>(io).start(*scan, listing.get());
+        asio::use_service<DiskMeasurements>(io).start(*scan, entries);
         if (progressive && client->sizeSequence == sequence) client->sizeScan = scan;
-    } else if (!scan || scan->source != source || scan->id != cursor) {
+    } else if (!scan || scan->source != source || scan->id != cursor || scan->cleanup != cleanup) {
         throw std::logic_error("Worktree size scan expired. Reopen worktrees.");
     }
 
@@ -188,7 +197,7 @@ void Integration::readWorktrees(const IntegrationRequest& request) {
     if (sizes && peer->sizeRequests >= 8) throw std::logic_error("Too many pending size requests");
     if (!sizes && peer->readingWorktrees) throw std::logic_error("Worktree request already in progress");
     const auto source = currentWorkspace();
-    auto task = sizes ? measure(io, source, peer, request.progressiveSizes, request.sizeScan) :
+    auto task = sizes ? measure(io, source, peer, request.progressiveSizes, request.sizeScan, request.worktreeCleanup) :
         request.type == "worktree.list" ? listWorktrees(source) : manageDeletion(request, peer);
     if (sizes) ++peer->sizeRequests;
     else peer->readingWorktrees = true;
@@ -379,7 +388,8 @@ asio::awaitable<nlohmann::json> Integration::handleWorkspace(const WorkspaceRequ
                 if (peer) attachment = registry.claimAttachment(session->getInfo().id);
                 subscribe();
             }
-            co_await session->switchWorkspace(target, target);
+            const auto created = action == "create" ? AgentWorktree::identity(target) : std::string{};
+            co_await session->switchWorkspace(target, target, false, created);
             pendingWorkspace.clear();
             permissions->setExecutionRoot(target);
             result["configuration_workspace"] = session->getInfo().configurationDirectory().string();
