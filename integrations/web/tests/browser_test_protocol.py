@@ -994,9 +994,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(self.page.locator('.subsession .statistics')).to_have_css('font-size', '12px')
         await self.page.locator('#live-draft').fill('Keep this draft')
         history = self.page.get_by_role('region', name='Conversation history')
-        await self.page.get_by_role('button', name='Read', exact=True).click(trial=True)
-        # The Read button is now at the very bottom; keep it fully clickable without auto-scrolling.
-        await history.evaluate('el => el.scrollTop -= 15')
+        # Start just above the bottom, independent of how resizing scrolled the history.
+        await history.evaluate('el => el.scrollTop = el.scrollHeight - el.clientHeight - 15')
         await expect(self.page.get_by_role('button', name='Read', exact=True)).to_be_in_viewport(ratio=1)
         top = await history.evaluate('el => el.scrollTop')
         self.assertGreater(top, 0)
@@ -1573,6 +1572,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         select = dialog.get_by_role('button', name='sos/test', exact=False)
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Keep this draft')
+        await expect(workspace).to_be_enabled()
         await workspace.press('Enter')
         folders = page.get_by_role('dialog', name='Choose workspace')
         await expect(folders.get_by_role('button', name='README.md')).to_be_disabled()
@@ -2643,6 +2643,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_walkthrough_opens_inline_with_interactive_demo_and_linked_code(self):
         page = self.page
         await self.emit({'type': 'execution.completed', 'info': {'workspace': '/projects/main'}})
+        await expect(page).to_have_title('Bash prompt test · SOS')
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('/walkthrough ')
         await draft.press('Escape')
@@ -3109,6 +3110,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_finish_requires_all_human_validations_and_is_absent_in_archives(self):
         await self.emit({'type': 'execution.completed'})
         page = self.page
+        await expect(page).to_have_title('Bash prompt test · SOS')
         self.implementation = {'revision': 1, 'status': 'waiting', 'review_step': 1, 'work_step': 2,
             'conclusion': 'The complete implementation recap.',
             'plan': {'steps': [{'title': title, 'objective': 'Read the result.', 'substeps': []}
