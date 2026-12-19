@@ -1,3 +1,132 @@
+Slop or Sane Community License
+Version 1.0
+
+Copyright (c) 2026 Van Wynendaele Vincent & Darley Thomas
+All rights reserved.
+
+1. Definitions
+
+"Software" means Slop or Sane (SOS), including its source code, binaries,
+documentation and any modified versions or derivative works thereof, to the
+extent covered by this license.
+
+"Licensors" means the copyright holders identified above and their lawful
+successors and assigns.
+
+"Business" means any company, corporation, partnership, sole proprietorship
+or other entity engaged in a commercial or professional activity, regardless
+of its size, revenue, profitability or legal form.
+
+2. Individual License
+
+Subject to the terms of this license, the Licensors grant natural persons a
+worldwide, royalty-free, non-exclusive license for the duration of copyright
+to use, reproduce, study, modify and redistribute the Software on their own
+behalf, outside the scope of any business activity.
+
+This includes personal, educational, experimental and non-commercial
+development purposes.
+
+3. Business License
+
+No rights are granted under this license for use of the Software by or on
+behalf of a Business.
+
+Any such use requires a separate paid commercial license obtained in advance
+from the Licensors.
+
+The Business on whose behalf the Software is used must obtain and maintain
+a valid commercial license covering such use.
+
+This requirement applies regardless of whether:
+
+- The Software is used internally or externally;
+- The Software is used by employees, contractors, consultants or representatives;
+- The Software is modified or unmodified;
+- The Software is obtained directly or through a third party;
+- The Software is integrated into another product or service;
+- The Software is provided as a hosted or managed service;
+- The use directly or indirectly generates revenue.
+
+4. Modification and Redistribution
+
+Redistribution of the Software, in original or modified form, is permitted
+only under the terms of this license.
+
+All copies and substantial portions of the Software must retain the original
+copyright notices and the complete text of this license.
+
+Modified versions must clearly indicate that they have been modified.
+
+No recipient may remove, circumvent or impose terms that override the
+licensing requirements set out in this license.
+
+5. Output
+
+This license does not apply to code, documents, content or other output
+created through the use of the Software, except to the extent that such
+output incorporates protected portions of the Software itself.
+
+The Licensors claim no ownership of such output merely because it was
+created using the Software.
+
+6. Third-Party Components
+
+Third-party components distributed with the Software remain subject to
+their respective licenses.
+
+Nothing in this license restricts rights granted under those licenses.
+
+7. Reservation of Rights
+
+All rights not expressly granted under this license are reserved by the
+Licensors.
+
+The Licensors retain the right to offer the Software under alternative
+licensing terms, including commercial licenses.
+
+No trademark rights are granted under this license.
+
+8. Termination
+
+The rights granted under this license terminate automatically upon a
+material violation of its terms, to the extent permitted by applicable law.
+
+Upon termination, the recipient must cease all use, reproduction,
+modification and distribution of the Software under this license.
+
+9. Disclaimer of Warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT, TO THE MAXIMUM
+EXTENT PERMITTED BY APPLICABLE LAW.
+
+10. Limitation of Liability
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE LICENSORS SHALL NOT
+BE LIABLE FOR ANY DAMAGES ARISING OUT OF OR IN CONNECTION WITH THE SOFTWARE
+OR ITS USE, INCLUDING BUT NOT LIMITED TO LOSS OF DATA, LOSS OF PROFITS,
+BUSINESS INTERRUPTION, UNINTENDED MODIFICATIONS OR DELETION OF FILES, OR
+DAMAGES RESULTING FROM AUTOMATED OPERATIONS.
+
+11. Statutory Rights
+
+Nothing in this license restricts any rights or excludes any liability that
+cannot lawfully be restricted or excluded under applicable law.
+
+12. Commercial Licensing
+
+For commercial licensing inquiries, contact: licensing@limpidd.com
+
+------------------------------------------------------------------------
+Historical notice for material previously distributed under the MIT License
+------------------------------------------------------------------------
+
+The following notice applies only to material previously distributed under
+the MIT License. Those grants remain in effect. This notice does not offer
+new material under the MIT License.
+
 MIT License
 
 Copyright (c) 2026 sloporsane contributors
