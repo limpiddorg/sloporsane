@@ -391,6 +391,45 @@ TEST_F(AgentWorktreeTest, RemovesCleanWorktreeButKeepsItsBranch) {
     EXPECT_FALSE(git(repo, {"show-ref", "--verify", "refs/heads/sos/delete"}).empty());
 }
 
+TEST_F(AgentWorktreeTest, RemovesIgnoredReadOnlyCachesWithoutFollowingSymlinks) {
+    AgentWorktree manager(repo);
+    fs_tools::writeText(repo / ".git/info/exclude", "/cache/\n");
+    const auto outside = directory / "outside";
+    fs_tools::writeText(outside / "keep", "untouched\n");
+    fs::permissions(outside / "keep", fs::perms(0400));
+    fs::permissions(outside, fs::perms(0500));
+
+    const auto confirmed = manager.create("confirmed");
+    const auto legacy = manager.create("legacy");
+    const fs::path module = "cache/pkg/mod/example@v1";
+    for (const auto& target : {confirmed, legacy}) {
+        fs_tools::writeText(target / module / "src/main.go", "package main\n");
+        fs::create_directory_symlink(outside, target / module / "link");
+        fs::create_hard_link(outside / "keep", target / module / "linked-file");
+        fs::permissions(target / module / "src", fs::perms(0500));
+        fs::permissions(target / module, fs::perms(0500));
+    }
+
+    const auto plan = manager.deletionPlan({confirmed.string()}).at("targets").front();
+    EXPECT_FALSE(plan.at("dirty").get<bool>());
+    fs_tools::writeText(confirmed / "untracked", "unsaved");
+    EXPECT_THROW(manager.removeConfirmed(plan), std::logic_error);
+    EXPECT_THROW(manager.remove(confirmed, {}), std::runtime_error);
+    EXPECT_EQ(fs::status(confirmed / module).permissions(), fs::perms(0500));
+    EXPECT_EQ(fs::status(confirmed / module / "src").permissions(), fs::perms(0500));
+    fs::remove(confirmed / "untracked");
+
+    EXPECT_NO_THROW(manager.removeConfirmed(plan));
+    EXPECT_NO_THROW(manager.remove(legacy, {}));
+    EXPECT_FALSE(fs::exists(confirmed));
+    EXPECT_FALSE(fs::exists(legacy));
+    EXPECT_EQ(manager.list().size(), 1);
+    EXPECT_EQ(fs::status(outside).permissions(), fs::perms(0500));
+    fs::permissions(outside, fs::perms(0700));
+    EXPECT_EQ(fs::status(outside / "keep").permissions(), fs::perms(0400));
+    EXPECT_EQ(readBytes(outside / "keep"), "untouched\n");
+}
+
 TEST_F(AgentWorktreeTest, ReviewsWholeBatchAndKeepsBranchesAfterExplicitLoss) {
     AgentWorktree manager(repo);
     const auto first = manager.create("first");
