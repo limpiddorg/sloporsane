@@ -387,24 +387,19 @@ async def smoke(packaged=False, docker_image=None):
                     await page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
                     assert await history.evaluate('node => node.scrollTop') == 100
                     await page.evaluate("document.getElementById('scroll-probe').remove()")
-                    await history.evaluate('node => { node.scrollTop = 0; }')
+                    # Let each input reach the boundary. Setting scrollTop there first
+                    # can load a page before Home or the wheel lands on the next one.
                     await history.hover()
                     await page.mouse.wheel(0, -900)
                     await expect(page.get_by_text('Saved message 20', exact=True)).to_be_attached()
                     await expect(history).to_have_attribute('aria-busy', 'false')
                     for target in ('Saved message 10', 'Saved message 0'):
-                        await history.focus()
-                        # Exercise the keyboard boundary even when Chromium defers
-                        # or skips the native scroll animation after a page swap.
-                        await history.evaluate('node => { node.scrollTop = 0; }')
                         await history.press('Home')
                         await expect(page.get_by_text(target, exact=True)).to_be_attached()
                         await expect(history).to_have_attribute('aria-busy', 'false')
                     for target in ('Saved message 29', 'Saved message 39', 'Saved message 48'):
-                        # Stop Chromium's preceding Home animation before reversing direction.
                         await history.hover()
-                        await history.evaluate("node => node.scrollTo({top: node.scrollHeight, behavior: 'instant'})")
-                        await page.mouse.wheel(0, 900)
+                        await page.mouse.wheel(0, await history.evaluate('node => node.scrollHeight'))
                         await expect(page.get_by_text(target, exact=True)).to_be_attached()
                         await expect(history).to_have_attribute('aria-busy', 'false')
                     await history.evaluate('node => { node.scrollTop = node.scrollHeight; }')
