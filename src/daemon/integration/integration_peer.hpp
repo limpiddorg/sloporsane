@@ -43,6 +43,8 @@ public:
     bool joining = false;
     bool watchSessions = false;
     bool wantsSessionUpdates() const { return kind == "web" || watchSessions; }
+    bool wantsCodexQuota() const { return kind == "web" || isRemote(); }
+    std::optional<int> lastCodexRemaining;
     bool pingDue() const { return due; }
     std::weak_ptr<Integration> owner;
     asio::awaitable<std::optional<nlohmann::json>> receive() { return channel->receive(); }

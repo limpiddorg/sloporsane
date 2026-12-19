@@ -4,6 +4,8 @@
 #include <agent-runtime/providers/openai_provider.hpp>
 #include <agent-runtime/providers/openrouter_provider.hpp>
 #include <agent-runtime/providers/openai_oauth.hpp>
+#include <agent-runtime/providers/provider_http.hpp>
+#include <cmath>
 #include <openssl/rand.h>
 
 const char* customProviderApiTypeName(CustomProviderApiType type) {
@@ -41,9 +43,9 @@ void to_json(nlohmann::json& json, const ModelCatalogError& error) {
 }
 
 ProviderConnections::ProviderConnections(std::shared_ptr<AuthStore> auth, std::filesystem::path config,
-    OAuthStarter oauthStarter, ModelCatalog catalog, ApiKeyValidator keyValidator)
+    OAuthStarter oauthStarter, ModelCatalog catalog, ApiKeyValidator keyValidator, CodexUsageLoader codexUsage)
     : auth(std::move(auth)), config(std::move(config)), oauthStarter(std::move(oauthStarter)),
-      catalog(std::move(catalog)), keyValidator(std::move(keyValidator)) {
+      catalog(std::move(catalog)), keyValidator(std::move(keyValidator)), codexUsage(std::move(codexUsage)) {
     if (this->config != PathResolution::configFile()) {
         modelCache = this->config.parent_path() / "models";
         return;
@@ -52,6 +54,47 @@ ProviderConnections::ProviderConnections(std::shared_ptr<AuthStore> auth, std::f
     reasoningCache = PathResolution::reasoningCacheFile();
     try { reasoningLevels = mcp::JsonFile(reasoningCache).read().get<decltype(reasoningLevels)>(); }
     catch (const std::exception&) { /* A missing or unreadable cache does not prevent startup. */ }
+}
+
+static std::optional<int> loadCodexRemaining(std::shared_ptr<AuthStore> store, ProviderConnections::CodexUsageLoader load) {
+    try {
+        const auto authorization = OpenAIProviderAuth(store).authorize();
+        if (!authorization.codex) return {};
+        const auto usage = load ? load(authorization) :
+            getProviderJson("https://chatgpt.com/backend-api/wham/usage", authorization, {}, "Codex usage");
+        const auto& percent = usage.at("rate_limit").at("primary_window").at("used_percent");
+        if (!percent.is_number()) return {};
+        const double used = percent.get<double>();
+        if (used >= 0 && used <= 100) return static_cast<int>(std::round(100 - used));
+    } catch (const std::exception&) { /* Usage is optional, even when generation succeeds. */ }
+    return {};
+}
+
+CodexQuota ProviderConnections::codexQuota(const ProviderSelection& selection, bool afterTurn) {
+    if (selection.provider != "openai" || selection.model.empty()) return {};
+    std::lock_guard lock(modelMutex);
+    try {
+        const auto credential = auth->get("openai");
+        if (credential.kind != AuthKind::OAUTH) return {};
+        // All conversations share one account and one outstanding request. Never
+        // wait for the provider on the daemon thread or persist usage in history.
+        if (quotaAccount != credential.accountId) {
+            quotaRequested.reset();
+            quotaAccount = credential.accountId;
+        }
+        if (!quotaRequested) quota.remaining.reset();
+        if (quota.pending.valid()) {
+            if (quota.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return quota;
+            if (quotaRequested) quota.remaining = quota.pending.get();
+            quota.pending = {};
+        }
+        const auto now = std::chrono::steady_clock::now();
+        constexpr auto REFRESH_INTERVAL = std::chrono::minutes(1);
+        if (!afterTurn && quotaRequested && now - *quotaRequested < REFRESH_INTERVAL) return quota;
+        quotaRequested = now;
+        quota.pending = std::async(std::launch::async, loadCodexRemaining, auth, codexUsage).share();
+        return quota;
+    } catch (const std::exception&) { return {}; }
 }
 
 static std::string reasoningCacheKey(const ProviderSelection& selection, std::optional<AuthMethod> method) {
@@ -472,6 +515,9 @@ void ProviderConnections::saveCredential(const std::string& provider, const Prov
     if (!lock.owns_lock()) throw std::runtime_error("Authentication refresh in progress; retry shortly");
     std::lock_guard cacheLock(modelMutex);
     auth->set(provider, credential);
+    // Drop even an in-flight reading, without destroying a running async
+    // future under the refresh lock needed by OpenAIProviderAuth.
+    if (provider == "openai") quotaRequested.reset();
     invalidateModels(provider);
 }
 

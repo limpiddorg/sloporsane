@@ -141,6 +141,7 @@ private:
     struct WorktreeReply { std::weak_ptr<IntegrationPeer> source; nlohmann::json reply; };
     struct Reattach { std::weak_ptr<IntegrationPeer> source; IntegrationRequest request; bool live; };
     struct Ping { std::weak_ptr<IntegrationPeer> source; };
+    struct CodexQuotaReady {};
     struct McpRestored { std::vector<std::string> errors; bool hasServers = false; };
     struct BtwRun {
         std::shared_ptr<Session> owner;
@@ -160,7 +161,7 @@ private:
         nlohmann::json arguments;
         std::shared_ptr<std::promise<nlohmann::json>> result;
     };
-    using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, WorkspaceChanged, Ping, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, WorktreeReply>;
+    using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, WorkspaceChanged, Ping, CodexQuotaReady, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, WorktreeReply>;
     bool dispatching = false;
     asio::awaitable<nlohmann::json> workspaceBrowser(const IntegrationRequest& request);
     void readWorktrees(const IntegrationRequest& request);
@@ -213,7 +214,9 @@ private:
     bool turnCompleted = false;
     asio::awaitable<void> finishQueuedMessage(nlohmann::json& reply, bool success);
     bool pingPending() const { return peer && peer->pingDue(); }
-    nlohmann::json runtimeInfo(const std::shared_ptr<IntegrationPeer>& destination = {}) const;
+    nlohmann::json runtimeInfo(const std::shared_ptr<IntegrationPeer>& destination = {}, std::string_view type = {});
+    std::optional<int> codexRemaining(const ProviderSelection& selection, bool afterTurn = false);
+    bool waitingForQuota = false;
     nlohmann::json queuedSnapshot() const;
     mutable nlohmann::json skillInfo = {{"skills", nlohmann::json::array()}, {"skill_errors", nlohmann::json::array()}};
     asio::awaitable<nlohmann::json> dispatch(Event& event);

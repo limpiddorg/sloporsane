@@ -401,6 +401,71 @@ TEST(ProviderConnectionTest, SavesCompletedOAuthAndRejectsInvalidSelectionWithou
     EXPECT_EQ(connection.selection().provider, "openai");
 }
 
+TEST(ProviderConnectionTest, CodexQuotaOnlyLoadsForSelectedOAuthModelsAndRejectsLateReadings) {
+    TempAuth temp;
+    auto store = std::make_shared<AuthStore>(temp.directory / "auth.json");
+    std::promise<void> entered, release;
+    auto gate = release.get_future().share();
+    std::atomic<int> calls = 0;
+    ProviderConnections providers(store, temp.directory / "config.json", {}, ModelCatalog{}, ApiKeyValidator{},
+        [&](const ProviderAuthorization& auth) {
+            if (++calls == 1) entered.set_value();
+            gate.wait_for(std::chrono::seconds(3));
+            return Json{{"rate_limit", {{"primary_window", {{"used_percent", auth.accountId == "first" ? 28 : 100}}}}}};
+        });
+    const ProviderSelection selected{"openai", "gpt-5.4"};
+    EXPECT_FALSE(providers.codexQuota(selected).pending.valid());
+    providers.saveApiKey("openai", "fake-key");
+    EXPECT_FALSE(providers.codexQuota(selected).pending.valid());
+    ProviderCredential credential{.kind = AuthKind::OAUTH, .access = "fake-access", .refresh = "fake-refresh",
+        .accountId = "first", .expires = oauthNow() + 3600000, .method = AuthMethod::BROWSER};
+    providers.saveOAuth("openai", credential);
+    EXPECT_FALSE(providers.codexQuota({"openai", ""}).pending.valid());
+    EXPECT_FALSE(providers.codexQuota({"openrouter", "openai/gpt-5.4-codex"}).pending.valid());
+    const auto first = providers.codexQuota(selected);
+    EXPECT_FALSE(first.remaining);
+    EXPECT_EQ(entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_TRUE(providers.codexQuota(selected).pending.valid());
+    credential.accountId = "second";
+    credential.method = AuthMethod::DEVICE;
+    providers.saveOAuth("openai", credential);
+    release.set_value();
+    EXPECT_EQ(first.pending.get(), 72);
+    const auto second = providers.codexQuota(selected);
+    EXPECT_FALSE(second.remaining);
+    EXPECT_EQ(second.pending.get(), 0);
+    EXPECT_EQ(providers.codexQuota(selected).remaining, 0);
+    EXPECT_EQ(calls, 2);
+    providers.saveApiKey("openai", "fake-key");
+    EXPECT_FALSE(providers.codexQuota(selected).remaining);
+}
+
+TEST(ProviderConnectionTest, CodexQuotaRefreshesAfterTurnsAndHidesInvalidOrUnavailableUsage) {
+    TempAuth temp;
+    auto store = std::make_shared<AuthStore>(temp.directory / "auth.json");
+    const std::vector<Json> usage{0, 28, -1, 101, "28", nullptr, true};
+    std::size_t next = 0;
+    ProviderConnections providers(store, temp.directory / "config.json", {}, ModelCatalog{}, ApiKeyValidator{},
+        [&](const ProviderAuthorization&) {
+            if (next == usage.size()) throw std::runtime_error("Usage unavailable");
+            return Json{{"rate_limit", {{"primary_window", {{"used_percent", usage.at(next++)}}},
+                {"secondary_window", {{"used_percent", 90}}}}}};
+        });
+    providers.saveOAuth("openai", ProviderCredential{.kind = AuthKind::OAUTH, .access = "fake-access",
+        .refresh = "fake-refresh", .expires = oauthNow() + 3600000, .method = AuthMethod::DEVICE});
+    const ProviderSelection selected{"openai", "gpt-5.4"};
+    EXPECT_EQ(providers.codexQuota(selected).pending.get(), 100);
+    const auto refreshing = providers.codexQuota(selected, true);
+    EXPECT_EQ(refreshing.remaining, 100);
+    EXPECT_EQ(refreshing.pending.get(), 72);
+    EXPECT_EQ(providers.codexQuota(selected).remaining, 72);
+    // Invalid fields followed by an unavailable endpoint must clear the cache.
+    for (std::size_t i = 2; i <= usage.size(); ++i) {
+        EXPECT_FALSE(providers.codexQuota(selected, true).pending.get());
+        EXPECT_FALSE(providers.codexQuota(selected).remaining);
+    }
+}
+
 TEST(ModelCatalogTest, FiltersUnsupportedModelsAndPreservesProviderOrder) {
     const auto openai = Json::parse(R"({"data":[
         {"id":"text-embedding-3-small"},{"id":"gpt-4o-realtime-preview"},{"id":"gpt-5-chat-latest"},

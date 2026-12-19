@@ -1066,6 +1066,15 @@ catalogs remain usable. No credentials or raw HTTP error bodies are included.
 Loading runs on a cancellable worker; `model.cancel` or disconnect interrupts it.
 Listing and cancelling do not change the saved selection.
 
+After the handshake, web and remote `info` snapshots include
+`codex_remaining_percent`: an integer from 0 to 100 for the selected OpenAI
+model with Codex OAuth, or `null` when unavailable or inapplicable. It is the
+remaining share of the primary Codex usage window, not the context budget.
+The daemon shares the reading in memory, refreshing asynchronously after turns
+and at one-minute intervals on activity or heartbeat. Changes can arrive as
+`session.updated` without a request ID. Clients hide missing or null readings;
+the icon and percentage are part of the draft focus area, not the model button.
+
 The TUI `/model` dialog searches these rows locally by literal, case-insensitive
 substring in provider/model text. Selecting sends the exact provider/model pair.
 Before sending, the TUI opens a context-budget input, prefilled with the advertised
