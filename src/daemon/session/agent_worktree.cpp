@@ -2,7 +2,12 @@
 #include "worktree_listing.hpp"
 #include "../snapshots/git_snapshot.hpp"
 #include <agent-runtime/common/path_resolution.hpp>
+#include <cerrno>
+#include <dirent.h>
+#include <fcntl.h>
 #include <openssl/sha.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <string_view>
 #include <set>
 #include <charconv>
@@ -22,6 +27,48 @@ std::string fingerprint(const std::string& value, std::size_t bytes = SHA256_DIG
         result += HEX[hash[i] & 15];
     }
     return result;
+}
+
+// Git can unregister a worktree even when unlinking an ignored cache fails.
+// Prepare directories before removal, never files (which may be hard-linked).
+// Pin each parent and refuse symlinks even if an entry changes during the walk.
+void prepareDirectoryForRemoval(const fs::path& path, int parent = AT_FDCWD) {
+    const auto name = parent == AT_FDCWD ? path : path.filename();
+    const int fd = ::openat(parent, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    const auto failure = [&] {
+        return fs::filesystem_error("Cannot prepare worktree directory for deletion", path,
+                                    std::error_code(errno, std::generic_category()));
+    };
+    if (fd < 0) throw failure();
+    struct Directory {
+        int fd;
+        DIR* stream;
+        ~Directory() { if (stream) ::closedir(stream); else ::close(fd); }
+    } directory{fd, ::fdopendir(fd)};
+    if (!directory.stream) throw failure();
+
+    struct stat status{};
+    if (::fstat(fd, &status) != 0) throw failure();
+    if (status.st_uid == ::geteuid() && !(status.st_mode & S_IWUSR) &&
+        ::fchmod(fd, status.st_mode | S_IWUSR) != 0) throw failure();
+    if (::faccessat(fd, ".", W_OK | X_OK, 0) != 0) throw failure();
+
+    for (;;) {
+        errno = 0;
+        const auto* entry = ::readdir(directory.stream);
+        if (!entry) {
+            if (errno) throw failure();
+            return;
+        }
+        if (entry->d_type != DT_DIR && entry->d_type != DT_UNKNOWN) continue;
+        const std::string_view child(entry->d_name);
+        if (child == "." || child == "..") continue;
+        if (entry->d_type == DT_UNKNOWN) {
+            if (::fstatat(fd, entry->d_name, &status, AT_SYMLINK_NOFOLLOW) != 0) throw failure();
+            if (!S_ISDIR(status.st_mode)) continue;
+        }
+        prepareDirectoryForRemoval(path / child, fd);
+    }
 }
 }
 
@@ -134,10 +181,17 @@ nlohmann::json AgentWorktree::deletionPlan(const std::vector<std::string>& paths
 
 void AgentWorktree::removeConfirmed(const nlohmann::json& target) const {
     const auto path = target.at("path").get<std::string>();
-    if (deletionPlan({path}).at("targets").front() != target) throw std::logic_error("Worktree changed. Review the selection again.");
-    // A single --force never overrides a Git lock. Never remove the user branch.
-    if (target.at("dirty").get<bool>()) git({"worktree", "remove", "--force", path});
-    else git({"worktree", "remove", path});
+    const auto requireUnchanged = [&] {
+        if (deletionPlan({path}).at("targets").front() != target)
+            throw std::logic_error("Worktree changed. Review the selection again.");
+    };
+    requireUnchanged();
+    prepareDirectoryForRemoval(path);
+    if (target.at("dirty").get<bool>()) {
+        // A large cache walk can take time. Git won't recheck local changes with --force.
+        requireUnchanged();
+        git({"worktree", "remove", "--force", path});
+    } else git({"worktree", "remove", path});
 }
 
 bool AgentWorktree::containsWorkspace(const fs::path& worktree, const fs::path& workspace) {
@@ -148,12 +202,15 @@ bool AgentWorktree::containsWorkspace(const fs::path& worktree, const fs::path& 
 
 void AgentWorktree::remove(const fs::path& path, const std::vector<fs::path>& opened) const {
     const auto target = select(path);
-    deletionPlan({target.string()});
+    const auto plan = deletionPlan({target.string()});
     for (const auto& workspace : opened) {
         if (containsWorkspace(target, workspace))
             throw std::logic_error("Worktree is opened in a session and cannot be deleted");
     }
-    // Git refuses dirty or locked worktrees. Never force or delete the branch.
+    if (plan.at("targets").front().at("dirty").get<bool>())
+        throw std::runtime_error("Worktree contains modified or untracked files");
+    prepareDirectoryForRemoval(target);
+    // Let Git recheck the worktree. Never force or delete the branch.
     git({"worktree", "remove", target.string()});
 }
 
