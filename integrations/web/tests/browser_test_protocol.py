@@ -532,7 +532,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_delete_session_offers_worktrees_one_repository_at_a_time(self):
         page = self.page
-        await self.emit({'type': 'execution.completed'})
+        await self.finish_workspace_turn()
         toggle = page.get_by_role('switch', name='Slop mode')
         await toggle.click()
         await expect(toggle).to_be_checked()
@@ -567,7 +567,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_cleanup_in_sane_requires_explicit_switch_and_mode_acknowledgement(self):
         self.hold_mode = True
         page = self.page
-        await self.emit({'type': 'execution.completed'})
+        await self.finish_workspace_turn()
         await expect(page.locator('.recent-session-title')).to_have_text([self.session['title']])
         rows = [{'id': letter * 32, 'title': f'Old {letter}'} for letter in 'bcd']
         await self.emit({'type': 'session.listed', 'sessions': [self.session, *rows]})
@@ -603,7 +603,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_bulk_delete_offers_cleanup_for_successes_even_after_failure(self):
         page = self.page
-        await self.emit({'type': 'execution.completed'})
+        await self.finish_workspace_turn()
         toggle = page.get_by_role('switch', name='Slop mode')
         await toggle.click()
         await expect(toggle).to_be_checked()
@@ -1164,13 +1164,20 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await update()
         menu = self.page.locator('.subsessions')
         names = menu.locator('.name')
+
+        async def expect_branches(expected):
+            await expect(names).to_have_text(expected)
+            # Child rows exist before the parent finishes revealing them.
+            await self.page.wait_for_function('''() => !document.querySelector('.subsessions')
+                .getAnimations({subtree: true}).some(a => a.effect.getTiming().iterations !== Infinity)''')
+
         await menu.get_by_role('button', name=re.compile('1 subsession')).click()
-        await expect(names).to_have_text(['Web app'])
+        await expect_branches(['Web app'])
         await menu.get_by_role('button', name=re.compile('Web app')).click()
-        await expect(names).to_have_text(['Web app', 'Navigation'])
+        await expect_branches(['Web app', 'Navigation'])
         navigation = menu.get_by_role('button', name=re.compile('Navigation'))
         await navigation.click()
-        await expect(names).to_have_text(['Web app', 'Navigation', 'Deep links', 'Back button'])
+        await expect_branches(['Web app', 'Navigation', 'Deep links', 'Back button'])
         await expect(menu.locator('.name + .buoy-slot')).to_have_count(3)
         await expect(menu.get_by_role('button', name='Read', exact=True)).to_have_count(4)
         await self.page.set_viewport_size({'width': 390, 'height': 844})
@@ -1186,9 +1193,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(navigation).to_have_attribute('aria-expanded', 'true')
         await expect(menu.locator('.name + .buoy-slot')).to_have_count(1)
         await navigation.click()
-        await expect(names).to_have_text(['Web app', 'Navigation'])
+        await expect_branches(['Web app', 'Navigation'])
         await navigation.click()
-        await expect(names).to_have_text(['Web app', 'Navigation', 'Deep links', 'Back button'])
+        await expect_branches(['Web app', 'Navigation', 'Deep links', 'Back button'])
 
     async def test_subsessions_split_and_follow_the_last_parent_message(self):
         user = {'id': 'u', 'role': 'user', 'content': [{'type': 'text', 'text': 'Find the delay'}]}
@@ -1754,8 +1761,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(dialog).to_have_count(0)
         self.assertFalse(any(item['type'] == 'model.select' for item in self.requests))
 
-    async def finish_workspace_turn(self, root):
-        # Completion enables controls before the latest history briefly disables them again.
+    async def finish_workspace_turn(self, root='/projects/main'):
+        # Completion refreshes the session list, then history. Wait for both before
+        # replacing the sidebar fixtures or interacting with re-enabled controls.
         self.history_records = [{'id': 'reply', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Saved reply'}]}]
         await self.emit({'type': 'execution.completed', 'info': {'workspace': root}})
         await expect(self.page).to_have_title('Bash prompt test · SOS')
