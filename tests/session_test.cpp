@@ -391,6 +391,83 @@ TEST_F(SessionTest, LegacySubsessionCountsAndReadsIgnoreProgressAndCancelledDraf
     EXPECT_EQ(journal.subsessionSummary("turn"), saved);
 }
 
+TEST_F(SessionTest, FinishedDescendantsFollowTheirRunningSubsessionRoot) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    auto parent = factory()(info());
+    TurnSubsessions work(directory, info(), "turn", factory(), {}, {}, *parent, 3);
+    const auto start = [&](TurnSubsessions& branch, const std::string& name) {
+        ToolRegistry tools;
+        tools.replaceDynamic(branch.tools());
+        return json::parse(tools.get("create_subsession").execute({{"name", name}, {"message", "Inspect"}}, context).output)
+            .at("id").get<std::string>();
+    };
+    const auto sibling = start(work, "Independent");
+    ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+    std::promise<void> releaseRoot, releaseChild;
+    provider = std::make_shared<ProviderState>();
+    provider->release = releaseRoot.get_future().share();
+    const auto root = start(work, "Branch");
+    provider = std::make_shared<ProviderState>();
+    provider->release = releaseChild.get_future().share();
+    TurnSubsessions branch(work, root);
+    const auto child = start(branch, "Nested");
+    provider = std::make_shared<ProviderState>();
+    TurnSubsessions nested(branch, child);
+    const auto leaf = start(nested, "Leaf");
+    EXPECT_EQ(nested.receive(true, [] {}).size(), 1u);
+    releaseChild.set_value();
+    EXPECT_EQ(branch.receive(true, [] {}).size(), 1u);
+
+    journal.append({{"progress", MessageRole::ASSISTANT, {TextContent{"Waiting"}}}}, 2);
+    work.advance();
+    const auto live = work.summary();
+    releaseRoot.set_value();
+    ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+    ASSERT_EQ(live.at("drawers").size(), 2u);
+    const auto& moving = live.at("drawers")[0];
+    EXPECT_EQ(moving.at("after"), "progress");
+    EXPECT_EQ(moving.at("ids"), json::array({root, child, leaf}));
+    EXPECT_EQ(moving.at("messages"), 5);
+    EXPECT_EQ(moving.at("running"), true);
+    EXPECT_EQ(live.at("drawers")[1].at("ids"), json::array({sibling}));
+    const auto saved = journal.subsessionSummary("turn");
+    EXPECT_EQ(saved, work.summary());
+    EXPECT_EQ(saved.at("drawers")[0].at("messages"), 6);
+    EXPECT_EQ(saved.at("drawers")[0].at("running"), false);
+}
+
+TEST_F(SessionTest, HistoricalSubsessionBranchesRegroupWithoutRewritingSavedAnchors) {
+    SessionJournal journal(directory);
+    SessionDatabase db(directory / "session.sqlite");
+    db.execute("CREATE TABLE subsession_turns(turn TEXT PRIMARY KEY, summary TEXT NOT NULL)");
+    const auto original = R"({"turn":"turn","report_counts":true,"messages":9,"duration_ms":12,
+        "items":[{"id":"sub_10","parentId":"sub_2","messages":2,"duration_ms":2},
+                 {"id":"sub_2","parentId":"sub_1","messages":2,"duration_ms":4},
+                 {"id":"sub_1","messages":3,"duration_ms":9},
+                 {"id":"sub_3","messages":2,"duration_ms":6}],
+        "intervals":{"sub_1":[[0,6],[9,12]],"sub_2":[[1,5]],"sub_10":[[2,4]],"sub_3":[[4,10]]},
+        "drawers":[{"after":"early","ids":["sub_10"]},{"after":"middle","ids":["sub_2","sub_3"]},
+                   {"after":"late","ids":["sub_1"]}]})";
+    SessionDatabase::Statement insert(db, "INSERT INTO subsession_turns VALUES('turn',?)");
+    insert.bind(1, original);
+    insert.step();
+    const auto summary = journal.subsessionSummary("turn");
+    const auto expected = json::parse(R"([
+        {"after":"late","ids":["sub_1","sub_10","sub_2"],"messages":7,"duration_ms":9,"running":false},
+        {"after":"middle","ids":["sub_3"],"messages":2,"duration_ms":6,"running":false}])");
+    EXPECT_EQ(summary.at("drawers"), expected);
+    EXPECT_EQ(summary.at("items")[0].at("parentId"), "sub_2");
+    EXPECT_EQ(summary.at("duration_ms"), 12);
+    EXPECT_FALSE(summary.contains("intervals"));
+    SessionDatabase::Statement saved(db, "SELECT summary FROM subsession_turns");
+    ASSERT_TRUE(saved.step());
+    EXPECT_EQ(saved.text(0), original);
+    db.execute("UPDATE subsession_turns SET summary=json_remove(summary,'$.drawers','$.intervals')");
+    EXPECT_FALSE(journal.subsessionSummary("turn").contains("drawers"));
+}
+
 TEST_F(SessionTest, SubsessionActivityReadsAreScopedPagedAndExcludeToolPayloads) {
     SessionJournal journal(directory);
     journal.append({{"before", MessageRole::USER, {TextContent{"Before"}}},

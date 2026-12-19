@@ -99,18 +99,22 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   identifies the parent session by title and keeps this context across compaction.
   The parent explains the situation and makes its request in a free-form first
   message, not through system instructions or new permissions.
-- In Discussion, keep running subsessions together at the bottom of the turn,
-  below new messages and Activities. Finished children stay in their drawer
-  where they stopped. Split a mixed drawer when the turn advances, preserving
-  expansion on both halves. A follow-up moves that child back to the live group
-  without duplicating it within the turn. Never show an empty drawer.
-- Drawers start collapsed and toggle independently. Each has its own totals.
-  Show Activity's indicator beside `Subsessions` while any child in that drawer
-  runs and beside each running name in the indented list.
+- In Discussion, keep running direct subsessions together at the bottom of the
+  turn, below new messages and Activities. Each direct subsession takes its
+  entire branch with it, including finished descendants. Finished branches stay
+  where their root stopped. Split a mixed drawer when the turn advances, keeping
+  both halves and their branches in their previous expansion state. A follow-up
+  moves that branch back to the live group without duplicating it within the turn.
+  Never show an empty drawer.
+- Drawers start collapsed. Count and initially show only direct subsessions.
+  Indent each level and let users expand any parent independently, running or
+  finished, to see only its direct children. Leaves have no toggle. Show Activity's
+  indicator beside `Subsessions` while any child in that drawer runs and beside
+  each running name. Finishing work removes its indicator, not its children.
 - Show live totals such as `Subsessions • 3 subsessions • 10s • 18 messages`.
-  Count overlapping work once across all levels. Each row has its assigned
-  name, parent name for nested agents, active duration,
-  message count and `Read`. Resume clocks on follow-up; exclude idle time and tool traffic.
+  Include messages from all levels and count overlapping work once. Each row
+  has its own name, active duration, message count and a separate `Read` action.
+  Resume clocks on follow-up; exclude idle time and tool traffic.
 - Count a parent request when sent and a nonempty child answer once on successful
   completion. Progress text, failure and cancellation do not add replies.
 - `Read` replaces the conversation with the live Parent/Assistant history, using
@@ -118,7 +122,7 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   controls. Show a separate bottom-right indicator only while the child runs.
   Keep the title and `Back` visible while scrolling. On mobile keep the menu next
   to `Back`, with a left-aligned single-line title below them over the fade.
-  `Back` restores the parent's position, open drawer, updated counters and draft.
+  `Back` restores the parent's position, open drawer and branches, updated counters and draft.
   Historical readers stop at their parent turn, even after later follow-ups.
 
 ## AI Check

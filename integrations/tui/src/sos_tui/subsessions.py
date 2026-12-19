@@ -88,17 +88,46 @@ class SubsessionToggle(ActivityToggle):
     def render(self):
         drawer = self.parent
         summary = drawer.summary
-        count = len(summary['items'])
+        count = len(drawer.roots)
         spinner = f" {self.spinner}" if summary['running'] else ''
         return Text(f"{'▾' if self.expanded else '▸'} Subsessions{spinner} • {count} {'subsession' if count == 1 else 'subsessions'}"
                     f" • {metrics(summary, drawer.delta())}", no_wrap=True, overflow='ellipsis')
+
+
+class SubsessionBranch(Static, can_focus=True):
+    BINDINGS = ActivityToggle.BINDINGS
+    FOCUS_ON_CLICK = False
+    ALLOW_SELECT = False
+
+    def __init__(self, drawer, key):
+        super().__init__(name=key, classes='sub-name')
+        self.drawer = drawer
+
+    def on_click(self, event):
+        event.stop()
+        self.action_toggle()
+
+    def action_toggle(self):
+        self.drawer.open_branches ^= {self.name}
+        self.drawer.show_branches()
+
+
+class SubsessionRow(Horizontal):
+    def __init__(self, drawer, key, depth, branch):
+        self.label = SubsessionBranch(drawer, key) if branch else Static(classes='sub-name')
+        self.metrics = Static(classes='sub-metrics')
+        self.read = CompactActionButton('Read', name=key)
+        super().__init__(self.label, self.metrics, self.read)
+        self.styles.padding = (0, 1, 0, 5 + min(depth, 4) * 2)
 
 
 class SubsessionDrawer(Vertical):
     DEFAULT_CSS = """
     SubsessionDrawer, SubsessionDrawer > Vertical { height: auto; }
     SubsessionDrawer > SubsessionToggle { height: 1; margin: 0 1 0 3; color: $muted; pointer: pointer; }
-    SubsessionDrawer Horizontal { height: 1; padding: 0 1 0 7; }
+    SubsessionRow { height: 1; }
+    SubsessionBranch { pointer: pointer; }
+    SubsessionBranch:focus { background: $depth-md; }
     SubsessionDrawer .sub-name { width: 1fr; height: 1; }
     SubsessionDrawer .sub-metrics { width: auto; margin: 0 1; color: $muted; }
     """
@@ -111,12 +140,25 @@ class SubsessionDrawer(Vertical):
         self.toggle = SubsessionToggle()
         self.body = Vertical()
         self.body.display = False
+        self.open_branches = set()
+        self.by_parent = {}
+        for item in summary['items']:
+            self.by_parent.setdefault(item.get('parentId') or None, []).append(item['id'])
+        self.roots = self.by_parent.get(None, [])
         self.rows = {}
         self.timer = None
 
     def compose(self):
         yield self.toggle
-        yield self.body
+        with self.body:
+            # Keep Textual's layout flat even for deeply nested delegations.
+            pending = [(key, 0) for key in reversed(self.roots)]
+            while pending:
+                key, depth = pending.pop()
+                children = self.by_parent.get(key, [])
+                self.rows[key] = SubsessionRow(self, key, depth, bool(children))
+                yield self.rows[key]
+                pending.extend((child, depth + 1) for child in reversed(children))
 
     def on_mount(self):
         self.timer = self.set_interval(.2, self.tick, pause=True)
@@ -134,14 +176,12 @@ class SubsessionDrawer(Vertical):
             self.timer.resume()
         else:
             self.timer.pause()
-        for item in summary['items']:
-            key = item['id']
-            if key not in self.rows:
-                self.rows[key] = Static('', classes='sub-metrics')
-                parent = summary['names'].get(item.get('parentId'))
-                label = f"{parent} › {item['name']}" if parent else item['name']
-                self.body.mount(Horizontal(Static(Text(label, no_wrap=True, overflow='ellipsis'), classes='sub-name'),
-                                           self.rows[key], CompactActionButton('Read', name=key)))
+        self.show_branches()
+
+    def show_branches(self):
+        for key, row in self.rows.items():
+            for child in self.by_parent.get(key, ()):
+                self.rows[child].display = row.display and key in self.open_branches
         self.tick()
 
     def tick(self):
@@ -150,8 +190,19 @@ class SubsessionDrawer(Vertical):
         self.toggle.refresh()
         if self.body.display:
             for item in self.summary['items']:
-                spinner = f'{self.toggle.spinner} ' if item['running'] else ''
-                self.rows[item['id']].update(Text(f'{spinner}• {metrics(item, delta)}'))
+                key = item['id']
+                row = self.rows.get(key)
+                if row is None or not row.display:
+                    continue
+                arrow = ('▾ ' if key in self.open_branches else '▸ ') if key in self.by_parent else '  '
+                label = Text(f"{arrow}{item['name']}", no_wrap=True, overflow='ellipsis')
+                if item['running']:
+                    # Keep the spinner visible even when the name is ellipsized.
+                    if row.label.size.width > 2:
+                        label.truncate(row.label.size.width - 2, overflow='ellipsis')
+                    label.append(f' {self.toggle.spinner}')
+                row.label.update(label)
+                row.metrics.update(Text(f'• {metrics(item, delta)}'))
 
     def on_activity_toggle_toggled(self, event):
         event.stop()
@@ -182,7 +233,7 @@ class SubsessionReader(ModalScreen):
         self.back = CompactActionButton('← Back')
         self.spinner = Static('', classes='running', markup=False)
         self.notice = Static('Loading…', markup=False)
-        self.loading = False
+        self.loading_history = False
 
     def compose(self):
         yield Horizontal(self.back, Static(Text(self.item['name'], no_wrap=True, overflow='ellipsis')))
@@ -214,8 +265,8 @@ class SubsessionReader(ModalScreen):
             self.timer.resume()
         else:
             self.timer.pause()
-        if not self.loading:
-            self.loading = True
+        if not self.loading_history:
+            self.loading_history = True
             self.load()
 
     @work
@@ -236,7 +287,7 @@ class SubsessionReader(ModalScreen):
             self.notice.update(str(error))
             self.notice.display = True
         finally:
-            self.loading = False
+            self.loading_history = False
 
     def action_back(self):
         self.dismiss()
