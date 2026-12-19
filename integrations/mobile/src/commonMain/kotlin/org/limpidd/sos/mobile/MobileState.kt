@@ -239,6 +239,11 @@ internal data class MobileState(
         work in setOf(Work.RUNNING, Work.SENDING, Work.PREPARING) && !sendingChange && !uncertainSend
     val compacting get() = automaticCompaction || work == Work.COMPACT
     val sessionReady get() = connected && !historyBusy && unavailableSession.isEmpty()
+    val codexRemainingPercent: Int? get() {
+        if (info.str("provider") != "openai" || info.str("model").isBlank()) return null
+        return (info["codex_remaining_percent"] as? JsonPrimitive)?.takeUnless { it.isString }
+            ?.intOrNull?.takeIf { it in 0..100 }
+    }
     val bashPrompt get() = question.takeIf { it.kind == "bash_prompt.requested" }
     val canCompose get() = sessionReady && !archive && !constructing &&
         (implementationView || info.str("active_implementation_id").isEmpty())

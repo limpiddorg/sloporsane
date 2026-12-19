@@ -4,6 +4,7 @@ package org.limpidd.sos.mobile
 
 import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.logo_white
+import org.limpidd.sos.mobile.resources.openai
 import org.limpidd.sos.mobile.resources.session_anchor
 import org.jetbrains.compose.resources.painterResource
 
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -726,7 +728,10 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                                 contentDescription = if (slop) "Switch to Sane mode" else "Switch to Slop mode"
                             },
                         ) { Text(if (slop) "Slop" else "Sane") }
-                        Box(Modifier.weight(1f).wrapContentWidth(Alignment.End)) {
+                        // Wrap the quota above the model rather than shrinking its touch target.
+                        FlowRow(Modifier.weight(1f), itemVerticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (canChangeModel) 7.dp else 13.dp, Alignment.End)) {
+                            state.codexRemainingPercent?.let { CodexRemaining(it) }
                             AgentContext(state.info, showUsage = false, selectable = canChangeModel) { openPanel(ModelPanel.PREFERENCES) }
                         }
                         dictation?.Button()
@@ -785,6 +790,16 @@ private fun VerticalArrow(modifier: Modifier = Modifier) {
         drawLine(color, tip, center + Offset(0f, arm), weight, StrokeCap.Round)
         drawLine(color, tip, tip + Offset(-wing, wing), weight, StrokeCap.Round)
         drawLine(color, tip, tip + Offset(wing, wing), weight, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun CodexRemaining(percent: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Image(painterResource(Res.drawable.openai), contentDescription = null, modifier = Modifier.size(16.dp))
+        Text("$percent%", Modifier.semantics { contentDescription = "Codex remaining: $percent%" },
+            style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Medium,
+            fontSize = 11.5.sp, maxLines = 1)
     }
 }
 

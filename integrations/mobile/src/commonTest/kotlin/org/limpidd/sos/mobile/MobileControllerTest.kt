@@ -913,6 +913,33 @@ class MobileControllerTest {
     }
 
     @Test
+    fun codexRemainingFollowsRuntimeSnapshotsAndClearsWhenUnavailable() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            assertNull(controller.state.value.codexRemainingPercent)
+            for (value in listOf(72, 0, 100)) {
+                wire.emit("session.updated", "info" to obj("provider" to "openai", "model" to "gpt-5", "codex_remaining_percent" to value))
+                runCurrent()
+                assertEquals(value, controller.state.value.codexRemainingPercent)
+            }
+            wire.emit("reasoning.updated", "info" to obj("reasoning" to "medium"))
+            runCurrent()
+            assertEquals(100, controller.state.value.codexRemainingPercent)
+            for (value in listOf(null, -1, 101, 2.5, "72")) {
+                wire.emit("session.updated", "info" to obj("provider" to "openai", "model" to "gpt-5", "codex_remaining_percent" to value))
+                runCurrent()
+                assertNull(controller.state.value.codexRemainingPercent)
+            }
+            wire.emit("model.selected", "info" to obj("provider" to "fixture", "model" to "example-model", "codex_remaining_percent" to 72))
+            runCurrent()
+            assertNull(controller.state.value.codexRemainingPercent)
+            wire.emit("model.selected", "info" to obj("provider" to "openai", "model" to "", "codex_remaining_percent" to 72))
+            runCurrent()
+            assertNull(controller.state.value.codexRemainingPercent)
+        }
+    }
+
+    @Test
     fun savingModelAndContextKeepsTheConversationAndDraft() = runTest {
         withController { controller, (wire) ->
             val message = connectSession(controller, wire)

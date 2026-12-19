@@ -1427,6 +1427,34 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(trigger.locator('.level > span').first).to_have_text('high')
         self.assertEqual(await trigger.evaluate(positions), before)
 
+    async def test_codex_remaining_is_a_passive_composer_label(self):
+        page = self.page
+        info = dict(provider='openai', model='gpt-5.4', reasoning='medium')
+        quota = page.locator('.codex-remaining')
+        model = page.get_by_role('button', name='Select model')
+        await expect(quota).to_have_count(0)
+        await self.emit({'type': 'execution.completed', 'info': dict(info, codex_remaining_percent=72)})
+        await expect(quota).to_have_text('72%')
+        await page.locator('.mode-toggle').press('Tab')
+        await expect(model).to_be_focused()
+        await quota.get_by_alt_text('Codex quota remaining:').click()
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_be_focused()
+        await expect(model).to_have_attribute('aria-expanded', 'false')
+
+        await page.set_viewport_size({'width': 320, 'height': 800})
+        for value in (0, 100):
+            await self.emit({'type': 'model.selected', 'info': dict(info, codex_remaining_percent=value)})
+            await expect(quota).to_have_text(f'{value}%')
+            await expect(model).to_be_visible()
+            self.assertTrue(await page.locator('.chat-composer-toolbar').evaluate('node => node.scrollWidth <= node.clientWidth'))
+        for selection in (info, dict(info, codex_remaining_percent=None),
+                          dict(provider='local', model='another', codex_remaining_percent=72),
+                          dict(info, model='', codex_remaining_percent=72)):
+            await self.emit({'type': 'model.selected', 'info': dict(info, codex_remaining_percent=72)})
+            await expect(quota).to_have_text('72%')
+            await self.emit({'type': 'model.selected', 'info': selection})
+            await expect(quota).to_have_count(0)
+
     async def test_composer_context_and_middle_shortened_workspace(self):
         path = '/projects/' + 'nested/' * 40 + 'workspace'
         await self.emit({'type': 'execution.completed', 'info': {'workspace': path, 'last_turn_used_context': 171658, 'total_context': 280000}})

@@ -1,9 +1,12 @@
 package org.limpidd.sos.mobile
 
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -365,16 +368,20 @@ class MobileUiTest {
         compose.onNodeWithText("Disconnect").assertIsDisplayed()
     }
 
-    private fun showDiscussion(state: MobileState, onFolders: () -> Unit = {}) {
+    private fun showDiscussion(state: MobileState, modifier: Modifier = Modifier, microphone: Microphone? = null, onFolders: () -> Unit = {}) {
         val activity = compose.activity
         compose.runOnIdle {
             val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
             activity.setContent {
                 val live = controller.state.collectAsState()
                 MaterialTheme(colorScheme = SosColors) {
-                    DiscussionScreen(state, controller, command = { false }, onParent = {}, onSide = {}, onPickSkills = {},
-                        onConnect = {}, onSessions = {}, incomingSkill = "", consumeSkill = {}, locate = null, consumeLocate = {},
-                        currentDraft = { live.value.draft }, onFolders = onFolders)
+                    CompositionLocalProvider(LocalMicrophone provides microphone) {
+                        Box(modifier) {
+                            DiscussionScreen(state, controller, command = { false }, onParent = {}, onSide = {}, onPickSkills = {},
+                                onConnect = {}, onSessions = {}, incomingSkill = "", consumeSkill = {}, locate = null, consumeLocate = {},
+                                currentDraft = { live.value.draft }, onFolders = onFolders)
+                        }
+                    }
                 }
             }
         }
@@ -499,6 +506,50 @@ class MobileUiTest {
         composer.assertIsFocused()
         history.performTouchInput { swipeDown() }
         composer.assertIsNotFocused().assertTextEquals("Keep this draft")
+    }
+
+    @Test
+    fun codexRemainingSitsOutsideTheModelButtonAndTappingItFocusesTheDraft() {
+        val info = obj("provider" to "openai", "model" to "gpt-5", "reasoning" to "medium",
+            "codex_remaining_percent" to 72, "reasoning_levels" to listOf("low", "medium", "high"))
+        showDiscussion(MobileState(Endpoints(), connected = true, info = info))
+        val remaining = compose.onNodeWithText("72%").assertIsDisplayed().assertHasNoClickAction()
+        val model = compose.onNode(hasClickAction() and hasText("gpt-5") and hasText("Medium"))
+        val label = remaining.getUnclippedBoundsInRoot()
+        val button = model.getUnclippedBoundsInRoot()
+        assertTrue(label.right < button.left && label.top >= button.top && label.bottom <= button.bottom)
+        remaining.performTouchInput { click(center) }
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+        compose.onNodeWithText("Model & reasoning").assertDoesNotExist()
+        model.performClick()
+        compose.onNodeWithText("Model & reasoning").assertIsDisplayed()
+    }
+
+    @Test
+    fun narrowBusyComposerStacksQuotaAboveTheModelBeforeTheActions() {
+        val microphone = Microphone(object : VoiceModel {
+            override val name = "Fixture"
+            override val sizeMB = 1
+            override var enabled = true
+            override val installed = true
+            override suspend fun remove() = Unit
+            override suspend fun download(progress: (Int) -> Unit) = Unit
+        }) { error("Unexpected dictation") }
+        val info = obj("provider" to "openai", "model" to "gpt-5", "reasoning" to "medium",
+            "codex_remaining_percent" to 100, "reasoning_levels" to listOf("low", "medium", "high"))
+        showDiscussion(MobileState(Endpoints(), connected = true, info = info, work = Work.RUNNING),
+            Modifier.requiredWidth(360.dp), microphone)
+        val quota = compose.onNodeWithText("100%").assertIsDisplayed().assertHasNoClickAction()
+        val model = compose.onNode(hasClickAction() and hasText("gpt-5") and hasText("Medium"))
+        val button = model.assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(button.right - button.left >= 48.dp)
+        assertTrue(quota.getUnclippedBoundsInRoot().bottom <= button.top)
+        for (name in listOf("Start dictation", "Queue message", "Cancel execution")) {
+            val action = compose.onNodeWithContentDescription(name).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(button.right <= action.left)
+        }
+        model.performTouchInput { click(center) }
+        compose.onNodeWithText("Model & reasoning").assertIsDisplayed()
     }
 
     @Test

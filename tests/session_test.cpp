@@ -8032,6 +8032,60 @@ TEST_F(SessionTest, SettingsAndProviderConnectionAreAvailableWhilePrincipalRuns)
     EXPECT_EQ(preferences->permissionMode(), PermissionMode::DANGER);
 }
 
+TEST_F(SessionTest, CodexQuotaUpdatesTheComposerAndClearsWhenSwitchingProviderOrAuth) {
+    auto auth = std::make_shared<AuthStore>(directory / "auth.json");
+    auth->set("openrouter", ProviderCredential{.key = "fake-router-key"});
+    auto preferences = std::make_shared<ProviderConnections>(auth, directory / "config.json",
+        ProviderConnections::OAuthStarter{}, ModelCatalog{}, ApiKeyValidator{}, [](const ProviderAuthorization&) {
+            return json::parse(R"({"rate_limit":{"primary_window":{"used_percent":28}}})");
+        });
+    preferences->saveOAuth("openai", ProviderCredential{.kind = AuthKind::OAUTH, .access = "fake-access",
+        .refresh = "fake-refresh", .accountId = "private-account", .expires = 4102444800000, .method = AuthMethod::BROWSER});
+    preferences->select({"openai", "gpt-5.4", "high"});
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "daemon.ready");
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}, {"kind", "web"}});
+        const auto configured = co_await receiveEvent(client);
+        EXPECT_EQ(configured.at("type"), "integration.configured");
+        EXPECT_TRUE(configured.at("info").at("codex_remaining_percent").is_null());
+        const auto update = co_await receiveEvent(client);
+        EXPECT_EQ(update.at("type"), "session.updated");
+        EXPECT_EQ(update.at("info").at("codex_remaining_percent"), 72);
+        EXPECT_EQ(update.dump().find("private-account"), std::string::npos);
+        EXPECT_EQ(update.dump().find("fake-access"), std::string::npos);
+        for (const auto& provider : {"openrouter", "openai"}) {
+            co_await client.send({{"type", "model.select"}, {"provider", provider}, {"model", "gpt-5.4"}});
+            const auto response = co_await receiveEvent(client);
+            EXPECT_EQ(response.at("type"), "model.selected");
+            EXPECT_EQ(response.at("info").at("codex_remaining_percent"),
+                std::string_view(provider) == "openai" ? json(72) : json(nullptr));
+        }
+        preferences->saveApiKey("openai", "fake-key");
+        const auto cleared = co_await receiveEvent(client);
+        EXPECT_EQ(cleared.at("type"), "session.updated");
+        EXPECT_TRUE(cleared.at("info").at("codex_remaining_percent").is_null());
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), preferences);
+}
+
+TEST_F(SessionTest, RemoteComposerReceivesCodexQuotaWithoutConfiguringAWebWorkspace) {
+    auto auth = std::make_shared<AuthStore>(directory / "auth.json");
+    auto preferences = std::make_shared<ProviderConnections>(auth, directory / "config.json",
+        ProviderConnections::OAuthStarter{}, ModelCatalog{}, ApiKeyValidator{}, [](const ProviderAuthorization&) {
+            return json::parse(R"({"rate_limit":{"primary_window":{"used_percent":100}}})");
+        });
+    preferences->saveOAuth("openai", ProviderCredential{.kind = AuthKind::OAUTH, .access = "fake-access",
+        .refresh = "fake-refresh", .expires = 4102444800000, .method = AuthMethod::DEVICE});
+    preferences->select({"openai", "gpt-5.4", "high"});
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "daemon.ready");
+        const auto update = co_await receiveEvent(client);
+        EXPECT_EQ(update.at("type"), "session.updated");
+        EXPECT_EQ(update.at("info").at("codex_remaining_percent"), 0);
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), preferences, {}, {}, true);
+}
+
 TEST_F(SessionTest, ConfidenceSelectionAcknowledgesAndPersistsTheActualThreshold) {
     auto auth = std::make_shared<AuthStore>(directory / "auth.json");
     auto preferences = std::make_shared<ProviderConnections>(auth, directory / "config.json");

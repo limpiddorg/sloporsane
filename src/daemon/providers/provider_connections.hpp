@@ -58,13 +58,21 @@ struct ConnectedModels {
     std::vector<ModelCatalogError> errors;
 };
 
+struct CodexQuota {
+    std::optional<int> remaining;
+    std::shared_future<std::optional<int>> pending;
+};
+
 class ProviderConnections {
 public:
+    using CodexUsageLoader = std::function<nlohmann::json(const ProviderAuthorization&)>;
     using OAuthStarter = std::function<std::unique_ptr<ProviderAuthFlow>(const std::string&,
         std::shared_ptr<std::atomic<bool>>)>;
     explicit ProviderConnections(std::shared_ptr<AuthStore> auth = std::make_shared<AuthStore>(),
         std::filesystem::path config = PathResolution::configFile(), OAuthStarter oauthStarter = {},
-        ModelCatalog catalog = ModelCatalog{}, ApiKeyValidator keyValidator = ApiKeyValidator{});
+        ModelCatalog catalog = ModelCatalog{}, ApiKeyValidator keyValidator = ApiKeyValidator{},
+        CodexUsageLoader codexUsage = {});
+    CodexQuota codexQuota(const ProviderSelection& selection, bool afterTurn = false);
     ProviderSelection selection() const;
     std::string defaultReasoning(const ProviderSelection& selection) const;
     void select(const ProviderSelection& selection);
@@ -117,6 +125,10 @@ private:
     OAuthStarter oauthStarter;
     ModelCatalog catalog;
     ApiKeyValidator keyValidator;
+    CodexUsageLoader codexUsage;
+    CodexQuota quota;
+    std::string quotaAccount;
+    std::optional<std::chrono::steady_clock::time_point> quotaRequested;
     mutable std::recursive_mutex permissionMutex;
     std::filesystem::path reasoningCache;
     mutable std::mutex reasoningMutex;

@@ -78,7 +78,24 @@ std::filesystem::path Integration::configurationRoot(const std::shared_ptr<Integ
     return source->isRemote() ? session->getInfo().configurationDirectory() : source->launchWorkspace;
 }
 
-nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& destination) const {
+std::optional<int> Integration::codexRemaining(const ProviderSelection& selection, bool afterTurn) {
+    if (!providers) return {};
+    const auto quota = providers->codexQuota(selection, afterTurn);
+    if (quota.pending.valid() && !waitingForQuota) {
+        waitingForQuota = true;
+        asio::co_spawn(io, [pending = quota.pending]() -> asio::awaitable<void> {
+            co_await awaitFuture(pending);
+        }, [weak = weak_from_this()](std::exception_ptr) {
+            if (auto self = weak.lock()) {
+                self->waitingForQuota = false;
+                self->events->push(CodexQuotaReady{});
+            }
+        });
+    }
+    return quota.remaining;
+}
+
+nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& destination, std::string_view type) {
     const auto& viewer = destination ? destination : peer;
     const auto info = session ? session->getInfo() : SessionInfo{};
     const auto selected = providerConnection.selection();
@@ -92,6 +109,16 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     }
     result["model"] = selected.model;
     result["provider"] = selected.provider;
+    if (viewer && viewer->wantsCodexQuota() && type != "daemon.ready") {
+        const auto remaining = codexRemaining(selected, type == "execution.completed" ||
+            type == "execution.failed" || type == "execution.cancelled");
+        result["codex_remaining_percent"] = remaining ? nlohmann::json(*remaining) : nlohmann::json(nullptr);
+        // Clients consume heartbeats below the UI layer. Relay changes made by
+        // another conversation even when this conversation is idle.
+        if (type == "integration.ping") {
+            if (remaining != viewer->lastCodexRemaining) events->push(CodexQuotaReady{});
+        } else viewer->lastCodexRemaining = remaining;
+    }
     result["permission_mode"] = permissionModeName(providers ? providers->permissionMode() : PermissionMode::ASK);
     const auto delegation = providers ? providers->subsessionSettings() : SubsessionSettings{};
     result["subsessions_enabled"] = delegation.enabled;
@@ -1728,6 +1755,13 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
         if (!restored->hasServers && restored->errors.empty()) co_return nullptr;
         co_return nlohmann::json{{"type", "mcp.restored"}, {"errors", restored->errors}};
     }
+    if (std::holds_alternative<CodexQuotaReady>(event)) {
+        const auto remaining = codexRemaining(providerConnection.selection());
+        for (const auto clients = peers; const auto& client : clients)
+            if (!client->joining && client->wantsCodexQuota() && client->lastCodexRemaining != remaining)
+                co_await sendTo(client, {{"type", "session.updated"}});
+        co_return nullptr;
+    }
     if (const auto* ping = std::get_if<Ping>(&event)) {
         auto source = ping->source.lock();
         if (source && source->owner.lock().get() == this && source->pingDue())
@@ -1864,7 +1898,8 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
 
 asio::awaitable<void> Integration::sendTo(std::shared_ptr<IntegrationPeer> destination, nlohmann::json reply) {
     if (destination->owner.lock().get() != this) co_return;
-    if (reply["type"] != "sessions.changed" && reply["type"] != "message.watched") reply["info"] = runtimeInfo(destination);
+    if (reply["type"] != "sessions.changed" && reply["type"] != "message.watched")
+        reply["info"] = runtimeInfo(destination, reply.value("type", ""));
     if (reply["type"] == "implementation.diff" || reply["type"] == "implementation.version") {
         // Check the final envelope, including JSON escaping and the Unix newline.
         // An unavailable detail is a read error, not a transport failure.

@@ -6,6 +6,7 @@
   import WorktreeDialog from './lib/WorktreeDialog.svelte';
   import FolderDialog from './lib/FolderDialog.svelte';
   import buoy from './assets/logo-white.png';
+  import openai from './assets/openai.svg?url';
   import WalkthroughDialog from './lib/WalkthroughDialog.svelte';
   import PermissionsDialog from './lib/PermissionsDialog.svelte';
   import McpsDialog from './lib/McpsDialog.svelte';
@@ -326,6 +327,8 @@
     if (filePreview && (filePreview.fileKey !== fileKey || filePreview.sessionId !== live.session?.id || filePreview.workspace !== workspace)) filePreview = undefined;
   });
   const context = $derived(contextUsage(live.info));
+  const codexRemaining = $derived(live.info.provider === 'openai' && live.info.model?.trim()
+    ? live.info.codex_remaining_percent : null);
   let canNavigateTurn = $derived(ready && !working && !implementing && !!live.session && !readingFiles && !composer.queued &&
     !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
   const waiting = $derived.by(() => {
@@ -1420,9 +1423,16 @@
                   <ModePicker mode={implementing ? 'sane' : mode} disabled={!ready || live.running || implementing} selecting={!!modeChange} onselect={changeMode} />
                   </div>
                   <div class="composer-toolbar-end">
-                  {#key live.session?.id}
-                   <ModelPicker {connection} info={live.info} {ready} onsettings={() => openSettings('providers')} />
-                  {/key}
+                    <div class="composer-model-group">
+                      {#if Number.isInteger(codexRemaining) && codexRemaining >= 0 && codexRemaining <= 100}
+                        <label class="codex-remaining" for="live-draft">
+                          <img src={openai} alt="Codex quota remaining:" width="16" height="16" />{codexRemaining}%
+                        </label>
+                      {/if}
+                      {#key live.session?.id}
+                        <ModelPicker {connection} info={live.info} {ready} onsettings={() => openSettings('providers')} />
+                      {/key}
+                    </div>
                   {#if working}<button type="submit" class="icon-control" aria-label="Queue message" title="Queue message" disabled={!canSend} aria-disabled={!!sendWait || !canSend}><Icon name="arrowUp" /></button><button type="button" class="icon-control send-control" aria-label="Cancel execution" title="Cancel execution" disabled={!ready} onclick={cancel}>
                      <Icon name="stop" size="sm" />
                   </button>{:else}<button type="submit" class="icon-control send-control" aria-label="Send" title="Send (Enter) · New line (Shift+Enter)" disabled={!canSend} aria-disabled={!!sendWait || !canSend}>
