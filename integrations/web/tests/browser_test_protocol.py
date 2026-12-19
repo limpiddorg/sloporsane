@@ -1563,11 +1563,18 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(dialog).to_have_count(0)
         self.assertFalse(any(item['type'] == 'model.select' for item in self.requests))
 
+    async def finish_workspace_turn(self, root):
+        # Completion enables controls before the latest history briefly disables them again.
+        self.history_records = [{'id': 'reply', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Saved reply'}]}]
+        await self.emit({'type': 'execution.completed', 'info': {'workspace': root}})
+        await expect(self.page).to_have_title('Bash prompt test · SOS')
+        await expect(self.page.get_by_text('Saved reply', exact=True)).to_be_visible()
+
     async def test_composer_workspace_opens_picker_and_selects_a_worktree(self):
         page = self.page
         root, target = '/projects/main', '/projects/worktree'
         self.worktrees = [{'path': root, 'current': True, 'primary': True}, {'path': target, 'branch': 'sos/test'}]
-        await self.emit({'type': 'execution.completed', 'info': {'workspace': root}})
+        await self.finish_workspace_turn(root)
         workspace = page.get_by_role('button', name=f'Choose workspace: {root}', exact=True)
         dialog = page.get_by_role('dialog', name='Worktrees', exact=True)
         select = dialog.get_by_role('button', name='sos/test', exact=False)
@@ -2581,8 +2588,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(draft).to_have_value('Rejected message\nKeep this too')
 
     async def test_walkthrough_updates_or_previews_selected_commit_range(self):
-        await self.emit({'type': 'execution.completed', 'info': {'workspace': '/projects/main'}})
-        await expect(self.page).to_have_title('Bash prompt test · SOS')
+        await self.finish_workspace_turn('/projects/main')
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await draft.fill('/walkthrough ')
         await draft.press('Escape')
@@ -2644,8 +2650,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_walkthrough_opens_inline_with_interactive_demo_and_linked_code(self):
         page = self.page
-        await self.emit({'type': 'execution.completed', 'info': {'workspace': '/projects/main'}})
-        await expect(page).to_have_title('Bash prompt test · SOS')
+        await self.finish_workspace_turn('/projects/main')
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('/walkthrough ')
         await draft.press('Escape')
