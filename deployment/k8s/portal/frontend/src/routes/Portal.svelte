@@ -48,8 +48,8 @@
 
   const descriptions = {
     Ready: 'Your daemon is running and accepting connections.',
-    Starting: 'Waiting for the daemon pod to become ready.',
-    Stopping: 'Waiting for the daemon pod to shut down.',
+    Starting: 'Waiting for the worker to become ready.',
+    Stopping: 'Waiting for the worker to shut down.',
     Stopped: 'Your files and saved sessions are still on disk.',
     Error: 'The daemon could not become ready. Refresh to check again.'
   };
@@ -77,6 +77,11 @@
   let selectedImage = $state('');
   let copyTimer;
   let status = $derived(dashboard?.status);
+  let vmStatus = $derived(dashboard?.vm_status);
+  let vmOff = $derived(vmStatus === 'Stopped' || vmStatus === 'Stopping');
+  let changing = $derived([status, vmStatus].some(state => state === 'Starting' || state === 'Stopping') || dashboard?.volume === 'Deleting');
+  let stoppingVM = $derived(powerAction === 'stop-vm');
+  let canConfirm = $derived(stoppingVM ? !vmOff : powerAction === 'restart' ? ['Ready', 'Error'].includes(status) : !['Stopped', 'Stopping'].includes(status));
   let lastExit = $derived(dashboard?.runtime?.last_exit);
   let terminalPage = $derived(isTerminal && dashboard?.terminal_enabled);
   let locked = $derived(dashboard?.reset_pending || dashboard?.volume === 'Deleting');
@@ -121,7 +126,7 @@
   }
 
   function deleteVolume() {
-    const confirmation = prompt('Permanently delete the daemon volume? This removes files, saved sessions and daemon settings. Type DELETE to confirm.');
+    const confirmation = prompt('Permanently delete the entire VM disk, including installed software, files and sessions? Type DELETE to confirm.');
     if (confirmation === 'DELETE') action('delete-volume', { confirmation });
   }
 
@@ -143,7 +148,7 @@
       return;
     }
     dashboard = await (await check(response)).json();
-    return dashboard.status;
+    return dashboard.vm_status;
   }
 
   async function loadPortal() {
@@ -237,10 +242,10 @@
     });
     run('refresh', loadPortal);
     const poll = setInterval(() => {
-      if (!busy && (status === 'Starting' || status === 'Stopping' || dashboard?.volume === 'Deleting')) run('poll', updateDashboard);
+      if (!busy && changing) run('poll', updateDashboard);
     }, 3500);
     const statusPoll = setInterval(() => {
-      if (dashboard && !busy && !['Starting', 'Stopping'].includes(status) && dashboard.volume !== 'Deleting') {
+      if (dashboard && !busy && !changing) {
         run('poll', updateDashboard);
       }
     }, 15000);
@@ -256,15 +261,15 @@
 
 <svelte:window onkeydown={escapeMenu} />
 
-{#snippet daemonState()}
-  <div class="daemon-state" data-status={status} title={descriptions[status]} role="status">
+{#snippet powerState(state, title)}
+  <div class="daemon-state" data-status={state} {title} role="status">
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      {#if status === 'Ready'}<path d="m3 8 3 3 7-7" />
-      {:else if status === 'Stopped'}<rect x="4" y="4" width="8" height="8" rx="1" />
-      {:else if status === 'Error'}<path d="M8 3v6m0 3h.01" />
+      {#if state === 'Ready'}<path d="m3 8 3 3 7-7" />
+      {:else if state === 'Stopped'}<rect x="4" y="4" width="8" height="8" rx="1" />
+      {:else if state === 'Error'}<path d="M8 3v6m0 3h.01" />
       {:else}<circle cx="8" cy="8" r="5" /><path d="M8 5v3l2 1" />{/if}
     </svg>
-    {status === 'Ready' ? 'Running' : status}
+    {state === 'Ready' ? 'Running' : state}
   </div>
 {/snippet}
 
@@ -293,7 +298,7 @@
         <img class="daemon-icon" src="/brand/favicon.png" alt="" width="36" height="36" />
         <div>
           <div class="sidebar-daemon-title">Daemon</div>
-          {@render daemonState()}
+          {@render powerState(status, descriptions[status])}
         </div>
       </div>
       <nav aria-label="Portal" class="portal-nav">
@@ -346,7 +351,7 @@
     {#if error}<p class="notice error" role="alert">{error}</p>{/if}
     <button class="button" disabled={!!busy} onclick={() => run('refresh', loadPortal)}>Try again</button>
   {:else if terminalPage}
-    <TerminalPanel {status} refresh={updateDashboard} onclose={() => run('poll', updateDashboard)} />
+    <TerminalPanel status={vmStatus} refresh={updateDashboard} onclose={() => run('poll', updateDashboard)} />
   {:else if dashboard}
     {#if isProfile}
     <div class="page-heading">
@@ -356,27 +361,46 @@
     {#if error}<p class="notice error" role="alert">{error}</p>{/if}
     <div class="dashboard-panels" aria-busy={!!busy && busy !== 'poll'}>
       {#if isHome}
+      <section class="card daemon-card" aria-labelledby="vm-heading">
+        <div class="daemon-header">
+          <div class="daemon-summary">
+            <div>
+              <h1 id="vm-heading">Virtual machine</h1>
+              {@render powerState(vmStatus, 'Virtual machine status')}
+            </div>
+          </div>
+          <div class="daemon-details">
+            <div class="daemon-worker">{dashboard.worker_name}</div>
+            <dl>
+              <div><dt>RAM</dt><dd>{dashboard.memory_used ? `${capacity(dashboard.memory_used)} / ` : ''}{dashboard.memory_limit ? capacity(dashboard.memory_limit) : 'No limit'}</dd></div>
+              <div><dt>Disk total</dt><dd>{dashboard.disk_capacity ? capacity(dashboard.disk_capacity) : dashboard.volume === 'Missing' ? 'No volume' : 'Not available'}</dd></div>
+            </dl>
+          </div>
+        </div>
+        <div class="actions daemon-actions">
+          {#if vmOff}
+            <button class="button daemon-power" disabled={!!busy || locked || vmStatus !== 'Stopped' || status !== 'Stopped'} onclick={() => action('start-vm')}>Start VM</button>
+          {:else}
+            <button class="button daemon-power" aria-haspopup="dialog" disabled={!!busy || locked} onclick={() => confirmPowerAction('stop-vm')}>Stop VM</button>
+          {/if}
+        </div>
+      </section>
       <section class="card daemon-card" aria-labelledby="daemon-heading">
         <div class="daemon-header">
           <div class="daemon-summary">
             <img class="daemon-icon" src="/brand/favicon.png" alt="" width="56" height="56" />
             <div>
-              <h1 id="daemon-heading">Daemon</h1>
-              {@render daemonState()}
+              <h2 id="daemon-heading">Daemon</h2>
+              {@render powerState(status, descriptions[status])}
             </div>
           </div>
           <div class="daemon-details">
-            <div class="daemon-worker">{dashboard.worker_name}</div>
             <div class="daemon-image">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true">
                 <path d="m8 1.5 5.5 3.25v6.5L8 14.5l-5.5-3.25v-6.5L8 1.5Zm-5.5 3.25L8 8l5.5-3.25M8 8v6.5" />
               </svg>
               {dashboard.image}
             </div>
-            <dl>
-              <div><dt>RAM</dt><dd>{dashboard.memory_used ? `${capacity(dashboard.memory_used)} / ` : ''}{dashboard.memory_limit ? capacity(dashboard.memory_limit) : 'No limit'}</dd></div>
-              <div><dt>Disk total</dt><dd>{dashboard.disk_capacity ? capacity(dashboard.disk_capacity) : dashboard.volume === 'Missing' ? 'No volume' : 'Not available'}</dd></div>
-            </dl>
           </div>
         </div>
         {#if lastExit && (lastExit.exit_code !== 0 || lastExit.reason === 'OOMKilled')}
@@ -387,14 +411,14 @@
         {/if}
         <div class="actions daemon-actions">
           {#if status === 'Stopped' || status === 'Stopping'}
-            <button class="button daemon-power" disabled={!!busy || locked || status === 'Stopping'} onclick={() => action('start')}>
+            <button class="button daemon-power" disabled={!!busy || locked || status === 'Stopping' || vmStatus !== 'Ready'} onclick={() => action('start')}>
               <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 3.2a.8.8 0 0 1 1.2-.7l7 4.8a.8.8 0 0 1 0 1.4l-7 4.8a.8.8 0 0 1-1.2-.7z" /></svg>
-              Start
+              Start daemon
             </button>
           {:else}
             <button class="button daemon-power" aria-haspopup="dialog" disabled={!!busy || locked} onclick={() => confirmPowerAction('stop')}>
               <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" /></svg>
-              Stop
+              Stop daemon
             </button>
           {/if}
           <button class="button daemon-restart" aria-haspopup="dialog" disabled={!!busy || locked || !['Ready', 'Error'].includes(status)} onclick={() => confirmPowerAction('restart')}>
@@ -408,11 +432,11 @@
           </button>
         </div>
         <dialog class="card portal-dialog power-dialog" aria-labelledby="power-title" aria-describedby="power-description" bind:this={powerDialog}>
-          <h2 id="power-title">{powerLabel} the daemon?</h2>
-          <p id="power-description">Active work will be interrupted. Your files and saved sessions will be kept.</p>
+          <h2 id="power-title">{powerLabel} the {stoppingVM ? 'virtual machine' : 'daemon'}?</h2>
+          <p id="power-description">{stoppingVM ? 'This stops the daemon, terminal and all services on the VM. Your disk will be kept.' : 'Active daemon work will be interrupted. The VM, terminal and other services will keep running.'}</p>
           <div class="actions">
             <button type="button" class="button" onclick={() => powerDialog.close()}>Cancel</button>
-            <button type="button" class="button primary" disabled={!!busy || locked || ['Stopped', 'Stopping'].includes(status) || (powerAction === 'restart' && !['Ready', 'Error'].includes(status))} onclick={() => { powerDialog.close(); action(powerAction); }}>{powerLabel}</button>
+            <button type="button" class="button primary" disabled={!!busy || locked || !canConfirm} onclick={() => { powerDialog.close(); action(powerAction); }}>{powerLabel}</button>
           </div>
         </dialog>
         <dialog id="daemon-settings" class="card portal-dialog daemon-settings" aria-labelledby="daemon-settings-title" bind:this={settingsDialog} onclose={() => daemonSettings = false}>
@@ -420,7 +444,7 @@
             <h2 id="daemon-settings-title">Daemon settings</h2>
           </div>
           {#if error}<p class="notice error" role="alert">{error}</p>{/if}
-          <h3>Image</h3>
+          <h3>Daemon image (keeps the VM operating system)</h3>
           <p>Current: <code>{dashboard.image}</code></p>
           <form onsubmit={(event) => { event.preventDefault(); if (!busy && !locked && selectedImage && selectedImage !== dashboard.image && confirm('Change the daemon image? Active work will be interrupted. Files and saved sessions will be kept.')) action('change-image', { image: selectedImage }); }}>
             <div class="create-row">
@@ -431,9 +455,9 @@
             </div>
           </form>
           <div class="volume-danger">
-            <h3>Volume</h3>
-            <p>{dashboard.reset_pending ? 'Retry deletion to finish the previous request.' : dashboard.volume === 'Deleting' ? 'Volume deletion is in progress.' : dashboard.volume === 'Missing' ? 'No volume. The next start will create an empty one.' : 'Deleting the volume permanently removes files, saved sessions and daemon settings. Stop the daemon first.'}</p>
-            <button class="button destructive" disabled={!!busy || status !== 'Stopped' || (!dashboard.reset_pending && dashboard.volume !== 'Present')} onclick={deleteVolume}>Delete volume</button>
+            <h3>VM disk (operating system and data)</h3>
+            <p>{dashboard.reset_pending ? 'Retry deletion to finish the previous request.' : dashboard.volume === 'Deleting' ? 'Disk deletion is in progress.' : dashboard.volume === 'Missing' ? 'Starting the VM will create a fresh disk.' : 'Deleting the disk permanently removes installed software, files and saved sessions. Stop the VM first.'}</p>
+            <button class="button destructive" disabled={!!busy || vmStatus !== 'Stopped' || status !== 'Stopped' || (!dashboard.reset_pending && dashboard.volume !== 'Present')} onclick={deleteVolume}>Delete VM disk</button>
           </div>
           <div class="daemon-settings-footer">
             <button type="button" class="quiet" onclick={() => settingsDialog.close()}>Close</button>

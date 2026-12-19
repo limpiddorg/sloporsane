@@ -29,7 +29,7 @@ class DaemonLauncherTest(unittest.TestCase):
         self.root = Path(temporary.name).absolute().relative_to(Path.cwd())
         self.socket_path = self.root / 'sosd.sock'
         self.source = self.root / 'tokens'
-        self.source.write_bytes(b'')
+        self.source.write_bytes(b'""\n')
         self.data = self.root.absolute() / 'data'
         self.addCleanup(os.umask, os.umask(0o077))
         for signum in (signal.SIGTERM, signal.SIGINT):
@@ -62,7 +62,7 @@ class DaemonLauncherTest(unittest.TestCase):
             env = dict(os.environ, XDG_DATA_HOME=str(self.data), XDG_CONFIG_HOME=str(self.data / 'config'),
                        XDG_STATE_HOME=str(self.data / 'state'))
             with tempfile.TemporaryFile(dir=self.root) as log:
-                process = popen(argv, **kwargs, env=env, stdout=log, stderr=subprocess.STDOUT)
+                process = popen(argv, **{**kwargs, 'env': env, 'stdout': log, 'stderr': subprocess.STDOUT})
                 try:
                     if stop is not None:
                         self.wait_for_ready(process)
@@ -78,10 +78,11 @@ class DaemonLauncherTest(unittest.TestCase):
                         process.kill()
                         process.wait(timeout=5)
 
-        with patch.multiple(launch, SOURCE=self.source, DESTINATION=self.data / 'sos/daemon-token-digests',
-                            WORKSPACE=Path.cwd(), DAEMON=DAEMON, REMOTE_PORT=port, SOCKET_PATH=self.socket_path), \
+        with self.source.open('rb') as stream, \
+             patch.multiple(launch, DESTINATION=self.data / 'sos/daemon-token-digests',
+                            WORKSPACE=Path.cwd(), REMOTE_PORT=port, SOCKET_PATH=self.socket_path), \
              patch.object(launch.subprocess, 'Popen', side_effect=run_child):
-            return launch.main()
+            return launch.run(DAEMON, stream)
 
     def test_restarts_after_sigkill_in_the_same_directory(self):
         self.assertEqual(self.run_launcher(signal.SIGKILL), -signal.SIGKILL)

@@ -1,19 +1,23 @@
+"""Run sosd inside the guest for the lifetime of the authenticated SSH relay."""
 import errno
+import fcntl
+import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 
 
-SOURCE = Path('/var/run/sos-tokens/digests')
-HOME = Path('/data/home')
+HOME = Path.home()
 DESTINATION = HOME / '.local/share/sos/daemon-token-digests'
 WORKSPACE = Path('/data/workspace')
-DAEMON = '/usr/local/bin/sosd'
-SOCKET_PATH = Path(os.environ.get('SOS_MANAGED_SOCKET', '/tmp/sosd.sock'))
+SOCKET_PATH = HOME / '.sosd.sock'
 REMOTE_PORT = 8765
 
 
@@ -29,7 +33,7 @@ def publish(contents):
 
 
 def socket_may_be_bound(path):
-    # In the pod's network namespace a bound stream socket may still be between
+    # In the guest a bound stream socket may still be between
     # bind() and listen(), in which case connect() also returns ECONNREFUSED.
     address = os.fsencode(path.absolute())
     basename = os.path.basename(address)
@@ -80,15 +84,14 @@ def recover_socket(path):
         pass
 
 
-def main():
-    os.umask(0o077)
+def run(executable, stream):
     DESTINATION.parent.mkdir(parents=True, exist_ok=True)
     WORKSPACE.mkdir(exist_ok=True)
-    contents = SOURCE.read_bytes()
-    publish(contents)
+    publish(json.loads(stream.readline()).encode('ascii'))
     recover_socket(SOCKET_PATH)
-    daemon = subprocess.Popen([DAEMON, '--remote-port', str(REMOTE_PORT), '--workspace',
-                               str(WORKSPACE), str(SOCKET_PATH)], cwd=WORKSPACE)
+    daemon = subprocess.Popen([executable, '--remote-port', str(REMOTE_PORT), '--workspace',
+                               str(WORKSPACE), str(SOCKET_PATH)], cwd=WORKSPACE,
+                              stdin=subprocess.DEVNULL, stdout=sys.stderr)
 
     def stop(signum, _frame):
         if daemon.poll() is None:
@@ -97,18 +100,51 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
-        while True:
-            try:
-                return daemon.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                updated = SOURCE.read_bytes()
-                if updated != contents:
-                    publish(updated)
-                    contents = updated
+        ready = False
+        # A lost node must not leave the old supervisor holding the lock forever.
+        received = time.monotonic()
+        while daemon.poll() is None and time.monotonic() - received < 30:
+            if not ready and SOCKET_PATH.is_socket():
+                print('ready', flush=True)
+                ready = True
+            if select.select([stream], [], [], 0.5)[0]:
+                line = stream.readline()
+                if not line:
+                    break
+                received = time.monotonic()
+                if line != b'\n':
+                    publish(json.loads(line).encode('ascii'))
+        return daemon.poll() or 0
     finally:
         if daemon.poll() is None:
             daemon.terminate()
-            daemon.wait(timeout=10)
+            try:
+                daemon.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.wait()
+
+
+def main():
+    os.umask(0o077)
+    # Use an unbuffered stream so select also sees consecutive digest updates.
+    stream = sys.stdin.buffer.raw
+    header = json.loads(stream.readline())
+    os.environ['SOS_SESSION_RECOVERY_EPOCH'] = header['epoch']
+    os.environ['PATH'] = f'{HOME}/.local/bin:' + os.environ['PATH']
+    with (HOME / '.sosd.lock').open('a') as lock, tempfile.TemporaryDirectory(dir=HOME) as directory:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        executable = Path(directory) / 'sosd'
+        size = header['size']
+        with executable.open('wb') as output:
+            while size:
+                block = stream.read(min(size, 65536))
+                if not block:
+                    raise EOFError('Incomplete daemon binary')
+                output.write(block)
+                size -= len(block)
+        executable.chmod(0o700)
+        return run(executable, stream)
 
 
 if __name__ == '__main__':

@@ -113,12 +113,12 @@
     <div class="terminal-overlay">
       <div class="card terminal-notice">
         {#if phase === 'connecting' || phase === 'checking'}
-          <p role="status">{phase === 'connecting' ? 'Connecting to the daemon…' : 'Checking the daemon…'}</p>
+          <p role="status">{phase === 'connecting' ? 'Connecting to the VM…' : 'Checking the VM…'}</p>
         {:else}
           <div class="card-heading">
-            <h2>{status === 'Ready' ? 'Terminal unavailable' : 'Daemon unavailable'}</h2>
+            <h2>{status === 'Ready' ? 'Terminal unavailable' : 'VM unavailable'}</h2>
           </div>
-          <p role="status">{status !== 'Ready' ? 'The daemon is not running.' : message || 'The terminal is ready to reconnect.'}</p>
+          <p role="status">{status !== 'Ready' ? 'The virtual machine is not ready.' : message || 'The terminal is ready to reconnect.'}</p>
           {#if status !== 'Ready'}
             <p>Start it from <a href="/" data-sveltekit-reload>Overview</a>, then try again.</p>
           {/if}

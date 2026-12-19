@@ -31,6 +31,38 @@ spec:
               {{- toYaml .Values.dnsPodSelector | nindent 14 }}
       ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
     - to:
+        - podSelector:
+            matchLabels: {sos.dev/guest: {{ .Release.Name }}}
+      ports: [{port: 22, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-guest
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  podSelector:
+    matchLabels: {sos.dev/guest: {{ .Release.Name }}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: daemon}
+        {{- if .Values.terminal.enabled }}
+        - podSelector:
+            matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: portal}
+        {{- end }}
+      ports: [{port: 22, protocol: TCP}]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.dnsNamespace | quote }}}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.dnsPodSelector | nindent 14 }}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
         - ipBlock:
             cidr: {{ .Values.daemonEgress.cidr | quote }}
             {{- with .Values.daemonEgress.except }}

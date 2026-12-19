@@ -87,6 +87,26 @@ helm upgrade --install traefik traefik --repo https://traefik.github.io/charts -
 
 export SOS_TEST_NAMESPACE="$namespace"
 python3 "$local_files/configure.py" "$state" "$portal_image"
+if ! kubectl get crd virtualmachines.kubevirt.io >/dev/null 2>&1; then
+    kubectl apply --server-side -f https://github.com/kubevirt/kubevirt/releases/download/v1.7.2/kubevirt-operator.yaml
+fi
+kubectl wait --for=condition=Established crd/kubevirts.kubevirt.io --timeout=90s
+kubectl -n kubevirt rollout status deployment/virt-operator --timeout=180s
+# Only the disposable kind cluster may use software emulation.
+kubectl -n kubevirt apply -f - <<'YAML'
+apiVersion: kubevirt.io/v1
+kind: KubeVirt
+metadata:
+  name: kubevirt
+spec:
+  configuration:
+    developerConfiguration:
+      useEmulation: true
+YAML
+kubectl -n kubevirt wait --for=condition=Available kubevirt/kubevirt --timeout=300s
+arch=$(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}')
+python3 "$local_files/seed.py" "$arch"
+values+=(--set "kubevirt.architecture=$arch")
 kubectl -n "$namespace" delete deployment/test-identity service/test-identity ingress/test-identity \
     secret/test-identity-config secret/sos-test-ca --ignore-not-found
 helm upgrade --install sos "$chart" --namespace "$namespace" "${values[@]}" --wait --timeout 180s

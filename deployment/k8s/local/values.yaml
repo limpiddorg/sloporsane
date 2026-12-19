@@ -1,5 +1,8 @@
 portalHost: portal.sos.test
 daemonDomain: workers.sos.test
+kubevirt:
+  sourcePVC: ubuntu-noble-base
+  memory: 1536Mi
 publicPort: 18443
 terminal:
   enabled: true
@@ -18,4 +21,4 @@ ingress:
   controllerPodSelector:
     app.kubernetes.io/name: traefik
 storage:
-  size: 1Gi
+  size: 10Gi

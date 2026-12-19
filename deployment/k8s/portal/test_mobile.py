@@ -23,7 +23,7 @@ class MobilePairingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             accounts = Path(directory) / 'accounts.json'
             accounts.write_text(json.dumps({'alice': PASSWORDS.hash('test'), 'bob': PASSWORDS.hash('other')}))
-            settings = {'PORTAL_URL': url, 'SESSION_KEY': 's' * 32, 'LOCAL_ACCOUNTS_FILE': str(accounts),
+            settings = {'PORTAL_URL': url, 'SESSION_KEY': 's' * 32, 'LOCAL_ACCOUNTS_FILE': str(accounts), 'KUBEVIRT_CONFIG': '{}',
                         'RELEASE_NAME': 'test', 'POD_NAMESPACE': 'sos', 'DAEMON_DOMAIN': 'workers.example.test'}
             manager = Workloads(settings, self.core, Mock())
             self.client = TestClient(create_app(settings, manager), base_url=url)
@@ -38,7 +38,8 @@ class MobilePairingTest(unittest.TestCase):
         self.core.replace_namespaced_secret.side_effect = self.replace
         response = self.client.post('/api/auth/login', headers={'Origin': url}, data={'username': 'Alice', 'password': 'test'})
         self.assertEqual(response.status_code, 204)
-        with patch.object(Worker, 'details', return_value={'status': 'Ready', 'image': 'daemon', 'images': [],
+        with patch.object(Worker, 'ensure'), patch.object(Worker, 'details', return_value={
+                'vm_status': 'Ready', 'status': 'Ready', 'image': 'daemon', 'images': [],
                 'volume': 'Present', 'reset_pending': False, 'runtime': None, 'memory_limit': None,
                 'memory_used': None, 'disk_capacity': None}):
             self.csrf = self.client.get('/api/daemon').json()['csrf']

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import socket
 import ssl
 import subprocess
@@ -90,7 +91,7 @@ def check_stopped_terminal(browser):
         except ConnectionClosed as error:
             assert error.rcvd and error.rcvd.code == 1013 and 'running' in error.rcvd.reason
         else:
-            raise AssertionError('The terminal opened with the daemon stopped')
+            raise AssertionError('The terminal opened with the VM stopped')
 
 
 def rejected(operation, code):
@@ -112,14 +113,14 @@ def check_logs(browser, other_name):
     assert 0 < len(entries) <= 200 and all(set(row) == {'timestamp', 'level', 'message'} for row in entries)
 
 
-def status(browser, expected, deadline=120):
+def status(browser, expected, deadline=120, *, vm='Ready'):
     until = time.monotonic() + deadline
     while time.monotonic() < until:
         dashboard = browser.dashboard()
-        if dashboard['status'] == expected:
+        if dashboard['status'] == expected and dashboard['vm_status'] == vm:
             return dashboard
         time.sleep(2)
-    raise AssertionError(f'Daemon did not reach {expected}')
+    raise AssertionError(f'VM/daemon did not reach {vm}/{expected}')
 
 
 def worker_name(endpoint):
@@ -145,8 +146,13 @@ def kubectl(*args, **kwargs):
     return subprocess.check_output([*KUBE, *args], text=True, timeout=130, **kwargs)
 
 
+def guest_command(name, *args):
+    client = "import os,sys; sys.path.insert(0,'/usr/local/lib/sos'); from bridge import ssh; os.execvp('ssh', [*ssh(),sys.argv[1]])"
+    return ['exec', '-i', f'deployment/{name}', '-c', 'daemon', '--', 'python3', '-c', client, shlex.join(args)]
+
+
 def ready_pod(name):
-    pods = json.loads(kubectl('get', 'pods', '-l', f'sos.dev/worker={name}', '-o', 'json'))['items']
+    pods = json.loads(kubectl('get', 'pods', '-l', f'sos.dev/worker={name},app.kubernetes.io/component=daemon', '-o', 'json'))['items']
     pod, = pods
     assert not pod['metadata'].get('deletionTimestamp')
     daemon = next(item for item in pod['status']['containerStatuses'] if item['name'] == 'daemon')
@@ -228,7 +234,7 @@ async def exchange(client, kind, expected, **fields):
 async def check_sessions(endpoint, token, name):
     client = await connect(endpoint, token)
     fixture = Path(__file__).with_name('provider.py').read_bytes()
-    with subprocess.Popen([*KUBE, 'exec', '-i', f'deployment/{name}', '-c', 'daemon', '--', 'python3', '-u', '-'],
+    with subprocess.Popen([*KUBE, *guest_command(name, 'python3', '-u', '-')],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as provider:
         try:
             provider.stdin.write(fixture)
@@ -267,7 +273,7 @@ def main():
     print('Native login rejects an unlisted account', flush=True)
     alice.login('alice')
     bob.login('bob')
-    alice_page, bob_page = status(alice, 'Ready'), status(bob, 'Ready')
+    alice_page, bob_page = status(alice, 'Ready', 1200), status(bob, 'Ready', 1200)
     alice_endpoint = alice_page['endpoint']
     bob_endpoint = bob_page['endpoint']
     assert alice_endpoint != bob_endpoint
@@ -289,9 +295,9 @@ def main():
     else:
         alice_page = change_image(alice, alice_page, alice_name, DAEMON_IMAGE)
         bob_page = change_image(bob, bob_page, bob_name, DAEMON_IMAGE)
-    worker_path = kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'printenv', 'PATH').strip()
-    assert '/data/home/.local/bin' in worker_path.split(':'), worker_path
-    print('Daemon container PATH includes persistent user tools without terminal startup', flush=True)
+    kubectl(*guest_command(alice_name, 'sudo', '-n', 'docker', 'info'))
+    kubectl(*guest_command(alice_name, 'docker', 'compose', 'version'))
+    print('The guest supports sudo, Docker and Compose', flush=True)
     assert alice_page['terminal_enabled'] and bob_page['terminal_enabled']
     check_terminal(alice, alice_name, bob_name)
     check_terminal(bob, bob_name, alice_name)
@@ -321,7 +327,7 @@ def main():
     print('A previously accepted timed token is rejected after expiry', flush=True)
 
     marker = f'/data/workspace/test-marker-{session_id}'
-    kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'touch', marker)
+    kubectl(*guest_command(alice_name, 'touch', marker))
     subprocess.run([*KUBE, 'exec', f'deployment/{bob_name}', '-c', 'daemon', '--', 'python3', '-c',
                     'import socket, sys; sock = socket.socket(); sock.settimeout(3); '
                     'assert sock.connect_ex((sys.argv[1], 8080)) != 0, "A daemon can reach another daemon directly"',
@@ -336,16 +342,29 @@ def main():
                        'jsonpath={.spec.template.spec.containers[?(@.name=="daemon")].env[?(@.name=="SOS_SESSION_RECOVERY_EPOCH")].value}')
 
     previous_epoch = recovery_epoch()
+    instance = kubectl('get', 'vmi', alice_name + '-vm', '-o', 'jsonpath={.metadata.uid}')
     alice.action(alice_page, 'stop')
     stopped = status(alice, 'Stopped')
-    check_stopped_terminal(alice)
+    check_terminal(alice, alice_name, bob_name)
+    assert instance == kubectl('get', 'vmi', alice_name + '-vm', '-o', 'jsonpath={.metadata.uid}')
+    rejected(lambda: alice.action(stopped, 'delete-volume', confirmation='DELETE'), 409)
     rejected(lambda: alice.get(PORTAL + '/api/daemon/logs'), 409)
     assert alice.dashboard()['status'] == 'Stopped'
     alice.action(stopped, 'start')
     page = status(alice, 'Ready')
     epoch = recovery_epoch()
     assert epoch and epoch != previous_epoch, 'Stop/Start must invalidate prior turns'
-    kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'test', '-f', marker)
+    kubectl(*guest_command(alice_name, 'test', '-f', marker))
+    alice.action(page, 'stop-vm')
+    stopped = status(alice, 'Stopped', vm='Stopped')
+    check_stopped_terminal(alice)
+    rejected(lambda: alice.action(stopped, 'start'), 409)
+    alice.action(stopped, 'start-vm')
+    booted = status(alice, 'Stopped', 300)
+    alice.action(booted, 'start')
+    page = status(alice, 'Ready', 300)
+    epoch = recovery_epoch()
+    kubectl(*guest_command(alice_name, 'test', '-f', marker))
     async def resumed_after_restart():
         client = await connect(alice_endpoint, alice_token)
         try:
@@ -364,11 +383,11 @@ def main():
         assert new_pod_uid != pod_uid and new_image_id != image_id
         assert claim and volume_uid() == claim
         assert recovery_epoch() == epoch, 'Image changes must preserve recovery eligibility'
-        kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'test', '-f', marker)
+        kubectl(*guest_command(alice_name, 'test', '-f', marker))
         asyncio.run(resumed_after_restart())
         print('Changing the daemon image replaces the pod and preserves the volume, files and session', flush=True)
         page = change_image(alice, page, alice_name, DAEMON_IMAGE)
-    kubectl('exec', f'deployment/{alice_name}', '-c', 'daemon', '--', 'rm', marker)
+    kubectl(*guest_command(alice_name, 'rm', marker))
 
     alice.action(page, 'revoke', token_id=alice_token_id)
     bob.action(bob_page, 'revoke', token_id=bob_token_id)

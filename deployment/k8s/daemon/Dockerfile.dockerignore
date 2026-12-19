@@ -7,4 +7,5 @@
 !deployment
 !deployment/k8s
 !deployment/k8s/daemon
+!deployment/k8s/daemon/bridge.py
 !deployment/k8s/daemon/launch.py

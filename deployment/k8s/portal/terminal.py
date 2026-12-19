@@ -1,23 +1,18 @@
 import asyncio
 import json
 import logging
-import ssl
 import time
-from urllib.parse import urlencode, urlsplit, urlunsplit
 
+import asyncssh
 from fastapi import WebSocketDisconnect
 from kubernetes.client.exceptions import ApiException
 from starlette.concurrency import run_in_threadpool
-from websockets.asyncio.client import connect
-from websockets.exceptions import WebSocketException
 
 from workloads import WorkerError
 
 
 LOGGER = logging.getLogger(__name__)
-EXEC_PROTOCOL = 'v4.channel.k8s.io'
-SHELL = ('/bin/bash', '-c', 'cd /data/workspace && '
-         'export TERM=xterm-256color PATH="$HOME/.local/bin:$PATH" && exec /bin/bash -i')
+SHELL = 'cd /data/workspace || cd "$HOME"; export PATH="$HOME/.local/bin:$PATH"; exec /bin/bash -i'
 
 
 class InvalidInput(Exception):
@@ -34,7 +29,8 @@ async def forward_input(socket, stream):
             if len(data) > 65536:
                 raise InvalidInput
             if data:
-                await stream.send(b'\x00' + data)
+                stream.stdin.write(data)
+                await stream.stdin.drain()
             continue
         try:
             text = event.get('text') or ''
@@ -46,15 +42,12 @@ async def forward_input(socket, stream):
                 raise ValueError
         except (ValueError, KeyError, TypeError, RecursionError):
             raise InvalidInput from None
-        await stream.send(b'\x04' + json.dumps({'Width': cols, 'Height': rows}).encode())
+        stream.change_terminal_size(cols, rows)
 
 
 async def forward_output(stream, socket):
-    async for frame in stream:
-        if not isinstance(frame, bytes):
-            raise ValueError('Expected a binary Kubernetes exec frame')
-        if frame[:1] in (b'\x01', b'\x02'):
-            await socket.send_bytes(frame[1:])
+    while data := await stream.stdout.read(65536):
+        await socket.send_bytes(data)
 
 
 async def relay(socket, stream):
@@ -85,22 +78,14 @@ class TerminalSessions:
             code, reason = 1000, 'Terminal closed.'
             try:
                 async with asyncio.timeout(max(0, expires_at - time.time())):
-                    pod = await run_in_threadpool(worker.terminal_pod)
-                    configuration = worker.manager.core.api_client.configuration
-                    api = urlsplit(configuration.host)
-                    path = f'/api/v1/namespaces/{worker.namespace}/pods/{pod}/exec'
-                    params = urlencode({'container': 'daemon', 'command': SHELL,
-                                        'stdin': 'true', 'stdout': 'true', 'tty': 'true'}, doseq=True)
-                    url = urlunsplit(('wss', api.netloc, path, params, ''))
-                    tls = ssl.create_default_context(cafile=configuration.ssl_ca_cert)
-                    token = configuration.get_api_key_with_prefix('authorization')
-                    async with connect(url, ssl=tls, proxy=None, subprotocols=[EXEC_PROTOCOL],
-                                       additional_headers={'Authorization': token}, open_timeout=10,
-                                       close_timeout=2, max_size=65536, max_queue=8) as stream:
-                        if stream.subprotocol != EXEC_PROTOCOL:
-                            raise ValueError('Kubernetes did not negotiate the terminal protocol')
-                        await socket.send_text('ready')
-                        await relay(socket, stream)
+                    key, hosts = await run_in_threadpool(worker.terminal_keys)
+                    async with asyncssh.connect(worker.vm.guest, username='sos', config=None, agent_path=None,
+                                                client_keys=[asyncssh.import_private_key(key)], known_hosts=hosts,
+                                                host_key_alias='sos-guest', connect_timeout=10) as ssh:
+                        async with ssh.create_process(SHELL, term_type='xterm-256color', encoding=None,
+                                                      stderr=asyncssh.STDOUT) as stream:
+                            await socket.send_text('ready')
+                            await relay(socket, stream)
             except WebSocketDisconnect:
                 return
             except WorkerError as error:
@@ -111,10 +96,10 @@ class TerminalSessions:
                 if time.time() >= expires_at:
                     code, reason = 1008, 'Your session expired. Sign in again to continue.'
                 else:
-                    code, reason = 1011, 'Could not reach the daemon terminal.'
-            except (ApiException, OSError, WebSocketException, ValueError) as error:
+                    code, reason = 1011, 'Could not reach the VM terminal.'
+            except (ApiException, OSError, asyncssh.Error, ValueError) as error:
                 LOGGER.warning('Terminal stream failed (%s)', type(error).__name__)
-                code, reason = 1011, 'Could not reach the daemon terminal.'
+                code, reason = 1011, 'Could not reach the VM terminal.'
             try:
                 await socket.close(code, reason)
             except (WebSocketDisconnect, OSError):
