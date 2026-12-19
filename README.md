@@ -7,9 +7,11 @@
 [![CI](https://github.com/limpiddorg/sloporsane/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/limpiddorg/sloporsane/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/github/v/release/limpiddorg/sloporsane?label=version)](https://github.com/limpiddorg/sloporsane/releases/latest)
 [![Interface: TUI](https://img.shields.io/badge/interface-TUI-05b07d)](#how-it-works)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: SOS Community](https://img.shields.io/badge/license-SOS_Community-blue)](LICENSE)
 
 An AI coding harness designed to make AI-generated code easier to understand.
+
+**Free for personal use. Paid for businesses.** [License details](#license)
 
 > [!NOTE]
 > SOS is at an early stage of development: all help and ideas are welcome through issues and pull requests!
@@ -85,4 +87,14 @@ For building from source or contributing, see [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License
 
-SOS is released under the [MIT License](LICENSE).
+SOS is source-available under the [Slop or Sane Community License 1.0](LICENSE).
+Individuals may use, modify and redistribute SOS on their own behalf outside
+any business activity, subject to the license terms.
+
+Businesses must obtain a paid commercial license before using SOS, including
+for internal work by employees or contractors. Contact
+[licensing@limpidd.com](mailto:licensing@limpidd.com).
+
+Versions previously distributed under MIT, including
+[v0.10.0](https://github.com/limpiddorg/sloporsane/blob/v0.10.0/LICENSE),
+remain available under those terms.
