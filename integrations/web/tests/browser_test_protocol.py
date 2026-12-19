@@ -994,7 +994,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(self.page.locator('.subsession .statistics')).to_have_css('font-size', '12px')
         await self.page.locator('#live-draft').fill('Keep this draft')
         history = self.page.get_by_role('region', name='Conversation history')
-        # Start just above the bottom, independent of how resizing scrolled the history.
+        # The disclosure and responsive sidebar both change the final scroll height.
+        await self.page.wait_for_function('() => !document.getAnimations().some(a => a.effect.getTiming().iterations !== Infinity)')
         await history.evaluate('el => el.scrollTop = el.scrollHeight - el.clientHeight - 15')
         await expect(self.page.get_by_role('button', name='Read', exact=True)).to_be_in_viewport(ratio=1)
         top = await history.evaluate('el => el.scrollTop')
@@ -2581,6 +2582,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_walkthrough_updates_or_previews_selected_commit_range(self):
         await self.emit({'type': 'execution.completed', 'info': {'workspace': '/projects/main'}})
+        await expect(self.page).to_have_title('Bash prompt test · SOS')
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await draft.fill('/walkthrough ')
         await draft.press('Escape')
