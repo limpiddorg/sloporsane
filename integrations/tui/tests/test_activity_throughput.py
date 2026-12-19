@@ -124,7 +124,9 @@ class ActivityThroughputTest(unittest.IsolatedAsyncioTestCase):
         app.history_window.navigate = AsyncMock(return_value={"session": {"id": "saved", "mode": "slop"},
             "page": {"hasNewer": False}, "messages": [record]})
         app.history_window.activities = AsyncMock(return_value=record)
-        with patch("sos_tui.turn_activity.monotonic", return_value=150.0):
+        # History restoration clamps the checkpoint to now; rendering uses the same clock.
+        with patch("sos_tui.app.monotonic", return_value=150.0) as clock, \
+             patch("sos_tui.turn_activity.monotonic", clock):
             self.assertTrue(await app.load_history_page("latest"))
             await self.pilot.pause()
             toggle = app.running_activity.toggle

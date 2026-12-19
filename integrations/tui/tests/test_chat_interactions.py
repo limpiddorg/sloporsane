@@ -669,11 +669,11 @@ class ChatInteractionsTest(unittest.IsolatedAsyncioTestCase):
             update.assert_not_called()
         with patch.object(bar, "reflow", wraps=bar.reflow) as reflow:
             await self.pilot.resize_terminal(40, 18)
-            self.assertTrue(reflow.called)
+            await self.until(lambda: reflow.called)
             bar.set_history_loading(True)
             self.app.update_agent_info({"last_turn_used_context": 2500, "total_context": 100000})
             self.assertFalse(bar.query_one("#context-info").display)
             bar.set_history_loading(False)
             await self.pilot.resize_terminal(200, 24)
-            self.assertTrue(bar.query_one("#context-info").display)
+            await self.until(lambda: bar.query_one("#context-info").display)
             self.assertEqual(bar.labels["context-info"], "2 500 / 100 000")
