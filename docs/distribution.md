@@ -86,6 +86,20 @@ git push origin v0.1.0
 Release artifacts are retained for seven days. Published release assets
 are the durable distribution source, not files committed into Git.
 
+## Android Firebase configuration
+
+Before tagging, set the **repository** Actions secret `ANDROID_GOOGLE_SERVICES_BASE64`
+from the Firebase Android client configuration for `org.limpidd.sos.mobile` in
+the shared relay's project. Do not use the relay's service account or a signing key.
+
+```sh
+base64 < /private/path/google-services.json | tr -d '\n' | gh secret set ANDROID_GOOGLE_SERVICES_BASE64 -R limpiddorg/sloporsane
+```
+
+The build job checks the packaged Firebase resources before signing. Local builds
+can still omit `google-services.json`. The client configuration is extractable
+from the APK; only the separate signing job uses the `android-release` environment.
+
 ## Android signing
 
 Before tagging, configure the GitHub Actions environment `android-release` for

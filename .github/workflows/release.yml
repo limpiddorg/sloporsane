@@ -63,9 +63,22 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1'
-      - name: Build the release APK and check its version
+      - name: Configure Firebase for the release APK
+        shell: bash
+        env:
+          GOOGLE_SERVICES_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_BASE64 }}
+        run: |
+          : "${GOOGLE_SERVICES_BASE64:?Missing ANDROID_GOOGLE_SERVICES_BASE64}"
+          umask 077
+          config=integrations/mobile/google-services.json
+          printf '%s' "$GOOGLE_SERVICES_BASE64" | base64 --decode > "$config"
+          jq -e 'has("private_key") == false and any(.client[];
+            .client_info.android_client_info.package_name == "org.limpidd.sos.mobile")' \
+            "$config" >/dev/null 2>&1 || { echo 'Invalid SOS Android Firebase client configuration' >&2; exit 1; }
+      - name: Build the release APK and check its version and Firebase resources
         shell: bash
         run: |
+          trap 'rm -f integrations/mobile/google-services.json' EXIT
           version=${GITHUB_REF_NAME#v}
           ./integrations/mobile/gradlew -p integrations/mobile \
             --project-cache-dir "$PWD/build-ai/mobile-project-cache" \
@@ -75,6 +88,13 @@ jobs:
           apk=build-ai/mobile/outputs/apk/release/sos-mobile-release-unsigned.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | \
             grep -F "package: name='org.limpidd.sos.mobile' versionCode='$GITHUB_RUN_NUMBER' versionName='$version'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump resources "$apk" | python3 -c '
+          import re, sys
+          resources = sys.stdin.read()
+          for name in ("google_app_id", "gcm_defaultSenderId", "project_id", "google_api_key"):
+              if not re.search(rf"\bstring/{name}\s+\(\)\s+\"[^\"]+\"", resources):
+                  sys.exit(f"Missing Firebase resource in release APK: {name}")
+          '
       - uses: actions/upload-artifact@v4
         with:
           name: android-unsigned
