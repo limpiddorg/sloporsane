@@ -751,7 +751,7 @@ The daemon takes the current settings when starting or recovering a turn;
 changes do not interrupt a running tree.
 
 In Discussion the parent can call `create_subsession(name, message)`,
-`send_message_to_subsession(id, message)`, `read_subsession(id, last_messages?)`
+`send_message_to_subsession(id, message)`, `stop_subsession(id)`, `read_subsession(id, last_messages?)`
 and `read_activity(id, activity_id, offset?)`.
 Creation and follow-up return an ID without blocking the parent. Up to eight
 delegates can work concurrently **per parent**. Disabled means no such tools;
@@ -766,7 +766,12 @@ briefly explain the situation and make the request in the parent's own words.
 Delegates do not see the parent's transcript.
 A follow-up requires an idle delegate. The parent receives replies
 between generations, not as Activity entries. Ending a generation without
-tools while replies are outstanding waits for a reply and continues the turn.
+tools while replies are outstanding waits for a reply or eligible Pending input.
+`stop_subsession` takes the ID returned by creation or follow-up. It stops only
+that running direct child and its descendants. After cleanup the tool returns
+`{"id":"sub_1","status":"stopped"}` instead of an automatic report. Changes and
+history remain available for follow-up. If normal completion wins, its report
+is delivered as usual.
 Cancelling the parent cancels outstanding work. Reading or closing a reader
 does not affect execution.
 
@@ -813,10 +818,13 @@ compaction or cancelled/failed answers. `items` contains `id`, `name`, `messages
 duration. The header's `duration_ms` measures the union of active intervals
 in the turn, not the sum of child durations. Do not mount an empty drawer.
 
-`drawers` partitions `items` by child `ids`. Each entry carries `after` (the
-projected message or Activity ID), `running`, `messages` and `duration_ms`
-for just that drawer, counting overlapping work once. Finished children keep
-their position; running children follow the turn tail. A new parent record can
+`drawers` partitions `items` by child `ids`. Each direct subsession and all of
+its descendants belong to the same drawer, even if a descendant finished earlier.
+Build the tree by `parentId`, not item order. Count only direct subsessions in
+the header. Each entry carries `after` (the projected message or Activity ID),
+`running`, `messages` and `duration_ms` for all levels of that drawer, counting
+overlapping work once. Finished branches keep their position; running branches
+follow the turn tail. A new parent record can
 therefore trigger `subsessions.updated` without changing child revisions.
 When a page starts mid-turn, the first retained message carries the summary
 with the original `turn` for `Read`. Render only anchors on the current page.
@@ -1692,6 +1700,10 @@ new grace window, client resend or separate completion is expected.
 ten seconds of actual process time, not time awaiting permission or other calls.
 Use the existing `mainCommand` for the live status. An intermediate
 tool result with `metadata.background_job` (string) closes the call, not the process.
+Its text includes the same ID for `stop_background_job(id)`. Only the current
+turn's background command can be stopped. This drains the local process group
+without stopping the turn or cancelling a remote operation. A targeted stop
+uses the same final result event as a natural exit, exactly once.
 A subsequent harness system message with ID `background_<jobId>` delivers the final
 output as untrusted data. Do not display raw system content. Clear live indicators
 on completion or terminal interruption; never animate historical results.
@@ -1882,6 +1894,25 @@ running work will stop, clients can include `"stopRunning":true` to cancel a
 detached execution and wait for it to finish saving before deletion. Another
 attached client still prevents deletion. A failed deletion does not automatically
 reattach the session.
+
+After explicit deletion, `session.deleted` can also include `createdWorktrees`,
+one group per repository, for example:
+
+```json
+{"type":"session.deleted","requestId":"delete-1","sessionId":"32-character-hex-id","requiresSlop":true,"createdWorktrees":[{"cleanup":"1","paths":["/absolute/path/to/checkout"]}]}
+```
+
+Only successful SOS creations are recorded in private session metadata. Visits,
+inherited workspaces and historical tool results do not confer ownership. Missing
+or replaced checkouts are omitted. No offer is made in an Implement-only view.
+`requiresSlop: true` means the peer is in Sane (including after `session.new`):
+ask before switching via `mode.set` and wait for `mode.updated` before previewing.
+Process groups sequentially, since a connection has one active worktree preview.
+Pass the group's connection-local `cleanup` token to `worktree.preview`,
+`worktree.sizes` (including scan continuations) and `worktree.remove`. Repeat the
+exact `paths` on preview and remove. These requests operate on the offered group
+without switching repositories. Normal worktree validation, loss confirmation
+and impact handling still apply. Dismissing an offer sends no removal request.
 
 Attach to an existing session, cancelling and saving an active principal if needed:
 

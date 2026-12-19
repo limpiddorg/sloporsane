@@ -26,6 +26,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
             throw std::invalid_argument("Invalid workspace file request");
         json.at("offset").get_to(request.fileOffset);
     } else if (request.type == "worktree.sizes") {
+        request.worktreeCleanup = json.value("cleanup", "");
         request.progressiveSizes = json.value("progressive", false);
         request.sizeScan = json.value("scan", "");
     } else if (request.type == "worktree.list" || request.type == "workspace.info") {
@@ -33,6 +34,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.worktreePath = json.value("path", "");
         request.worktreeName = json.value("name", "");
     } else if (request.type == "worktree.preview" || request.type == "worktree.remove") {
+        request.worktreeCleanup = json.value("cleanup", "");
         json.at("paths").get_to(request.worktreePaths);
         request.confirmation = json.value("confirmation", "");
         request.acceptLoss = json.value("acceptLoss", false);

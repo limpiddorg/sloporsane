@@ -66,6 +66,7 @@ SessionInfo implementationInfo(const SessionInfo& discussion, const Implementati
     info.objectiveId = snapshot.objectiveId;
     info.inheritedMessages = snapshot.messages.size();
     info.implementationIds.clear();
+    info.createdWorktrees.clear();
     info.activeImplementationId.clear();
     info.terminalOpenings.clear();
     info.tags.clear();
@@ -435,17 +436,19 @@ void SessionRegistry::scheduleExpiry(const SessionInfo& discussion) {
     });
 }
 
-void SessionRegistry::deleteSession(const std::string& id, bool closeImplementation) {
-    removeFamily(id, false, closeImplementation);
+SessionInfo SessionRegistry::deleteSession(const std::string& id, bool closeImplementation) {
+    return removeFamily(id, false, closeImplementation);
 }
 
-void SessionRegistry::removeFamily(const std::string& id, bool automatic, bool closeImplementation) {
+SessionInfo SessionRegistry::removeFamily(const std::string& id, bool automatic, bool closeImplementation) {
     if (automatic) {
-        if (familyExecution(id, nullptr)) return;
+        if (familyExecution(id, nullptr)) return {};
         // A preview or failed cold attach can briefly reserve the journal without
         // producing a live session that would restart the timer on detach.
-        if (loading.contains(id) || (attachments.contains(id) && !attachments.at(id).expired()))
-            return scheduleExpiry(inspect(id));
+        if (loading.contains(id) || (attachments.contains(id) && !attachments.at(id).expired())) {
+            scheduleExpiry(inspect(id));
+            return {};
+        }
     }
     const auto closedSession = [this](const std::string& key) {
         if (!validId(key)) throw std::invalid_argument("Invalid session id");
@@ -458,22 +461,28 @@ void SessionRegistry::removeFamily(const std::string& id, bool automatic, bool c
             throw std::logic_error("Cannot delete a linked session");
         return inspect(key);
     };
-    const auto discussion = closedSession(id);
+    auto discussion = closedSession(id);
     if (automatic && std::ranges::any_of(deletingWorktrees, [&](const auto& tree) {
         return AgentWorktree::containsWorkspace(tree, discussion.workspace);
-    })) return scheduleExpiry(discussion);
+    })) {
+        scheduleExpiry(discussion);
+        return {};
+    }
     if (!closeImplementation) requireWorkspaceAvailable(discussion.workspace);
     if (!discussion.discussionId.empty()) throw std::logic_error("Delete the parent discussion instead");
     const auto protectedSession = [this](const SessionInfo& info) {
         return info.unseenCompletion || info.recovery || recoveredDrafts.contains(info.id);
     };
-    if (automatic && (!discussion.ephemeral || protectedSession(discussion))) return;
+    if (automatic && (!discussion.ephemeral || protectedSession(discussion))) return {};
     // Validate the entire family before removing anything. Forks are independent discussions.
     for (const auto& branch : discussion.implementationIds) {
-        if (automatic && loading.contains(branch)) return scheduleExpiry(discussion);
+        if (automatic && loading.contains(branch)) {
+            scheduleExpiry(discussion);
+            return {};
+        }
         const auto info = closedSession(branch);
         if (info.discussionId != id) throw std::logic_error("Unrelated implementation");
-        if (automatic && protectedSession(info)) return;
+        if (automatic && protectedSession(info)) return {};
     }
     if (closeImplementation && !discussion.activeImplementationId.empty()) {
         const auto& activeId = discussion.activeImplementationId;
@@ -489,6 +498,7 @@ void SessionRegistry::removeFamily(const std::string& id, bool automatic, bool c
     recoveredDrafts.erase(id);
     for (const auto& branch : discussion.implementationIds) recoveredDrafts.erase(branch);
     publishSessionActivity(true);
+    return discussion;
 }
 
 void SessionRegistry::requireWorkspaceAvailable(const fs::path& workspace) const {

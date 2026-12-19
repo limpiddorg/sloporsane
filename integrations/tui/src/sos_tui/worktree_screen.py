@@ -10,7 +10,7 @@ from textual.widgets import Button, Input, OptionList, Rule, Static
 from textual.widgets.option_list import Option
 from .config import TITLE_MD, INPUT_BACKGROUND_COLOR
 from .dialog_screen import DialogScreen
-from .worktree_delete_screen import WorktreeDeleteScreen
+from .worktree_delete_screen import DeleteScreen, WorktreeDeleteScreen
 
 
 def age(item):
@@ -59,14 +59,19 @@ class WorktreeScreen(DialogScreen):
         def __init__(self, screen, payload):
             super().__init__()
             self.screen, self.payload = screen, payload
+            if screen.cleanup:
+                self.payload['cleanup'] = screen.cleanup
 
     class Closed(Message):
         def __init__(self, screen):
             super().__init__()
             self.screen = screen
 
-    def __init__(self):
+    def __init__(self, created_worktrees=(), *, requires_slop=False):
         super().__init__()
+        self.groups = iter(created_worktrees) if created_worktrees else None
+        self.requires_slop = requires_slop
+        self.cleanup = None
         self.pending = self.finished = self.creating = self.selecting = False
         self.entries = []
         self.marked = set()
@@ -77,6 +82,10 @@ class WorktreeScreen(DialogScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes='popup-dialog'):
+            if self.groups is not None:
+                yield Static('Session deleted', classes='popup-heading')
+                yield Static('', id='worktree-status', classes='popup-status')
+                return
             yield Static('Worktrees', classes='popup-heading', markup=False)
             yield Static('Switching worktrees automatically updates your working directory.', classes='popup-status')
             with Vertical(id='worktree-picker', classes='popup-picker'):
@@ -92,16 +101,45 @@ class WorktreeScreen(DialogScreen):
             yield Static('', id='worktree-status', classes='popup-status', markup=False)
 
     def on_mount(self):
-        self.query_one(Input).display = False
-        self.request({'type': 'worktree.list'})
+        if self.requires_slop:
+            dialog = DeleteScreen('worktree', 'Switch to Slop to review worktrees created by the deleted session?',
+                                  'Cancel keeps the worktrees.', action_label='Switch to Slop')
+            dialog.heading = 'Session deleted'
+            self.app.push_screen(dialog, self.switch_for_cleanup)
+        elif self.groups is not None:
+            self.next_cleanup()
+        else:
+            self.query_one(Input).display = False
+            self.request({'type': 'worktree.list'})
+
+    def switch_for_cleanup(self, confirmed):
+        if not confirmed or not self.app.connected:
+            self.action_back(close=True)
+            return
+        self.query_one('#worktree-status', Static).update('Switching to Slop… · Esc Close')
+        self.app.send_mode('slop', cleanup=self)
+
+    def next_cleanup(self):
+        # A peer can hold only one pending preview, even across repositories.
+        group = next(self.groups, None)
+        if not group or not self.app.connected:
+            self.action_back(close=True)
+            return
+        self.cleanup = group['cleanup']
+        self.size_request = None
+        self.sizes = {}
+        self.estimates.clear()
+        self.request({'type': 'worktree.preview', 'paths': group['paths']})
 
     def request(self, payload):
         if self.pending or self.finished:
             return
         self.pending = True
-        self.query_one(Input).disabled = True
-        self.update_actions()
-        self.query_one('#worktree-status', Static).update('Loading worktrees… · Esc Close' if payload['type'] == 'worktree.list' else 'Updating worktrees… · Esc Close')
+        if not self.cleanup:
+            self.query_one(Input).disabled = True
+            self.update_actions()
+        loading = payload['type'] == 'worktree.list' or (self.cleanup and payload['type'] == 'worktree.preview')
+        self.query_one('#worktree-status', Static).update('Loading worktrees… · Esc Close' if loading else 'Updating worktrees… · Esc Close')
         self.post_message(self.Requested(self, payload))
 
     def disk_size(self, paths):
@@ -129,11 +167,15 @@ class WorktreeScreen(DialogScreen):
                     self.sizes.setdefault(item['path'], None)
             if event.get('error'):
                 self.notify(event['error'], title='Disk usage', severity='warning', markup=False)
-            self.populate(self.index())
+            if not self.cleanup:
+                self.populate(self.index())
             if isinstance(self.app.screen, WorktreeDeleteScreen):
                 self.app.screen.refresh_sizes(self.disk_size)
             return
         self.pending = False
+        if self.groups is not None:
+            self.receive_cleanup(event)
+            return
         self.query_one(Input).disabled = False
         if kind == 'worktree.switched':
             self.action_back(close=True)
@@ -157,11 +199,38 @@ class WorktreeScreen(DialogScreen):
         elif kind == 'worktree.deleted':
             self.query_one('#worktree-status', Static).update(f"{event['deleted']} deleted · {self.result_summary} · Esc Close")
 
+    def receive_cleanup(self, event):
+        if self.requires_slop:
+            if event['type'] == 'mode.updated' and event.get('mode') == 'slop':
+                self.requires_slop = False
+                self.next_cleanup()
+            elif isinstance(self.app.screen, DeleteScreen):
+                self.app.screen.dismiss(False)
+            else:
+                self.notify(event.get('error', 'Could not switch to Slop.'), title='Worktrees', severity='error', markup=False)
+                self.action_back(close=True)
+            return
+        if event['type'] == 'worktree.previewed':
+            self.entries = event['targets']
+            self.measure()
+            self.review(event)
+            return
+        if event.get('error'):
+            self.notify(event['error'], title='Worktrees', severity='error', markup=False)
+        elif event['type'] == 'worktree.deleted':
+            self.notify(f"{event['deleted']} deleted · {self.result_summary}", title='Worktrees')
+        if isinstance(self.app.screen, WorktreeDeleteScreen):
+            self.app.screen.dismiss(False)  # Disconnect invalidated the pending confirmation.
+        else:
+            self.next_cleanup()
+
     def review(self, plan, warning=False, delete_sessions=False):
         paths = [target['path'] for target in plan['targets']]
-        screen = WorktreeDeleteScreen(plan, self.disk_size, warning, delete_sessions)
+        screen = WorktreeDeleteScreen(plan, self.disk_size, warning, delete_sessions, cleanup=bool(self.cleanup))
         def answer(confirmed):
             if not confirmed:
+                if self.cleanup:
+                    self.next_cleanup()
                 return
             delete = screen.delete_sessions
             if (plan['requiresLoss'] or delete) and not warning:
@@ -206,7 +275,7 @@ class WorktreeScreen(DialogScreen):
 
     def check_action(self, action, parameters):
         if action in ('choose', 'confirm', 'mark'):
-            return not self.creating and not self.pending
+            return self.groups is None and not self.creating and not self.pending
         return super().check_action(action, parameters)
 
     def action_choose(self, choice):

@@ -86,6 +86,10 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   children. Only their direct parent can send follow-ups, read all exchanges
   or the last K messages, and inspect an Activity by ID. These actions
   appear in the parent's Activity; incoming replies do not.
+- Return the child's ID on creation and follow-up. `stop_subsession(id)` stops
+  that direct child and its descendants without cancelling siblings or the
+  parent. Confirm after cleanup, without publishing an extra child report.
+  Preserve changes and history so the parent can follow up using the same ID.
 - Deliver one report between generations when the child turn completes. Keep
   its text and compact Activity summaries in order, as in `read_subsession`.
   Activity IDs are stable within the child across follow-ups and restarts.
@@ -99,18 +103,22 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   identifies the parent session by title and keeps this context across compaction.
   The parent explains the situation and makes its request in a free-form first
   message, not through system instructions or new permissions.
-- In Discussion, keep running subsessions together at the bottom of the turn,
-  below new messages and Activities. Finished children stay in their drawer
-  where they stopped. Split a mixed drawer when the turn advances, preserving
-  expansion on both halves. A follow-up moves that child back to the live group
-  without duplicating it within the turn. Never show an empty drawer.
-- Drawers start collapsed and toggle independently. Each has its own totals.
-  Show Activity's indicator beside `Subsessions` while any child in that drawer
-  runs and beside each running name in the indented list.
+- In Discussion, keep running direct subsessions together at the bottom of the
+  turn, below new messages and Activities. Each direct subsession takes its
+  entire branch with it, including finished descendants. Finished branches stay
+  where their root stopped. Split a mixed drawer when the turn advances, keeping
+  both halves and their branches in their previous expansion state. A follow-up
+  moves that branch back to the live group without duplicating it within the turn.
+  Never show an empty drawer.
+- Drawers start collapsed. Count and initially show only direct subsessions.
+  Indent each level and let users expand any parent independently, running or
+  finished, to see only its direct children. Leaves have no toggle. Show Activity's
+  indicator beside `Subsessions` while any child in that drawer runs and beside
+  each running name. Finishing work removes its indicator, not its children.
 - Show live totals such as `Subsessions • 3 subsessions • 10s • 18 messages`.
-  Count overlapping work once across all levels. Each row has its assigned
-  name, parent name for nested agents, active duration,
-  message count and `Read`. Resume clocks on follow-up; exclude idle time and tool traffic.
+  Include messages from all levels and count overlapping work once. Each row
+  has its own name, active duration, message count and a separate `Read` action.
+  Resume clocks on follow-up; exclude idle time and tool traffic.
 - Count a parent request when sent and a nonempty child answer once on successful
   completion. Progress text, failure and cancellation do not add replies.
 - `Read` replaces the conversation with the live Parent/Assistant history, using
@@ -118,7 +126,7 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   controls. Show a separate bottom-right indicator only while the child runs.
   Keep the title and `Back` visible while scrolling. On mobile keep the menu next
   to `Back`, with a left-aligned single-line title below them over the fade.
-  `Back` restores the parent's position, open drawer, updated counters and draft.
+  `Back` restores the parent's position, open drawer and branches, updated counters and draft.
   Historical readers stop at their parent turn, even after later follow-ups.
 
 ## AI Check
@@ -170,8 +178,13 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - Pending input can leave `wait` running immediately, or `bash` after ten seconds
   of execution. Animate slow Bash as `Running <mainCommand>...` without changing
   the call or history. Neither time nor intermediate output alone wakes the model.
-  Keep the original process, timeout and cancellation. Until its definitive
-  result arrives, allow only independent local reads and do not finish the turn.
+  Keep the original process, timeout and cancellation. Give the model the job
+  ID for `stop_background_job(id)`, which stops just that local process group.
+  Until its definitive result arrives, allow only independent local reads and
+  targeted stops, and do not finish the turn.
+- A parent waiting for subsessions can receive eligible Pending input without
+  waiting for any child to finish. A child's permission prompt must not block
+  a targeted stop, and stopping the child never approves the pending action.
 
 ## Textual interactions
 
@@ -536,6 +549,12 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   Identifier derives from canonical shared Git directory, shared across worktrees
   but distinct across clones. Do not move/rename existing worktrees or clean them
   automatically. A PR triggers no special switch or warning.
+- After explicitly deleting a conversation, separately offer to delete the
+  worktrees it created through SOS, grouped by repository. Never infer creation
+  from a visit, a fork or the current workspace. Cancel keeps the worktrees;
+  deleting the conversation is already complete. In Sane, ask before switching
+  to Slop to review the offer. Use the same confirmation and protections as the
+  worktree manager. Temporary expiry does not trigger cleanup.
 - Web and mobile show the centered grayscale SOS logo at 17% opacity instead of
   marketing copy until the first message. Below the composer, the left path opens
   a folder explorer, not the worktree manager. Browse with an absolute path, parent

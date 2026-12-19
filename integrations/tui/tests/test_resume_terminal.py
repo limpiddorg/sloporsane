@@ -10,6 +10,7 @@ from sos_tui.app import SosApp
 from sos_tui.config import MISC_MD
 from sos_tui.resume_screen import ResumeScreen
 from sos_tui.terminal_identity import TerminalIdentity
+from sos_tui.worktree_delete_screen import WorktreeDeleteScreen
 
 
 def session(identity, updated, opened=0):
@@ -218,6 +219,111 @@ class ResumeTerminalTest(unittest.IsolatedAsyncioTestCase):
                 app.handle_event(dict(type="session.deleted", requestId=request["requestId"], sessionId="current"))
                 await pilot.pause()
                 self.assertEqual(app.client.send.call_args.args[0]["type"], "session.list")
+
+    async def delete_session(self, identity):
+        app = SosApp()
+        self.enterContext(patch.object(app, "listen"))
+        pilot = await self.enterAsyncContext(app.run_test(size=(110, 40)))
+        app.connected = True
+        app.client.send = AsyncMock()
+        app.session_id = "current"
+        app.set_mode("slop")
+        picker = app.resume_screen = ResumeScreen("current")
+        await app.push_screen(picker)
+        picker.set_sessions([session(identity, 100)])
+        await pilot.press("right", "right", "enter", "right", "enter")
+
+        def sent():
+            return app.client.send.call_args.args[0]
+
+        async def reply(kind, **fields):
+            app.handle_event(dict(type=kind, requestId=sent()["requestId"], **fields))
+            await pilot.pause()
+
+        if identity == "current":
+            self.assertEqual(sent()["type"], "session.new")
+            await reply("session.reset", info={})
+            self.assertEqual(app.mode, "sane")
+        self.assertEqual((sent()["type"], sent()["sessionId"]), ("session.delete", identity))
+        return app, pilot, sent, reply
+
+    async def test_current_session_cleanup_requires_explicit_mode_change_and_ack(self):
+        app, pilot, sent, reply = await self.delete_session("current")
+        group = dict(paths=["/repo/a"], cleanup="one")
+        await reply("session.deleted", sessionId="current", requiresSlop=True, createdWorktrees=[group])
+        self.assertEqual(app.screen.lines[0], "Switch to Slop to review worktrees created by the deleted session?")
+        self.assertEqual(app.screen.selected_action, "cancel")
+        self.assertEqual(sent()["type"], "session.delete")
+        await pilot.press("right", "enter")
+        self.assertEqual((sent()["type"], sent()["mode"]), ("mode.set", "slop"))
+        self.assertEqual(app.mode, "sane")
+        await reply("mode.updated", mode="slop")
+        self.assertEqual(app.mode, "slop")
+        self.assertEqual(sent(), dict(group, type="worktree.preview", requestId=sent()["requestId"]))
+        await pilot.press("escape")
+        self.assertIs(app.screen, app.resume_screen)
+        self.assertEqual(sent()["type"], "session.list")
+
+    async def test_cancel_mode_change_keeps_worktrees(self):
+        app, pilot, sent, reply = await self.delete_session("current")
+        await reply("session.deleted", sessionId="current", requiresSlop=True,
+                    createdWorktrees=[dict(paths=["/repo/a"], cleanup="one")])
+        await pilot.press("enter")
+        self.assertEqual(app.mode, "sane")
+        self.assertIs(app.screen, app.resume_screen)
+        self.assertEqual(sent()["type"], "session.list")
+        self.assertFalse(any(c.args[0]["type"].startswith(("mode.", "worktree.")) for c in app.client.send.call_args_list))
+
+    async def test_failed_mode_change_does_not_preview(self):
+        app, pilot, sent, reply = await self.delete_session("current")
+        await reply("session.deleted", sessionId="current", requiresSlop=True,
+                    createdWorktrees=[dict(paths=["/repo/a"], cleanup="one")])
+        await pilot.press("right", "enter")
+        self.assertEqual(sent()["type"], "mode.set")
+        await reply("request.failed", error="Mode unavailable")
+        self.assertEqual(app.mode, "sane")
+        self.assertIs(app.screen, app.resume_screen)
+        self.assertEqual(sent()["type"], "session.list")
+        self.assertFalse(any(c.args[0]["type"].startswith("worktree.") for c in app.client.send.call_args_list))
+
+    async def test_deleted_session_offers_each_repository_with_separate_consent(self):
+        app, pilot, sent, reply = await self.delete_session("other")
+        picker = app.resume_screen
+        first = dict(paths=["/repo/a"], cleanup="one")
+        second = dict(paths=["/other/b"], cleanup="two")
+        await reply("session.deleted", sessionId="other", createdWorktrees=[first, second])
+        self.assertEqual(sent(), dict(first, type="worktree.preview", requestId=sent()["requestId"]))
+        await reply("worktree.previewed", targets=[dict(path="/repo/a", dirty=False)],
+                    conversations=[], requiresLoss=False, confirmation="first")
+        self.assertIsInstance(app.screen, WorktreeDeleteScreen)
+        self.assertIn("Session deleted. Cancel keeps", app.screen.lines[0])
+        self.assertEqual((sent()["type"], sent()["cleanup"]), ("worktree.sizes", "one"))
+        old_sizes = sent()["requestId"]
+        await pilot.press("enter")  # Default Cancel keeps the first repository.
+        self.assertEqual(sent(), dict(second, type="worktree.preview", requestId=sent()["requestId"]))
+        await reply("worktree.previewed", targets=[dict(path="/other/b", dirty=True)],
+                    conversations=[], requiresLoss=True, confirmation="second")
+        self.assertEqual((sent()["type"], sent()["cleanup"]), ("worktree.sizes", "two"))
+        app.handle_event(dict(type="worktree.sizes", requestId=old_sizes, sizes={}, scan="old"))
+        await reply("worktree.sizes", sizes={"/other/b": 1234567}, scan="next")
+        self.assertEqual((sent()["scan"], sent()["cleanup"]), ("next", "two"))
+        self.assertIn("2 MB", str(app.screen.size_lines[0][0].content))
+        await pilot.press("right", "enter")
+        self.assertEqual(app.screen.heading, "Confirm permanent deletion")
+        self.assertEqual(sent()["type"], "worktree.sizes")
+        await pilot.press("right", "enter")
+        self.assertEqual(sent(), dict(second, type="worktree.remove", requestId=sent()["requestId"],
+                                      confirmation="second", acceptLoss=True, deleteSessions=False))
+        await reply("worktree.deleted", deleted=1)
+        self.assertEqual(sent()["type"], "session.list")
+        await reply("session.listed", sessions=[])
+        self.assertIs(app.screen, picker)
+        self.assertFalse(picker.attaching)
+        self.assertEqual(app.session_id, "current")
+        self.assertEqual([call.args[0]["type"] for call in app.client.send.call_args_list
+                          if call.args[0]["type"].startswith("worktree.")],
+                         ["worktree.preview", "worktree.sizes", "worktree.preview", "worktree.sizes",
+                          "worktree.sizes", "worktree.remove"])
 
     async def test_parent_resume_opens_persisted_implementation_validation(self):
         from sos_tui.implementation_workspace import ImplementationWorkspace

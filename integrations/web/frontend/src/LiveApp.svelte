@@ -65,7 +65,7 @@
   import { workspaceLabel } from './lib/workspace-label';
   import { editable, moveChoice, overlayOwnsKeys, pageScroll, type KeyHint } from './lib/keyboard';
   import { DaemonConnection, emptyState } from './lib/daemon';
-  import type { LiveState, Payload, RecordMessage } from './lib/daemon';
+  import type { LiveState, Payload, RecordMessage, WorktreeCleanup } from './lib/daemon';
   import { renderMarkdown, textContent } from './lib/markdown';
   import { ACCEPT_ATTACHMENTS, messageWithAttachments, readAttachments, restoredDraft } from './lib/attachments';
   import type { Attachment } from './lib/attachments';
@@ -167,6 +167,7 @@
   let settingsSection = $state('general');
   let showKeyboardHelp = $state(true);
   let worktreesOpen = $state(false);
+  let worktreeCleanups = $state<WorktreeCleanup[]>([]);
   let foldersOpen = $state(false);
   let gitLabel = $state('');
   let gitPath = '';
@@ -491,17 +492,21 @@
       const current = live.info.discussion_id || live.session?.id;
       if (ids.includes(current) && !await navigate(null)) return;
     }
-    // Acknowledge one conversation at a time. On failure keep the unfinished IDs for retry.
+    // Finish deleting conversations before previewing their impact on each other's worktrees.
+    const deleted: Payload[] = [];
     for (const id of ids) {
-      const reply = action === 'delete' ? await request('session.delete', { sessionId: id, stopRunning: true })
+      const reply = action === 'delete' ? await deleteConfirmedSession(id)
         : await request('session.add_tags', { sessionId: id, tags: action.tags });
       if (!reply) {
         batchError = `${selected.length} remaining. ${error || 'Could not update conversations.'}`;
         if (action !== 'delete') tagError = batchError;
-        return;
+        break;
       }
+      if (action === 'delete') deleted.push(reply);
       selected = selected.filter(other => other !== id);
     }
+    if (deleted.length) void offerWorktreeCleanup(deleted);
+    if (batchError) return;
     if (action !== 'delete') tagsDialog.close();
     selectMode(false);
     batchNotice = action === 'delete' ? `Deleted ${label}` : `Added ${action.tags.map(tag => `“${tag}”`).join(', ')} to ${label}`;
@@ -568,6 +573,7 @@
     remoteDaemon = !managedView && sessionStorage.getItem('sos.web.remote') === '1';
     updates.resume(); start(); void updates.poll();
     const unsubscribe = connection.subscribe(event => {
+      if (event.type === 'connection.closed') worktreeCleanups = [];
       if (event.type === 'session.deleted') {
         forgetLegacyPin(event.sessionId);
         forgetLegacyTags(event.sessionId);
@@ -752,7 +758,24 @@
   async function deleteSession(id: string, title: string) {
     if (!await confirmAction(`Permanently delete “${title || 'Untitled session'}” and its implementation history? Any running work in this conversation will stop. Project files will be kept.`)) return;
     if (id === (live.info.discussion_id || live.session?.id) && !await navigate(null)) return;
-    await request('session.delete', { sessionId: id, stopRunning: true });
+    const reply = await deleteConfirmedSession(id);
+    if (reply) await offerWorktreeCleanup([reply]);
+  }
+  async function deleteConfirmedSession(id: string) {
+    const reply = await request('session.delete', { sessionId: id, stopRunning: true });
+    if (reply?.type === 'session.deleted' && reply.sessionId === id) return reply;
+  }
+  async function offerWorktreeCleanup(deleted: Payload[]) {
+    const groups = deleted.flatMap(reply => Array.isArray(reply.createdWorktrees) ? reply.createdWorktrees : [])
+      .filter(group => typeof group?.cleanup === 'string' && group.cleanup && Array.isArray(group.paths) && group.paths.length);
+    if (!live.connected || !groups.length) return;
+    // Both the cleanup tokens and the preview belong to this connection only.
+    const queue = worktreeCleanups;
+    if (deleted.some(reply => reply.requiresSlop)) {
+      if (!await confirmAction('Switch to Slop to review worktrees created by the deleted conversation? Cancel to keep them.')) return;
+      if (queue !== worktreeCleanups || !await changeMode('slop')) return;
+    }
+    if (mode === 'slop') queue.push(...groups);
   }
   async function send() {
     if (modeChange) {
@@ -1158,7 +1181,14 @@
   {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
   {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
-  {#if worktreesOpen}<WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} onerror={message => error = message} />{/if}
+  {#if worktreesOpen}
+    <WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} onerror={message => error = message} />
+  {:else if worktreeCleanups.length}
+    {#key worktreeCleanups[0].cleanup}
+      <WorktreeDialog {connection} info={live.info} {mode} cleanup={worktreeCleanups[0]}
+        onclose={() => worktreeCleanups.shift()} onerror={message => error = message} />
+    {/key}
+  {/if}
   {#if foldersOpen}<FolderDialog {connection} {workspace} {mode} onclose={() => foldersOpen = false} onerror={message => error = message} />{/if}
   {#if walkthroughOpen}<WalkthroughDialog {connection} onclose={() => walkthroughOpen = false} />{/if}
   <dialog bind:this={settingsDialog} use:modal class="settings-dialog" aria-labelledby="settings-title"

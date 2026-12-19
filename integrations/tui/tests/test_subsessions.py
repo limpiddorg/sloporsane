@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 from sos_tui.app import SosApp
 from sos_tui.history_viewport import HistoryViewport
 from sos_tui.message_input import MessageInput
-from sos_tui.subsessions import SubsessionDrawer, SubsessionReader, SubsessionSettings
+from sos_tui.subsessions import SubsessionBranch, SubsessionDrawer, SubsessionReader, SubsessionSettings
 
 
 class SubsessionTest(unittest.IsolatedAsyncioTestCase):
@@ -36,7 +36,7 @@ class SubsessionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNot(app.screen, screen)
                 self.assertEqual(app.runtime_info['max_subsession_depth'], 42)
 
-    async def test_open_drawer_splits_and_only_running_children_move(self):
+    async def test_open_drawer_splits_and_only_running_roots_move_with_their_children(self):
         app = SosApp()
         with patch.object(app, 'listen'):
             async with app.run_test(size=(110, 40)) as pilot:
@@ -45,32 +45,100 @@ class SubsessionTest(unittest.IsolatedAsyncioTestCase):
                 app.display_message(dict(id='u', role='user', content=[dict(type='text', text='Investigate')]))
                 app.display_message(dict(id='calls', role='assistant', content=[dict(type='tool_call',
                     toolName='create_subsession', callId='a', arguments={'name': 'Cache'})]))
-                done = dict(id='a', name='Cache', parentId='b', messages=2, duration_ms=4000, running=False)
+                done = dict(id='a', name='Cache', messages=2, duration_ms=4000, running=False)
                 live = dict(id='b', name='Rendering', messages=1, duration_ms=6000, running=True)
+                child = dict(done, id='c', name='Layout', parentId='b')
                 first = dict(after='u/activity/0', ids=['a'], messages=2, duration_ms=4000, running=False)
-                last = dict(after='progress', ids=['b'], messages=1, duration_ms=6000, running=True)
-                summary = dict(turn='u', items=[done, live], drawers=[dict(last, after=first['after'], ids=['a', 'b'], messages=3)])
+                last = dict(after='progress', ids=['c', 'b'], messages=3, duration_ms=6000, running=True)
+                summary = dict(turn='u', items=[done, child, live], drawers=[dict(last, after=first['after'], ids=['a', 'c', 'b'], messages=5)])
                 chat.update_subsessions(summary)
                 await pilot.pause()
-                await pilot.click(chat.query_one(SubsessionDrawer).toggle)
+                drawer = chat.query_one(SubsessionDrawer)
+                self.assertIn('2 subsessions', drawer.toggle.render().plain)
+                await pilot.click(drawer.toggle)
+                self.assertFalse(drawer.rows['c'].display)
+                await pilot.click(drawer.rows['b'].label)
+                self.assertTrue(drawer.rows['c'].display)
                 app.display_message(dict(id='progress', role='assistant', content=[dict(type='text', text='Checking')]))
                 chat.update_subsessions(dict(summary, drawers=[last, first]))
                 await pilot.pause()
                 frozen, moving = chat.query(SubsessionDrawer)
                 self.assertEqual(list(frozen.rows), ['a'])
-                self.assertEqual(list(moving.rows), ['b'])
+                self.assertEqual(list(moving.rows), ['b', 'c'])
                 self.assertTrue(frozen.body.display and moving.body.display)
-                self.assertEqual(frozen.query_one('.sub-name').render().plain, 'Rendering › Cache')
+                self.assertTrue(moving.rows['c'].display)
+                self.assertEqual(moving.rows['c'].label.render().plain.strip(), 'Layout')
                 self.assertIn('1 subsession • 4s • 2 messages', frozen.toggle.render().plain)
+                self.assertIn('1 subsession • ', moving.toggle.render().plain)
+                self.assertIn('• 3 messages', moving.toggle.render().plain)
                 app.display_message(dict(id='more', role='assistant', content=[dict(type='text', text='Checking again')]))
                 await pilot.pause()
                 self.assertIs(chat.children[-1], moving)
                 live.update(running=False, messages=2)
-                chat.update_subsessions(dict(summary, drawers=[first, dict(last, after='more', running=False, messages=2)]))
+                chat.update_subsessions(dict(summary, drawers=[first, dict(last, after='more', running=False, messages=4)]))
                 app.display_message(dict(id='answer', role='assistant', content=[dict(type='text', text='Finished')]))
                 await pilot.pause()
                 self.assertIs(chat.children[-2], moving)
                 self.assertEqual(list(chat.query(SubsessionDrawer)), [frozen, moving])
+                self.assertEqual(moving.rows['b'].label.render().plain, '▾ Rendering')
+                self.assertIn('1 subsession • 6s • 4 messages', moving.toggle.render().plain)
+
+    async def test_nested_branches_and_read_are_independent_without_drawer_anchors(self):
+        app = SosApp()
+        history = AsyncMock(side_effect=[dict(purpose='subsession', groupId=key, messages=[])
+                                         for key in ('branch', 'leaf')])
+        with patch.object(app, 'listen'), patch.object(app.history_window, 'request', history):
+            async with app.run_test(size=(100, 38)) as pilot:
+                app.session_id = app.history_window.session_id = 'main'
+                app.display_message(dict(id='u', role='user', content=[dict(type='text', text='Inspect')]))
+                app.display_message(dict(id='calls', role='assistant', content=[dict(type='tool_call',
+                    toolName='create_subsession', callId='a', arguments={'name': 'Inspection'})]))
+                chat = app.query_one(HistoryViewport)
+                root = dict(id='root', name='Inspection', running=True, messages=1, duration_ms=7000, revision=1)
+                branch = dict(root, id='branch', name='Cache', parentId='root')
+                leaf = dict(root, id='leaf', name='Policy ' * 14, parentId='branch')
+                done = dict(root, id='done', name='Layout', parentId='root', running=False, messages=2)
+                chat.update_subsessions(dict(turn='u', items=[leaf, branch, done, root], running=True,
+                                             messages=5, duration_ms=7000))
+                await pilot.pause()
+                drawer = chat.query_one(SubsessionDrawer)
+                self.assertFalse(drawer.body.display)
+                self.assertIn('1 subsession • ', drawer.toggle.render().plain)
+                self.assertIn(drawer.toggle.render().plain.split()[2], drawer.toggle.SPINNER_FRAMES)
+                await pilot.click(drawer.toggle)
+                rows = drawer.rows
+
+                def visible():
+                    return [key for key, row in rows.items() if row.display]
+
+                self.assertEqual(visible(), ['root'])
+                await pilot.click(rows['root'].label)
+                self.assertEqual(visible(), ['root', 'branch', 'done'])
+                self.assertEqual(rows['done'].label.render().plain.strip(), 'Layout')
+                await pilot.click(rows['branch'].label)
+                self.assertEqual(visible(), ['root', 'branch', 'leaf', 'done'])
+                self.assertGreater(rows['leaf'].label.region.x, rows['branch'].label.region.x)
+                self.assertEqual(list(drawer.query(SubsessionBranch)), [rows['root'].label, rows['branch'].label])
+                for key in ('root', 'branch', 'leaf'):
+                    self.assertIn(rows[key].label.render().plain[-1], drawer.toggle.SPINNER_FRAMES)
+                drawer.tick()
+                self.assertIn('…', rows['leaf'].label.render().plain)
+                self.assertLessEqual(rows['leaf'].label.render().cell_length, rows['leaf'].label.size.width)
+                await pilot.click(rows['root'].label)
+                self.assertEqual(visible(), ['root'])
+                await pilot.click(rows['root'].label)
+                history.assert_not_awaited()
+                for key in ('branch', 'leaf'):
+                    self.assertTrue(await pilot.click(rows[key].read))
+                    await pilot.pause()
+                    self.assertIsInstance(app.screen, SubsessionReader)
+                    self.assertEqual(history.call_args.kwargs['anchor'], 'u')
+                    self.assertEqual(history.call_args.kwargs['groupId'], key)
+                    self.assertTrue(await pilot.click(app.screen.back))
+                    await pilot.pause()
+                    self.assertIs(app.query_one(HistoryViewport), chat)
+                    self.assertTrue(drawer.body.display)
+                    self.assertEqual(visible(), ['root', 'branch', 'leaf', 'done'])
 
     async def test_live_read_and_back_do_not_change_parent(self):
         app = SosApp()
@@ -101,7 +169,7 @@ class SubsessionTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertTrue(drawer.body.display)
                 self.assertIn('Subsessions ', drawer.toggle.render().plain)
-                self.assertIn(drawer.rows['sub_1'].render().plain[0], drawer.toggle.SPINNER_FRAMES)
+                self.assertIn(drawer.rows['sub_1'].label.render().plain[-1], drawer.toggle.SPINNER_FRAMES)
                 await pilot.click('SubsessionDrawer Button')
                 await pilot.pause()
                 reader = app.screen
@@ -120,4 +188,4 @@ class SubsessionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(app.query_one(HistoryViewport), chat)
                 self.assertTrue(drawer.body.display)
                 self.assertIn('1 subsession • 10s • 2 messages', drawer.toggle.render().plain)
-                self.assertEqual(drawer.rows['sub_1'].render().plain, '• 10s • 2 messages')
+                self.assertEqual(drawer.rows['sub_1'].metrics.render().plain, '• 10s • 2 messages')

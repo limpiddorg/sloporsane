@@ -25,6 +25,7 @@ public:
     bool pending() const { return result.valid(); }
     bool ready() const;
     const std::string& id() const { return jobId; }
+    void requestStop(const std::string& id);
     std::string finish();
 private:
     std::function<bool()> inputPending;
@@ -33,6 +34,12 @@ private:
     std::atomic<bool> stop = false;
     std::atomic<std::chrono::steady_clock::time_point> started{};
     std::future<ToolResult> result;
+};
+
+class StopBackgroundJobTool final : public Tool {
+public:
+    ToolDefinition getDefinition() const override;
+    ToolResult execute(const nlohmann::json& arguments, const ToolContext& context) const override;
 };
 
 class BashTool : public Tool {

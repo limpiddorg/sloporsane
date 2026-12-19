@@ -1,5 +1,6 @@
 #include <daemon/session/session_registry.hpp>
 #include <daemon/session/subsessions.hpp>
+#include <daemon/permissions/permission_manager.hpp>
 #include <daemon/session/history_chunks.hpp>
 #include <daemon/session/conversation_recap.hpp>
 #include <daemon/session/implementation_changes.hpp>
@@ -349,6 +350,127 @@ TEST_F(SessionTest, SubsessionReportsArePublishedOnlyAfterSuccessfulCompletion) 
         "Parent:\nInspect\n\nParent:\nContinue\n\nAssistant:\nChecked");
 }
 
+TEST_F(SessionTest, StopSubsessionDismissesPendingPermissionAndPreservesWorkForFollowUp) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    provider->contextLimit = 100000;
+    provider->respond = [](const json&, std::size_t n) {
+        if (n > 1) return reply("done", "Checked");
+        auto response = reply("start", "Writing files");
+        for (const std::string file : {"first", "second"}) {
+            const json args{{"filePath", file}, {"content", "work"}};
+            response["output"].push_back({{"type", "function_call"}, {"id", "fc_" + file}, {"call_id", file},
+                {"name", "write"}, {"arguments", args.dump()}});
+        }
+        return response;
+    };
+    auto create = [&](const SessionInfo& selection) {
+        ToolRegistry tools;
+        tools.add(std::make_unique<WriteTool>());
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), selection.model, std::move(tools), context);
+    };
+    std::promise<std::string> requested;
+    std::string dismissed;
+    PermissionManager policy([&](PermissionEvent event) {
+        if (event.type == PermissionEventType::REQUESTED) requested.set_value(event.id);
+        if (event.type == PermissionEventType::DISMISSED) dismissed = event.id;
+    });
+    auto selection = info();
+    selection.mode = ExecutionMode::SLOP;
+    policy.configure(directory, selection.mode);
+    auto permissions = [&](const ToolPermissionRequest& request, const auto& check) {
+        if (request.callId == "sub_1/first") return PermissionAnswer{};
+        return policy.ask(request, check);
+    };
+    auto model = std::make_unique<TestProvider>(provider);
+    auto* parentProvider = model.get();
+    Agent parent(std::move(model), selection.model);
+    std::promise<void> finished;
+    TurnSubsessions work(directory, selection, "turn", create, permissions, [&](AgentEvent) {
+        const auto summary = work.summary();
+        if (!summary.at("running") && summary.at("messages") == 3) finished.set_value();
+    }, parent);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    tools.get("create_subsession").execute({{"name", "Writer"}, {"message", "Make files"}}, context);
+    auto permission = requested.get_future();
+    if (permission.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+        work.stop();
+        FAIL() << "Child did not request permission";
+    }
+    const json id{{"id", "sub_1"}};
+    const auto& stop = tools.get("stop_subsession");
+    const auto result = json::parse(stop.execute(id, context).output);
+    EXPECT_EQ(result.at("id"), "sub_1");
+    EXPECT_EQ(result.at("status"), "stopped");
+    EXPECT_EQ(dismissed, permission.get());
+    EXPECT_FALSE(parentProvider->cancellationRequested());
+    EXPECT_EQ(fs_tools::readText(directory / "first"), "work");
+    EXPECT_FALSE(fs::exists(directory / "second"));
+    EXPECT_FALSE(work.pending());
+    EXPECT_TRUE(work.receive(false, [] {}).empty());
+    EXPECT_EQ(work.summary().at("running"), false);
+    EXPECT_EQ(journal.subsessionSummary("turn").at("messages"), 1);
+    EXPECT_EQ(tools.get("read_subsession").execute(id, context).output, "Parent:\nMake files");
+    EXPECT_THROW(stop.execute(id, context), std::logic_error);
+
+    tools.get("send_message_to_subsession").execute({{"id", "sub_1"}, {"message", "Continue"}}, context);
+    ASSERT_EQ(finished.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    // Completion won, but the parent has not collected the report yet.
+    EXPECT_THROW(stop.execute(id, context), std::logic_error);
+    const auto reports = work.receive(true, [] {});
+    ASSERT_EQ(reports.size(), 1u);
+    EXPECT_TRUE(std::get<TextContent>(reports[0].content[0]).text.ends_with("Checked"));
+    EXPECT_TRUE(work.receive(false, [] {}).empty());
+    EXPECT_NE(provider->inputs.back().dump().find("Wrote file successfully"), std::string::npos);
+    EXPECT_EQ(tools.get("read_subsession").execute(id, context).output,
+        "Parent:\nMake files\n\nParent:\nContinue\n\nAssistant:\nChecked");
+}
+
+TEST_F(SessionTest, StopSubsessionOnlyTargetsDirectChildrenAndJoinsTheirDescendants) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    auto parent = factory()(info());
+    provider->respond = [](const json&, std::size_t n) {
+        auto response = reply("branch_" + std::to_string(n), "Delegating");
+        if (n == 1) response["output"].push_back({{"type", "function_call"}, {"id", "fc_delegate"},
+            {"call_id", "delegate"}, {"name", "create_subsession"}, {"arguments", R"({"name":"Leaf","message":"Inspect"})"}});
+        return response;
+    };
+    auto leaf = std::make_shared<ProviderState>();
+    auto sibling = std::make_shared<ProviderState>();
+    leaf->waitForCancellation = sibling->waitForCancellation = true;
+    std::size_t next = 0;
+    const std::vector states{provider, leaf, sibling};
+    auto create = [&](const SessionInfo& selection) {
+        const auto& state = states.at(next++);
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(state), selection.model, ToolRegistry{}, context);
+    };
+    auto allow = [](const ToolPermissionRequest&, const auto&) { return PermissionAnswer{}; };
+    TurnSubsessions work(directory, info(), "turn", create, allow, {}, *parent, 2);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    const auto& start = tools.get("create_subsession");
+    const auto& stop = tools.get("stop_subsession");
+    start.execute({{"name", "Branch"}, {"message", "Delegate"}}, context);
+    ASSERT_EQ(leaf->entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    const auto leafId = work.summary().at("items").at(1).at("id");
+    const auto other = json::parse(start.execute({{"name", "Sibling"}, {"message", "Review"}}, context).output);
+    EXPECT_THROW(stop.execute({{"id", leafId}}, context), std::invalid_argument);
+    EXPECT_THROW(stop.execute({{"id", "sub_999"}}, context), std::logic_error);
+    stop.execute({{"id", "sub_1"}}, context);
+    const auto summary = work.summary();
+    EXPECT_EQ(summary.at("items").at(0).at("running"), false);
+    EXPECT_EQ(summary.at("items").at(1).at("running"), false);
+    EXPECT_EQ(summary.at("items").at(2).at("running"), true);
+    EXPECT_TRUE(work.pending());
+    stop.execute({{"id", other.at("id")}}, context);
+    EXPECT_FALSE(work.pending());
+    EXPECT_EQ(work.summary().at("running"), false);
+}
+
 TEST_F(SessionTest, LegacySubsessionCountsAndReadsIgnoreProgressAndCancelledDrafts) {
     SessionJournal journal(directory);
     journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
@@ -392,6 +514,83 @@ TEST_F(SessionTest, LegacySubsessionCountsAndReadsIgnoreProgressAndCancelledDraf
     ASSERT_EQ(resumed.receive(true, [] {}).size(), 1u);
     EXPECT_EQ(resumed.summary().at("messages"), 5);
     EXPECT_EQ(journal.subsessionSummary("turn"), saved);
+}
+
+TEST_F(SessionTest, FinishedDescendantsFollowTheirRunningSubsessionRoot) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    auto parent = factory()(info());
+    TurnSubsessions work(directory, info(), "turn", factory(), {}, {}, *parent, 3);
+    const auto start = [&](TurnSubsessions& branch, const std::string& name) {
+        ToolRegistry tools;
+        tools.replaceDynamic(branch.tools());
+        return json::parse(tools.get("create_subsession").execute({{"name", name}, {"message", "Inspect"}}, context).output)
+            .at("id").get<std::string>();
+    };
+    const auto sibling = start(work, "Independent");
+    ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+    std::promise<void> releaseRoot, releaseChild;
+    provider = std::make_shared<ProviderState>();
+    provider->release = releaseRoot.get_future().share();
+    const auto root = start(work, "Branch");
+    provider = std::make_shared<ProviderState>();
+    provider->release = releaseChild.get_future().share();
+    TurnSubsessions branch(work, root);
+    const auto child = start(branch, "Nested");
+    provider = std::make_shared<ProviderState>();
+    TurnSubsessions nested(branch, child);
+    const auto leaf = start(nested, "Leaf");
+    EXPECT_EQ(nested.receive(true, [] {}).size(), 1u);
+    releaseChild.set_value();
+    EXPECT_EQ(branch.receive(true, [] {}).size(), 1u);
+
+    journal.append({{"progress", MessageRole::ASSISTANT, {TextContent{"Waiting"}}}}, 2);
+    work.advance();
+    const auto live = work.summary();
+    releaseRoot.set_value();
+    ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+    ASSERT_EQ(live.at("drawers").size(), 2u);
+    const auto& moving = live.at("drawers")[0];
+    EXPECT_EQ(moving.at("after"), "progress");
+    EXPECT_EQ(moving.at("ids"), json::array({root, child, leaf}));
+    EXPECT_EQ(moving.at("messages"), 5);
+    EXPECT_EQ(moving.at("running"), true);
+    EXPECT_EQ(live.at("drawers")[1].at("ids"), json::array({sibling}));
+    const auto saved = journal.subsessionSummary("turn");
+    EXPECT_EQ(saved, work.summary());
+    EXPECT_EQ(saved.at("drawers")[0].at("messages"), 6);
+    EXPECT_EQ(saved.at("drawers")[0].at("running"), false);
+}
+
+TEST_F(SessionTest, HistoricalSubsessionBranchesRegroupWithoutRewritingSavedAnchors) {
+    SessionJournal journal(directory);
+    SessionDatabase db(directory / "session.sqlite");
+    db.execute("CREATE TABLE subsession_turns(turn TEXT PRIMARY KEY, summary TEXT NOT NULL)");
+    const auto original = R"({"turn":"turn","report_counts":true,"messages":9,"duration_ms":12,
+        "items":[{"id":"sub_10","parentId":"sub_2","messages":2,"duration_ms":2},
+                 {"id":"sub_2","parentId":"sub_1","messages":2,"duration_ms":4},
+                 {"id":"sub_1","messages":3,"duration_ms":9},
+                 {"id":"sub_3","messages":2,"duration_ms":6}],
+        "intervals":{"sub_1":[[0,6],[9,12]],"sub_2":[[1,5]],"sub_10":[[2,4]],"sub_3":[[4,10]]},
+        "drawers":[{"after":"early","ids":["sub_10"]},{"after":"middle","ids":["sub_2","sub_3"]},
+                   {"after":"late","ids":["sub_1"]}]})";
+    SessionDatabase::Statement insert(db, "INSERT INTO subsession_turns VALUES('turn',?)");
+    insert.bind(1, original);
+    insert.step();
+    const auto summary = journal.subsessionSummary("turn");
+    const auto expected = json::parse(R"([
+        {"after":"late","ids":["sub_1","sub_10","sub_2"],"messages":7,"duration_ms":9,"running":false},
+        {"after":"middle","ids":["sub_3"],"messages":2,"duration_ms":6,"running":false}])");
+    EXPECT_EQ(summary.at("drawers"), expected);
+    EXPECT_EQ(summary.at("items")[0].at("parentId"), "sub_2");
+    EXPECT_EQ(summary.at("duration_ms"), 12);
+    EXPECT_FALSE(summary.contains("intervals"));
+    SessionDatabase::Statement saved(db, "SELECT summary FROM subsession_turns");
+    ASSERT_TRUE(saved.step());
+    EXPECT_EQ(saved.text(0), original);
+    db.execute("UPDATE subsession_turns SET summary=json_remove(summary,'$.drawers','$.intervals')");
+    EXPECT_FALSE(journal.subsessionSummary("turn").contains("drawers"));
 }
 
 TEST_F(SessionTest, SubsessionActivityReadsAreScopedPagedAndExcludeToolPayloads) {
@@ -746,7 +945,9 @@ TEST_F(SessionTest, ConditionalSessionListTracksCreationRenameAndDeletion) {
         const auto renamed = co_await receiveEvent(client);
         EXPECT_EQ(renamed.at("sessions").at(0).at("title"), "Updated");
         co_await client.send({{"type", "session.delete"}, {"sessionId", id}});
-        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.deleted");
+        const auto deleted = co_await receiveEvent(client);
+        EXPECT_EQ(deleted.at("type"), "session.deleted");
+        EXPECT_FALSE(deleted.contains("createdWorktrees"));
         co_await client.send({{"type", "session.list"}, {"catalogVersion", renamed.at("catalogVersion")}});
         EXPECT_TRUE((co_await receiveEvent(client)).at("sessions").empty());
         co_await client.send({{"type", "integration.close"}});
@@ -931,6 +1132,67 @@ TEST_F(SessionTest, LiveFlowForkCopiesOnlyCompleteBatchesWithoutManualApprovals)
         EXPECT_TRUE(SessionJournal(fork->storageDirectory()).recovery().interruptedCalls().empty());
         EXPECT_FALSE(fork->activeConversation().getProviderFormat().dump().contains("Private flow instructions"));
     }
+}
+
+TEST_F(SessionTest, PendingWakesParentWaitingForThreeSubsessionsAndCanStopThemByReturnedId) {
+    std::vector<std::string> ids;
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 2) {
+            for (const auto& item : input) if (item.value("type", "") == "function_call_output")
+                ids.push_back(json::parse(item.at("output").get<std::string>()).at("id"));
+            EXPECT_EQ(ids.size(), 3u);
+            return reply("waiting", "Waiting for the three checks");
+        }
+        if (call == 4) return reply("done", "Stopped");
+        if (call > 4) throw std::runtime_error("Unexpected extra generation");
+        const bool start = call == 1;
+        if (!start) EXPECT_EQ(input.back().at("content"), "Stop all checks");
+        auto response = reply(start ? "start" : "stop", start ? "Delegating" : "Stopping");
+        for (int i = 0; i < 3; ++i) {
+            const auto key = std::string(start ? "start_" : "stop_") + std::to_string(i);
+            const json args = start ? json{{"name", key}, {"message", "Check"}} : json{{"id", ids.at(i)}};
+            response["output"].push_back({{"type", "function_call"}, {"id", "fc_" + key}, {"call_id", key},
+                {"name", start ? "create_subsession" : "stop_subsession"}, {"arguments", args.dump()}});
+        }
+        return response;
+    };
+    auto create = [&](const SessionInfo& info) {
+        auto state = constructed++ == 0 ? provider : std::make_shared<ProviderState>();
+        ToolRegistry tools;
+        if (constructed == 4) {
+            tools.add(std::make_unique<WriteTool>());
+            state->respond = [](const json&, std::size_t) {
+                auto result = reply("child", "Writing");
+                result["output"].push_back({{"type", "function_call"}, {"id", "fc_write"}, {"call_id", "write"},
+                    {"name", "write"}, {"arguments", R"({"filePath":"unapproved","content":"no"})"}});
+                return result;
+            };
+        } else if (state != provider) state->waitForCancellation = true;
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(state), info.model, std::move(tools),
+            ToolContext{directory, directory});
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"mode", "slop"},
+            {"requestId", "a"}, {"text", "Start checks"}});
+        bool waiting = false, permission = false;
+        while (!waiting || !permission) {
+            const auto event = co_await receiveEvent(client);
+            if (event.at("type") == "permission.requested") permission = true;
+            if (event.at("type") == "provider.message_arrived" && event.at("messages").front().at("id") == "waiting") waiting = true;
+        }
+        co_await client.send({{"type", "message.queue"}, {"requestId", "b"}, {"afterRequestId", "a"}, {"text", "Stop all checks"}});
+        co_await discussionEvent(client, "message.queued");
+        EXPECT_FALSE((co_await discussionEvent(client, "message.queue_changed")).contains("queued"));
+        const auto steering = co_await discussionEvent(client, "harness.message_arrived");
+        EXPECT_TRUE(steering.at("messages").front().at("id").get<std::string>().starts_with("steer_"));
+        co_await discussionEvent(client, "permission.dismissed");
+        EXPECT_FALSE((co_await discussionEvent(client, "execution.completed")).contains("continued"));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(2), std::chrono::milliseconds(500), {}, {}, create);
+    EXPECT_FALSE(fs::exists(directory / "unapproved"));
+    ASSERT_EQ(provider->inputs.size(), 4u);
+    for (const auto& id : ids) EXPECT_TRUE(provider->inputs.back().dump().contains(id));
 }
 
 TEST_F(SessionTest, SteeringUsesLatestRevisionAfterAllResultsAndSharesUndoRedoAndFork) {
@@ -1685,6 +1947,78 @@ TEST_F(SessionTest, NewSessionKeepsCurrentWorktreeAndConfirmedDeletionRelocatesC
     }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
 }
 
+TEST_F(SessionTest, DeletingSessionOffersOnlyItsCreationsAcrossRestartsAndRequiresSeparateConsent) {
+    prepareImplementationRepository();
+    const auto visited = AgentWorktree(directory).create("visited");
+    std::string id, first, second, stale;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "slop"}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "worktree.create"}, {"name", "first"}});
+        const auto created = co_await receiveEvent(client);
+        id = created.at("sessionId");
+        first = created.at("workspace");
+        co_await client.send({{"type", "worktree.create"}, {"name", "second"}});
+        second = (co_await receiveEvent(client)).at("workspace").get<std::string>();
+        co_await client.send({{"type", "worktree.create"}, {"name", "stale"}});
+        stale = (co_await receiveEvent(client)).at("workspace").get<std::string>();
+        co_await client.send({{"type", "worktree.switch"}, {"path", visited.string()}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "worktree.switched");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
+
+    AgentWorktree(directory).remove(stale, {});
+    ASSERT_EQ(core::runProcess("git", {"worktree", "add", stale, "sos/stale"}, directory).exitCode, 0);
+    std::ofstream(fs::path(first) / "untracked") << "keep until confirmed";
+    const auto launch = configurationDirectory.string(); // Outside the deleted session's repository.
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", launch}, {"mode", "sane"}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "session.delete"}, {"sessionId", id}});
+        const auto deleted = co_await receiveEvent(client);
+        EXPECT_EQ(deleted.at("type"), "session.deleted") << deleted.dump();
+        EXPECT_TRUE(deleted.at("requiresSlop"));
+        EXPECT_EQ(deleted.at("createdWorktrees").size(), 1u);
+        const auto group = deleted.at("createdWorktrees").front();
+        EXPECT_EQ(group.at("paths"), json::array({first, second}));
+        EXPECT_FALSE(fs::exists(directory / "sessions" / id));
+        EXPECT_TRUE(fs::exists(first) && fs::exists(second));
+        auto preview = group;
+        preview["type"] = "worktree.preview";
+        co_await client.send(preview);
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "request.failed");
+        co_await client.send({{"type", "mode.set"}, {"mode", "slop"}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "mode.updated");
+        co_await client.send({{"type", "worktree.preview"}, {"paths", json::array({first, visited.string()})}, {"cleanup", group.at("cleanup")}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "request.failed");
+        co_await client.send({{"type", "worktree.sizes"}, {"cleanup", group.at("cleanup")}});
+        const auto sizes = (co_await receiveEvent(client)).at("sizes");
+        EXPECT_EQ(sizes.size(), 2u);
+        EXPECT_TRUE(sizes.contains(first) && sizes.contains(second));
+        co_await client.send(preview);
+        const auto plan = co_await receiveEvent(client);
+        EXPECT_EQ(plan.at("type"), "worktree.previewed") << plan.dump();
+        EXPECT_TRUE(plan.at("requiresLoss"));
+        EXPECT_TRUE(plan.at("conversations").empty());
+        auto remove = group;
+        remove.update({{"type", "worktree.remove"}, {"confirmation", plan.at("confirmation")}});
+        co_await client.send(remove);
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "request.failed");
+        EXPECT_TRUE(fs::exists(first) && fs::exists(second));
+        remove["acceptLoss"] = true;
+        co_await client.send(remove);
+        const auto removed = co_await receiveEvent(client);
+        EXPECT_EQ(removed.at("type"), "worktree.deleted") << removed.dump();
+        EXPECT_EQ(removed.at("deleted"), 2);
+        EXPECT_EQ(removed.at("workspace"), launch);
+        EXPECT_TRUE(fs::exists(visited) && fs::exists(stale));
+        EXPECT_FALSE(fs::exists(first) || fs::exists(second));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
+}
+
 TEST_F(SessionTest, WorktreeDeletionCanExplicitlyRemoveCurrentAndClosedSessionsAfterLossConfirmation) {
     prepareImplementationRepository();
     const auto target = AgentWorktree(directory).create("discard");
@@ -1998,14 +2332,17 @@ TEST_F(SessionTest, WorktreeToolCreatesListsAndSwitchesInSaneWithoutConfirmation
         co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
         co_await receiveEvent(client);
         co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Create a worktree, list, then switch back"}});
+        std::string id, target;
         bool created = false, switched = false, listed = false;
         unsigned workspaceUpdates = 0;
         for (;;) {
             const auto event = co_await receiveEvent(client);
             EXPECT_NE(event.at("type"), "permission.requested");
+            if (event.at("type") == "session.created") id = event.at("session").at("id");
             if (event.at("type") == "session.updated") {
                 const auto& info = event.at("info");
                 EXPECT_EQ(info.at("configuration_workspace"), fs::canonical(directory).string());
+                if (!workspaceUpdates) target = info.at("workspace");
                 // Listing also publishes session.updated without changing the workspace.
                 if (workspaceUpdates++ < 2) EXPECT_NE(info.at("workspace"), fs::canonical(directory).string());
                 else EXPECT_EQ(info.at("workspace"), fs::canonical(directory).string());
@@ -2022,6 +2359,13 @@ TEST_F(SessionTest, WorktreeToolCreatesListsAndSwitchesInSaneWithoutConfirmation
         EXPECT_TRUE(created); EXPECT_TRUE(listed); EXPECT_TRUE(switched);
         EXPECT_EQ(workspaceUpdates, 3);
         EXPECT_EQ(AgentWorktree(directory).list().size(), 2);
+        co_await client.send({{"type", "session.new"}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.reset");
+        co_await client.send({{"type", "session.delete"}, {"sessionId", id}});
+        const auto deleted = co_await receiveEvent(client);
+        EXPECT_EQ(deleted.at("createdWorktrees").front().at("paths"), json::array({target}));
+        EXPECT_TRUE(deleted.at("requiresSlop"));
+        EXPECT_TRUE(fs::exists(target));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(20), std::chrono::milliseconds(1000));
 }

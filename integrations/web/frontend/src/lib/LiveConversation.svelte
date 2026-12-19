@@ -44,6 +44,7 @@
   let results = $derived(new Map(records.flatMap(record => record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part] as const))));
   const expandedActivities = new SvelteSet<string>();
   const expandedSubsessions = new SvelteSet<string>();
+  const expandedBranches = new SvelteSet<string>();
   const liveModel = $derived(info.execution_model || info.model);
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
   const runSession = $derived(sessionId === flowWork?.run.sessionId);
@@ -227,9 +228,7 @@
         {/if}
       {/if}
       {#if onread && subsessions?.items.length}
-        {@const keys = subsessions.items.map((item: Payload) => `${sessionId}/${subsessions.turn}/${item.id}`)}
-        <Subsessions summary={subsessions} open={keys.some((key: string) => expandedSubsessions.has(key))}
-          onchange={open => { for (const key of keys) open ? expandedSubsessions.add(key) : expandedSubsessions.delete(key); }}
+        <Subsessions summary={subsessions} {sessionId} {expandedSubsessions} {expandedBranches}
           onread={id => onread?.(subsessions.turn, id)} />
       {/if}
       {#if row.footer && !runSession && !work && !verdict && (record.role !== 'system' || record.id.startsWith('review-integrated-'))}

@@ -144,7 +144,7 @@ void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {
 }
 
 asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root,
-    bool replacingSource) {
+    bool replacingSource, std::string creationIdentity) {
     if (!state.info.discussionId.empty() || !state.info.activeImplementationId.empty() || !state.info.executionWorkspace.empty())
         throw std::logic_error("Close the active Implement before switching worktrees");
     const auto previous = state.info;
@@ -157,6 +157,7 @@ asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& work
     }
     state.info.workspaceVisits[previous.workspace.string()] = now();
     state.info.workspaceVisits[workspace.string()] = now();
+    if (!creationIdentity.empty()) state.info.createdWorktrees[workspace.string()] = std::move(creationIdentity);
     if (replacingSource) state.info.configurationWorkspace = workspace;
     else if (state.info.configurationWorkspace.empty()) state.info.configurationWorkspace = state.info.workspace;
     state.info.workspace = workspace;
@@ -558,6 +559,9 @@ void Session::setPermissionHandler(ToolPermissionHandler handler, const std::fil
     // PermissionManager has a single interactive prompt per attached session.
     if (permissionHandler) permissionHandler = [ask = permissionHandler, gate = std::make_shared<std::timed_mutex>()]
         (const ToolPermissionRequest& request, const std::function<void()>& check) {
+            // Preflight never opens a prompt. In particular, the parent must be
+            // able to stop a child that is itself waiting for human approval.
+            if (request.permission == "tool") return ask(request, check);
             std::unique_lock lock(*gate, std::defer_lock);
             while (!lock.try_lock_for(std::chrono::milliseconds(25))) check();
             return ask(request, check);

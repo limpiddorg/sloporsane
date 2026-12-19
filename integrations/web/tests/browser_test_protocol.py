@@ -513,6 +513,118 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.emit({**req, 'type': 'session.deleted'})
         await expect(menu).to_be_visible()
         await expect(page.locator('.recent-session-row')).to_have_count(0)
+        self.assertFalse(any(r['type'].startswith('worktree.') for r in self.requests))
+
+    async def preview_cleanup(self, group, *, dirty=False):
+        preview = await self.next_request('worktree.preview')
+        self.assertEqual((preview['cleanup'], preview['paths']), (group['cleanup'], group['paths']))
+        sizes = await self.next_request('worktree.sizes')
+        self.assertEqual(sizes['cleanup'], group['cleanup'])
+        await self.emit({'type': 'worktree.previewed', 'requestId': preview['requestId'], 'confirmation': 'reviewed',
+                         'targets': [{'path': path, 'dirty': dirty} for path in group['paths']],
+                         'requiresLoss': dirty, 'conversations': []})
+        dialog = self.page.get_by_role('dialog', name='Worktrees')
+        await expect(dialog.get_by_role('button', name='Cancel')).to_be_focused()
+        await expect(dialog).to_contain_text('The conversation was deleted. Cancel to keep its worktrees.')
+        for path in group['paths']:
+            await expect(dialog).to_contain_text(path)
+        return dialog
+
+    async def test_delete_session_offers_worktrees_one_repository_at_a_time(self):
+        page = self.page
+        await self.emit({'type': 'execution.completed'})
+        toggle = page.get_by_role('switch', name='Slop mode')
+        await toggle.click()
+        await expect(toggle).to_be_checked()
+        other = {'id': 'b' * 32, 'title': 'Old chat'}
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other]})
+        row = page.locator('.recent-session-row').filter(has_text='Old chat')
+        await row.hover()
+        await row.get_by_role('button', name='More actions: Old chat').click()
+        await row.get_by_role('menuitem', name='Delete').click()
+        await page.get_by_role('dialog', name='Confirm action').get_by_text('Continue').click()
+        request = await self.next_request('session.delete')
+        first = {'paths': ['/a/one', '/a/two'], 'cleanup': 'first'}
+        second = {'paths': ['/b/three'], 'cleanup': 'second'}
+        await self.emit({**request, 'type': 'session.deleted', 'createdWorktrees': [first, second]})
+        await expect(row).to_have_count(0)
+        dialog = await self.preview_cleanup(first)
+        self.assertEqual(sum(r['type'] == 'worktree.preview' for r in self.requests), 1)
+        await dialog.get_by_role('button', name='Cancel').click()
+        dialog = await self.preview_cleanup(second, dirty=True)
+        await dialog.get_by_role('button', name='Confirm deletion').click()
+        await expect(dialog).to_contain_text('Discard uncommitted changes?')
+        self.assertFalse(any(r['type'] == 'worktree.remove' for r in self.requests))
+        await dialog.get_by_role('button', name='Confirm permanent deletion').click()
+        remove = await self.next_request('worktree.remove')
+        self.assertEqual((remove['paths'], remove['cleanup'], remove['confirmation'], remove['acceptLoss'], remove['deleteSessions']),
+                         (second['paths'], 'second', 'reviewed', True, False))
+        await self.emit({'type': 'worktree.deleted', 'requestId': remove['requestId'], 'deleted': 1, 'error': ''})
+        await expect(dialog).to_have_count(0)
+        self.assertFalse(any(r['type'] in ('worktree.list', 'worktree.switch', 'workspace.switch', 'session.new', 'session.attach')
+                             for r in self.requests))
+
+    async def test_cleanup_in_sane_requires_explicit_switch_and_mode_acknowledgement(self):
+        self.hold_mode = True
+        page = self.page
+        await self.emit({'type': 'execution.completed'})
+        await expect(page.locator('.recent-session-title')).to_have_text([self.session['title']])
+        rows = [{'id': letter * 32, 'title': f'Old {letter}'} for letter in 'bcd']
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, *rows]})
+        dialog = page.get_by_role('dialog', name='Confirm action')
+        for item, action in zip(rows, ['cancel', 'refused', 'accepted']):
+            row = page.locator('.recent-session-row').filter(has_text=item['title'])
+            await row.hover()
+            await row.get_by_role('button', name='More actions: ' + item['title']).click()
+            await row.get_by_role('menuitem', name='Delete').click()
+            await dialog.get_by_text('Continue').click()
+            request = await self.next_request('session.delete')
+            group = {'paths': ['/repo/' + action], 'cleanup': action}
+            await self.emit({**request, 'type': 'session.deleted', 'createdWorktrees': [group], 'requiresSlop': True})
+            await expect(dialog).to_contain_text('Switch to Slop to review worktrees created by the deleted conversation?')
+            await expect(row).to_have_count(0)
+            if action == 'cancel':
+                await dialog.get_by_role('button', name='Cancel').click()
+                self.assertFalse(any(r['type'] == 'mode.set' for r in self.requests))
+                continue
+            await dialog.get_by_text('Continue').click()
+            change = await self.next_request('mode.set')
+            self.assertEqual(change['mode'], 'slop')
+            self.assertFalse(any(r['type'].startswith('worktree.') for r in self.requests))
+            if action == 'refused':
+                await self.emit({'type': 'request.failed', 'requestId': change['requestId'], 'error': 'Mode rejected'})
+                await expect(page.get_by_role('switch', name='Slop mode')).not_to_have_attribute('aria-busy', 'true')
+                continue
+            await self.emit({**change, 'type': 'mode.updated'})
+            cleanup = await self.preview_cleanup(group)
+            await cleanup.get_by_role('button', name='Cancel').click()
+        await expect(page.get_by_role('switch', name='Slop mode')).to_be_checked()
+        self.assertFalse(any(r['type'] == 'worktree.remove' for r in self.requests))
+
+    async def test_bulk_delete_offers_cleanup_for_successes_even_after_failure(self):
+        page = self.page
+        await self.emit({'type': 'execution.completed'})
+        toggle = page.get_by_role('switch', name='Slop mode')
+        await toggle.click()
+        await expect(toggle).to_be_checked()
+        rows = [{'id': letter * 32, 'title': f'Old {letter}'} for letter in 'bc']
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, *rows]})
+        await page.get_by_role('button', name='Conversation actions').click()
+        await page.get_by_role('menuitem', name='Select').click()
+        for row in rows:
+            await page.get_by_role('checkbox', name=row['title']).check()
+        await page.get_by_role('button', name='Delete selected conversations').click()
+        await page.get_by_role('dialog', name='Delete 2 conversations?').get_by_role('button', name='Delete').click()
+        group = {'paths': ['/repo/topic'], 'cleanup': 'topic'}
+        request = await self.next_request('session.delete')
+        await self.emit({**request, 'type': 'session.deleted', 'createdWorktrees': [group]})
+        request = await self.next_request('session.delete')
+        await self.emit({'type': 'request.failed', 'requestId': request['requestId'], 'error': 'Session busy'})
+        dialog = await self.preview_cleanup(group)
+        await page.keyboard.press('Escape')
+        await expect(dialog).to_have_count(0)
+        await expect(page.get_by_role('checkbox', name='Old c')).to_be_checked()
+        self.assertFalse(any(r['type'] == 'worktree.remove' for r in self.requests))
 
     async def test_sidebar_legacy_tags_require_a_confirmed_save(self):
         page = self.page
@@ -1032,6 +1144,52 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(drawer).to_contain_text('10s • 2 messages')
         await expect(self.page.get_by_text('Original prompt')).to_be_visible()
 
+    async def test_subsession_branches_expand_independently_and_survive_read(self):
+        user = dict(id='u', role='user', content=[dict(type='text', text='Check the dashboard')])
+        activity = dict(id='first', role='activity', content=[], count=1, kinds=['tools'])
+        await self.send_history('original', self.session, [user, activity])
+        await expect(self.page.get_by_text('Check the dashboard')).to_be_visible()
+        root = dict(id='web', name='Web app', running=True, duration_ms=6000, messages=1, revision=1)
+        branch = dict(root, id='nav', name='Navigation', parentId='web')
+        done = dict(root, id='links', name='Deep links', parentId='nav', running=False, messages=2)
+        live = dict(root, id='back', name='Back button', parentId='nav')
+        items = [done, root, branch, live]
+
+        async def update():
+            drawer = dict(after='first', ids=[item['id'] for item in items], running=True, duration_ms=6000,
+                          messages=sum(item['messages'] for item in items))
+            await self.emit(dict(type='subsessions.updated', sessionId=self.session['id'],
+                                 subsessions=dict(turn='u', items=items, drawers=[drawer])))
+
+        await update()
+        menu = self.page.locator('.subsessions')
+        names = menu.locator('.name')
+        await menu.get_by_role('button', name=re.compile('1 subsession')).click()
+        await expect(names).to_have_text(['Web app'])
+        await menu.get_by_role('button', name=re.compile('Web app')).click()
+        await expect(names).to_have_text(['Web app', 'Navigation'])
+        navigation = menu.get_by_role('button', name=re.compile('Navigation'))
+        await navigation.click()
+        await expect(names).to_have_text(['Web app', 'Navigation', 'Deep links', 'Back button'])
+        await expect(menu.locator('.name + .buoy-slot')).to_have_count(3)
+        await expect(menu.get_by_role('button', name='Read', exact=True)).to_have_count(4)
+        await self.page.set_viewport_size({'width': 390, 'height': 844})
+        await menu.get_by_role('button', name='Read', exact=True).nth(2).click()
+        request = await self.next_request('session.subsession')
+        self.assertEqual((request['anchor'], request['groupId']), ('u', 'links'))
+        await self.send_history(request['requestId'], self.session, [user], purpose='subsession')
+        await expect(self.page.locator('.session-title')).to_have_text('Deep links')
+        for item in (branch, live):
+            item.update(running=False, messages=2, revision=2)
+        await update()
+        await self.page.get_by_role('button', name='Back', exact=True).click()
+        await expect(navigation).to_have_attribute('aria-expanded', 'true')
+        await expect(menu.locator('.name + .buoy-slot')).to_have_count(1)
+        await navigation.click()
+        await expect(names).to_have_text(['Web app', 'Navigation'])
+        await navigation.click()
+        await expect(names).to_have_text(['Web app', 'Navigation', 'Deep links', 'Back button'])
+
     async def test_subsessions_split_and_follow_the_last_parent_message(self):
         user = {'id': 'u', 'role': 'user', 'content': [{'type': 'text', 'text': 'Find the delay'}]}
         activity = {'id': 'calls', 'role': 'assistant', 'content': [{'type': 'tool_call', 'toolName': 'create_subsession',
@@ -1040,37 +1198,42 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'provider.message_arrived', 'messages': [user, activity]})
         done = dict(id='a', name='Cache', messages=2, duration_ms=4000, running=False)
         live = dict(id='b', name='Rendering', messages=1, duration_ms=6000, running=True)
+        nested = dict(done, id='c', name='Layout', parentId='b')
         first = dict(after='u/activity/0', ids=['a'], messages=2, duration_ms=4000, running=False)
-        last = dict(after='progress', ids=['b'], messages=1, duration_ms=6000, running=True)
+        last = dict(after='progress', ids=['c', 'b'], messages=3, duration_ms=6000, running=True)
 
-        async def update(drawers):
-            summary = dict(turn='u', items=[done, live], drawers=drawers, messages=2+live['messages'],
+        async def update(drawers, items):
+            summary = dict(turn='u', items=items, drawers=drawers, messages=sum(item['messages'] for item in items),
                            running=live['running'], duration_ms=live['duration_ms'])
             await self.emit({'type': 'subsessions.updated', 'sessionId': self.session['id'], 'subsessions': summary})
             return summary
 
-        await update([dict(last, after=first['after'], ids=['a', 'b'], messages=3)])
+        await update([dict(last, after=first['after'])], [nested, live])
         drawers = self.page.locator('.subsessions')
         await drawers.locator('button').first.click()
-        await expect(drawers.locator('.subsession')).to_have_count(2)
+        await drawers.get_by_role('button', name=re.compile('Rendering')).click()
+        items = [done, nested, live]
+        await update([dict(last, after=first['after'], ids=['a', 'c', 'b'], messages=5)], items)
+        await expect(drawers.locator('.name')).to_have_text(['Cache', 'Rendering', 'Layout'])
         await self.emit({'type': 'provider.message_arrived', 'messages': [progress]})
-        await update([last, first])
+        await update([last, first], items)
         await expect(drawers).to_have_count(2)
         await expect(drawers.first).to_contain_text('1 subsession • 4s • 2 messages')
         await expect(drawers.first.locator('.name')).to_have_text('Cache')
-        await expect(drawers.last.locator('.name')).to_have_text('Rendering')
+        await expect(drawers.last.locator('.name')).to_have_text(['Rendering', 'Layout'])
         await expect(drawers.last.locator('.loading-buoy')).to_have_count(2)
         await drawers.first.locator('button').first.click()
         more = dict(progress, id='more', content=[{'type': 'text', 'text': 'Still checking.'}])
         await self.emit({'type': 'provider.message_arrived', 'messages': [more]})
-        await expect(self.page.locator('[data-message-id="more"] .subsession .name')).to_have_text('Rendering')
+        moving = self.page.locator('[data-message-id="more"] .subsession .name')
+        await expect(moving).to_have_text(['Rendering', 'Layout'])
         live.update(messages=2, running=False)
-        summary = await update([first, dict(last, after='more', messages=2, running=False)])
+        summary = await update([first, dict(last, after='more', messages=4, running=False)], items)
         self.history_records = [dict(user, subsessions=summary), dict(activity, id=first['after'], role='activity', content=[], count=1),
                                 progress, more, dict(progress, id='answer', content=[{'type': 'text', 'text': 'Finished.'}])]
         await self.emit({'type': 'execution.completed'})
         await expect(self.page.get_by_text('Finished.', exact=True)).to_be_visible()
-        await expect(self.page.locator('[data-message-id="more"] .subsession .name')).to_have_text('Rendering')
+        await expect(moving).to_have_text(['Rendering', 'Layout'])
         await expect(drawers.first.locator('button').first).to_have_attribute('aria-expanded', 'false')
         await expect(drawers.locator('.loading-buoy')).to_have_count(0)
         await expect(drawers).to_have_count(2)

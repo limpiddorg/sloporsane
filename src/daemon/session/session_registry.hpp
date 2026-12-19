@@ -48,7 +48,7 @@ public:
     std::string renameSession(const std::string& id, std::string title, Session* current);
     std::vector<std::string> setTags(const std::string& id, std::vector<std::string> tags, Session* current, bool append = false);
     bool setPinned(const std::string& id, bool pinned, bool ifUnset, Session* current);
-    void deleteSession(const std::string& id, bool closeImplementation = false);
+    SessionInfo deleteSession(const std::string& id, bool closeImplementation = false);
     void startExpiry(asio::io_context& io, std::chrono::milliseconds grace = daemon_config::TEMPORARY_CHAT_GRACE);
     void scheduleExpiry(const SessionInfo& discussion);
     bool pendingExpiry() const { return !expiryTimers.empty(); }
@@ -83,7 +83,7 @@ public:
     std::string lastUserMessage(const std::string& id, core::CancellationCheck cancelled = {}) const;
 
 private:
-    void removeFamily(const std::string& id, bool automatic, bool closeImplementation = false);
+    SessionInfo removeFamily(const std::string& id, bool automatic, bool closeImplementation = false);
     void notifyDrained();
     asio::io_context* expiryContext = nullptr;
     std::chrono::milliseconds expiryGrace{};

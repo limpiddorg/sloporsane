@@ -14,6 +14,7 @@ export interface Page { first: string; last: string; hasOlder: boolean; hasNewer
 export interface ReviewThread { records: RecordMessage[]; step: number | null; status: string; error: string }
 export interface SideThread { branch: Payload; records: RecordMessage[]; retry?: Payload }
 export interface SessionActivity { openedBy: string | null; working: boolean; waitingFor?: 'permission' | 'question' | 'bash_prompt'; expiry?: number }
+export interface WorktreeCleanup { paths: string[]; cleanup: string }
 interface LiveCommand { callId: string; command: string; status: string; visible: boolean; job?: string }
 export interface LiveState {
   flows: FlowState;

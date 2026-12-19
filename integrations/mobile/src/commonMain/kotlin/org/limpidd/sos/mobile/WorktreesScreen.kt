@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
 
 internal fun Record.branchLabel() = str("branch").removePrefix("refs/heads/").ifBlank { "detached" }
 
@@ -30,6 +31,19 @@ internal fun worktreeSize(paths: Collection<String>, measurement: Record): Strin
     val tenths = (bytes + 50_000_000) / 100_000_000
     val label = if (bytes >= 1_000_000_000) "${tenths / 10}.${tenths % 10} GB" else "${(bytes + 999_999) / 1_000_000} MB"
     return if (incomplete) "≈$label" else label
+}
+
+private val LoadState<Record>.measurement get() = if (error.isEmpty()) value ?: emptyRecord
+    else Record((value ?: obj("sizes" to emptyRecord)) - "scan")
+
+internal suspend fun LoadState<Record>.measureWorktrees(controller: MobileController, cleanup: String? = null) = this.run {
+    val fields = if (cleanup == null) emptyArray() else arrayOf("cleanup" to cleanup)
+    var reply = controller.ask("worktree.sizes", "progressive" to true, *fields)
+    while (reply.str("scan").isNotEmpty()) {
+        value = reply
+        reply = controller.ask("worktree.sizes", "progressive" to true, "scan" to reply.str("scan"), *fields)
+    }
+    reply
 }
 
 @OptIn(kotlin.time.ExperimentalTime::class)
@@ -69,22 +83,14 @@ internal fun WorktreesScreen(state: MobileState, controller: MobileController, h
     DisposableEffect(listing) { onDispose { attached = false } }
     val trees = listing.value?.items("worktrees").orEmpty()
     val repository = trees.firstOrNull { it.flag("primary") }?.str("path")?.substringAfterLast('/')
-    val bytes = if (sizes.error.isEmpty()) sizes.value ?: emptyRecord
-        else Record((sizes.value ?: obj("sizes" to emptyRecord)) - "scan")
+    val bytes = sizes.measurement
     val writable = state.sessionReady && !state.archive && state.mode == "slop" && !operation.busy && !listing.busy
     val canSwitch = writable && !state.busy && !state.implementationView && state.info.str("active_implementation_id").isEmpty()
     LaunchedEffect(listing, state.sessionReady) {
         if (state.sessionReady) listing.run { controller.ask("worktree.list") }
     }
     LaunchedEffect(listing.value, state.sessionReady) {
-        if (listing.value != null && state.sessionReady) sizes.run {
-            var reply = controller.ask("worktree.sizes", "progressive" to true)
-            while (reply.str("scan").isNotEmpty()) {
-                sizes.value = reply
-                reply = controller.ask("worktree.sizes", "progressive" to true, "scan" to reply.str("scan"))
-            }
-            reply
-        }
+        if (listing.value != null && state.sessionReady) sizes.measureWorktrees(controller)
     }
     fun request(type: String, vararg fields: Pair<String, Any?>, deleteSessions: Boolean = false) {
         if (!writable) return
@@ -185,9 +191,99 @@ internal fun WorktreesScreen(state: MobileState, controller: MobileController, h
     }
 }
 
+internal class WorktreeCleanup(private val controller: MobileController) {
+    private var groups by mutableStateOf(emptyList<Record>())
+    val current get() = groups.firstOrNull()
+    var requiresSlop by mutableStateOf(false)
+        private set
+    var switching by mutableStateOf(false)
+        private set
+    var plan by mutableStateOf<Record?>(null)
+        private set
+
+    suspend fun deleteSession(endpoint: String, id: String) {
+        val result = controller.deleteSession(endpoint, id)
+        groups += result.items("createdWorktrees").filter {
+            val token = it["cleanup"] as? JsonPrimitive
+            token?.isString == true && token.content.isNotBlank() && it.words("paths").isNotEmpty()
+        }
+        // Deleting the active conversation resets the peer to Sane, even partway through a batch.
+        if (groups.isNotEmpty() && (result.flag("requiresSlop") || controller.state.value.mode != "slop")) requiresSlop = true
+    }
+
+    fun keepAll() {
+        groups = emptyList()
+        requiresSlop = false
+    }
+
+    suspend fun switchToSlop() {
+        if (!requiresSlop || switching) return
+        switching = true
+        try {
+            controller.awaitMode("slop")
+            requiresSlop = false
+        } finally {
+            switching = false
+            if (requiresSlop) keepAll()
+        }
+    }
+
+    fun next() {
+        plan = null
+        groups = groups.drop(1)
+    }
+
+    suspend fun preview() {
+        if (!requiresSlop) request("preview")
+    }
+
+    suspend fun confirm(loss: Boolean, deleteSessions: Boolean) {
+        val preview = plan ?: return
+        plan = null
+        request("remove", "confirmation" to preview.str("confirmation"), "acceptLoss" to loss, "deleteSessions" to deleteSessions)
+    }
+
+    private suspend fun request(action: String, vararg fields: Pair<String, Any?>) {
+        val group = current ?: return
+        try {
+            val reply = controller.ask("worktree.$action", "paths" to group.words("paths"), "cleanup" to group.str("cleanup"), *fields)
+            if (reply.kind == "worktree.previewed") plan = reply
+            else if (reply.str("error").isNotEmpty()) controller.error(reply.str("error"))
+        } finally {
+            if (plan == null) next()
+        }
+    }
+}
+
+@Composable
+internal fun WorktreeCleanupSheet(cleanup: WorktreeCleanup, controller: MobileController) {
+    // The daemon keeps one pending preview per connection. Only start the next group after a decision.
+    val group = cleanup.current ?: return
+    if (cleanup.requiresSlop) {
+        AlertDialog(onDismissRequest = { if (!cleanup.switching) cleanup.keepAll() },
+            title = { Text("Switch to Slop to review worktrees created by the deleted conversation?") },
+            text = { Text("The conversation was deleted. Cancel to keep its worktrees.") },
+            dismissButton = { TextButton(cleanup::keepAll, enabled = !cleanup.switching) { Text("Cancel") } },
+            confirmButton = {
+                Button({ controller.task { cleanup.switchToSlop() } }, enabled = !cleanup.switching) { Text("Switch to Slop") }
+            })
+        return
+    }
+    val sizes = remember(group) { LoadState<Record>() }
+    LaunchedEffect(group) {
+        controller.task { cleanup.preview() }.join()
+        if (cleanup.plan != null) sizes.measureWorktrees(controller, group.str("cleanup"))
+    }
+    cleanup.plan?.let { plan ->
+        DeletionSheet(plan, sizes.measurement, false, cleanup::next, sessionDeleted = true) { loss, delete ->
+            controller.task { cleanup.confirm(loss, delete) }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DeletionSheet(plan: Record, sizes: Record, busy: Boolean, cancel: () -> Unit, confirm: (Boolean, Boolean) -> Unit) {
+internal fun DeletionSheet(plan: Record, sizes: Record, busy: Boolean, cancel: () -> Unit, sessionDeleted: Boolean = false, confirm: (Boolean, Boolean) -> Unit) {
     var warning by remember(plan) { mutableStateOf(false) }
     var deleteSessions by remember(plan) { mutableStateOf(false) }
     val targets = plan.items("targets")
@@ -198,6 +294,7 @@ internal fun DeletionSheet(plan: Record, sizes: Record, busy: Boolean, cancel: (
     ModalBottomSheet(onDismissRequest = { if (!busy) cancel() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Slate) {
         Column(Modifier.padding(horizontal = 20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(if (warning) "Confirm permanent deletion" else "Delete ${targets.size} worktree${if (targets.size == 1) "" else "s"}?", style = MaterialTheme.typography.titleLarge)
+            if (sessionDeleted) Muted("The conversation was deleted. Cancel to keep its worktrees.")
             if (!warning) {
                 if (plan.flag("changed")) Text("The selection changed. Review the updated list.", color = Sand)
                 Muted("${worktreeSize(targets.map { it.str("path") }, sizes)} on disk. Git branches will be kept.")

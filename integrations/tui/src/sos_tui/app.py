@@ -697,7 +697,8 @@ class SosApp(App[None]):
         self.action_toggle_mode()
 
     def action_toggle_mode(self) -> None:
-        if isinstance(self.screen, (DecisionModelScreen, SubsessionSettings)):
+        if (isinstance(self.screen, (DecisionModelScreen, SubsessionSettings))
+                or self.worktree_screen is not None and self.worktree_screen.groups is not None):
             self.screen.focus_next()
             return
         if self.runtime_info.get("implementation_view"):
@@ -735,11 +736,17 @@ class SosApp(App[None]):
         self.active_info_bar().set_mode("sane" if workspace.display and workspace.chat_open else self.mode)
 
     @work(group="mode")
-    async def send_mode(self, mode: str) -> None:
+    async def send_mode(self, mode: str, *, cleanup: WorktreeScreen | None = None) -> None:
         self.request_number += 1
+        request_id = str(self.request_number)
+        if cleanup is not None:
+            self.worktree_requests[request_id] = (cleanup, False)
         try:
-            await self.client.send({"type": "mode.set", "requestId": str(self.request_number), "mode": mode})
+            await self.client.send({"type": "mode.set", "requestId": request_id, "mode": mode})
         except (OSError, ValueError) as error:
+            if cleanup is not None:
+                self.handle_event({"type": "request.failed", "requestId": request_id, "error": str(error)})
+                return
             self.append_chat("Mode update failed", str(error), f"bold {SLOP_COLOR}")
 
     async def on_permission_card_decided(self, event: PermissionCard.Decided) -> None:
@@ -1878,6 +1885,8 @@ class SosApp(App[None]):
             worktree_screen, measuring = worktree_request
             if measuring and event['requestId'] != worktree_screen.size_request:
                 return
+            if kind == "mode.updated" and event.get("mode") == "slop":
+                self.set_mode("slop")
             if kind == "worktree.deleted" and event.get("info"):
                 self.handle_event({"type": "session.updated", "info": event["info"]}, publish_status=False)
             if kind == "worktree.switched":
@@ -1977,7 +1986,13 @@ class SosApp(App[None]):
                 if session_id == (self.observed_discussion_id or self.session_id):
                     self.query_one("#session-title", Static).update(Text(event["title"]))
             elif kind == "session.deleted":
-                self.run_worker(self.send_resume_request("session.list"))
+                groups = [group for group in event.get("createdWorktrees", ())
+                          if group.get("cleanup") and group.get("paths")]
+                if request_type == "session.delete" and event.get("sessionId") == session_id and groups:
+                    self.worktree_screen = WorktreeScreen(groups, requires_slop=event.get("requiresSlop", False))
+                    self.push_screen(self.worktree_screen)
+                else:
+                    self.run_worker(self.send_resume_request("session.list"))
             elif kind == "session.previewed":
                 if self.resume_screen in self.screen_stack:
                     self.resume_screen.set_preview(event["sessionId"], event["text"])
@@ -2771,7 +2786,10 @@ class SosApp(App[None]):
         if self.worktree_screen is event.screen:
             event.screen.dismiss()
             self.worktree_screen = None
-            self.call_after_refresh(self.focus_composer)
+            if self.resume_screen is not None and self.connected:
+                self.run_worker(self.send_resume_request("session.list"))
+            else:
+                self.call_after_refresh(self.focus_composer)
 
     async def on_mcps_screen_closed(self, event: McpsScreen.Closed) -> None:
         if self.mcps_screen is not event.screen:

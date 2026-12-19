@@ -15,6 +15,7 @@ public:
         bool partial;
     };
     static DiskUsage diskUsage(const std::filesystem::path& path, const std::function<void()>& checkCancelled = {});
+    static std::string identity(const std::filesystem::path& path);
     void removeConfirmed(const nlohmann::json& target) const;
     std::filesystem::path create(const std::string& name) const;
     std::filesystem::path select(const std::filesystem::path& path) const;

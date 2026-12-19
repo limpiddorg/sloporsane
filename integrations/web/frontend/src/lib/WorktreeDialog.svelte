@@ -4,13 +4,16 @@
   import Icon from './ui/Icon.svelte';
   import { modal } from './ui/overlays';
   import { resize } from './ui/motion';
-  import type { DaemonConnection, Payload } from './daemon';
+  import type { DaemonConnection, Payload, WorktreeCleanup } from './daemon';
 
   type Tree = { path: string; branch?: string; primary?: boolean; current?: boolean; external?: boolean;
     selectable?: boolean; opened?: boolean; lastUsed?: number; locked?: boolean; dirty?: boolean };
   type Conversation = { id: string; title: string; current: boolean; running: boolean; remove: boolean };
   type Plan = { targets: Tree[]; primary: Tree; conversations: Conversation[]; changed: boolean; requiresLoss: boolean; confirmation: string };
-  let { connection, info, mode, onclose, onerror }: { connection: DaemonConnection; info: Payload; mode: string; onclose: () => void; onerror?: (message: string) => void } = $props();
+  let { connection, info, mode, cleanup, onclose, onerror }: {
+    connection: DaemonConnection; info: Payload; mode: string; cleanup?: WorktreeCleanup;
+    onclose: () => void; onerror?: (message: string) => void;
+  } = $props();
   let dialog: HTMLDialogElement;
   let entries = $state<Tree[]>([]);
   let selected = $state<string[]>([]);
@@ -32,7 +35,15 @@
   let deleting = $derived(plan?.conversations.filter(c => c.remove) ?? []);
   let repository = $derived(entries.find(e => e.primary)?.path.split('/').pop());
   let generation = 0;
-  onMount(() => { dialog.showModal(); void request('worktree.list'); return () => { disposed = true; generation++; }; });
+  onMount(() => {
+    dialog.showModal();
+    if (cleanup) {
+      selected = cleanup.paths;
+      void request('worktree.preview', { paths: selected });
+      void measure(++generation);
+    } else void request('worktree.list');
+    return () => { disposed = true; generation++; };
+  });
   function branch(item: Tree) { return item.branch?.replace(/^refs\/heads\//, '') || 'detached'; }
   function status(item: Tree) {
     return [item.current && 'Current', item.primary && 'Primary', item.external && 'External', !item.current && item.opened && 'Open in another session', item.locked && 'Git locked'].filter(Boolean).join(' · ');
@@ -60,7 +71,7 @@
     try {
       let scan: string | undefined;
       do {
-        const reply = await connection.request('worktree.sizes', { progressive: true, scan });
+        const reply = await connection.request('worktree.sizes', { progressive: true, scan, cleanup: cleanup?.cleanup });
         if (generation !== current) return;
         measurement = reply;
         scan = reply.scan;
@@ -70,8 +81,10 @@
     }
   }
   function close() {
-    if (!busy && (plan || creating)) { plan = undefined; creating = warning = false; name = error = ''; return; }
-    dialog.close(); onclose();
+    if (!cleanup && !busy && (plan || creating)) { plan = undefined; creating = warning = false; name = error = ''; return; }
+    dialog.close();
+    // A peer has one preview. Close immediately, but wait for an outstanding reply before advancing.
+    if (!cleanup || !busy) onclose();
   }
   async function request(type: string, fields: Payload = {}) {
     if (busy) return;
@@ -80,8 +93,8 @@
     if (type === 'worktree.remove') plan = undefined;
     busy = true; changing = type !== 'worktree.list'; error = notice = '';
     try {
-      const result = await connection.request(type, fields);
-      if (disposed) {
+      const result = await connection.request(type, { ...fields, cleanup: cleanup?.cleanup });
+      if (disposed || !dialog.open) {
         if (result.error) onerror?.(result.error);
         if (result.changed) onerror?.('Worktrees changed. Nothing was deleted. Review the selection again.');
         return;
@@ -92,16 +105,20 @@
         await tick(); dialog.querySelector<HTMLButtonElement>('#cancel-delete')?.focus(); return;
       }
       if (result.type === 'worktree.deleted') {
+        if (cleanup) { error = result.error; if (!error) dialog.close(); return; }
         notice = `${result.deleted} deleted · ${size(selected.slice(0, result.deleted))} freed · ${moved} moved to Primary` + (removed ? ` · ${removed} sessions deleted` : '');
         error = result.error; selected = []; plan = undefined; warning = false;
       }
       entries = result.worktrees;
       void measure(++generation);
     } catch (failure) {
-      if (disposed) { if (changing && type !== 'worktree.preview') onerror?.(String(failure)); return; }
+      if (disposed || !dialog.open) { if (changing && type !== 'worktree.preview') onerror?.(String(failure)); return; }
       error = String(failure); plan = undefined; warning = false;
     }
-    finally { busy = changing = false; }
+    finally {
+      busy = changing = false;
+      if (cleanup && !disposed && !dialog.open) onclose();
+    }
   }
   async function confirm() {
     if (!plan) return;
@@ -114,11 +131,12 @@
 {#snippet trash(label: string, action: () => void)}
   <button class="trash" aria-label={label} title={label} disabled={!writable || busy} onclick={action}><Icon name="trash" /></button>
 {/snippet}
-<dialog bind:this={dialog} use:modal class="ds-modal worktree-dialog" class:compact={plan || creating} aria-label="Worktrees"
+<dialog bind:this={dialog} use:modal class="ds-modal worktree-dialog" class:compact={plan || creating || cleanup} aria-label="Worktrees"
   oncancel={e => { e.preventDefault(); close(); }}>
   <div class="ds-dialog-resize" use:resize={{ throttle: false }}><div class="ds-dialog-content">
   {#if plan}
     <h2 id="tree-heading">{warning ? 'Confirm permanent deletion' : `Delete ${selected.length} worktree${selected.length === 1 ? '' : 's'}?`}</h2>
+    {#if cleanup}<p>The conversation was deleted. Cancel to keep its worktrees.</p>{/if}
     {#if warning}
       {#if plan.targets.some(t => t.dirty)}
         <h3>Discard uncommitted changes?</h3><p>Uncommitted changes in these worktrees will be permanently lost.</p>
@@ -144,6 +162,9 @@
     {#each deleting as item}<div class="conversation">{item.title}{#if item.current}<span class="tag">Current</span>{/if}</div>{/each}
     {#if plan.conversations.some(c => c.running)}<p class="tag">Running tasks in affected conversations will be stopped.</p>{/if}
     <footer><Button id="cancel-delete" disabled={busy} onclick={close}>Cancel</Button>{@render trash(warning ? 'Confirm permanent deletion' : 'Confirm deletion', confirm)}</footer>
+  {:else if cleanup}
+    <h2 id="tree-heading">Worktrees created by the deleted conversation</h2>
+    <footer><Button onclick={close}>Close</Button></footer>
   {:else if creating}
     <form onsubmit={e => { e.preventDefault(); if (name.trim()) void request('worktree.create', { name: name.trim() }); }}>
       <h2 id="tree-heading">New worktree</h2>

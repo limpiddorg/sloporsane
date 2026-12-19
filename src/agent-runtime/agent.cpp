@@ -456,6 +456,8 @@ void Agent::setDiscussionInput(std::function<bool()> pending, std::function<std:
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Cannot replace discussion input while running");
     if (bool(pending) != bool(take)) throw std::invalid_argument("Discussion input requires both callbacks");
+    tools.remove("stop_background_job");
+    if (pending) tools.add(std::make_unique<StopBackgroundJobTool>());
     discussionPending = std::move(pending);
     takeDiscussionInput = std::move(take);
     this->graceUntil = graceUntil;
@@ -806,8 +808,11 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             if ((graceUntil != std::chrono::steady_clock::time_point{} || shell.pending()) &&
                                     !localRead(tools.get(call.toolName))) {
                                 waitForGrace();
-                                if (shell.pending()) throw std::logic_error("Tool not executed: only independent local reads are available "
-                                    "until the background command's result arrives. End your response without tools to wait.");
+                                const bool targetedStop = tools.isBuiltin(call.toolName) &&
+                                    (call.toolName == "stop_background_job" || (subsessions && call.toolName == "stop_subsession"));
+                                if (shell.pending() && !targetedStop)
+                                    throw std::logic_error("Tool not executed: only independent local reads and targeted stops are available "
+                                        "until the background command's result arrives. End your response without tools to wait.");
                             }
                             auto context = toolContext;
                             context.callId = call.callId;
@@ -854,7 +859,8 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                 context.ask({"tool", {}, {}, nlohmann::json::object()});
                             }
                             const auto& tool = tools.get(call.toolName);
-                            if (discussionPending && (typeid(tool) == typeid(BashTool) || typeid(tool) == typeid(WaitTool)))
+                            if (discussionPending && (typeid(tool) == typeid(StopBackgroundJobTool) ||
+                                    typeid(tool) == typeid(BashTool) || typeid(tool) == typeid(WaitTool)))
                                 context.bashJob = &shell;
                             started = true;
                             const auto output = tool.execute(call.arguments, context);

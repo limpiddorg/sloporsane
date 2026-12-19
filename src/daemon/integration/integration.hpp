@@ -72,7 +72,7 @@ struct IntegrationRequest {
     std::vector<SkillInvocation> skills;
     std::string branchId;
     std::string objectiveId;
-    std::string worktreeName, worktreePath;
+    std::string worktreeName, worktreePath, worktreeCleanup;
     std::vector<std::string> worktreePaths;
     std::string confirmation;
     bool acceptLoss = false;
@@ -168,6 +168,7 @@ private:
     bool dispatching = false;
     asio::awaitable<nlohmann::json> workspaceBrowser(const IntegrationRequest& request);
     void readWorktrees(const IntegrationRequest& request);
+    nlohmann::json deletedSession(const IntegrationRequest& request, const SessionInfo& deleted);
     asio::awaitable<nlohmann::json> listWorktrees(std::filesystem::path source);
     asio::awaitable<nlohmann::json> manageDeletion(IntegrationRequest request, std::shared_ptr<IntegrationPeer> sender);
     asio::awaitable<nlohmann::json> removeWorktrees(std::filesystem::path primary, nlohmann::json targets);

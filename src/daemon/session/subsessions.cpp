@@ -10,6 +10,7 @@ using Json = nlohmann::json;
 using Statement = SessionDatabase::Statement;
 constexpr auto CREATE = "create_subsession";
 constexpr auto SEND = "send_message_to_subsession";
+constexpr auto STOP = "stop_subsession";
 constexpr auto READ = "read_subsession";
 constexpr auto READ_ACTIVITY = "read_activity";
 constexpr std::size_t MAX_PARALLEL = 8;
@@ -67,6 +68,50 @@ std::size_t exchangeCount(SessionDatabase& db, const std::string& id, const std:
     Statement count(db, ("SELECT COUNT(*)" + exchanges + PUBLISHED).c_str());
     count.bind(1, id); count.bind(2, turn); count.step();
     return count.integer(0);
+}
+
+struct DrawerItem {
+    std::string after, owner;
+    std::vector<std::pair<std::int64_t, std::int64_t>> intervals;
+    std::size_t messages = 0;
+    bool running = false;
+};
+
+// Anchor a whole branch at its direct delegate, even after nested work stops.
+// Keep every child's own intervals, including earlier runs before a follow-up.
+Json projectDrawers(const std::map<std::string, DrawerItem>& children) {
+    struct Drawer {
+        std::vector<std::string> ids;
+        std::vector<std::pair<std::int64_t, std::int64_t>> intervals;
+        std::size_t messages = 0;
+        bool running = false;
+    };
+    std::map<std::string, Drawer> groups;
+    for (const auto& [id, child] : children) {
+        const auto* root = &child;
+        for (std::size_t depth = 0; !root->owner.empty() && depth < children.size(); ++depth) {
+            const auto parent = children.find(root->owner);
+            if (parent == children.end()) break;
+            root = &parent->second;
+        }
+        auto& group = groups[root->after];
+        group.ids.push_back(id);
+        group.messages += child.messages;
+        group.running |= child.running;
+        group.intervals.insert(group.intervals.end(), child.intervals.begin(), child.intervals.end());
+    }
+    auto drawers = Json::array();
+    for (auto& [after, group] : groups) {
+        std::ranges::sort(group.intervals);
+        std::int64_t end = 0, duration = 0;
+        for (const auto& [first, last] : group.intervals) {
+            duration += std::max(last, end) - std::max(first, end);
+            end = std::max(last, end);
+        }
+        drawers.push_back({{"after", after}, {"ids", std::move(group.ids)}, {"messages", group.messages},
+            {"duration_ms", duration}, {"running", group.running}});
+    }
+    return drawers;
 }
 
 Json storedSummary(SessionDatabase& db, const std::string& turn, const std::string& serialized) {
@@ -174,6 +219,23 @@ Json SessionJournal::subsessionSummary(const std::string& turn) const {
     row.bind(1, turn);
     if (!row.step()) return nullptr;
     auto result = storedSummary(db, turn, row.text(0));
+    // Older snapshots could anchor descendants separately. Regroup only the
+    // display projection; journals without anchors keep their legacy placement.
+    if (result.contains("drawers") && result.at("drawers").size() > 1 &&
+        std::ranges::any_of(result.at("items"), [](const auto& item) { return item.contains("parentId"); })) {
+        std::map<std::string, DrawerItem> children;
+        for (const auto& drawer : result.at("drawers"))
+            for (const auto& id : drawer.at("ids")) drawer.at("after").get_to(children[id.get<std::string>()].after);
+        for (const auto& item : result.at("items")) {
+            const auto id = item.at("id").get<std::string>();
+            auto& child = children.at(id);
+            child.owner = item.value("parentId", "");
+            item.at("messages").get_to(child.messages);
+            if (result.contains("intervals")) result.at("intervals").at(id).get_to(child.intervals);
+            else child.intervals.emplace_back(0, item.at("duration_ms").get<std::int64_t>());
+        }
+        result["drawers"] = projectDrawers(children);
+    }
     // Only the live owner may report running clocks, never a saved snapshot.
     result["running"] = false;
     result.erase("intervals");
@@ -216,6 +278,8 @@ std::vector<std::unique_ptr<Tool>> TurnSubsessions::tools() {
         {{"name", string}, {"message", string}}, {"name", "message"});
     add(SEND, "Send a follow-up to an idle subsession by id, including from earlier turns. Its reply arrives automatically.",
         {{"id", string}, {"message", string}}, {"id", "message"});
+    add(STOP, "Stop a running direct subsession and its descendants. Returns its id once stopped, without a separate reply. "
+        "Changes and history remain; you can send a follow-up later.", {{"id", string}}, {"id"});
     add(READ, "Read all parent requests and completed subsession replies with activity summaries, in order. "
         "Optionally limit to the last K messages. Each complete reply counts once.",
         {{"id", string}, {"last_messages", {{"type", "integer"}, {"minimum", 1}}}}, {"id"});
@@ -230,51 +294,24 @@ std::int64_t TurnSubsessions::Timer::value(Clock::time_point now) const {
 }
 void TurnSubsessions::Timer::finish(Clock::time_point now) { elapsed = value(now); start.reset(); }
 
-// Project each child exactly once. Its active intervals follow it across drawers,
-// including earlier runs of a child that received a follow-up in this turn.
 Json TurnSubsessions::snapshot(Clock::time_point now, bool persist) const {
-    struct Drawer {
-        std::vector<std::string> ids;
-        std::vector<std::pair<std::int64_t, std::int64_t>> intervals;
-        std::size_t messages = 0;
-        bool running = false;
-    };
-    std::map<std::string, Drawer> groups;
+    std::map<std::string, DrawerItem> children;
     const auto elapsed = tree->timer.value(now);
     Json intervals;
     auto items = Json::array();
     std::size_t messages = 0;
     for (const auto& [id, child] : tree->children) {
         messages += child.count;
-        auto& group = groups[child.timer.start ? tree->tail : child.after];
-        group.ids.push_back(id);
-        group.messages += child.count;
-        group.intervals.insert(group.intervals.end(), child.intervals.begin(), child.intervals.end());
-        if (child.timer.start) {
-            group.running = true;
-            group.intervals.back().second = elapsed;
-        }
-        if (persist) {
-            intervals[id] = child.intervals;
-            if (child.timer.start) intervals[id].back()[1] = elapsed;
-        }
+        auto& entry = children[id];
+        entry = {child.timer.start ? tree->tail : child.after, child.owner, child.intervals, child.count, child.timer.start.has_value()};
+        if (entry.running) entry.intervals.back().second = elapsed;
+        if (persist) intervals[id] = entry.intervals;
         items.push_back({{"id", id}, {"name", child.name}, {"running", child.timer.start.has_value()},
             {"duration_ms", child.timer.value(now)}, {"messages", child.count}, {"revision", child.revision}});
         if (!child.owner.empty()) items.back()["parentId"] = child.owner;
     }
     if (items.empty()) return nullptr;
-    auto drawers = Json::array();
-    for (auto& [after, group] : groups) {
-        std::ranges::sort(group.intervals);
-        std::int64_t end = 0, duration = 0;
-        for (const auto& [first, last] : group.intervals) {
-            duration += std::max(last, end) - std::max(first, end);
-            end = std::max(last, end);
-        }
-        drawers.push_back({{"after", after}, {"ids", std::move(group.ids)}, {"messages", group.messages},
-            {"duration_ms", duration}, {"running", group.running}});
-    }
-    Json result{{"turn", turn}, {"items", std::move(items)}, {"messages", messages}, {"drawers", std::move(drawers)},
+    Json result{{"turn", turn}, {"items", std::move(items)}, {"messages", messages}, {"drawers", projectDrawers(children)},
         {"duration_ms", elapsed}, {"running", tree->timer.start.has_value()}};
     if (persist) {
         result["intervals"] = std::move(intervals);
@@ -312,6 +349,7 @@ void TurnSubsessions::record(Child& child, AgentEvent event) {
             child.report.append(message);
         }
         if (event.isTerminal()) {
+            child.cancelled = event.type == AgentEventType::EXECUTION_CANCELLED;
             // Generation can still be cancelled. Publish the entire reply, its
             // activity details and the count together, only after completion.
             if (event.type == AgentEventType::EXECUTION_COMPLETED) {
@@ -402,6 +440,19 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
     }
     if (tool == READ) return readSubsession(*db, id, turn, args);
     if (tool == READ_ACTIVITY) return readActivity(*db, id, turn, args);
+    if (tool == STOP) {
+        const auto it = jobs.find(id);
+        if (it == jobs.end() || !it->second.child->timer.start)
+            throw std::logic_error("Subsession " + id + " is not running");
+        auto& job = it->second;
+        job.agent->cancel();
+        lock.unlock(); // The child and its descendants need the tree lock to journal their final events.
+        job.completion.get();
+        // A normal completion can win the race with cancel(). Leave its report for receive().
+        if (!job.child->cancelled) throw std::logic_error("Subsession " + id + " already finished");
+        jobs.erase(it);
+        return {id, Json{{"id", id}, {"status", "stopped"}}.dump()};
+    }
     std::vector<Message> previous;
     const auto message = args.at("message").get<std::string>();
     if (message.find_first_not_of(" \t\r\n") == std::string::npos) throw std::invalid_argument("Expected a message");
