@@ -86,6 +86,10 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   children. Only their direct parent can send follow-ups, read all exchanges
   or the last K messages, and inspect an Activity by ID. These actions
   appear in the parent's Activity; incoming replies do not.
+- Return the child's ID on creation and follow-up. `stop_subsession(id)` stops
+  that direct child and its descendants without cancelling siblings or the
+  parent. Confirm after cleanup, without publishing an extra child report.
+  Preserve changes and history so the parent can follow up using the same ID.
 - Deliver one report between generations when the child turn completes. Keep
   its text and compact Activity summaries in order, as in `read_subsession`.
   Activity IDs are stable within the child across follow-ups and restarts.
@@ -174,8 +178,13 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - Pending input can leave `wait` running immediately, or `bash` after ten seconds
   of execution. Animate slow Bash as `Running <mainCommand>...` without changing
   the call or history. Neither time nor intermediate output alone wakes the model.
-  Keep the original process, timeout and cancellation. Until its definitive
-  result arrives, allow only independent local reads and do not finish the turn.
+  Keep the original process, timeout and cancellation. Give the model the job
+  ID for `stop_background_job(id)`, which stops just that local process group.
+  Until its definitive result arrives, allow only independent local reads and
+  targeted stops, and do not finish the turn.
+- A parent waiting for subsessions can receive eligible Pending input without
+  waiting for any child to finish. A child's permission prompt must not block
+  a targeted stop, and stopping the child never approves the pending action.
 
 ## Textual interactions
 

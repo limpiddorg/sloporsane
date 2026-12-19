@@ -1,5 +1,6 @@
 #include <daemon/session/session_registry.hpp>
 #include <daemon/session/subsessions.hpp>
+#include <daemon/permissions/permission_manager.hpp>
 #include <daemon/session/history_chunks.hpp>
 #include <daemon/session/conversation_recap.hpp>
 #include <daemon/session/implementation_changes.hpp>
@@ -344,6 +345,127 @@ TEST_F(SessionTest, SubsessionReportsArePublishedOnlyAfterSuccessfulCompletion) 
     EXPECT_EQ(work.summary().at("messages"), 3);
     EXPECT_EQ(tools.get("read_subsession").execute(id, context).output,
         "Parent:\nInspect\n\nParent:\nContinue\n\nAssistant:\nChecked");
+}
+
+TEST_F(SessionTest, StopSubsessionDismissesPendingPermissionAndPreservesWorkForFollowUp) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    provider->contextLimit = 100000;
+    provider->respond = [](const json&, std::size_t n) {
+        if (n > 1) return reply("done", "Checked");
+        auto response = reply("start", "Writing files");
+        for (const std::string file : {"first", "second"}) {
+            const json args{{"filePath", file}, {"content", "work"}};
+            response["output"].push_back({{"type", "function_call"}, {"id", "fc_" + file}, {"call_id", file},
+                {"name", "write"}, {"arguments", args.dump()}});
+        }
+        return response;
+    };
+    auto create = [&](const SessionInfo& selection) {
+        ToolRegistry tools;
+        tools.add(std::make_unique<WriteTool>());
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), selection.model, std::move(tools), context);
+    };
+    std::promise<std::string> requested;
+    std::string dismissed;
+    PermissionManager policy([&](PermissionEvent event) {
+        if (event.type == PermissionEventType::REQUESTED) requested.set_value(event.id);
+        if (event.type == PermissionEventType::DISMISSED) dismissed = event.id;
+    });
+    auto selection = info();
+    selection.mode = ExecutionMode::SLOP;
+    policy.configure(directory, selection.mode);
+    auto permissions = [&](const ToolPermissionRequest& request, const auto& check) {
+        if (request.callId == "sub_1/first") return PermissionAnswer{};
+        return policy.ask(request, check);
+    };
+    auto model = std::make_unique<TestProvider>(provider);
+    auto* parentProvider = model.get();
+    Agent parent(std::move(model), selection.model);
+    std::promise<void> finished;
+    TurnSubsessions work(directory, selection, "turn", create, permissions, [&](AgentEvent) {
+        const auto summary = work.summary();
+        if (!summary.at("running") && summary.at("messages") == 3) finished.set_value();
+    }, parent);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    tools.get("create_subsession").execute({{"name", "Writer"}, {"message", "Make files"}}, context);
+    auto permission = requested.get_future();
+    if (permission.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+        work.stop();
+        FAIL() << "Child did not request permission";
+    }
+    const json id{{"id", "sub_1"}};
+    const auto& stop = tools.get("stop_subsession");
+    const auto result = json::parse(stop.execute(id, context).output);
+    EXPECT_EQ(result.at("id"), "sub_1");
+    EXPECT_EQ(result.at("status"), "stopped");
+    EXPECT_EQ(dismissed, permission.get());
+    EXPECT_FALSE(parentProvider->cancellationRequested());
+    EXPECT_EQ(fs_tools::readText(directory / "first"), "work");
+    EXPECT_FALSE(fs::exists(directory / "second"));
+    EXPECT_FALSE(work.pending());
+    EXPECT_TRUE(work.receive(false, [] {}).empty());
+    EXPECT_EQ(work.summary().at("running"), false);
+    EXPECT_EQ(journal.subsessionSummary("turn").at("messages"), 1);
+    EXPECT_EQ(tools.get("read_subsession").execute(id, context).output, "Parent:\nMake files");
+    EXPECT_THROW(stop.execute(id, context), std::logic_error);
+
+    tools.get("send_message_to_subsession").execute({{"id", "sub_1"}, {"message", "Continue"}}, context);
+    ASSERT_EQ(finished.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    // Completion won, but the parent has not collected the report yet.
+    EXPECT_THROW(stop.execute(id, context), std::logic_error);
+    const auto reports = work.receive(true, [] {});
+    ASSERT_EQ(reports.size(), 1u);
+    EXPECT_TRUE(std::get<TextContent>(reports[0].content[0]).text.ends_with("Checked"));
+    EXPECT_TRUE(work.receive(false, [] {}).empty());
+    EXPECT_NE(provider->inputs.back().dump().find("Wrote file successfully"), std::string::npos);
+    EXPECT_EQ(tools.get("read_subsession").execute(id, context).output,
+        "Parent:\nMake files\n\nParent:\nContinue\n\nAssistant:\nChecked");
+}
+
+TEST_F(SessionTest, StopSubsessionOnlyTargetsDirectChildrenAndJoinsTheirDescendants) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    auto parent = factory()(info());
+    provider->respond = [](const json&, std::size_t n) {
+        auto response = reply("branch_" + std::to_string(n), "Delegating");
+        if (n == 1) response["output"].push_back({{"type", "function_call"}, {"id", "fc_delegate"},
+            {"call_id", "delegate"}, {"name", "create_subsession"}, {"arguments", R"({"name":"Leaf","message":"Inspect"})"}});
+        return response;
+    };
+    auto leaf = std::make_shared<ProviderState>();
+    auto sibling = std::make_shared<ProviderState>();
+    leaf->waitForCancellation = sibling->waitForCancellation = true;
+    std::size_t next = 0;
+    const std::vector states{provider, leaf, sibling};
+    auto create = [&](const SessionInfo& selection) {
+        const auto& state = states.at(next++);
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(state), selection.model, ToolRegistry{}, context);
+    };
+    auto allow = [](const ToolPermissionRequest&, const auto&) { return PermissionAnswer{}; };
+    TurnSubsessions work(directory, info(), "turn", create, allow, {}, *parent, 2);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    const auto& start = tools.get("create_subsession");
+    const auto& stop = tools.get("stop_subsession");
+    start.execute({{"name", "Branch"}, {"message", "Delegate"}}, context);
+    ASSERT_EQ(leaf->entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    const auto leafId = work.summary().at("items").at(1).at("id");
+    const auto other = json::parse(start.execute({{"name", "Sibling"}, {"message", "Review"}}, context).output);
+    EXPECT_THROW(stop.execute({{"id", leafId}}, context), std::invalid_argument);
+    EXPECT_THROW(stop.execute({{"id", "sub_999"}}, context), std::logic_error);
+    stop.execute({{"id", "sub_1"}}, context);
+    const auto summary = work.summary();
+    EXPECT_EQ(summary.at("items").at(0).at("running"), false);
+    EXPECT_EQ(summary.at("items").at(1).at("running"), false);
+    EXPECT_EQ(summary.at("items").at(2).at("running"), true);
+    EXPECT_TRUE(work.pending());
+    stop.execute({{"id", other.at("id")}}, context);
+    EXPECT_FALSE(work.pending());
+    EXPECT_EQ(work.summary().at("running"), false);
 }
 
 TEST_F(SessionTest, LegacySubsessionCountsAndReadsIgnoreProgressAndCancelledDrafts) {
@@ -919,6 +1041,67 @@ TEST_F(SessionTest, RetractSlopBeforeWriteDiscardsTheQueuedFollowUpWithoutDispat
     EXPECT_TRUE(journal.lastUserMessage().empty());
     EXPECT_FALSE(journal.navigationTurn(false));
     EXPECT_FALSE(journal.canRedo());
+}
+
+TEST_F(SessionTest, PendingWakesParentWaitingForThreeSubsessionsAndCanStopThemByReturnedId) {
+    std::vector<std::string> ids;
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 2) {
+            for (const auto& item : input) if (item.value("type", "") == "function_call_output")
+                ids.push_back(json::parse(item.at("output").get<std::string>()).at("id"));
+            EXPECT_EQ(ids.size(), 3u);
+            return reply("waiting", "Waiting for the three checks");
+        }
+        if (call == 4) return reply("done", "Stopped");
+        if (call > 4) throw std::runtime_error("Unexpected extra generation");
+        const bool start = call == 1;
+        if (!start) EXPECT_EQ(input.back().at("content"), "Stop all checks");
+        auto response = reply(start ? "start" : "stop", start ? "Delegating" : "Stopping");
+        for (int i = 0; i < 3; ++i) {
+            const auto key = std::string(start ? "start_" : "stop_") + std::to_string(i);
+            const json args = start ? json{{"name", key}, {"message", "Check"}} : json{{"id", ids.at(i)}};
+            response["output"].push_back({{"type", "function_call"}, {"id", "fc_" + key}, {"call_id", key},
+                {"name", start ? "create_subsession" : "stop_subsession"}, {"arguments", args.dump()}});
+        }
+        return response;
+    };
+    auto create = [&](const SessionInfo& info) {
+        auto state = constructed++ == 0 ? provider : std::make_shared<ProviderState>();
+        ToolRegistry tools;
+        if (constructed == 4) {
+            tools.add(std::make_unique<WriteTool>());
+            state->respond = [](const json&, std::size_t) {
+                auto result = reply("child", "Writing");
+                result["output"].push_back({{"type", "function_call"}, {"id", "fc_write"}, {"call_id", "write"},
+                    {"name", "write"}, {"arguments", R"({"filePath":"unapproved","content":"no"})"}});
+                return result;
+            };
+        } else if (state != provider) state->waitForCancellation = true;
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(state), info.model, std::move(tools),
+            ToolContext{directory, directory});
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"mode", "slop"},
+            {"requestId", "a"}, {"text", "Start checks"}});
+        bool waiting = false, permission = false;
+        while (!waiting || !permission) {
+            const auto event = co_await receiveEvent(client);
+            if (event.at("type") == "permission.requested") permission = true;
+            if (event.at("type") == "provider.message_arrived" && event.at("messages").front().at("id") == "waiting") waiting = true;
+        }
+        co_await client.send({{"type", "message.queue"}, {"requestId", "b"}, {"afterRequestId", "a"}, {"text", "Stop all checks"}});
+        co_await discussionEvent(client, "message.queued");
+        EXPECT_FALSE((co_await discussionEvent(client, "message.queue_changed")).contains("queued"));
+        const auto steering = co_await discussionEvent(client, "harness.message_arrived");
+        EXPECT_TRUE(steering.at("messages").front().at("id").get<std::string>().starts_with("steer_"));
+        co_await discussionEvent(client, "permission.dismissed");
+        EXPECT_FALSE((co_await discussionEvent(client, "execution.completed")).contains("continued"));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(2), std::chrono::milliseconds(500), {}, {}, create);
+    EXPECT_FALSE(fs::exists(directory / "unapproved"));
+    ASSERT_EQ(provider->inputs.size(), 4u);
+    for (const auto& id : ids) EXPECT_TRUE(provider->inputs.back().dump().contains(id));
 }
 
 TEST_F(SessionTest, SteeringUsesLatestRevisionAfterAllResultsAndSharesUndoRedoAndFork) {

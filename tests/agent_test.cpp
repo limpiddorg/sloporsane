@@ -819,6 +819,69 @@ TEST(AgentTest, DiscussionWaitYieldsOnlyToInputAndDeliversOneUntrustedResultBefo
     EXPECT_TRUE(messages[9].metadata);
 }
 
+TEST(AgentTest, TargetedStopUsesTheReportedJobIdAndLeavesDiscussionRunning) {
+    ToolRegistry tools;
+    tools.add(std::make_unique<WaitTool>());
+    tools.add(std::make_unique<BashTool>());
+    auto provider = std::make_unique<FakeProvider>();
+    const auto* fake = provider.get();
+    std::string id;
+    bool pending = true;
+    std::atomic<bool> interrupted = false;
+    provider->generateTools = [&](const auto& definitions) {
+        EXPECT_TRUE(std::ranges::any_of(definitions, [](const auto& t) { return t.id == "stop_background_job"; }));
+        if (fake->calls == 1) return toolBatch("watch", {{"wait", {{"mainCommand", "test"}, {"status", "Running tests"},
+            {"command", "sleep 10"}, {"timeout", 3000}}}});
+        if (fake->calls == 2) {
+            EXPECT_FALSE(id.empty());
+            EXPECT_NE(fake->received.dump().find(id), std::string::npos);
+            return toolBatch("wrong", {{"stop_background_job", {{"id", "other"}}}});
+        }
+        if (fake->calls == 3) {
+            EXPECT_FALSE(interrupted.load());
+            EXPECT_NE(fake->received.back().at("output").get<std::string>().find("No matching"), std::string::npos);
+            return toolBatch("stop", {{"stop_background_job", {{"id", id}}}});
+        }
+        if (fake->calls == 4) {
+            EXPECT_TRUE(interrupted.load());
+            const auto report = fake->received.back().at("content").get<std::string>();
+            EXPECT_TRUE(report.starts_with("<background_result>"));
+            EXPECT_NE(report.find(id), std::string::npos);
+            EXPECT_NE(report.find("Local command stopped"), std::string::npos);
+            return toolBatch("next", {{"stop_background_job", {{"id", id}}},
+                {"bash", {{"mainCommand", "printf"}, {"command", "printf success"}}}});
+        }
+        EXPECT_TRUE(fake->received.back().at("output").get<std::string>().starts_with("success"));
+        return answer();
+    };
+    const auto cwd = std::filesystem::current_path();
+    Agent agent(std::move(provider), "model", std::move(tools), {cwd, cwd, [](const auto&) {}});
+    agent.setFileMutationHandler([&](const auto&, const auto& run, const auto&) {
+        try { run(); } catch (const core::Cancelled&) { interrupted = true; throw; }
+    });
+    agent.setDiscussionInput([&] { return pending; }, [&] {
+        pending = false;
+        return std::vector<Message>{{"followup", MessageRole::USER, {TextContent{"Stop that command"}}}};
+    }, {});
+    int reports = 0;
+    std::vector<bool> errors;
+    agent.setEventHandler([&](auto event) {
+        if (event.isTerminal()) EXPECT_EQ(event.type, AgentEventType::EXECUTION_COMPLETED);
+        for (const auto& message : event.messages) {
+            if (message.id.starts_with("background_")) ++reports;
+            if (message.role != MessageRole::TOOL) continue;
+            const auto& result = std::get<ToolResultContent>(message.content.front());
+            if (result.metadata.contains("background_job")) id = result.metadata.at("background_job");
+            errors.push_back(result.isError);
+        }
+    });
+    agent.append({"initial", MessageRole::USER, {TextContent{"Run tests"}}});
+    agent.run().get();
+    EXPECT_EQ(reports, 1);
+    EXPECT_EQ(errors, (std::vector<bool>{false, true, false, true, false}));
+    EXPECT_EQ(fake->calls, 5);
+}
+
 TEST(AgentTest, CancellingAfterYieldDrainsTheProcessBeforeTheTerminalEvent) {
     ToolRegistry tools;
     tools.add(std::make_unique<WaitTool>());

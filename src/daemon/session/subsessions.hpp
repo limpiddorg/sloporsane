@@ -34,6 +34,7 @@ private:
         std::vector<std::pair<std::int64_t, std::int64_t>> intervals;
         Timer timer;
         std::size_t count = 0, revision = 0;
+        bool cancelled = false;
     };
     struct Job {
         std::unique_ptr<Agent> agent;
