@@ -167,8 +167,7 @@ integration key and rejection on a new connection after revocation propagates.
 
 ## Release publishing
 
-Pull requests to `main` and pushes to `main` build local images and run the kind
-smoke test without publishing. A `vX.Y.Z` Git tag publishes the images
+A `vX.Y.Z` Git tag publishes the images
 `sos-remote-portal` and `sos-remote-daemon` and the OCI chart `charts/sos-remote`
 under `ghcr.io/limpiddorg`, all with version `X.Y.Z`. The release workflow checks
 that the chart installs on a fresh kind cluster without registry credentials or

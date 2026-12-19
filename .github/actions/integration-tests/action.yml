@@ -76,8 +76,8 @@ runs:
         file: integrations/web/Dockerfile
         tags: sos-web:test
         load: true
-        # The Kubernetes smoke job exports the same image's layers.
-        cache-from: type=gha,scope=k8s-web
+        cache-from: type=gha,scope=ci-web
+        cache-to: type=gha,scope=ci-web,mode=max,ignore-error=true
     - name: Build the release test image without CI caches
       if: inputs.suite == 'all-web' && runner.os == 'Linux'
       shell: bash

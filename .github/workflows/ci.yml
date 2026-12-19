@@ -24,7 +24,6 @@ jobs:
       macos: ${{ steps.select.outputs.macos }}
       native: ${{ steps.select.outputs.native }}
       suites: ${{ steps.select.outputs.suites }}
-      kubernetes: ${{ steps.select.outputs.kubernetes }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -131,14 +130,3 @@ jobs:
       - uses: ./.github/actions/integration-tests
         with:
           suite: ${{ matrix.suite }}
-
-  kubernetes:
-    needs: changes
-    if: needs.changes.outputs.kubernetes == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/k8s-smoke

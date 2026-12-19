@@ -15,9 +15,11 @@ class ChecksTest(unittest.TestCase):
             ('integrations/tui/src/sos_tui/chat.py', {'tui', 'macos'}),
             ('integrations/web/tests/browser_live.py', ci.WEB),
             ('integrations/web/tests/browser_test_protocol.py', {'web'}),
-            ('integrations/web/frontend/src/App.svelte', ci.WEB | {'kubernetes'}),
-            ('deployment/k8s/chart/Chart.yaml', {'kubernetes'}),
-            ('deployment/k8s/daemon/launch.py', {'native', 'kubernetes'}),
+            ('integrations/web/frontend/src/App.svelte', ci.WEB),
+            ('deployment/k8s/chart/Chart.yaml', set()),
+            ('deployment/k8s/daemon/launch.py', {'native'}),
+            ('.github/actions/k8s-smoke/action.yml', set()),
+            ('Makefile', set()),
             ('tests/transport_test.cpp', {'native', 'macos'}),
         ):
             with self.subTest(path=path):
@@ -28,13 +30,13 @@ class ChecksTest(unittest.TestCase):
             self.assertEqual(ci.checks(path), ci.ALL)
         for path in ('integrations/tui/src/sos_tui/client.py', 'integrations/tui/src/sos_tui/visual_tokens.py',
                      'integrations/web/frontend/src/walkthrough/viewer.js'):
-            self.assertEqual(ci.checks(path), ci.WEB | {'tui', 'macos', 'kubernetes'})
-        self.assertEqual(ci.checks('tests/session_fixture.cpp'), ci.HOST)
+            self.assertEqual(ci.checks(path), ci.WEB | {'tui', 'macos'})
+        self.assertEqual(ci.checks('tests/session_fixture.cpp'), ci.ALL)
 
     @patch('ci.subprocess.check_output')
     def test_combines_changes_including_renames(self, diff):
-        diff.return_value = b'integrations/tui/tests/old name.py\0docs/new name.md\0Makefile\0'
-        self.assertEqual(ci.select('base'), {'tui', 'kubernetes'})
+        diff.return_value = b'integrations/tui/tests/old name.py\0docs/new name.md\0tests/transport_test.cpp\0'
+        self.assertEqual(ci.select('base'), {'tui', 'native', 'macos'})
         self.assertIn('--no-renames', diff.call_args.args[0])
 
     @patch('ci.subprocess.check_output')
