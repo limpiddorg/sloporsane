@@ -47,6 +47,27 @@ class ModelFixture:
 
         if 'Generate a short session title' in str(messages[0]['content']):
             response['content'] = 'Mobile audit fixture'
+        elif 'Exercise mobile flow' in content:
+            role = '\n'.join(str(item['content']) for item in messages if item['role'] == 'system')
+            if 'You are Review in the agent flow' in role:
+                assert 'Current execution mode: sane.' in role
+                if not last_call:
+                    tool('write', {'filePath': 'flow-review.txt', 'content': 'This write must be refused.\n'})
+                else:
+                    assert 'Forbidden in Sane mode: write' in str(messages[-1]['content'])
+                result = True, 'Review passed.'
+            elif 'You are Tests in the agent flow' in role:
+                assert 'Current execution mode: slop.' in role
+                if not last_call:
+                    tool('write', {'filePath': 'flow-tests.txt', 'content': 'One test failed.\n'})
+                result = False, 'One test failed.'
+            else:
+                assert 'You are Handoff in the agent flow' in role
+                assert 'Current execution mode: sane.' in role
+                assert 'Review passed.' in content and 'One test failed.' in content
+                result = False, 'Fix the failing test before merging.'
+            if reason == 'stop':
+                response['content'] = json.dumps({'success': result[0], 'output': result[1]})
         elif 'Exercise subsessions' in content and not last_call:
             tool('create_subsession', {'name': 'Inspector', 'message': 'Inspect the mobile fixture'})
         elif 'Inspect the mobile fixture' in content:

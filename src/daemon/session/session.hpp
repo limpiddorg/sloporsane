@@ -82,7 +82,7 @@ public:
         std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(), std::vector<Image> images = {},
         std::vector<LoadedSkill> loadedSkills = {}, bool saneRequest = false, bool implementationRequest = false,
         ImplementationPhase phase = ImplementationPhase::PLANNING, const std::string& recoveryEpoch = {},
-        std::chrono::steady_clock::time_point graceUntil = {});
+        std::chrono::steady_clock::time_point graceUntil = {}, std::string flowPrompt = {});
     void setPendingInput(const std::string& text = {}, const std::vector<Image>& images = {},
         const std::vector<LoadedSkill>& skills = {});
     void acknowledgeInput();

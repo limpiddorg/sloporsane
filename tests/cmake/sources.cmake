@@ -21,6 +21,7 @@ set(DAEMON_TRANSPORT_TEST_SOURCES
 )
 
 set(DAEMON_SESSION_TEST_SOURCES
+    daemon/flow_store_test.cpp
     agent_worktree_test.cpp
     mcp_config_test.cpp
     mcp_client_test.cpp

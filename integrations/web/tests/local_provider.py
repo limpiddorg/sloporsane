@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from aiohttp import web
 
 
@@ -42,6 +43,7 @@ class LocalProvider:
         self.calls += 1
         tools = {item['function']['name'] for item in body.get('tools', [])}
         messages = body['messages']
+        instructions = '\n'.join(str(item['content']) for item in messages if item['role'] == 'system')
         content, calls = 'Review found no further changes necessary.', []
 
         def tool(name, arguments):
@@ -50,6 +52,16 @@ class LocalProvider:
 
         if 'Generate a short session title' in str(messages[0].get('content')):
             content = 'Browser implementation'
+        elif role := re.search(r'Report the (\w+) verdict\.', instructions):
+            if role[1] == 'Tests' and not any(message['role'] == 'tool' for message in messages):
+                tool('write', {'filePath': 'flow-test.txt', 'content': 'Tests agent fixture.\n'})
+            if role[1] == 'Handoff':
+                prompt = '\n'.join(str(message['content']) for message in messages if message['role'] == 'user')
+                assert 'Tests result.' in prompt and 'Review result.' in prompt and 'Implement result.' not in prompt
+            content = json.dumps({'success': True, 'output': f'{role[1]} result.'})
+        elif 'Continue in the fork only.' in str(messages[-1].get('content')):
+            # A fork must retain history but drop the agent's run-only instructions.
+            content = 'Independent chat reply.'
         elif self.parity:
             if self.parity_ready:
                 await self.parity_ready.wait()

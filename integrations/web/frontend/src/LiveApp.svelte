@@ -34,6 +34,10 @@
   import Toast from './lib/ui/Toast.svelte';
   import AgentStatus from './lib/ui/AgentStatus.svelte';
   import LoadingBuoy from './lib/ui/LoadingBuoy.svelte';
+  import FlowPanel from './lib/flows/FlowPanel.svelte';
+  import Notice from './lib/Notice.svelte';
+  import RunHeader from './lib/flows/RunHeader.svelte';
+  import type { FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
   import Disclosure from './lib/ui/Disclosure.svelte';
@@ -169,6 +173,37 @@
   let walkthroughOpen = $state(false);
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
+  let flowId = $state<string | null>(null);
+  const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
+  const run = $derived(live.flows.runs.find(item => item.sessionId && item.sessionId === live.session?.id));
+  // Forks keep the original message IDs, but never inherit run navigation or execution.
+  const historyRun = $derived.by(() => {
+    if (run || !live.flows.runs.length) return run;
+    const anchors = new Set(live.messages.filter(message => message.role === 'user').map(message => message.id));
+    return live.flows.runs.find(item => item.anchor && anchors.has(item.anchor));
+  });
+  const inputs = $derived(historyRun?.parents.map(id => runsById.get(id)).filter(item => item !== undefined) ?? []);
+  const outputs = $derived(run ? live.flows.runs.filter(item => item.parents.includes(run!.id)) : []);
+  const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId));
+  function selectFlow(id: string | null) {
+    error = ''; flowId = id; sidebarOpen = false;
+  }
+  async function flowRequest(type: string, fields: Payload) {
+    if (!ready) return false;
+    const result = await request(type, fields);
+    if (result && type === 'flow.save' && flowId === '') selectFlow(result.flowId);
+    return !!result;
+  }
+  async function openRun(item: FlowRun) {
+    if (!canSwitch || !item.sessionId) return;
+    if (live.session?.id === item.sessionId) selectFlow(null);
+    else await navigate(item.sessionId);
+  }
+  // This includes results arriving while their session is already on screen.
+  const unreadRun = $derived(flowId === null && run?.unread && !live.restoring && live.connected ? run.id : '');
+  $effect(() => {
+    if (unreadRun) void connection.request('flow.read', { runId: unreadRun }).catch(failure => error = failure.message);
+  });
   let sessionQuery = $state('');
   let renameDialog: HTMLDialogElement;
   let renameInput: HTMLInputElement;
@@ -693,6 +728,7 @@
     switchingSession = false; destination = null; resumeSwitch = undefined;
     enabled.forEach(control => control.classList.remove('session-lock'));
     if (result) {
+      flowId = null;
       if (source.text === previousDraft) { source.text = ''; source.literal = false; }
       if (source.attachments === previousAttachments) source.attachments = [];
       mode = live.session?.mode ?? 'sane'; tab = live.info.implementation_view ? 'implement' : 'discussion';
@@ -952,7 +988,7 @@
     return true;
   }
   async function forkTurn(anchor: string) {
-    if (!canNavigateTurn) return;
+    if (!canNavigateTurn && !(run && ready && live.running)) return;
     if (await request('session.fork', { sessionId: live.session?.id, anchor })) {
       sidebarOpen = false;
       preview = []; previewLoaded = false;
@@ -981,6 +1017,7 @@
       return;
     }
     if (event.ctrlKey && event.key === 'q') { event.preventDefault(); if (!event.repeat) void disconnect(); return; }
+    if (flowId !== null) return;
     if (event.key === 'Escape' && (selecting || filtering)) {
       event.preventDefault();
       if (!busy) selectMode(false);
@@ -1210,7 +1247,7 @@
     <div class="sidebar-sessions" use:pullSessions>
       {#if pullHint}<span class="session-refresh" role="status">{pullHint}</span>{/if}
       {#snippet sessionRow(session: Payload, pinned: boolean)}
-        {@const current = session.id === (live.info.discussion_id || live.session?.id)}
+        {@const current = flowId === null && session.id === (live.info.discussion_id || live.session?.id)}
         {@const activity = live.sessionActivity[session.id]}
         {@const openElsewhere = !current && !!activity?.openedBy}
         {@const exclusive = openElsewhere && !live.info.shared_sessions}
@@ -1236,7 +1273,12 @@
             disabled={!canChooseSession || exclusive} title={[session.title, description].filter(Boolean).join(' · ')}
             aria-describedby={description ? `session-status-${session.id}` : undefined}
             aria-current={current ? 'page' : undefined}
-            onclick={() => current ? sidebarOpen = false : navigate(session.id)}>
+            onclick={() => {
+              const item = live.flows.runs.find(run => run.sessionId === session.id);
+              if (item) void openRun(item);
+              else if (session.id === (live.info.discussion_id || live.session?.id)) selectFlow(null);
+              else void navigate(session.id);
+            }}>
             {#if signal}
               <span class="session-signal" aria-hidden="true" in:signalMotion out:signalMotion>
                 {#key signal}
@@ -1270,6 +1312,24 @@
         </div>
         {/if}
       {/snippet}
+      {#if live.info.agent_flows && !selecting && !hasSessionFilters}
+        <div class="flow-heading"><h2 class="recents-heading" id="flows-heading">Flows</h2>
+          <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
+        </div>
+        {#if live.flows.flows.length}
+          <nav class="pinned-sessions" aria-labelledby="flows-heading">
+            {#each live.flows.flows as flow (flow.id)}
+              {@const runs = live.flows.runs.filter(item => item.flowId === flow.id)}
+              {@const active = runs.some(item => item.status === 'running' && flow.stages.flat().some(agent => agent.id === item.agentId && agent.notify))}
+              <button type="button" class="recent-session" disabled={!ready} aria-current={flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
+                {#if active}<LoadingBuoy />{:else}<Icon name="workflow" />{/if}
+                <span class="recent-session-title">{flow.name}</span>
+                {#if runs.some(item => item.unread)}<span role="img" aria-label="Unread results" style:color="var(--color-attention)"><Icon name="bell" /></span>{/if}
+              </button>
+            {/each}
+          </nav>
+        {/if}
+      {/if}
       {#if sidebarSessions.pinned.length}
         <h2 class="recents-heading" id="pinned-heading">Pinned</h2>
         <nav class="pinned-sessions" aria-labelledby="pinned-heading">
@@ -1319,9 +1379,15 @@
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => openSettings()}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>
   </Sidebar>
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
+    {#if flowId !== null && live.info.agent_flows}
+      <FlowPanel state={live.flows} {flowId} error={error || live.error} onRequest={flowRequest} onOpenRun={openRun} onSelect={selectFlow} onMenu={() => sidebarOpen = !sidebarOpen} />
+    {:else}
     <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>
     <div class="mobile-toolbar"><button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button><span>SOS</span></div>
-    {#if title}<div class="session-heading"><h1 class="session-title" {title}>{title}</h1>
+    {#if run && !child && !implementing}
+      <RunHeader {run} {inputs} {outputs} disabled={!ready} onOpen={openRun} onBack={() => selectFlow(run!.flowId)}
+        onFork={run.anchor ? () => forkTurn(run!.anchor) : undefined} />
+    {:else if title}<div class="session-heading"><h1 class="session-title" {title}>{title}</h1>
       {#if child}<Button variant="ghost" aria-label="Back" onclick={backToParent}>← Back</Button>{/if}
     </div>{/if}
     {#if implementing && !child}<header class="workspace-header">
@@ -1354,18 +1420,33 @@
                </div>
              {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
+               flowWork={historyRun && runTask ? { run: historyRun, inputs, request: runTask.request } : undefined}
                fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined}
                permissions={frozenDiscussion ? {} : live.activityPermissions}
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
                groupAssistant bundleActivities={!frozenDiscussion} {generating} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
               sessionId={discussionId} onread={(turn, id) => { filePreview = undefined; reading = { sessionId: discussionId, turn, id, trigger: document.activeElement }; }}
                readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
-                turnActions={!implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
+                turnActions={!run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
                 retract={!implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
                 onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
           </ReadingPane>{/if}
           {#if Object.keys(live.threads).length && !frozenDiscussion}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
-          {#if !frozenDiscussion && !archived}
+          {#if run && live.question?.type !== 'bash_prompt.requested'}
+            <div class="composer-notices">
+              {@render status()}
+              {@render recoveryPill()}
+              {#if run.status === 'error'}<Notice tone="error" title={run.output} />
+              {:else if working && !live.permission && !live.question}
+                <StatusBox inline>
+                  {#if live.retry}<RetryStatus retry={live.retry} />
+                  {:else if waiting.length}{#each waiting as status}<WaitStatus {status} />{/each}
+                  {:else}<AgentStatus active label="Working" />{/if}
+                  {#snippet actions()}<Button variant="ghost" disabled={!ready} onclick={cancel}>Cancel execution</Button>{/snippet}
+                </StatusBox>
+              {/if}
+            </div>
+          {:else if !frozenDiscussion && !archived}
             <div class="composer-host chat-composer-host">
               <div class="composer-notices">{@render status()}
               {#if composer.queued}<div aria-label="Pending message"><StatusBox><Disclosure title="Pending message"><p class="plain-message">{composer.queued.text}</p><p>{composer.queued.attachments.length} attachments</p></Disclosure>{#snippet actions()}<Button variant="ghost" disabled={!ready} onclick={recallQueued}>Restore pending draft</Button>{/snippet}</StatusBox></div>{/if}
@@ -1473,6 +1554,7 @@
       {/if}
     </div>
     {#if showKeyboardHelp}<KeyboardHelp items={help} />{/if}
+    {/if}
   </div>
 </main>
 {#snippet recoveryPill()}

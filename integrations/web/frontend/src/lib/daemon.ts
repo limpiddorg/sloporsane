@@ -1,6 +1,7 @@
 // Protocol 7 is shared with the daemon. The local bridge only owns transport/lifetime.
 // Dynamic payloads (tool arguments, runtime metadata) remain opaque JSON at this boundary.
 import { restoredDraft } from './attachments';
+import type { FlowState } from './flows/types';
 export type Payload = Record<string, any>;
 export interface RecordMessage extends Payload {
   id: string; role: string; content: Payload[]; textPart?: number; legacyPart?: number; liveReply?: boolean;
@@ -15,6 +16,8 @@ export interface SideThread { branch: Payload; records: RecordMessage[]; retry?:
 export interface SessionActivity { openedBy: string | null; working: boolean; waitingFor?: 'permission' | 'question' | 'bash_prompt'; expiry?: number }
 interface LiveCommand { callId: string; command: string; status: string; visible: boolean; job?: string }
 export interface LiveState {
+  flows: FlowState;
+  flowRevision?: number;
   fileKey?: string;
   connected: boolean; restoring: boolean; navigating: boolean; running: boolean; error: string;
   connecting: boolean; reconnecting: boolean; sessionLost: boolean;
@@ -34,7 +37,7 @@ export interface LiveState {
 export function emptyState(): LiveState {
   return { connected: false, restoring: false, navigating: false, running: false, error: '', info: {}, session: null,
     connecting: false, reconnecting: false, sessionLost: false, recovery: null,
-    sessions: [], sessionActivity: {}, messages: [], outgoing: null, commands: [], page: { first: '', last: '', hasOlder: false, hasNewer: false },
+    sessions: [], sessionActivity: {}, flows: { flows: [], runs: [], tasks: [], queues: [] }, messages: [], outgoing: null, commands: [], page: { first: '', last: '', hasOlder: false, hasNewer: false },
     permission: null, activityPermissions: {}, question: null, summary: null, retry: null, threads: {}, startedAt: 0, sendDeadline: 0, providerAuth: null, mcpAuth: null,
     implementation: null, versions: [], review: null, revisionReview: null, reviewPending: false };
 }
@@ -85,7 +88,7 @@ export class DaemonConnection {
   private transferTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private discardedTransfers = new Set<string>();
   private blockingHistory = '';
-  private pending = new Map<string, { type: string; questionId?: string; resolve: (value: Payload) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private pending = new Map<string, { type: string; questionId?: string; flowParts?: string[]; resolve: (value: Payload) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private sequence = 0;
   private epoch = '';
   private executionRequest = '';
@@ -263,7 +266,7 @@ export class DaemonConnection {
     if (!this.state.connected || !this.socket || this.socket.readyState !== WebSocket.OPEN)
       return Promise.reject(new Error('Not connected to sosd.'));
     const resuming = type === 'session.attach' && this.resumeId && fields.sessionId === this.resumeId && !this.restoreRequest;
-    if (this.restoringConnection && !resuming && !['session.list', 'session.history', 'btw.list', 'implementation.state'].includes(type))
+    if (this.restoringConnection && !resuming && !['session.list', 'session.history', 'btw.list', 'implementation.state', 'flow.list'].includes(type))
       return Promise.reject(new Error('Wait for the session to be restored before making changes.'));
     if (this.pending.size >= 64) return Promise.reject(new Error('Too many pending requests.'));
     if (typeof fields.text === 'string' && new TextEncoder().encode(fields.text).length > 100000)
@@ -437,6 +440,18 @@ export class DaemonConnection {
   receive(event: Payload) {
     if (!event || typeof event.type !== 'string') throw new Error('Invalid daemon event.');
     const type = event.type;
+    if (type === 'flow.chunk' || (type === 'flow.state' && event.parts)) {
+      const request = this.pending.get(event.requestId);
+      if (!request?.type.startsWith('flow.')) return;
+      const parts = request.flowParts ??= [];
+      if (type === 'flow.chunk') {
+        if (event.partIndex !== parts.length || typeof event.data !== 'string') throw new Error('Invalid flow fragment.');
+        parts.push(event.data);
+        return;
+      }
+      if (event.parts !== parts.length) throw new Error('Incomplete flow state.');
+      event.state = JSON.parse(parts.join(''));
+    }
     // Never publish private previews or explanations to chat subscribers, even after a timeout.
     if (type === 'workspace.image' || type === 'workspace.preview' || type === 'changes.explained') {
       const request = type === 'changes.explained' ? 'changes.explain' : type;
@@ -475,6 +490,7 @@ export class DaemonConnection {
         else if (!event.session) this.restored();
       }
       this.background('session.list');
+      if (event.info?.agent_flows) this.background('flow.list');
       if (event.session) this.background('btw.list', { sessionId: event.session.id });
       // Only a visible tab may reclaim a lost attachment. A retained bridge restores itself.
       else if (this.resumeId && (typeof document === 'undefined' || !document.hidden)) this.resumeSession();
@@ -577,7 +593,12 @@ export class DaemonConnection {
         } else if (this.state.info.implementation_view) this.background('implementation.state', { sessionId: event.sessionId });
       }
       this.settle(event);
+    } else if (type === 'flow.state') {
+      this.state.flows = event.state;
+      this.state.flowRevision = event.flowRevision;
     } else if (type === 'session.listed' || type === 'sessions.changed') {
+      if (event.flowRevision !== undefined && event.flowRevision !== this.state.flowRevision && this.state.info.agent_flows)
+        this.background('flow.list');
       this.state.sessionActivity = event.activity ?? {};
       const received = performance.now();
       for (const [id, activity] of Object.entries(this.state.sessionActivity)) {
@@ -611,8 +632,8 @@ export class DaemonConnection {
       }
       this.background('session.list');
     } else if (type === 'session.reset' || type === 'provider.selected') {
-      const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey } = this.state;
-      this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey };
+      const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision } = this.state;
+      this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision };
     } else if (type === 'message.accepted' || type === 'execution.preparing') {
       if (type === 'message.accepted' && 'turnRequestId' in event) {
         this.executionRequest = event.turnRequestId;

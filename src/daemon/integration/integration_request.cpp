@@ -3,7 +3,16 @@
 void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     json.at("type").get_to(request.type);
     request.requestId = json.value("requestId", "");
-    if (request.type == "changes.explain") {
+    if (request.type == "flow.list") {
+    } else if (request.type == "flow.save") {
+        request.flowDefinition = json.at("flow");
+    } else if (request.type == "flow.read") {
+        json.at("runId").get_to(request.flowRunId);
+    } else if (request.type == "flow.submit" || request.type == "flow.pause") {
+        json.at("flowId").get_to(request.flowId);
+        if (request.type == "flow.submit") json.at("request").get_to(request.text);
+        else json.at("paused").get_to(request.flowPaused);
+    } else if (request.type == "changes.explain") {
         request.sessionId = json.value("sessionId", "");
         request.explanationTurn = json.value("turnId", "");
     } else if (request.type == "walkthrough") {

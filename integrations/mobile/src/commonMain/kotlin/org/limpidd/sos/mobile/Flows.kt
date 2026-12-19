@@ -1,0 +1,73 @@
+package org.limpidd.sos.mobile
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+
+internal data class FlowRule(
+    val agentId: String = "", val event: String = "success", val count: Int = 1,
+    val match: String = "", val required: Boolean = false,
+) {
+    fun payload() = obj("agentId" to agentId, "event" to event, "count" to count, "match" to match, "required" to required)
+}
+
+internal data class FlowAgent(
+    val id: String = "", val name: String = "New agent", val icon: String = "bot", val color: String = "mist",
+    val mode: String = "slop",
+    val instructions: String = "", val criterion: String = "The task meets all requirements in my instructions.",
+    val onSuccess: String = "Summarize the result and supporting evidence.",
+    val onFailure: String = "Explain the blocker and what is needed next.",
+    val notify: Boolean = false, val notifySuccess: Boolean = false, val notifyFailure: Boolean = false,
+    val scope: String = "task", val policy: String = "all", val minimum: Int = 1, val rules: List<FlowRule> = emptyList(),
+) {
+    fun payload() = obj("id" to id, "name" to name, "icon" to icon, "color" to color, "mode" to mode, "instructions" to instructions,
+        "criterion" to criterion, "onSuccess" to onSuccess, "onFailure" to onFailure, "notify" to notify,
+        "notifySuccess" to notifySuccess, "notifyFailure" to notifyFailure, "scope" to scope, "policy" to policy,
+        "minimum" to minimum, "rules" to rules.map { it.payload() })
+}
+
+internal data class Flow(
+    val id: String = "", val name: String = "", val stages: List<List<FlowAgent>> = emptyList(), val paused: Boolean = false,
+) {
+    fun payload() = obj("id" to id, "name" to name, "paused" to paused,
+        "stages" to stages.map { stage -> stage.map { it.payload() } })
+}
+
+internal data class FlowRun(
+    val id: String = "", val flowId: String = "", val taskId: String = "", val agentId: String = "",
+    val agentName: String = "", val sessionId: String = "", val anchor: String = "", val parents: List<String> = emptyList(),
+    val status: String = "", val output: String = "", val unread: Boolean = false,
+)
+
+internal data class FlowTask(val id: String = "", val flowId: String = "", val request: String = "", val status: String = "")
+
+internal data class FlowQueue(
+    val flowId: String = "", val agentId: String = "", val sourceId: String = "", val runIds: List<String> = emptyList(),
+)
+
+internal data class FlowState(
+    val flows: List<Flow> = emptyList(), val tasks: List<FlowTask> = emptyList(),
+    val runs: List<FlowRun> = emptyList(), val queues: List<FlowQueue> = emptyList(),
+)
+
+private fun Record.flowAgent() = FlowAgent(
+    str("id"), str("name"), str("icon"), str("color"),
+    str("mode").also { require(it == "slop" || it == "sane") { "Invalid flow agent mode." } },
+    str("instructions"), str("criterion"), str("onSuccess"), str("onFailure"),
+    flag("notify"), flag("notifySuccess"), flag("notifyFailure"), str("scope"), str("policy"), int("minimum") ?: 1,
+    items("rules").map { FlowRule(it.str("agentId"), it.str("event"), it.int("count") ?: 1, it.str("match"), it.flag("required")) },
+)
+
+internal fun Record.flowState(): FlowState {
+    fun rows(key: String) = requireNotNull(get(key) as? JsonArray) { "Missing flow $key." }.map { it.jsonObject }
+    return FlowState(
+        flows = rows("flows").map { flow ->
+            val stages = flow.getValue("stages").jsonArray.map { stage -> stage.jsonArray.map { it.jsonObject.flowAgent() } }
+            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("paused"))
+        },
+        tasks = rows("tasks").map { FlowTask(it.str("id"), it.str("flowId"), it.str("request"), it.str("status")) },
+        runs = rows("runs").map { FlowRun(it.str("id"), it.str("flowId"), it.str("taskId"), it.str("agentId"), it.str("agentName"),
+            it.str("sessionId"), it.str("anchor"), it.words("parents"), it.str("status"), it.str("output"), it.flag("unread")) },
+        queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
+    )
+}

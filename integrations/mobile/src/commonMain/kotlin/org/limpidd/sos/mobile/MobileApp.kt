@@ -33,7 +33,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 
 internal enum class Screen(val title: String) {
-    HOME("Discussion"),
+    HOME("Discussion"), FLOWS("Flows"),
     PROVIDERS("Providers"), MODELS("Model & reasoning"), PERMISSIONS("Permissions"), MCPS("MCP servers"),
     WORKTREES("Worktrees"), FOLDERS("Choose workspace"), WALKTHROUGH("Walkthrough"),
     SKILLS("Skills"), BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),
@@ -63,6 +63,7 @@ private fun MobileContent(controller: MobileController) {
         }
     }
     var screen by remember { mutableStateOf(Screen.HOME) }
+    var initialFlow by remember(state.endpoint) { mutableStateOf("") }
     val reading = remember(screen, state.endpoint, state.sessionId) { mutableStateOf<Pair<String, String>?>(null) }
     var confirm by remember { mutableStateOf<ActionConfirmation?>(null) }
     var sideText by remember { mutableStateOf("") }
@@ -79,7 +80,7 @@ private fun MobileContent(controller: MobileController) {
     var showDaemons by remember { mutableStateOf(false) }
     fun closeDrawer() { showDaemons = false; scope.launch { drawer.close() } }
     fun openDrawer() { focus.clearFocus(); scope.launch { drawer.open() } }
-    fun go(page: Screen) { controller.clearError(); screen = page }
+    fun go(page: Screen) { controller.clearError(); initialFlow = ""; screen = page }
     fun home() { go(Screen.HOME) }
     fun openDaemon() { openDrawer(); showDaemons = true }
     fun switchConversation(action: () -> Unit) {
@@ -92,11 +93,11 @@ private fun MobileContent(controller: MobileController) {
         if (!state.connected && state.sessionId.isEmpty() && state.unavailableSession.isEmpty()) closeDrawer()
         else switchConversation { controller.task { controller.freshSession(temporary); closeDrawer() } }
     }
-    fun openSession(session: Record) {
+    fun openSession(id: String) {
         val current = controller.state.value
-        val id = session.str("id")
         if (id == current.discussionId || id == current.sessionId) {
             closeDrawer()
+            if (screen == Screen.FLOWS) home()
             return
         }
         val endpoint = current.endpoint
@@ -105,6 +106,7 @@ private fun MobileContent(controller: MobileController) {
                 require(controller.state.value.endpoint == endpoint) { "The daemon connection changed. Choose a session again." }
                 closeDrawer()
                 controller.attach(id)
+                if (screen == Screen.FLOWS) home()
             }
         }
     }
@@ -189,7 +191,7 @@ private fun MobileContent(controller: MobileController) {
             drawerContent = {
                 ModalDrawerSheet(modifier = Modifier.graphicsLayer(), drawerContainerColor = MaterialTheme.colorScheme.background, drawerShape = SosShapes.extraSmall) {
                     ConversationsDrawer(drawerVisible, drawer.isOpen, drawerState, controller,
-                        showDaemons, { showDaemons = it }, ::closeDrawer, ::openNew, ::openSession) { page -> closeDrawer(); go(page) }
+                        showDaemons, { showDaemons = it }, ::closeDrawer, ::openNew, { openSession(it.str("id")) }) { page -> closeDrawer(); go(page) }
                 }
             },
             scrimColor = Color.Black.copy(alpha = 0.55f),
@@ -214,7 +216,7 @@ private fun MobileContent(controller: MobileController) {
                 contentWindowInsets = if (discussion) WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                     else WindowInsets.safeDrawing,
                 topBar = {
-                    if (!discussion && screen != Screen.WORKTREES) TopAppBar(
+                    if (!discussion && screen != Screen.WORKTREES && screen != Screen.FLOWS) TopAppBar(
                         title = {
                             if (screen != Screen.HOME) Text(screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         },
@@ -248,10 +250,12 @@ private fun MobileContent(controller: MobileController) {
                                         consumeSkill = { insertSkill = "" }, locate = locate, consumeLocate = { locate = null },
                                         animateWaves = !drawerVisible && !state.connecting && !state.restoring && state.connectionError.isEmpty(),
                                         waveAtlas = waveAtlas, reading = reading,
+                                        onFlow = { go(Screen.FLOWS); initialFlow = it }, onOpenRun = { openSession(it.sessionId) },
                                         currentDraft = { draft }, currentRecords = { records }, onWorktrees = { go(Screen.WORKTREES) }, onFolders = { go(Screen.FOLDERS) },
                                         modeModifier = Modifier.onGloballyPositioned { modeButton = it })
                                 }
                             }
+                            Screen.FLOWS -> key(state.endpoint) { FlowsScreen(state, controller, initialFlow, ::home, ::openSession) }
                             Screen.PROVIDERS -> ProvidersScreen(state, controller, ::home)
                             Screen.MODELS -> ModelsScreen(state, controller, ::home)
                             Screen.PERMISSIONS -> PoliciesScreen(state, controller, ::home)

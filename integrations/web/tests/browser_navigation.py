@@ -1,4 +1,4 @@
-"""Worktree and turn navigation scenarios on the production UI and real daemon."""
+"""Worktree, turn and flow navigation on the production UI and real daemon."""
 
 from pathlib import Path
 import re
@@ -183,3 +183,110 @@ async def check_turn_navigation(page, project, provider, sent):
     await expect(draft).to_have_value('')
     await expect(toggle).not_to_be_checked()
     provider.navigation = False
+
+
+async def check_flow_navigation(page, project):
+    async def agent(name, mode='Slop'):
+        await page.get_by_label('Name', exact=True).fill(name)
+        picker = page.get_by_role('group', name='Agent mode')
+        await expect(picker.get_by_role('radio', name='Slop')).to_be_checked()
+        if mode != 'Slop':
+            await picker.get_by_text(mode, exact=True).click()
+            await expect(picker.get_by_role('radio', name=mode)).to_be_checked()
+        await page.get_by_label('Instructions', exact=True).fill(f'Report the {name} verdict.')
+
+    # Keep the composer in Sane. Only the Tests agent should ask for permission to write.
+    await expect(page.get_by_role('switch', name='Slop mode', exact=True)).not_to_be_checked()
+    await page.get_by_role('button', name='New flow', exact=True).click()
+    await page.get_by_label('Flow name', exact=True).fill('Browser delivery')
+    await agent('Implement')
+    await page.get_by_role('button', name='Add agent at position 2').click()
+    await agent('Tests')
+    await page.get_by_role('button', name='Add parallel agent').click()
+    await agent('Review', 'Sane')
+    await page.get_by_role('button', name='Add agent at position 3').click()
+    await agent('Handoff')
+    await page.get_by_role('button', name='Save flow').click()
+    flow = page.get_by_role('navigation', name='Flows').get_by_role('button', name='Browser delivery')
+    await expect(flow).to_have_attribute('aria-current', 'page')
+    assert (await flow.bounding_box())['height'] < 48
+    await page.get_by_role('button', name='Add task', exact=True).click()
+    dialog = page.get_by_role('dialog', name='Add task')
+    await expect(dialog.locator('.agent-modes p')).to_have_text([
+        'Implement · Slop', 'Tests · Slop', 'Review · Sane', 'Handoff · Slop'])
+    await expect(dialog).to_contain_text('Slop agents can make changes, subject to your permissions.')
+    await dialog.get_by_label('What needs to be done?').fill('Deliver the browser fixture.')
+    await dialog.get_by_role('button', name='Add task').click()
+
+    def run(name, status='Success'):
+        return page.get_by_role('button', name=re.compile(rf'^{name} · #.* · {status}$'))
+
+    draft = page.get_by_label('Discussion draft', exact=True)
+    conversation = page.locator('.conversation')
+    # Fork the running session before approving its tool. The fork gets no pending tool or later reply.
+    target = project / 'flow-test.txt'
+    allow = page.get_by_role('button', name='Allow once', exact=True)
+    await expect(run('Review')).to_be_enabled(timeout=15000)
+    await expect(run('Handoff')).to_have_count(0)
+    await run('Tests', 'Running').click()
+    await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
+    await expect(allow).to_be_enabled(timeout=15000)
+    await expect(conversation.get_by_role('img', name='Slop', exact=True)).to_have_count(2)
+    await page.get_by_role('button', name='Fork to chat').click()
+    await expect(page.get_by_role('heading', name='Fork: Tests')).to_be_visible()
+    await expect(draft).to_be_enabled()
+    await expect(allow).to_have_count(0)
+    assert not target.exists()
+    await flow.click()
+    await run('Tests', 'Running').click()
+    await allow.click()
+    await expect(conversation.get_by_text('Tests result.', exact=True)).to_be_visible(timeout=15000)
+    assert target.read_text() == 'Tests agent fixture.\n'
+    await flow.click()
+    await expect(run('Handoff')).to_be_enabled(timeout=15000)
+    await page.get_by_role('button', name=re.compile(r'^Fork: Tests · #')).click()
+    await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
+    await expect(conversation).not_to_contain_text('Tests result.')
+    await flow.click()
+    await run('Tests').click()
+    await expect(conversation.get_by_text('Tests result.', exact=True)).to_be_visible()
+    await expect(draft).to_have_count(0)
+    await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
+
+    # Follow the outgoing edge to the join, then a different incoming edge back to Review.
+    triggers = page.get_by_role('button', name='Triggers', exact=True)
+    menu = page.get_by_role('menu', name='Triggers', exact=True)
+    await triggers.click()
+    await expect(menu.get_by_text('Triggered by', exact=True)).to_be_visible()
+    await expect(menu.get_by_text('Triggered', exact=True)).to_be_visible()
+    await menu.get_by_role('menuitem', name='Handoff #').click()
+    await expect(conversation.get_by_text('Handoff result.', exact=True)).to_be_visible()
+    for source in ('Tests', 'Review'):
+        await expect(conversation.locator('.flow-input').get_by_text(f'{source} result.', exact=True)).to_be_visible()
+    await triggers.click()
+    await menu.get_by_role('menuitem', name='Review #').click()
+    await expect(page.get_by_role('heading', name='Review #')).to_be_visible()
+    await expect(conversation.get_by_text('Review result.', exact=True)).to_be_visible()
+    await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
+    await expect(conversation.get_by_role('img', name='Sane', exact=True)).to_have_count(2)
+
+    await page.get_by_role('button', name='Fork to chat').click()
+    await expect(page.get_by_role('heading', name='Fork: Review')).to_be_visible()
+    await expect(conversation.get_by_text('Review result.', exact=True)).to_be_visible()
+    await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
+    await expect(triggers).to_have_count(0)
+    await draft.fill('Continue in the fork only.')
+    await draft.press('Enter')
+    await expect(conversation.get_by_text('Independent chat reply.', exact=True)).to_be_visible(timeout=15000)
+    # Only the historical flow turn uses compact glyphs, not the new chat turn.
+    glyphs = conversation.locator('.user-message .mode-glyph')
+    await expect(glyphs).to_have_count(2)
+    assert (await glyphs.first.bounding_box())['width'] < (await glyphs.last.bounding_box())['width']
+    await flow.click()
+    await run('Review').click()
+    await expect(conversation.get_by_text('Review result.', exact=True)).to_be_visible()
+    await expect(conversation).not_to_contain_text('Continue in the fork only.')
+    await expect(conversation).not_to_contain_text('Independent chat reply.')
+    await expect(draft).to_have_count(0)
+    await page.get_by_role('button', name='New chat', exact=True).click()
+    await expect(draft).to_be_enabled()

@@ -1,0 +1,46 @@
+#ifndef SOS_FLOW_STORE_HPP
+#define SOS_FLOW_STORE_HPP
+
+#include "../permissions/execution_mode.hpp"
+#include "../providers/provider_selection.hpp"
+#include <filesystem>
+#include <memory>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <string>
+#include <vector>
+
+struct FlowLaunch {
+    std::string runId, flowId, taskId, agentId, agentName, workspace;
+    std::string instructions, request, prompt;
+    ExecutionMode mode;
+    ProviderSelection selection;
+};
+
+// One owner on the daemon's io_context thread. The caller supplies the authorized workspace.
+class FlowStore {
+public:
+    explicit FlowStore(std::filesystem::path sessionsDirectory);
+    ~FlowStore();
+    nlohmann::json list(const std::string& workspace) const;
+    std::string save(const std::string& workspace, const nlohmann::json& flow);
+    std::string submit(const std::string& workspace, const std::string& flowId,
+        const std::string& request, const ProviderSelection& selection = {});
+    void pause(const std::string& workspace, const std::string& flowId, bool paused);
+    void read(const std::string& workspace, const std::string& runId);
+
+    // Persist the session binding before starting any tools. Only queued runs are dispatchable.
+    std::vector<FlowLaunch> ready(const std::string& workspace) const;
+    void start(const std::string& runId, const std::string& sessionId);
+    void setAnchor(const std::string& runId, const std::string& userId);
+    // nullopt denotes an execution error, not a negative verdict from the agent.
+    void finish(const std::string& runId, std::optional<bool> success, const std::string& output);
+
+private:
+    struct State;
+    void commit(State&& next);
+    std::filesystem::path path;
+    std::unique_ptr<State> state;
+};
+
+#endif // SOS_FLOW_STORE_HPP

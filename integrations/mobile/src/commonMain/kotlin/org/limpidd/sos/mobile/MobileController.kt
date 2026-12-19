@@ -34,6 +34,8 @@ internal class MobileController(
     private val requestPrefix = "mobile-${Random.nextLong().toULong().toString(16)}-"
     private var serial = 0L
     private val replies = mutableMapOf<String, Reply>()
+    private var flowRevision = -1L
+    private var watchedFlowRevision = -1L
     private val historyRequests = mutableMapOf<String, HistoryRequest>()
     private val transfers = mutableMapOf<String, HistoryTransfer>()
     private var pageRequest: String? = null
@@ -49,6 +51,12 @@ internal class MobileController(
         if (s.sessionId.isBlank()) return
         val target = ReplyTarget(s.endpoint, s.sessionId)
         runCatching { storage.push?.observe(target, s.session.str("title"), viewing(target)) }
+        acknowledgeVisibleRun()
+    }
+
+    private fun acknowledgeVisibleRun() {
+        if (s.restoring || !viewing(ReplyTarget(s.endpoint, s.sessionId))) return
+        s.flowRun?.takeIf { it.unread }?.let { readFlow(it.id) }
     }
 
     fun canWatchReply(target: ReplyTarget, turn: String) = storage.push?.canWatch(target, turn) == true
@@ -98,7 +106,7 @@ internal class MobileController(
     private val reviewInput = MutableStateFlow<Map<ReviewDraftTarget, Draft>>(emptyMap())
     val reviewDrafts = reviewInput.asStateFlow()
 
-    private data class Reply(val kind: String, val result: CompletableDeferred<Record>)
+    private data class Reply(val kind: String, val result: CompletableDeferred<Record>, val flow: FlowTransfer?)
     private data class DraftTarget(val endpoint: String, val session: String, val workspace: String)
     private data class UnsentInput(val draft: Draft = Draft(), val uncertain: Boolean = false)
 
@@ -116,6 +124,7 @@ internal class MobileController(
                 val old = previous
                 if (old == null || old.endpoint != current.endpoint || old.session != current.session ||
                     old.sessionReady != current.sessionReady || old.latest != current.latest) observeReplies()
+                else if (old.flowState !== current.flowState || old.restoring != current.restoring) acknowledgeVisibleRun()
                 previous = current
             }
         }
@@ -334,8 +343,49 @@ internal class MobileController(
 
     fun stopWatchingSessions() {
         if (s.catalogUpdate != null) update { it.copy(catalogUpdate = null) }
+        // Flow revisions share the session watch, including while the drawer is closed.
+        if (s.agentFlows) return
         val socket = connection ?: return
         task { if (connection === socket) transmit(requestId(), "session.unwatch", emptyArray()) }
+    }
+
+    fun listFlows() = flowRequest("flow.list")
+    fun saveFlow(flow: Flow, onSaved: (String) -> Unit = {}) = flowRequest("flow.save", "flow" to flow.payload(), onSuccess = onSaved)
+    fun submitFlow(flowId: String, request: String, onSubmitted: () -> Unit = {}) =
+        flowRequest("flow.submit", "flowId" to flowId, "request" to request.trim()) { onSubmitted() }
+    fun pauseFlow(flowId: String, paused: Boolean) = flowRequest("flow.pause", "flowId" to flowId, "paused" to paused)
+    fun readFlow(runId: String) = flowRequest("flow.read", "runId" to runId)
+
+    private fun flowRequest(kind: String, vararg fields: Pair<String, Any?>, onSuccess: (String) -> Unit = {}) {
+        val source = connection ?: return
+        if (!s.agentFlows) return
+        task {
+            // Opening an unread result may coincide with a background refresh. Never queue a second submission.
+            if (kind == "flow.read" && s.flowBusy) state.first { !it.flowBusy }
+            if (source !== connection || s.flowBusy) return@task
+            watchedFlowRevision = -1L
+            update { it.copy(flowOperation = kind, flowError = null) }
+            val transfer = FlowTransfer()
+            try {
+                val reply = ask(kind, *fields, flow = transfer)
+                val revision = requireNotNull(reply.long("flowRevision")) { "Missing flow revision." }
+                val snapshot = transfer.finish(reply)
+                if (source !== connection) return@task
+                if (revision >= flowRevision) {
+                    flowRevision = revision
+                    update { it.copy(flowState = snapshot) }
+                    onSuccess(reply.str("flowId"))
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (source === connection) update { it.copy(flowError = e.message ?: "Could not load flows.") }
+            } finally {
+                if (source === connection) {
+                    update { it.copy(flowOperation = "") }
+                    if (watchedFlowRevision > flowRevision && s.flowError == null) listFlows()
+                }
+            }
+        }
     }
 
     fun cancelConnect() {
@@ -452,7 +502,15 @@ internal class MobileController(
             val resume = resumeId()
             connection = wire
             update { it.copy(connected = true, connecting = false, connectionLabel = "Connected", info = if (resume.isEmpty()) info else it.info,
+                agentFlows = info.flag("agent_flows"),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
+            if (s.agentFlows) {
+                if (info.flag("session_watch")) {
+                    val source = wire
+                    task { if (connection === source) transmit(requestId(), "session.list", arrayOf("watch" to true)) }
+                }
+                listFlows()
+            }
             val restore = if (resume.isNotEmpty()) scope.launch {
                 try {
                     attach(resume, alreadyLoading = true)
@@ -535,6 +593,9 @@ internal class MobileController(
 
     private fun failInFlight() {
         dictation?.cancel()
+        flowRevision = -1L
+        watchedFlowRevision = -1L
+        if (s.agentFlows) update { it.copy(agentFlows = false, flowState = FlowState(), flowOperation = "", flowError = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
         historyRequests.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -555,10 +616,10 @@ internal class MobileController(
         }
     }
 
-    suspend fun ask(kind: String, vararg fields: Pair<String, Any?>): Record {
+    suspend fun ask(kind: String, vararg fields: Pair<String, Any?>, flow: FlowTransfer? = null): Record {
         val id = requestId()
         val deferred = CompletableDeferred<Record>()
-        replies[id] = Reply(kind, deferred)
+        replies[id] = Reply(kind, deferred, flow)
         try {
             transmit(id, kind, fields)
             // An explanation returns only after generation, which can run for the provider's full ten-minute timeout.
@@ -683,6 +744,24 @@ internal class MobileController(
     private suspend fun dispatch(event: Record) {
         val kind = event.kind
         val id = event.str("requestId")
+        if (kind == "flow.chunk" || kind == "flow.state") {
+            val reply = replies[id] ?: return
+            val transfer = reply.flow ?: return
+            if (reply.result.isCompleted) return
+            if (kind == "flow.chunk") {
+                try { transfer.append(event) }
+                catch (e: IllegalArgumentException) { reply.result.completeExceptionally(e) }
+                return
+            }
+        }
+        if (s.agentFlows && (kind == "session.listed" || kind == "sessions.changed")) {
+            event.long("flowRevision")?.let { revision ->
+                if (revision > flowRevision) {
+                    watchedFlowRevision = maxOf(watchedFlowRevision, revision)
+                    listFlows()
+                }
+            }
+        }
         historyRequests[id]?.let { consumeHistory(event, it); return }
         if (kind in setOf("session.attach_started", "session.history_chunk", "session.attached")) return
         val wait = if (event.str("code") == "send_cooldown") event.long("retryAfterMs") else event.obj("info").long("send_wait_ms")
@@ -1153,6 +1232,7 @@ internal class MobileController(
         preparingSession = ""
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
+            agentFlows = it.agentFlows, flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError,
             draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
             uncertainSend = input.uncertain, unavailableSession = unavailable) }
     }
@@ -1293,6 +1373,17 @@ internal class MobileController(
 
     suspend fun forkTurn(anchor: String) {
         require(s.canNavigateTurn && anchor.isNotBlank()) { "Fork requires an idle discussion." }
+        fork(anchor)
+    }
+
+    suspend fun forkFlow(run: FlowRun) {
+        val attached = s.flowRun
+        require(s.sessionReady && attached != null && run.anchor.isNotBlank() && run.id == attached.id && run.sessionId == s.sessionId &&
+            run.anchor == attached.anchor) { "Open the agent run before forking it." }
+        fork(run.anchor)
+    }
+
+    private suspend fun fork(anchor: String) {
         val previous = currentDraftTarget()
         update { it.copy(historyBusy = true) }
         try {

@@ -14,7 +14,7 @@ from playwright.async_api import async_playwright, expect
 from sos_tui.client import DaemonClient
 from native_transport import DockerWebServer, NativeWebServer
 from local_provider import LocalProvider
-from browser_navigation import check_worktrees, check_turn_navigation
+from browser_navigation import check_worktrees, check_turn_navigation, check_flow_navigation
 from browser_parity import check_parity
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -526,6 +526,7 @@ async def smoke(packaged=False, docker_image=None):
                     await page.get_by_role('button', name='New chat', exact=True).click()
                     await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
                     await check_turn_navigation(page, project, provider, sent)
+                    await check_flow_navigation(page, project)
                     await check_parity(page, project, provider, provider_port, sent)
                     await page.get_by_label('Discussion draft', exact=True).fill('Create a text fixture through Sane implementation.')
                     await page.get_by_label('Discussion draft', exact=True).press('Enter')

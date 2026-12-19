@@ -335,6 +335,14 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 ChatIcon.TemporaryChat.Draw(LocalContentColor.current, Modifier.size(19.dp))
             }
         }
+        if (!selecting && state.connected && state.agentFlows) {
+            TextButton(onClick = { settings(Screen.FLOWS) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
+                shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
+                ChatIcon.Flows.Draw(LocalContentColor.current, Modifier.size(20.dp))
+                Text("Flows", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                if (visible) FlowSignals(state.flowState.flows, state.flowState.runs)
+            }
+        }
         if (open) Failure(state.failure, controller::clearError)
         if (open && listing.busy && listing.value == null) Progress("Loading conversations…")
         if (state.connected && listing.error.isNotEmpty()) {

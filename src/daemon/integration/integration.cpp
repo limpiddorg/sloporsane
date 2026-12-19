@@ -1,4 +1,5 @@
 #include "integration.hpp"
+#include "../flows/flow_store.hpp"
 #include "../transport/await_future.hpp"
 #include "../session/history_chunks.hpp"
 #include "../session/implementation_worktree.hpp"
@@ -127,6 +128,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["permission_confidence"] = providers ? providers->permissionConfidence() : 80;
     result["permission_check_version"] = 1;
     result["session_watch"] = true;
+    result["agent_flows"] = true;
     result["session_tags"] = true;
     result["session_pins"] = true;
     result["shared_sessions"] = true;
@@ -411,6 +413,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         throw std::logic_error("Archived Implement is read-only");
     if (request.type.starts_with("btw.")) co_return co_await handleBtw(request);
     if (request.blockedBySummary) throw std::logic_error("Wait for summary generation to finish");
+    if (request.type.starts_with("flow.")) co_return handleFlow(request);
     if (request.type == "workspace.file") co_return co_await workspaceFile(request);
     if (request.type == "walkthrough") co_return co_await handleWalkthrough(request);
     if (request.type == "changes.explain") co_return co_await explainChanges(request);
@@ -1111,12 +1114,12 @@ asio::awaitable<nlohmann::json> Integration::navigateSession(const IntegrationRe
 }
 
 asio::awaitable<nlohmann::json> Integration::forkSession(const IntegrationRequest& request) {
-    requireIdleSession();
+    if (flowRunId.empty()) requireIdleSession();
     if (!session || session->getInfo().id != request.sessionId) throw std::invalid_argument("Fork target Discussion is not attached");
     if (!btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before forking");
     auto fork = registry.createFork(*session, request.anchor);
     const auto id = fork->getInfo().id;
-    if (peers.size() > 1) {
+    if (peers.size() > 1 || session->isExecuting()) {
         fork.reset();
         auto attach = request;
         attach.type = "session.attach";
@@ -1488,8 +1491,13 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     const auto deadline = grace ? std::chrono::steady_clock::now() + std::chrono::seconds(5) : std::chrono::steady_clock::time_point{};
     const auto previous = session->getInfo();
     const auto turn = session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
-        request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING, registry.recoveryEpoch(), deadline);
+        request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING,
+        flowRunId.empty() ? registry.recoveryEpoch() : std::string{}, deadline, std::exchange(flowPrompt, {}));
     if (grace) retraction = Retraction{request.remoteSource, deadline, previous, turn};
+    if (!flowRunId.empty()) {
+        registry.flows().setAnchor(flowRunId, turn.userId);
+        registry.publishFlows();
+    }
     // A queued message already reserved its window at submission, not at automatic dispatch.
     if (request.queuedRoot.empty()) registry.recordSend((discussion ? discussion : session)->getInfo().id, request.remoteSource);
     turnRequestId = request.requestId;
@@ -1655,6 +1663,12 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
     try {
         std::optional<Message> outcome;
         if (!update.journaled) outcome = session->record(event);
+        if (!flowRunId.empty() && event.type == AgentEventType::PROVIDER_MESSAGE_ARRIVED) {
+            flowText.clear();
+            for (const auto& message : event.messages) if (message.role == MessageRole::ASSISTANT)
+                for (const auto& part : message.content)
+                    if (const auto* text = std::get_if<TextContent>(&part)) flowText += text->text;
+        }
         if (queuedMessage && event.type == AgentEventType::HARNESS_MESSAGE_ARRIVED &&
                 std::ranges::any_of(event.messages, [](const auto& m) { return m.role == MessageRole::USER && m.id.starts_with("steer_"); })) {
             session->acknowledgeInput();
@@ -1712,6 +1726,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         if (event.type == AgentEventType::EXECUTION_COMPLETED)
             if (auto plan = session->latestImplementationPlan()) reply["messages"].push_back(*plan);
         co_await session->finishExecution();
+        if (!flowRunId.empty()) finishFlowTurn(turnCompleted && !closing ? "" : "Agent execution interrupted");
         if (retracting) co_return nullptr;
         if (turnCompleted && !closing)
             for (auto& push : watch.subscribers) notifyReply(std::move(push));
@@ -1772,7 +1787,7 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
         sessionsChangedQueued = false;
         const bool catalogChanged = std::exchange(sessionCatalogChanged, false);
         nlohmann::json update{{"type", "sessions.changed"}, {"activity", registry.sessionActivity()},
-            {"catalogChanged", catalogChanged}};
+            {"catalogChanged", catalogChanged}, {"flowRevision", registry.flowRevision()}};
         for (const auto clients = peers; const auto& client : clients) {
             if (client->joining || !client->wantsSessionUpdates()) continue;
             if (catalogChanged) {
@@ -1900,6 +1915,19 @@ asio::awaitable<void> Integration::sendTo(std::shared_ptr<IntegrationPeer> desti
     if (destination->owner.lock().get() != this) co_return;
     if (reply["type"] != "sessions.changed" && reply["type"] != "message.watched")
         reply["info"] = runtimeInfo(destination, reply.value("type", ""));
+    if (reply["type"] == "flow.state" && reply.dump().size() >= HistoryChunks::MAX_FRAME_BYTES) {
+        // Never turn an accepted submission into a rejection just because its history grew.
+        HistoryChunks chunks(reply.at("requestId"), {}, 0, reply.at("state").dump());
+        reply.erase("state");
+        reply["parts"] = 0;
+        try {
+            while (auto chunk = chunks.next()) {
+                (*chunk)["type"] = "flow.chunk";
+                reply["parts"] = chunk->at("partIndex").get<std::size_t>() + 1;
+                co_await sendHistoryFrame(std::move(*chunk), destination);
+            }
+        } catch (...) { disconnectPeer(destination); co_return; }
+    }
     if (reply["type"] == "implementation.diff" || reply["type"] == "implementation.version") {
         // Check the final envelope, including JSON escaping and the Unix newline.
         // An unavailable detail is a read error, not a transport failure.
@@ -1921,6 +1949,7 @@ asio::awaitable<void> Integration::run(std::optional<SessionRegistry::Interrupte
         const Integration* context;
         ~Release() { registry.releaseExecution(context); }
     } release{registry, this};
+    if (!flowRunId.empty() && !closing) co_await launchFlowTurn();
     if (recovery && !closing) {
         try { co_await recoverTurn(*recovery); }
         catch (const std::exception&) {
