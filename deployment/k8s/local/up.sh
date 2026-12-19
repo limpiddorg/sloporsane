@@ -68,12 +68,14 @@ if [ -z "$metrics_api" ]; then
 fi
 
 if [ -z "$version" ]; then
-    docker build -t sos-managed-web:dev -f "$root/integrations/web/Dockerfile" "$root"
-    docker build -t "$portal_image" "$root/deployment/k8s/portal"
-    docker build -t sos-remote-daemon:dev -f "$root/deployment/k8s/daemon/Dockerfile" "$root"
-    # Give the local image-switch fixture its own image ID without changing the daemon binary.
-    docker build --label sos.dev.local-image=alternate -t default-sos-remote-image:dev \
-        -f "$root/deployment/k8s/daemon/Dockerfile" "$root"
+    if [ "${SOS_TEST_IMAGES_BUILT:-}" != true ]; then
+        docker build -t sos-managed-web:dev -f "$root/integrations/web/Dockerfile" "$root"
+        docker build -t "$portal_image" "$root/deployment/k8s/portal"
+        docker build -t sos-remote-daemon:dev -f "$root/deployment/k8s/daemon/Dockerfile" "$root"
+        # Give the local image-switch fixture its own image ID without changing the daemon binary.
+        docker build --label sos.dev.local-image=alternate -t default-sos-remote-image:dev \
+            -f "$root/deployment/k8s/daemon/Dockerfile" "$root"
+    fi
     kind load docker-image "$portal_image" default-sos-remote-image:dev sos-remote-daemon:dev sos-managed-web:dev --name "$cluster"
     helm lint "$chart" "${values[@]}"
 fi
