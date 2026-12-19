@@ -1032,6 +1032,52 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(drawer).to_contain_text('10s • 2 messages')
         await expect(self.page.get_by_text('Original prompt')).to_be_visible()
 
+    async def test_subsession_branches_expand_independently_and_survive_read(self):
+        user = dict(id='u', role='user', content=[dict(type='text', text='Check the dashboard')])
+        activity = dict(id='first', role='activity', content=[], count=1, kinds=['tools'])
+        await self.send_history('original', self.session, [user, activity])
+        await expect(self.page.get_by_text('Check the dashboard')).to_be_visible()
+        root = dict(id='web', name='Web app', running=True, duration_ms=6000, messages=1, revision=1)
+        branch = dict(root, id='nav', name='Navigation', parentId='web')
+        done = dict(root, id='links', name='Deep links', parentId='nav', running=False, messages=2)
+        live = dict(root, id='back', name='Back button', parentId='nav')
+        items = [done, root, branch, live]
+
+        async def update():
+            drawer = dict(after='first', ids=[item['id'] for item in items], running=True, duration_ms=6000,
+                          messages=sum(item['messages'] for item in items))
+            await self.emit(dict(type='subsessions.updated', sessionId=self.session['id'],
+                                 subsessions=dict(turn='u', items=items, drawers=[drawer])))
+
+        await update()
+        menu = self.page.locator('.subsessions')
+        names = menu.locator('.name')
+        await menu.get_by_role('button', name=re.compile('1 subsession')).click()
+        await expect(names).to_have_text(['Web app'])
+        await menu.get_by_role('button', name=re.compile('Web app')).click()
+        await expect(names).to_have_text(['Web app', 'Navigation'])
+        navigation = menu.get_by_role('button', name=re.compile('Navigation'))
+        await navigation.click()
+        await expect(names).to_have_text(['Web app', 'Navigation', 'Deep links', 'Back button'])
+        await expect(menu.locator('.name + .buoy-slot')).to_have_count(3)
+        await expect(menu.get_by_role('button', name='Read', exact=True)).to_have_count(4)
+        await self.page.set_viewport_size({'width': 390, 'height': 844})
+        await menu.get_by_role('button', name='Read', exact=True).nth(2).click()
+        request = await self.next_request('session.subsession')
+        self.assertEqual((request['anchor'], request['groupId']), ('u', 'links'))
+        await self.send_history(request['requestId'], self.session, [user], purpose='subsession')
+        await expect(self.page.locator('.session-title')).to_have_text('Deep links')
+        for item in (branch, live):
+            item.update(running=False, messages=2, revision=2)
+        await update()
+        await self.page.get_by_role('button', name='Back', exact=True).click()
+        await expect(navigation).to_have_attribute('aria-expanded', 'true')
+        await expect(menu.locator('.name + .buoy-slot')).to_have_count(1)
+        await navigation.click()
+        await expect(names).to_have_text(['Web app', 'Navigation'])
+        await navigation.click()
+        await expect(names).to_have_text(['Web app', 'Navigation', 'Deep links', 'Back button'])
+
     async def test_subsessions_split_and_follow_the_last_parent_message(self):
         user = {'id': 'u', 'role': 'user', 'content': [{'type': 'text', 'text': 'Find the delay'}]}
         activity = {'id': 'calls', 'role': 'assistant', 'content': [{'type': 'tool_call', 'toolName': 'create_subsession',
@@ -1040,37 +1086,42 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'provider.message_arrived', 'messages': [user, activity]})
         done = dict(id='a', name='Cache', messages=2, duration_ms=4000, running=False)
         live = dict(id='b', name='Rendering', messages=1, duration_ms=6000, running=True)
+        nested = dict(done, id='c', name='Layout', parentId='b')
         first = dict(after='u/activity/0', ids=['a'], messages=2, duration_ms=4000, running=False)
-        last = dict(after='progress', ids=['b'], messages=1, duration_ms=6000, running=True)
+        last = dict(after='progress', ids=['c', 'b'], messages=3, duration_ms=6000, running=True)
 
-        async def update(drawers):
-            summary = dict(turn='u', items=[done, live], drawers=drawers, messages=2+live['messages'],
+        async def update(drawers, items):
+            summary = dict(turn='u', items=items, drawers=drawers, messages=sum(item['messages'] for item in items),
                            running=live['running'], duration_ms=live['duration_ms'])
             await self.emit({'type': 'subsessions.updated', 'sessionId': self.session['id'], 'subsessions': summary})
             return summary
 
-        await update([dict(last, after=first['after'], ids=['a', 'b'], messages=3)])
+        await update([dict(last, after=first['after'])], [nested, live])
         drawers = self.page.locator('.subsessions')
         await drawers.locator('button').first.click()
-        await expect(drawers.locator('.subsession')).to_have_count(2)
+        await drawers.get_by_role('button', name=re.compile('Rendering')).click()
+        items = [done, nested, live]
+        await update([dict(last, after=first['after'], ids=['a', 'c', 'b'], messages=5)], items)
+        await expect(drawers.locator('.name')).to_have_text(['Cache', 'Rendering', 'Layout'])
         await self.emit({'type': 'provider.message_arrived', 'messages': [progress]})
-        await update([last, first])
+        await update([last, first], items)
         await expect(drawers).to_have_count(2)
         await expect(drawers.first).to_contain_text('1 subsession • 4s • 2 messages')
         await expect(drawers.first.locator('.name')).to_have_text('Cache')
-        await expect(drawers.last.locator('.name')).to_have_text('Rendering')
+        await expect(drawers.last.locator('.name')).to_have_text(['Rendering', 'Layout'])
         await expect(drawers.last.locator('.loading-buoy')).to_have_count(2)
         await drawers.first.locator('button').first.click()
         more = dict(progress, id='more', content=[{'type': 'text', 'text': 'Still checking.'}])
         await self.emit({'type': 'provider.message_arrived', 'messages': [more]})
-        await expect(self.page.locator('[data-message-id="more"] .subsession .name')).to_have_text('Rendering')
+        moving = self.page.locator('[data-message-id="more"] .subsession .name')
+        await expect(moving).to_have_text(['Rendering', 'Layout'])
         live.update(messages=2, running=False)
-        summary = await update([first, dict(last, after='more', messages=2, running=False)])
+        summary = await update([first, dict(last, after='more', messages=4, running=False)], items)
         self.history_records = [dict(user, subsessions=summary), dict(activity, id=first['after'], role='activity', content=[], count=1),
                                 progress, more, dict(progress, id='answer', content=[{'type': 'text', 'text': 'Finished.'}])]
         await self.emit({'type': 'execution.completed'})
         await expect(self.page.get_by_text('Finished.', exact=True)).to_be_visible()
-        await expect(self.page.locator('[data-message-id="more"] .subsession .name')).to_have_text('Rendering')
+        await expect(moving).to_have_text(['Rendering', 'Layout'])
         await expect(drawers.first.locator('button').first).to_have_attribute('aria-expanded', 'false')
         await expect(drawers.locator('.loading-buoy')).to_have_count(0)
         await expect(drawers).to_have_count(2)

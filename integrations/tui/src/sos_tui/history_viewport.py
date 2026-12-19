@@ -426,7 +426,7 @@ class HistoryViewport(StableScroll):
 
     def move_running_drawer(self, widget):
         for drawer in self.query(SubsessionDrawer):
-            if drawer.summary['running'] and all(item['running'] for item in drawer.summary['items']):
+            if drawer.summary['follows_tail']:
                 self.move_child(drawer, after=widget)
 
     def subsession_drawers(self, rendered, previous, latest):
@@ -438,12 +438,17 @@ class HistoryViewport(StableScroll):
             turn = rendered[start:end]
             targets = {record['id']: widget for record, widget in turn}
             old = [d for d in previous if d.summary['turn'] == summary['turn']]
-            opened = {item['id'] for d in old if d.toggle.expanded for item in d.summary['items']}
+            opened = {key for d in old if d.toggle.expanded for key in d.roots}
+            branches = {key for d in old for key in d.open_branches}
             items = {item['id']: item for item in summary['items']}
-            names = {key: item['name'] for key, item in items.items()}
             for group in summary.get('drawers', [summary]):
                 ids = group.get('ids', list(items))
-                if latest and group['running'] and all(items[key]['running'] for key in ids):
+                roots = [key for key in ids if not items[key].get('parentId')]
+                if not roots:
+                    continue
+                # Finished descendants travel with their running root.
+                follow = group['running'] and all(items[key]['running'] for key in roots)
+                if latest and follow:
                     target = turn[-1][1]
                 elif 'after' in group:
                     target = targets.get(group['after'])
@@ -451,11 +456,12 @@ class HistoryViewport(StableScroll):
                     target = next((w for _, w in turn if isinstance(w, HistoryActivity) and w.toggle.step_count), None)
                 if target is None:
                     continue
-                data = dict(group, turn=summary['turn'], items=[items[key] for key in ids], names=names)
+                data = dict(group, turn=summary['turn'], items=[items[key] for key in ids], follows_tail=follow)
                 drawer = next((d for d in old if [item['id'] for item in d.summary['items']] == ids), None)
                 if drawer is None:
                     drawer = SubsessionDrawer(data, self.window, self.send)
-                    drawer.toggle.expanded = drawer.body.display = bool(opened.intersection(ids))
+                    drawer.toggle.expanded = drawer.body.display = bool(opened.intersection(roots))
+                    drawer.open_branches = branches.intersection(ids)
                 else:
                     drawer.sync(data)
                 yield target, drawer

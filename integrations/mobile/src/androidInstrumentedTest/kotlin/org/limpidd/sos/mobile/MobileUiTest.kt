@@ -427,21 +427,75 @@ class MobileUiTest {
     @Test
     fun subsessionReplacesTheComposerAndKeepsNavigationAndTheOpenDrawer() {
         val name = "Mobile rendering performance on long search result lists"
-        val child = obj("id" to "sub_1", "name" to name, "running" to true, "revision" to 1, "messages" to 1)
-        val summary = obj("turn" to "u", "running" to true, "messages" to 1, "items" to listOf(child))
+        val parent = obj("id" to "sub_1", "name" to "Rendering", "running" to true, "revision" to 1, "messages" to 1)
+        val child = obj("id" to "sub_2", "name" to name, "parentId" to "sub_1", "running" to true, "revision" to 1, "messages" to 1)
+        val summary = obj("turn" to "u", "running" to true, "messages" to 2, "items" to listOf(child, parent))
         val user = obj("role" to "user", "id" to "u", "subsessions" to summary)
         val group = obj("role" to "activity", "id" to "first", "count" to 1)
-        showDiscussion(MobileState(Endpoints(), connected = true, records = listOf(user, group)))
+        showDiscussion(MobileState(Endpoints(), connected = true, records = listOf(user, group)), Modifier.requiredWidth(320.dp))
         compose.onNode(hasSetTextAction()).assertIsDisplayed()
-        compose.onNodeWithText("Subsessions").performClick()
-        compose.onNodeWithText("Read").performClick()
+        compose.onNodeWithText("1 subsession •", substring = true).performClick()
+        compose.onNodeWithText(name).assertDoesNotExist()
+        compose.onNodeWithText("Rendering").performClick()
+        val nested = compose.onNodeWithText(name).assertIsDisplayed().assertHasNoClickAction().getUnclippedBoundsInRoot()
+        assertTrue(nested.left > compose.onNodeWithText("Rendering", useUnmergedTree = true).getUnclippedBoundsInRoot().left)
+        val read = compose.onAllNodesWithText("Read")
+        assertTrue(nested.right <= read[1].getUnclippedBoundsInRoot().left)
+        read[1].performClick()
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
         compose.onNodeWithContentDescription("Open conversations").assertIsDisplayed()
         compose.onNodeWithContentDescription("Subsession running").assertIsDisplayed()
         compose.onNodeWithText(name).assertIsDisplayed()
         compose.onNodeWithText("Back").performClick()
-        compose.onNodeWithText("Read").assertIsDisplayed()
+        compose.onNodeWithText(name).assertIsDisplayed()
+        read[0].performClick()
+        compose.onNodeWithText("Rendering").assertIsDisplayed()
+        compose.onNodeWithText("Back").performClick()
+        compose.onNodeWithText(name).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).assertIsDisplayed()
+    }
+
+    @Test
+    fun subsessionBranchesRemainIndependentWhenAnOpenDrawerSplits() {
+        val items = listOf(obj("id" to "leaf", "name" to "Index", "parentId" to "cache"),
+            obj("id" to "cache", "name" to "Cache", "parentId" to "storage"),
+            obj("id" to "storage", "name" to "Storage"),
+            obj("id" to "layout", "name" to "Layout", "parentId" to "ui"),
+            obj("id" to "ui", "name" to "Rendering", "running" to true))
+        val first = obj("after" to "first", "ids" to listOf("leaf", "cache", "storage"))
+        val last = obj("after" to "later", "ids" to listOf("layout", "ui"), "running" to true)
+        val combined = obj("after" to "first", "ids" to items.map { it.str("id") }, "running" to true)
+        val drawers = mutableStateOf(listOf(combined))
+        compose.runOnIdle {
+            compose.activity.setContent {
+                val summary = obj("turn" to "u", "items" to items, "drawers" to drawers.value)
+                val records = listOf(obj("role" to "user", "id" to "u", "subsessions" to summary),
+                    obj("role" to "activity", "id" to "first", "count" to 1),
+                    obj("role" to "activity", "id" to "later", "count" to 1))
+                val groups = rememberSubsessions(project(records))
+                SosTheme { Column(Modifier.requiredWidth(320.dp)) {
+                    groups.values.forEach { SubsessionDrawer("slop", it) {} }
+                } }
+            }
+        }
+        compose.onNodeWithText("2 subsessions", substring = true).performClick()
+        compose.onNodeWithText("Cache").assertDoesNotExist()
+        compose.onNodeWithText("Storage").performClick()
+        compose.onNodeWithText("Index").assertDoesNotExist()
+        compose.onNodeWithText("Cache").performClick()
+        compose.onNodeWithText("Index").assertIsDisplayed()
+        compose.onNodeWithText("Layout").assertDoesNotExist()
+        compose.onNodeWithText("Rendering").performClick()
+        compose.onNodeWithText("Storage").performClick()
+        compose.onNodeWithText("Index").assertDoesNotExist()
+        compose.onNodeWithText("Layout").assertIsDisplayed()
+        compose.onNodeWithText("Storage").performClick()
+        compose.runOnIdle { drawers.value = listOf(last, first) }
+        compose.onNodeWithText("Index").assertIsDisplayed()
+        compose.onNodeWithText("Layout").assertIsDisplayed()
+        compose.onAllNodesWithText("Subsessions")[0].performClick()
+        compose.onNodeWithText("Layout").assertDoesNotExist()
+        compose.onNodeWithText("Index").assertIsDisplayed()
     }
 
     @Test

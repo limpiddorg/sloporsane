@@ -758,10 +758,13 @@ compaction or cancelled/failed answers. `items` contains `id`, `name`, `messages
 duration. The header's `duration_ms` measures the union of active intervals
 in the turn, not the sum of child durations. Do not mount an empty drawer.
 
-`drawers` partitions `items` by child `ids`. Each entry carries `after` (the
-projected message or Activity ID), `running`, `messages` and `duration_ms`
-for just that drawer, counting overlapping work once. Finished children keep
-their position; running children follow the turn tail. A new parent record can
+`drawers` partitions `items` by child `ids`. Each direct subsession and all of
+its descendants belong to the same drawer, even if a descendant finished earlier.
+Build the tree by `parentId`, not item order. Count only direct subsessions in
+the header. Each entry carries `after` (the projected message or Activity ID),
+`running`, `messages` and `duration_ms` for all levels of that drawer, counting
+overlapping work once. Finished branches keep their position; running branches
+follow the turn tail. A new parent record can
 therefore trigger `subsessions.updated` without changing child revisions.
 When a page starts mid-turn, the first retained message carries the summary
 with the original `turn` for `Read`. Render only anchors on the current page.

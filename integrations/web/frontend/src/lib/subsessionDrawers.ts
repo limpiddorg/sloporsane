@@ -8,6 +8,19 @@ interface Row {
   message: boolean;
 }
 
+export interface SubsessionNode extends Payload {
+  id: string;
+  children: SubsessionNode[];
+}
+
+// IDs aren't in traversal order: a descendant can precede its parent.
+function tree(items: Payload[]) {
+  const nodes = new Map<string, SubsessionNode>();
+  for (const item of items) nodes.set(item.id, { ...item, id: item.id, children: [] });
+  for (const node of nodes.values()) nodes.get(node.parentId)?.children.push(node);
+  return new Map([...nodes].filter(([, item]) => !item.parentId));
+}
+
 // A live Activity can be bundled before its indexed ID arrives on refresh.
 function matches(row: Row, after: string) {
   if (row.record.id === after) return true;
@@ -23,6 +36,7 @@ export function subsessionDrawers(rows: Row[], live: boolean) {
     if (end < rows.length && rows[end].record.role !== 'user') continue;
     const summary = rows[start].record.subsessions;
     if (summary?.items.length) {
+      const branches = tree(summary.items);
       const turn = rows.slice(start, end);
       const first = turn.find(row => row.activity);
       turn.reverse();
@@ -30,19 +44,14 @@ export function subsessionDrawers(rows: Row[], live: boolean) {
       // Older journals have no completion anchors.
       if (!summary.drawers) {
         const target = summary.running ? last : first;
-        if (target) drawers.set(target, summary);
+        if (target && branches.size) drawers.set(target, { ...summary, items: [...branches.values()] });
       } else {
-        const items = new Map<string, Payload>(summary.items.map((item: Payload) => [item.id, item]));
         for (const drawer of summary.drawers as Payload[]) {
           const anchored = turn.find(row => matches(row, drawer.after)) ??
             (rows[start].record.id === summary.turn && drawer.after === `${summary.turn}/activity/0` ? first : undefined);
-          const children = drawer.ids.map((id: string) => {
-            const item = items.get(id)!;
-            const parent = items.get(item.parentId);
-            return parent ? { ...item, parentName: parent.name } : item;
-          });
-          const target = live && drawer.running && children.every((item: Payload) => item.running) ? last : anchored;
-          if (target) drawers.set(target, { ...drawer, turn: summary.turn, items: children });
+          const roots = (drawer.ids as string[]).map(id => branches.get(id)).filter(item => item !== undefined);
+          const target = live && drawer.running && roots.every(item => item.running) ? last : anchored;
+          if (target && roots.length) drawers.set(target, { ...drawer, turn: summary.turn, items: roots });
         }
       }
     }

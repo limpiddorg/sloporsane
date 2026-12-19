@@ -1,6 +1,7 @@
 package org.limpidd.sos.mobile
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -14,8 +15,10 @@ import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -33,9 +36,9 @@ internal fun subsessionGroups(rows: List<TimelineRow>, latest: Boolean = true): 
         start = end
         val summary = (turn.firstOrNull { it is MessageRow } as? MessageRow)?.record?.obj("subsessions") ?: continue
         val items = summary.items("items").associateBy { it.str("id") }
-        if (items.isEmpty()) continue
+        if (items.values.none { it.str("parentId").isEmpty() }) continue
         val drawers = summary.items("drawers")
-        if (drawers.isEmpty()) {
+        if ("drawers" !in summary) {
             // Legacy journals did not record where a child finished.
             val target = if (summary.flag("running")) turn.last() else turn.firstOrNull {
                 it is ActivityRow && (it.items.isNotEmpty() || (it.summary.int("count") ?: 0) > 0)
@@ -44,37 +47,55 @@ internal fun subsessionGroups(rows: List<TimelineRow>, latest: Boolean = true): 
         }
         for (drawer in drawers) {
             val after = drawer.str("after")
-            val children = drawer.words("ids").mapNotNull { id ->
-                val item = items[id] ?: return@mapNotNull null
-                val parent = items[item.str("parentId")] ?: return@mapNotNull item
-                JsonObject(item + obj("parentName" to parent.str("name")))
-            }
-            val follow = latest && drawer.flag("running") && children.all { it.flag("running") }
+            val children = drawer.words("ids").mapNotNull(items::get)
+            val roots = children.filter { it.str("parentId").isEmpty() }
+            if (roots.isEmpty()) continue
+            // A finished descendant stays with its running root as the turn advances.
+            val follow = latest && drawer.flag("running") && roots.all { it.flag("running") }
             val target = if (follow) turn.last() else turn.lastOrNull {
                 it.key == after || it is MessageRow && it.record.str("id") == after
             } ?: continue
-            if (children.isNotEmpty()) put(target.key, JsonObject(drawer + obj("turn" to summary.str("turn"), "items" to children)))
+            put(target.key, JsonObject(drawer + obj("turn" to summary.str("turn"), "items" to children)))
         }
     }
 }
 
 // Keep the receipt time outside lazy rows: opening the reader or scrolling a drawer
 // out of view must not restart a running clock.
-internal class SubsessionGroup(val summary: Record, val expanded: List<MutableState<Boolean>>,
+internal class SubsessionGroup(val summary: Record, val children: Map<String, List<Record>>,
+                               val expanded: List<MutableState<Boolean>>,
+                               val branches: Map<String, MutableState<Boolean>>,
                                val received: TimeMark = TimeSource.Monotonic.markNow()) {
+    val roots = children.getValue("")
     fun started(item: Record) = received - (item.long("duration_ms") ?: 0L).milliseconds
 }
+
+private data class ExpansionKey(val turn: String, val id: String, val branch: Boolean)
 
 @Composable
 internal fun rememberSubsessions(rows: List<TimelineRow>, latest: Boolean = true): Map<String, SubsessionGroup> {
     val groups = remember(rows, latest) { subsessionGroups(rows, latest) }
+    // Keep all toggles at the same Compose level so moving between drawers preserves them.
+    val toggles = remember(groups) {
+        groups.values.flatMap { summary ->
+            summary.items("items").map { item ->
+                val parent = item.str("parentId")
+                ExpansionKey(summary.str("turn"), parent.ifEmpty { item.str("id") }, branch = parent.isNotEmpty())
+            }
+        }.distinct()
+    }.associateWith { key(it) { rememberSaveable { mutableStateOf(false) } } }
     return groups.mapValues { (_, summary) ->
         val turn = summary.str("turn")
-        // Keep expansion with the children so both halves of an open drawer stay open.
-        val expanded = summary.items("items").map { item ->
-            key(turn, item.str("id")) { rememberSaveable { mutableStateOf(false) } }
+        val children = remember(summary) { summary.items("items").groupBy { it.str("parentId") } }
+        val expanded = children.getValue("").map { item ->
+            toggles.getValue(ExpansionKey(turn, item.str("id"), branch = false))
         }
-        key(turn, summary.str("after")) { remember(summary) { SubsessionGroup(summary, expanded) } }
+        // A root joining an open drawer must also stay open if it later splits off.
+        SideEffect { if (expanded.any { it.value }) expanded.forEach { it.value = true } }
+        val branches = (children.keys - "").associateWith { id ->
+            toggles.getValue(ExpansionKey(turn, id, branch = true))
+        }
+        key(turn, summary.str("after")) { remember(summary) { SubsessionGroup(summary, children, expanded, branches) } }
     }
 }
 
@@ -90,8 +111,6 @@ internal fun SaveableStateHolder.ParentTimeline(state: LazyListState, modifier: 
 @Composable
 internal fun SubsessionDrawer(mode: String, group: SubsessionGroup, read: (Pair<String, String>) -> Unit) {
     val summary = group.summary
-    val turn = summary.str("turn")
-    val items = summary.items("items")
     val active = summary.flag("running")
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     val expanded = group.expanded.any { it.value }
@@ -109,23 +128,42 @@ internal fun SubsessionDrawer(mode: String, group: SubsessionGroup, read: (Pair<
     TimelineHeader(mode, active, expanded, color, { group.expanded.forEach { it.value = !expanded } }) {
         Muted("Subsessions")
         if (active) LoadingBuoy(Lagoon)
-        val count = if (items.size == 1) "1 subsession" else "${items.size} subsessions"
+        val count = if (group.roots.size == 1) "1 subsession" else "${group.roots.size} subsessions"
         Muted("• $count • ${metrics(summary)}")
     }
     if (expanded) Column(Modifier.fillMaxWidth().padding(start = timelineIndent(mode) + 6.dp).activityBody()) {
-        items.forEach { item ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val parent = item.str("parentName")
-                    val label = if (parent.isEmpty()) item.str("name") else "$parent › ${item.str("name")}"
-                    Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall)
-                    if (item.flag("running")) LoadingBuoy(Lagoon)
-                    Muted("• ${metrics(item)}")
+        SubsessionRows(group, group.roots, 0, ::metrics, read)
+    }
+}
+
+@Composable
+private fun SubsessionRows(group: SubsessionGroup, items: List<Record>, depth: Int, metrics: (Record) -> String,
+                           read: (Pair<String, String>) -> Unit) {
+    for (item in items) key(item.str("id")) {
+        val id = item.str("id")
+        val branch = group.branches[id]
+        val expanded = branch?.value == true
+        val toggle = if (branch == null) Modifier else Modifier.clickable(role = Role.Button) { branch.value = !expanded }
+            .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+        // Limit indentation, not nesting, so names and Read still fit on a narrow phone.
+        Row(Modifier.fillMaxWidth().padding(start = (depth.coerceAtMost(4) * 12).dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.weight(1f).heightIn(min = 48.dp).then(toggle), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (branch != null) Chevron(MaterialTheme.colorScheme.onSurfaceVariant, if (expanded) 0f else -90f)
+                else Spacer(Modifier.width(14.dp))
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(item.str("name"), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall)
+                        if (item.flag("running")) LoadingBuoy(Lagoon)
+                    }
+                    Muted(metrics(item))
                 }
-                ConnectionAction("Read", true) { read(turn to item.str("id")) }
             }
+            ConnectionAction("Read", true) { read(group.summary.str("turn") to id) }
         }
+        if (expanded) SubsessionRows(group, group.children.getValue(id), depth + 1, metrics, read)
     }
 }
 
