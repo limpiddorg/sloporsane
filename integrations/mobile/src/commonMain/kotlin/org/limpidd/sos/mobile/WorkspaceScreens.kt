@@ -222,6 +222,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
     var editing by remember(listing, open) { mutableStateOf<Record?>(null) }
     var tagging by remember(listing, open) { mutableStateOf<String?>(null) }
     var deleting by remember(listing, open) { mutableStateOf<Record?>(null) }
+    val cleanup = remember(listing, open) { WorktreeCleanup(controller) }
     var saving by remember(listing) { mutableStateOf(false) }
     LaunchedEffect(listing.value, saving) {
         if (checked.isNotEmpty() && !saving) {
@@ -305,6 +306,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
     }
     val offlineHome = !state.connected && !state.busy && !state.historyBusy &&
         state.sessionId.isEmpty() && state.unavailableSession.isEmpty()
+    val changing = saving || state.historyBusy || cleanup.current != null
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Image(painterResource(Res.drawable.logomark_white), contentDescription = "SOS",
@@ -325,17 +327,18 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 TextButton(onClick = { selecting = false; checked = emptySet() }, enabled = !saving) { Text("Cancel") }
             }
         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { fresh(false) }, modifier = Modifier.weight(1f), enabled = (state.canStartNew || offlineHome) && !saving,
+            TextButton(onClick = { fresh(false) }, modifier = Modifier.weight(1f), enabled = (state.canStartNew || offlineHome) && !changing,
                 shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
                 NewChatIcon()
                 Text("New chat", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
             }
-            if (state.info.flag("temporary_chats")) IconButton(onClick = { fresh(true) }, enabled = state.canStartNew && !saving,
+            if (state.info.flag("temporary_chats")) IconButton(onClick = { fresh(true) }, enabled = state.canStartNew && !changing,
                 modifier = Modifier.semantics { contentDescription = "New temporary chat" }) {
                 ChatIcon.TemporaryChat.Draw(LocalContentColor.current, Modifier.size(19.dp))
             }
         }
         if (open) Failure(state.failure, controller::clearError)
+        if (open && !saving && !cleanup.requiresSlop && cleanup.current != null && cleanup.plan == null) Progress("Updating worktrees…")
         if (open && listing.busy && listing.value == null) Progress("Loading conversations…")
         if (state.connected && listing.error.isNotEmpty()) {
             Failure(listing.error)
@@ -350,7 +353,6 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         val expiries = state.sessionExpiries
         val busy = state.busy
         val animate = open && state.connected
-        val changing = saving || state.historyBusy
         LazyColumn(Modifier.weight(1f)) {
             fun androidx.compose.foundation.lazy.LazyListScope.rows(records: List<Record>, pinned: Boolean) {
                 items(records, key = { it.str("id") }, contentType = { "conversation" }) { item ->
@@ -440,7 +442,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         confirmButton = {
             Button({
                 confirmDelete = false
-                applySelection("Deleted $count") { controller.deleteSession(state.endpoint, it) }
+                applySelection("Deleted $count") { cleanup.deleteSession(state.endpoint, it) }
             }, enabled = checked.isNotEmpty() && !saving && !state.historyBusy,
                 colors = ButtonDefaults.buttonColors(containerColor = SlopModeColor, contentColor = Ink)) { Text("Delete") }
         })
@@ -470,9 +472,10 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         Confirm("Delete ${item.str("title").ifBlank { "this conversation" }}?",
             "Any running work in this conversation will stop. The conversation and its implementation history will be permanently deleted.",
             "Delete", { deleting = null }) {
-            change { controller.deleteSession(state.endpoint, item.str("id")) }
+            change { cleanup.deleteSession(state.endpoint, item.str("id")) }
         }
     }
+    if (!saving) WorktreeCleanupSheet(cleanup, controller)
 }
 
 @Composable

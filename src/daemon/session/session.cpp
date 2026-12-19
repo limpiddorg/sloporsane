@@ -144,7 +144,7 @@ void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {
 }
 
 asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root,
-    bool replacingSource) {
+    bool replacingSource, std::string creationIdentity) {
     if (!state.info.discussionId.empty() || !state.info.activeImplementationId.empty() || !state.info.executionWorkspace.empty())
         throw std::logic_error("Close the active Implement before switching worktrees");
     const auto previous = state.info;
@@ -157,6 +157,7 @@ asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& work
     }
     state.info.workspaceVisits[previous.workspace.string()] = now();
     state.info.workspaceVisits[workspace.string()] = now();
+    if (!creationIdentity.empty()) state.info.createdWorktrees[workspace.string()] = std::move(creationIdentity);
     if (replacingSource) state.info.configurationWorkspace = workspace;
     else if (state.info.configurationWorkspace.empty()) state.info.configurationWorkspace = state.info.workspace;
     state.info.workspace = workspace;

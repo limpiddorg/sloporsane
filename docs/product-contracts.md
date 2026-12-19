@@ -536,6 +536,12 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   Identifier derives from canonical shared Git directory, shared across worktrees
   but distinct across clones. Do not move/rename existing worktrees or clean them
   automatically. A PR triggers no special switch or warning.
+- After explicitly deleting a conversation, separately offer to delete the
+  worktrees it created through SOS, grouped by repository. Never infer creation
+  from a visit, a fork or the current workspace. Cancel keeps the worktrees;
+  deleting the conversation is already complete. In Sane, ask before switching
+  to Slop to review the offer. Use the same confirmation and protections as the
+  worktree manager. Temporary expiry does not trigger cleanup.
 - Web and mobile show the centered grayscale SOS logo at 17% opacity instead of
   marketing copy until the first message. Below the composer, the left path opens
   a folder explorer, not the worktree manager. Browse with an absolute path, parent

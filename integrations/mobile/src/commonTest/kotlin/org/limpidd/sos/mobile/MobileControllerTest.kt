@@ -1461,6 +1461,7 @@ class MobileControllerTest {
     @Test
     fun deleteStopsOnlyTheSelectedConversationAfterDetachingIfCurrent() = runTest {
         withController { controller, (wire) ->
+            val cleanup = WorktreeCleanup(controller)
             controller.task { controller.attach("s1") }
             runCurrent()
             wire.history(wire.take("session.attach"), session("s1"), emptyList(), live = obj("executing" to true))
@@ -1469,7 +1470,7 @@ class MobileControllerTest {
             val endpoint = controller.state.value.endpoint
             for (id in listOf("other", "s1")) {
                 assertTrue(controller.state.value.busy)
-                controller.task { controller.deleteSession(endpoint, id) }
+                controller.task { cleanup.deleteSession(endpoint, id) }
                 runCurrent()
                 if (id == "s1") {
                     val reset = wire.take("session.new")
@@ -1480,11 +1481,171 @@ class MobileControllerTest {
                 val delete = wire.take("session.delete")
                 assertEquals(id, delete.str("sessionId"))
                 assertTrue(delete.flag("stopRunning"))
-                wire.reply(delete, "session.deleted", "sessionId" to id)
+                if (id == "s1") wire.reply(delete, "session.deleted", "sessionId" to id, "requiresSlop" to true,
+                    "createdWorktrees" to listOf(obj("paths" to listOf("/a/one"), "cleanup" to "keep")))
+                else wire.reply(delete, "session.deleted", "sessionId" to id)
                 runCurrent()
+                if (id == "s1") {
+                    assertTrue(cleanup.requiresSlop)
+                    cleanup.keepAll()
+                }
+                assertNull(cleanup.current)
+                wire.assertNoRequest()
             }
             assertEquals("", controller.state.value.sessionId)
             assertFalse(controller.state.value.busy)
+        }
+    }
+
+    @Test
+    fun cleanupWaitsForExplicitSlopApprovalAndAcknowledgementOncePerBatch() = runTest {
+        withController { controller, (wire) ->
+            val cleanup = WorktreeCleanup(controller)
+            for (id in listOf("first", "second")) {
+                controller.task { cleanup.deleteSession(controller.state.value.endpoint, id) }
+                runCurrent()
+                wire.reply(wire.take("session.delete"), "session.deleted", "sessionId" to id, "requiresSlop" to true,
+                    "createdWorktrees" to listOf(obj("paths" to listOf("/repo/$id"), "cleanup" to id)))
+                runCurrent()
+            }
+            assertTrue(cleanup.requiresSlop)
+            cleanup.preview()
+            wire.assertNoRequest()
+            controller.task { cleanup.switchToSlop() }
+            runCurrent()
+            val switch = wire.take("mode.set")
+            assertEquals("slop", switch.str("mode"))
+            assertTrue(cleanup.switching)
+            cleanup.preview()
+            wire.assertNoRequest()
+            wire.reply(switch, "mode.updated", "mode" to "slop")
+            runCurrent()
+            assertFalse(cleanup.requiresSlop)
+            for (id in listOf("first", "second")) {
+                controller.task { cleanup.preview() }
+                runCurrent()
+                val preview = wire.take("worktree.preview")
+                assertEquals(id, preview.str("cleanup"))
+                wire.reply(preview, "worktree.previewed", "confirmation" to id)
+                runCurrent()
+                cleanup.next()
+            }
+            assertNull(cleanup.current)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun refusedModeChangeLeavesWorktreesAlone() = runTest {
+        withController { controller, (wire) ->
+            val cleanup = WorktreeCleanup(controller)
+            controller.task { cleanup.deleteSession(controller.state.value.endpoint, "other") }
+            runCurrent()
+            wire.reply(wire.take("session.delete"), "session.deleted", "sessionId" to "other", "requiresSlop" to true,
+                "createdWorktrees" to listOf(obj("paths" to listOf("/repo/tree"), "cleanup" to "keep")))
+            runCurrent()
+            controller.task { cleanup.switchToSlop() }
+            runCurrent()
+            wire.reply(wire.take("mode.set"), "request.failed", "error" to "Mode unavailable")
+            runCurrent()
+            assertEquals("Mode unavailable", controller.state.value.failure)
+            assertEquals("sane", controller.state.value.mode)
+            assertNull(cleanup.current)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun deletedConversationsOfferCleanupOneRepositoryAtATimeEvenIfALaterDeleteFails() = runTest {
+        withController { controller, (wire) ->
+            wire.emit("mode.updated", "mode" to "slop")
+            val cleanup = WorktreeCleanup(controller)
+            val first = obj("paths" to listOf("/a/one"), "cleanup" to "keep")
+            val second = obj("paths" to listOf("/b/two", "/b/three"), "cleanup" to "remove")
+            val third = obj("paths" to listOf("/c/four"), "cleanup" to "locked")
+            controller.task {
+                for (id in listOf("one", "two", "busy")) cleanup.deleteSession(controller.state.value.endpoint, id)
+            }
+            runCurrent()
+            wire.reply(wire.take("session.delete"), "session.deleted", "sessionId" to "one", "createdWorktrees" to listOf(first, second))
+            runCurrent()
+            wire.reply(wire.take("session.delete"), "session.deleted", "sessionId" to "two", "createdWorktrees" to listOf(third))
+            runCurrent()
+            wire.reply(wire.take("session.delete"), "request.failed", "error" to "Still open")
+            runCurrent()
+            assertEquals("Still open", controller.state.value.failure)
+            wire.assertNoRequest()
+
+            fun preview(group: Record) {
+                assertEquals(group, cleanup.current)
+                controller.task { cleanup.preview() }
+                runCurrent()
+                val request = wire.take("worktree.preview")
+                assertEquals(group.words("paths"), request.words("paths"))
+                assertEquals(group.str("cleanup"), request.str("cleanup"))
+                wire.reply(request, "worktree.previewed", "confirmation" to "1")
+                runCurrent()
+                assertEquals("1", cleanup.plan?.str("confirmation"))
+                wire.assertNoRequest()
+            }
+            preview(first)
+            cleanup.next() // Cancel keeps this repository's worktrees.
+            assertNull(cleanup.plan)
+            preview(second)
+            controller.task { cleanup.confirm(loss = false, deleteSessions = false) }
+            runCurrent()
+            val remove = wire.take("worktree.remove")
+            assertEquals(second.words("paths"), remove.words("paths"))
+            assertEquals("remove", remove.str("cleanup"))
+            assertEquals("1", remove.str("confirmation"))
+            assertFalse(remove.flag("acceptLoss"))
+            assertFalse(remove.flag("deleteSessions"))
+            wire.reply(remove, "worktree.previewed", "changed" to true, "confirmation" to "2", "requiresLoss" to true)
+            runCurrent()
+            assertTrue(assertNotNull(cleanup.plan).flag("changed"))
+            assertEquals(second, cleanup.current)
+            wire.assertNoRequest()
+            controller.task { cleanup.confirm(loss = true, deleteSessions = true) }
+            runCurrent()
+            val confirmed = wire.take("worktree.remove")
+            assertEquals("2", confirmed.str("confirmation"))
+            assertEquals("remove", confirmed.str("cleanup"))
+            assertTrue(confirmed.flag("acceptLoss"))
+            assertTrue(confirmed.flag("deleteSessions"))
+            wire.reply(confirmed, "worktree.deleted", "deleted" to 2)
+            runCurrent()
+            assertEquals(third, cleanup.current)
+            controller.task { cleanup.preview() }
+            runCurrent()
+            wire.reply(wire.take("worktree.preview"), "request.failed", "error" to "Git locked")
+            runCurrent()
+            assertEquals("Git locked", controller.state.value.failure)
+            assertNull(cleanup.current)
+            assertNull(cleanup.plan)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun progressiveWorktreeMeasurementsKeepTheCleanupTokenOnlyForCleanup() = runTest {
+        withController { controller, (wire) ->
+            for (token in listOf(null, "cleanup-id")) {
+                val sizes = LoadState<Record>()
+                controller.task { sizes.measureWorktrees(controller, token) }
+                runCurrent()
+                val request = wire.take("worktree.sizes")
+                assertTrue(request.flag("progressive"))
+                if (token == null) assertFalse("cleanup" in request) else assertEquals(token, request.str("cleanup"))
+                wire.reply(request, "worktree.sizes", "scan" to "more")
+                runCurrent()
+                val next = wire.take("worktree.sizes")
+                assertEquals(request["cleanup"], next["cleanup"])
+                assertEquals("more", next.str("scan"))
+                wire.reply(next, "worktree.sizes", "sizes" to obj("/a/one" to 1_000_000))
+                runCurrent()
+                assertEquals("1 MB", worktreeSize(listOf("/a/one"), assertNotNull(sizes.value)))
+                wire.assertNoRequest()
+            }
         }
     }
 

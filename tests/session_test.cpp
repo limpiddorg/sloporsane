@@ -743,7 +743,9 @@ TEST_F(SessionTest, ConditionalSessionListTracksCreationRenameAndDeletion) {
         const auto renamed = co_await receiveEvent(client);
         EXPECT_EQ(renamed.at("sessions").at(0).at("title"), "Updated");
         co_await client.send({{"type", "session.delete"}, {"sessionId", id}});
-        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.deleted");
+        const auto deleted = co_await receiveEvent(client);
+        EXPECT_EQ(deleted.at("type"), "session.deleted");
+        EXPECT_FALSE(deleted.contains("createdWorktrees"));
         co_await client.send({{"type", "session.list"}, {"catalogVersion", renamed.at("catalogVersion")}});
         EXPECT_TRUE((co_await receiveEvent(client)).at("sessions").empty());
         co_await client.send({{"type", "integration.close"}});
@@ -1596,6 +1598,78 @@ TEST_F(SessionTest, NewSessionKeepsCurrentWorktreeAndConfirmedDeletionRelocatesC
     }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
 }
 
+TEST_F(SessionTest, DeletingSessionOffersOnlyItsCreationsAcrossRestartsAndRequiresSeparateConsent) {
+    prepareImplementationRepository();
+    const auto visited = AgentWorktree(directory).create("visited");
+    std::string id, first, second, stale;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "slop"}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "worktree.create"}, {"name", "first"}});
+        const auto created = co_await receiveEvent(client);
+        id = created.at("sessionId");
+        first = created.at("workspace");
+        co_await client.send({{"type", "worktree.create"}, {"name", "second"}});
+        second = (co_await receiveEvent(client)).at("workspace").get<std::string>();
+        co_await client.send({{"type", "worktree.create"}, {"name", "stale"}});
+        stale = (co_await receiveEvent(client)).at("workspace").get<std::string>();
+        co_await client.send({{"type", "worktree.switch"}, {"path", visited.string()}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "worktree.switched");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
+
+    AgentWorktree(directory).remove(stale, {});
+    ASSERT_EQ(core::runProcess("git", {"worktree", "add", stale, "sos/stale"}, directory).exitCode, 0);
+    std::ofstream(fs::path(first) / "untracked") << "keep until confirmed";
+    const auto launch = configurationDirectory.string(); // Outside the deleted session's repository.
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", launch}, {"mode", "sane"}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "session.delete"}, {"sessionId", id}});
+        const auto deleted = co_await receiveEvent(client);
+        EXPECT_EQ(deleted.at("type"), "session.deleted") << deleted.dump();
+        EXPECT_TRUE(deleted.at("requiresSlop"));
+        EXPECT_EQ(deleted.at("createdWorktrees").size(), 1u);
+        const auto group = deleted.at("createdWorktrees").front();
+        EXPECT_EQ(group.at("paths"), json::array({first, second}));
+        EXPECT_FALSE(fs::exists(directory / "sessions" / id));
+        EXPECT_TRUE(fs::exists(first) && fs::exists(second));
+        auto preview = group;
+        preview["type"] = "worktree.preview";
+        co_await client.send(preview);
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "request.failed");
+        co_await client.send({{"type", "mode.set"}, {"mode", "slop"}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "mode.updated");
+        co_await client.send({{"type", "worktree.preview"}, {"paths", json::array({first, visited.string()})}, {"cleanup", group.at("cleanup")}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "request.failed");
+        co_await client.send({{"type", "worktree.sizes"}, {"cleanup", group.at("cleanup")}});
+        const auto sizes = (co_await receiveEvent(client)).at("sizes");
+        EXPECT_EQ(sizes.size(), 2u);
+        EXPECT_TRUE(sizes.contains(first) && sizes.contains(second));
+        co_await client.send(preview);
+        const auto plan = co_await receiveEvent(client);
+        EXPECT_EQ(plan.at("type"), "worktree.previewed") << plan.dump();
+        EXPECT_TRUE(plan.at("requiresLoss"));
+        EXPECT_TRUE(plan.at("conversations").empty());
+        auto remove = group;
+        remove.update({{"type", "worktree.remove"}, {"confirmation", plan.at("confirmation")}});
+        co_await client.send(remove);
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "request.failed");
+        EXPECT_TRUE(fs::exists(first) && fs::exists(second));
+        remove["acceptLoss"] = true;
+        co_await client.send(remove);
+        const auto removed = co_await receiveEvent(client);
+        EXPECT_EQ(removed.at("type"), "worktree.deleted") << removed.dump();
+        EXPECT_EQ(removed.at("deleted"), 2);
+        EXPECT_EQ(removed.at("workspace"), launch);
+        EXPECT_TRUE(fs::exists(visited) && fs::exists(stale));
+        EXPECT_FALSE(fs::exists(first) || fs::exists(second));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
+}
+
 TEST_F(SessionTest, WorktreeDeletionCanExplicitlyRemoveCurrentAndClosedSessionsAfterLossConfirmation) {
     prepareImplementationRepository();
     const auto target = AgentWorktree(directory).create("discard");
@@ -1909,14 +1983,17 @@ TEST_F(SessionTest, WorktreeToolCreatesListsAndSwitchesInSaneWithoutConfirmation
         co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
         co_await receiveEvent(client);
         co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Create a worktree, list, then switch back"}});
+        std::string id, target;
         bool created = false, switched = false, listed = false;
         unsigned workspaceUpdates = 0;
         for (;;) {
             const auto event = co_await receiveEvent(client);
             EXPECT_NE(event.at("type"), "permission.requested");
+            if (event.at("type") == "session.created") id = event.at("session").at("id");
             if (event.at("type") == "session.updated") {
                 const auto& info = event.at("info");
                 EXPECT_EQ(info.at("configuration_workspace"), fs::canonical(directory).string());
+                if (!workspaceUpdates) target = info.at("workspace");
                 // Listing also publishes session.updated without changing the workspace.
                 if (workspaceUpdates++ < 2) EXPECT_NE(info.at("workspace"), fs::canonical(directory).string());
                 else EXPECT_EQ(info.at("workspace"), fs::canonical(directory).string());
@@ -1933,6 +2010,13 @@ TEST_F(SessionTest, WorktreeToolCreatesListsAndSwitchesInSaneWithoutConfirmation
         EXPECT_TRUE(created); EXPECT_TRUE(listed); EXPECT_TRUE(switched);
         EXPECT_EQ(workspaceUpdates, 3);
         EXPECT_EQ(AgentWorktree(directory).list().size(), 2);
+        co_await client.send({{"type", "session.new"}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "session.reset");
+        co_await client.send({{"type", "session.delete"}, {"sessionId", id}});
+        const auto deleted = co_await receiveEvent(client);
+        EXPECT_EQ(deleted.at("createdWorktrees").front().at("paths"), json::array({target}));
+        EXPECT_TRUE(deleted.at("requiresSlop"));
+        EXPECT_TRUE(fs::exists(target));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(20), std::chrono::milliseconds(1000));
 }

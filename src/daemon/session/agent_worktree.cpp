@@ -146,6 +146,20 @@ AgentWorktree::DiskUsage AgentWorktree::diskUsage(const fs::path& path, const st
     return {kib * 1024, result.exitCode != 0};
 }
 
+std::string AgentWorktree::identity(const fs::path& path) {
+    // Git replaces the linked checkout's .git file on recreation, even when
+    // the same branch is checked out at the same path. Commits leave it alone.
+    struct stat status{};
+    if (::lstat((path / ".git").c_str(), &status) || !S_ISREG(status.st_mode)) return {};
+#ifdef __APPLE__
+    const auto changed = status.st_ctimespec;
+#else
+    const auto changed = status.st_ctim;
+#endif
+    return fingerprint(std::to_string(status.st_dev) + ":" + std::to_string(status.st_ino) + ":" +
+        std::to_string(changed.tv_sec) + ":" + std::to_string(changed.tv_nsec));
+}
+
 nlohmann::json AgentWorktree::deletionPlan(const std::vector<std::string>& paths) const {
     const auto entries = list();
     const auto& primary = entries.front();
@@ -171,6 +185,7 @@ nlohmann::json AgentWorktree::deletionPlan(const std::vector<std::string>& paths
     }
     for (auto& target : targets) {
         const auto path = target.at("path").get<std::string>();
+        target["identity"] = identity(path);
         const auto status = git({"--no-optional-locks", "-C", path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"});
         target["dirty"] = !status.empty();
         // A newly untracked or staged path changes the risk even if already dirty.

@@ -513,6 +513,118 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.emit({**req, 'type': 'session.deleted'})
         await expect(menu).to_be_visible()
         await expect(page.locator('.recent-session-row')).to_have_count(0)
+        self.assertFalse(any(r['type'].startswith('worktree.') for r in self.requests))
+
+    async def preview_cleanup(self, group, *, dirty=False):
+        preview = await self.next_request('worktree.preview')
+        self.assertEqual((preview['cleanup'], preview['paths']), (group['cleanup'], group['paths']))
+        sizes = await self.next_request('worktree.sizes')
+        self.assertEqual(sizes['cleanup'], group['cleanup'])
+        await self.emit({'type': 'worktree.previewed', 'requestId': preview['requestId'], 'confirmation': 'reviewed',
+                         'targets': [{'path': path, 'dirty': dirty} for path in group['paths']],
+                         'requiresLoss': dirty, 'conversations': []})
+        dialog = self.page.get_by_role('dialog', name='Worktrees')
+        await expect(dialog.get_by_role('button', name='Cancel')).to_be_focused()
+        await expect(dialog).to_contain_text('The conversation was deleted. Cancel to keep its worktrees.')
+        for path in group['paths']:
+            await expect(dialog).to_contain_text(path)
+        return dialog
+
+    async def test_delete_session_offers_worktrees_one_repository_at_a_time(self):
+        page = self.page
+        await self.emit({'type': 'execution.completed'})
+        toggle = page.get_by_role('switch', name='Slop mode')
+        await toggle.click()
+        await expect(toggle).to_be_checked()
+        other = {'id': 'b' * 32, 'title': 'Old chat'}
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, other]})
+        row = page.locator('.recent-session-row').filter(has_text='Old chat')
+        await row.hover()
+        await row.get_by_role('button', name='More actions: Old chat').click()
+        await row.get_by_role('menuitem', name='Delete').click()
+        await page.get_by_role('dialog', name='Confirm action').get_by_text('Continue').click()
+        request = await self.next_request('session.delete')
+        first = {'paths': ['/a/one', '/a/two'], 'cleanup': 'first'}
+        second = {'paths': ['/b/three'], 'cleanup': 'second'}
+        await self.emit({**request, 'type': 'session.deleted', 'createdWorktrees': [first, second]})
+        await expect(row).to_have_count(0)
+        dialog = await self.preview_cleanup(first)
+        self.assertEqual(sum(r['type'] == 'worktree.preview' for r in self.requests), 1)
+        await dialog.get_by_role('button', name='Cancel').click()
+        dialog = await self.preview_cleanup(second, dirty=True)
+        await dialog.get_by_role('button', name='Confirm deletion').click()
+        await expect(dialog).to_contain_text('Discard uncommitted changes?')
+        self.assertFalse(any(r['type'] == 'worktree.remove' for r in self.requests))
+        await dialog.get_by_role('button', name='Confirm permanent deletion').click()
+        remove = await self.next_request('worktree.remove')
+        self.assertEqual((remove['paths'], remove['cleanup'], remove['confirmation'], remove['acceptLoss'], remove['deleteSessions']),
+                         (second['paths'], 'second', 'reviewed', True, False))
+        await self.emit({'type': 'worktree.deleted', 'requestId': remove['requestId'], 'deleted': 1, 'error': ''})
+        await expect(dialog).to_have_count(0)
+        self.assertFalse(any(r['type'] in ('worktree.list', 'worktree.switch', 'workspace.switch', 'session.new', 'session.attach')
+                             for r in self.requests))
+
+    async def test_cleanup_in_sane_requires_explicit_switch_and_mode_acknowledgement(self):
+        self.hold_mode = True
+        page = self.page
+        await self.emit({'type': 'execution.completed'})
+        await expect(page.locator('.recent-session-title')).to_have_text([self.session['title']])
+        rows = [{'id': letter * 32, 'title': f'Old {letter}'} for letter in 'bcd']
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, *rows]})
+        dialog = page.get_by_role('dialog', name='Confirm action')
+        for item, action in zip(rows, ['cancel', 'refused', 'accepted']):
+            row = page.locator('.recent-session-row').filter(has_text=item['title'])
+            await row.hover()
+            await row.get_by_role('button', name='More actions: ' + item['title']).click()
+            await row.get_by_role('menuitem', name='Delete').click()
+            await dialog.get_by_text('Continue').click()
+            request = await self.next_request('session.delete')
+            group = {'paths': ['/repo/' + action], 'cleanup': action}
+            await self.emit({**request, 'type': 'session.deleted', 'createdWorktrees': [group], 'requiresSlop': True})
+            await expect(dialog).to_contain_text('Switch to Slop to review worktrees created by the deleted conversation?')
+            await expect(row).to_have_count(0)
+            if action == 'cancel':
+                await dialog.get_by_role('button', name='Cancel').click()
+                self.assertFalse(any(r['type'] == 'mode.set' for r in self.requests))
+                continue
+            await dialog.get_by_text('Continue').click()
+            change = await self.next_request('mode.set')
+            self.assertEqual(change['mode'], 'slop')
+            self.assertFalse(any(r['type'].startswith('worktree.') for r in self.requests))
+            if action == 'refused':
+                await self.emit({'type': 'request.failed', 'requestId': change['requestId'], 'error': 'Mode rejected'})
+                await expect(page.get_by_role('switch', name='Slop mode')).not_to_have_attribute('aria-busy', 'true')
+                continue
+            await self.emit({**change, 'type': 'mode.updated'})
+            cleanup = await self.preview_cleanup(group)
+            await cleanup.get_by_role('button', name='Cancel').click()
+        await expect(page.get_by_role('switch', name='Slop mode')).to_be_checked()
+        self.assertFalse(any(r['type'] == 'worktree.remove' for r in self.requests))
+
+    async def test_bulk_delete_offers_cleanup_for_successes_even_after_failure(self):
+        page = self.page
+        await self.emit({'type': 'execution.completed'})
+        toggle = page.get_by_role('switch', name='Slop mode')
+        await toggle.click()
+        await expect(toggle).to_be_checked()
+        rows = [{'id': letter * 32, 'title': f'Old {letter}'} for letter in 'bc']
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, *rows]})
+        await page.get_by_role('button', name='Conversation actions').click()
+        await page.get_by_role('menuitem', name='Select').click()
+        for row in rows:
+            await page.get_by_role('checkbox', name=row['title']).check()
+        await page.get_by_role('button', name='Delete selected conversations').click()
+        await page.get_by_role('dialog', name='Delete 2 conversations?').get_by_role('button', name='Delete').click()
+        group = {'paths': ['/repo/topic'], 'cleanup': 'topic'}
+        request = await self.next_request('session.delete')
+        await self.emit({**request, 'type': 'session.deleted', 'createdWorktrees': [group]})
+        request = await self.next_request('session.delete')
+        await self.emit({'type': 'request.failed', 'requestId': request['requestId'], 'error': 'Session busy'})
+        dialog = await self.preview_cleanup(group)
+        await page.keyboard.press('Escape')
+        await expect(dialog).to_have_count(0)
+        await expect(page.get_by_role('checkbox', name='Old c')).to_be_checked()
+        self.assertFalse(any(r['type'] == 'worktree.remove' for r in self.requests))
 
     async def test_sidebar_legacy_tags_require_a_confirmed_save(self):
         page = self.page

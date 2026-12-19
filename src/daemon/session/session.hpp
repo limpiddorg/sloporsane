@@ -30,7 +30,7 @@ public:
     void setExecutionWorkspace(const std::filesystem::path& workspace);
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
     asio::awaitable<void> switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root,
-        bool replacingSource = false);
+        bool replacingSource = false, std::string creationIdentity = {});
     void recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt = 0);
     void recordUnseenCompletion();
     std::vector<Message> getMessages() const;
