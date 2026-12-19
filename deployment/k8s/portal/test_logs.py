@@ -20,7 +20,7 @@ class DaemonLogsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             accounts = Path(directory) / 'accounts.json'
             accounts.write_text(json.dumps({'alice': PASSWORDS.hash('test')}))
-            settings = {'PORTAL_URL': url, 'SESSION_KEY': 's' * 32, 'LOCAL_ACCOUNTS_FILE': str(accounts),
+            settings = {'PORTAL_URL': url, 'SESSION_KEY': 's' * 32, 'LOCAL_ACCOUNTS_FILE': str(accounts), 'KUBEVIRT_CONFIG': '{}',
                         'RELEASE_NAME': 'test', 'POD_NAMESPACE': 'sos', 'DAEMON_DOMAIN': 'workers.example.test'}
             manager = Workloads(settings, self.core, Mock())
             self.client = TestClient(create_app(settings, manager), base_url=url)

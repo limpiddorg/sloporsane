@@ -1,5 +1,7 @@
 portalHost: portal.example.net
 daemonDomain: workers.example.net
+kubevirt:
+  sourcePVC: ubuntu-noble-base
 sessionRecovery:
   enabled: false
 identity:

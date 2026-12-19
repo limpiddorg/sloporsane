@@ -9,9 +9,13 @@ issued by the portal.
 Android reply notifications use a [shared push relay](push/README.md). Neither
 the portal nor workers need their own relay or Firebase credentials.
 
+Each account runs inside a persistent KubeVirt VM with `sudo`, systemd and
+Docker. **KubeVirt and a boot disk template are required**. Prepare the
+[VM infrastructure](#kubevirt-workers) before installing the chart.
+
 The portal image builds the SvelteKit dashboard and serves it from FastAPI on
 the same origin as sign-in. No separate frontend deployment is needed. The dashboard
-shows daemon readiness, lets users start or stop it, and provides copy controls
+shows independent VM and daemon power controls and provides copy controls
 for the endpoint and newly created integration tokens. The dashboard API is
 described at `/openapi.json`; its operations require the portal session cookie,
 and mutations require the CSRF value returned by `GET /api/daemon`.
@@ -20,7 +24,7 @@ and mutations require the CSRF value returned by `GET /api/daemon`.
 
 Use a Kubernetes namespace dedicated to this release, a NetworkPolicy-capable
 CNI, a WebSocket-capable Ingress controller and a `ReadWriteOnce` storage class
-that supports the pod's `fsGroup`. Keep the Kubernetes API and worker Services
+that supports PVC cloning. Keep the Kubernetes API and worker Services
 private. The chart does not install an identity provider, an ingress controller,
 DNS records, a storage driver or a certificate issuer.
 
@@ -73,6 +77,93 @@ DNS records, a storage driver or a certificate issuer.
    Replace `0.3.0` with the published version you want. To upgrade, keep the same
    release name, namespace and values file, and change `--version`. For a private
    OIDC CA, optionally set `identity.caSecret` to a Secret containing `ca.crt`.
+
+## KubeVirt workers
+
+Upgrading from a pod-based release is **not an in-place migration**. Use a
+separate release, namespace and hostnames. Old workloads are not stopped or
+migrated, and old data volumes are never treated as boot disks. Back up the
+old data and stop the old workers before retiring the old release. Re-pair
+clients using the new endpoint and keys.
+
+Before installing in the VM namespace:
+
+1. Install [KubeVirt](https://kubevirt.io/user-guide/cluster_admin/installation/)
+   separately. Check `kubectl get crd virtualmachines.kubevirt.io` and
+   `kubectl get nodes -o custom-columns='NODE:.metadata.name,KVM:.status.allocatable.devices\.kubevirt\.io/kvm'`.
+   At least one matching node needs hardware virtualization and available KVM
+   devices. Check `/dev/kvm` on the **node**, not inside the portal pod.
+2. Use a CSI driver supporting same-namespace PVC cloning. Prepare an offline,
+   bound `Filesystem` PVC with a pristine Ubuntu 24.04 cloud image matching the
+   worker architecture. The volume must contain a writable raw `disk.img` owned
+   by UID 107 at its root, not a qcow2 file. For example, on a preparation
+   machine verify the official Noble cloud image checksum and signature, then
+   use `qemu-img convert -O raw noble-server-cloudimg-amd64.img /mnt/base/disk.img`
+   and `chown 107:107 /mnt/base/disk.img` on the mounted source volume. Unmount
+   it before use. Never boot or customize that disk with user data. Set
+   `storage.size` to the source PVC size and use the same storage class.
+3. Allow public Ubuntu package mirrors (including Universe) and DNS from the
+   guest. Keep the LAN, node addresses, API and metadata endpoints blocked.
+   Verify CNI enforcement for KubeVirt masquerade networking. The VM's only
+   forwarded port is private SSH from relay pods and, when Terminal is enabled,
+   the portal. Do not expose it via ingress.
+
+Add this to the normal release values, replacing the PVC and class names:
+
+```yaml
+kubevirt:
+  sourcePVC: ubuntu-noble-base
+  architecture: amd64
+  cores: 2
+  cpuRequest: 100m
+  memory: 2Gi
+storage:
+  className: my-cloning-csi
+  size: 20Gi
+terminal:
+  enabled: true
+```
+
+CPUs are shared. Guest memory is reserved by default, plus KubeVirt overhead.
+An explicit `kubevirt.memoryRequest` below `memory` enables overcommit with a
+risk of VM eviction or termination during peaks. VM settings apply to newly
+provisioned machines.
+
+The first login clones the system disk and starts a VM. Cloud-init creates
+`sos` with **passwordless sudo**, installs Docker and Compose, and configures
+per-worker SSH keys. Treat all agent commands as capable of administering that
+VM. The guest has no portal or cluster credential. Keep its immutable `-vm`
+Secret with the disk. Changing guest SSH access or its host key can prevent
+reconnection. Maintain guest OS updates separately from SOS releases.
+
+The worker Deployment runs a non-root relay, not the user's code. It pins the
+guest host key, transfers `sosd` from the selected daemon image, forwards the
+local transports and streams token digest changes. Use compatible daemon
+images containing the bridge scripts. Terminal opens in the VM. Logs and
+restart counts describe the supervised connection, not guest kernel events.
+RAM usage is the KubeVirt compute container including overhead; the displayed
+capacity is guest RAM. `GET /api/daemon` returns `vm_status` for the machine
+and `status` for the daemon. The first visit starts both. After that:
+
+- **Stop daemon** (`POST /actions/stop`) closes SOS connections and stops
+  `sosd`, leaving Linux, Terminal and independent services running. **Start
+  daemon** (`/actions/start`) requires a running VM. **Restart** and image
+  changes restart the daemon, not Linux.
+- **Stop VM** (`/actions/stop-vm`) stops the daemon, terminal and guest services.
+  **Start VM** (`/actions/start-vm`) boots only Linux. Opening the dashboard or
+  terminal does not restart a stopped daemon. A paired mobile client may request
+  daemon startup on a running VM, but cannot power on a stopped VM.
+- **Delete VM disk** requires both to be fully stopped and removes the entire
+  disk. The next VM start clones a fresh disk. Stop VMs before uninstalling;
+  worker resources are not Helm-owned.
+
+To verify on a test account, watch `kubectl -n sos-vm get vm,vmi,pvc,pods`
+during first login. Allow several minutes for package installation. In Terminal,
+check `sudo -n id`, `docker info` and `docker compose version`. Create a marker
+with `sudo touch /etc/sos-persistence-test`, stop the daemon and confirm the
+terminal still works. Stop the VM, wait for the VMI to disappear, start the VM
+and verify the marker remains. Start SOS and verify a remote connection with a fresh
+integration key and rejection on a new connection after revocation propagates.
 
 ## Release publishing
 
@@ -127,7 +218,7 @@ Only the daemon token digest and expiry are projected into the worker.
 The app receives a separate device key for `POST /api/mobile/connect` and
 `POST /api/mobile/revoke`. These requests use the device key as a bearer token
 and a URL-encoded `username`, not the dashboard cookie. The key can start that
-account's stopped daemon, retrieve or renew its own token, or revoke itself.
+account's stopped daemon on a running VM, retrieve or renew its own token, or revoke itself.
 It cannot establish a dashboard session. Keep the `Authorization` header out of
 logs and rate-limit these routes at the ingress.
 
@@ -218,16 +309,11 @@ The local kind setup generates its own test-only certificates automatically.
   daemon events only, not raw exceptions, tool output or conversation text. It
   stores no log archive. Upgrade the chart with the portal image to grant its
   namespaced `get` on `pods/log`; this does not require Terminal or `pods/exec`.
-- Set `terminal.enabled: true` to add the **Terminal** tab. This grants the
-  portal namespaced `pods/exec` permission; use a dedicated namespace. The
-  portal opens a non-root shell in the signed-in account's running daemon,
-  starting in `/data/workspace`. The root filesystem stays read-only. Save
-  project dependencies in the workspace or user tools under `$HOME` to keep
-  them across pod replacements. Use a custom daemon image for system packages.
-  The terminal connection ends when you leave the tab, the pod stops, or the
-  portal session expires. It does not start the daemon.
-- **Delete volume** is separate and requires a fully stopped daemon and explicit
-  confirmation. It deletes the PVC; the next start provisions an empty one.
+- Set `terminal.enabled: true` to add the **Terminal** tab. The portal uses
+  SSH with the signed-in account's pinned guest host key, not `pods/exec`.
+  The shell opens in `/data/workspace` or the guest home during initial setup.
+  The connection ends when you leave the tab, the VM stops, or the session expires.
+- **Delete VM disk** requires explicit confirmation. It deletes the PVC.
   Integration tokens and the selected image are unchanged. Physical storage
   cleanup is governed by the storage class's reclaim policy.
 - Integration tokens are shown only on creation. The portal stores token labels,
@@ -244,13 +330,12 @@ The local kind setup generates its own test-only certificates automatically.
   daemon tokens. To suspend a user immediately, also stop their Deployment. To
   remove access before restarting it, replace its token Secret with an empty
   store (`digests` empty, `tokens` set to `{}`).
-- Pods run non-root, without a Kubernetes API token, without host mounts and
-  with resource limits. The daemon listens on the pod's loopback; a sidecar
-  exposes it only to the gateway. NetworkPolicy allows cluster DNS and public
+- Relay pods run non-root, without Kubernetes API tokens or host mounts.
+  The daemon listens on the VM's loopback; the SSH relay forwards that port
+  to the gateway. NetworkPolicy allows cluster DNS and public
   IPv4 egress from workers by default, not the configured private networks.
   Verify enforcement and node/API/metadata isolation on the destination CNI.
-  The ingress-to-daemon hops are plain HTTP/WebSocket inside the cluster. Run
-  this on a trusted cluster: separate pods are not a hostile-code sandbox.
+  Ingress-to-relay hops use plain HTTP/WebSocket inside the trusted cluster.
 - The portal has namespaced permission to create workloads and manage their
   token Secrets. Keep unrelated workloads and credentials out of its namespace.
   The portal does not use cluster-wide permissions.
@@ -277,8 +362,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=integrations/tui/src \
   build-ai/tui-venv/bin/python deployment/k8s/local/smoke.py
 ```
 
-The setup installs the actual chart in a dedicated `kind` cluster with Traefik,
-native password sign-in and an isolated TLS certificate on loopback port 18443.
+The setup installs the actual chart in a dedicated `kind` cluster with KubeVirt,
+Traefik, native password sign-in and a TLS certificate on loopback port 18443.
+Only this test cluster allows software emulation. Allow time and disk space to
+download Ubuntu and boot three guests. The kind local-path driver cannot clone
+PVCs, so `seed.py` prepares the three test disks ahead of time. Recreate the
+test cluster after disk deletion. Test CSI cloning separately on your cluster.
 It also installs Metrics Server if the cluster does not already provide the resource
 metrics API. This local installation skips kubelet certificate verification for kind;
 the portal chart does not install Metrics Server. On other clusters, the portal shows

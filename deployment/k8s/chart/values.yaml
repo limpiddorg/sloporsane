@@ -4,6 +4,16 @@ publicPort: 443
 clusterDomain: cluster.local
 dnsService: kube-dns.kube-system
 
+# A cloneable Ubuntu cloud disk PVC in the release namespace.
+kubevirt:
+  sourcePVC: ""
+  architecture: amd64
+  cores: 2
+  memory: 2Gi
+  cpuRequest: 100m
+  # Empty reserves the full guest RAM. Set lower only after measuring peak use.
+  memoryRequest: ""
+
 images:
   portal: sos-remote-portal:dev
   daemon: default-sos-remote-image:dev
@@ -39,15 +49,6 @@ ingress:
 storage:
   className: ""
   size: 10Gi
-
-daemonResources:
-  requests:
-    cpu: 100m
-    memory: 256Mi
-  limits:
-    cpu: "2"
-    memory: 2Gi
-    ephemeral-storage: 512Mi
 
 # Configure these selectors for the cluster DNS deployment.
 dnsPodSelector:

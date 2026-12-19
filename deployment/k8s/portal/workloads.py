@@ -7,13 +7,13 @@ import re
 import secrets
 import time
 from webapp import issue_worker_certificate
+from vm import Machine, REQUEST_TIMEOUT, VM_POWER, VM_TRANSITION, WorkerError
 
 from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 from urllib3.exceptions import HTTPError
 
 
-REQUEST_TIMEOUT = 10
 MAX_TOKENS = 64
 MOBILE_LIFETIME = 30 * 86400
 RESET = 'sos.dev/reset-volume-uid'
@@ -60,24 +60,26 @@ def daemon_events(text):
     return entries
 
 
-class WorkerError(ApiException):
-    pass
-
-
 class Workloads:
-    def __init__(self, settings, core, apps, metrics=None):
+    def __init__(self, settings, core, apps, custom=None):
         self.settings = settings
         self.core = core
         self.apps = apps
-        self.metrics = metrics
+        self.custom = custom
 
     @classmethod
     def in_cluster(cls, settings):
         config.load_incluster_config()
-        return cls(settings, client.CoreV1Api(), client.AppsV1Api(), client.CustomObjectsApi())
+        custom = client.CustomObjectsApi()
+        try:
+            custom.get_api_resources('kubevirt.io', 'v1', _request_timeout=REQUEST_TIMEOUT)
+        except ApiException as error:
+            raise RuntimeError('The portal requires the KubeVirt v1 API. Check the cluster installation.') from error
+        return cls(settings, client.CoreV1Api(), client.AppsV1Api(), custom)
 
     def worker(self, issuer, subject):
-        identity = '\0'.join((self.settings['RELEASE_NAME'], issuer, subject))
+        # Never interpret a legacy pod data volume as a VM boot disk.
+        identity = '\0'.join(('kubevirt', self.settings['RELEASE_NAME'], issuer, subject))
         return Worker(self, 'u-' + hashlib.sha256(identity.encode()).hexdigest()[:24])
 
 
@@ -86,6 +88,7 @@ class Worker:
         self.manager = manager
         self.name = name
         self.settings = manager.settings
+        self.vm = Machine(manager, name)
         self.namespace = self.settings['POD_NAMESPACE']
         self.labels = {'app.kubernetes.io/instance': self.settings['RELEASE_NAME'],
                        'app.kubernetes.io/component': 'daemon', 'sos.dev/worker': name}
@@ -94,6 +97,11 @@ class Worker:
         self.endpoint = 'wss://' + authority + (f':{port}' if port != '443' else '') + '/sos'
 
     def ensure(self):
+        self.vm.ensure(self._create)
+        self._ensure_bridge()
+        self.vm.sync_power(self._read_deployment)
+
+    def _ensure_bridge(self):
         core, apps = self.manager.core, self.manager.apps
         name = self.name
         try:
@@ -110,7 +118,7 @@ class Worker:
             'selector': self.labels, 'ports': [{'port': 8080, 'targetPort': 'websocket'}]}})
         if self.settings.get('WEB_IMAGE'):
             self._ensure_web()
-        self._create(apps.create_namespaced_deployment, self.deployment(metadata))
+        self._create(apps.create_namespaced_deployment, self.deployment({**metadata, 'annotations': {VM_POWER: 'Always'}}))
 
     @property
     def web_host(self):
@@ -147,10 +155,14 @@ class Worker:
 
     def _ensure_volume(self):
         claim = {'accessModes': ['ReadWriteOnce'], 'resources': {'requests': {'storage': self.settings['STORAGE_SIZE']}}}
+        claim['dataSource'] = {'kind': 'PersistentVolumeClaim', 'name': self.vm.config['sourcePVC']}
         if self.settings['STORAGE_CLASS']:
             claim['storageClassName'] = self.settings['STORAGE_CLASS']
         self._create(self.manager.core.create_namespaced_persistent_volume_claim,
                      {'metadata': {'name': self.name, 'labels': self.labels}, 'spec': claim})
+        volume = self._volume()
+        if not volume or volume.metadata.deletion_timestamp:
+            raise WorkerError(status=409, reason='Wait for the VM disk to become available.')
 
     def _volume(self):
         try:
@@ -185,15 +197,19 @@ class Worker:
         deployment = {'metadata': metadata, 'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'},
             'selector': {'matchLabels': self.labels}, 'template': {'metadata': {'labels': self.labels}, 'spec': {
                 'automountServiceAccountToken': False, 'enableServiceLinks': False, 'terminationGracePeriodSeconds': 30,
+                'nodeSelector': {'kubernetes.io/arch': self.vm.config['architecture']},
                 'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001, 'runAsGroup': 10001, 'fsGroup': 10001,
                                     'seccompProfile': {'type': 'RuntimeDefault'}},
                 'containers': [
                     {'name': 'daemon', 'image': self.settings['DAEMON_IMAGE'], 'imagePullPolicy': self.settings['IMAGE_PULL_POLICY'],
-                     'env': [self._recovery_env()],
-                     'securityContext': sandbox, 'resources': json.loads(self.settings['DAEMON_RESOURCES']),
-                     'volumeMounts': [{'name': 'data', 'mountPath': '/data'}, {'name': 'tmp', 'mountPath': '/tmp'},
-                                      {'name': 'digests', 'mountPath': '/var/run/sos-tokens', 'readOnly': True}],
-                     'readinessProbe': {'exec': {'command': ['test', '-S', '/tmp/sosd.sock']}, 'periodSeconds': 2}},
+                     'command': ['python3', '/usr/local/lib/sos/bridge.py'],
+                     'env': [self._recovery_env(), {'name': 'SOS_GUEST', 'value': self.vm.guest}],
+                     'securityContext': sandbox, 'resources': {'requests': {'cpu': '10m', 'memory': '32Mi'},
+                                                             'limits': {'cpu': '500m', 'memory': '128Mi'}},
+                     'volumeMounts': [{'name': 'ssh', 'mountPath': '/run/sos-ssh', 'readOnly': True},
+                                      {'name': 'tmp', 'mountPath': '/tmp'},
+                                       {'name': 'digests', 'mountPath': '/var/run/sos-tokens', 'readOnly': True}],
+                     'readinessProbe': {'exec': {'command': ['test', '-f', '/tmp/guest-ready']}, 'periodSeconds': 2}},
                     {'name': 'relay', 'image': self.settings['RELAY_IMAGE'], 'imagePullPolicy': self.settings['IMAGE_PULL_POLICY'],
                      'command': ['nginx', '-g', 'daemon off;'], 'securityContext': sandbox,
                      'resources': {'requests': {'cpu': '10m', 'memory': '16Mi'},
@@ -201,7 +217,8 @@ class Worker:
                      'ports': [{'name': 'websocket', 'containerPort': 8080}], 'volumeMounts': relay_mounts,
                      'readinessProbe': {'tcpSocket': {'port': 'websocket'}, 'periodSeconds': 2}},
                 ],
-                'volumes': [{'name': 'data', 'persistentVolumeClaim': {'claimName': self.name}},
+                'volumes': [{'name': 'ssh', 'secret': {'secretName': self.vm.guest, 'defaultMode': 0o440,
+                             'items': [{'key': key, 'path': key} for key in ('identity', 'known_hosts')]}},
                             {'name': 'digests', 'secret': {'secretName': self.name, 'items': [{'key': 'digests', 'path': 'digests'}]}},
                             {'name': 'config', 'configMap': {'name': self.settings['PROXY_CONFIG']}},
                             {'name': 'tmp', 'emptyDir': {'sizeLimit': '256Mi'}},
@@ -217,7 +234,6 @@ class Worker:
         socket_mount = {'name': 'web-socket', 'mountPath': '/run/sos-daemon'}
         daemon['env'].append({'name': 'SOS_MANAGED_SOCKET', 'value': '/run/sos-daemon/sosd.sock'})
         daemon['volumeMounts'].append(socket_mount)
-        daemon['readinessProbe']['exec']['command'][-1] = '/run/sos-daemon/sosd.sock'
         relay['volumeMounts'].extend([
             {'name': 'config', 'mountPath': '/etc/nginx/conf.d/sos-web.conf', 'subPath': 'managed-web.conf', 'readOnly': True},
             {'name': 'web-tls', 'mountPath': '/run/sos-worker-tls', 'readOnly': True}])
@@ -230,14 +246,22 @@ class Worker:
             'volumeMounts': [dict(socket_mount, readOnly=True)],
             'resources': {'requests': {'cpu': '20m', 'memory': '32Mi'}, 'limits': {'cpu': '500m', 'memory': '256Mi'}}})
 
-    def scale(self, running):
+    def power_vm(self, running):
         deployment = self._read_deployment()
         self._check_reset(deployment)
         if running:
+            if self.vm.status(deployment) != 'Stopped' or self._status(deployment) != 'Stopped':
+                raise WorkerError(status=409, reason='Wait for the VM and daemon to stop before starting the VM.')
             self._ensure_volume()
-            volume = self._volume()
-            if volume is None or volume.metadata.deletion_timestamp:
-                raise WorkerError(status=409, reason='Volume deletion is still in progress. Try again shortly.')
+        self._patch(deployment, annotations={VM_POWER: 'Always' if running else 'Halted',
+                                             VM_TRANSITION: secrets.token_hex(8)}, spec={'replicas': 0})
+        self.vm.sync_power(self._read_deployment)
+
+    def scale(self, running):
+        deployment = self._read_deployment()
+        self._check_reset(deployment)
+        if running and self.vm.status(deployment) != 'Ready':
+            raise WorkerError(status=409, reason='Start the VM and wait for it to be running before starting the daemon.')
         spec = {'replicas': int(running)}
         if running and self.settings.get('WEB_IMAGE') and self._status(deployment) == 'Stopped':
             self._ensure_web()
@@ -296,22 +320,10 @@ class Worker:
             raise WorkerError(status=503, reason='Could not read daemon logs. Try again shortly.') from None
         return daemon_events(text or '')
 
-    def terminal_pod(self):
-        try:
-            deployment = self._read_deployment()
-        except ApiException as error:
-            if error.status != 404:
-                raise
-            raise WorkerError(status=409, reason='Start your daemon from Overview first.') from None
+    def terminal_keys(self):
+        deployment = self._read_deployment()
         self._check_reset(deployment)
-        if self._status(deployment) != 'Ready':
-            raise WorkerError(status=409, reason='Your daemon must be running to open a terminal.')
-        ready = [pod.metadata.name for pod in self._pods() if not pod.metadata.deletion_timestamp
-                 and any(condition.type == 'Ready' and condition.status == 'True'
-                         for condition in pod.status.conditions or [])]
-        if len(ready) != 1:
-            raise WorkerError(status=409, reason='Your daemon pod is changing. Try again shortly.')
-        return ready[0]
+        return self.vm.terminal_keys(deployment)
 
     def _patch(self, deployment, *, annotations=None, spec=None):
         metadata = {'resourceVersion': deployment.metadata.resource_version}
@@ -346,26 +358,26 @@ class Worker:
         deployment = self._read_deployment()
         daemon = next(container for container in deployment.spec.template.spec.containers
                       if container.name == 'daemon')
-        limits = (daemon.resources.limits or {}) if daemon.resources else {}
+        machine = self.vm.read()
+        vm_status = self.vm.status(deployment, machine)
+        domain = machine['spec']['template']['spec']['domain']
         volume = self._volume()
         capacity = (volume.status.capacity or {}) if volume and volume.status else {}
         status = self._status(deployment)
-        return {'status': status, 'image': daemon.image,
+        return {'status': status, 'vm_status': vm_status, 'image': daemon.image,
                 'runtime': self._runtime() if status != 'Stopped' else None,
                 'images': list(dict.fromkeys([daemon.image, *self._allowed_images()])),
-                'memory_limit': limits.get('memory'), 'disk_capacity': capacity.get('storage'),
-                'memory_used': self._memory_used() if status == 'Ready' else None,
+                'memory_limit': domain['memory']['guest'], 'disk_capacity': capacity.get('storage'),
+                'memory_used': self._memory_used() if vm_status == 'Ready' else None,
                 'volume': 'Deleting' if volume and volume.metadata.deletion_timestamp else
                           'Present' if volume else 'Missing',
                 'reset_pending': bool((deployment.metadata.annotations or {}).get(RESET))}
 
     def _memory_used(self):
-        if self.manager.metrics is None:
-            return None
         try:
-            result = self.manager.metrics.list_namespaced_custom_object(
+            result = self.manager.custom.list_namespaced_custom_object(
                 'metrics.k8s.io', 'v1beta1', self.namespace, 'pods',
-                label_selector=','.join(f'{key}={value}' for key, value in self.labels.items()),
+                label_selector=','.join(f'{key}={value}' for key, value in self.vm.guest_labels.items()),
                 _request_timeout=2)
         except (ApiException, HTTPError):
             return None
@@ -373,7 +385,7 @@ class Worker:
         if len(pods) != 1:
             return None
         return next((container.get('usage', {}).get('memory') for container in pods[0].get('containers', [])
-                     if container['name'] == 'daemon'), None)
+                      if container['name'] == 'compute'), None)
 
     def _allowed_images(self):
         return [self.settings['DAEMON_IMAGE'], *json.loads(self.settings.get('DAEMON_IMAGE_OPTIONS', '[]'))]
@@ -394,8 +406,8 @@ class Worker:
 
     def delete_volume(self):
         deployment = self._read_deployment()
-        if self._status(deployment) != 'Stopped':
-            raise WorkerError(status=409, reason='Stop the daemon before deleting its volume.')
+        if self._status(deployment) != 'Stopped' or self.vm.status(deployment) != 'Stopped':
+            raise WorkerError(status=409, reason='Stop the VM and daemon before deleting the VM disk.')
         if self._pods():
             raise WorkerError(status=409, reason='Wait for the daemon pod to exit before deleting its volume.')
         volume = self._volume()

@@ -71,7 +71,11 @@ class LogEntry(BaseModel):
     message: str
 
 
+PowerStatus = Literal['Stopped', 'Stopping', 'Starting', 'Ready', 'Error']
+
+
 class Dashboard(BaseModel):
+    vm_status: PowerStatus
     account: str
     csrf: str
     endpoint: str
@@ -79,7 +83,7 @@ class Dashboard(BaseModel):
     memory_limit: str | None
     memory_used: str | None
     disk_capacity: str | None
-    status: Literal['Stopped', 'Stopping', 'Starting', 'Ready', 'Error']
+    status: PowerStatus
     runtime: DaemonRuntime | None
     tokens: list[TokenLabel]
     image: str
@@ -442,7 +446,7 @@ def create_app(settings=None, workloads=None):
                       'image': {'type': 'string', 'description': 'Allowed image for change-image'},
                       'confirmation': {'type': 'string', 'description': 'Must be DELETE for delete-volume'},
                   }}}}}})
-    def update(action: Literal['start', 'stop', 'restart', 'change-image', 'delete-volume', 'issue', 'revoke', 'logout'], request: Request,
+    def update(action: Literal['start-vm', 'stop-vm', 'start', 'stop', 'restart', 'change-image', 'delete-volume', 'issue', 'revoke', 'logout'], request: Request,
                worker: Annotated[Worker, Depends(current_worker)], form: Annotated[dict[str, str], Depends(action_form)]):
         if not hmac.compare_digest(form.get('csrf', '').encode(), request.session['csrf'].encode()):
             raise HTTPException(403, 'Invalid CSRF token. Refresh the portal and try again.')
@@ -450,6 +454,8 @@ def create_app(settings=None, workloads=None):
             if managed_web:
                 from_thread.run(managed_web.revoke, request.session['sid'])
             request.session.clear()
+        elif action in ('start-vm', 'stop-vm'):
+            worker.power_vm(action == 'start-vm')
         elif action in ('start', 'stop'):
             worker.scale(action == 'start')
         elif action == 'restart':
@@ -458,7 +464,7 @@ def create_app(settings=None, workloads=None):
             worker.change_image(form.get('image', ''))
         elif action == 'delete-volume':
             if form.get('confirmation') != 'DELETE':
-                raise HTTPException(400, 'Confirm permanent deletion of the daemon volume.')
+                raise HTTPException(400, 'Confirm permanent deletion of the VM disk.')
             worker.delete_volume()
         elif action == 'issue':
             name = form.get('name', '').strip()
