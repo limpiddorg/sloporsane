@@ -512,7 +512,8 @@ class MobileUiTest {
     fun codexRemainingSitsOutsideTheModelButtonAndTappingItFocusesTheDraft() {
         val info = obj("provider" to "openai", "model" to "gpt-5", "reasoning" to "medium",
             "codex_remaining_percent" to 72, "reasoning_levels" to listOf("low", "medium", "high"))
-        showDiscussion(MobileState(Endpoints(), connected = true, info = info))
+        // Exercise the inline layout independently of the emulator's screen width.
+        showDiscussion(MobileState(Endpoints(), connected = true, info = info), Modifier.requiredWidth(420.dp))
         val remaining = compose.onNodeWithText("72%").assertIsDisplayed().assertHasNoClickAction()
         val model = compose.onNode(hasClickAction() and hasText("gpt-5") and hasText("Medium"))
         val label = remaining.getUnclippedBoundsInRoot()
