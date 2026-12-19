@@ -10,6 +10,7 @@ using Json = nlohmann::json;
 using Statement = SessionDatabase::Statement;
 constexpr auto CREATE = "create_subsession";
 constexpr auto SEND = "send_message_to_subsession";
+constexpr auto STOP = "stop_subsession";
 constexpr auto READ = "read_subsession";
 constexpr auto READ_ACTIVITY = "read_activity";
 constexpr std::size_t MAX_PARALLEL = 8;
@@ -216,6 +217,8 @@ std::vector<std::unique_ptr<Tool>> TurnSubsessions::tools() {
         {{"name", string}, {"message", string}}, {"name", "message"});
     add(SEND, "Send a follow-up to an idle subsession by id, including from earlier turns. Its reply arrives automatically.",
         {{"id", string}, {"message", string}}, {"id", "message"});
+    add(STOP, "Stop a running direct subsession and its descendants. Returns its id once stopped, without a separate reply. "
+        "Changes and history remain; you can send a follow-up later.", {{"id", string}}, {"id"});
     add(READ, "Read all parent requests and completed subsession replies with activity summaries, in order. "
         "Optionally limit to the last K messages. Each complete reply counts once.",
         {{"id", string}, {"last_messages", {{"type", "integer"}, {"minimum", 1}}}}, {"id"});
@@ -312,6 +315,7 @@ void TurnSubsessions::record(Child& child, AgentEvent event) {
             child.report.append(message);
         }
         if (event.isTerminal()) {
+            child.cancelled = event.type == AgentEventType::EXECUTION_CANCELLED;
             // Generation can still be cancelled. Publish the entire reply, its
             // activity details and the count together, only after completion.
             if (event.type == AgentEventType::EXECUTION_COMPLETED) {
@@ -402,6 +406,19 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
     }
     if (tool == READ) return readSubsession(*db, id, turn, args);
     if (tool == READ_ACTIVITY) return readActivity(*db, id, turn, args);
+    if (tool == STOP) {
+        const auto it = jobs.find(id);
+        if (it == jobs.end() || !it->second.child->timer.start)
+            throw std::logic_error("Subsession " + id + " is not running");
+        auto& job = it->second;
+        job.agent->cancel();
+        lock.unlock(); // The child and its descendants need the tree lock to journal their final events.
+        job.completion.get();
+        // A normal completion can win the race with cancel(). Leave its report for receive().
+        if (!job.child->cancelled) throw std::logic_error("Subsession " + id + " already finished");
+        jobs.erase(it);
+        return {id, Json{{"id", id}, {"status", "stopped"}}.dump()};
+    }
     std::vector<Message> previous;
     const auto message = args.at("message").get<std::string>();
     if (message.find_first_not_of(" \t\r\n") == std::string::npos) throw std::invalid_argument("Expected a message");

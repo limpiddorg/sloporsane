@@ -124,6 +124,8 @@ bool BashJob::ready() const {
 
 ToolResult BashJob::run(const BashArguments& params, const ToolContext& context, const std::filesystem::path& cwd, bool wait) {
     if (pending()) throw std::logic_error("Another shell command is still running");
+    stop = false;
+    jobId.clear();
     // Permissions have already been resolved on the Agent worker. Never move its
     // stack-bound ask callback or a reference to the current tool into the job.
     ToolContext process;
@@ -154,16 +156,41 @@ ToolResult BashJob::run(const BashArguments& params, const ToolContext& context,
         }
         if (!inputPending() || ready()) continue;
         jobId = std::to_string(start.time_since_epoch().count());
-        return {params.command, "Command still running (job " + jobId + "). Do not restart or poll it. "
-            "Continue only with independent local reads. To wait, end your response without tools; "
+        return {params.command, "Command still running. Job ID: " + jobId + ". Do not restart or poll it. "
+            "To stop it, call stop_background_job with {\"id\":\"" + jobId + "\"}. "
+            "Otherwise continue only with independent local reads. To wait, end your response without tools; "
             "the final output will be delivered automatically.", {{"background_job", jobId}}};
     }
     return result.get();
 }
 
+void BashJob::requestStop(const std::string& id) {
+    if (!pending() || id.empty() || id != jobId) throw std::invalid_argument("No matching background job in this turn");
+    if (ready()) throw std::logic_error("Job already finished. Its result will arrive automatically.");
+    stop = true;
+    // Drain process cleanup and mutation hooks. Only finish() consumes the outcome,
+    // including a normal exit that won the race with cancellation.
+    result.wait();
+}
+
 std::string BashJob::finish() {
     try { return result.get().output; }
+    catch (const core::Cancelled&) { return "Local command stopped. Its effects may be partial."; }
     catch (const std::exception& error) { return std::string("Command failed: ") + error.what(); }
+}
+
+ToolDefinition StopBackgroundJobTool::getDefinition() const {
+    return {"stop_background_job", "Stop this turn's background bash or wait command using the job ID from its provisional result. "
+        "Stops the local process group, not a remote operation. The final result arrives automatically.",
+        {{"type", "object"}, {"properties", {{"id", {{"type", "string"}, {"minLength", 1}}}}},
+         {"required", {"id"}}, {"additionalProperties", false}}};
+}
+
+ToolResult StopBackgroundJobTool::execute(const nlohmann::json& arguments, const ToolContext& context) const {
+    if (!context.bashJob) throw std::logic_error("No background job available");
+    const auto id = arguments.at("id").get<std::string>();
+    context.bashJob->requestStop(id);
+    return {id, "Job " + id + " is no longer running. Check its background result for the outcome."};
 }
 
 ToolResult BashTool::execute(const nlohmann::json& arguments, const ToolContext& context) const {
