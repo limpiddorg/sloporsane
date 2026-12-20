@@ -425,7 +425,8 @@ void Record::appendTo(json& result) const {
             const auto& parent = runs.at(index);
             if (parent.status != Status::DELETED) parents.push_back(parent.id);
         }
-        result["runs"].push_back({{"id", run.id}, {"runNumber", run.runNumber}, {"flowId", flow.id}, {"taskId", task.id}, {"agentId", run.agentId},
+        result["runs"].push_back({{"id", run.id}, {"runNumber", run.runNumber}, {"flowId", flow.id},
+            {"flowVersion", task.version}, {"taskId", task.id}, {"agentId", run.agentId},
             {"agentName", run.agentName}, {"sessionId", run.sessionId}, {"anchor", run.anchor}, {"parents", parents}, {"status", run.status},
             {"output", run.output}, {"unread", run.unread && notifies(run)}, {"canResume", actions[i].canResume},
             {"canDelete", actions[i].canDelete}});

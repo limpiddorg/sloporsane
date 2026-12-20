@@ -685,6 +685,14 @@ omitted from `session.listed` and `sessions.changed` catalogs across workspaces.
 Independent forks remain ordinary conversations in those catalogs.
 `anchor` is the recorded user message ID, also preserved in independent forks.
 
+Each flow's `version` starts at 1 and increases by one when `flow.save` changes
+its definition. Identical saves, pauses and notification-only edits do not
+advance it. Each task records that `version` at submission. Its runs expose the
+same value as `flowVersion`, including downstream jobs and resumed jobs after an
+edit. Display the current `vN` on the flow and `Flow vN` beside the job number.
+If an older daemon omits `flowVersion`, omit the job's version rather than using
+the current definition or the `flowRevision` refresh counter.
+
 Each run has a positive integer `runNumber` for display as `#N`. Numbering starts
 at 1 for each `(flowId, agentId)` and advances by one when a run is queued.
 Renaming an agent preserves its `id` and numbering across revisions. Resuming a
