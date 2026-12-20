@@ -1,4 +1,5 @@
 #include "session_history_view.hpp"
+#include <agent-runtime/conversation/messages/flow_result.hpp>
 #include <agent-runtime/conversation/messages/message_json.hpp>
 #include <agent-runtime/common/path_resolution.hpp>
 #include <algorithm>
@@ -117,6 +118,7 @@ void SessionHistoryView::update(const std::vector<Message>& history) {
         for (std::size_t part = 0; part < message.content.size(); ++part) {
             const auto& content = message.content[part];
             if (const auto* text = std::get_if<TextContent>(&content)) {
+                if (displayed && message.metadata && message.metadata->flowSuccess) continue;
                 if (message.role == MessageRole::ASSISTANT && text->text.find_first_not_of(" \r\n\t") != std::string::npos) {
                     if (!displayed) {
                         messages.emplace(message.id, visible.size());
@@ -379,8 +381,9 @@ nlohmann::json SessionHistoryView::record(const std::vector<Message>& history, s
         auto result = textMessage(message);
         if (entry.textPart) {
             result["textPart"] = *entry.textPart;
+            const auto verdict = message.metadata && message.metadata->flowSuccess ? FlowResult::parse(message) : std::nullopt;
             result["content"] = nlohmann::json::array({{
-                {"type", "text"}, {"text", std::get<TextContent>(message.content.at(*entry.textPart)).text}}});
+                {"type", "text"}, {"text", verdict ? verdict->output : std::get<TextContent>(message.content.at(*entry.textPart)).text}}});
         }
         return result;
     }

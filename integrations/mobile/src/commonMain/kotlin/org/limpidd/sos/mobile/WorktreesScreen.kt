@@ -60,13 +60,6 @@ private fun Record.age(): String {
     }
 }
 
-@Composable
-private fun DeleteButton(label: String, enabled: Boolean, click: () -> Unit) {
-    IconButton(onClick = click, enabled = enabled, modifier = Modifier.size(48.dp).clip(CompactShape)
-        .background(SlopModeColor.copy(alpha = .14f)).semantics { contentDescription = label },
-        colors = IconButtonDefaults.iconButtonColors(contentColor = SlopModeColor)) { TrashIcon() }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun WorktreesScreen(state: MobileState, controller: MobileController, home: () -> Unit) {

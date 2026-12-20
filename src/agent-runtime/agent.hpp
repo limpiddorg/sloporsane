@@ -31,7 +31,8 @@ public:
     std::vector<Message> getMessages() const;
     bool hasImages() const;
     void replaceConversation(Conversation replacement);
-    std::shared_future<void> run(std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now());
+    std::shared_future<void> run(std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(),
+        bool flowTurn = false);
     bool isRunning() const;
     void setEventHandler(AgentEventHandler handler);
     void setContextPreparation(ContextPreparation prepare);

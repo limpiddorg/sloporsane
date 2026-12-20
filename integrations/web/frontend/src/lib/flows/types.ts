@@ -38,6 +38,7 @@ export interface FlowRun {
   id: string;
   flowId: string;
   taskId: string;
+  runNumber?: number;
   agentId: string;
   agentName: string;
   sessionId: string;
@@ -47,6 +48,11 @@ export interface FlowRun {
   output: string;
   unread: boolean;
   canResume?: boolean;
+  canDelete?: boolean;
+}
+
+export function runNumberLabel(run: FlowRun) {
+  return `#${run.runNumber ?? run.taskId}`;
 }
 
 export interface FlowTask { id: string; flowId: string; request: string; status: string }

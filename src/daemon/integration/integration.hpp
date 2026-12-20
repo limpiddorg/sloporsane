@@ -288,7 +288,8 @@ private:
     void dispatchFlows(const std::string& workspace);
     asio::awaitable<void> launchFlowTurn();
     void finishFlowTurn(std::string error);
-    std::string flowRunId, flowWorkspace, flowText, flowPrompt;
+    std::string flowRunId, flowWorkspace, flowRequest, flowPrompt;
+    std::optional<FlowResult> flowResult;
     asio::awaitable<nlohmann::json> explainChanges(const IntegrationRequest& request);
     asio::awaitable<std::optional<CompactionResult>> generateCompaction(const SessionInfo& info, const std::string& requestId);
     SessionInfo makeSessionInfo(const IntegrationRequest& request);

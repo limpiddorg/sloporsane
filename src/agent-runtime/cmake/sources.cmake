@@ -47,6 +47,8 @@ set(AGENT_RUNTIME_SOURCES
     agent_event.cpp
     conversation/messages/message_json.hpp
     conversation/messages/message_json.cpp
+    conversation/messages/flow_result.hpp
+    conversation/messages/flow_result.cpp
     conversation/messages/implementation_plan.hpp
     conversation/messages/implementation_completion.hpp
     conversation/messages/implementation_plan.cpp

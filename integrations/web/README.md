@@ -134,7 +134,8 @@ state. Never enter real credentials in a fixture.
 
 ## Live workflows
 
-- In **Flows**, select a node to see its **Runs** and waiting results. **All Runs** and **Tasks** show the whole flow without clearing the selection. Open a run and choose **Triggers** to see which runs triggered it and which runs it triggered.
+- **Input** is selected by default in a flow. Select **Input** to see all tasks and show **Add task** again.
+- Select an agent to see its **Runs** and waiting results. **All Runs** and **Tasks** show the whole flow without clearing the selection. Open a run and choose **Triggers** to see which runs triggered it and which runs it triggered.
 - Open a failed run and send a message to continue with the same agent, history and workspace. The message field is available when the flow is not paused and no downstream agent has used or queued the failure. **Fork to chat** remains independent.
 - The three dots next to **Search conversations** offer **Filter by tag** and **Select**. Pick a suggestion or enter an existing tag with Space or Enter. All active tags must match. Select rows across both lists without opening them; the count includes selections hidden by search. Use the blue tag above the list to add tags without replacing existing ones, or the red trash icon to confirm permanent deletion. If an edit fails, only unfinished conversations remain selected.
 - Pull down at the top of Pinned or Conversations and release to refresh saved sessions. Returning to the app also checks for changes. The browser keeps the list in page memory and checks its version on refresh or reconnect. A fresh page or changed catalog loads the full metadata list so search and pins still cover every conversation.

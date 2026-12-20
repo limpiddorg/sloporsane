@@ -882,14 +882,16 @@ TEST(AgentTest, TargetedStopUsesTheReportedJobIdAndLeavesDiscussionRunning) {
     EXPECT_EQ(fake->calls, 5);
 }
 
-TEST(AgentTest, CancellingAfterYieldDrainsTheProcessBeforeTheTerminalEvent) {
+void checkBackgroundCleanup(bool flowTurn) {
     ToolRegistry tools;
     tools.add(std::make_unique<WaitTool>());
     auto provider = std::make_unique<FakeProvider>();
     provider->generateTools = [first = true](const auto&) mutable {
         if (std::exchange(first, false)) return toolBatch("watch", {{"wait", {{"mainCommand", "test"},
             {"status", "Running tests"}, {"command", "sleep 10"}, {"timeout", 3000}}}});
-        return answer();
+        auto result = answer();
+        result["output"][0]["content"][0]["text"] = R"({"success":false,"output":"Blocked."})";
+        return result;
     };
     const auto cwd = std::filesystem::current_path();
     Agent agent(std::move(provider), "model", std::move(tools), {cwd, cwd, [](const auto&) {}});
@@ -905,18 +907,30 @@ TEST(AgentTest, CancellingAfterYieldDrainsTheProcessBeforeTheTerminalEvent) {
     agent.append({"initial", MessageRole::USER, {TextContent{"Run"}}});
     std::promise<void> waiting;
     agent.setEventHandler([&](auto event) {
-        if (event.type == AgentEventType::PROVIDER_MESSAGE_ARRIVED && event.messages.front().id == "resp_1") waiting.set_value();
+        if (event.type == AgentEventType::PROVIDER_MESSAGE_ARRIVED && event.messages.front().id == "resp_1") {
+            EXPECT_EQ(event.flowResult.has_value(), flowTurn);
+            if (event.flowResult) EXPECT_FALSE(event.flowResult->success);
+            waiting.set_value();
+        }
         if (event.isTerminal()) {
-            EXPECT_EQ(event.type, AgentEventType::EXECUTION_CANCELLED);
+            EXPECT_EQ(event.type, flowTurn ? AgentEventType::EXECUTION_COMPLETED : AgentEventType::EXECUTION_CANCELLED);
             EXPECT_TRUE(interrupted.load());
         }
     });
-    auto run = agent.run();
+    auto run = agent.run(std::chrono::steady_clock::now(), flowTurn);
     EXPECT_EQ(waiting.get_future().wait_for(2s), std::future_status::ready);
-    agent.cancel();
+    if (!flowTurn) agent.cancel();
     EXPECT_EQ(run.wait_for(1s), std::future_status::ready);
     run.get();
     EXPECT_TRUE(interrupted.load());
+}
+
+TEST(AgentTest, CancellingAfterYieldDrainsTheProcessBeforeTheTerminalEvent) {
+    checkBackgroundCleanup(false);
+}
+
+TEST(AgentTest, FailureVerdictDrainsBackgroundCommandWithoutCancellingFlow) {
+    checkBackgroundCleanup(true);
 }
 
 TEST(AgentTest, DynamicRegistryReplacementIsAtomicAndCannotShadowBuiltins) {

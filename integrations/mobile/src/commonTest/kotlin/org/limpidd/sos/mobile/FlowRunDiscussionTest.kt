@@ -13,6 +13,53 @@ class FlowRunDiscussionTest {
             runs = listOf(tests, tests.copy(id = "unrelated", sessionId = "other"), review, handoff, child)))
     private val work = textRecord("work", "user", "Deliver the fixture.")
     private val reply = textRecord("answer", "assistant", """{"success":false,"output":"Blocked."}""")
+    private val failure = mapOf("answer:0" to FlowResult("failure", "Blocked."))
+
+    private fun tagged(id: String, success: Any, text: String) = Record(textRecord(id, "assistant", text) +
+        obj("metadata" to obj("flow_success" to success)))
+
+    @Test
+    fun taggedResultsKeepTheirOwnMarkdownAndStatusAcrossResume() {
+        val running = state.copy(flowState = FlowState(runs = listOf(handoff.copy(status = "running", output = ""))))
+        val blocked = tagged("answer", false, "Blocked.")
+        val followUp = textRecord("followup", "user", "Try again.")
+        val retry = tagged("retry", true, "**Done.**")
+        val projection = TimelineProjection()
+        val messages = listOf(work, blocked, followUp)
+        assertEquals(failure, running.runDiscussion(projection.update(messages))?.results)
+        val expected = failure + ("retry:0" to FlowResult("success", "**Done.**"))
+        assertEquals(expected, running.runDiscussion(projection.update(messages + retry))?.results)
+        assertEquals(expected, state.runDiscussion(project(messages + retry))?.results)
+        assertEquals(failure, running.runDiscussion(project(listOf(blocked)))?.results)
+        val fork = state.copy(session = obj("id" to "fork"))
+        assertEquals(failure, fork.runDiscussion(project(messages + retry))?.results)
+        assertNull(fork.runDiscussion(project(listOf(followUp, retry))))
+    }
+
+    @Test
+    fun runNumbersLabelEachAgentWithoutChangingTaskOrTriggerLinks() {
+        val snapshot = obj("flows" to emptyList<Record>(), "queues" to emptyList<Record>(),
+            "tasks" to listOf(obj("id" to "9", "request" to "Deliver the fixture.")),
+            "runs" to listOf(
+                obj("id" to "a", "taskId" to "8", "agentId" to "build", "agentName" to "Build", "runNumber" to 1),
+                obj("id" to "b", "taskId" to "9", "agentId" to "build", "agentName" to "Compile", "runNumber" to 2),
+                obj("id" to "c", "taskId" to "9", "agentId" to "review", "agentName" to "Review", "runNumber" to 1,
+                    "sessionId" to "s3", "parents" to listOf("b")))).flowState()
+        val discussion = assertNotNull(state.copy(flowState = snapshot).runDiscussion(emptyList()))
+        assertEquals("Review #1", discussion.source.label)
+        assertEquals("Compile #2", discussion.inputs.single().label)
+        assertEquals("Deliver the fixture.", discussion.request)
+        val index = FlowActivityIndex(snapshot, Flow())
+        assertEquals(listOf("Compile #2", "Build #1"), index.byAgent.getValue("build").map { it.label })
+        assertEquals(listOf("c", "b"), index.byTask.getValue("9").map { it.id })
+    }
+
+    @Test
+    fun olderDaemonsKeepTaskNumbersAsRunLabels() {
+        val snapshot = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(), "queues" to emptyList<Record>(),
+            "runs" to listOf(obj("agentName" to "Build", "taskId" to "9"))).flowState()
+        assertEquals("Build #9", snapshot.runs.single().label)
+    }
 
     @Test
     fun attachedRunUsesConsumedInputsInOrderAndInverseLinks() {
@@ -22,9 +69,9 @@ class FlowRunDiscussionTest {
         assertEquals("Deliver the fixture.", discussion.request)
         assertEquals(listOf(review, tests), discussion.inputs)
         assertEquals(listOf(child), discussion.outputs)
-        assertEquals("answer:0", discussion.resultKey)
+        assertEquals(failure, discussion.results)
         // The last page of a run can arrive without its anchor.
-        assertEquals("answer:0", state.runDiscussion(project(listOf(reply)))?.resultKey)
+        assertEquals(failure, state.runDiscussion(project(listOf(reply)))?.results)
     }
 
     @Test
@@ -37,10 +84,11 @@ class FlowRunDiscussionTest {
         val discussion = assertNotNull(resumed.runDiscussion(rows))
         assertEquals("work", discussion.source.anchor)
         assertEquals(listOf(review, tests), discussion.inputs)
-        assertEquals("retry:0", discussion.resultKey)
-        assertEquals("retry:0", resumed.runDiscussion(project(listOf(followUp, result)))?.resultKey)
-        assertNull(state.runDiscussion(project(listOf(work, reply, followUp)))?.resultKey)
-        assertNull(resumed.copy(session = obj("id" to "fork")).runDiscussion(rows)?.resultKey)
+        val success = mapOf("retry:0" to FlowResult("success", "Done."))
+        assertEquals(success, discussion.results)
+        assertEquals(success, resumed.runDiscussion(project(listOf(followUp, result)))?.results)
+        assertTrue(assertNotNull(state.runDiscussion(project(listOf(work, reply, followUp)))).results.isEmpty())
+        assertTrue(assertNotNull(resumed.copy(session = obj("id" to "fork")).runDiscussion(rows)).results.isEmpty())
     }
 
     @Test
@@ -53,9 +101,9 @@ class FlowRunDiscussionTest {
         assertFalse(complete.attached)
         assertEquals(listOf(review, tests), complete.inputs)
         assertTrue(complete.outputs.isEmpty())
-        assertEquals("answer:0", complete.resultKey)
+        assertEquals(failure, complete.results)
         val early = assertNotNull(fork.runDiscussion(project(listOf(work, followUp, reply))))
-        assertNull(early.resultKey)
+        assertTrue(early.results.isEmpty())
         assertNull(fork.runDiscussion(project(listOf(followUp, reply))))
         assertNull(state.copy(session = emptyRecord).runDiscussion(emptyList()))
     }
@@ -65,9 +113,11 @@ class FlowRunDiscussionTest {
         for (text in listOf("Malformed", """{"success":"false","output":"Blocked."}""",
             """{"success":true,"output":"Blocked."}""", """{"success":false,"output":"Other"}""")) {
             val rows = project(listOf(work, textRecord("answer", "assistant", text)))
-            assertNull(assertNotNull(state.runDiscussion(rows)).resultKey)
+            assertTrue(assertNotNull(state.runDiscussion(rows)).results.isEmpty())
         }
+        val malformed = tagged("answer", "false", reply.text())
+        assertTrue(assertNotNull(state.runDiscussion(project(listOf(work, malformed)))).results.isEmpty())
         val failed = state.copy(flowState = FlowState(runs = listOf(handoff.copy(status = "error"))))
-        assertNull(assertNotNull(failed.runDiscussion(project(listOf(work, reply)))).resultKey)
+        assertTrue(assertNotNull(failed.runDiscussion(project(listOf(work, reply)))).results.isEmpty())
     }
 }

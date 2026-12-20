@@ -408,7 +408,7 @@ class MobileDaemonTest {
         fun discussion() = controller.state.value.run { assertNotNull(runDiscussion(project(records))) }
         assertTrue(discussion().attached)
         assertEquals(result.parents, discussion().inputs.map { it.id })
-        assertNotNull(discussion().resultKey)
+        assertEquals(FlowResult("failure", result.output), discussion().results.values.single())
         assertTrue(discussion().source.unread)
         controller.discussionVisible(true)
         snapshot { it.runs.none { run -> run.unread } }
@@ -417,8 +417,11 @@ class MobileDaemonTest {
         assertNull(controller.state.value.flowRun)
         assertTrue(controller.state.value.canCompose)
         assertFalse(discussion().attached)
-        assertNotNull(discussion().resultKey)
+        assertEquals(FlowResult("failure", result.output), discussion().results.values.single())
         assertEquals(3, controller.state.value.flowState.runs.size)
+        val listed = controller.ask("session.list").items("sessions").map { it.str("id") }
+        assertTrue(controller.state.value.sessionId in listed)
+        assertTrue(live.runs.none { it.sessionId in listed })
         // A dashboard on another connection sees the acknowledgement and can pause the same flow.
         daemonHttpClient().use { client ->
             val other = openWire(client, url, token)
@@ -434,5 +437,12 @@ class MobileDaemonTest {
                 }
             } finally { other.close(true) }
         }
+        assertTrue(result.canDelete)
+        controller.deleteFlowRun(result.id)
+        val remaining = snapshot { it.runs.none { run -> run.id == result.id } }
+        assertEquals(result.parents.toSet(), remaining.runs.map { it.id }.toSet())
+        controller.attach(result.sessionId)
+        assertNull(controller.state.value.flowRun)
+        assertTrue(controller.state.value.records.any { it.str("id") == result.anchor })
     }
 }

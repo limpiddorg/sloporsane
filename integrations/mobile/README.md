@@ -41,9 +41,10 @@ edit, pause or resume a flow and add tasks. Set each agent's mode in the editor:
 **Slop** (the default for new agents) can make changes subject to your permissions;
 **Sane** has read-only access. **Add task** lists the modes independently of the
 current chat. Parallel agents share a numbered stage in the mobile editor.
-**All Runs** shows the whole flow. Tap a node to open that agent's **Runs**
-and see waiting results in consumption order. **All Runs** and **Tasks** keep
-the node selected so **Runs** returns to it. In a run, **Triggers** opens both the
+The monitor opens on **All Runs** with **Input** selected. Only **Input** shows
+**Add task**. Tap **Input** to see tasks, or tap an agent to open its **Runs**
+and see waiting results in consumption order. The **All Runs** and **Tasks** tabs
+keep the agent selected so **Runs** returns to it. In a run, **Triggers** opens both the
 sessions that supplied its inputs and the sessions it triggered. **Fork to chat**
 starts an independent Discussion. If a failure has no downstream consumer or
 waiting trigger, open the run and send a message to resume the same agent in
@@ -66,7 +67,7 @@ masked key in a draft until **Save** succeeds. **Providers** distinguishes the
 selected provider from other connected accounts.
 
 Conversation titles slide 36 dp to make room for a signal. A coral waving hand means
-the daemon needs input, a turquoise buoy means work is in progress, and a yellow
+the daemon needs input, a buoy matching the title means work is in progress, and a yellow
 Admiralty anchor marks a completion while away. With reduced motion the icons
 stay on their first frame. Temporary chats keep their dashed bubble. During
 the deletion grace period a Mist Blue sailboat counts down and sinks over the

@@ -4,11 +4,12 @@
   import ModeGlyph from '../ModeGlyph.svelte';
   import Notice from '../Notice.svelte';
   import Icon from '../ui/Icon.svelte';
+  import IconMenu from '../ui/IconMenu.svelte';
   import LoadingBuoy from '../ui/LoadingBuoy.svelte';
   import AgentIcon from './AgentIcon.svelte';
   import FlowEditor from './FlowEditor.svelte';
   import FlowGraph from './FlowGraph.svelte';
-  import type { Flow, FlowRun, FlowState } from './types';
+  import { runNumberLabel, type Flow, type FlowRun, type FlowState } from './types';
 
   let { state: live, flowId, onRequest, onOpenRun, onSelect, onMenu, error }: {
     state: FlowState; flowId: string; error: string;
@@ -19,6 +20,7 @@
   let editing = $state(false), adding = $state(false);
   let view = $state<'all' | 'runs' | 'tasks'>('all');
   let agentId = $state(''), request = $state(''), busy = $state(false);
+  let deleteId = $state('');
   const flow = $derived(live.flows.find(item => item.id === flowId));
   const agents = $derived(new Map(flow?.stages.flat().map(agent => [agent.id, agent])));
   const selected = $derived(agents.get(agentId));
@@ -42,6 +44,7 @@
   });
   const requests = $derived(new Map(tasks.map(task => [task.id, task.request])));
   const byId = $derived(new Map(runs.map(run => [run.id, run])));
+  const deleting = $derived(byId.get(deleteId));
   const links = $derived.by(() => {
     const children = new Map<string, FlowRun[]>(), byTask = new Map<string, FlowRun[]>();
     function add(index: Map<string, FlowRun[]>, id: string, run: FlowRun) {
@@ -56,12 +59,15 @@
     return { children, byTask };
   });
 
-  $effect.pre(() => { flowId; editing = adding = false; agentId = request = ''; view = 'all'; });
+  $effect.pre(() => { flowId; editing = adding = false; agentId = request = deleteId = ''; view = 'all'; });
+  $effect.pre(() => { if (deleteId && !deleting?.canDelete) deleteId = ''; });
 
   function selectAgent(id: string) { agentId = id; view = 'runs'; }
+  function selectInput() { agentId = ''; view = 'tasks'; }
   function label(value: string) { return value.charAt(0).toUpperCase() + value.slice(1); }
   function taskLabel(id: string) { return `#${id} ${requests.get(id) ?? ''}`; }
-  function runLabel(run: FlowRun) { return `${run.agentName} · ${taskLabel(run.taskId)} · ${label(run.status)}`; }
+  function runSummary(run: FlowRun) { return `${runNumberLabel(run)} ${requests.get(run.taskId) ?? ''}`; }
+  function runLabel(run: FlowRun) { return `${run.agentName} · ${runSummary(run)} · ${label(run.status)}`; }
 
   async function send(type: string, fields: Record<string, unknown>) {
     if (busy) return false;
@@ -104,7 +110,7 @@
         {#if task || item.status === 'running' || item.status === 'queued'}{@render signal(item.status)}
         {:else if agent}<AgentIcon icon={agent.icon} color={agent.color} />{/if}
         <span class="clip">{item.agentName}</span>
-        {#if !task}<span class="secondary clip">#{item.taskId}</span>{/if}
+        <span class="secondary clip">{runNumberLabel(item)}</span>
         {#if item.status === 'failure' || item.status === 'error'}<span class="failure">{label(item.status)}</span>{/if}
       </Button>
     {:else}<span class="secondary">–</span>{/each}
@@ -113,7 +119,7 @@
 
 {#key flowId}
   <section class="flow-panel" aria-label="Flow">
-    {#if error && !adding}<Notice title={error} tone="error" />{/if}
+    {#if error && !adding && !deleting}<Notice title={error} tone="error" />{/if}
     {#if !flowId || (flow && editing)}
       <FlowEditor flow={flow ?? null} agentId={selected?.id} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
     {:else if flow}
@@ -130,15 +136,17 @@
           <Icon name={flow.paused ? 'play' : 'pause'} />
         </Button>
         <Button disabled={busy} onclick={() => editing = true}><Icon name="pencil" size="sm" />Edit flow</Button>
-        <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
+        {#if !selected}
+          <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
+        {/if}
       </header>
       <div class="activity">
-        <FlowGraph {flow} {runs} selected={selected?.id ?? ''} onSelect={selectAgent} />
+        <FlowGraph {flow} {runs} selected={selected?.id ?? ''} onInput={selectInput} onSelect={selectAgent} />
         {#each alerts as run (run.id)}
           <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} onclick={() => run.sessionId ? onOpenRun(run) : send('flow.read', { runId: run.id })}>
             <span style:color={run.status === 'success' ? 'var(--color-skill)' : 'var(--color-tool)'}><Icon name="bell" /></span>
             <span class="clip">{run.agentName}</span><strong class:failure={run.status !== 'success'}>{label(run.status)}</strong>
-            <span class="clip sub">{taskLabel(run.taskId)}</span><Icon name="chevronRight" />
+            <span class="clip sub">{runSummary(run)}</span><Icon name="chevronRight" />
           </Button>
         {/each}
         <div class="views" role="group" aria-label="Flow activity">
@@ -178,7 +186,7 @@
                   <div class="fifo">
                     {#each ids as id (id)}
                       {@const run = byId.get(id)}
-                      {#if run}<Button variant="ghost" title={runLabel(run)} aria-label={runLabel(run)} disabled={!run.sessionId} onclick={() => onOpenRun(run)}>#{run.taskId}</Button>{/if}
+                      {#if run}<Button variant="ghost" title={runLabel(run)} aria-label={runLabel(run)} disabled={!run.sessionId} onclick={() => onOpenRun(run)}>{runNumberLabel(run)}</Button>{/if}
                     {/each}
                   </div>
                 </div>
@@ -195,16 +203,33 @@
                     {#if run.status === 'failure' || run.status === 'error'}<strong class="failure">{label(run.status)}</strong>
                     {:else if run.status === 'queued'}<span class="sub">Queued</span>{/if}
                   </span>
-                  <span class="clip sub">{taskLabel(run.taskId)}</span>
+                  <span class="clip sub">{runSummary(run)}</span>
                 </span>
               </Button>
               {@render related('Triggered', links.children.get(run.id) ?? [])}
+              <div class="run-actions">
+                <IconMenu class="more-run" label={`More actions: ${runLabel(run)}`} title="Run actions" align="end"
+                  disabled={busy || !run.canDelete} items={[
+                    { label: 'Delete run', icon: 'trash', danger: true, onselect: () => deleteId = run.id },
+                  ]}><Icon name="more" /></IconMenu>
+              </div>
             </div>
             {#if !run.sessionId && run.output}<Notice tone="error" title={run.output} />{/if}
           {:else}<p class="empty-list">No runs yet.</p>{/each}
         {/if}
       </div>
-      {#if adding}
+      {#if deleting?.canDelete}
+        <FeatureDialog title="Delete run?" {busy} showClose={false} onclose={() => deleteId = ''}>
+          <p>{runLabel(deleting)}</p>
+          <p class="secondary">This removes the run and its waiting results from the flow. The task and conversation history are kept.</p>
+          {#if error}<Notice title={error} tone="error" />{/if}
+          {#snippet actions()}
+            <Button disabled={busy} onclick={() => deleteId = ''}>Cancel</Button>
+            <button type="button" class="icon-control trash" aria-label="Delete run" title="Delete run" disabled={busy}
+              onclick={() => send('flow.delete', { runId: deleteId })}><Icon name="trash" /></button>
+          {/snippet}
+        </FeatureDialog>
+      {:else if adding}
         <FeatureDialog title="Add task" {busy} onclose={() => { adding = false; request = ''; }}>
           <form id="flow-task" onsubmit={event => { event.preventDefault(); void submit(); }}>
             <label>What needs to be done?<textarea bind:value={request} disabled={busy} rows="4" required></textarea></label>
@@ -246,7 +271,9 @@
   .views :global([aria-pressed='true']) { background: var(--color-selected); }
   .views :global(.control) { white-space: nowrap; }
   .count { margin-left: auto; flex: none; }
-  .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
+  .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) var(--control-height); gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
+  .trash { color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
+  .trash:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
   .row.tasks { grid-template-columns: minmax(0, 1fr) minmax(0, .4fr) minmax(0, 1.25fr); }
   .heading { padding-block: var(--space-3); }
   .heading span:first-child { padding-left: var(--space-3); }
@@ -270,9 +297,9 @@
     h1 { font-size: var(--text-conversation); }
     header :global(.control), .views :global(.control) { padding-inline: var(--space-2); gap: var(--space-2); }
     .activity { margin-top: var(--space-2); padding-inline: var(--space-4); }
-    .row, .row.tasks { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-block: var(--space-3); }
-    .row.tasks { grid-template-columns: minmax(0, 1fr) auto; }
-    .row.tasks .related, .fifo { grid-column: 1 / -1; }
+    .row, .row.tasks { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); padding-block: var(--space-3); }
+    .run-actions { grid-area: 1 / 2; }
+    .related, .fifo { grid-column: 1 / -1; }
     .heading, .related.empty { display: none; }
     .related { padding-left: var(--space-3); }
     .relation { display: block; min-width: 4.75rem; }
