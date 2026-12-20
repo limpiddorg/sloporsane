@@ -1548,6 +1548,72 @@ void SessionTest::exerciseFailedFlowResume(bool removeWorktree) {
     EXPECT_EQ(registry.load(conversationId)->lastUserMessage(), "Use the existing target");
 }
 
+TEST_F(SessionTest, FlowExecutionErrorsAllowLiteralAndQuickResumeInTheOriginalSession) {
+    const std::string followUp = "  /literal\nThe problem is fixed. Continue.  ";
+    std::promise<void> release;
+    provider->respond = [&, ready = release.get_future().share()](const json& input, std::size_t call) {
+        EXPECT_TRUE(input.dump().contains("Verify the build"));
+        EXPECT_TRUE(input.dump().contains("Initial task"));
+        if (call == 2) EXPECT_EQ(input.back().at("content"), followUp);
+        if (call <= 2) throw std::runtime_error("Provider failed");
+        EXPECT_EQ(input.back().at("content"), "Resume");
+        EXPECT_TRUE(input.dump().contains("The problem is fixed."));
+        EXPECT_EQ(ready.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        return reply("fixed", R"({"success":true,"output":"Done"})");
+    };
+    std::string sessionId;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        const auto run = co_await runBuildFlow(client, directory.string(), "Verify the build");
+        EXPECT_EQ(run.at("status"), "error");
+        EXPECT_EQ(run.at("canResume"), true);
+        sessionId = run.at("sessionId");
+        co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
+        const auto attached = co_await discussionEvent(client, "session.attached");
+        EXPECT_EQ(attached.at("messages").back().at("turn_outcome").at("error"), "Provider failed");
+        json resume{{"type", "flow.resume"}, {"requestId", "custom"}, {"runId", run.at("id")},
+            {"sessionId", sessionId}, {"text", followUp}};
+        co_await client.send(resume);
+        const auto accepted = co_await discussionEvent(client, "message.accepted");
+        EXPECT_EQ(accepted.at("session").at("id"), sessionId);
+        co_await discussionEvent(client, "execution.failed");
+        co_await client.send({{"type", "flow.list"}});
+        const auto failed = (co_await discussionEvent(client, "flow.state")).at("state").at("runs").at(0);
+        EXPECT_EQ(failed.at("status"), "error");
+        EXPECT_EQ(failed.at("canResume"), true);
+
+        resume.update({{"requestId", "quick"}, {"text", "Resume"}});
+        co_await client.send(resume);
+        EXPECT_EQ((co_await discussionEvent(client, "message.accepted")).at("requestId"), "quick");
+        co_await client.send({{"type", "flow.list"}});
+        const auto active = (co_await discussionEvent(client, "flow.state")).at("state").at("runs").at(0);
+        EXPECT_EQ(active.at("status"), "running");
+        EXPECT_EQ(active.at("canResume"), false);
+        resume["requestId"] = "duplicate";
+        co_await client.send(resume);
+        co_await discussionEvent(client, "request.failed");
+        release.set_value();
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "flow.list"}});
+        const auto state = (co_await discussionEvent(client, "flow.state")).at("state");
+        EXPECT_EQ(state.at("tasks").size(), 1u);
+        EXPECT_EQ(state.at("runs").size(), 1u);
+        const auto& done = state.at("runs").at(0);
+        for (auto key : {"id", "sessionId", "taskId", "anchor", "runNumber"}) EXPECT_EQ(done.at(key), run.at(key));
+        EXPECT_EQ(done.at("status"), "success");
+        EXPECT_EQ(done.at("canResume"), false);
+        EXPECT_EQ(done.at("output"), "Done");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(8), std::chrono::milliseconds(1000));
+    EXPECT_EQ(provider->inputs.size(), 3u);
+    SessionRegistry registry(directory / "sessions", factory());
+    const auto history = registry.load(sessionId)->getMessages();
+    EXPECT_EQ(std::ranges::count_if(history, [](const auto& m) { return m.turnOutcome.has_value(); }), 2);
+    std::vector<std::string> messages;
+    for (const auto& m : history)
+        if (m.role == MessageRole::USER) messages.push_back(std::get<TextContent>(m.content.front()).text);
+    EXPECT_EQ(messages, (std::vector<std::string>{"Initial task", followUp, "Resume"}));
+}
+
 TEST_F(SessionTest, LiveFlowForkCopiesOnlyCompleteBatchesWithoutManualApprovals) {
     SessionRegistry registry(directory / "sessions", factory());
     auto run = registry.create(info(), "Private flow instructions");

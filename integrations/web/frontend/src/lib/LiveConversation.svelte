@@ -20,8 +20,9 @@
   import type { Mode } from './protocol';
   import { runNumberLabel, type FlowRun } from './flows/types';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings, flowWork }: {
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings, flowWork, onresume }: {
     flowWork?: { run: FlowRun; inputs: FlowRun[]; request: string };
+    onresume?: () => void;
     child?: boolean;
     onread?: (turn: string, id: string) => void;
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
@@ -72,6 +73,7 @@
     let headed = false;
     let activeId = '';
     let turnId = '', group = 0;
+    let lastActivity: RecordMessage | undefined;
     let adjacent: ActivitySource[] | undefined;
     let reply: RecordMessage | undefined;
     const verdicts = new Map<RecordMessage, { success: boolean; output: string }>();
@@ -89,6 +91,7 @@
         info.objective_plan_turns?.some((turn: Payload) => turn.message_id === record.id);
       if (boundary) adjacent = undefined;
       if (activity && adjacent) { adjacent.push(source); return []; }
+      if (activity && !record.compaction && record.role !== 'system') lastActivity = record;
       const sources = [source];
       if (activity && !boundary) adjacent = sources;
       if (!activity && record.model_call) adjacent = undefined;
@@ -131,7 +134,7 @@
     if (flowWork && reply && matchesLegacyResult(reply, flowWork.run)) {
       verdicts.set(reply, { success: flowWork.run.status === 'success', output: flowWork.run.output });
     }
-    return { rows, activeId, mode, liveFooter, drawers, verdicts };
+    return { rows, lastActivity, activeId, mode, liveFooter, drawers, verdicts };
   });
 </script>
 
@@ -224,7 +227,12 @@
             {/if}
           </article>
         {/if}
-        {#if row.activity}<LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt} {...expansion} />{/if}
+        {#if row.activity}
+          {#if onresume && record === discussion.lastActivity}
+            <div class="resume-run"><Button disabled={readonly} onclick={onresume}>Resume</Button></div>
+          {/if}
+          <LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt} {...expansion} />
+        {/if}
         {#if !runSession && record.model_call && !row.bundled && record.role !== 'activity'}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}
           <Disclosure class={turn.updated ? 'live-objective updated' : 'live-objective'} title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
@@ -281,6 +289,7 @@
 </div>
 <style>
   .flow-turn.turn-has-mode { --activity-indent: calc(.95 * var(--text-conversation)); }
+  .resume-run { display: flex; justify-content: end; padding-block: var(--space-1); }
   .flow-turn :global(.mode-glyph) { width: .6em; height: .6em; vertical-align: .025em; }
   .conversation :global([data-workspace-preview]) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
   .conversation :global([data-workspace-preview] > svg) { width: var(--icon-sm); height: var(--icon-sm); vertical-align: -0.1em; margin-right: var(--space-2); stroke-width: var(--icon-stroke-width); }

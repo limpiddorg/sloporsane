@@ -125,6 +125,8 @@ internal fun DiscussionScreen(
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
     val run = state.flowRun
+    val resumeRun = state.resumableFlowRun
+    val resumeActivity = if (resumeRun?.status == "error") projected.lastVisibleActivityIndex() else -1
     val flow = remember(state.flowState, state.sessionId, projected) { state.runDiscussion(projected) }
     val subsessions = rememberSubsessions(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
@@ -310,6 +312,17 @@ internal fun DiscussionScreen(
                             }
                         }
                         is ActivityRow -> {
+                            if (index == resumeActivity && resumeRun != null) {
+                                val enabled = state.sessionReady && !state.restoring && !state.sendingChange &&
+                                    !state.uncertainSend && deadlineSeconds(state.sendDeadline) == 0
+                                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterEnd) {
+                                    ConnectionAction("Resume", enabled) {
+                                        controller.resumeFlow(resumeRun, quick = true)
+                                        focus.clearFocus()
+                                        if (state.latest) forceJump++
+                                    }
+                                }
+                            }
                             ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
                                 details = controller::activity, turnStart = turnStart)
                             if (index == rows.lastIndex && generating) ShellProgress(state.liveShells, row.mode)
@@ -410,10 +423,10 @@ internal fun DiscussionScreen(
                     }
                 }
                 else if (run != null) {
-                    val resume = run.canResume && !state.busy && state.question.isEmpty() && state.permission.isEmpty()
+                    val resume = resumeRun != null
                     val queue = state.flowQueueActive
                     val draft = currentDraft()
-                    if (!resume) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         ReplyWatchAnchor(state, controller, animateWaves, Modifier.padding(start = 6.dp))
                         FlowRunStatus(run, state) { showStop = true }
                     }

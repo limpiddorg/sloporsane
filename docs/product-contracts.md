@@ -172,7 +172,13 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   an approval. Implement and BTW do not use in-turn steering or send withdrawal.
 - In a running agent's flow session, use the same Pending slot for literal text.
   The first verdict ends the run: restore any undelivered input as a draft
-  instead of starting another turn. Resuming an eligible failure stays explicit.
+  instead of starting another turn. Resuming a run always requires explicit input.
+- In the original flow session, offer the message field for a `failure` verdict
+  or technical `error` only when the daemon grants `canResume`. Keep the error
+  visible. For an eligible `error`, show one **Resume** action immediately above
+  the last displayed Activity, styled like subsession **Read**. With no Activity,
+  keep the message field alone. Both paths continue the same run and history;
+  prevent duplicate submissions and preserve the draft on rejection.
 - Prefer `wait` for anticipated slow builds, tests, installations and external
   operations. Use `bash` for quick commands. Both use Bash permissions. Without
   a native monitor for an external operation, use bounded polling with explicit

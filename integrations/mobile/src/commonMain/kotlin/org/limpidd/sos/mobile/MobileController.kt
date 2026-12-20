@@ -402,14 +402,16 @@ internal class MobileController(
     }
 
     // Unlike dashboard requests, a resume is acknowledged by message.accepted.
-    fun resumeFlow(run: FlowRun) = task {
-        val attached = s.flowRun ?: return@task
-        if (!attached.canResume || attached.id != run.id || attached.sessionId != run.sessionId ||
-            !s.sessionReady || s.restoring || s.busy || s.sendingChange || s.sendDeadline?.hasNotPassedNow() == true) return@task
-        val draft = s.draft
-        if (draft.text.isBlank() || draft.images.isNotEmpty()) return@task
-        sendTurn(draft, consumeDraft = true) { request ->
-            transmit(request, "flow.resume", arrayOf("runId" to run.id, "sessionId" to run.sessionId, "text" to draft.text))
+    fun resumeFlow(run: FlowRun, quick: Boolean = false) = task {
+        val attached = s.resumableFlowRun ?: return@task
+        if (attached.id != run.id || attached.sessionId != run.sessionId ||
+            !s.sessionReady || s.restoring || s.sendingChange || s.sendDeadline?.hasNotPassedNow() == true) return@task
+        if (quick && (attached.status != "error" || s.uncertainSend)) return@task
+        // The shortcut never consumes a draft or restores its own label on rejection.
+        val draft = s.draft.takeUnless { quick }
+        if (draft != null && (draft.text.isBlank() || draft.images.isNotEmpty())) return@task
+        sendTurn(draft, consumeDraft = !quick) { request ->
+            transmit(request, "flow.resume", arrayOf("runId" to run.id, "sessionId" to run.sessionId, "text" to (draft?.text ?: "Resume")))
         }
     }
 

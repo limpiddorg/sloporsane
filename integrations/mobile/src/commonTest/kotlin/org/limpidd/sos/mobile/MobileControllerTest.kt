@@ -332,6 +332,7 @@ class MobileControllerTest {
             controller.submit()
             controller.resumeFlow(run.copy(id = "other"))
             controller.resumeFlow(run.copy(sessionId = "other"))
+            controller.resumeFlow(run, quick = true)
             runCurrent()
             wire.assertNoRequest()
             controller.resumeFlow(run)
@@ -361,6 +362,79 @@ class MobileControllerTest {
             assertFalse(assertNotNull(controller.state.value.flowRun).canResume)
             controller.editDraft("Old action")
             controller.resumeFlow(run)
+            runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun errorResumeSendsLiteralDraft() = runTest { resumeErroredJob(quick = false) }
+
+    @Test
+    fun errorResumeShortcutKeepsTheDraft() = runTest { resumeErroredJob(quick = true) }
+
+    private suspend fun TestScope.resumeErroredJob(quick: Boolean) {
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            fun snapshot(status: String, output: String) = Record(flowSnapshot + obj("runs" to listOf(
+                obj("id" to "run", "taskId" to "1", "sessionId" to "s1", "anchor" to "work", "status" to status,
+                    "output" to output, "canResume" to (status == "error")))))
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot("error", "Timed out"), "flowRevision" to 1)
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            val history = listOf(textRecord("work", "user", "Implement"),
+                obj("role" to "activity", "id" to "tools", "count" to 2, "content" to emptyList<Record>()))
+            wire.history(wire.take("session.attach"), session("s1"), history)
+            runCurrent()
+            wire.finishBtwList()
+            val run = assertNotNull(controller.state.value.resumableFlowRun)
+            val draft = Draft("  /new is literal\nTry again.  ", commands = false)
+            val text = if (quick) "Resume" else draft.text
+            controller.editDraft(draft.text, commands = false)
+            controller.resumeFlow(run, quick)
+            controller.resumeFlow(run, quick = true)
+            controller.resumeFlow(run)
+            runCurrent()
+            val send = wire.take("flow.resume")
+            assertEquals(obj("type" to "flow.resume", "requestId" to send.str("requestId"), "runId" to "run",
+                "sessionId" to "s1", "text" to text), send)
+            wire.assertNoRequest()
+            assertNull(controller.state.value.resumableFlowRun)
+            wire.reply(send, "request.failed", "error" to "Flow is paused")
+            runCurrent()
+            assertEquals(draft, controller.state.value.draft)
+            assertEquals("Flow is paused", controller.state.value.failure)
+            assertEquals(history, controller.state.value.records)
+            assertEquals(run, controller.state.value.resumableFlowRun)
+
+            controller.resumeFlow(run, quick)
+            runCurrent()
+            val retry = wire.take("flow.resume")
+            wire.reply(retry, "message.accepted", "session" to session("s1"))
+            val followUp = textRecord("followup", "user", text)
+            wire.emit("harness.message_arrived", "messages" to listOf(followUp))
+            wire.emit("sessions.changed", "flowRevision" to 2)
+            runCurrent()
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot("running", ""), "flowRevision" to 2)
+            runCurrent()
+            val running = controller.state.value
+            assertEquals(Work.RUNNING, running.work)
+            assertEquals(run.copy(status = "running", output = "", canResume = false), running.flowRun)
+            assertEquals(if (quick) draft else Draft(), running.draft)
+            assertEquals(history + followUp, running.records)
+
+            val reply = Record(textRecord("result", "assistant", "Done.") + obj("metadata" to obj("flow_success" to true)))
+            wire.reply(retry, "execution.completed", "messages" to listOf(reply))
+            wire.emit("sessions.changed", "flowRevision" to 3)
+            runCurrent()
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot("success", "Done."), "flowRevision" to 3)
+            runCurrent()
+            val done = controller.state.value
+            assertEquals(Work.IDLE, done.work)
+            assertEquals(run.copy(status = "success", output = "Done.", canResume = false), done.flowRun)
+            assertEquals(history + followUp + reply, done.records)
+            assertEquals(FlowResult("success", "Done."), done.runDiscussion(project(done.records))?.results?.get("result:0"))
+            controller.resumeFlow(run, quick)
             runCurrent()
             wire.assertNoRequest()
         }

@@ -19,6 +19,40 @@ class FlowRunDiscussionTest {
         obj("metadata" to obj("flow_success" to success)))
 
     @Test
+    fun resumeRequiresAnExplicitDaemonFlagOnTheIdleOriginalJob() {
+        val error = obj("id" to "handoff", "sessionId" to "s3", "anchor" to "work", "status" to "error")
+        fun attached(fields: Record) = state.copy(flowState = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(),
+            "queues" to emptyList<Record>(), "runs" to listOf(Record(error + fields))).flowState())
+        assertNull(attached(emptyRecord).resumableFlowRun)
+        assertNull(attached(obj("canResume" to false)).resumableFlowRun)
+        assertNull(attached(obj("canResume" to "true")).resumableFlowRun)
+        val eligible = attached(obj("canResume" to true))
+        assertEquals("handoff", eligible.resumableFlowRun?.id)
+        assertNull(eligible.copy(session = obj("id" to "fork")).resumableFlowRun)
+        assertNull(eligible.copy(work = Work.SENDING).resumableFlowRun)
+        assertNull(eligible.copy(question = obj("questionId" to "q")).resumableFlowRun)
+        assertNull(eligible.copy(permission = obj("permissionId" to "p")).resumableFlowRun)
+        for (status in listOf("running", "queued", "success")) {
+            assertNull(attached(obj("status" to status, "canResume" to true)).resumableFlowRun)
+        }
+    }
+
+    @Test
+    fun lastVisibleActivitySkipsEmptyPlaceholdersAndGroupsLiveSteps() {
+        val projection = TimelineProjection()
+        assertEquals(-1, projection.update(listOf(work)).lastVisibleActivityIndex())
+        val history = listOf(work, obj("role" to "activity", "id" to "saved", "count" to 1), reply)
+        val saved = projection.update(history)
+        assertEquals("saved", saved[saved.lastVisibleActivityIndex()].key)
+        val steps = obj("role" to "assistant", "id" to "steps", "content" to listOf(
+            obj("type" to "reasoning", "text" to "Check"), obj("type" to "tool_call", "callId" to "read")))
+        val rows = projection.update(history + steps + textRecord("followup", "user", "Try again."))
+        val last = assertIs<ActivityRow>(rows[rows.lastVisibleActivityIndex()])
+        assertEquals("steps/activity/0", last.key)
+        assertEquals(2, last.items.size)
+    }
+
+    @Test
     fun taggedResultsKeepTheirOwnMarkdownAndStatusAcrossResume() {
         val running = state.copy(flowState = FlowState(runs = listOf(handoff.copy(status = "running", output = ""))))
         val blocked = tagged("answer", false, "Blocked.")
