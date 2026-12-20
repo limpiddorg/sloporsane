@@ -45,10 +45,13 @@ internal fun FlowSignals(flows: List<Flow>, runs: List<FlowRun>) {
 
 @Composable
 private fun FlowHeader(flow: Flow?, back: () -> Unit, actions: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().padding(start = if (flow == null) 12.dp else 0.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        IconButton(onClick = back, modifier = Modifier.semantics { contentDescription = "Back" }) {
-            ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
+        if (flow != null) {
+            IconButton(onClick = back, modifier = Modifier.semantics { contentDescription = "Back" }) {
+                ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
+            }
         }
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(flow?.name ?: "Flows", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleLarge,

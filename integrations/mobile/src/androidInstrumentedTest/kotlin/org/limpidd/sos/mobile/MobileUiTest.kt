@@ -678,6 +678,34 @@ class MobileUiTest {
     }
 
     @Test
+    fun flowListHasNoBackButtonWhileLoadingEmptyOrInError() {
+        val ready = MobileState(Endpoints(), connected = true, agentFlows = true)
+        val state = mutableStateOf(ready.copy(flowOperation = "flow.list"))
+        val activity = compose.activity
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent { SosTheme { FlowsScreen(state.value, controller, "", {}) {} } }
+        }
+        fun assertList() {
+            compose.onNodeWithText("Flows").assertIsDisplayed().assertHasNoClickAction()
+            compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+        }
+        assertList()
+        compose.onNodeWithContentDescription("Loading flows…").assertIsDisplayed()
+        compose.onNodeWithText("New flow").assertIsNotEnabled()
+        compose.runOnIdle { state.value = ready.copy(flowError = "Could not load flows.") }
+        assertList()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+        compose.runOnIdle { state.value = ready }
+        assertList()
+        compose.onNodeWithText("No flows yet.").assertIsDisplayed()
+        compose.onNodeWithText("New flow").performClick()
+        compose.onNodeWithText("Save flow").assertIsDisplayed()
+        compose.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+        assertList()
+    }
+
+    @Test
     fun unreadJobAnchorsFollowTheJobThroughFlowsAndClearOnRead() {
         val build = FlowAgent(id = "a", name = "Build", notify = true, notifyFailure = true)
         val review = FlowAgent(id = "b", name = "Review")
@@ -702,6 +730,7 @@ class MobileUiTest {
         }
         val unread = hasContentDescription("Unread results")
         compose.onNodeWithText("Flows").assert(unread).performClick()
+        compose.onNodeWithContentDescription("Back").assertDoesNotExist()
         compose.onNodeWithText("Other").assert(!unread)
         compose.onNodeWithText("Delivery").assert(unread).performClick()
         val node = compose.onNodeWithContentDescription("1 running")
@@ -721,7 +750,9 @@ class MobileUiTest {
         failedJob.assert(!unread)
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Delivery").assert(!unread)
-        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+        compose.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("New flow").assertDoesNotExist()
         compose.onNodeWithText("Flows").assert(!unread)
     }
 
