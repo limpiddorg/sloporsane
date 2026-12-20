@@ -1684,12 +1684,6 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
     try {
         std::optional<Message> outcome;
         if (!update.journaled) outcome = session->record(event);
-        if (!flowRunId.empty() && event.type == AgentEventType::PROVIDER_MESSAGE_ARRIVED) {
-            flowText.clear();
-            for (const auto& message : event.messages) if (message.role == MessageRole::ASSISTANT)
-                for (const auto& part : message.content)
-                    if (const auto* text = std::get_if<TextContent>(&part)) flowText += text->text;
-        }
         if (queuedMessage && event.type == AgentEventType::HARNESS_MESSAGE_ARRIVED &&
                 std::ranges::any_of(event.messages, [](const auto& m) { return m.role == MessageRole::USER && m.id.starts_with("steer_"); })) {
             session->acknowledgeInput();
@@ -1716,6 +1710,13 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         }
         reply = {{"type", eventName(event.type)}, {"sessionId", session->getInfo().id},
             {"messages", event.messages}, {"error", event.error}};
+        if (!flowRunId.empty() && event.flowResult) {
+            // The journal retains the provider envelope for replay. Chat gets just the output.
+            flowResult = event.flowResult;
+            auto& content = reply.at("messages").at(0).at("content").get_ref<nlohmann::json::array_t&>();
+            std::erase_if(content, [](const auto& part) { return part.at("type") == "text"; });
+            content.push_back({{"type", "text"}, {"text", flowResult->output}});
+        }
         if (outcome) reply["messages"].push_back(*outcome);
         for (auto& message : reply["messages"]) for (auto& part : message["content"]) {
             if (part.value("type", "") != "tool_call") continue;

@@ -117,7 +117,7 @@ public:
 private:
     std::string configureTurnTools(ExecutionMode mode, ImplementationPhase phase);
     void runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId,
-        std::chrono::steady_clock::time_point graceUntil = {});
+        std::chrono::steady_clock::time_point graceUntil = {}, bool flowTurn = false);
     // The worker claims a revision exactly once. Until its event reaches the
     // session mailbox, neither recall nor replacement may succeed.
     struct DiscussionInput {

@@ -822,7 +822,8 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
             "The UI renders the submitted plan; keep the chat response concise and do not repeat it.";
     }
     // Keep parent outputs in model context, never in the human request used by AI Check.
-    if (!flowPrompt.empty()) message.providerText = std::move(flowPrompt);
+    const bool flowTurn = !flowPrompt.empty();
+    if (flowTurn) message.providerText = std::move(flowPrompt);
     else if (saneTurn) {
         message.providerText = message.providerText.value_or(text) +
             "\n\nSane discussion maintains a live Objective Plan alongside chat. Update it only when useful and fully ready to use, "
@@ -843,7 +844,7 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
     try {
         state.discussionAgent->append(message);
         appendSkillCalls(message.id, loadedSkills);
-        runAgent(startedAt, message.id, graceUntil);
+        runAgent(startedAt, message.id, graceUntil, flowTurn);
     } catch (...) {
         cancel();
         throw;
@@ -866,7 +867,7 @@ std::vector<Message> Session::subsessionHistory(const std::string& turn, const s
 }
 
 void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId,
-        std::chrono::steady_clock::time_point graceUntil) {
+        std::chrono::steady_clock::time_point graceUntil, bool flowTurn) {
     if (state.info.discussionId.empty()) {
         input = std::make_shared<DiscussionInput>();
         state.discussionAgent->setDiscussionInput([slot = input] {
@@ -904,7 +905,7 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
     executionReasoning = state.info.reasoning;
     prepareAutomaticCompaction();
     executionStartedAt = startedAt;
-    execution = state.discussionAgent->run(startedAt);
+    execution = state.discussionAgent->run(startedAt, flowTurn);
     executing = true;
 }
 

@@ -2,6 +2,7 @@
 #define SOS_AGENT_EVENT_HPP
 
 #include "conversation/messages/message.hpp"
+#include "conversation/messages/flow_result.hpp"
 #include "context_usage.hpp"
 #include "providers/generation_retry.hpp"
 #include <functional>
@@ -35,6 +36,7 @@ struct AgentEvent {
     std::size_t compactionAttempt = 0;
     std::string subsessionTurn;
     std::string slowCallId;
+    std::optional<FlowResult> flowResult;
 
     bool isTerminal() const;
 };

@@ -221,6 +221,7 @@ void SessionHistoryIndex::append(const Message& message, std::size_t source) {
         for (std::size_t part = 0; part < message.content.size(); ++part) {
             const auto& content = message.content[part];
             if (const auto* text = std::get_if<TextContent>(&content)) {
+                if (displayed && message.metadata && message.metadata->flowSuccess) continue;
                 if (message.role == MessageRole::ASSISTANT && text->text.find_first_not_of(" \r\n\t") != std::string::npos) {
                     insertRecord(value, message, source, Kind::MESSAGE, static_cast<std::int64_t>(part), !displayed);
                     displayed = true;

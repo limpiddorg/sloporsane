@@ -5,6 +5,7 @@
 void to_json(nlohmann::json& json, const GenerationMetadata& metadata) {
     json = {{"model", metadata.model}, {"reasoning", metadata.reasoning}, {"duration_ms", metadata.durationMs}};
     if (!metadata.explainChanges.empty()) json["explain_changes"] = metadata.explainChanges;
+    if (metadata.flowSuccess) json["flow_success"] = *metadata.flowSuccess;
 }
 
 void from_json(const nlohmann::json& json, GenerationMetadata& metadata) {
@@ -15,6 +16,8 @@ void from_json(const nlohmann::json& json, GenerationMetadata& metadata) {
         throw std::invalid_argument("Invalid generation duration");
     duration.get_to(metadata.durationMs);
     metadata.explainChanges = json.value("explain_changes", "");
+    metadata.flowSuccess.reset();
+    if (json.contains("flow_success")) metadata.flowSuccess = json.at("flow_success").get<bool>();
 }
 
 void ModelCallMetadata::accumulate(const ModelCallMetadata& call) {
