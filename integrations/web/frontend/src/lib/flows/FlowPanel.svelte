@@ -1,7 +1,6 @@
 <script lang="ts">
   import Button from '../Button.svelte';
   import FeatureDialog from '../FeatureDialog.svelte';
-  import ModeGlyph from '../ModeGlyph.svelte';
   import Notice from '../Notice.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconMenu from '../ui/IconMenu.svelte';
@@ -80,12 +79,13 @@
     if (saved && flowId === draft.id) { editing = false; agentId = ''; view = 'all'; }
     return saved;
   }
+  function closeTask() { adding = false; request = ''; }
   async function submit() {
     const id = flowId;
     if (!request.trim()) return;
     const submitted = await send('flow.submit', { flowId, request: request.trim() });
     if (!submitted || flowId !== id) return;
-    request = ''; adding = false; agentId = ''; view = flow?.paused ? 'tasks' : 'all';
+    closeTask(); agentId = ''; view = flow?.paused ? 'tasks' : 'all';
   }
 </script>
 
@@ -230,18 +230,15 @@
           {/snippet}
         </FeatureDialog>
       {:else if adding}
-        <FeatureDialog title="Add task" {busy} onclose={() => { adding = false; request = ''; }}>
+        <FeatureDialog title="Add task" {busy} showClose={false} onclose={closeTask}>
           <form id="flow-task" onsubmit={event => { event.preventDefault(); void submit(); }}>
             <label>What needs to be done?<textarea bind:value={request} disabled={busy} rows="4" required></textarea></label>
-            <div class="agent-modes">
-              {#each flow.stages.flat() as agent (agent.id)}
-                <p><span aria-hidden="true"><ModeGlyph mode={agent.mode} /></span>{agent.name} · {label(agent.mode)}</p>
-              {/each}
-            </div>
-            <p class="secondary">Sane agents have read-only access. Slop agents can make changes, subject to your permissions.</p>
           </form>
           {#if error}<Notice title={error} tone="error" />{/if}
-          {#snippet actions()}<Button variant="primary" type="submit" form="flow-task" loading={busy} disabled={!request.trim()}>Add task</Button>{/snippet}
+          {#snippet actions()}
+            <Button disabled={busy} onclick={closeTask}>Cancel</Button>
+            <Button variant="primary" type="submit" form="flow-task" loading={busy} disabled={!request.trim()}>Add task</Button>
+          {/snippet}
         </FeatureDialog>
       {/if}
     {:else}
@@ -290,8 +287,6 @@
   .fifo :global(button) { flex: none; color: var(--color-text-secondary); padding-inline: var(--space-3); }
   .fifo :global(button:first-child) { background: color-mix(in srgb, var(--color-info) 10%, transparent); color: var(--color-info); }
   textarea { resize: vertical; }
-  #flow-task { display: grid; gap: var(--space-3); }
-  .agent-modes { font-size: var(--text-control); }
   @media (max-width: 700px) { .menu { display: inline-flex; } }
   @container workspace (max-width: 680px) {
     header { padding: var(--space-3) var(--space-4); gap: var(--space-2); }

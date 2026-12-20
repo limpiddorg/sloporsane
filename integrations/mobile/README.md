@@ -39,8 +39,7 @@ profiles are not synchronized through the daemon.
 On a daemon advertising `agent_flows`, open **Flows** in the drawer to create,
 edit, pause or resume a flow and add tasks. Set each agent's mode in the editor:
 **Slop** (the default for new agents) can make changes subject to your permissions;
-**Sane** has read-only access. **Add task** lists the modes independently of the
-current chat. Tap an agent to edit its settings. **Add agent** creates a
+**Sane** has read-only access. Tap an agent to edit its settings. **Add agent** creates a
 disconnected agent. Tap **Success** or **Failure**, then a highlighted input
 to toggle a connection. The graph rearranges after the second tap. A loop
 starts a fresh run each time it matches, without a limit. **Pause flow** holds

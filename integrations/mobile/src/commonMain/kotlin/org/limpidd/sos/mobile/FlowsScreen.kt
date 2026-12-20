@@ -144,13 +144,6 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             AlertDialog(onDismissRequest = { if (!busy) adding = false }, title = { Text("Add task") }, text = {
                 Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Field("What needs to be done?", request, { request = it }, lines = 4, enabled = !state.updatingFlow)
-                    for (agent in flow.stages.flatten()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ModeGlyph(agent.mode)
-                            Text("${agent.name} · ${agent.mode.replaceFirstChar { it.uppercase() }}", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    Muted("Sane agents have read-only access. Slop agents can make changes, subject to your permissions.")
                     state.flowError?.let { Failure(it) }
                 }
             }, dismissButton = { TextButton(onClick = ::back, enabled = !busy) { Text("Cancel") } }, confirmButton = {
