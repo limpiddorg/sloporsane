@@ -56,7 +56,7 @@ void Integration::dispatchFlows(const std::string& workspace) {
             target->session = registry.create(std::move(info), launch.instructions);
             target->flowRunId = launch.runId;
             target->flowWorkspace = workspace;
-            target->flowText = std::move(launch.request);
+            target->flowRequest = std::move(launch.request);
             target->flowPrompt = std::move(launch.prompt);
             store.start(launch.runId, target->session->getInfo().id);
             registry.retainExecution(target);
@@ -74,7 +74,7 @@ asio::awaitable<void> Integration::launchFlowTurn() {
     IntegrationRequest request;
     request.type = "message.send";
     request.requestId = "flow_" + flowRunId;
-    request.text = std::exchange(flowText, {});
+    request.text = std::exchange(flowRequest, {});
     request.model.clear();
     request.queuedRoot = flowWorkspace;
     request.interpretCommands = false;
@@ -91,14 +91,12 @@ void Integration::finishFlowTurn(std::string error) {
     const auto runId = std::exchange(flowRunId, {});
     std::optional<bool> verdict;
     if (error.empty()) {
-        const auto result = nlohmann::json::parse(flowText, nullptr, false);
-        if (result.contains("success") && result.at("success").is_boolean() && result.contains("output") &&
-                result.at("output").is_string() && result.at("output").get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
-            verdict = result.at("success").get<bool>();
-            error = result.at("output").get<std::string>();
+        if (flowResult) {
+            verdict = flowResult->success;
+            error = std::move(flowResult->output);
         } else error = "The agent did not return a boolean success and a non-empty output.";
     }
-    flowText.clear();
+    flowResult.reset();
     try {
         registry.flows().finish(runId, verdict, error);
         if (!closing) dispatchFlows(flowWorkspace);

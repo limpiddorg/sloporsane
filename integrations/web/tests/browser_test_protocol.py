@@ -2773,6 +2773,44 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(label).to_have_count(0)
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
+    async def test_flow_verdicts_render_live_and_survive_resuming_and_history_refresh(self):
+        session = self.session['id']
+        task = dict(id='1', request='Review changes')
+        run = dict(id='run', agentName='Reviewer', taskId='1', sessionId=session, anchor='work',
+                   parents=[], status='running', output='')
+        state = dict(flows=[], tasks=[task], runs=[run], queues=[])
+
+        def message(key, role, text, **metadata):
+            return dict(id=key, role=role, metadata=metadata, content=[dict(type='text', text=text)])
+
+        records = [message('work', 'user', task['request']),
+                   message('failed', 'assistant', 'Need **context**', flow_success=False),
+                   message('resume', 'user', 'Try again'),
+                   message('progress', 'assistant', 'Checking', flow_success='false'),
+                   message('passed', 'assistant', 'Looks **good**', flow_success=True)]
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state))
+        await self.emit(dict(type='harness.message_arrived', sessionId=session, messages=records[:1]))
+        await self.emit(dict(type='provider.message_arrived', sessionId=session, messages=records[1:2]))
+        failed = self.page.locator('[data-message-id="failed"]')
+        await expect(failed.locator('strong.failure')).to_have_text('Failure')
+        await expect(failed.locator('p strong')).to_have_text('context')
+        await self.emit(dict(type='harness.message_arrived', sessionId=session, messages=records[2:3]))
+        await self.emit(dict(type='provider.message_arrived', sessionId=session, messages=records[3:]))
+        passed = self.page.locator('[data-message-id="passed"]')
+        await expect(passed.get_by_text('Success', exact=True)).to_be_visible()
+        await expect(passed.locator('p strong')).to_have_text('good')
+        await expect(self.page.locator('[data-message-id="progress"]')).not_to_contain_text(re.compile('Success|Failure'))
+        await expect(failed.locator('strong.failure')).to_have_text('Failure')
+
+        run.update(status='success', output='Looks **good**')
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        self.history_records = [*records[:-1], dict(records[-1], textPart=0)]
+        await self.emit(dict(type='execution.completed'))
+        await expect(passed).to_have_attribute('data-text-part', '0')
+        await expect(failed.locator('strong.failure')).to_have_text('Failure')
+        await expect(failed.locator('p strong')).to_have_text('context')
+        await expect(passed.get_by_text('Success', exact=True)).to_be_visible()
+
     async def test_resume_failed_run_keeps_anchor_and_never_treats_fork_chat_as_a_result(self):
         session = self.session['id']
         task = dict(id='1', request='Review changes')
@@ -2827,12 +2865,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fork['anchor'], 'work')
         run.update(canResume=True, status='failure', output='Need context')
         await self.emit(dict(type='flow.state', flowRevision=4, state=state))
-        records = self.history_records[:2] + [message('chat', 'user', 'Repeat'), dict(self.history_records[1], id='echo')]
+        records = self.history_records[:2] + [message('chat', 'user', 'Repeat'), dict(self.history_records[1], id='echo'),
+            dict(message('tagged', 'assistant', run['output']), metadata=dict(flow_success=False))]
         await self.send_history(fork['requestId'], dict(self.session, id='b' * 32), records)
         await expect(self.page.get_by_label('Discussion draft', exact=True)).to_be_visible()
         await expect(draft).to_have_count(0)
         await expect(self.page.locator('[data-message-id="failed"] strong.failure')).to_have_text('Failure')
         await expect(self.page.locator('[data-message-id="echo"] strong.failure')).to_have_count(0)
+        await expect(self.page.locator('[data-message-id="tagged"] strong.failure')).to_have_count(0)
 
     async def test_rejected_send_removes_preview_and_restores_draft(self):
         await self.emit({'type': 'execution.completed'})

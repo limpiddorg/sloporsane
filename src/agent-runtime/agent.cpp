@@ -592,7 +592,7 @@ bool Agent::isRunning() const {
     return running;
 }
 
-std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point startedAt) {
+std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point startedAt, bool flowTurn) {
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Agent is already running");
     if (conversation.getMessages().empty()) throw std::logic_error("Conversation is empty");
@@ -601,7 +601,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
     activeReasoning = reasoningEffort;
     cancellationRequested = false;
     try {
-        execution = std::async(std::launch::async, [this, startedAt, reasoningEffort = reasoningEffort]() mutable {
+        execution = std::async(std::launch::async, [this, startedAt, flowTurn, reasoningEffort = reasoningEffort]() mutable {
             const auto generationMetadata = [this, startedAt, &reasoningEffort] {
                 const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - startedAt).count();
@@ -759,7 +759,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         std::chrono::steady_clock::now() - modelStarted).count();
                     std::vector<ToolCallContent> calls;
                     std::string responseId;
-                    Message completedMessage;
+                    AgentEvent arrived{AgentEventType::PROVIDER_MESSAGE_ARRIVED};
                     {
                         std::lock_guard responseLock(mutex);
                         contextUsage.lastTurnUsedContext = provider->getUsedContext(response);
@@ -772,16 +772,21 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         responseId = message.id;
                         for (const auto& content : message.content)
                             if (const auto* call = std::get_if<ToolCallContent>(&content)) calls.push_back(*call);
-                        waiting = calls.empty() && (shell.pending() || (subsessions && subsessions->pending()));
+                        if (flowTurn && calls.empty()) arrived.flowResult = FlowResult::parse(message);
+                        waiting = calls.empty() && !arrived.flowResult && (shell.pending() || (subsessions && subsessions->pending()));
                         if (calls.empty() && !waiting) {
                             finalMetadata = generationMetadata();
+                            if (arrived.flowResult) finalMetadata->flowSuccess = arrived.flowResult->success;
                             conversation.setLastGenerationMetadata(*finalMetadata);
                         }
-                        completedMessage = message;
+                        arrived.messages.push_back(message);
                     }
-                    notify({AgentEventType::PROVIDER_MESSAGE_ARRIVED, {std::move(completedMessage)}, {}});
+                    notify(std::move(arrived));
                     if (waiting) continue;
                     if (calls.empty()) {
+                        // A verdict closes the turn, not a pause for another generation.
+                        // Drain children outside the conversation lock; BashJob drains on scope exit.
+                        if (subsessions && subsessions->pending()) subsessions->stop();
                         // Don't auto-dispatch a queued turn while the user can still
                         // withdraw the original send and recover both drafts.
                         if (discussionPending && discussionPending()) waitForGrace();

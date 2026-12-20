@@ -22,6 +22,7 @@
 #include <gtest/gtest.h>
 #include <gtest/gtest-spi.h>
 #include <algorithm>
+#include <atomic>
 #include <fstream>
 #include <cstdlib>
 #include <thread>
@@ -107,6 +108,7 @@ struct ProviderState {
     std::function<json(const json&, std::size_t)> respond;
     bool fail = false;
     bool waitForCancellation = false;
+    std::atomic<bool> cancellationObserved = false;
     bool waitForSummaryCancellation = false;
     std::string responseText = "Hello";
     std::string model;
@@ -143,6 +145,7 @@ public:
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
             while ((!cancellationCheck || !cancellationCheck()) && std::chrono::steady_clock::now() < deadline)
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            state->cancellationObserved = cancellationRequested();
             core::checkCancellation(cancellationCheck);
             throw std::runtime_error("Test cancellation timeout");
         }
@@ -1092,14 +1095,75 @@ TEST_F(SessionTest, FlowInstructionsRemainPrivateAcrossResumeAndAreNotInheritedB
     EXPECT_EQ(json(run->getMessages()), json(history));
 }
 
-TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtraMessage) {
-    prepareImplementationRepository();
-    const auto launch = configurationDirectory.string(); // A plain directory outside the repository.
+asio::awaitable<json> runBuildFlow(ConnectionSocket& client, std::string launch, std::string instructions) {
     const json agent{{"id", "build"}, {"name", "Build"}, {"icon", "book"}, {"color", "blue"}, {"mode", "slop"},
-        {"instructions", "Create a worktree for this change"}, {"criterion", "Build passes"}, {"onSuccess", "Report"},
+        {"instructions", instructions}, {"criterion", "Build passes"}, {"onSuccess", "Report"},
         {"onFailure", "Report blockers"}, {"notify", true}, {"notifySuccess", true}, {"notifyFailure", true},
         {"scope", "task"}, {"policy", "all"}, {"minimum", 1}, {"rules", json::array()}};
     const json definition{{"id", ""}, {"name", "Build flow"}, {"paused", false}, {"stages", json::array({json::array({agent})})}};
+    co_await receiveEvent(client);
+    co_await client.send({{"type", "integration.configure"}, {"workspace", launch}, {"mode", "sane"}, {"kind", "web"}});
+    co_await receiveWebEvent(client);
+    co_await client.send({{"type", "flow.save"}, {"flow", definition}});
+    const auto saved = co_await receiveWebEvent(client);
+    co_await client.send({{"type", "flow.submit"}, {"flowId", saved.at("flowId")}, {"request", "Initial task"}});
+    auto run = (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
+    while (run.at("status") == "running") {
+        while ((co_await receiveEvent(client)).at("type") != "sessions.changed") {}
+        co_await client.send({{"type", "flow.list"}});
+        run = (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
+    }
+    co_return run;
+}
+
+TEST_F(SessionTest, FlowProgressWaitsForAReplyButFirstVerdictStopsRemainingSubsessions) {
+    auto check = std::make_shared<ProviderState>();
+    auto pending = std::make_shared<ProviderState>();
+    pending->waitForCancellation = true;
+    const std::vector states{provider, check, pending};
+    auto create = [&](const SessionInfo& selection) {
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(states.at(constructed++)), selection.model,
+            ToolRegistry{}, ToolContext{directory, directory});
+    };
+    std::promise<void> release;
+    check->respond = [ready = release.get_future().share()](const json&, std::size_t) {
+        EXPECT_EQ(ready.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        return reply("checked", "Build verified");
+    };
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) {
+            auto result = reply("start", "Delegating");
+            for (const auto* name : {"Check", "Audit"}) {
+                const json args{{"name", name}, {"message", "Inspect"}};
+                result["output"].push_back({{"type", "function_call"}, {"id", name}, {"call_id", name},
+                    {"name", "create_subsession"}, {"arguments", args.dump()}});
+            }
+            return result;
+        }
+        if (call == 2) {
+            release.set_value();
+            return reply("progress", "Waiting for verification");
+        }
+        if (call == 3) {
+            EXPECT_TRUE(input.back().at("content").get<std::string>().contains("Build verified"));
+            EXPECT_EQ(pending->entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+            return reply("verdict", R"({"success":true,"output":"Build passed"})");
+        }
+        return reply("replacement", R"({"success":false,"output":"Late result"})");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        const auto run = co_await runBuildFlow(client, directory.string(), "Verify the build");
+        EXPECT_EQ(run.at("status"), "success") << run.dump();
+        EXPECT_EQ(run.at("output"), "Build passed");
+        EXPECT_TRUE(pending->cancellationObserved.load());
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(6), std::chrono::milliseconds(1000), {}, {}, create);
+    EXPECT_EQ(provider->inputs.size(), 3u);
+}
+
+TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtraMessage) {
+    prepareImplementationRepository();
+    const auto launch = configurationDirectory.string(); // A plain directory outside the repository.
     provider->respond = [&](const json& input, std::size_t call) {
         if (call <= 2) {
             EXPECT_TRUE(input.dump().contains("use workspace to enter it before calling worktree"));
@@ -1109,30 +1173,29 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
                 json{{"action", "create"}, {"name", "flow-test"}}.dump();
             return result;
         }
-        if (call == 3) return reply("blocked", R"({"success":false,"output":"Missing detail"})");
+        if (call == 3) {
+            auto blocked = reply("blocked", R"({"success":false,)");
+            blocked["output"][0]["content"].push_back({{"type", "output_text"},
+                {"text", R"("output":"Missing detail"})"}, {"annotations", json::array()}});
+            return blocked;
+        }
         EXPECT_TRUE(input.dump().contains("Create a worktree for this change"));
         EXPECT_TRUE(input.dump().contains("Initial task"));
         EXPECT_TRUE(input.dump().contains("Missing detail"));
+        EXPECT_EQ(input.at(input.size() - 2).at("content").front().at("text"), R"({"success":false,)");
         EXPECT_EQ(input.back().at("content"), "Use the existing target");
         return reply("fixed", R"({"success":true,"output":"Done"})");
     };
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
-        co_await receiveEvent(client);
-        co_await client.send({{"type", "integration.configure"}, {"workspace", launch}, {"mode", "sane"}, {"kind", "web"}});
-        co_await receiveWebEvent(client);
-        co_await client.send({{"type", "flow.save"}, {"flow", definition}});
-        const auto saved = co_await receiveWebEvent(client);
-        co_await client.send({{"type", "flow.submit"}, {"flowId", saved.at("flowId")}, {"request", "Initial task"}});
-        auto run = (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
-        while (run.at("status") == "running") {
-            while ((co_await receiveEvent(client)).at("type") != "sessions.changed") {}
-            co_await client.send({{"type", "flow.list"}});
-            run = (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
-        }
+        const auto run = co_await runBuildFlow(client, launch, "Create a worktree for this change");
         EXPECT_EQ(run.at("canResume"), true) << run.dump();
         const auto sessionId = run.at("sessionId");
         co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
         const auto attached = co_await receiveWebEvent(client);
+        const auto& history = attached.at("messages");
+        EXPECT_EQ(std::count_if(history.begin(), history.end(), [](const auto& m) { return m.at("id") == "blocked"; }), 1);
+        EXPECT_EQ(history.back().at("metadata").at("flow_success"), false);
+        EXPECT_EQ(history.back().at("content").front().at("text"), "Missing detail");
         const auto workspace = attached.at("info").at("workspace").get<std::string>();
         EXPECT_EQ(fs::path(workspace).filename(), "flow-test");
         EXPECT_EQ(attached.at("info").at("configuration_workspace"), launch);
@@ -1147,7 +1210,15 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
         EXPECT_EQ(event.at("type"), "message.accepted") << event.dump();
         EXPECT_EQ(event.at("session").at("id"), sessionId);
         EXPECT_EQ(event.at("info").at("workspace"), workspace);
-        while ((co_await receiveWebEvent(client)).at("type") != "execution.completed") {}
+        bool sawVerdict = false;
+        while ((event = co_await receiveWebEvent(client)).at("type") != "execution.completed") {
+            if (event.at("type") != "provider.message_arrived") continue;
+            const auto& message = event.at("messages").front();
+            EXPECT_EQ(message.at("metadata").at("flow_success"), true);
+            EXPECT_EQ(message.at("content").front().at("text"), "Done");
+            sawVerdict = true;
+        }
+        EXPECT_TRUE(sawVerdict);
         co_await client.send({{"type", "flow.list"}});
         const auto runs = (co_await receiveWebEvent(client)).at("state").at("runs");
         EXPECT_EQ(runs.size(), 1);

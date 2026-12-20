@@ -668,7 +668,14 @@ The system context contains the role and result contract. The initial user
 message contains the human task. Only the model input includes each actual
 parent's verdict and untrusted output; AI Check uses the human task alone.
 The last model reply must be a JSON object with boolean `success` and nonblank
-string `output`. Invalid replies, cancellations and execution errors do not
+string `output`. The first valid tool-free verdict ends the flow turn, stopping
+outstanding subsessions and local background commands before routing the result.
+Progress replies without a verdict can still wait for pending work. Live and
+historical assistant messages expose `output` as the text and the boolean
+`metadata.flow_success` immediately, independently of `flow.state` refreshes.
+The provider envelope stays intact in the journal for replay. Older messages
+without the marker retain their original format.
+Invalid replies, cancellations and execution errors do not
 match even `finished`. State and outstanding queues are stored by the daemon
 in private `flows.json` beside the session directories. On restart interrupted
 runs become errors rather than replaying tools. A `session.fork` from the

@@ -34,8 +34,8 @@
     turnActions?: boolean; turnActionsEnabled?: boolean; onundo?: (id: string) => void; onfork?: (id: string) => void;
     retract?: { messageId: string; seconds: number; disabled: boolean; run: () => void };
   } = $props();
-  function isFlowResult(record: RecordMessage, run: FlowRun) {
-    if (record.role !== 'assistant' || !['success', 'failure'].includes(run.status)) return false;
+  function matchesLegacyResult(record: RecordMessage, run: FlowRun) {
+    if (record.metadata?.flow_success !== undefined || !['success', 'failure'].includes(run.status)) return false;
     try {
       const result = JSON.parse(textContent(record));
       return result?.success === (run.status === 'success') && result.output === run.output;
@@ -74,6 +74,7 @@
     let turnId = '', group = 0;
     let adjacent: ActivitySource[] | undefined;
     let reply: RecordMessage | undefined;
+    const verdicts = new Map<RecordMessage, { success: boolean; output: string }>();
     const rows = activityRows(records, bundleActivities).flatMap(row => {
       const { record } = row;
       const history = record.role === 'activity';
@@ -107,7 +108,12 @@
       // Only an attached run can continue past its anchor. Later fork turns are ordinary chat.
       if (flowWork && (runSession || turnId === flowWork.run.anchor)) {
         if (record.role === 'user') reply = undefined;
-        if (record.role === 'assistant' && message && !record.compaction && !record.recap) reply = record;
+        if (record.role === 'assistant' && message && !record.compaction && !record.recap) {
+          reply = record;
+          // Each resumed turn keeps its own verdict independently of the latest run state.
+          const success = record.metadata?.flow_success;
+          if (typeof success === 'boolean') verdicts.set(record, { success, output: textContent(record) });
+        }
       }
       const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
       const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
@@ -122,8 +128,10 @@
         turnId, mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
-    const verdict = flowWork && reply && isFlowResult(reply, flowWork.run) ? reply : undefined;
-    return { rows, activeId, mode, liveFooter, drawers, verdict };
+    if (flowWork && reply && matchesLegacyResult(reply, flowWork.run)) {
+      verdicts.set(reply, { success: flowWork.run.status === 'success', output: flowWork.run.output });
+    }
+    return { rows, activeId, mode, liveFooter, drawers, verdicts };
   });
 </script>
 
@@ -151,7 +159,7 @@
   {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${recordKey(row.record)}`)}
     {@const record = row.record}
     {@const work = flowWork && record.id === flowWork.run.anchor}
-    {@const verdict = record === discussion.verdict}
+    {@const verdict = discussion.verdicts.get(record)}
     {@const subsessions = discussion.drawers.get(row)}
     {@const active = generating && discussion.activeId === record.id}
     {@const expansion = { open: expandedActivities.has(row.activityKey), onchange: (open: boolean) => {
@@ -198,9 +206,9 @@
                     <p class="plain-message">{input.output}</p>
                   </div>
                 {/each}
-              {:else if flowWork && verdict}
-                {#if !row.assistant || row.heading} · {/if}<strong class:failure={flowWork.run.status === 'failure'}>{flowWork.run.status === 'success' ? 'Success' : 'Failure'}</strong>
-                <SafeContent html={renderMarkdown(flowWork.run.output, workspace)} />
+              {:else if verdict}
+                {#if !row.assistant || row.heading} · {/if}<strong class:failure={!verdict.success}>{verdict.success ? 'Success' : 'Failure'}</strong>
+                <SafeContent html={renderMarkdown(verdict.output, workspace)} />
               {:else if record.role === 'user'}
                 {@const text = textContent(record)}
                 {@const end = invokedPrefix(text, record.metadata?.invoked_skills)}
