@@ -605,8 +605,12 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - Change nothing before final consent. Recheck impacts and permissions in the
   daemon, reserve destinations against concurrent opens, stop and drain tasks,
   persist moves and notify attached clients. Reconfirm changed risks, never force
-  a locked target, and report partial failures. A manually removed workspace still
-  blocks resume without silent fallback.
+  a locked target, and report partial failures.
+- When reopening an ordinary conversation or flow job whose linked worktree was
+  removed outside SOS, return it to the same repository's Primary. Persist the
+  move and keep history and any available configuration source. Never retarget
+  running work or active Implement/review, or guess a destination for an unknown
+  repository, a missing plain folder or a missing subfolder of an existing checkout.
 - Implement uses `$XDG_DATA_HOME/sos/worktrees/`, separate from user workspaces.
   Baseline reproduces local state only on the SOS branch, without stash or user
   branch/index changes. Storage commits have no hooks/signing. Human validation

@@ -28,10 +28,18 @@ nlohmann::json Integration::handleFlow(const IntegrationRequest& request) {
         store.deleteRun(workspace, request.flowRunId);
     } else if (request.type == "flow.submit") {
         submitFlowTask(workspace, {flowId, {}, request.text}, providerConnection.selection());
+    } else if (request.type == "flow.trigger") {
+        registry.requireWorkspaceAvailable(workspace);
+        store.trigger(workspace, flowId, request.flowAgentId, request.flowRunIds, [&](const std::string& provider) {
+            if (providers) providers->requireAuth(provider);
+        });
+        dispatchFlows(workspace);
     } else if (request.type == "flow.pause") {
         store.pause(workspace, flowId, request.flowPaused);
         if (!request.flowPaused) dispatchFlows(workspace);
-    } else if (request.type != "flow.list") {
+    } else if (request.type == "flow.list") {
+        if (peer->isRemote() && request.flowPush) registry.flowPushes.subscribe(workspace, *request.flowPush);
+    } else {
         throw std::invalid_argument("Unknown flow request");
     }
     if (request.type != "flow.list" && request.type != "flow.submit") registry.publishFlows();
@@ -77,7 +85,8 @@ void Integration::dispatchFlows(const std::string& workspace) {
             // Use the ordinary detached mailbox, journal and permission checks. Each agent
             // gets a fresh permission manager, even when it consumes the same result.
             auto target = std::make_shared<Integration>(io, std::unique_ptr<MessageChannel>{}, registry,
-                titleGenerator, reasoningEffortsLoader, IntegrationHealthSettings{}, providers, summaryProvider, btwProvider, mcps);
+                titleGenerator, reasoningEffortsLoader, IntegrationHealthSettings{}, providers, summaryProvider, btwProvider, mcps,
+                std::filesystem::path{}, notifyReply);
             target->permissions->configure(workspace, launch.mode, true);
             target->providerConnection.restoreSelection(launch.selection);
             IntegrationRequest request;
@@ -96,7 +105,7 @@ void Integration::dispatchFlows(const std::string& workspace) {
                 target->close();
             });
         } catch (const std::exception& error) {
-            store.finish(launch.runId, std::nullopt, error.what());
+            recordFlowResult(workspace, launch.runId, std::nullopt, error.what());
         }
     }
 }
@@ -118,6 +127,12 @@ asio::awaitable<void> Integration::launchFlowTurn() {
     }
 }
 
+void Integration::recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict,
+                                   const std::string& output) {
+    if (!registry.flows().finish(runId, verdict, output)) return;
+    for (auto& push : registry.flowPushes.take(workspace)) notifyReply(std::move(push));
+}
+
 void Integration::finishFlowTurn(std::string error) {
     const auto runId = std::exchange(flowRunId, {});
     std::optional<bool> verdict;
@@ -129,7 +144,7 @@ void Integration::finishFlowTurn(std::string error) {
     }
     flowResult.reset();
     try {
-        registry.flows().finish(runId, verdict, error);
+        recordFlowResult(flowWorkspace, runId, verdict, error);
         if (!closing) dispatchFlows(flowWorkspace);
         registry.publishFlows();
     } catch (const std::exception& failure) {

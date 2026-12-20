@@ -4,31 +4,35 @@
   import FeatureDialog from '../FeatureDialog.svelte';
   import Choice from '../ui/Choice.svelte';
   import Icon from '../ui/Icon.svelte';
+  import IconMenu from '../ui/IconMenu.svelte';
   import PacePicker from '../ui/PacePicker.svelte';
+  import Select from '../ui/Select.svelte';
   import AgentIcon, { agentColors, agentIcons } from './AgentIcon.svelte';
   import FlowGraph from './FlowGraph.svelte';
-  import { changeType, connected, disconnect, newNode, toggleConnection, withInput } from './graph';
+  import TriggerTree from './TriggerTree.svelte';
+  import { disconnect, newNode, replacePolicy, toggleConnection, withInput } from './graph';
   import type { Flow, FlowRun } from './types';
 
-  let { flow, runs, agentId, onSave, onCancel }: {
-    flow: Flow | null; runs: FlowRun[]; agentId?: string; onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
+  let { flow, runs, agentId, triggers, onSave, onCancel }: {
+    flow: Flow | null; runs: FlowRun[]; agentId?: string; triggers: boolean; onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
   } = $props();
   const fields = [
     ['instructions', 'Instructions'], ['criterion', 'What counts as success?'],
     ['onSuccess', 'Output on success'], ['onFailure', 'Output on failure'],
   ] as const;
   const modes = [{ value: 'slop', label: 'Slop' }, { value: 'sane', label: 'Sane' }];
+  const scopes = [{ value: 'task', label: 'Same task' }, { value: 'flow', label: 'Across tasks' }];
 
   // Keep the draft independent of live run and notification updates until the save is acknowledged.
   const draft = $state<Flow>(untrack(() => ({
     id: flow?.id ?? '', name: flow?.name ?? '', paused: flow?.paused ?? false, graph: true,
-    stages: [withInput(flow ? $state.snapshot(flow.stages).flat() : [newNode()])],
+    stages: [flow ? withInput($state.snapshot(flow.stages).flat()) : [newNode(true), newNode()]],
   })));
   const agents = $derived(draft.stages[0]);
   const byId = $derived(new Map(agents.map(node => [node.id, node])));
   let selected = $state(untrack(() => agentId && byId.has(agentId) ? agentId : (agents.find(node => !node.input) ?? agents[0]).id));
   const agent = $derived(byId.get(selected)!);
-  const linked = $derived(connected(agents, agent));
+  const verdicts = $derived(agent.rules.filter(rule => rule.event !== 'input'));
   let form: HTMLFormElement;
   let nameInput = $state<HTMLInputElement>();
   let settings = $state(false), saving = $state(false), error = $state('');
@@ -38,8 +42,8 @@
     selected = id;
     settings = true;
   }
-  async function insert() {
-    const node = newNode();
+  async function insert(input: boolean) {
+    const node = newNode(input);
     agents.push(node);
     edit(node.id);
     await tick();
@@ -68,15 +72,16 @@
     if (settings) { settings = false; return; }
     error = '';
     const result = $state.snapshot(draft);
+    if (!triggers && result.stages[0].some(node => node.trigger)) {
+      error = 'This daemon does not support flow triggers. Reconnect to a compatible daemon before saving.';
+      return;
+    }
     result.name = result.name.trim();
     if (!result.name) return invalid('flowName', 'Enter a flow name.');
-    for (const [i, node] of result.stages[0].entries()) {
+    for (const node of result.stages[0]) {
       node.name = node.name.trim();
       if (!node.name) return invalid('agentName', 'Enter a node name.', node.id);
-      if (node.input) {
-        result.stages[0][i] = { ...newNode(true, node.id), name: node.name, icon: node.icon, color: node.color };
-        continue;
-      }
+      if (node.input) continue;
       for (const [field] of fields) {
         if (!node[field].trim()) return invalid(field, 'Required for every agent.', node.id);
       }
@@ -96,20 +101,21 @@
   <header class="row">
     <input class="title" name="flowName" aria-label="Flow name" placeholder="Flow name" bind:value={draft.name} required disabled={saving} />
     <span class="context">/ {draft.id ? 'Edit flow' : 'New flow'}</span>
-    <Button variant="ghost" aria-label="Add node" title="Add node" onclick={insert} disabled={saving}><Icon name="plus" /><span class="add-label">Add node</span></Button>
+    <IconMenu class="add-node" label="Add node" title="Add node" disabled={saving} items={[
+      { label: 'Input', onselect: () => insert(true) },
+      { label: 'Agent', onselect: () => insert(false) },
+    ]}>
+      <Icon name="plus" /><span class="add-label">Add node</span>
+    </IconMenu>
     <Button variant="ghost" onclick={onCancel} disabled={saving}>Cancel</Button>
     <Button type="submit" variant="primary" loading={saving}>Save flow</Button>
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
   <div inert={saving}>
-    <FlowGraph flow={draft} {selected} {runs} onSelect={edit} onConnect={(port, id) => { toggleConnection(byId.get(id)!, port); selected = id; error = ''; }} />
+    <FlowGraph flow={draft} {selected} {runs} onSelect={edit} onConnect={(port, id) => { toggleConnection(byId.get(id)!, port, triggers); selected = id; error = ''; }} />
     {#if settings}
       <FeatureDialog title="Node settings" wide showClose={false} onclose={() => settings = false}>
       <section class="editor" aria-label="Node settings">
-        <div class="row mode">
-          <Choice kind="switch" label="Input node" checked={!!agent.input} disabled={linked} onchange={() => changeType(agents, agent)} />
-          <span class="secondary">{linked ? 'Disconnect this node to change its type.' : 'An input node sends each new task to the connected agents.'}</span>
-        </div>
         <div class="field">
           <label for="flow-agent-name">Name</label>
           <div class="row">
@@ -141,6 +147,28 @@
             </div>
           </div>
           {#if draft.id}<p class="secondary">Notifications apply immediately after saving. Other changes apply to new tasks only.</p>{/if}
+          {#if triggers}
+            <section class="conditions" aria-label="When to trigger">
+              <div class="row mode">
+                <span class="caption">When to trigger</span>
+                {#if agent.trigger && verdicts.length}
+                  <Select label="Trigger scope: {agent.scope === 'flow' ? 'Across tasks' : 'Same task'}" options={scopes} bind:value={agent.scope} />
+                {/if}
+              </div>
+              {#if !verdicts.length}
+                <p class="secondary">Connect a Success or Failure output to add a condition.</p>
+              {:else if agent.trigger}
+                <TriggerTree bind:group={agent.trigger} agents={byId} rules={verdicts} />
+              {:else}
+                <p class="secondary">Existing policy: {agent.policy}{agent.policy === 'minimum' ? ` ${agent.minimum}` : ''}.
+                  Replacing it starts with OR and keeps result counts. Each launch sends all pending results and resets the counters.
+                  {#if verdicts.some(rule => rule.required)}Required sources will become optional.{/if}
+                  {#if verdicts.some(rule => rule.event === 'contains')}Text filters will be removed and either verdict will count.{/if}
+                </p>
+                <Button onclick={() => replacePolicy(agent)}>Replace policy</Button>
+              {/if}
+            </section>
+          {/if}
         {/if}
       </section>
       {#snippet actions()}
@@ -181,6 +209,7 @@
   .row, .checks { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
   .checks { flex-wrap: wrap; column-gap: var(--space-7); }
   header { padding-block: var(--space-5); }
+  header :global(.add-node) { width: auto; padding-inline: var(--control-padding-x); white-space: nowrap; }
   .flow-editor .title, #flow-agent-name { min-width: 0; flex: 1; padding-block: var(--space-3); font-size: var(--text-subsection); font-weight: var(--font-weight-medium); }
   .flow-editor .title { flex: 0 1 16rem; font-size: var(--text-section); background: transparent; }
   .context { margin-right: auto; font-size: var(--text-control); color: var(--color-text-secondary); }
@@ -191,6 +220,9 @@
   .trash:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
   .field, .caption { color: var(--color-text-secondary); font-size: var(--text-control); }
   .mode { flex-wrap: wrap; }
+  .conditions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+  .conditions .row { justify-content: space-between; }
+  .conditions :global(.control) { justify-self: start; }
   .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
   .field .picker { padding: var(--space-2); gap: var(--space-2); align-self: stretch; }
   .field textarea { resize: vertical; padding: var(--space-3) var(--space-4); background: var(--color-surface); font-size: var(--text-body); line-height: var(--leading-body); }

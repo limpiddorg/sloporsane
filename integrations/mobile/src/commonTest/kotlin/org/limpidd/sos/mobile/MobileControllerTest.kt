@@ -17,6 +17,68 @@ import kotlin.test.*
 
 class MobileControllerTest {
     @Test
+    fun onlyFinishedUnreadJobsSignalAResult() {
+        for (status in listOf("running", "queued", "success", "failure", "error")) {
+            val run = FlowRun(status = status)
+            assertFalse(run.unreadResult)
+            assertEquals(status != "running" && status != "queued", run.copy(unread = true).unreadResult)
+        }
+    }
+
+    @Test
+    fun flowPushUsesOnlySupportedProfilesAndOpensFlowsWithoutReadingAJob() = runTest {
+        val storage = MemoryStorage()
+        val endpoint = "wss://daemon.test/sos"
+        val payload = obj("delivery" to "a".repeat(64), "references" to listOf("b".repeat(64)))
+        var enrolled = false
+        storage.push = object : ReplyPush {
+            override fun prepareFlows(endpoint: String): Record? {
+                assertEquals("wss://daemon.test/sos", endpoint)
+                return payload.takeIf { enrolled }
+            }
+            override fun prepare(target: ReplyTarget): Record? = null
+            override fun bind(reference: String, target: ReplyTarget) = Unit
+            override fun disable(endpoint: String) = Unit
+        }
+        val info = Record(flowInfo + obj("flow_push" to true))
+        withController(storage = storage, info = info) { controller, (wire) ->
+            wire.take("session.list")
+            val list = wire.take("flow.list")
+            assertFalse("flowPush" in list)
+            enrolled = true
+            controller.flowPushRegistered("other")
+            controller.flowPushRegistered(endpoint)
+            runCurrent()
+            wire.reply(list, "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            val subscribe = wire.take("flow.list")
+            assertEquals(payload, subscribe.obj("flowPush"))
+            wire.reply(subscribe, "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            controller.listFlows()
+            runCurrent()
+            val refresh = wire.take("flow.list")
+            assertFalse("flowPush" in refresh)
+            wire.reply(refresh, "flow.state", "state" to flowSnapshot, "flowRevision" to 17)
+            runCurrent()
+            controller.listFlows()
+            runCurrent()
+            val renewal = wire.take("flow.list")
+            assertEquals(payload, renewal.obj("flowPush"))
+            wire.reply(renewal, "flow.state", "state" to flowSnapshot, "flowRevision" to 17)
+            var opened = false
+            controller.openReply(ReplyTarget(endpoint, "", flows = true)) { opened = true }
+            runCurrent()
+            assertTrue(opened)
+            wire.assertNoRequest()
+        }
+        withController(storage = storage, info = flowInfo) { _, (wire) ->
+            wire.take("session.list")
+            assertFalse("flowPush" in wire.take("flow.list"))
+        }
+    }
+
+    @Test
     fun flowCommandsAreCapabilityGatedAndUseOnlyDaemonIdentifiers() = runTest {
         withController { controller, (wire) ->
             assertFalse(controller.state.value.agentFlows)
@@ -79,6 +141,67 @@ class MobileControllerTest {
             wire.reply(read, "flow.state", "flowRevision" to 4, "state" to saved)
             runCurrent()
             assertNull(controller.state.value.flowError)
+        }
+    }
+
+    @Test
+    fun triggersSendOnlyTheExactConfirmedBatchAndRequireDaemonSupport() = runTest {
+        val result = TriggerCondition("a", "success", 1, "Build", "bot", "cyan", received = 2, satisfied = true)
+        val group = TriggerGroup("and", listOf(result, TriggerCondition("r", "finished")))
+        val agent = FlowAgent(id = "b", policy = "any", rules = listOf(FlowRule("a"), FlowRule("r", "finished")), trigger = group)
+        val flow = Flow(id = "f", graph = true, stages = listOf(listOf(agent)))
+        val progress = obj("op" to "and", "satisfied" to false, "children" to listOf(
+            obj("agentId" to "a", "event" to "success", "count" to 1, "name" to "Build", "icon" to "bot",
+                "color" to "cyan", "received" to 2, "satisfied" to true), group.children[1].payload()))
+        val batch = obj("flowId" to "f", "agentId" to "b", "agentName" to "Ship", "provider" to "openai", "version" to 3,
+            "taskId" to "", "runIds" to listOf("r2", "r1"), "trigger" to progress, "hint" to "Need Review.", "canTrigger" to true)
+        val snapshot = Record(flowSnapshot + obj("batches" to listOf(batch)))
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot, "flowRevision" to 1)
+            runCurrent()
+            assertFalse(controller.state.value.flowTriggers)
+            controller.saveFlow(flow)
+            controller.triggerFlow(controller.state.value.flowState.batches.single())
+            runCurrent()
+            wire.assertNoRequest()
+            assertNotNull(controller.state.value.flowError)
+        }
+        withController(info = Record(flowInfo + obj("flow_triggers" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            assertTrue(controller.state.value.flowTriggers)
+            controller.saveFlow(flow)
+            runCurrent()
+            val save = wire.take("flow.save")
+            val saved = save.obj("flow").getValue("stages").jsonArray.single().jsonArray.single().jsonObject.obj("trigger")
+            assertEquals(obj("agentId" to "a", "event" to "success", "count" to 1), saved.items("children").first())
+            wire.reply(save, "flow.state", "state" to snapshot, "flowRevision" to 2)
+            runCurrent()
+            val pending = controller.state.value.flowState.batches.single()
+            assertEquals(FlowBatch("f", "b", "Ship", 3, "openai", "", listOf("r2", "r1"), group, "Need Review.", true), pending)
+            controller.triggerFlow(pending.copy(runIds = pending.runIds.reversed()))
+            controller.triggerFlow(pending.copy(canTrigger = false))
+            runCurrent()
+            wire.assertNoRequest()
+            controller.triggerFlow(pending)
+            controller.triggerFlow(pending)
+            runCurrent()
+            val message = wire.take("flow.trigger")
+            assertEquals(obj("type" to "flow.trigger", "requestId" to message.str("requestId"), "flowId" to "f",
+                "agentId" to "b", "runIds" to listOf("r2", "r1")), message)
+            wire.assertNoRequest()
+            val manual = obj("id" to "r3", "manual" to true, "runNumber" to 1, "flowVersion" to 3)
+            val next = Record(flowSnapshot + obj("runs" to listOf(manual), "queues" to emptyList<Record>()))
+            wire.reply(message, "flow.state", "state" to next, "flowRevision" to 3)
+            runCurrent()
+            assertTrue(controller.state.value.flowState.batches.isEmpty())
+            assertTrue(controller.state.value.flowState.runs.single().manual)
+            assertEquals("#1 · Flow v3 · Manual", controller.state.value.flowState.runs.single().numberLabel)
+            controller.triggerFlow(pending)
+            runCurrent()
+            wire.assertNoRequest()
         }
     }
 

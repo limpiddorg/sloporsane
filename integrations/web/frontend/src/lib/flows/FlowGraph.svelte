@@ -2,12 +2,14 @@
   import Icon from '../ui/Icon.svelte';
   import LoadingBuoy from '../ui/LoadingBuoy.svelte';
   import AgentIcon from './AgentIcon.svelte';
+  import UnreadAnchor from './UnreadAnchor.svelte';
   import { connects, layout, outputs, withInput, type Port } from './graph';
-  import type { Flow, FlowRun } from './types';
+  import { isUnreadResult, type Flow, type FlowRun } from './types';
 
-  let { flow, selected, onSelect, onInput, onConnect, runs = [] }: {
+  let { flow, selected, onSelect, onInput, onConnect, runs = [], pendingCounts }: {
     flow: Flow; selected: string; onSelect: (id: string) => void;
     onInput?: (id: string) => void; onConnect?: (port: Port, target: string) => void; runs?: FlowRun[];
+    pendingCounts?: Map<string, number>;
   } = $props();
   let diagram: HTMLDivElement;
   let width = $state(0);
@@ -20,7 +22,7 @@
   const activity = $derived.by(() => {
     const counts = new Map<string, { running: number; success: number; failure: number }>();
     for (const run of runs) {
-      if (run.flowId !== flow.id || (run.status !== 'running' && !run.unread)) continue;
+      if (run.flowId !== flow.id || (run.status !== 'running' && !isUnreadResult(run))) continue;
       const count = counts.get(run.agentId) ?? { running: 0, success: 0, failure: 0 };
       if (run.status === 'running') count.running++;
       else if (run.status === 'success') count.success++;
@@ -52,11 +54,12 @@
     {#each graph.nodes as { agent, left, top, used } (agent.id)}
       {@const tally = agent.input ? undefined : activity.get(agent.id)}
       {@const running = tally?.running ?? 0}
+      {@const count = !agent.input && pendingCounts?.get(agent.id)}
       {@const success = tally?.success}
       {@const failure = tally?.failure}
       {@const name = agent.name.trim() || 'Unnamed'}
       {@const linked = active && agent.rules.some(rule => rule.agentId === active.source && connects(rule, active.event))}
-      {@const title = onConnect || agent.input ? name : [`Show ${name} jobs`, `${running} running`,
+      {@const title = onConnect || agent.input ? name : [`Show ${name} jobs`, `${running} running`, count && `${count} pending`,
         success && `Unread success: ${success}`, failure && `Unread failure: ${failure}`].filter(Boolean).join(' · ')}
       <div class="card" style:left="{left}px" style:top="{top}px" style:width="{graph.cardWidth}px" style:height="{graph.cardHeight}px">
         <button type="button" class="node" title={agent.input && onInput ? 'Show tasks' : title} aria-label={title}
@@ -65,8 +68,9 @@
           <span class="heading">
             <AgentIcon icon={agent.icon} color={agent.color} />
             <span class="name">{name}</span>
-            {#if success || failure}<span style:color={failure ? 'var(--color-tool)' : 'var(--color-skill)'}><Icon name="bell" /></span>{/if}
+            {#if success || failure}<UnreadAnchor />{/if}
             {#if running}<span class="signals" aria-hidden="true"><LoadingBuoy />{running}</span>{/if}
+            {#if count}<span class="secondary">{count} pending</span>{/if}
           </span>
         </button>
         {#snippet input()}
@@ -112,7 +116,10 @@
   .node[aria-pressed=true] { background: var(--color-selected); border-color: var(--border-focus); }
   .heading, .signals, .port, .dot { display: flex; align-items: center; }
   .heading { inset: 0 var(--space-4) auto; gap: var(--space-2); height: 44px; border-bottom: 1px solid var(--border-default); }
+  .heading :global(.session-signal) { width: 20px; }
   .name { flex: 1; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .heading:has(.secondary) { flex-wrap: wrap; row-gap: 0; }
+  .heading .secondary { flex-basis: 100%; font-weight: var(--font-weight-regular); }
   .signals { flex: none; gap: var(--space-1); color: var(--color-text-secondary); font-size: var(--text-control); font-weight: var(--font-weight-regular); }
   .signals :global(.buoy-slot) { margin: 0; width: 28px; }
   .port { gap: var(--space-3); height: 44px; font-size: var(--text-control); padding: 0; border: 0; background: none; }

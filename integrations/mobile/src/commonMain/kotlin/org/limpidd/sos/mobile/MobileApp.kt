@@ -151,7 +151,11 @@ private fun MobileContent(controller: MobileController) {
             controller.notificationTap.collect { target ->
                 if (target != null) {
                     controller.notificationTap.value = null
-                    switchConversation { closeDrawer(); home(); controller.openReply(target) }
+                    switchConversation {
+                        closeDrawer()
+                        home()
+                        controller.openReply(target) { go(Screen.FLOWS) }
+                    }
                 }
             }
         }

@@ -129,7 +129,9 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["permission_check_version"] = 1;
     result["session_watch"] = true;
     result["agent_flows"] = true;
+    result["flow_triggers"] = true;
     result["flow_message_queue"] = true;
+    result["flow_push"] = true;
     result["session_tags"] = true;
     result["session_pins"] = true;
     result["shared_sessions"] = true;
@@ -943,10 +945,10 @@ asio::awaitable<void> Integration::prepareAttachment(const std::string& sessionI
     }
     if (!session || session->getInfo().id != sessionId) {
         saveSession();
-        auto selected = co_await registry.loadAsync(sessionId, std::nullopt, cancelled);
+        auto selected = co_await registry.loadAsync(sessionId, std::nullopt, cancelled, peer ? peer->launchWorkspace : permissions->root());
         detachSession();
         session = std::move(selected);
-    }
+    } else if (!preparingCancellation) co_await recoverMissingWorktree();
     if (!session->getInfo().discussionId.empty()) {
         if (!discussion || discussion->getInfo().id != session->getInfo().discussionId)
             discussion = co_await registry.loadAsync(session->getInfo().discussionId, std::nullopt, cancelled);
@@ -994,6 +996,7 @@ nlohmann::json Integration::queuedSnapshot() const {
 asio::awaitable<void> Integration::sendAttachedHistory(const IntegrationRequest& request, bool restoreLive) {
     nlohmann::json live;
     if (restoreLive) {
+        co_await recoverMissingWorktree();
         live = {{"executing", session->isExecuting()}, {"permission", pendingPermission}, {"question", pendingQuestion}};
         if (session->isExecuting()) {
             live["turnRequestId"] = turnRequestId;
@@ -1452,6 +1455,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         (request.saneRequest || (request.messageMode && *request.messageMode != ExecutionMode::SANE)))
         throw std::logic_error("Implement accepts ordinary Sane messages only");
     const bool resumingFlow = !request.flowRunId.empty();
+    if (request.queuedRoot.empty()) co_await recoverMissingWorktree();
     if (resumingFlow) {
         if (!peer || !session || request.sessionId != session->getInfo().id || !session->getInfo().activeImplementationId.empty())
             throw std::logic_error("Open the original flow session before resuming");
@@ -1459,7 +1463,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         providerConnection.restoreSelection(settings.selection);
         // Like an initial launch, a resumed agent can receive input from other
         // viewers. Never carry the resuming connection's temporary grants into it.
-        permissions->configure(peer->launchWorkspace, settings.mode, true);
+        const auto& launch = peer->launchWorkspace;
+        permissions->configure(std::filesystem::exists(launch) ? launch : session->getInfo().configurationDirectory(), settings.mode, true);
         permissionOwner.reset();
         subscribe();
         selectedMode = settings.mode;
@@ -1545,7 +1550,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     // A queued message already reserved its window at submission, not at automatic dispatch.
     if (request.queuedRoot.empty()) registry.recordSend((discussion ? discussion : session)->getInfo().id, request.remoteSource);
     turnRequestId = request.requestId;
-    replyWatch = request.saneRequest || request.implementationRequest ? ReplyWatch{} : ReplyWatch::start(request.replyPush);
+    replyWatch = request.saneRequest || request.implementationRequest || !flowRunId.empty()
+        ? ReplyWatch{} : ReplyWatch::start(request.replyPush);
     turnCompleted = false;
     nlohmann::json accepted{{"type", created ? "session.created" : "message.accepted"},
         {"requestId", request.requestId}, {"session", session->getInfo()}};
@@ -1712,7 +1718,8 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         if (queuedMessage && event.type == AgentEventType::HARNESS_MESSAGE_ARRIVED &&
                 std::ranges::any_of(event.messages, [](const auto& m) { return m.role == MessageRole::USER && m.id.starts_with("steer_"); })) {
             session->acknowledgeInput();
-            if (queuedMessage->replyPush && replyWatch.subscribers.size() < 4) replyWatch.subscribe(*queuedMessage->replyPush);
+            if (flowRunId.empty() && queuedMessage->replyPush && replyWatch.subscribers.size() < 4)
+                replyWatch.subscribe(*queuedMessage->replyPush);
             queuedMessage.reset();
             co_await sendReply({{"type", "message.queue_changed"}, {"sessionId", session->getInfo().id}});
         }

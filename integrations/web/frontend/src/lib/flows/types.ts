@@ -8,6 +8,17 @@ export interface Rule {
   required: boolean;
 }
 
+export interface TriggerLeaf {
+  agentId: string;
+  event: 'success' | 'failure' | 'finished';
+  count: number;
+}
+
+export interface TriggerGroup {
+  op: 'and' | 'or';
+  children: (TriggerGroup | TriggerLeaf)[];
+}
+
 export interface Agent {
   id: string;
   input?: boolean;
@@ -26,11 +37,13 @@ export interface Agent {
   policy: 'all' | 'any' | 'minimum';
   minimum: number;
   rules: Rule[];
+  trigger?: TriggerGroup;
 }
 
 export interface Flow {
   id: string;
   name: string;
+  version?: number;
   graph?: boolean;
   stages: Agent[][];
   paused: boolean;
@@ -39,6 +52,7 @@ export interface Flow {
 export interface FlowRun {
   id: string;
   flowId: string;
+  flowVersion?: number;
   taskId: string;
   runNumber?: number;
   agentId: string;
@@ -49,14 +63,53 @@ export interface FlowRun {
   status: 'queued' | 'running' | 'success' | 'failure' | 'error';
   output: string;
   unread: boolean;
+  manual?: boolean;
   canResume?: boolean;
   canDelete?: boolean;
 }
 
+export function flowVersionLabel(version = 0) {
+  return Number.isSafeInteger(version) && version > 0 ? `v${version}` : '';
+}
+
 export function runNumberLabel(run: FlowRun) {
-  return `#${run.runNumber ?? run.taskId}`;
+  const number = `#${run.runNumber ?? run.taskId}`;
+  const version = flowVersionLabel(run.flowVersion);
+  return version ? `${number} · Flow ${version}` : number;
+}
+
+export function isUnreadResult(run: FlowRun) {
+  return run.unread && (run.status === 'success' || run.status === 'failure' || run.status === 'error');
 }
 
 export interface FlowTask { id: string; flowId: string; request: string; status: string }
 export interface FlowQueue { flowId: string; agentId: string; sourceId: string; runIds: string[] }
-export interface FlowState { flows: Flow[]; tasks: FlowTask[]; runs: FlowRun[]; queues: FlowQueue[] }
+
+export interface TriggerProgressLeaf extends TriggerLeaf {
+  name: string;
+  icon: string;
+  color: string;
+  received: number;
+  satisfied: boolean;
+}
+
+export interface TriggerProgressGroup {
+  op: TriggerGroup['op'];
+  children: (TriggerProgressGroup | TriggerProgressLeaf)[];
+  satisfied: boolean;
+}
+
+export interface FlowBatch {
+  flowId: string;
+  agentId: string;
+  agentName: string;
+  version: number;
+  provider: string;
+  taskId: string;
+  runIds: string[];
+  trigger: TriggerProgressGroup;
+  hint: string;
+  canTrigger: boolean;
+}
+
+export interface FlowState { flows: Flow[]; tasks: FlowTask[]; runs: FlowRun[]; queues: FlowQueue[]; batches?: FlowBatch[] }

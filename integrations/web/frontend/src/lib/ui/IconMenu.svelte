@@ -5,7 +5,7 @@
   import { floating, menuKeys } from './overlays';
 
   type Item = {
-    label: string; group?: string; icon?: ComponentProps<typeof Icon>['name']; disabled?: boolean; danger?: boolean; onselect: () => void;
+    label: string; group?: string; icon?: ComponentProps<typeof Icon>['name']; checked?: boolean; disabled?: boolean; danger?: boolean; onselect: () => void;
   };
   let { label, title, class: className, children, disabled, items, side, align }: {
     label: string; title?: string; class: string; children: Snippet; disabled: boolean; items: Item[];
@@ -47,9 +47,10 @@
       use:floating={{ anchor: trigger, side, align }} use:menuKeys={close}>
       {#each items as item, index}
         {#if item.group && item.group !== items[index - 1]?.group}<div class="group secondary" role="presentation">{item.group}</div>{/if}
-        <button type="button" class="ds-menu-item" class:danger={item.danger} role="menuitem" tabindex="-1"
+        <button type="button" class="ds-menu-item" class:danger={item.danger} tabindex="-1"
+          role={item.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={item.checked}
           disabled={disabled || item.disabled} onclick={() => { close(true); item.onselect(); }}>
-          <span>{item.label}</span>{#if item.icon}<Icon name={item.icon} size="sm" />{/if}
+          <span>{item.label}</span>{#if item.checked || item.icon}<Icon name={item.checked ? 'check' : item.icon!} size="sm" />{/if}
         </button>
       {/each}
     </div>

@@ -4,6 +4,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     json.at("type").get_to(request.type);
     request.requestId = json.value("requestId", "");
     if (request.type == "flow.list") {
+        if (json.contains("flowPush")) request.flowPush = FlowPush::parse(json.at("flowPush"));
     } else if (request.type == "flow.save") {
         request.flowDefinition = json.at("flow");
     } else if (request.type == "flow.read" || request.type == "flow.delete") {
@@ -18,6 +19,10 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.type = "message.send";
         request.model.clear();
         request.interpretCommands = false;
+    } else if (request.type == "flow.trigger") {
+        json.at("flowId").get_to(request.flowId);
+        json.at("agentId").get_to(request.flowAgentId);
+        json.at("runIds").get_to(request.flowRunIds);
     } else if (request.type == "flow.submit" || request.type == "flow.pause") {
         json.at("flowId").get_to(request.flowId);
         if (request.type == "flow.submit") json.at("request").get_to(request.text);

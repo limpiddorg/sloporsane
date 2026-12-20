@@ -18,7 +18,8 @@ internal interface MobileStorage {
     fun saveToken(endpoint: String, token: String?)
 }
 
-internal data class ReplyTarget(val endpoint: String, val session: String)
+internal data class ReplyTarget(val endpoint: String, val session: String, val flows: Boolean = false)
+internal const val FlowPushBatchSize = 32
 
 internal interface ReplyPush {
     fun profileAdded() {}
@@ -26,6 +27,7 @@ internal interface ReplyPush {
     fun watched(reference: String, turn: String) {}
     fun observe(target: ReplyTarget, title: String, visible: Boolean) {}
     fun prepare(target: ReplyTarget): Record?
+    fun prepareFlows(endpoint: String): Record? = null
     fun bind(reference: String, target: ReplyTarget)
     fun disable(endpoint: String)
 }
@@ -184,6 +186,7 @@ internal data class MobileState(
     val catalogRevision: Long = 0,
     val catalogUpdate: Record? = null,
     val agentFlows: Boolean = false,
+    val flowTriggers: Boolean = false,
     val flowState: FlowState = FlowState(),
     val flowOperation: String = "",
     val flowError: String? = null,

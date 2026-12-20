@@ -89,6 +89,34 @@ class FlowRunDiscussionTest {
     }
 
     @Test
+    fun jobsKeepTheirFrozenFlowVersionInListsAndDiscussion() {
+        val snapshot = obj("flows" to listOf(obj("id" to "f", "version" to 3, "stages" to emptyList<Record>())),
+            "tasks" to emptyList<Record>(), "queues" to emptyList<Record>(),
+            "runs" to listOf(
+                obj("id" to "a", "flowId" to "f", "agentName" to "Build", "runNumber" to 1),
+                obj("id" to "b", "flowId" to "f", "agentName" to "Build", "runNumber" to 2, "flowVersion" to 1,
+                    "sessionId" to "s3"))).flowState()
+        val flow = snapshot.flows.single()
+        assertEquals(3L, flow.version)
+        assertFalse("version" in flow.payload())
+        val index = FlowActivityIndex(snapshot, flow)
+        assertEquals(listOf("#2 · Flow v1", "#1"), index.runs.map { it.numberLabel })
+        val discussion = assertNotNull(state.copy(flowState = snapshot).runDiscussion(emptyList()))
+        assertEquals("Build #2 · Flow v1", discussion.source.label)
+    }
+
+    @Test
+    fun onlyPositiveIntegerVersionsAreDisplayed() {
+        for (invalid in listOf(null, 0, -1, 1.5, "2")) {
+            val snapshot = obj("flows" to listOf(obj("version" to invalid, "stages" to emptyList<Record>())),
+                "tasks" to emptyList<Record>(), "queues" to emptyList<Record>(),
+                "runs" to listOf(obj("agentName" to "Build", "runNumber" to 2, "flowVersion" to invalid))).flowState()
+            assertNull(snapshot.flows.single().version)
+            assertEquals("Build #2", snapshot.runs.single().label)
+        }
+    }
+
+    @Test
     fun jobsUseDaemonFieldsWithoutShowingProtocolNames() {
         val snapshot = obj("flows" to emptyList<Record>(), "queues" to emptyList<Record>(),
             "tasks" to listOf(obj("id" to "1", "status" to "no runs"), obj("id" to "2", "status" to "running")))
@@ -101,8 +129,9 @@ class FlowRunDiscussionTest {
 
     @Test
     fun olderDaemonsKeepTaskNumbersAsRunLabels() {
-        val snapshot = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(), "queues" to emptyList<Record>(),
+        val snapshot = obj("flows" to listOf(Flow().payload()), "tasks" to emptyList<Record>(), "queues" to emptyList<Record>(),
             "runs" to listOf(obj("agentName" to "Build", "taskId" to "9"))).flowState()
+        assertNull(snapshot.flows.single().version)
         assertEquals("Build #9", snapshot.runs.single().label)
     }
 
