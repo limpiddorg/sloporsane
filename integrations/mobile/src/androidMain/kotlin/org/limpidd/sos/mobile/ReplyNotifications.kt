@@ -12,8 +12,8 @@ import java.security.MessageDigest
 
 // Keep the conversation identity out of notification tags, which are visible to listeners.
 internal fun ReplyTarget.notificationTag(reference: String): String {
-    if (session.isBlank()) return reference
-    val identity = "${endpoint.length}:$endpoint$session"
+    if (session.isBlank() && !flows) return reference
+    val identity = if (flows) "flows:$endpoint" else "${endpoint.length}:$endpoint$session"
     return MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
 }
 
@@ -61,12 +61,17 @@ internal object ReplyNotifications {
         }
         val dismiss = Intent(context, ReplyDismissed::class.java).setData(intent.data)
         val tap = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
-        val group = replyGroup(cards(manager), ReplyCard(tag, title.ifBlank { "SOS" }, System.currentTimeMillis(), expires, tap))
+        val label = if (target.flows) "Flows" else title.ifBlank { "SOS" }
+        val group = replyGroup(cards(manager), ReplyCard(tag, label, System.currentTimeMillis(), expires, tap))
         val card = group.first { it.tag == tag }
         val elapsed = SystemClock.elapsedRealtime()
         val quiet = lastAlert?.let { elapsed - it < 3_000 } == true
         val child = builder(context, expires)
-            .setContentTitle(card.title).setContentText(if (title.isBlank()) "Your response is ready." else "Response ready")
+            .setContentTitle(card.title).setContentText(when {
+                target.flows -> "Job finished"
+                title.isBlank() -> "Your response is ready."
+                else -> "Response ready"
+            })
             .setWhen(card.time).setSortKey("${card.time}:${card.tag}")
             .setContentIntent(tap)
             .setDeleteIntent(PendingIntent.getBroadcast(context, 0, dismiss, PendingIntent.FLAG_IMMUTABLE))

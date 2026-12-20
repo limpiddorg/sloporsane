@@ -42,7 +42,8 @@ public:
     void resume(const std::string& workspace, const std::string& runId, const std::string& sessionId);
     void setAnchor(const std::string& runId, const std::string& userId);
     // nullopt denotes an execution error, not a negative verdict from the agent.
-    void finish(const std::string& runId, std::optional<bool> success, const std::string& output);
+    // Returns whether the committed result has an unread notification.
+    bool finish(const std::string& runId, std::optional<bool> success, const std::string& output);
 
 private:
     struct State;

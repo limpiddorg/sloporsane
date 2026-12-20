@@ -632,7 +632,7 @@ Neither tool is installed in flow runs, subsessions, BTW or Implement.
 
 | Request | Fields |
 | --- | --- |
-| `flow.list` | None |
+| `flow.list` | Optional `flowPush` on remote phones with `info.flow_push` |
 | `flow.save` | `flow` with `id` (empty for creation), `name`, `paused`, `stages`, optional `graph` |
 | `flow.submit` | `flowId`, `request` (nonempty text) |
 | `flow.pause` | `flowId`, `paused` (hold new launches, not already accepted turns) |
@@ -746,6 +746,25 @@ Clients save an explicit mode per agent. Each run uses its agent's mode from the
 task's frozen definition, never the submitting conversation's mode or a parent's
 mode. Sane remains read-only and Slop follows normal permission checks. Tasks
 retain their model selection. Notifications and pausing are live settings.
+
+A result is `unread` only when the agent requested that outcome on completion
+(`notifySuccess` for success, `notifyFailure` for failure or execution error),
+that setting is still enabled and the result has not been acknowledged. Display
+the unread anchor on the job, its agent, its flow and the Flows menu. A parent
+keeps its anchor until the last such job clears. Running activity (`notify`)
+is independent. The `anchor` message ID is unrelated to these indicators.
+
+With `info.flow_push`, an authenticated remote phone can include
+`flowPush: {delivery, references}` in `flow.list` for its launch workspace.
+Use the [reply push](#send-a-message) delivery credential and 1–32 distinct,
+fresh, phone-generated random references, each 64 lowercase hex characters.
+Local and malformed subscriptions are ignored. Up to four deliveries are held
+in memory only. A new batch replaces that delivery's previous batch. Disconnecting
+does not cancel it; expiry (24 hours), exhaustion or daemon restart ends it.
+Each newly committed unread result consumes one reference per subscribed phone
+and schedules the same best-effort relay request as a chat reply. Reading,
+listing or re-enabling notifications never replays old results. Flow turns do
+not also subscribe through ordinary chat steering or `message.watch`.
 
 The system context contains the role and result contract. The initial user
 message contains the human task. Only the model input includes each actual

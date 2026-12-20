@@ -57,6 +57,10 @@ export function runNumberLabel(run: FlowRun) {
   return `#${run.runNumber ?? run.taskId}`;
 }
 
+export function isUnreadResult(run: FlowRun) {
+  return run.unread && (run.status === 'success' || run.status === 'failure' || run.status === 'error');
+}
+
 export interface FlowTask { id: string; flowId: string; request: string; status: string }
 export interface FlowQueue { flowId: string; agentId: string; sourceId: string; runIds: string[] }
 export interface FlowState { flows: Flow[]; tasks: FlowTask[]; runs: FlowRun[]; queues: FlowQueue[] }

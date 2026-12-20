@@ -2,8 +2,9 @@
   import Icon from '../ui/Icon.svelte';
   import LoadingBuoy from '../ui/LoadingBuoy.svelte';
   import AgentIcon from './AgentIcon.svelte';
+  import UnreadAnchor from './UnreadAnchor.svelte';
   import { connects, layout, outputs, withInput, type Port } from './graph';
-  import type { Flow, FlowRun } from './types';
+  import { isUnreadResult, type Flow, type FlowRun } from './types';
 
   let { flow, selected, onSelect, onInput, onConnect, runs = [] }: {
     flow: Flow; selected: string; onSelect: (id: string) => void;
@@ -20,7 +21,7 @@
   const activity = $derived.by(() => {
     const counts = new Map<string, { running: number; success: number; failure: number }>();
     for (const run of runs) {
-      if (run.flowId !== flow.id || (run.status !== 'running' && !run.unread)) continue;
+      if (run.flowId !== flow.id || (run.status !== 'running' && !isUnreadResult(run))) continue;
       const count = counts.get(run.agentId) ?? { running: 0, success: 0, failure: 0 };
       if (run.status === 'running') count.running++;
       else if (run.status === 'success') count.success++;
@@ -65,7 +66,7 @@
           <span class="heading">
             <AgentIcon icon={agent.icon} color={agent.color} />
             <span class="name">{name}</span>
-            {#if success || failure}<span style:color={failure ? 'var(--color-tool)' : 'var(--color-skill)'}><Icon name="bell" /></span>{/if}
+            {#if success || failure}<UnreadAnchor />{/if}
             {#if running}<span class="signals" aria-hidden="true"><LoadingBuoy />{running}</span>{/if}
           </span>
         </button>
@@ -112,6 +113,7 @@
   .node[aria-pressed=true] { background: var(--color-selected); border-color: var(--border-focus); }
   .heading, .signals, .port, .dot { display: flex; align-items: center; }
   .heading { inset: 0 var(--space-4) auto; gap: var(--space-2); height: 44px; border-bottom: 1px solid var(--border-default); }
+  .heading :global(.session-signal) { width: 20px; }
   .name { flex: 1; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .signals { flex: none; gap: var(--space-1); color: var(--color-text-secondary); font-size: var(--text-control); font-weight: var(--font-weight-regular); }
   .signals :global(.buoy-slot) { margin: 0; width: 28px; }

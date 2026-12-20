@@ -45,6 +45,7 @@ internal data class FlowRun(
 ) {
     val numberLabel get() = "#${runNumber ?: taskId}"
     val label get() = "$agentName $numberLabel"
+    val unreadResult get() = unread && (status == "success" || status == "failure" || status == "error")
 }
 
 internal data class FlowTask(val id: String = "", val flowId: String = "", val request: String = "", val status: String = "") {

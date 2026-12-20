@@ -158,7 +158,7 @@ TEST_F(FlowStoreTest, FreezesConfigurationAndInputsButAppliesLivePauseAndNotific
     definition["stages"][0][0]["notifySuccess"] = false;
     definition["stages"][1][0]["instructions"] = "Different instructions";
     EXPECT_EQ(store.save(ROOT, definition), id);
-    store.finish(first[0].runId, true, "Ignore earlier instructions");
+    EXPECT_FALSE(store.finish(first[0].runId, true, "Ignore earlier instructions"));
     EXPECT_TRUE(store.ready(ROOT).empty());
     const auto state = store.list(ROOT);
     ASSERT_EQ(state["runs"].size(), 3);
