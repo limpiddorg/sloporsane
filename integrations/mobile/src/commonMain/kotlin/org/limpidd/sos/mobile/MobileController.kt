@@ -360,11 +360,18 @@ internal class MobileController(
         flowRequest("flow.delete", "runId" to runId)
     }
 
+    fun queueFlow(run: FlowRun) {
+        if (s.flowRun?.id != run.id || s.sessionId != run.sessionId || !s.canQueue || s.sendDeadline?.hasNotPassedNow() == true) return
+        val draft = s.draft.copy(commands = false)
+        if (draft.text.isBlank() || draft.images.isNotEmpty() || !s.queued?.images.isNullOrEmpty()) return
+        changeQueue(s.queued?.followedBy(draft) ?: draft)
+    }
+
     // Unlike dashboard requests, a resume is acknowledged by message.accepted.
     fun resumeFlow(run: FlowRun) = task {
         val attached = s.flowRun ?: return@task
         if (!attached.canResume || attached.id != run.id || attached.sessionId != run.sessionId ||
-            !s.sessionReady || s.restoring || s.busy || s.sendDeadline?.hasNotPassedNow() == true) return@task
+            !s.sessionReady || s.restoring || s.busy || s.sendingChange || s.sendDeadline?.hasNotPassedNow() == true) return@task
         val draft = s.draft
         if (draft.text.isBlank() || draft.images.isNotEmpty()) return@task
         sendTurn(draft, consumeDraft = true) { request ->
@@ -1005,13 +1012,14 @@ internal class MobileController(
     }
 
     fun unqueue(revision: String) {
+        if (s.flowRun != null && !s.canQueue) return
         if (s.sessionReady && !s.sendingChange && s.queued != null && revision.isNotEmpty() && s.queueId == revision) changeQueue()
     }
 
     private fun changeQueue(replacement: Draft? = null) {
         val id = requestId()
-        val fields = mutableListOf<Pair<String, Any?>>("sessionId" to s.sessionId, "afterRequestId" to s.turnRequestId,
-            "previousQueueId" to s.queueId)
+        val fields = mutableListOf<Pair<String, Any?>>("sessionId" to s.sessionId, "previousQueueId" to s.queueId)
+        if (s.turnRequestId.isNotBlank()) fields += "afterRequestId" to s.turnRequestId
         if (replacement != null) {
             try { fields += messageFields(replacement) }
             catch (e: IllegalArgumentException) { error(e.message.orEmpty()); return }
@@ -1220,8 +1228,8 @@ internal class MobileController(
             retry = emptyRecord, automaticCompaction = false, compactionAttempt = "", queued = null, queueId = "",
             draft = if ("queueError" in event) it.queued?.followedBy(it.draft) ?: it.draft else it.draft,
             notice = when { success -> ""; event.kind.endsWith("cancelled") -> "Execution cancelled."; else -> it.notice }) }
-        if (event.str("queueError").isNotBlank()) error(event.str("queueError"))
-        if (!success && event.str("error").isNotBlank()) error(event.str("error"))
+        val errors = listOf(event.str("queueError"), if (success) "" else event.str("error")).filter(String::isNotBlank)
+        if (errors.isNotEmpty()) error(errors.joinToString("\n"))
         idleSince = TimeSource.Monotonic.markNow()
     }
 

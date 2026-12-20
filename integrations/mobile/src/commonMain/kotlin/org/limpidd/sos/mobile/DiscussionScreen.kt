@@ -409,16 +409,32 @@ internal fun DiscussionScreen(
                         controller.replyQuestion(prompt.str("questionId"), values = values)
                     }
                 }
-                else if (run?.canResume == true && !state.busy && state.question.isEmpty() && state.permission.isEmpty()) key(state.endpoint, run.id) {
-                    ResumeComposer(run, state, currentDraft(), { controller.editDraft(it, commands = false) }) {
-                        controller.resumeFlow(run)
-                        focus.clearFocus()
-                        if (state.latest) forceJump++
+                else if (run != null) {
+                    val resume = run.canResume && !state.busy && state.question.isEmpty() && state.permission.isEmpty()
+                    val queue = state.flowQueueActive
+                    val draft = currentDraft()
+                    if (!resume) Row(verticalAlignment = Alignment.CenterVertically) {
+                        ReplyWatchAnchor(state, controller, animateWaves, Modifier.padding(start = 6.dp))
+                        FlowRunStatus(run, state) { showStop = true }
                     }
-                }
-                else if (run != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                    ReplyWatchAnchor(state, controller, animateWaves, Modifier.padding(start = 6.dp))
-                    FlowRunStatus(run, state) { showStop = true }
+                    if (queue) state.pending?.let { pending ->
+                        PendingBanner(pending, state.canQueue) { controller.unqueue(state.queueId) }
+                    }
+                    if (resume || queue) key(state.endpoint, run.id, resume) {
+                        FlowRunComposer(run, state, resume, draft, { controller.editDraft(it, commands = false) }) {
+                            if (resume) controller.resumeFlow(run) else controller.queueFlow(run)
+                            focus.clearFocus()
+                            if (state.latest) forceJump++
+                        }
+                    } else if (!state.busy && !draft.blank) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).heightIn(max = 144.dp).verticalScrollCompat()) {
+                                Muted("Unsent draft")
+                                SelectionContainer { Text(draft.text) }
+                            }
+                            Copy(draft.text, "Copy unsent draft")
+                        }
+                    }
                 }
                 else Composer(state, controller, lastAnswer, onPickSkills, modeModifier, currentDraft, draftFocused, onEdit = { expandDraft = true }, onStop = { showStop = true }, onSend = {
                     val draft = currentDraft()
@@ -606,22 +622,27 @@ private fun PendingBanner(draft: Draft, enabled: Boolean, recall: () -> Unit) {
 }
 
 @Composable
-private fun ResumeComposer(run: FlowRun, state: MobileState, draft: Draft, edit: (String) -> Unit, resume: () -> Unit) {
+private fun FlowRunComposer(run: FlowRun, state: MobileState, resume: Boolean, draft: Draft, edit: (String) -> Unit, send: () -> Unit) {
     val enabled = state.sessionReady && !state.restoring
     val waitSeconds = deadlineSeconds(state.sendDeadline)
+    val label = when {
+        waitSeconds > 0 -> if (resume) "Resume in ${waitSeconds}s" else "Send in ${waitSeconds}s"
+        resume -> "Message ${run.agentName} to resume this run"
+        else -> "Message ${run.agentName}"
+    }
     var confirm by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         TextField(draft.text, edit, Modifier.weight(1f), enabled = enabled, maxLines = 5, colors = fieldColors(),
-            label = { Text(if (waitSeconds > 0) "Resume in ${waitSeconds}s" else "Message ${run.agentName} to resume this run",
-                maxLines = 1, overflow = TextOverflow.Ellipsis) })
-        FilledIconButton(onClick = { if (state.uncertainSend) confirm = true else resume() },
-            enabled = enabled && waitSeconds == 0 && draft.text.isNotBlank() && draft.images.isEmpty(), shape = CompactShape,
+            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+        FilledIconButton(onClick = { if (resume && state.uncertainSend) confirm = true else send() },
+            enabled = enabled && !state.sendingChange && (resume || state.canQueue) && waitSeconds == 0 &&
+                draft.text.isNotBlank() && draft.images.isEmpty(), shape = CompactShape,
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface,
                 contentColor = MaterialTheme.colorScheme.background),
-            modifier = Modifier.semantics { contentDescription = "Resume run" }) { VerticalArrow() }
+            modifier = Modifier.semantics { contentDescription = if (resume) "Resume run" else "Queue message" }) { VerticalArrow() }
     }
     if (confirm) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history. Sending now resumes this run.",
-        "Resume run", { confirm = false }) { confirm = false; resume() }
+        "Resume run", { confirm = false }) { confirm = false; send() }
 }
 
 @Composable

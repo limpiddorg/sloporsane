@@ -713,6 +713,33 @@ class MobileUiTest {
     }
 
     @Test
+    fun liveRunShowsPendingAndKeepsCancellationSeparateFromTheComposer() {
+        val run = FlowRun(id = "tests", agentName = "Tests", sessionId = "s2", status = "running")
+        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "s2"), agentFlows = true,
+            flowState = FlowState(runs = listOf(run)), work = Work.RUNNING,
+            info = obj("message_queue" to true, "flow_message_queue" to true),
+            queued = Draft("Check mobile too.", commands = false), queueId = "q")
+        showDiscussion(state)
+        compose.onNodeWithText("Pending").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Move pending message back to draft").assertIsEnabled()
+        compose.onNodeWithContentDescription("Resume run").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Queue message").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextInput("/new is literal")
+        compose.onNodeWithContentDescription("Queue message").assertIsEnabled()
+        compose.onNodeWithText("Cancel execution").assertIsEnabled()
+
+        showDiscussion(state.copy(work = Work.IDLE, queued = null, queueId = "",
+            flowState = FlowState(runs = listOf(run.copy(status = "success")))))
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Queue message").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Resume run").assertDoesNotExist()
+        compose.onNodeWithText("Unsent draft").assertIsDisplayed()
+        compose.onNodeWithText("/new is literal").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Copy unsent draft").assertIsEnabled().performClick()
+        compose.onNodeWithContentDescription("Copied").assertIsDisplayed()
+    }
+
+    @Test
     fun runNavigationAndComposerStaySeparateFromTheForkedTranscript() {
         val task = FlowTask(id = "9", request = "Deliver the fixture.")
         val source = FlowRun(id = "source", taskId = task.id, runNumber = 3, agentName = "Implement", sessionId = "s1",

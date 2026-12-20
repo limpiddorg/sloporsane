@@ -2936,6 +2936,89 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Tasks 2').click()
         await expect(page.get_by_text('No runs', exact=True)).to_be_visible()
 
+    async def test_running_flow_queues_literal_text_and_recalls_shared_pending(self):
+        session = self.session['id']
+        run = dict(id='run', agentName='Reviewer', sessionId=session, parents=[], status='running')
+        state = dict(flows=[], tasks=[], runs=[run], queues=[])
+        info = dict(agent_flows=True, message_queue=True)
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
+        draft = self.page.get_by_label('Run message', exact=True)
+        queue = self.page.get_by_role('button', name='Queue message')
+        await expect(self.page.get_by_role('button', name='Back to flow')).to_be_visible()
+        await expect(draft).to_have_count(0)
+        await self.emit(dict(type='message.accepted', sessionId=session, turnRequestId='turn',
+                             info=dict(info, flow_message_queue=True, skills=[dict(name='check')])))
+        await expect(self.page.get_by_role('button', name='Cancel execution')).to_be_enabled()
+        await expect(self.page.get_by_role('button', name='Resume run')).to_have_count(0)
+        await draft.fill('  ')
+        await expect(queue).to_be_disabled()
+        text = '/check this patch'
+        await draft.fill(text)
+        await draft.press('Enter')
+        first = await self.next_request('message.queue')
+        self.assertEqual(first, dict(type='message.queue', requestId=first['requestId'], sessionId=session,
+                                    afterRequestId='turn', previousQueueId='', text=text, interpretCommands=False))
+        await draft.fill('Keep this too')
+        await self.emit(dict(type='message.queued', requestId=first['requestId'], sessionId=session))
+        pending = self.page.get_by_label('Pending message', exact=True)
+        await pending.get_by_role('button', name='Pending message').click()
+        await expect(pending).to_contain_text(text)
+        await expect(draft).to_have_value('Keep this too')
+        await queue.click()
+        edit = await self.next_request('message.queue')
+        self.assertEqual(edit, dict(first, requestId=edit['requestId'], previousQueueId=first['requestId'],
+                                    text=text + '\nKeep this too'))
+        await self.emit(dict(type='message.queue_changed', sessionId=session, queued=dict(requestId='new', text='Shared')))
+        await self.emit(dict(type='request.failed', requestId=edit['requestId'], error='The pending message has changed'))
+        await expect(pending).to_contain_text('Shared')
+        await pending.get_by_role('button', name='Restore pending draft').click()
+        recall = await self.next_request('message.unqueue')
+        self.assertEqual(recall, dict(type='message.unqueue', requestId=recall['requestId'], sessionId=session,
+                                     afterRequestId='turn', previousQueueId='new'))
+        await self.emit(dict(type='message.unqueued', requestId=recall['requestId'], sessionId=session))
+        await expect(pending).to_have_count(0)
+        await expect(draft).to_have_value('Shared\nKeep this too')
+        await queue.click()
+        retry = await self.next_request('message.queue')
+        await self.emit(dict(type='message.queued', requestId=retry['requestId'], sessionId=session))
+        await expect(draft).to_have_value('')
+        await draft.fill('Local')
+        await self.emit(dict(type='execution.completed', sessionId=session, queueError='The run ended before delivery.'))
+        await expect(self.page.get_by_role('status').filter(has_text='Unsent draft')).to_contain_text('Shared Keep this too Local')
+        run.update(status='failure', canResume=True)
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await expect(self.page.get_by_label('Resume message', exact=True)).to_have_value('Shared\nKeep this too\nLocal')
+        self.assertFalse(any(r['type'] in ('message.send', 'flow.resume') for r in self.requests))
+
+    async def test_running_flow_defers_to_prompts_and_never_resends_on_completion(self):
+        session = self.session['id']
+        run = dict(id='run', agentName='Builder', sessionId=session, parents=[], status='running')
+        state = dict(flows=[], tasks=[], runs=[run], queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state,
+                             info=dict(agent_flows=True, message_queue=True, flow_message_queue=True)))
+        draft = self.page.get_by_label('Run message', exact=True)
+        await draft.fill('/new')
+        await self.emit(dict(type='question.requested', sessionId=session, questionId='q', question='Continue?', options=[]))
+        await expect(draft).to_have_count(0)
+        await self.emit(dict(type='question.dismissed', questionId='q'))
+        await expect(draft).to_have_value('/new')
+        await self.emit(dict(type='permission.requested', permissionId='p', tool='write', permission='edit',
+                             patterns=['README.md'], details={}))
+        await expect(draft).to_have_count(0)
+        await self.emit(dict(type='permission.dismissed', permissionId='p'))
+        await draft.press('Enter')
+        request = await self.next_request('message.queue')
+        self.assertEqual((request['sessionId'], request['afterRequestId'], request['text'], request['interpretCommands']),
+                         (session, '', '/new', False))
+        await self.emit(dict(type='message.queued', sessionId=session, requestId=request['requestId']))
+        await expect(draft).to_have_value('')
+        await self.emit(dict(type='message.queue_changed', sessionId=session))
+        await expect(self.page.get_by_label('Pending message', exact=True)).to_have_count(0)
+        await self.emit(dict(type='execution.completed', sessionId=session))
+        await expect(draft).to_have_count(0)
+        await expect(self.page.get_by_label('Discussion draft', exact=True)).to_have_count(0)
+        self.assertFalse(any(r['type'] in ('message.send', 'flow.resume', 'session.new') for r in self.requests))
+
     async def test_resume_failed_run_keeps_anchor_and_never_treats_fork_chat_as_a_result(self):
         session = self.session['id']
         task = dict(id='1', request='Review changes')
