@@ -3056,6 +3056,126 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(self.page.get_by_label('Discussion draft', exact=True)).to_have_count(0)
         self.assertFalse(any(r['type'] in ('message.send', 'flow.resume', 'session.new') for r in self.requests))
 
+    async def open_errored_run(self, *, activity=True, **flags):
+        agent = dict(id='review', name='Reviewer', rules=[])
+        flow = dict(id='flow', name='Delivery', stages=[[agent]])
+        task = dict(id='42', flowId='flow', request='Review changes', status='error')
+        session = dict(self.session, id='b' * 32)
+        run = dict(id='run', flowId='flow', taskId='42', agentId='review', agentName='Reviewer', runNumber=3,
+                   sessionId=session['id'], anchor='work', parents=[], status='error', output='Provider timeout', **flags)
+        state = dict(flows=[flow], tasks=[task], runs=[run], queues=[])
+        work = dict(id='work', role='user', content=[dict(type='text', text=task['request'])])
+        records = [work]
+        if activity:
+            work['subsessions'] = dict(turn='work', items=[dict(id='child', name='Reader', duration_ms=20, messages=1)])
+            first = dict(id='first', role='activity', content=[], count=1)
+            records += [first, dict(id='note', role='assistant', content=[dict(type='text', text='Checking')]),
+                        dict(first, id='last'), dict(first, id='merged'), dict(first, id='empty', count=0)]
+        self.histories[session['id']] = (session, records)
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        await self.page.get_by_role('button', name='Delivery').click()
+        await self.page.get_by_role('button', name='Reviewer · #3 Review changes · Error', exact=True).click()
+        await expect(self.page.get_by_role('alert')).to_have_text(run['output'])
+        return state
+
+    async def test_flow_error_quick_resume_above_last_group_preserves_unsent_draft(self):
+        state = await self.open_errored_run(canResume=True)
+        page = self.page
+        quick = page.get_by_role('button', name='Resume', exact=True)
+
+        async def check_resume_position():
+            await expect(page.get_by_role('alert')).to_have_text(state['runs'][0]['output'])
+            await expect(page.locator('.activity-label')).to_have_count(2)
+            await expect(page.locator('[data-message-id="first"] .activity-label')).to_be_visible()
+            await expect(quick).to_have_count(1)
+            await expect(quick).to_be_enabled()
+            last = page.locator('[data-message-id="last"] > div:has(> button:text-is("Resume")) + .live-activity')
+            await expect(last).to_contain_text('2 steps')
+
+        await check_resume_position()
+        # The test peer's session.attach reply only supplies discussion_id.
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        await page.get_by_role('button', name='Back to flow').click()
+        await page.get_by_role('button', name='Reviewer · #3 Review changes · Error', exact=True).click()
+        await check_resume_position()
+        await page.get_by_role('button', name=re.compile('^Subsessions')).click()
+        read = page.get_by_role('button', name='Read', exact=True)
+        style = '''button => {
+          const css = getComputedStyle(button);
+          return [css.font, css.color, css.backgroundColor, css.borderRadius, css.minHeight, css.padding,
+                  getComputedStyle(button.parentElement).paddingBlock];
+        }'''
+        self.assertEqual(await quick.evaluate(style), await read.evaluate(style))
+        await self.check_error_resume(state, shortcut=True)
+
+    async def test_flow_error_custom_resume_without_activity(self):
+        state = await self.open_errored_run(activity=False, canResume=True)
+        await expect(self.page.get_by_role('button', name='Resume', exact=True)).to_have_count(0)
+        await self.check_error_resume(state, shortcut=False)
+
+    async def check_error_resume(self, state, *, shortcut):
+        page = self.page
+        run = state['runs'][0]
+        draft = page.get_by_label('Resume message', exact=True)
+        quick = page.get_by_role('button', name='Resume', exact=True)
+        original = '  /new is literal\nTry again.  '
+        text = 'Resume' if shortcut else original
+        await draft.fill(original)
+        if shortcut:
+            await quick.evaluate('button => { button.click(); button.click(); }')
+        else:
+            await draft.press('Enter')
+        request = await self.next_request('flow.resume')
+        self.assertEqual(request, dict(type='flow.resume', requestId=request['requestId'], runId='run',
+                                       sessionId=run['sessionId'], text=text))
+        await expect(quick).to_have_count(0)
+        await expect(draft).to_have_count(0)
+        await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Flow is paused'))
+        await expect(page.get_by_role('alert').filter(has_text='Flow is paused')).to_be_visible()
+        await expect(draft).to_have_value(original)
+        await (quick if shortcut else page.get_by_role('button', name='Resume job')).click()
+        retry = await self.next_request('flow.resume')
+        self.assertEqual(retry, dict(request, requestId=retry['requestId']))
+        await self.emit(dict(type='message.accepted', requestId=retry['requestId'], sessionId=run['sessionId']))
+        followup = dict(id='retry', role='user', content=[dict(type='text', text=text)])
+        await self.emit(dict(type='harness.message_arrived', sessionId=run['sessionId'], messages=[followup]))
+        run.update(status='running', canResume=False, output='')
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state, info=dict(flow_message_queue=True)))
+        await expect(page.get_by_label('Job message', exact=True)).to_have_value(original if shortcut else '')
+        await expect(page.get_by_role('button', name='Cancel execution')).to_be_enabled()
+        await expect(quick).to_have_count(0)
+        records = self.histories[run['sessionId']][1]
+        records += [followup, dict(id='done', role='assistant', content=[dict(type='text', text='OK')], metadata=dict(flow_success=True))]
+        run.update(status='success', output='OK')
+        await self.emit(dict(type='flow.state', flowRevision=3, state=state))
+        await self.emit(dict(type='execution.completed', sessionId=run['sessionId']))
+        await expect(page.locator('[data-message-id="done"]')).to_contain_text('Success')
+        await expect(page.locator('[data-message-id="retry"]')).to_contain_text(text)
+        await expect(page.locator('[data-message-id="work"]')).to_contain_text('Review changes')
+        await expect(page.get_by_role('heading', name='Reviewer #3')).to_be_visible()
+        await expect(quick).to_have_count(0)
+        await expect(draft).to_have_count(0)
+        self.assertEqual([r for r in self.requests if r['type'] in ('message.send', 'message.queue', 'flow.resume')], [request, retry])
+
+    async def test_flow_error_resume_requires_original_session_and_daemon_permission(self):
+        state = await self.open_errored_run()
+        run = state['runs'][0]
+        draft = self.page.get_by_label('Resume message', exact=True)
+        quick = self.page.get_by_role('button', name='Resume', exact=True)
+        await expect(draft).to_have_count(0)
+        await expect(quick).to_have_count(0)
+        for revision, (status, allowed) in enumerate([('failure', True), ('error', False), ('error', True)], start=2):
+            run.update(status=status, canResume=allowed)
+            await self.emit(dict(type='flow.state', flowRevision=revision, state=state))
+            await expect(draft).to_have_count(int(allowed))
+            await expect(quick).to_have_count(int(allowed and status == 'error'))
+        await self.page.get_by_role('button', name='Fork to chat').click()
+        fork = await self.next_request('session.fork')
+        await self.send_history(fork['requestId'], dict(self.session, id='c' * 32), self.histories[run['sessionId']][1])
+        await expect(self.page.get_by_label('Discussion draft', exact=True)).to_be_visible()
+        await expect(draft).to_have_count(0)
+        await expect(quick).to_have_count(0)
+
     async def test_resume_failed_run_keeps_anchor_and_never_treats_fork_chat_as_a_result(self):
         session = self.session['id']
         task = dict(id='1', request='Review changes')

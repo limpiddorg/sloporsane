@@ -1,6 +1,7 @@
 package org.limpidd.sos.mobile
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 
@@ -79,7 +80,7 @@ internal fun Record.flowState(): FlowState {
         tasks = rows("tasks").map { FlowTask(it.str("id"), it.str("flowId"), it.str("request"), it.str("status")) },
         runs = rows("runs", "jobs").map { FlowRun(it.str("id"), it.str("flowId"), it.str("taskId"), it.str("agentId"), it.str("agentName"),
             it.str("sessionId"), it.str("anchor"), it.words("parents"), it.str("status"), it.str("output"), it.flag("unread"),
-            it.flag("canResume"), it.flag("canDelete"), it.long("runNumber")?.takeIf { number -> number > 0 }) },
+            it["canResume"] == JsonPrimitive(true), it.flag("canDelete"), it.long("runNumber")?.takeIf { number -> number > 0 }) },
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
     )
 }

@@ -336,7 +336,9 @@
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
   const canQueueRun = $derived(run?.status === 'running' && live.running && live.info.flow_message_queue === true &&
     (!live.summary || live.summary.automatic) && !live.question && !live.permission);
-  const canResumeRun = $derived(run?.canResume && !working && !live.question && !live.permission);
+  const canResumeRun = $derived(run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
+    !working && !live.question && !live.permission);
+  const canQuickResume = $derived(canResumeRun && run?.status === 'error');
   let home = $derived(!live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
@@ -782,20 +784,21 @@
     }
     if (mode === 'slop') queue.push(...groups);
   }
-  async function send() {
+  async function send(quickResume = false) {
     if (modeChange) {
       const draft = composer, text = draft.text, files = draft.attachments;
       if (!await modeChange || composer !== draft || draft.text !== text || draft.attachments !== files) return;
     }
     if (!ready || readingFiles || frozenDiscussion || archived) return;
-    const source = composer, text = source.text, submitted = source.attachments;
+    if (quickResume && !canQuickResume) return;
+    const source = composer, text = quickResume ? 'Resume' : source.text, submitted = source.attachments;
     if (run) {
       if ((!canQueueRun && !canResumeRun) || !text.trim() || submitted.length || source.queued?.attachments.length || blockSend()) return;
       if (canQueueRun) return queueDraft(source);
       const { id: runId, sessionId } = run;
       if (live.page.hasNewer && !await request('session.history', { sessionId, direction: 'latest' })) return;
       const result = await request('flow.resume', { runId, sessionId, text });
-      if (result?.type === 'message.accepted' && source.text === text) source.text = '';
+      if (!quickResume && result?.type === 'message.accepted' && source.text === text) source.text = '';
       return;
     }
     const command = source.literal ? {} : parseCommand(text, live.info);
@@ -1465,6 +1468,7 @@
              {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
                flowWork={historyRun && runTask ? { run: historyRun, inputs, request: runTask.request } : undefined}
+               onresume={canQuickResume ? () => send(true) : undefined}
                fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined}
                permissions={frozenDiscussion ? {} : live.activityPermissions}
               onbtw={id => { btwBranch = id; feature = 'btw'; }}

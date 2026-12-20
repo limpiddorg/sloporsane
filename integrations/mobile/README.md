@@ -61,9 +61,11 @@ starts an independent Discussion. On daemons advertising `flow_message_queue`,
 send literal text to a running agent through the shared **Pending** strip. Tap
 the return arrow to recall the message before the agent takes it. A message
 that misses the job's end stays a draft and never starts another turn.
-If a failure has no downstream consumer or
-waiting trigger, open the job and send a message to resume the same agent in
-context. Unpause the flow first if needed. Flow definitions, queues and unread results
+After a failure or technical error, open the original job and send a message
+to continue in the same session. For a technical error, **Resume** above the
+last Activity sends `Resume` for you. The message field works even without an
+Activity. Unpause the flow first; results already used or queued downstream
+cannot be resumed. Flow definitions, queues and unread results
 are shared with the web client. The TUI can attach to sessions but does not
 manage flows.
 

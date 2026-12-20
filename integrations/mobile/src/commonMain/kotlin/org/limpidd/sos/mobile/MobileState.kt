@@ -242,6 +242,10 @@ internal data class MobileState(
     val pending get() = queueEdit?.replacement ?: queued
     val sendingChange get() = queueEdit != null || !retractable?.undoId.isNullOrEmpty()
     val needsSwitchConfirmation get() = busy && (!draft.blank || queueEdit?.addition != null || unconfirmed != null)
+    val resumableFlowRun get() = flowRun?.takeIf {
+        it.canResume && (it.status == "failure" || it.status == "error") && !archive && !busy &&
+            question.isEmpty() && permission.isEmpty() && !answering
+    }
     val flowQueueActive get() = flowRun?.status == "running" && work == Work.RUNNING &&
         info.flag("flow_message_queue") && question.isEmpty() && permission.isEmpty() && !answering
     val canQueue get() = when {

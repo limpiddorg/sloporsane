@@ -395,8 +395,8 @@ std::vector<Record::RunActions> Record::runActions() const {
     std::vector<RunActions> actions(runs.size());
     for (std::size_t i = 0; i < runs.size(); ++i) {
         const auto& run = runs[i];
-        actions[i].canResume = !revisions.back().paused && run.status == Status::FAILURE &&
-            !run.sessionId.empty() && !run.anchor.empty();
+        actions[i].canResume = !revisions.back().paused && !run.sessionId.empty() && !run.anchor.empty() &&
+            (run.status == Status::FAILURE || run.status == Status::ERROR);
         actions[i].canDelete = run.status == Status::SUCCESS || run.status == Status::FAILURE || run.status == Status::ERROR;
         // Even a deleted child consumed its parents. Only queued children still need their output.
         for (auto parent : run.parents) {

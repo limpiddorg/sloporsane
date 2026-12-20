@@ -693,6 +693,7 @@ TEST_F(FlowStoreTest, InterruptionsAndTechnicalErrorsDoNotReplayOrReleaseFinishe
         const auto ready = store.ready(ROOT);
         ASSERT_EQ(ready.size(), 3);
         store.start(ready[0].runId, "interrupted");
+        store.setAnchor(ready[0].runId, "first");
         EXPECT_TRUE(store.ownsSession("interrupted"));
         store.finish(ready[1].runId, std::nullopt, "No session");
         store.pause(ROOT, id, true);
@@ -703,6 +704,7 @@ TEST_F(FlowStoreTest, InterruptionsAndTechnicalErrorsDoNotReplayOrReleaseFinishe
     EXPECT_TRUE(store.ownsSession("interrupted"));
     EXPECT_FALSE(store.ownsSession(""));
     EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_FALSE(store.list(ROOT)["runs"][0]["canResume"]);
     store.pause(ROOT, id, false);
     const auto queued = store.ready(ROOT);
     ASSERT_EQ(queued.size(), 1);
@@ -714,6 +716,28 @@ TEST_F(FlowStoreTest, InterruptionsAndTechnicalErrorsDoNotReplayOrReleaseFinishe
     EXPECT_EQ(state["runs"][1]["output"], "No session");
     EXPECT_TRUE(store.ready(ROOT).empty());
     EXPECT_EQ(FlowStore(directory).list(ROOT), state);
+
+    const auto& runs = state.at("runs");
+    EXPECT_TRUE(runs[0]["canResume"]);
+    for (auto index : {1, 2}) { // Launch without a session, or bound session without a work anchor.
+        EXPECT_FALSE(runs[index]["canResume"]);
+        EXPECT_THROW(store.resume(ROOT, runs[index]["id"], runs[index]["sessionId"]), std::logic_error);
+    }
+    const auto runId = runs[0].at("id").get<std::string>();
+    EXPECT_THROW(store.resume(ROOT, runId, "fork"), std::invalid_argument);
+    EXPECT_THROW(store.resume("/other", runId, "interrupted"), std::invalid_argument);
+    store.resumeSettings(ROOT, runId, "interrupted");
+    store.pause(ROOT, id, true);
+    EXPECT_THROW(store.resume(ROOT, runId, "interrupted"), std::logic_error);
+    store.pause(ROOT, id, false);
+    store.resume(ROOT, runId, "interrupted");
+    EXPECT_THROW(store.resume(ROOT, runId, "interrupted"), std::logic_error);
+    EXPECT_EQ(store.list(ROOT)["runs"][0]["status"], "running");
+    store.finish(runId, true, "Recovered");
+    const auto children = store.ready(ROOT);
+    ASSERT_EQ(children.size(), 1);
+    EXPECT_EQ(children[0].taskId, runs[0].at("taskId").get<std::string>());
+    EXPECT_TRUE(children[0].prompt.ends_with("Recovered"));
 }
 
 TEST_F(FlowStoreTest, RejectsInvalidRulesAndCrossWorkspaceAccessWithoutChangingState) {

@@ -53,6 +53,8 @@ private val TimelineRow.drawer get() = when (this) {
     is MessageRow -> checkpoint || key.startsWith("compaction-status-")
 }
 
+internal fun List<TimelineRow>.lastVisibleActivityIndex() = indexOfLast { it is ActivityRow && it.drawer }
+
 @Composable
 internal fun TimelineGap(previous: TimelineRow?, row: TimelineRow) {
     // The drawer headers already include their own vertical padding.

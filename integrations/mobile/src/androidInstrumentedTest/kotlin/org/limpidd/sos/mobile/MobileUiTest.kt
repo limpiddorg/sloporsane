@@ -759,6 +759,60 @@ class MobileUiTest {
     }
 
     @Test
+    fun eligibleErrorKeepsItsMessageAndOneReadStyleResumeAboveTheLastActivity() {
+        val run = FlowRun(id = "tests", agentName = "Tests", sessionId = "s2", status = "error",
+            output = "Provider timed out.", canResume = true, anchor = "work")
+        val summary = obj("turn" to "work", "items" to listOf(obj("id" to "child", "name" to "Review")))
+        val work = obj("role" to "user", "id" to "work", "subsessions" to summary)
+        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "s2"), agentFlows = true,
+            flowState = FlowState(runs = listOf(run)), records = listOf(work,
+                obj("role" to "activity", "id" to "first", "count" to 1),
+                obj("role" to "activity", "id" to "last", "count" to 2),
+                obj("role" to "activity", "id" to "empty", "count" to 0)))
+        showDiscussion(state)
+        compose.onNodeWithText(run.output).assertIsDisplayed()
+        compose.onNodeWithText("Message Tests to resume this job").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Resume job").assertIsNotEnabled()
+        val resume = compose.onNodeWithText("Resume")
+        val bounds = resume.assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
+        val activities = compose.onAllNodesWithText("Activity")
+        activities.assertCountEquals(2)
+        assertTrue(bounds.top >= activities[0].getUnclippedBoundsInRoot().bottom)
+        assertTrue((activities[1].getUnclippedBoundsInRoot().top - bounds.bottom).value in 0f..5f)
+
+        compose.onNodeWithText("Subsessions").performClick()
+        val read = compose.onNodeWithText("Read").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertEquals(read.right, bounds.right)
+        assertEquals((read.bottom - read.top).value, (bounds.bottom - bounds.top).value, 1f)
+        fun labelStyle(label: String) = mutableListOf<TextLayoutResult>().also { layouts ->
+            compose.onNodeWithText(label, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        }.single().layoutInput.style
+        assertEquals(labelStyle("Read"), labelStyle("Resume"))
+
+        showDiscussion(state.copy(session = obj("id" to "fork")))
+        resume.assertDoesNotExist()
+        compose.onNodeWithContentDescription("Resume job").assertDoesNotExist()
+        showDiscussion(state)
+        resume.assertIsDisplayed().assertIsEnabled()
+        showDiscussion(state.copy(work = Work.SENDING))
+        resume.assertDoesNotExist()
+        compose.onNodeWithContentDescription("Resume job").assertDoesNotExist()
+        showDiscussion(state.copy(flowState = FlowState(runs = listOf(run.copy(canResume = false)))))
+        resume.assertDoesNotExist()
+        compose.onNodeWithContentDescription("Resume job").assertDoesNotExist()
+        compose.onNodeWithText(run.output).assertIsDisplayed()
+        showDiscussion(state.copy(flowState = FlowState(runs = listOf(run.copy(status = "failure")))))
+        resume.assertDoesNotExist()
+        compose.onNodeWithContentDescription("Resume job").assertIsDisplayed()
+        showDiscussion(state.copy(records = listOf(work)))
+        resume.assertDoesNotExist()
+        compose.onNodeWithText(run.output).assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("Retry with the fix.")
+        compose.onNodeWithContentDescription("Resume job").assertIsEnabled()
+    }
+
+    @Test
     fun runNavigationAndComposerStaySeparateFromTheForkedTranscript() {
         val task = FlowTask(id = "9", request = "Deliver the fixture.")
         val source = FlowRun(id = "source", taskId = task.id, runNumber = 3, agentName = "Implement", sessionId = "s1",

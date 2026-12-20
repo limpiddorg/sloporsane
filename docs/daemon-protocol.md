@@ -654,14 +654,21 @@ restore the draft. A late submission fails even with a matching `afterRequestId`
 Neither case reopens a verdict, starts a chat or sends to a downstream agent.
 
 `flow.resume` uses the ordinary turn acknowledgement (`message.accepted`) and
-execution events, not `flow.state`. Only the original session can resume, and
-only when the daemon reports `canResume: true`: an unpaused flow with a
-`failure` verdict neither consumed by a child nor waiting in any trigger queue.
-Clients treat an absent flag as false. The daemon checks again before starting
-the turn. The run returns to `running` with the same task, session, work anchor,
-parents, history, workspace, role, mode and model. The follow-up is literal user
-text. A new verdict replaces the previous output and routes normally; prior
-messages remain in history. Forks, successes and technical errors cannot resume.
+execution events, not `flow.state`. Only the attached original session can
+resume, and only when the daemon reports `canResume: true`. This requires an
+unpaused flow, a `failure` verdict or technical `error`, a bound session and
+work anchor, and no result consumed by a child or waiting in a trigger queue.
+Clients treat an absent flag as false. Forks and successful runs cannot resume.
+The daemon rechecks eligibility after preparation, before starting the turn.
+
+Send the user's literal nonblank follow-up as `text`. For a technical error,
+the quick action sends `text: "Resume"` instead. Both use the same `runId` and
+`sessionId`. Do not send again while awaiting acknowledgement. On refusal,
+show the error and keep the draft. An accepted run returns to `running` with
+the same task, session, work anchor, parents, history, workspace, role, mode
+and model. A new verdict replaces the previous output and routes normally.
+Another technical error can allow another explicit resume; it never triggers
+a downstream agent by itself.
 
 `flow.delete` is available only when the daemon reports `canDelete: true`.
 Clients treat an absent flag as false. The daemon rechecks the launch workspace
