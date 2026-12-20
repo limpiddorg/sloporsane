@@ -41,8 +41,9 @@ edit, pause or resume a flow and add tasks. Set each agent's mode in the editor:
 **Slop** (the default for new agents) can make changes subject to your permissions;
 **Sane** has read-only access. **Add task** lists the modes independently of the
 current chat. Parallel agents share a numbered stage in the mobile editor.
-Tap a node in the graph to filter runs and see
-waiting results in consumption order. In a run, **Triggers** opens both the
+**All Runs** shows the whole flow. Tap a node to open that agent's **Runs**
+and see waiting results in consumption order. **All Runs** and **Tasks** keep
+the node selected so **Runs** returns to it. In a run, **Triggers** opens both the
 sessions that supplied its inputs and the sessions it triggered. **Fork to chat**
 starts an independent Discussion. If a failure has no downstream consumer or
 waiting trigger, open the run and send a message to resume the same agent in

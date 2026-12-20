@@ -16,20 +16,23 @@
     onOpenRun: (run: FlowRun) => void; onSelect: (flowId: string | null) => void; onMenu: () => void;
   } = $props();
 
-  let editing = $state(false), adding = $state(false), showingTasks = $state(false);
-  let filter = $state(''), request = $state(''), busy = $state(false);
+  let editing = $state(false), adding = $state(false);
+  let view = $state<'all' | 'runs' | 'tasks'>('all');
+  let agentId = $state(''), request = $state(''), busy = $state(false);
   const flow = $derived(live.flows.find(item => item.id === flowId));
   const agents = $derived(new Map(flow?.stages.flat().map(agent => [agent.id, agent])));
-  const selected = $derived(agents.get(filter));
+  const selected = $derived(agents.get(agentId));
+  const activeView = $derived(view === 'runs' && !selected ? 'all' : view);
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
   const runs = $derived(live.runs.filter(run => run.flowId === flowId).reverse());
   const alerts = $derived(runs.filter(run => run.unread));
   const notifyRunning = $derived(runs.some(run => run.status === 'running' && agents.get(run.agentId)?.notify));
-  const visible = $derived(runs.filter(run => !selected || run.agentId === selected.id)
+  const agentRuns = $derived(selected ? runs.filter(run => run.agentId === selected.id) : []);
+  const visible = $derived((activeView === 'runs' ? agentRuns : runs).slice()
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')));
   const running = $derived(visible.filter(run => run.status === 'running').length);
   const queues = $derived.by(() => {
-    if (!selected) return [];
+    if (activeView !== 'runs' || !selected) return [];
     const pending = live.queues.filter(queue => queue.flowId === flowId && queue.agentId === selected.id);
     if (!pending.some(queue => queue.runIds.length)) return [];
     // Include empty sources for context, keeping the daemon's FIFO order within each source.
@@ -45,7 +48,7 @@
       const group = index.get(id);
       if (group) group.push(run); else index.set(id, [run]);
     }
-    // Index the complete flow: a filtered run can have inputs and outputs on other tasks.
+    // A selected agent can trigger runs on other tasks.
     for (const run of runs) {
       add(byTask, run.taskId, run);
       for (const parent of run.parents) add(children, parent, run);
@@ -53,9 +56,9 @@
     return { children, byTask };
   });
 
-  $effect.pre(() => { flowId; editing = adding = showingTasks = false; filter = request = ''; });
+  $effect.pre(() => { flowId; editing = adding = false; agentId = request = ''; view = 'all'; });
 
-  function showRuns(agentId = '') { showingTasks = false; filter = agentId; }
+  function selectAgent(id: string) { agentId = id; view = 'runs'; }
   function label(value: string) { return value.charAt(0).toUpperCase() + value.slice(1); }
   function taskLabel(id: string) { return `#${id} ${requests.get(id) ?? ''}`; }
   function runLabel(run: FlowRun) { return `${run.agentName} · ${taskLabel(run.taskId)} · ${label(run.status)}`; }
@@ -68,7 +71,7 @@
   }
   async function save(draft: Flow) {
     const saved = await send('flow.save', { flow: draft });
-    if (saved && flowId === draft.id) { editing = false; showRuns(); }
+    if (saved && flowId === draft.id) { editing = false; agentId = ''; view = 'all'; }
     return saved;
   }
   async function submit() {
@@ -76,7 +79,7 @@
     if (!request.trim()) return;
     const submitted = await send('flow.submit', { flowId, request: request.trim() });
     if (!submitted || flowId !== id) return;
-    request = ''; adding = false; filter = ''; showingTasks = !!flow?.paused;
+    request = ''; adding = false; agentId = ''; view = flow?.paused ? 'tasks' : 'all';
   }
 </script>
 
@@ -117,7 +120,7 @@
       {@const pauseLabel = flow.paused ? 'Resume flow' : 'Pause flow'}
       <header>
         {@render menu()}
-        <h1 class="type-section"><button class="title" title="Show all runs" onclick={() => showRuns()}>
+        <h1 class="type-section"><button class="title" title="Show all runs" onclick={() => view = 'all'}>
           <span class="clip">{flow.name}</span>
           {#if notifyRunning}{@render signal('running')}{/if}
           {#if alerts.length}<span role="img" aria-label="Unread results" style:color={alerts.some(run => run.status !== 'success') ? 'var(--color-tool)' : 'var(--color-skill)'}><Icon name="bell" /></span>{/if}
@@ -130,7 +133,7 @@
         <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
       </header>
       <div class="activity">
-        <FlowGraph {flow} {runs} selected={selected?.id ?? ''} onSelect={id => showRuns(id === selected?.id ? '' : id)} />
+        <FlowGraph {flow} {runs} selected={selected?.id ?? ''} onSelect={selectAgent} />
         {#each alerts as run (run.id)}
           <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} onclick={() => run.sessionId ? onOpenRun(run) : send('flow.read', { runId: run.id })}>
             <span style:color={run.status === 'success' ? 'var(--color-skill)' : 'var(--color-tool)'}><Icon name="bell" /></span>
@@ -139,14 +142,15 @@
           </Button>
         {/each}
         <div class="views" role="group" aria-label="Flow activity">
-          <Button variant="ghost" aria-pressed={!showingTasks} onclick={() => showRuns()}>Runs <span class="sub">{visible.length}</span></Button>
-          <Button variant="ghost" aria-pressed={showingTasks} onclick={() => { filter = ''; showingTasks = true; }}>Tasks <span class="sub">{tasks.length}</span></Button>
-          {#if selected}
-            <Button class="filter" variant="ghost" aria-label="Show all runs" onclick={() => showRuns()}><span class="clip">{selected.name}</span><Icon name="close" size="xs" /></Button>
-          {/if}
+          <div class="tabs">
+            <Button variant="ghost" aria-pressed={activeView === 'all'} onclick={() => view = 'all'}>All Runs <span class="sub">{runs.length}</span></Button>
+            <Button variant="ghost" aria-pressed={activeView === 'runs'} disabled={!selected} title={selected ? `Show ${selected.name} runs` : 'Select an agent to see its runs'}
+              onclick={() => view = 'runs'}>Runs {#if selected}<span class="sub">{agentRuns.length}</span>{/if}</Button>
+            <Button variant="ghost" aria-pressed={activeView === 'tasks'} onclick={() => view = 'tasks'}>Tasks <span class="sub">{tasks.length}</span></Button>
+          </div>
           <span class="sub count" role="status">{#if flow.paused}Paused{running ? ' · ' : ''}{/if}{#if running || !flow.paused}{running} running{/if}</span>
         </div>
-        {#if showingTasks}
+        {#if activeView === 'tasks'}
           <div class="row tasks heading secondary"><span>Task</span><span>Status</span><span>Runs</span></div>
           {#each tasks as task (task.id)}
             {@const items = links.byTask.get(task.id) ?? []}
@@ -181,7 +185,7 @@
               {/each}
             </section>
           {/if}
-          <div class="row heading secondary"><span>Agent / Task</span><span>Triggered by</span><span>Triggered</span></div>
+          <div class="row heading secondary"><span>Agent / Task</span><span>Triggered</span></div>
           {#each visible as run (run.id)}
             <div class="row">
               <Button variant="ghost" class="run" title={runLabel(run)} aria-label={runLabel(run)} disabled={!run.sessionId} onclick={() => onOpenRun(run)}>
@@ -194,7 +198,6 @@
                   <span class="clip sub">{taskLabel(run.taskId)}</span>
                 </span>
               </Button>
-              {@render related('Triggered by', run.parents.map(id => byId.get(id)).filter(item => item !== undefined))}
               {@render related('Triggered', links.children.get(run.id) ?? [])}
             </div>
             {#if !run.sessionId && run.output}<Notice tone="error" title={run.output} />{/if}
@@ -238,11 +241,12 @@
   .activity :global(.result strong) { color: var(--color-added); }
   .activity :global(.result .sub) { margin-right: auto; }
   .failure, .activity :global(.result strong.failure) { color: var(--color-error); }
-  .views { margin-block: var(--space-5) var(--space-3); gap: var(--space-2); }
+  .views { margin-block: var(--space-5) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
+  .tabs { display: flex; gap: var(--space-2); overflow-x: auto; }
   .views :global([aria-pressed='true']) { background: var(--color-selected); }
-  .views :global(.filter) { min-width: 0; }
+  .views :global(.control) { white-space: nowrap; }
   .count { margin-left: auto; flex: none; }
-  .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1.25fr) repeat(2, minmax(0, 1fr)); gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
+  .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
   .row.tasks { grid-template-columns: minmax(0, 1fr) minmax(0, .4fr) minmax(0, 1.25fr); }
   .heading { padding-block: var(--space-3); }
   .heading span:first-child { padding-left: var(--space-3); }
