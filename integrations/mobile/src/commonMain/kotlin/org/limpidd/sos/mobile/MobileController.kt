@@ -10,7 +10,9 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.random.Random
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 internal class MobileController(
@@ -36,6 +38,9 @@ internal class MobileController(
     private val replies = mutableMapOf<String, Reply>()
     private var flowRevision = -1L
     private var watchedFlowRevision = -1L
+    private var flowPushEnabled = false
+    private var flowPushRenewal: TimeMark? = null
+    private var flowPushRevision = -1L
     private val historyRequests = mutableMapOf<String, HistoryRequest>()
     private val transfers = mutableMapOf<String, HistoryTransfer>()
     private var pageRequest: String? = null
@@ -56,7 +61,7 @@ internal class MobileController(
 
     private fun acknowledgeVisibleRun() {
         if (s.restoring || !viewing(ReplyTarget(s.endpoint, s.sessionId))) return
-        s.flowRun?.takeIf { it.unread }?.let { readFlow(it.id) }
+        s.flowRun?.takeIf { it.unreadResult }?.let { readFlow(it.id) }
     }
 
     fun canWatchReply(target: ReplyTarget, turn: String) = storage.push?.canWatch(target, turn) == true
@@ -79,7 +84,7 @@ internal class MobileController(
         }
     }
 
-    fun openReply(target: ReplyTarget) = task {
+    fun openReply(target: ReplyTarget, openFlows: () -> Unit = {}) = task {
         // A cold start may already be restoring a different saved profile.
         connectionCandidate?.join()
         val profile = s.endpoints.saved.find { it.id == target.endpoint } ?: return@task
@@ -88,7 +93,8 @@ internal class MobileController(
                 state.first { it.endpoint == target.endpoint && it.connected && !it.historyBusy && !it.restoring }
             }
             require(ready != null) { "Could not open the reply. Try reconnecting." }
-            if (target.session.isBlank()) error("The connection closed before the conversation was identified. Open it from the drawer.")
+            if (target.flows) openFlows()
+            else if (target.session.isBlank()) error("The connection closed before the conversation was identified. Open it from the drawer.")
             else if (s.sessionId != target.session) attach(target.session)
             else if (!s.latest) loadPage("latest", clean = true)
         }
@@ -146,7 +152,10 @@ internal class MobileController(
     fun foreground(value: Boolean) {
         val resumed = value && !foreground
         foreground = value
-        if (resumed) observeReplies()
+        if (resumed) {
+            observeReplies()
+            if (flowPushEnabled && flowPushRenewal?.hasPassedNow() == true) listFlows()
+        }
         if (!value) dictation?.cancel()
         idleSince = TimeSource.Monotonic.markNow()
         if (!resumed || s.connected || s.endpoints.selected.isEmpty() || connectionCandidate?.isActive == true) return
@@ -350,6 +359,21 @@ internal class MobileController(
     }
 
     fun listFlows() = flowRequest("flow.list")
+    fun flowPushRegistered(endpoint: String) = task {
+        if (!flowPushEnabled || s.endpoint != endpoint) return@task
+        val source = connection
+        state.first { !it.flowBusy }
+        if (source !== connection || s.endpoint != endpoint) return@task
+        flowPushRenewal = null
+        listFlows()
+    }
+
+    // Refresh one-use routes before they run out, without sending a delivery key on every list.
+    private fun flowPush(): Record? {
+        if (!flowPushEnabled || (flowPushRenewal?.hasNotPassedNow() == true && flowRevision - flowPushRevision < FlowPushBatchSize / 2)) return null
+        return runCatching { storage.push?.prepareFlows(s.endpoint) }.getOrNull()
+    }
+
     fun saveFlow(flow: Flow, onSaved: (String) -> Unit = {}) = flowRequest("flow.save", "flow" to flow.payload(), onSuccess = onSaved)
     fun submitFlow(flowId: String, request: String, onSubmitted: () -> Unit = {}) =
         flowRequest("flow.submit", "flowId" to flowId, "request" to request.trim()) { onSubmitted() }
@@ -390,10 +414,16 @@ internal class MobileController(
             update { it.copy(flowOperation = kind, flowError = null) }
             val transfer = FlowTransfer()
             try {
-                val reply = ask(kind, *fields, flow = transfer)
+                val push = if (kind == "flow.list") flowPush() else null
+                val reply = if (push == null) ask(kind, *fields, flow = transfer)
+                    else ask(kind, "flowPush" to push, flow = transfer)
                 val revision = requireNotNull(reply.long("flowRevision")) { "Missing flow revision." }
                 val snapshot = transfer.finish(reply)
                 if (source !== connection) return@task
+                if (push != null) {
+                    flowPushRevision = revision
+                    flowPushRenewal = TimeSource.Monotonic.markNow() + 12.hours
+                }
                 if (revision >= flowRevision) {
                     flowRevision = revision
                     update { it.copy(flowState = snapshot) }
@@ -524,6 +554,7 @@ internal class MobileController(
             val connectedAt = TimeSource.Monotonic.markNow()
             val resume = resumeId()
             connection = wire
+            flowPushEnabled = info.flag("flow_push")
             update { it.copy(connected = true, connecting = false, connectionLabel = "Connected", info = if (resume.isEmpty()) info else it.info,
                 agentFlows = info.flag("agent_flows"),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
@@ -618,6 +649,8 @@ internal class MobileController(
         dictation?.cancel()
         flowRevision = -1L
         watchedFlowRevision = -1L
+        flowPushEnabled = false
+        flowPushRenewal = null
         if (s.agentFlows) update { it.copy(agentFlows = false, flowState = FlowState(), flowOperation = "", flowError = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -1024,7 +1057,7 @@ internal class MobileController(
             try { fields += messageFields(replacement) }
             catch (e: IllegalArgumentException) { error(e.message.orEmpty()); return }
             fields += "interpretCommands" to replacement.commands
-            if (s.sessionId.isNotEmpty()) runCatching { storage.push?.prepare(ReplyTarget(s.endpoint, s.sessionId)) }.getOrNull()?.let {
+            if (s.flowRun == null && s.sessionId.isNotEmpty()) runCatching { storage.push?.prepare(ReplyTarget(s.endpoint, s.sessionId)) }.getOrNull()?.let {
                 fields += "replyPush" to it
             }
         }

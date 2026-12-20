@@ -130,6 +130,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["session_watch"] = true;
     result["agent_flows"] = true;
     result["flow_message_queue"] = true;
+    result["flow_push"] = true;
     result["session_tags"] = true;
     result["session_pins"] = true;
     result["shared_sessions"] = true;
@@ -1545,7 +1546,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     // A queued message already reserved its window at submission, not at automatic dispatch.
     if (request.queuedRoot.empty()) registry.recordSend((discussion ? discussion : session)->getInfo().id, request.remoteSource);
     turnRequestId = request.requestId;
-    replyWatch = request.saneRequest || request.implementationRequest ? ReplyWatch{} : ReplyWatch::start(request.replyPush);
+    replyWatch = request.saneRequest || request.implementationRequest || !flowRunId.empty()
+        ? ReplyWatch{} : ReplyWatch::start(request.replyPush);
     turnCompleted = false;
     nlohmann::json accepted{{"type", created ? "session.created" : "message.accepted"},
         {"requestId", request.requestId}, {"session", session->getInfo()}};
@@ -1712,7 +1714,8 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         if (queuedMessage && event.type == AgentEventType::HARNESS_MESSAGE_ARRIVED &&
                 std::ranges::any_of(event.messages, [](const auto& m) { return m.role == MessageRole::USER && m.id.starts_with("steer_"); })) {
             session->acknowledgeInput();
-            if (queuedMessage->replyPush && replyWatch.subscribers.size() < 4) replyWatch.subscribe(*queuedMessage->replyPush);
+            if (flowRunId.empty() && queuedMessage->replyPush && replyWatch.subscribers.size() < 4)
+                replyWatch.subscribe(*queuedMessage->replyPush);
             queuedMessage.reset();
             co_await sendReply({{"type", "message.queue_changed"}, {"sessionId", session->getInfo().id}});
         }

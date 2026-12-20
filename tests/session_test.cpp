@@ -958,6 +958,32 @@ TEST_F(SessionTest, ConditionalSessionListTracksCreationRenameAndDeletion) {
     });
 }
 
+TEST(ReplyPushTest, FlowRoutesAreOneUseWorkspaceScopedAndExpire) {
+    const std::string delivery(64, 'a'), first(64, '1'), second(64, '2');
+    json request{{"type", "flow.list"}, {"flowPush", {{"delivery", delivery}, {"references", {first, second}}}}};
+    auto push = request.get<IntegrationRequest>().flowPush;
+    ASSERT_TRUE(push);
+    FlowPushSubscriptions routes;
+    const auto now = FlowPushSubscriptions::Clock::now();
+    routes.subscribe("workspace", *push, now);
+    routes.subscribe("workspace", *push, now);
+    EXPECT_TRUE(routes.take("other", now).empty());
+    auto one = routes.take("workspace", now);
+    auto two = routes.take("workspace", now);
+    ASSERT_EQ(one.size(), 1u);
+    ASSERT_EQ(two.size(), 1u);
+    EXPECT_EQ(one.front().delivery, delivery);
+    EXPECT_NE(one.front().reference, two.front().reference);
+    EXPECT_TRUE(routes.take("workspace", now).empty());
+    routes.subscribe("workspace", *push, now);
+    EXPECT_TRUE(routes.take("workspace", now + std::chrono::hours(24)).empty());
+    for (const auto& invalid : json::array({nullptr, 42, first, json::array(), json::array({first, first}),
+                                            json::array({delivery}), json::array({first, "bad"})})) {
+        request["flowPush"]["references"] = invalid;
+        EXPECT_FALSE(request.get<IntegrationRequest>().flowPush);
+    }
+}
+
 TEST(ReplyPushTest, InvalidMetadataLeavesChatUsable) {
     const std::string hex(64, 'f');
     json request{{"type", "message.send"}, {"text", "Hello"}};
@@ -1186,6 +1212,44 @@ asio::awaitable<json> runBuildFlow(ConnectionSocket& client, std::string launch,
         run = (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
     }
     co_return run;
+}
+
+TEST_F(SessionTest, RemoteFlowPushFollowsUnreadResultsOnlyAndNeverEntersState) {
+    const std::string delivery(64, 'a'), reference(64, 'b');
+    provider->respond = [](const json&, std::size_t call) {
+        return reply("result-" + std::to_string(call), call == 1 ? R"({"success":true,"output":"Done"})"
+                                                               : R"({"success":false,"output":"Blocked"})");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("flow_push"));
+        co_await client.send({{"type", "session.list"}, {"watch", true}});
+        co_await discussionEvent(client, "session.listed");
+        co_await client.send({{"type", "flow.list"}, {"flowPush", {{"delivery", delivery}, {"references", json::array({reference})}}}});
+        EXPECT_FALSE((co_await discussionEvent(client, "flow.state")).dump().contains(delivery));
+        auto flow = buildFlow("Verify the build");
+        flow["stages"][0][0]["notifySuccess"] = false;
+        co_await client.send({{"type", "flow.save"}, {"flow", flow}});
+        const auto id = (co_await discussionEvent(client, "flow.state")).at("flowId");
+        for (int i = 0; i < 2; ++i) {
+            co_await client.send({{"type", "flow.submit"}, {"flowId", id}, {"request", "Build"}});
+            auto state = co_await discussionEvent(client, "flow.state");
+            while (state.at("state").at("runs").at(i).at("status") == "running") {
+                co_await discussionEvent(client, "sessions.changed");
+                co_await client.send({{"type", "flow.list"}});
+                state = co_await discussionEvent(client, "flow.state");
+            }
+            EXPECT_FALSE(state.dump().contains(delivery));
+            const auto& run = state.at("state").at("runs").at(i);
+            EXPECT_EQ(run.at("status"), i == 0 ? "success" : "failure");
+            EXPECT_EQ(run.at("unread"), i == 1);
+            EXPECT_EQ(notifications.size(), static_cast<std::size_t>(i));
+        }
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, {}, {}, true);
+    ASSERT_EQ(notifications.size(), 1u);
+    EXPECT_EQ(notifications.front().delivery, delivery);
+    EXPECT_EQ(notifications.front().reference, reference);
+    EXPECT_FALSE(json(provider->inputs).dump().contains(delivery));
 }
 
 TEST_F(SessionTest, RunningFlowTakesEditedPendingTextInTurnAndNeverDispatchesAfterVerdict) {

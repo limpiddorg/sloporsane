@@ -36,6 +36,7 @@ struct IntegrationRequest {
     std::string afterRequestId;
     std::string replyWatchId;
     std::optional<ReplyPush> replyPush;
+    std::optional<FlowPush> flowPush;
     bool interpretCommands = true;
     bool retractable = false;
     bool saneRequest = false;
@@ -289,6 +290,7 @@ private:
     Agent::FlowHandler flowHandler(const IntegrationRequest& request);
     std::string submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
     void dispatchFlows(const std::string& workspace);
+    void recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict, const std::string& output);
     asio::awaitable<void> launchFlowTurn();
     void finishFlowTurn(std::string error);
     std::string flowRunId, flowWorkspace, flowRequest, flowPrompt;

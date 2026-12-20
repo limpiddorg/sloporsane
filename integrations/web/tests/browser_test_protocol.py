@@ -2856,6 +2856,52 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(jobs).to_have_attribute('aria-pressed', 'true')
         await expect(page.get_by_role('button', name='Jobs Builder')).to_be_visible()
 
+    async def test_unread_job_anchors_follow_the_job_through_flows_and_clear_on_read(self):
+        page = self.page
+        build = dict(id='a', name='Build', rules=[], notify=True, notifyFailure=True)
+        review = dict(id='b', name='Review', rules=[])
+        flow = dict(id='f', name='Delivery', stages=[[build, review]])
+        task = dict(id='1', flowId='f', request='Check the release', status='failure')
+        failure = dict(id='r1', flowId='f', taskId='1', agentId='a', agentName='Build', parents=[],
+                       sessionId=self.session['id'], status='failure', unread=False)
+        quiet = dict(failure, id='r2', agentId='b', agentName='Review', sessionId='s2', status='success')
+        running = dict(failure, id='r3', taskId='2', sessionId='s3', status='running')
+        state = dict(flows=[flow, dict(flow, id='other', name='Other')], tasks=[task], runs=[quiet, failure, running], queues=[])
+        await self.emit(dict(type='execution.completed', info=dict(agent_flows=True)))
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state))
+        menu = page.get_by_role('navigation', name='Flows')
+        delivery = menu.get_by_role('button', name='Delivery')
+        await delivery.click()
+        node = page.get_by_role('button', name='Show Build jobs')
+        job = page.get_by_role('button', name='Build · #1 Check the release · Failure', exact=True)
+        anchor = '.session-sprite.anchor'
+        await expect(job).to_be_visible()
+        await expect(page.locator(anchor)).to_have_count(0)
+
+        failure['unread'] = True
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await expect(page.locator('#flows-heading').locator(anchor)).to_be_visible()
+        await expect(delivery.locator(anchor)).to_be_visible()
+        await expect(delivery.locator('.loading-buoy')).to_be_visible()
+        await expect(menu.get_by_role('button', name='Other').locator(anchor)).to_have_count(0)
+        await expect(node.locator(anchor)).to_be_visible()
+        await expect(node.locator('.loading-buoy')).to_be_visible()
+        await expect(page.get_by_role('button', name='Show Review jobs').locator(anchor)).to_have_count(0)
+        await expect(job.locator(anchor)).to_be_visible()
+        await expect(page.locator('.row .run').locator(anchor)).to_have_count(1)
+        await page.get_by_role('button', name='Jobs 1', exact=True).click()
+        related = page.get_by_role('button', name='Jobs Build')
+        await expect(related.locator(anchor)).to_be_visible()
+        await related.click()
+        request = await self.next_request('flow.read')
+        self.assertEqual(request['runId'], failure['id'])
+        failure['unread'] = False
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state))
+        await page.get_by_role('button', name='Back to flow').click()
+        await expect(job).to_be_visible()
+        await expect(page.locator(anchor)).to_have_count(0)
+        await expect(node.locator('.loading-buoy')).to_be_visible()
+
     async def test_flow_run_numbers_are_local_to_agents_not_tasks(self):
         builder = dict(id='build', name='Builder', rules=[])
         reviewer = dict(id='review', name='Reviewer', rules=[dict(agentId='build')])

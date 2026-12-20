@@ -2,6 +2,7 @@
 #define SOS_SESSION_REGISTRY_HPP
 
 #include "session.hpp"
+#include "../integration/reply_push.hpp"
 #include <asio/steady_timer.hpp>
 #include <atomic>
 #include <map>
@@ -34,6 +35,7 @@ public:
     std::shared_ptr<std::atomic<bool>> claimCheckoutPreparation(const std::string& id);
     std::shared_ptr<Session> create(SessionInfo info, const std::string& flowInstructions = {});
     FlowStore& flows();
+    FlowPushSubscriptions flowPushes;
     void publishFlows();
     std::uint64_t flowRevision() const { return flowsVersion; }
     std::shared_ptr<Session> createFork(Session& source, const std::string& anchor);

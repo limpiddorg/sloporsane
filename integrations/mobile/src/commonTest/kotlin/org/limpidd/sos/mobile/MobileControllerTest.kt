@@ -17,6 +17,68 @@ import kotlin.test.*
 
 class MobileControllerTest {
     @Test
+    fun onlyFinishedUnreadJobsSignalAResult() {
+        for (status in listOf("running", "queued", "success", "failure", "error")) {
+            val run = FlowRun(status = status)
+            assertFalse(run.unreadResult)
+            assertEquals(status != "running" && status != "queued", run.copy(unread = true).unreadResult)
+        }
+    }
+
+    @Test
+    fun flowPushUsesOnlySupportedProfilesAndOpensFlowsWithoutReadingAJob() = runTest {
+        val storage = MemoryStorage()
+        val endpoint = "wss://daemon.test/sos"
+        val payload = obj("delivery" to "a".repeat(64), "references" to listOf("b".repeat(64)))
+        var enrolled = false
+        storage.push = object : ReplyPush {
+            override fun prepareFlows(endpoint: String): Record? {
+                assertEquals("wss://daemon.test/sos", endpoint)
+                return payload.takeIf { enrolled }
+            }
+            override fun prepare(target: ReplyTarget): Record? = null
+            override fun bind(reference: String, target: ReplyTarget) = Unit
+            override fun disable(endpoint: String) = Unit
+        }
+        val info = Record(flowInfo + obj("flow_push" to true))
+        withController(storage = storage, info = info) { controller, (wire) ->
+            wire.take("session.list")
+            val list = wire.take("flow.list")
+            assertFalse("flowPush" in list)
+            enrolled = true
+            controller.flowPushRegistered("other")
+            controller.flowPushRegistered(endpoint)
+            runCurrent()
+            wire.reply(list, "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            val subscribe = wire.take("flow.list")
+            assertEquals(payload, subscribe.obj("flowPush"))
+            wire.reply(subscribe, "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            controller.listFlows()
+            runCurrent()
+            val refresh = wire.take("flow.list")
+            assertFalse("flowPush" in refresh)
+            wire.reply(refresh, "flow.state", "state" to flowSnapshot, "flowRevision" to 17)
+            runCurrent()
+            controller.listFlows()
+            runCurrent()
+            val renewal = wire.take("flow.list")
+            assertEquals(payload, renewal.obj("flowPush"))
+            wire.reply(renewal, "flow.state", "state" to flowSnapshot, "flowRevision" to 17)
+            var opened = false
+            controller.openReply(ReplyTarget(endpoint, "", flows = true)) { opened = true }
+            runCurrent()
+            assertTrue(opened)
+            wire.assertNoRequest()
+        }
+        withController(storage = storage, info = flowInfo) { _, (wire) ->
+            wire.take("session.list")
+            assertFalse("flowPush" in wire.take("flow.list"))
+        }
+    }
+
+    @Test
     fun flowCommandsAreCapabilityGatedAndUseOnlyDaemonIdentifiers() = runTest {
         withController { controller, (wire) ->
             assertFalse(controller.state.value.agentFlows)

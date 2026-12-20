@@ -19,8 +19,14 @@ import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.session_anchor
 
 @Composable
-internal fun UnreadBell(failed: Boolean) {
-    ChatIcon.Bell.Draw(if (failed) Rose else Mint, Modifier.size(18.dp).semantics { contentDescription = "Unread results" })
+internal fun UnreadFlowAnchor(modifier: Modifier = Modifier.size(32.dp)) {
+    AnimatedSignal(Res.drawable.session_anchor, Sand, modifier.semantics { contentDescription = "Unread results" }, true)
+}
+
+@Composable
+private fun JobSignal(run: FlowRun) {
+    if (run.status == "running") LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant)
+    else if (run.unreadResult) UnreadFlowAnchor()
 }
 
 @Composable
@@ -30,7 +36,7 @@ internal fun FlowSignals(flows: List<Flow>, runs: List<FlowRun>) {
         runs.any { it.status == "running" && enabled[it.flowId]?.contains(it.agentId) == true }
     }
     if (running) LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant)
-    if (runs.any { it.unread }) UnreadBell(runs.any { it.unread && it.status != "success" })
+    if (runs.any { it.unreadResult }) UnreadFlowAnchor()
 }
 
 @Composable
@@ -127,7 +133,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
         }
         FlowActivity(index, view, selectedAgent, busy, { deleteId = it }, { view = it }) { run ->
-            if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unread) controller.readFlow(run.id)
+            if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) controller.readFlow(run.id)
         }
         if (deleting != null) {
             AlertDialog(onDismissRequest = ::back, title = { Text("Delete job?") }, text = {
@@ -187,9 +193,9 @@ private fun FlowActivity(index: FlowActivityIndex, view: FlowView, agent: FlowAg
             val selected = index.nodes[view.agentId] ?: index.firstInput
             FlowGraph(index.flow, index.runs, selected?.id, { onView(FlowView(FlowTab.JOBS, it)) })
         }
-        items(index.runs.filter { it.unread }, key = { "unread:${it.id}" }) { run ->
+        items(index.runs.filter { it.unreadResult }, key = { "unread:${it.id}" }) { run ->
             TextButton(onClick = { open(run) }, modifier = Modifier.fillMaxWidth(), shape = CompactShape) {
-                UnreadBell(run.status != "success")
+                UnreadFlowAnchor()
                 Text("${run.label} · ${run.status}", Modifier.weight(1f).padding(start = 8.dp))
                 ChatIcon.Right.Draw(LocalContentColor.current)
             }
@@ -243,8 +249,7 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, open: (Flow
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(enabled = run.sessionId.isNotEmpty()) { open(run) }.padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (run.status == "running") LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant)
-            else if (run.status != "queued") AnimatedSignal(Res.drawable.session_anchor, Sand, Modifier.size(32.dp), true)
+            JobSignal(run)
             Column(Modifier.weight(1f)) {
                 Text(run.agentName, style = MaterialTheme.typography.titleMedium)
                 Text("${run.numberLabel} $request", style = MaterialTheme.typography.bodySmall,
@@ -272,7 +277,7 @@ private fun TaskRuns(runs: List<FlowRun>, open: (FlowRun) -> Unit) {
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             runs.forEach { run ->
                 TextButton(onClick = { open(run) }, enabled = run.sessionId.isNotEmpty()) {
-                    if (run.status == "running") LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant)
+                    JobSignal(run)
                     Text(run.label)
                     if (run.status == "failure" || run.status == "error") Text(" · ${run.status}", color = Rose)
                 }

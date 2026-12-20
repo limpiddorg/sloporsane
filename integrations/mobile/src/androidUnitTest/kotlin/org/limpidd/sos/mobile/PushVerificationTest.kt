@@ -69,6 +69,10 @@ class PushVerificationTest {
     }
 
     @Test fun groupReplacesRepeatedConversationAndSeparatesProfiles() {
+        val flows = ReplyTarget("one", "", flows = true)
+        assertEquals(flows.notificationTag("first"), flows.notificationTag("again"))
+        assertNotEquals(flows.notificationTag("first"), flows.copy(endpoint = "two").notificationTag("first"))
+        assertNotEquals(flows.notificationTag("first"), ReplyTarget("one", "").notificationTag("first"))
         val first = ReplyTarget("one", "a")
         val tag = first.notificationTag("first")
         assertEquals(tag, first.notificationTag("again"))

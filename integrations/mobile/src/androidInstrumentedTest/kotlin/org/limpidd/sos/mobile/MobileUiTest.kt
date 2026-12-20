@@ -633,6 +633,53 @@ class MobileUiTest {
     }
 
     @Test
+    fun unreadJobAnchorsFollowTheJobThroughFlowsAndClearOnRead() {
+        val build = FlowAgent(id = "a", name = "Build", notify = true, notifyFailure = true)
+        val review = FlowAgent(id = "b", name = "Review")
+        val flow = Flow("f", "Delivery", listOf(listOf(build, review)))
+        val failure = FlowRun("r1", "f", "1", "a", "Build", "s1", status = "failure", unread = true)
+        val quiet = FlowRun("r2", "f", "1", "b", "Review", "s2", status = "success")
+        val running = FlowRun("r3", "f", "2", "a", "Build", "s3", status = "running")
+        val live = FlowState(listOf(flow, flow.copy(id = "other", name = "Other")),
+            listOf(FlowTask("1", "f", "Check the release")), listOf(quiet, failure, running))
+        val state = mutableStateOf(MobileState(Endpoints(), connected = true, agentFlows = true, flowState = live))
+        val drawer = mutableStateOf(true)
+        val activity = compose.activity
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent {
+                SosTheme {
+                    if (drawer.value) ConversationsDrawer(true, true, state.value, controller, false, {}, {}, {}, {}) {
+                        if (it == Screen.FLOWS) drawer.value = false
+                    } else FlowsScreen(state.value, controller, "", { drawer.value = true }) {}
+                }
+            }
+        }
+        val unread = hasContentDescription("Unread results")
+        compose.onNodeWithText("Flows").assert(unread).performClick()
+        compose.onNodeWithText("Other").assert(!unread)
+        compose.onNodeWithText("Delivery").assert(unread).performClick()
+        val node = compose.onNodeWithContentDescription("1 running")
+        node.assert(hasText("Build")).assert(unread)
+        compose.onNode(hasText("Review") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)).assert(!unread)
+        compose.onNodeWithText("Failure").assert(unread)
+        compose.onNodeWithText("Success").assert(!unread)
+        compose.onNodeWithText("Jobs 1").performClick()
+        compose.onNodeWithText("Build #1").assert(unread)
+        compose.runOnIdle {
+            state.value = state.value.copy(flowState = live.copy(runs = listOf(quiet, failure.copy(unread = false), running)))
+        }
+        node.assertIsDisplayed()
+        compose.onAllNodes(unread).assertCountEquals(0)
+        compose.onNodeWithText("All Jobs 3").performClick()
+        compose.onNodeWithText("Failure").assert(!unread)
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Delivery").assert(!unread)
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Flows").assert(!unread)
+    }
+
+    @Test
     fun flowHistoryKeepsTheAgentSelectedAcrossTabsUntilRemoved() {
         val build = FlowAgent(id = "a", name = "Build")
         val review = FlowAgent(id = "b", name = "Review", rules = listOf(FlowRule("a")))

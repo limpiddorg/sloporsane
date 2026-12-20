@@ -76,7 +76,10 @@ class MainActivity : ComponentActivity() {
 internal class MobileViewModel(application: Application) : AndroidViewModel(application) {
     private val storage = AndroidStorage(application)
     val push = storage.push
-    val controller = MobileController(storage).also { it.start() }
+    val controller = MobileController(storage).also { controller ->
+        push.onFlowRegistration = { controller.flowPushRegistered(it) }
+        controller.start()
+    }
     override fun onCleared() = controller.close()
 }
 

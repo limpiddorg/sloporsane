@@ -8,7 +8,8 @@
   import AgentIcon from './AgentIcon.svelte';
   import FlowEditor from './FlowEditor.svelte';
   import FlowGraph from './FlowGraph.svelte';
-  import { runNumberLabel, type Flow, type FlowRun, type FlowState } from './types';
+  import UnreadAnchor from './UnreadAnchor.svelte';
+  import { isUnreadResult, runNumberLabel, type Flow, type FlowRun, type FlowState } from './types';
 
   let { state: live, flowId, onRequest, onOpenRun, onSelect, onMenu, error }: {
     state: FlowState; flowId: string; error: string;
@@ -26,7 +27,7 @@
   const inputJobs = $derived(view === 'jobs' && !selected);
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
   const runs = $derived(live.runs.filter(run => run.flowId === flowId).reverse());
-  const alerts = $derived(runs.filter(run => run.unread));
+  const alerts = $derived(runs.filter(isUnreadResult));
   const notifyRunning = $derived(runs.some(run => run.status === 'running' && agents.get(run.agentId)?.notify));
   const agentRuns = $derived(selected ? runs.filter(run => run.agentId === selected.id) : []);
   const visible = $derived((view === 'jobs' ? agentRuns : runs).slice()
@@ -87,12 +88,12 @@
   <button class="icon-control menu" type="button" aria-label="Saved sessions" aria-controls="session-sidebar" onclick={onMenu}><Icon name="menu" /></button>
 {/snippet}
 
-{#snippet signal(status: FlowRun['status'])}
-  <span class="session-signal" aria-hidden="true">
-    {#if status === 'running'}<LoadingBuoy />
-    {:else if status === 'queued'}<Icon name="clock" />
-    {:else}<span class="session-sprite anchor"></span>{/if}
-  </span>
+{#snippet signal(status: FlowRun['status'], unread = false)}
+  {#if status === 'running' || status === 'queued'}
+    <span class="session-signal" aria-hidden="true">
+      {#if status === 'running'}<LoadingBuoy />{:else}<Icon name="clock" />{/if}
+    </span>
+  {:else if unread}<UnreadAnchor />{/if}
 {/snippet}
 
 {#snippet taskRuns(items: FlowRun[])}
@@ -100,7 +101,7 @@
     <span class="secondary relation">Jobs</span>
     {#each items as item (item.id)}
       <Button title={runLabel(item)} aria-label={`Jobs ${runLabel(item)}`} disabled={!item.sessionId} onclick={() => onOpenRun(item)}>
-        {@render signal(item.status)}
+        {@render signal(item.status, isUnreadResult(item))}
         <span class="clip">{item.agentName}</span>
         <span class="secondary clip">{runNumberLabel(item)}</span>
         {#if item.status === 'failure' || item.status === 'error'}<span class="failure">{label(item.status)}</span>{/if}
@@ -121,7 +122,7 @@
         <h1 class="type-section"><button class="title" title="Show all jobs" onclick={() => view = 'all'}>
           <span class="clip">{flow.name}</span>
           {#if notifyRunning}{@render signal('running')}{/if}
-          {#if alerts.length}<span role="img" aria-label="Unread results" style:color={alerts.some(run => run.status !== 'success') ? 'var(--color-tool)' : 'var(--color-skill)'}><Icon name="bell" /></span>{/if}
+          {#if alerts.length}<UnreadAnchor />{/if}
         </button></h1>
         <Button class="icon-control" variant="ghost" title={pauseLabel} aria-label={pauseLabel} disabled={busy}
           onclick={() => send('flow.pause', { flowId, paused: !flow.paused })}>
@@ -136,7 +137,7 @@
         <FlowGraph {flow} {runs} selected={agentId} onInput={selectNode} onSelect={selectNode} />
         {#each alerts as run (run.id)}
           <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} onclick={() => run.sessionId ? onOpenRun(run) : send('flow.read', { runId: run.id })}>
-            <span style:color={run.status === 'success' ? 'var(--color-skill)' : 'var(--color-tool)'}><Icon name="bell" /></span>
+            <UnreadAnchor />
             <span class="clip">{run.agentName}</span><strong class:failure={run.status !== 'success'}>{label(run.status)}</strong>
             <span class="clip sub">{runSummary(run)}</span><Icon name="chevronRight" />
           </Button>
@@ -188,7 +189,7 @@
           {#each visible as run (run.id)}
             <div class="row">
               <Button variant="ghost" class="run" title={runLabel(run)} aria-label={runLabel(run)} disabled={!run.sessionId} onclick={() => onOpenRun(run)}>
-                {@render signal(run.status)}
+                {@render signal(run.status, isUnreadResult(run))}
                 <span class="summary">
                   <span class="name"><span class="clip">{run.agentName}</span>
                     {#if run.status === 'failure' || run.status === 'error'}<strong class="failure">{label(run.status)}</strong>
