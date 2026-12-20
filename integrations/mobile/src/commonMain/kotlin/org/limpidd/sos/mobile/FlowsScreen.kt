@@ -40,13 +40,17 @@ internal fun FlowSignals(flows: List<Flow>, runs: List<FlowRun>) {
 }
 
 @Composable
-private fun FlowHeader(title: String, back: () -> Unit, actions: @Composable RowScope.() -> Unit) {
+private fun FlowHeader(flow: Flow?, back: () -> Unit, actions: @Composable RowScope.() -> Unit) {
     Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         IconButton(onClick = back, modifier = Modifier.semantics { contentDescription = "Back" }) {
             ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
         }
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(flow?.name ?: "Flows", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            flow?.version?.let { Muted("v$it") }
+        }
         actions()
     }
 }
@@ -93,7 +97,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     val selectedAgent = index?.agents?.get(view.agentId)
     if (index != null && view.agentId.isNotEmpty() && view.agentId !in index.nodes) SideEffect { view = view.copy(agentId = "") }
     Column(Modifier.fillMaxSize()) {
-        FlowHeader(index?.flow?.name ?: "Flows", ::back) {
+        FlowHeader(current, ::back) {
             if (index == null) {
                 Button(onClick = { editing = Flow() }, enabled = !busy, shape = CompactShape) { Text("New flow") }
             } else {

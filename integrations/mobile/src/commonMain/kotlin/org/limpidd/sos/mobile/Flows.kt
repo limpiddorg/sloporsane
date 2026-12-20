@@ -1,8 +1,10 @@
 package org.limpidd.sos.mobile
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 
 internal data class FlowRule(
     val agentId: String = "", val event: String = "success", val count: Int = 1,
@@ -30,7 +32,7 @@ internal data class FlowAgent(
 
 internal data class Flow(
     val id: String = "", val name: String = "", val stages: List<List<FlowAgent>> = emptyList(), val paused: Boolean = false,
-    val graph: Boolean = false,
+    val graph: Boolean = false, val version: Long? = null,
 ) {
     fun payload() = obj("id" to id, "name" to name, "paused" to paused, "graph" to graph,
         "stages" to stages.map { stage -> stage.map { it.payload() } })
@@ -41,9 +43,9 @@ internal data class FlowRun(
     val agentName: String = "", val sessionId: String = "", val anchor: String = "", val parents: List<String> = emptyList(),
     val status: String = "", val output: String = "", val unread: Boolean = false, val canResume: Boolean = false,
     val canDelete: Boolean = false,
-    val runNumber: Long? = null,
+    val runNumber: Long? = null, val flowVersion: Long? = null,
 ) {
-    val numberLabel get() = "#${runNumber ?: taskId}"
+    val numberLabel get() = "#${runNumber ?: taskId}" + flowVersion?.let { " · Flow v$it" }.orEmpty()
     val label get() = "$agentName $numberLabel"
     val unreadResult get() = unread && (status == "success" || status == "failure" || status == "error")
 }
@@ -70,17 +72,20 @@ private fun Record.flowAgent() = FlowAgent(
     input = flag("input"),
 )
 
+private fun Record.flowVersion(key: String) =
+    (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it > 0 }
+
 internal fun Record.flowState(): FlowState {
     fun rows(key: String, label: String = key) = requireNotNull(get(key) as? JsonArray) { "Missing flow $label." }.map { it.jsonObject }
     return FlowState(
         flows = rows("flows").map { flow ->
             val stages = flow.getValue("stages").jsonArray.map { stage -> stage.jsonArray.map { it.jsonObject.flowAgent() } }
-            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("paused"), flow.flag("graph"))
+            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("paused"), flow.flag("graph"), flow.flowVersion("version"))
         },
         tasks = rows("tasks").map { FlowTask(it.str("id"), it.str("flowId"), it.str("request"), it.str("status")) },
         runs = rows("runs", "jobs").map { FlowRun(it.str("id"), it.str("flowId"), it.str("taskId"), it.str("agentId"), it.str("agentName"),
             it.str("sessionId"), it.str("anchor"), it.words("parents"), it.str("status"), it.str("output"), it.flag("unread"),
-            it.flag("canResume"), it.flag("canDelete"), it.long("runNumber")?.takeIf { number -> number > 0 }) },
+            it.flag("canResume"), it.flag("canDelete"), it.long("runNumber")?.takeIf { number -> number > 0 }, it.flowVersion("flowVersion")) },
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
     )
 }

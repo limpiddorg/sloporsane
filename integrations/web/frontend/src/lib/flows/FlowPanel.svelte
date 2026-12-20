@@ -9,7 +9,7 @@
   import FlowEditor from './FlowEditor.svelte';
   import FlowGraph from './FlowGraph.svelte';
   import UnreadAnchor from './UnreadAnchor.svelte';
-  import { isUnreadResult, runNumberLabel, type Flow, type FlowRun, type FlowState } from './types';
+  import { flowVersionLabel, isUnreadResult, runNumberLabel, type Flow, type FlowRun, type FlowState } from './types';
 
   let { state: live, flowId, onRequest, onOpenRun, onSelect, onMenu, error }: {
     state: FlowState; flowId: string; error: string;
@@ -117,10 +117,12 @@
       <FlowEditor flow={flow ?? null} {runs} {agentId} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
     {:else if flow}
       {@const pauseLabel = flow.paused ? 'Resume flow' : 'Pause flow'}
+      {@const version = flowVersionLabel(flow.version)}
       <header>
         {@render menu()}
         <h1 class="type-section"><button class="title" title="Show all jobs" onclick={() => view = 'all'}>
           <span class="clip">{flow.name}</span>
+          {#if version}<span class="secondary">{version}</span>{/if}
           {#if notifyRunning}{@render signal('running')}{/if}
           {#if alerts.length}<UnreadAnchor />{/if}
         </button></h1>

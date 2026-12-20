@@ -31,6 +31,7 @@ export interface Agent {
 export interface Flow {
   id: string;
   name: string;
+  version?: number;
   graph?: boolean;
   stages: Agent[][];
   paused: boolean;
@@ -39,6 +40,7 @@ export interface Flow {
 export interface FlowRun {
   id: string;
   flowId: string;
+  flowVersion?: number;
   taskId: string;
   runNumber?: number;
   agentId: string;
@@ -53,8 +55,14 @@ export interface FlowRun {
   canDelete?: boolean;
 }
 
+export function flowVersionLabel(version = 0) {
+  return Number.isSafeInteger(version) && version > 0 ? `v${version}` : '';
+}
+
 export function runNumberLabel(run: FlowRun) {
-  return `#${run.runNumber ?? run.taskId}`;
+  const number = `#${run.runNumber ?? run.taskId}`;
+  const version = flowVersionLabel(run.flowVersion);
+  return version ? `${number} · Flow ${version}` : number;
 }
 
 export function isUnreadResult(run: FlowRun) {

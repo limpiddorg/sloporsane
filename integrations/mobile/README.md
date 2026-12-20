@@ -55,6 +55,9 @@ The monitor opens on **All Jobs** with the first input selected. **All Jobs**
 lists every agent job without changing the selection. Tap any input to see tasks
 under **Jobs**, or tap an agent to see its jobs and waiting results in consumption order.
 Only inputs show **Add task**. Adding a task while paused opens **Jobs** for the first input.
+The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the
+agent's job number and `v1` is the flow version when the task was submitted.
+Editing the flow does not change it for existing jobs.
 Trigger links appear only in the job's session. Tap a job, then **Triggers** to open a session under
 **Triggered by** (inputs) or **Triggered** (outputs). **Fork to chat**
 starts an independent Discussion. On daemons advertising `flow_message_queue`,

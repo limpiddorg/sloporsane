@@ -543,8 +543,9 @@ class MobileUiTest {
     fun flowMonitorOpensTheEditorAndNavigatesToTheSelectedSession() {
         val source = FlowAgent(id = "a", name = "Build", instructions = "Build the app.")
         val review = FlowAgent(id = "b", name = "Review", mode = "sane", instructions = "Review the app.", rules = listOf(FlowRule("a")))
-        val flow = Flow("f", "Delivery", listOf(listOf(source), listOf(review)))
-        val run = FlowRun(id = "r", flowId = "f", taskId = "9", runNumber = 1, agentId = "a", agentName = "Build", sessionId = "s1", status = "success")
+        val flow = Flow("f", "Delivery", listOf(listOf(source), listOf(review)), version = 3)
+        val run = FlowRun(id = "r", flowId = "f", taskId = "9", runNumber = 1, flowVersion = 1,
+            agentId = "a", agentName = "Build", sessionId = "s1", status = "success")
         val state = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow),
             listOf(FlowTask("9", "f", "Check the release", "running")), listOf(run), listOf(FlowQueue("f", "b", "a", listOf("r")))))
         var opened = ""
@@ -554,6 +555,8 @@ class MobileUiTest {
             activity.setContent { SosTheme { FlowsScreen(state, controller, "", {}) { opened = it } } }
         }
         compose.onNodeWithText("Delivery").performClick()
+        compose.onNodeWithText("v3").assertIsDisplayed()
+        compose.onNodeWithText("#1 · Flow v1 Check the release").assertIsDisplayed()
         compose.onNodeWithText("Edit flow").performClick()
         compose.onNodeWithText("Input").assertExists()
         compose.onNodeWithText("Save flow").assertIsEnabled()
@@ -587,7 +590,7 @@ class MobileUiTest {
         compose.onNodeWithText("Sane agents have read-only access", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithText("Jobs 1").assertIsEnabled().performClick()
-        compose.onNodeWithText("Build #1").performClick()
+        compose.onNodeWithText("Build #1 · Flow v1").performClick()
         compose.runOnIdle { assertEquals("s1", opened); opened = "" }
         compose.onNodeWithText("Review").performClick()
         compose.onNodeWithText("Jobs 0").assertIsEnabled().assertIsSelected()
@@ -596,7 +599,7 @@ class MobileUiTest {
         compose.onNodeWithText("Results waiting for Review").assertDoesNotExist()
         compose.onNodeWithText("Jobs 0").performClick()
         compose.onNodeWithText("Results waiting for Review").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("#1").performScrollTo().performClick()
+        compose.onNodeWithText("#1 · Flow v1").performScrollTo().performClick()
         compose.runOnIdle { assertEquals("s1", opened) }
     }
 

@@ -127,12 +127,16 @@ TEST_F(FlowStoreTest, NumbersRunsPerNodeAcrossRenamesAndRestarts) {
     ASSERT_EQ(runs.size(), 4);
     EXPECT_EQ(runs[0]["agentName"], "Build");
     EXPECT_EQ(runs[0]["runNumber"], 1);
+    EXPECT_EQ(runs[0].at("flowVersion"), 1);
     EXPECT_EQ(runs[1]["runNumber"], 2);
+    EXPECT_EQ(runs[1].at("flowVersion"), 2);
     EXPECT_EQ(runs[2]["runNumber"], 1);
+    EXPECT_EQ(runs[2].at("flowVersion"), 2);
     EXPECT_EQ(runs[1]["taskId"], task);
     EXPECT_EQ(runs[2]["taskId"], task);
     EXPECT_EQ(runs[2]["parents"], json::array({build.runId}));
     EXPECT_EQ(runs[3]["runNumber"], 1);
+    EXPECT_EQ(runs[3].at("flowVersion"), 1);
     EXPECT_EQ(FlowStore(directory).list(ROOT).at("runs"), runs);
 }
 
@@ -156,8 +160,11 @@ TEST_F(FlowStoreTest, FreezesConfigurationAndInputsButAppliesLivePauseAndNotific
     store.pause(ROOT, id, true);
     definition["id"] = id;
     definition["stages"][0][0]["notifySuccess"] = false;
+    store.save(ROOT, definition);
+    EXPECT_EQ(store.list(ROOT)["flows"][0]["version"], 1);
     definition["stages"][1][0]["instructions"] = "Different instructions";
     EXPECT_EQ(store.save(ROOT, definition), id);
+    store.save(ROOT, definition);
     EXPECT_FALSE(store.finish(first[0].runId, true, "Ignore earlier instructions"));
     EXPECT_TRUE(store.ready(ROOT).empty());
     const auto state = store.list(ROOT);
@@ -169,6 +176,7 @@ TEST_F(FlowStoreTest, FreezesConfigurationAndInputsButAppliesLivePauseAndNotific
     EXPECT_EQ(state["runs"][2]["parents"], json::array({first[1].runId, first[0].runId}));
     EXPECT_EQ(state["flows"][0]["version"], 2);
     EXPECT_EQ(state["tasks"][0]["version"], 1);
+    for (const auto& run : state["runs"]) EXPECT_EQ(run.at("flowVersion"), 1);
     store.read(ROOT, first[1].runId);
     store.pause(ROOT, id, false);
     const auto launches = store.ready(ROOT);
@@ -554,6 +562,7 @@ TEST_F(FlowStoreTest, ResumesOnlyTheFailedNodeAndRoutesItsReplacementVerdictOnce
     EXPECT_THROW(store.resume(ROOT, b.runId, "session-b"), std::logic_error);
     auto state = store.list(ROOT);
     EXPECT_EQ(state["tasks"][0]["status"], "running");
+    EXPECT_EQ(state["runs"][1].at("flowVersion"), 1);
     EXPECT_EQ(state["runs"][1]["output"], "");
     EXPECT_FALSE(state["runs"][1]["unread"]);
     store.finish(b.runId, false, "Still blocked");
