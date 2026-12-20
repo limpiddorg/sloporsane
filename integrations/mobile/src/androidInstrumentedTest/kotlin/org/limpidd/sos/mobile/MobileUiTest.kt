@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import android.graphics.Color
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -26,6 +28,7 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -511,7 +514,9 @@ class MobileUiTest {
         compose.onNodeWithText("Requests · Slop").assertDoesNotExist()
         compose.onNodeWithText("Build · Slop").assertDoesNotExist()
         compose.onNodeWithText("Cancel").performClick()
-        compose.onNodeWithText("Success").assertIsDisplayed()
+        val success = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Success"))
+        success.assertIsDisplayed()
+        compose.onNodeWithText("Success").assertDoesNotExist()
         compose.onNodeWithText("0 running").assertIsDisplayed()
         jobs.assertIsEnabled().performClick().assertIsSelected()
         input.assertIsSelected()
@@ -523,7 +528,7 @@ class MobileUiTest {
         input.assertIsNotSelected()
         add.assertDoesNotExist()
         jobs.assertIsSelected()
-        compose.onNodeWithText("Success").assertDoesNotExist()
+        success.assertDoesNotExist()
         input.performClick().assertIsSelected()
         add.assertIsEnabled()
         all.assertIsNotSelected()
@@ -536,7 +541,44 @@ class MobileUiTest {
         node("Review").assertIsSelected()
         input.assertIsNotSelected()
         add.assertDoesNotExist()
-        compose.onNodeWithText("Success").assertIsDisplayed()
+        success.assertIsDisplayed()
+    }
+
+    @Test
+    fun agentJobFlagsKeepTheExactResultAndStayStillWithReducedMotion() {
+        val flow = Flow("f", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build"))))
+        val run = FlowRun("r", "f", "1", "a", "Build", "s1", status = "running")
+        val status = mutableStateOf(run.status)
+        val activity = compose.activity
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent {
+                val live = FlowState(listOf(flow), runs = listOf(run.copy(status = status.value)))
+                val state = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = live)
+                CompositionLocalProvider(LocalReducedMotion provides true) {
+                    SosTheme { FlowsScreen(state, controller, flow.id, {}) {} }
+                }
+            }
+        }
+        compose.onNode(hasText("Build") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)).performClick()
+        compose.onNodeWithText("Jobs 1").assertIsSelected()
+        compose.onNodeWithText("Running").assertIsDisplayed()
+        for (result in listOf("Success", "Failure", "Error")) {
+            compose.runOnIdle { status.value = result.lowercase() }
+            compose.onNodeWithText(result).assertDoesNotExist()
+            val description = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, result)
+            compose.onNode(hasText("Build") and description).assertIsEnabled()
+            val flag = compose.onNode(description, useUnmergedTree = true).assertIsDisplayed()
+            val bounds = flag.getUnclippedBoundsInRoot()
+            val menu = compose.onNodeWithContentDescription("More actions: Build #1").getUnclippedBoundsInRoot()
+            assertTrue(bounds.right <= menu.left)
+            val still = flag.captureToImage().asAndroidBitmap()
+            val cloth = still.getPixel(still.width / 5, still.height / 3)
+            val green = Color.green(cloth) - Color.red(cloth)
+            assertTrue(if (result == "Success") green > 80 else green < -80)
+            compose.mainClock.advanceTimeBy(600)
+            assertTrue(still.sameAs(flag.captureToImage().asAndroidBitmap()))
+        }
     }
 
     @Test
@@ -665,8 +707,9 @@ class MobileUiTest {
         val node = compose.onNodeWithContentDescription("1 running")
         node.assert(hasText("Build")).assert(unread)
         compose.onNode(hasText("Review") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)).assert(!unread)
-        compose.onNodeWithText("Failure").assert(unread)
-        compose.onNodeWithText("Success").assert(!unread)
+        val failedJob = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Failure"))
+        failedJob.assert(unread)
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Success")).assert(!unread)
         compose.onNodeWithText("Jobs 1").performClick()
         compose.onNodeWithText("Build #1").assert(unread)
         compose.runOnIdle {
@@ -675,7 +718,7 @@ class MobileUiTest {
         node.assertIsDisplayed()
         compose.onAllNodes(unread).assertCountEquals(0)
         compose.onNodeWithText("All Jobs 3").performClick()
-        compose.onNodeWithText("Failure").assert(!unread)
+        failedJob.assert(!unread)
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Delivery").assert(!unread)
         compose.onNodeWithContentDescription("Back").performClick()
@@ -770,7 +813,7 @@ class MobileUiTest {
         compose.runOnIdle { state.value = ready.copy(flowState = ready.flowState.copy(runs = listOf(run.copy(canDelete = false)))) }
         compose.onNodeWithText("Delete job?").assertDoesNotExist()
         actions.assertIsNotEnabled()
-        compose.onNodeWithText("Success").performClick()
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Success")).performClick()
         compose.runOnIdle {
             assertEquals("s1", opened)
             state.value = ready.copy(flowState = FlowState(listOf(flow), listOf(FlowTask("1", "f", "Check the release", "no runs"))))

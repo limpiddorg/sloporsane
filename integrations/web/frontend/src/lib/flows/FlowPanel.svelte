@@ -5,6 +5,7 @@
   import Icon from '../ui/Icon.svelte';
   import IconMenu from '../ui/IconMenu.svelte';
   import LoadingBuoy from '../ui/LoadingBuoy.svelte';
+  import { loop } from '../ui/motion';
   import AgentIcon from './AgentIcon.svelte';
   import FlowEditor from './FlowEditor.svelte';
   import FlowGraph from './FlowGraph.svelte';
@@ -194,11 +195,15 @@
                 {@render signal(run.status, isUnreadResult(run))}
                 <span class="summary">
                   <span class="name"><span class="clip">{run.agentName}</span>
-                    {#if run.status === 'failure' || run.status === 'error'}<strong class="failure">{label(run.status)}</strong>
-                    {:else if run.status === 'queued'}<span class="sub">Queued</span>{/if}
+                    {#if run.status === 'queued'}<span class="sub">Queued</span>{/if}
                   </span>
                   <span class="clip sub">{runSummary(run)}</span>
                 </span>
+                {#if run.status === 'success' || run.status === 'failure' || run.status === 'error'}
+                  <span class="session-signal" aria-hidden="true">
+                    <span class="job-flag" class:success={run.status === 'success'} use:loop={{ kind: 'buoy', active: true }}></span>
+                  </span>
+                {/if}
               </Button>
               <IconMenu class="more-run" label={`More actions: ${runLabel(run)}`} title="Job actions" align="end"
                 disabled={busy || !run.canDelete} items={[
@@ -241,6 +246,8 @@
 <style>
   .flow-panel { flex: 1; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; }
   .session-signal :global(.buoy-slot) { color: var(--color-text-secondary); }
+  .job-flag { width: 24px; height: 24px; background: #ff7482; mask: url('../../assets/job_torn.png') 0% 0% / 1000% 2000% no-repeat; }
+  .job-flag.success { background: #64df9f; mask-image: url('../../assets/job_success.png'); }
   header, .views, .related, .title, .name, .queue-title, .fifo { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
   header { padding: var(--space-4) var(--space-6); }
   h1 { min-width: 0; flex: 1; }
@@ -267,7 +274,7 @@
   .heading { padding-block: var(--space-3); }
   .heading span:first-child { padding-left: var(--space-3); }
   .row :global(.run), .row :global(.task) { padding: var(--space-2) var(--space-3); justify-content: flex-start; text-align: left; font-size: var(--text-body); line-height: var(--leading-body); min-width: 0; }
-  .summary { min-width: 0; display: grid; gap: var(--space-1); }
+  .summary { min-width: 0; display: grid; gap: var(--space-1); margin-right: auto; }
   .related { flex-wrap: wrap; gap: var(--space-2); }
   .related :global(button) { font-weight: var(--font-weight-regular); padding-inline: var(--space-3); }
   .relation { display: none; }

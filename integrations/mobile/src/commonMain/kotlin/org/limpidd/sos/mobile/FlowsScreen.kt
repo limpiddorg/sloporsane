@@ -10,12 +10,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.limpidd.sos.mobile.resources.Res
+import org.limpidd.sos.mobile.resources.job_success
+import org.limpidd.sos.mobile.resources.job_torn
 import org.limpidd.sos.mobile.resources.session_anchor
 
 @Composable
@@ -259,8 +263,7 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, open: (Flow
                 Text("${run.numberLabel} $request", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Text(run.status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelLarge,
-                color = if (run.status == "failure" || run.status == "error") Rose else MaterialTheme.colorScheme.onSurfaceVariant)
+            JobStatus(run.status)
         }
         Box {
             IconButton({ menu = true }, Modifier.semantics { contentDescription = "More actions: $label" }, enabled = enabled) {
@@ -270,6 +273,23 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, open: (Flow
                 DropdownMenuItem({ Text("Delete job", color = Rose) }, { menu = false; delete(run.id) })
             } }
         }
+    }
+}
+
+@Composable
+private fun JobStatus(status: String) {
+    val label = status.replaceFirstChar { it.uppercase() }
+    when (status) {
+        "success", "failure", "error" -> {
+            val success = status == "success"
+            AnimatedSignal(
+                if (success) Res.drawable.job_success else Res.drawable.job_torn,
+                if (success) Color(0xFF64DF9F) else Color(0xFFFF7482),
+                Modifier.padding(end = 8.dp).size(24.dp).semantics { stateDescription = label },
+                active = true,
+            )
+        }
+        else -> Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
