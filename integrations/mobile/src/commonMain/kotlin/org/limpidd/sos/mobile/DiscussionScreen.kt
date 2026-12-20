@@ -612,16 +612,16 @@ private fun ResumeComposer(run: FlowRun, state: MobileState, draft: Draft, edit:
     var confirm by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         TextField(draft.text, edit, Modifier.weight(1f), enabled = enabled, maxLines = 5, colors = fieldColors(),
-            label = { Text(if (waitSeconds > 0) "Resume in ${waitSeconds}s" else "Message ${run.agentName} to resume this run",
+            label = { Text(if (waitSeconds > 0) "Resume in ${waitSeconds}s" else "Message ${run.agentName} to resume this job",
                 maxLines = 1, overflow = TextOverflow.Ellipsis) })
         FilledIconButton(onClick = { if (state.uncertainSend) confirm = true else resume() },
             enabled = enabled && waitSeconds == 0 && draft.text.isNotBlank() && draft.images.isEmpty(), shape = CompactShape,
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface,
                 contentColor = MaterialTheme.colorScheme.background),
-            modifier = Modifier.semantics { contentDescription = "Resume run" }) { VerticalArrow() }
+            modifier = Modifier.semantics { contentDescription = "Resume job" }) { VerticalArrow() }
     }
-    if (confirm) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history. Sending now resumes this run.",
-        "Resume run", { confirm = false }) { confirm = false; resume() }
+    if (confirm) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history. Sending now resumes this job.",
+        "Resume job", { confirm = false }) { confirm = false; resume() }
 }
 
 @Composable

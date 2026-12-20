@@ -83,7 +83,7 @@ class MobileControllerTest {
     }
 
     @Test
-    fun deletingARunUsesDaemonEligibilityAndKeepsTheAttachedConversation() = runTest {
+    fun deletingAJobUsesDaemonEligibilityAndKeepsTheAttachedConversation() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")
             val kept = listOf(obj("id" to "legacy"), obj("id" to "blocked", "canDelete" to false))
@@ -107,9 +107,9 @@ class MobileControllerTest {
             controller.deleteFlowRun("run")
             runCurrent()
             wire.assertNoRequest()
-            wire.reply(request, "request.failed", "error" to "Run is in use")
+            wire.reply(request, "request.failed", "error" to "Job is in use")
             runCurrent()
-            assertEquals("Run is in use", controller.state.value.flowError)
+            assertEquals("Job is in use", controller.state.value.flowError)
             assertEquals(initial.flowState(), controller.state.value.flowState)
             assertFalse(controller.state.value.flowBusy)
 
@@ -261,9 +261,10 @@ class MobileControllerTest {
             assertFalse(controller.state.value.canQueue)
             assertFalse(controller.state.value.canCompose)
             assertTrue(controller.state.value.canStartNew)
-            controller.editDraft("Not for a run")
+            controller.editDraft("Not for a job")
             controller.submit()
-            assertFailsWith<IllegalArgumentException> { controller.forkFlow(run.copy(anchor = "other")) }
+            val error = assertFailsWith<IllegalArgumentException> { controller.forkFlow(run.copy(anchor = "other")) }
+            assertEquals("Open the agent job before forking it.", error.message)
             runCurrent()
             wire.assertNoRequest()
             controller.task { controller.forkFlow(run) }

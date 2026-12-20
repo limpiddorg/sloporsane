@@ -18,23 +18,23 @@
   } = $props();
 
   let editing = $state(false), adding = $state(false);
-  let view = $state<'all' | 'runs' | 'tasks'>('all');
+  let view = $state<'all' | 'jobs'>('all');
   let agentId = $state(''), request = $state(''), busy = $state(false);
   let deleteId = $state('');
   const flow = $derived(live.flows.find(item => item.id === flowId));
   const agents = $derived(new Map(flow?.stages.flat().map(agent => [agent.id, agent])));
   const selected = $derived(agents.get(agentId));
-  const activeView = $derived(view === 'runs' && !selected ? 'all' : view);
+  const inputJobs = $derived(view === 'jobs' && !selected);
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
   const runs = $derived(live.runs.filter(run => run.flowId === flowId).reverse());
   const alerts = $derived(runs.filter(run => run.unread));
   const notifyRunning = $derived(runs.some(run => run.status === 'running' && agents.get(run.agentId)?.notify));
   const agentRuns = $derived(selected ? runs.filter(run => run.agentId === selected.id) : []);
-  const visible = $derived((activeView === 'runs' ? agentRuns : runs).slice()
+  const visible = $derived((view === 'jobs' ? agentRuns : runs).slice()
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')));
-  const running = $derived(visible.filter(run => run.status === 'running').length);
+  const running = $derived((inputJobs ? tasks : visible).filter(item => item.status === 'running').length);
   const queues = $derived.by(() => {
-    if (activeView !== 'runs' || !selected) return [];
+    if (view !== 'jobs' || !selected) return [];
     const pending = live.queues.filter(queue => queue.flowId === flowId && queue.agentId === selected.id);
     if (!pending.some(queue => queue.runIds.length)) return [];
     // Include empty sources for context, keeping the daemon's FIFO order within each source.
@@ -57,8 +57,7 @@
   $effect.pre(() => { flowId; editing = adding = false; agentId = request = deleteId = ''; view = 'all'; });
   $effect.pre(() => { if (deleteId && !deleting?.canDelete) deleteId = ''; });
 
-  function selectAgent(id: string) { agentId = id; view = 'runs'; }
-  function selectInput() { agentId = ''; view = 'tasks'; }
+  function selectNode(id: string) { agentId = id; view = 'jobs'; }
   function label(value: string) { return value.charAt(0).toUpperCase() + value.slice(1); }
   function taskLabel(id: string) { return `#${id} ${requests.get(id) ?? ''}`; }
   function runSummary(run: FlowRun) { return `${runNumberLabel(run)} ${requests.get(run.taskId) ?? ''}`; }
@@ -80,7 +79,7 @@
     if (!request.trim()) return;
     const submitted = await send('flow.submit', { flowId, request: request.trim() });
     if (!submitted || flowId !== id) return;
-    request = ''; adding = false; agentId = ''; view = flow?.paused ? 'tasks' : 'all';
+    request = ''; adding = false; agentId = ''; view = flow?.paused ? 'jobs' : 'all';
   }
 </script>
 
@@ -98,9 +97,9 @@
 
 {#snippet taskRuns(items: FlowRun[])}
   <div class="related" class:empty={!items.length}>
-    <span class="secondary relation">Runs</span>
+    <span class="secondary relation">Jobs</span>
     {#each items as item (item.id)}
-      <Button title={runLabel(item)} aria-label={`Runs ${runLabel(item)}`} disabled={!item.sessionId} onclick={() => onOpenRun(item)}>
+      <Button title={runLabel(item)} aria-label={`Jobs ${runLabel(item)}`} disabled={!item.sessionId} onclick={() => onOpenRun(item)}>
         {@render signal(item.status)}
         <span class="clip">{item.agentName}</span>
         <span class="secondary clip">{runNumberLabel(item)}</span>
@@ -119,7 +118,7 @@
       {@const pauseLabel = flow.paused ? 'Resume flow' : 'Pause flow'}
       <header>
         {@render menu()}
-        <h1 class="type-section"><button class="title" title="Show all runs" onclick={() => view = 'all'}>
+        <h1 class="type-section"><button class="title" title="Show all jobs" onclick={() => view = 'all'}>
           <span class="clip">{flow.name}</span>
           {#if notifyRunning}{@render signal('running')}{/if}
           {#if alerts.length}<span role="img" aria-label="Unread results" style:color={alerts.some(run => run.status !== 'success') ? 'var(--color-tool)' : 'var(--color-skill)'}><Icon name="bell" /></span>{/if}
@@ -134,7 +133,7 @@
         {/if}
       </header>
       <div class="activity">
-        <FlowGraph {flow} {runs} selected={selected?.id ?? ''} onInput={selectInput} onSelect={selectAgent} />
+        <FlowGraph {flow} {runs} selected={selected?.id ?? ''} onInput={() => selectNode('')} onSelect={selectNode} />
         {#each alerts as run (run.id)}
           <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} onclick={() => run.sessionId ? onOpenRun(run) : send('flow.read', { runId: run.id })}>
             <span style:color={run.status === 'success' ? 'var(--color-skill)' : 'var(--color-tool)'}><Icon name="bell" /></span>
@@ -144,15 +143,14 @@
         {/each}
         <div class="views" role="group" aria-label="Flow activity">
           <div class="tabs">
-            <Button variant="ghost" aria-pressed={activeView === 'all'} onclick={() => view = 'all'}>All Runs <span class="sub">{runs.length}</span></Button>
-            <Button variant="ghost" aria-pressed={activeView === 'runs'} disabled={!selected} title={selected ? `Show ${selected.name} runs` : 'Select an agent to see its runs'}
-              onclick={() => view = 'runs'}>Runs {#if selected}<span class="sub">{agentRuns.length}</span>{/if}</Button>
-            <Button variant="ghost" aria-pressed={activeView === 'tasks'} onclick={() => view = 'tasks'}>Tasks <span class="sub">{tasks.length}</span></Button>
+            <Button variant="ghost" aria-pressed={view === 'all'} onclick={() => view = 'all'}>All Jobs <span class="sub">{runs.length}</span></Button>
+            <Button variant="ghost" aria-pressed={view === 'jobs'} title={selected ? `Show ${selected.name} jobs` : 'Show input tasks'}
+              onclick={() => view = 'jobs'}>Jobs <span class="sub">{selected ? agentRuns.length : tasks.length}</span></Button>
           </div>
           <span class="sub count" role="status">{#if flow.paused}Paused{running ? ' · ' : ''}{/if}{#if running || !flow.paused}{running} running{/if}</span>
         </div>
-        {#if activeView === 'tasks'}
-          <div class="row tasks heading secondary"><span>Task</span><span>Status</span><span>Runs</span></div>
+        {#if inputJobs}
+          <div class="row tasks heading secondary"><span>Task</span><span>Status</span><span>Jobs</span></div>
           {#each tasks as task (task.id)}
             {@const items = runsByTask.get(task.id) ?? []}
             {@const target = items.find(run => run.status === 'running' && run.sessionId) ?? items.find(run => run.sessionId)}
@@ -160,7 +158,7 @@
               {#if target}
                 <Button variant="ghost" class="task" title={taskLabel(task.id)} onclick={() => onOpenRun(target)}><span class="clip">{taskLabel(task.id)}</span></Button>
               {:else}<span class="task clip" title={task.request}>{taskLabel(task.id)}</span>{/if}
-              <span class="sub">{label(task.status)}</span>
+              <span class="sub">{task.status === 'no runs' ? 'No jobs' : label(task.status)}</span>
               {@render taskRuns(items)}
             </div>
           {:else}<p class="empty-list">No tasks yet.</p>{/each}
@@ -199,23 +197,23 @@
                   <span class="clip sub">{runSummary(run)}</span>
                 </span>
               </Button>
-              <IconMenu class="more-run" label={`More actions: ${runLabel(run)}`} title="Run actions" align="end"
+              <IconMenu class="more-run" label={`More actions: ${runLabel(run)}`} title="Job actions" align="end"
                 disabled={busy || !run.canDelete} items={[
-                  { label: 'Delete run', icon: 'trash', danger: true, onselect: () => deleteId = run.id },
+                  { label: 'Delete job', icon: 'trash', danger: true, onselect: () => deleteId = run.id },
                 ]}><Icon name="more" /></IconMenu>
             </div>
             {#if !run.sessionId && run.output}<Notice tone="error" title={run.output} />{/if}
-          {:else}<p class="empty-list">No runs yet.</p>{/each}
+          {:else}<p class="empty-list">No jobs yet.</p>{/each}
         {/if}
       </div>
       {#if deleting?.canDelete}
-        <FeatureDialog title="Delete run?" {busy} showClose={false} onclose={() => deleteId = ''}>
+        <FeatureDialog title="Delete job?" {busy} showClose={false} onclose={() => deleteId = ''}>
           <p>{runLabel(deleting)}</p>
-          <p class="secondary">This removes the run and its waiting results from the flow. The task and conversation history are kept.</p>
+          <p class="secondary">This removes the job and its waiting results from the flow. The task and conversation history are kept.</p>
           {#if error}<Notice title={error} tone="error" />{/if}
           {#snippet actions()}
             <Button disabled={busy} onclick={() => deleteId = ''}>Cancel</Button>
-            <button type="button" class="icon-control trash" aria-label="Delete run" title="Delete run" disabled={busy}
+            <button type="button" class="icon-control trash" aria-label="Delete job" title="Delete job" disabled={busy}
               onclick={() => send('flow.delete', { runId: deleteId })}><Icon name="trash" /></button>
           {/snippet}
         </FeatureDialog>

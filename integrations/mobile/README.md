@@ -43,17 +43,18 @@ edit, pause or resume a flow and add tasks. Set each agent's mode in the editor:
 current chat. Tap an agent to edit its settings. **Add agent** creates a
 disconnected agent. Tap **Success** or **Failure**, then a highlighted input
 to toggle a connection. The graph rearranges after the second tap. A loop
-starts a fresh run each time it matches, without a limit. **Pause flow** holds
+starts a fresh job each time it matches, without a limit. **Pause flow** holds
 new launches. The gray buoy and running count on each agent stay visible
-independently of the run filter and notification settings.
-The monitor opens on **All Runs** with **Input** selected. Only **Input** shows
-**Add task**. Tap **Input** to see tasks, or tap an agent to open its **Runs**
-and see waiting results in consumption order. The **All Runs** and **Tasks** tabs
-keep the agent selected so **Runs** returns to it. Trigger links appear only in
-the run's session. Tap a run, then **Triggers** to open a session under
-**Triggered by** (inputs) or **Triggered** (outputs). **Fork to chat**
+independently of the job filter and notification settings.
+The monitor opens on **All Jobs** with **Input** selected. **All Jobs** lists
+every agent job without changing the selection. Tap **Input** to see tasks under
+**Jobs**, or tap an agent to see its jobs and waiting results in consumption order.
+Switching back to **Jobs** restores the selected view. Only **Input** shows
+**Add task**. Adding a task while paused opens **Jobs** for **Input**.
+Trigger links appear only in the job's session. Tap a job, then **Triggers**
+to open a session under **Triggered by** (inputs) or **Triggered** (outputs). **Fork to chat**
 starts an independent Discussion. If a failure has no downstream consumer or
-waiting trigger, open the run and send a message to resume the same agent in
+waiting trigger, open the job and send a message to resume the same agent in
 context. Unpause the flow first if needed. Flow definitions, queues and unread results
 are shared with the web client. The TUI can attach to sessions but does not
 manage flows.

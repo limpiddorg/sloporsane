@@ -55,6 +55,17 @@ class FlowRunDiscussionTest {
     }
 
     @Test
+    fun jobsUseDaemonFieldsWithoutShowingProtocolNames() {
+        val snapshot = obj("flows" to emptyList<Record>(), "queues" to emptyList<Record>(),
+            "tasks" to listOf(obj("id" to "1", "status" to "no runs"), obj("id" to "2", "status" to "running")))
+        val error = assertFailsWith<IllegalArgumentException> { snapshot.flowState() }
+        assertEquals("Missing flow jobs.", error.message)
+        val tasks = Record(snapshot + obj("runs" to emptyList<Record>())).flowState().tasks
+        assertEquals("no runs", tasks.first().status)
+        assertEquals(listOf("No jobs", "Running"), tasks.map { it.statusLabel })
+    }
+
+    @Test
     fun olderDaemonsKeepTaskNumbersAsRunLabels() {
         val snapshot = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(), "queues" to emptyList<Record>(),
             "runs" to listOf(obj("agentName" to "Build", "taskId" to "9"))).flowState()

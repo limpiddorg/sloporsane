@@ -342,7 +342,7 @@ private fun FlowDraft.ruleSummary(): String {
         val noun = when (rule.event) {
             "success" -> if (singular) "success" else "successes"
             "failure" -> if (singular) "failure" else "failures"
-            "finished" -> if (singular) "completed run" else "completed runs"
+            "finished" -> if (singular) "completed job" else "completed jobs"
             else -> if (singular) "result" else "results"
         }
         "${rule.count.displayCount().ifEmpty { "…" }} $noun from ${names[i]}" +

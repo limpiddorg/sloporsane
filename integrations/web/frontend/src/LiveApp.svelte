@@ -1486,10 +1486,10 @@
               {/if}
               {#if run.canResume && !working && !live.question && !live.permission}
                 <form class="chat-composer run-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
-                  <textarea rows="2" aria-label="Resume message" placeholder={`Message ${run.agentName} to resume this run`}
+                  <textarea rows="2" aria-label="Resume message" placeholder={`Message ${run.agentName} to resume this job`}
                     bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
                   {@render sendTimer()}
-                  <button type="submit" class="icon-control send-control" aria-label="Resume run" title="Resume run (Enter) · New line (Shift+Enter)"
+                  <button type="submit" class="icon-control send-control" aria-label="Resume job" title="Resume job (Enter) · New line (Shift+Enter)"
                     disabled={!canSend} aria-disabled={!!sendWait || !canSend}><Icon name="arrowUp" size="lg" /></button>
                 </form>
               {/if}

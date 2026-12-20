@@ -94,7 +94,7 @@
     const conditions = agent.rules.map(({ event, count, match }, i) => {
       const result = {
         success: count === 1 ? 'success' : 'successes', failure: count === 1 ? 'failure' : 'failures',
-        finished: count === 1 ? 'completed run' : 'completed runs', contains: count === 1 ? 'result' : 'results',
+        finished: count === 1 ? 'completed job' : 'completed jobs', contains: count === 1 ? 'result' : 'results',
       }[event];
       return `${count ?? '…'} ${result} from ${names[i]}` + (event === 'contains' ? ` containing “${match}”` : '');
     });

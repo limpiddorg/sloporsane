@@ -1409,7 +1409,7 @@ internal class MobileController(
     suspend fun forkFlow(run: FlowRun) {
         val attached = s.flowRun
         require(s.sessionReady && attached != null && run.anchor.isNotBlank() && run.id == attached.id && run.sessionId == s.sessionId &&
-            run.anchor == attached.anchor) { "Open the agent run before forking it." }
+            run.anchor == attached.anchor) { "Open the agent job before forking it." }
         fork(run.anchor)
     }
 
