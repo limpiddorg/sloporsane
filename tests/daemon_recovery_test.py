@@ -1,16 +1,18 @@
 """Restart real persistent daemons over the same journals, without a client at startup."""
 
 from contextlib import contextmanager, ExitStack
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 from queue import Queue
 import socket
+import sys
 import tempfile
 from threading import Event, Thread
 
-from daemon_service_test import daemon, wait_for_socket
+from daemon_service_test import TOKEN, check_ready, daemon, receive_message, upgrade, wait_for_socket
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -24,8 +26,10 @@ class Provider(BaseHTTPRequestHandler):
             if isinstance(prompt, list):
                 prompt = prompt[0]['text']
             prompt = prompt.splitlines()[0]
-            if prompt in ('write', 'pending', 'question', 'prompt') and not any(m['role'] == 'tool' for m in messages):
-                if prompt == 'question':
+            if prompt in ('write', 'pending', 'question', 'prompt', 'child') and not any(m['role'] == 'tool' for m in messages):
+                if prompt == 'child':
+                    name, args = 'bash', {'command': 'python3 child.py >child.log 2>&1 &', 'mainCommand': 'python3'}
+                elif prompt == 'question':
                     name, args = 'ask_choice', {'question': 'Which?', 'options': ['A', 'B']}
                 elif prompt == 'prompt':
                     name, args = 'bash_prompt', {'command': 'grep -F -e "$PATTERN" -- write', 'mainCommand': 'grep',
@@ -66,6 +70,55 @@ def send(stream, kind, **fields):
     stream.write(json.dumps({'type': kind, 'requestId': kind, **fields}).encode() + b'\n')
 
 
+def free_port():
+    with socket.socket() as reservation:
+        reservation.bind(('127.0.0.1', 0))
+        return reservation.getsockname()[1]
+
+
+def check_child_descriptors(workspace, tokens, start, begin, call):
+    tokens.write_text(hashlib.sha256(TOKEN.encode()).hexdigest() + '\n')
+    (workspace / 'child.py').write_bytes((Path(__file__).parent / 'fixtures/daemon_child.py').read_bytes())
+    port = free_port()
+
+    @contextmanager
+    def connected():
+        with start(port=port) as (process, connect):
+            local = connect()
+            with socket.create_connection(('127.0.0.1', port), timeout=5) as remote, remote.makefile('rb') as stream:
+                assert upgrade(port, remote, stream, TOKEN) == 101
+                check_ready(receive_message(stream))
+                yield process, local
+
+    # Keep both accepted connections open at spawn. The probe exits on control EOF,
+    # including when an assertion fails before we accept its connection.
+    with socket.socket(socket.AF_UNIX) as control, ExitStack() as stack:
+        control.bind(str(workspace.parent.relative_to(Path.cwd()) / 'child.sock'))
+        control.settimeout(5)
+        control.listen()
+        with connected() as (process, client):
+            begin(client, 'child')
+            permission = receive(client, 'permission.requested')
+            send(client, 'permission.reply', permissionId=permission['permissionId'], decision='yes')
+            prompt, _, finish = call()
+            assert prompt == 'child'
+            finish.set()
+            receive(client, 'execution.completed')
+            child = stack.enter_context(control.accept()[0])
+            child.settimeout(5)
+            report = stack.enter_context(child.makefile('rb'))
+            inherited = json.loads(report.readline())
+            if inherited:
+                print('Inherited descriptors:', inherited, file=sys.stderr)
+            process.terminate()
+            assert process.wait(timeout=5) == 0
+
+        with connected():
+            child.sendall(b'?')
+            assert report.read(1) == b'?', 'child did not survive the daemon restart'
+            assert not inherited, inherited
+
+
 def main():
     with tempfile.TemporaryDirectory(dir='.') as directory, ExitStack() as stack:
         root = Path(directory).absolute().relative_to(Path.cwd())
@@ -87,10 +140,8 @@ def main():
                    for key in ('config', 'data', 'cache', 'state')})
 
         @contextmanager
-        def start(epoch='first'):
-            with socket.socket() as reservation:
-                reservation.bind(('127.0.0.1', 0))
-                port = reservation.getsockname()[1]
+        def start(epoch='first', port=None):
+            port = port or free_port()
             path = root / f'{port}.sock'
             with daemon(['--remote-port', port, '--workspace', workspace, path, root / 'sessions'],
                         dict(env, SOS_SESSION_RECOVERY_EPOCH=epoch)) as process, ExitStack() as clients:
@@ -116,6 +167,9 @@ def main():
             prompt, messages, release = server.calls.get(timeout=6)
             stack.callback(release.set)
             return prompt, messages, release
+
+        if sys.argv[2:] == ['--child-descriptors']:
+            return check_child_descriptors(workspace, tokens, start, begin, call)
 
         with start() as (process, connect):
             writer = connect()
