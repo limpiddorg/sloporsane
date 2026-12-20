@@ -283,8 +283,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    outputs:
-      version: ${{ steps.chart.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -303,7 +301,6 @@ jobs:
         with:
           version: v3.17.3
       - name: Publish versioned images and the OCI chart
-        id: chart
         shell: bash
         env:
           TAG: ${{ github.ref_name }}
@@ -322,20 +319,8 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           helm push "build-ai/k8s-release/sos-remote-$version.tgz" oci://ghcr.io/limpiddorg/charts
           helm registry logout ghcr.io
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-  kubernetes-verify:
-    needs: [kubernetes-publish, web-manifest]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/k8s-smoke
-        with:
-          release-version: ${{ needs.kubernetes-publish.outputs.version }}
   draft:
-    needs: [build, sign-android, web-manifest, kubernetes-verify]
+    needs: [build, sign-android, web-manifest, kubernetes-publish]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

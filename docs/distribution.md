@@ -11,8 +11,9 @@ mobile has its own workflow.
 Linux builds the host binaries once and shares them with the relevant parallel
 jobs: Textual and installer tests, web and Chromium tests, live and packaged
 browser checks, and Docker checks. Both host platforms run native tests for
-runtime changes and smoke-test each archive they build. Only the release
-workflow runs the Kubernetes smoke test. CI caches native
+runtime changes and smoke-test each archive they build. The release workflow
+publishes Kubernetes images and the Helm chart without starting a test cluster.
+CI caches native
 objects, Docker layers and tool dependencies, not passing test results.
 
 Run CI manually to bypass path selection and include the full macOS integration
