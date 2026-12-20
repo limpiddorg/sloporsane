@@ -170,6 +170,9 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   If the final answer wins, dispatch the pending message as the next turn. Do
   not transfer permissions across senders or modes, answer a question or bypass
   an approval. Implement and BTW do not use in-turn steering or send withdrawal.
+- In a running agent's flow session, use the same Pending slot for literal text.
+  The first verdict ends the run: restore any undelivered input as a draft
+  instead of starting another turn. Resuming an eligible failure stays explicit.
 - Prefer `wait` for anticipated slow builds, tests, installations and external
   operations. Use `bash` for quick commands. Both use Bash permissions. Without
   a native monitor for an external operation, use bounded polling with explicit

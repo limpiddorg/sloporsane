@@ -629,6 +629,19 @@ changes the flow's launch workspace or moves other agents.
 | `flow.delete` | `runId` (remove a finished run from the flow) |
 | `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
 
+With `info.flow_message_queue`, viewers attached to a `running` agent in its
+launch workspace and mode can use `message.queue` and `message.unqueue` while
+`live.executing` is true. Use the shared Pending revision and turn IDs as in
+Discussion. Input is literal text (`interpretCommands: false`), without images
+or skills. It enters the same run between tool batches, without changing its
+anchor, permissions or routing. The agent has its own permission scope, including
+on resume. Questions and permissions still need their own replies.
+
+Unlike an ordinary Discussion, a run has no automatic next turn. If the run
+ends before consuming Pending, the terminal event carries `queueError` to
+restore the draft. A late submission fails even with a matching `afterRequestId`.
+Neither case reopens a verdict, starts a chat or sends to a downstream agent.
+
 `flow.resume` uses the ordinary turn acknowledgement (`message.accepted`) and
 execution events, not `flow.state`. Only the original session can resume, and
 only when the daemon reports `canResume: true`: an unpaused flow with a

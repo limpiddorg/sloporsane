@@ -129,6 +129,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["permission_check_version"] = 1;
     result["session_watch"] = true;
     result["agent_flows"] = true;
+    result["flow_message_queue"] = true;
     result["session_tags"] = true;
     result["session_pins"] = true;
     result["shared_sessions"] = true;
@@ -592,6 +593,8 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
             (!request.afterRequestId.empty() && !sameTurn) || implementationExecuting ||
             request.previousQueueId != (queuedMessage ? queuedMessage->requestId : ""))
             throw std::logic_error("The pending message or execution has changed");
+        if (!flowRunId.empty() && (peer->launchWorkspace != flowWorkspace || peer->mode != session->getInfo().mode))
+            throw std::logic_error("Open the running agent in its original workspace and mode");
         const auto& id = session->getInfo().id;
         if (request.type == "message.unqueue") {
             if (!queuedMessage) throw std::logic_error("No pending message");
@@ -605,19 +608,28 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
             throw std::invalid_argument("Expected an ordinary pending message");
         // A submission already on the wire may arrive just after the terminal
         // event. Only the exact successful predecessor permits a late send.
-        if (!session->isExecuting() && (!sameTurn || !turnCompleted))
+        if (flowResult || (!session->isExecuting() && (!sameTurn || !turnCompleted)))
             throw std::logic_error("The execution has ended");
         auto next = request;
         next.sessionId = id;
-        next.messageMode = peer->mode;
-        next.queuedRoot = configurationRoot(peer);
-        // A different sender or mode needs its own permission scope. Keep the
-        // existing next-turn dispatcher rather than inheriting live grants.
-        if (session->isExecuting() && session->getInfo().discussionId.empty() &&
-                permissionOwner.lock() == peer && peer->mode == session->getInfo().mode) {
-            if (!next.images.empty()) co_await checkImageInput(true);
-            session->setPendingInput(next.text, next.images, loadSkills(next));
-        } else session->setPendingInput();
+        if (!flowRunId.empty()) {
+            // The agent owns this turn, not the connection viewing its journal.
+            if (!next.images.empty() || !next.skills.empty())
+                throw std::invalid_argument("Flow jobs accept plain text only");
+            next.flowRunId = flowRunId;
+            next.interpretCommands = false;
+            session->setPendingInput(next.text);
+        } else {
+            next.messageMode = peer->mode;
+            next.queuedRoot = configurationRoot(peer);
+            // A different sender or mode needs its own permission scope. Keep the
+            // existing next-turn dispatcher rather than inheriting live grants.
+            if (session->isExecuting() && session->getInfo().discussionId.empty() &&
+                    permissionOwner.lock() == peer && peer->mode == session->getInfo().mode) {
+                if (!next.images.empty()) co_await checkImageInput(true);
+                session->setPendingInput(next.text, next.images, loadSkills(next));
+            } else session->setPendingInput();
+        }
         queuedMessage = std::move(next);
         registry.recordSend(attachment->family, request.remoteSource);
         json result{{"type", "message.queued"}, {"requestId", request.requestId}, {"sessionId", id}};
@@ -1444,7 +1456,11 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
             throw std::logic_error("Open the original flow session before resuming");
         const auto settings = registry.flows().resumeSettings(peer->launchWorkspace.string(), request.flowRunId, request.sessionId);
         providerConnection.restoreSelection(settings.selection);
-        selectSender(request);
+        // Like an initial launch, a resumed agent can receive input from other
+        // viewers. Never carry the resuming connection's temporary grants into it.
+        permissions->configure(peer->launchWorkspace, settings.mode, true);
+        permissionOwner.reset();
+        subscribe();
         selectedMode = settings.mode;
     } else if (session) selectSender(request);
     auto loadedSkills = loadSkills(request);
@@ -1662,7 +1678,9 @@ asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bo
     // never observe an idle gap, even if the attached peer goes away.
     auto& next = *queuedMessage;
     std::string error;
-    if (success && !closing) {
+    if (!next.flowRunId.empty()) {
+        error = "The job ended before the pending message could be delivered.";
+    } else if (success && !closing) {
         turnCompleted = false;
         next.type = "message.send";
         prepareRequest(next);
@@ -1753,7 +1771,10 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         if (event.type == AgentEventType::EXECUTION_COMPLETED)
             if (auto plan = session->latestImplementationPlan()) reply["messages"].push_back(*plan);
         co_await session->finishExecution();
-        if (!flowRunId.empty()) finishFlowTurn(turnCompleted && !closing ? "" : "Agent execution interrupted");
+        if (!flowRunId.empty()) {
+            turnRequestId.clear(); // A late queue must never start a normal chat after a flow verdict.
+            finishFlowTurn(turnCompleted && !closing ? "" : "Agent execution interrupted");
+        }
         if (retracting) co_return nullptr;
         if (turnCompleted && !closing)
             for (auto& push : watch.subscribers) notifyReply(std::move(push));

@@ -57,7 +57,11 @@ under **Jobs**, or tap an agent to see its jobs and waiting results in consumpti
 Only inputs show **Add task**. Adding a task while paused opens **Jobs** for the first input.
 Trigger links appear only in the job's session. Tap a job, then **Triggers** to open a session under
 **Triggered by** (inputs) or **Triggered** (outputs). **Fork to chat**
-starts an independent Discussion. If a failure has no downstream consumer or
+starts an independent Discussion. On daemons advertising `flow_message_queue`,
+send literal text to a running agent through the shared **Pending** strip. Tap
+the return arrow to recall the message before the agent takes it. A message
+that misses the job's end stays a draft and never starts another turn.
+If a failure has no downstream consumer or
 waiting trigger, open the job and send a message to resume the same agent in
 context. Unpause the flow first if needed. Flow definitions, queues and unread results
 are shared with the web client. The TUI can attach to sessions but does not

@@ -244,6 +244,73 @@ class MobileControllerTest {
     }
 
     @Test
+    fun liveRunUsesSharedLiteralPendingWithoutStartingOrResumingATurn() = runTest {
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            val info = obj("message_queue" to true, "flow_message_queue" to true, "skills" to listOf(obj("name" to "audit")))
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("s1"), emptyList(), info = info, live = obj("executing" to true))
+            runCurrent()
+            wire.finishBtwList()
+            val active = controller.state.value
+            val run = assertNotNull(active.flowRun)
+            assertTrue(active.canQueue)
+            assertFalse(active.canCompose)
+            assertFalse(active.copy(question = obj("questionId" to "q")).canQueue)
+            assertFalse(active.copy(permission = obj("permissionId" to "p")).canQueue)
+            assertFalse(active.copy(work = Work.CANCELLING).canQueue)
+            assertFalse(active.copy(flowState = FlowState(runs = listOf(run.copy(status = "success")))).canQueue)
+            val text = "/audit literal"
+            controller.editDraft(text)
+            controller.queueFlow(run.copy(id = "other"))
+            controller.resumeFlow(run)
+            controller.submit()
+            runCurrent()
+            wire.assertNoRequest()
+            controller.queueFlow(run)
+            runCurrent()
+            val queue = wire.take("message.queue")
+            val revision = queue.str("requestId")
+            assertEquals(obj("type" to "message.queue", "requestId" to revision, "sessionId" to "s1",
+                "previousQueueId" to "", "text" to text, "interpretCommands" to false), queue)
+            wire.reply(queue, "message.queued", "sessionId" to "s1")
+            runCurrent()
+            assertEquals(Draft(text, commands = false), controller.state.value.pending)
+            controller.editDraft("Still typing", commands = false)
+            controller.unqueue(revision)
+            runCurrent()
+            val recall = wire.take("message.unqueue")
+            assertEquals(revision, recall.str("previousQueueId"))
+            wire.reply(recall, "message.unqueued", "sessionId" to "s1")
+            runCurrent()
+            assertEquals(Draft("$text\n\nStill typing", commands = false), controller.state.value.draft)
+            assertNull(controller.state.value.pending)
+
+            wire.emit("message.accepted", "turnRequestId" to "turn")
+            wire.emit("message.queue_changed", "sessionId" to "s1", "queued" to obj("requestId" to "peer", "text" to "Peer"))
+            runCurrent()
+            controller.queueFlow(run)
+            runCurrent()
+            val append = wire.take("message.queue")
+            assertEquals("turn", append.str("afterRequestId"))
+            assertEquals("peer", append.str("previousQueueId"))
+            assertEquals("Peer\n\n$text\n\nStill typing", append.str("text"))
+            wire.reply(append, "message.queued", "sessionId" to "s1")
+            controller.editDraft("Newer", commands = false)
+            wire.emit("execution.completed", "queueError" to "Job finished")
+            runCurrent()
+            assertEquals("${append.str("text")}\n\nNewer", controller.state.value.draft.text)
+            assertEquals("Job finished", controller.state.value.failure)
+            assertFalse(controller.state.value.canQueue)
+            controller.queueFlow(run)
+            runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun liveRunBlocksOrdinarySendsButAllowsIndependentForkAtItsRecordedAnchor() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")
@@ -263,6 +330,7 @@ class MobileControllerTest {
             assertTrue(controller.state.value.canStartNew)
             controller.editDraft("Not for a job")
             controller.submit()
+            controller.queueFlow(run)
             val error = assertFailsWith<IllegalArgumentException> { controller.forkFlow(run.copy(anchor = "other")) }
             assertEquals("Open the agent job before forking it.", error.message)
             runCurrent()
