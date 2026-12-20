@@ -137,6 +137,13 @@ void Session::setExecutionWorkspace(const std::filesystem::path& workspace) {
     save();
 }
 
+void Session::setFlowTools(Agent::FlowHandler handler, ExecutionMode mode) {
+    // The run marker survives compaction and deletion of the run. Independent forks drop it.
+    const auto& history = journal->summaries();
+    if (!state.info.discussionId.empty() || (!history.empty() && history.front().id == "flow_system_" + state.info.id)) return;
+    state.discussionAgent->setFlowTools(std::move(handler), mode == ExecutionMode::SLOP);
+}
+
 void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {
     if (executing) throw std::logic_error("Cannot replace workspace handler during execution");
     workspaceHandler = std::move(handler);

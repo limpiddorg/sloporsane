@@ -109,6 +109,7 @@ struct IntegrationRequest {
     std::size_t remoteQueueCharge = 0;
     std::weak_ptr<IntegrationPeer> remoteSource;
     std::filesystem::path queuedRoot; // Captured by the daemon, never from client JSON.
+    std::filesystem::path queuedLaunchWorkspace;
     bool preparedAtIngress = false;
 };
 void from_json(const nlohmann::json& json, IntegrationRequest& request);
@@ -285,6 +286,8 @@ private:
     asio::awaitable<nlohmann::json> recapSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleWalkthrough(const IntegrationRequest& request);
     nlohmann::json handleFlow(const IntegrationRequest& request);
+    Agent::FlowHandler flowHandler(const IntegrationRequest& request);
+    std::string submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
     void dispatchFlows(const std::string& workspace);
     asio::awaitable<void> launchFlowTurn();
     void finishFlowTurn(std::string error);

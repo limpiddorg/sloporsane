@@ -29,6 +29,7 @@ public:
     void updateLabels(const std::string& title, const std::vector<std::string>& tags, std::optional<bool> pinned);
     void setExecutionWorkspace(const std::filesystem::path& workspace);
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
+    void setFlowTools(Agent::FlowHandler handler, ExecutionMode mode);
     asio::awaitable<void> switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root,
         bool replacingSource = false, std::string creationIdentity = {});
     void recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt = 0);

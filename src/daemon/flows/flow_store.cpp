@@ -86,6 +86,7 @@ void from_json(const json& source, Agent& agent) {
     agent.input = source.value("input", false);
 }
 
+constexpr auto DEFAULT_INPUT = "input";
 using Stage = std::vector<Agent>;
 struct Flow {
     std::string id, name;
@@ -95,6 +96,7 @@ struct Flow {
     bool operator==(const Flow&) const = default;
 
     auto agents() const { return std::views::join(stages); }
+    bool hasInputs() const { return std::ranges::any_of(agents(), &Agent::input); }
     const Agent* find(const std::string& agentId) const {
         for (const auto& stage : stages) {
             auto it = std::ranges::find(stage, agentId, &Agent::id);
@@ -173,11 +175,16 @@ void validate(const Flow& flow) {
     if (hasInput && !connectedInput) throw std::invalid_argument("Connect at least one input to an agent");
 }
 
-std::set<const Agent*> graphStarts(const Flow& flow) {
+std::set<const Agent*> graphStarts(const Flow& flow, const std::string& inputId) {
     std::set<const Agent*> starts;
-    for (const auto& agent : flow.agents())
-        if (std::ranges::contains(agent.rules, Event::INPUT, &Rule::event)) starts.insert(&agent);
-    if (!starts.empty()) return starts;
+    if (flow.hasInputs()) {
+        for (const auto& agent : flow.agents())
+            if (std::ranges::any_of(agent.rules, [&](const Rule& rule) {
+                return rule.event == Event::INPUT && (inputId.empty() || rule.agentId == inputId);
+            })) starts.insert(&agent);
+        if (starts.empty()) throw std::invalid_argument("Unknown or disconnected flow input");
+        return starts;
+    }
 
     std::map<std::string, std::vector<const Agent*>> targets;
     for (const auto& agent : flow.agents())
@@ -212,17 +219,20 @@ struct Task {
     std::string id, request;
     std::size_t version;
     ProviderSelection selection;
+    std::string inputId;
 };
 void to_json(json& target, const Task& task) {
     const auto& selection = task.selection;
     target = {{"id", task.id}, {"request", task.request}, {"version", task.version},
         {"provider", selection.provider}, {"model", selection.model}, {"reasoning", selection.reasoning}};
     if (selection.contextLimit) target["contextLimit"] = *selection.contextLimit;
+    if (!task.inputId.empty()) target["inputId"] = task.inputId;
 }
 void from_json(const json& source, Task& task) {
     source.at("id").get_to(task.id);
     source.at("request").get_to(task.request);
     source.at("version").get_to(task.version);
+    task.inputId = source.value("inputId", "");
     source.at("provider").get_to(task.selection.provider);
     source.at("model").get_to(task.selection.model);
     source.at("reasoning").get_to(task.selection.reasoning);
@@ -532,6 +542,23 @@ json FlowStore::list(const std::string& workspace) const {
     return result;
 }
 
+json FlowStore::catalog(const std::string& workspace) const {
+    auto flows = json::array();
+    for (const auto& record : state->records) {
+        if (record.workspace != workspace) continue;
+        const auto& flow = record.revisions.back();
+        auto inputs = json::array();
+        std::set<std::string> connected;
+        for (const auto& node : flow.agents())
+            for (const auto& rule : node.rules) if (rule.event == Event::INPUT) connected.insert(rule.agentId);
+        for (const auto& node : flow.agents())
+            if (node.input) inputs.push_back({{"id", node.id}, {"name", node.name}, {"connected", connected.contains(node.id)}});
+        if (inputs.empty()) inputs.push_back({{"id", DEFAULT_INPUT}, {"name", "Input"}, {"connected", true}});
+        flows.push_back({{"id", flow.id}, {"name", flow.name}, {"paused", flow.paused}, {"inputs", std::move(inputs)}});
+    }
+    return {{"flows", std::move(flows)}};
+}
+
 std::string FlowStore::save(const std::string& workspace, const json& data) {
     auto flow = data.get<Flow>();
     validate(flow);
@@ -559,15 +586,16 @@ std::string FlowStore::save(const std::string& workspace, const json& data) {
 }
 
 std::string FlowStore::submit(const std::string& workspace, const std::string& flowId,
-    const std::string& request, const ProviderSelection& selection) {
+    const std::string& request, const ProviderSelection& selection, const std::string& inputId) {
     if (blank(request)) throw std::invalid_argument("A flow task needs a request");
     auto next = *state;
     auto& record = next.flow(workspace, flowId);
     auto id = next.id("");
-    record.tasks.push_back({id, request, record.revisions.size(), selection});
     const auto& flow = record.revisions.back();
+    if (!flow.hasInputs() && !inputId.empty() && inputId != DEFAULT_INPUT) throw std::invalid_argument("Unknown flow input");
+    record.tasks.push_back({id, request, record.revisions.size(), selection, inputId});
     if (flow.graph) {
-        const auto starts = graphStarts(flow);
+        const auto starts = graphStarts(flow, inputId);
         for (const auto& agent : flow.agents())
             if (starts.contains(&agent)) next.enqueue(record, record.tasks.size() - 1, agent);
     } else {
