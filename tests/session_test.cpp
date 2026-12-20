@@ -1165,7 +1165,7 @@ TEST_F(SessionTest, SlopDiscussionListsAndQueuesTasksOnlyInItsOwnWorkspace) {
     EXPECT_TRUE(store.list(configurationDirectory.string()).at("tasks").empty());
 }
 
-asio::awaitable<json> runBuildFlow(ConnectionSocket& client, std::string launch, std::string instructions) {
+asio::awaitable<json> startBuildFlow(ConnectionSocket& client, std::string launch, std::string instructions) {
     const auto definition = buildFlow(instructions);
     co_await receiveEvent(client);
     co_await client.send({{"type", "integration.configure"}, {"workspace", launch}, {"mode", "sane"}, {"kind", "web"}});
@@ -1173,7 +1173,11 @@ asio::awaitable<json> runBuildFlow(ConnectionSocket& client, std::string launch,
     co_await client.send({{"type", "flow.save"}, {"flow", definition}});
     const auto saved = co_await receiveWebEvent(client);
     co_await client.send({{"type", "flow.submit"}, {"flowId", saved.at("flowId")}, {"request", "Initial task"}});
-    auto run = (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
+    co_return (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
+}
+
+asio::awaitable<json> runBuildFlow(ConnectionSocket& client, std::string launch, std::string instructions) {
+    auto run = co_await startBuildFlow(client, launch, instructions);
     while (run.at("status") == "running") {
         const auto update = co_await receiveEvent(client);
         if (update.at("type") != "sessions.changed") continue;
@@ -1182,6 +1186,68 @@ asio::awaitable<json> runBuildFlow(ConnectionSocket& client, std::string launch,
         run = (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
     }
     co_return run;
+}
+
+TEST_F(SessionTest, RunningFlowTakesEditedPendingTextInTurnAndNeverDispatchesAfterVerdict) {
+    std::promise<void> releaseBatch, releaseVerdict;
+    provider->respond = [batch = releaseBatch.get_future().share(), verdict = releaseVerdict.get_future().share()]
+            (const json& input, std::size_t call) {
+        if (call == 1) {
+            EXPECT_EQ(batch.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+            auto response = reply("progress", "Checking");
+            response["output"].push_back({{"type", "function_call"}, {"id", "fc"}, {"call_id", "check"},
+                {"name", "missing"}, {"arguments", "{}"}});
+            return response;
+        }
+        EXPECT_EQ(input.back().at("content"), "/literal correction");
+        EXPECT_FALSE(input.dump().contains("Discarded"));
+        EXPECT_EQ(verdict.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        return reply("verdict", R"({"success":true,"output":"Done"})");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        const auto run = co_await startBuildFlow(client, directory.string(), "Verify the build");
+        const auto sessionId = run.at("sessionId");
+        co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
+        const auto attached = co_await discussionEvent(client, "session.attached");
+        EXPECT_TRUE(attached.at("info").at("flow_message_queue"));
+        const auto turn = attached.at("live").at("turnRequestId");
+        json queue{{"type", "message.queue"}, {"requestId", "a"}, {"sessionId", sessionId},
+            {"afterRequestId", turn}, {"text", "Discarded"}};
+        co_await client.send({{"type", "mode.set"}, {"mode", "sane"}});
+        co_await discussionEvent(client, "mode.updated");
+        co_await client.send(queue);
+        co_await discussionEvent(client, "request.failed");
+        co_await client.send({{"type", "mode.set"}, {"mode", "slop"}});
+        co_await discussionEvent(client, "mode.updated");
+        co_await client.send(queue);
+        co_await discussionEvent(client, "message.queued");
+        co_await client.send({{"type", "message.unqueue"}, {"requestId", "recall"}, {"sessionId", sessionId}, {"previousQueueId", "a"}});
+        co_await discussionEvent(client, "message.unqueued");
+        queue.update({{"requestId", "b"}, {"text", "/literal correction"}});
+        co_await client.send(queue);
+        co_await discussionEvent(client, "message.queued");
+        releaseBatch.set_value();
+        EXPECT_FALSE((co_await discussionEvent(client, "message.queue_changed")).contains("queued"));
+        const auto steering = co_await discussionEvent(client, "harness.message_arrived");
+        EXPECT_TRUE(steering.at("messages").front().at("id").get<std::string>().starts_with("steer_"));
+        queue.update({{"requestId", "c"}, {"text", "Too late"}});
+        co_await client.send(queue);
+        co_await discussionEvent(client, "message.queued");
+        releaseVerdict.set_value();
+        const auto done = co_await discussionEvent(client, "execution.completed");
+        EXPECT_FALSE(done.contains("continued"));
+        EXPECT_FALSE(done.at("queueError").empty());
+        queue["requestId"] = "late";
+        co_await client.send(queue);
+        co_await discussionEvent(client, "request.failed");
+        co_await client.send({{"type", "flow.list"}});
+        const auto state = (co_await discussionEvent(client, "flow.state")).at("state");
+        EXPECT_EQ(state.at("runs").size(), 1);
+        EXPECT_EQ(state.at("runs").front().at("id"), run.at("id"));
+        EXPECT_EQ(state.at("runs").front().at("status"), "success");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(8), std::chrono::milliseconds(1000));
+    EXPECT_EQ(provider->inputs.size(), 2u);
 }
 
 TEST_F(SessionTest, FlowProgressWaitsForAReplyButFirstVerdictStopsRemainingSubsessions) {

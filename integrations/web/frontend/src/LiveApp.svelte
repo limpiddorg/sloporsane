@@ -334,6 +334,9 @@
   }
   let page = $derived(frozenDiscussion ? previewPage : live.page);
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
+  const canQueueRun = $derived(run?.status === 'running' && live.running && live.info.flow_message_queue === true &&
+    (!live.summary || live.summary.automatic) && !live.question && !live.permission);
+  const canResumeRun = $derived(run?.canResume && !working && !live.question && !live.permission);
   let home = $derived(!live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
@@ -677,6 +680,7 @@
   }
   async function dispatchQueue() {
     if (!composer.queued) return;
+    if (run) return restoreQueued();
     const source = composer, next = source.queued!; source.queued = null; queuedReady = false; dispatching = true;
     try { if (!await submitMessage(next)) Object.assign(source, mergeDrafts(next, source)); }
     finally { dispatching = false; }
@@ -786,7 +790,8 @@
     if (!ready || readingFiles || frozenDiscussion || archived) return;
     const source = composer, text = source.text, submitted = source.attachments;
     if (run) {
-      if (!run.canResume || working || !text.trim() || blockSend()) return;
+      if ((!canQueueRun && !canResumeRun) || !text.trim() || submitted.length || source.queued?.attachments.length || blockSend()) return;
+      if (canQueueRun) return queueDraft(source);
       const { id: runId, sessionId } = run;
       if (live.page.hasNewer && !await request('session.history', { sessionId, direction: 'latest' })) return;
       const result = await request('flow.resume', { runId, sessionId, text });
@@ -802,28 +807,28 @@
       return;
     }
     if (!canSend || blockSend()) return;
-    if (working) {
-      try {
-        const next = source.queued ? mergeDrafts(source.queued, source) : { text, attachments: submitted, literal: source.literal };
-        const payload = messageWithAttachments(next.text, next.attachments);
-        if (live.info.message_queue && (!live.summary || live.summary.automatic)) {
-          const parsed = next.literal ? {} : parseCommand(next.text, live.info);
-          if (parsed.error || parsed.local) { error = parsed.error || 'A pending message cannot run a local command.'; return; }
-          const result = await request('message.queue', { ...payload, previousQueueId: source.queued?.queueId ?? '',
-            interpretCommands: !next.literal, ...(parsed.skills ? { skills: parsed.skills } : {}) });
-          if (!result || 'queueError' in result) return;
-          if (!result.continued) source.queued = { ...next, queueId: result.requestId };
-          if (source.text === text) { source.text = ''; source.literal = false; }
-          if (source.attachments === submitted) source.attachments = [];
-          return;
-        }
-        source.queued = next; source.text = ''; source.attachments = []; source.literal = false;
-      } catch (failure) { error = String(failure); }
-      return;
-    }
+    if (working) return queueDraft(source);
     const draft = { text, attachments: submitted, literal: source.literal };
     source.text = ''; source.attachments = []; source.literal = false;
     if (!await submitMessage(draft, !implementing)) Object.assign(source, mergeDrafts(draft, source));
+  }
+  async function queueDraft(source: ComposerDraft) {
+    const { text, attachments } = source;
+    const draft = { text, attachments, literal: !!run || source.literal };
+    const next = source.queued ? mergeDrafts(source.queued, draft) : draft;
+    try {
+      const payload = messageWithAttachments(next.text, next.attachments);
+      if (run || (live.info.message_queue && (!live.summary || live.summary.automatic))) {
+        const parsed = next.literal ? {} : parseCommand(next.text, live.info);
+        if (parsed.error || parsed.local) { error = parsed.error || 'A pending message cannot run a local command.'; return; }
+        const result = await request('message.queue', { ...payload, previousQueueId: source.queued?.queueId ?? '',
+          interpretCommands: !next.literal, ...(parsed.skills ? { skills: parsed.skills } : {}) });
+        if (!result || 'queueError' in result) return;
+        if (!result.continued) source.queued = { ...next, queueId: result.requestId };
+      } else source.queued = next;
+      if (source.text === text) { source.text = ''; source.literal = false; }
+      if (source.attachments === attachments) source.attachments = [];
+    } catch (failure) { error = String(failure); }
   }
   async function submitMessage(draft: PendingDraft, retractable = false) {
     const { text, attachments: submitted, literal } = draft;
@@ -1484,20 +1489,25 @@
                   {#snippet actions()}<Button variant="ghost" disabled={!ready} onclick={cancel}>Cancel execution</Button>{/snippet}
                 </StatusBox>
               {/if}
-              {#if run.canResume && !working && !live.question && !live.permission}
+              {#if canQueueRun}{@render pendingMessage()}{/if}
+              {#if canQueueRun || canResumeRun}
+                {@const action = canQueueRun ? 'Queue message' : 'Resume run'}
                 <form class="chat-composer run-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
-                  <textarea rows="2" aria-label="Resume message" placeholder={`Message ${run.agentName} to resume this run`}
+                  <textarea rows="2" aria-label={canQueueRun ? 'Run message' : 'Resume message'}
+                    placeholder={canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this run`}
                     bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
                   {@render sendTimer()}
-                  <button type="submit" class="icon-control send-control" aria-label="Resume run" title="Resume run (Enter) · New line (Shift+Enter)"
+                  <button type="submit" class="icon-control send-control" aria-label={action} title="{action} (Enter) · New line (Shift+Enter)"
                     disabled={!canSend} aria-disabled={!!sendWait || !canSend}><Icon name="arrowUp" size="lg" /></button>
                 </form>
+              {:else if !working && composer.text.trim()}
+                <StatusBox title="Unsent draft"><p class="plain-message run-draft">{composer.text}</p></StatusBox>
               {/if}
             </div>
           {:else if !frozenDiscussion && !archived}
             <div class="composer-host chat-composer-host">
               <div class="composer-notices">{@render status()}
-              {#if composer.queued}<div aria-label="Pending message"><StatusBox><Disclosure title="Pending message"><p class="plain-message">{composer.queued.text}</p><p>{composer.queued.attachments.length} attachments</p></Disclosure>{#snippet actions()}<Button variant="ghost" disabled={!ready} onclick={recallQueued}>Restore pending draft</Button>{/snippet}</StatusBox></div>{/if}
+              {#if !run}{@render pendingMessage()}{/if}
               {#if working && !live.permission && !live.question && !generating && !compaction}<StatusBox inline={!live.summary && !live.retry && !waiting.length}>
                 {#if live.summary}<strong class="recap-title">Conversation Recap</strong><div>Working{live.summary.attempt > 1 ? ` · ${live.summary.attempt} / ${live.summary.limit}` : ''}…</div>
                 {:else if live.retry}<RetryStatus retry={live.retry} />
@@ -1616,6 +1626,16 @@
     </div>
   {/if}
 {/snippet}
+{#snippet pendingMessage()}
+  {#if composer.queued}
+    <div aria-label="Pending message"><StatusBox>
+      <Disclosure title="Pending message"><p class="plain-message" class:run-draft={!!run}>{composer.queued.text}</p>
+        {#if !run}<p>{composer.queued.attachments.length} attachments</p>{/if}
+      </Disclosure>
+      {#snippet actions()}<Button variant="ghost" disabled={!ready} onclick={recallQueued}>Restore pending draft</Button>{/snippet}
+    </StatusBox></div>
+  {/if}
+{/snippet}
 {#snippet status()}
   {@render attention()}
   {@render implementationStatus()}
@@ -1668,5 +1688,6 @@
    .composer-notices { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); margin-bottom: var(--space-2); }
   .composer-notices:not(:has(:global(*))) { display: none; }
   .run-composer { display: flex; align-items: center; gap: var(--space-2); --composer-min-height: var(--control-height); }
+  .run-draft { max-height: 20dvh; overflow: auto; }
   @media (max-width: 700px) { .composer-notices { padding-inline: var(--space-3); } }
 </style>

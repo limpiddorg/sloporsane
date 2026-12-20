@@ -242,8 +242,14 @@ internal data class MobileState(
     val pending get() = queueEdit?.replacement ?: queued
     val sendingChange get() = queueEdit != null || !retractable?.undoId.isNullOrEmpty()
     val needsSwitchConfirmation get() = busy && (!draft.blank || queueEdit?.addition != null || unconfirmed != null)
-    val canQueue get() = canCompose && info.flag("message_queue") && turnRequestId.isNotBlank() &&
-        work in setOf(Work.RUNNING, Work.SENDING, Work.PREPARING) && !sendingChange && !uncertainSend
+    val flowQueueActive get() = flowRun?.status == "running" && work == Work.RUNNING &&
+        info.flag("flow_message_queue") && question.isEmpty() && permission.isEmpty() && !answering
+    val canQueue get() = when {
+        sendingChange || uncertainSend -> false
+        flowRun != null -> flowQueueActive && sessionReady && !restoring
+        else -> canCompose && info.flag("message_queue") && turnRequestId.isNotBlank() &&
+            work in setOf(Work.RUNNING, Work.SENDING, Work.PREPARING)
+    }
     val compacting get() = automaticCompaction || work == Work.COMPACT
     val sessionReady get() = connected && !historyBusy && unavailableSession.isEmpty()
     val codexRemainingPercent: Int? get() {

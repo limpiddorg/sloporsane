@@ -57,7 +57,11 @@ and see waiting results in consumption order. The **All Runs** and **Tasks** tab
 keep the agent selected so **Runs** returns to it. Trigger links appear only in
 the run's session. Tap a run, then **Triggers** to open a session under
 **Triggered by** (inputs) or **Triggered** (outputs). **Fork to chat**
-starts an independent Discussion. If a failure has no downstream consumer or
+starts an independent Discussion. On daemons advertising `flow_message_queue`,
+send literal text to a running agent through the shared **Pending** strip. Tap
+the return arrow to recall the message before the agent takes it. A message
+that misses the run's end stays a draft and never starts another turn.
+If a failure has no downstream consumer or
 waiting trigger, open the run and send a message to resume the same agent in
 context. Unpause the flow first if needed. Flow definitions, queues and unread results
 are shared with the web client. The TUI can attach to sessions but does not
