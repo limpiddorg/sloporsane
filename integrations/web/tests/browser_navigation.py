@@ -185,7 +185,7 @@ async def check_turn_navigation(page, project, provider, sent):
     provider.navigation = False
 
 
-async def check_flow_navigation(page, project):
+async def check_flow_navigation(page, project, command):
     async def agent(name, mode='Slop'):
         await page.get_by_label('Name', exact=True).fill(name)
         picker = page.get_by_role('group', name='Agent mode')
@@ -202,24 +202,42 @@ async def check_flow_navigation(page, project):
     await page.get_by_label('Flow name', exact=True).fill('Browser delivery')
     await page.get_by_role('button', name='New agent', exact=True).click()
     await agent('Implement')
-    add_agent = page.get_by_role('button', name='Add agent', exact=True)
-    await add_agent.click()
+    await page.get_by_role('button', name='Input', exact=True).click()
+    await page.get_by_role('button', name='Remove node', exact=True).click()
+    await page.get_by_role('button', name='Save flow').click()
+    await expect(page.get_by_role('alert')).to_contain_text('Connect an input node')
+    add_node = page.get_by_role('button', name='Add node', exact=True)
+    await add_node.click()
+    switch = page.get_by_role('switch', name='Input node', exact=True)
+    await expect(switch).not_to_be_checked()
+    await expect(page.get_by_text('Start rules', exact=True)).to_have_count(0)
+    await switch.click()
+    await expect(switch).to_be_checked()
+    await expect(page.get_by_label('Instructions', exact=True)).to_have_count(0)
+    await page.get_by_role('button', name='Done', exact=True).click()
+    await expect(page.get_by_role('button', name=re.compile('^(Success|Failure) from Input$'))).to_have_count(0)
+    await page.get_by_role('button', name='Output from Input', exact=True).click()
+    await expect(page.get_by_role('button', name='Input of Input', exact=True)).to_have_count(0)
+    await page.get_by_role('button', name='Input of Implement', exact=True).click()
+    await add_node.click()
     await agent('Tests')
-    await add_agent.click()
+    await add_node.click()
     await agent('Review', 'Sane')
-    await add_agent.click()
+    await add_node.click()
     await agent('Handoff')
     for source, target in [('Implement', 'Tests'), ('Implement', 'Review'), ('Tests', 'Handoff'), ('Review', 'Handoff')]:
         await page.get_by_role('button', name=f'Success from {source}', exact=True).click()
         await page.get_by_role('button', name=f'Input of {target}', exact=True).click()
-    await page.get_by_role('button', name='Handoff', exact=True).click()
-    await page.get_by_role('button', name='Start rules').click()
-    await page.get_by_text('Both rules', exact=True).click()
-    await page.get_by_role('button', name='Done', exact=True).click()
     await page.get_by_role('button', name='Save flow').click()
     flow = page.get_by_role('navigation', name='Flows').get_by_role('button', name='Browser delivery')
     await expect(flow).to_have_attribute('aria-current', 'page')
     assert (await flow.bounding_box())['height'] < 48
+    # Keep exercising a pre-existing join, which is no longer configured in the editor.
+    saved = next(item for item in (await command('flow.list'))['state']['flows'] if item['name'] == 'Browser delivery')
+    nodes = {node['name']: node for node in saved['stages'][0]}
+    assert nodes['Input']['input'] and nodes['Implement']['rules'][0]['event'] == 'input'
+    nodes['Handoff']['policy'] = 'all'
+    await command('flow.save', flow=saved)
     entry = page.get_by_role('button', name='Input', exact=True)
     add_task = page.get_by_role('button', name='Add task', exact=True)
     await expect(entry).to_have_attribute('aria-pressed', 'true')
@@ -258,6 +276,7 @@ async def check_flow_navigation(page, project):
     await expect(all_runs).to_have_attribute('aria-pressed', 'true')
     await expect(node_runs).to_be_disabled()
     await expect(page.get_by_text('Triggered by', exact=True)).to_have_count(0)
+    await expect(page.get_by_text('Triggered', exact=True)).to_have_count(0)
     await page.get_by_role('button', name='Show Handoff runs').click()
     await expect(node_runs).to_have_accessible_name('Runs 0')
     await expect(page.get_by_text('No runs yet.', exact=True)).to_be_visible()
@@ -275,7 +294,7 @@ async def check_flow_navigation(page, project):
     await all_runs.click()
     await expect(activity.get_by_role('status')).to_have_text('1 running')
     await expect(run('Tests', 'Running')).to_be_visible()
-    await expect(page.get_by_role('button', name=re.compile(r'^Triggered Tests · #'))).to_be_visible()
+    await expect(page.get_by_role('button', name=re.compile(r'^Triggered '))).to_have_count(0)
     await expect(review).to_have_attribute('aria-pressed', 'true')
     await activity.get_by_role('button', name='Tasks 1').click()
     await node_runs.click()

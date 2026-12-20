@@ -31,18 +31,25 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
-private val FlowOutput.color get() = if (event == "success") Mint else Coral
-private val FlowOutput.side get() = if (event == "success") -1 else 1
+private val FlowOutput.color get() = when (event) {
+    "success" -> Mint
+    "failure" -> Coral
+    else -> SosColors.onSurfaceVariant
+}
+private val FlowOutput.side get() = when (event) {
+    "success" -> -1
+    "failure" -> 1
+    else -> 0
+}
 
 @Composable
 internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSelect: (String) -> Unit,
-                       onInput: (() -> Unit)? = null, onConnect: ((FlowOutput, String) -> Unit)? = null, enabled: Boolean = true) {
+                       onConnect: ((FlowOutput, String) -> Unit)? = null, enabled: Boolean = true) {
     val graph = remember(flow.stages) { FlowGraphLayout(flow.stages.flatten()) }
     if (graph.rows.isEmpty()) return
     val activity = remember(flow.id, runs) { runs.filter { it.flowId == flow.id }.groupBy { it.agentId } }
     var pending by remember(flow) { mutableStateOf<FlowOutput?>(null) }
     val editing = onConnect != null
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val reduced = LocalReducedMotion.current
     @Composable fun motion(value: Dp) = if (reduced) value else animateDpAsState(value, tween(240)).value
 
@@ -50,7 +57,7 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
         val gap = 16.dp
         val rowGap = if (editing) 62.dp else 50.dp
         val height = if (editing) 94.dp else 64.dp
-        val top = if (onInput != null) 88.dp else 56.dp
+        val top = 40.dp
         val columns = graph.rows.maxOf { it.size }
         val lanes = graph.indirect.values.maxOfOrNull { abs(it) } ?: 0
         val gutter = if (lanes == 0) 2.dp else 12.dp + 8.dp * lanes
@@ -68,10 +75,6 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
         }
         Box(Modifier.horizontalScroll(rememberScrollState()).size(canvasWidth, canvasHeight)) {
             Canvas(Modifier.matchParentSize()) {
-                val inputY = if (onInput != null) 48.dp else 22.dp
-                for (agent in graph.rows.first()) {
-                    connection(DpOffset(canvasWidth / 2, inputY), centers.getValue(agent.id), muted)
-                }
                 for (link in graph.links) {
                     val from = centers.getValue(link.output.source)
                     val cardWidth = if (graph.single.contains(link.output.source)) single else width
@@ -83,18 +86,6 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
                     connection(start, centers.getValue(link.target), link.output.color, lane)
                 }
             }
-            if (onInput != null) {
-                Surface(selected = selected == null, onClick = onInput, shape = CompactShape,
-                    modifier = Modifier.align(Alignment.TopCenter), color = if (selected == null) SelectedSurface else Slate) {
-                    Row(Modifier.height(48.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ChatIcon.Flows.Draw(LocalContentColor.current)
-                        Text("Input", style = MaterialTheme.typography.titleSmall)
-                    }
-                }
-            } else {
-                Text("New task", Modifier.align(Alignment.TopCenter), style = MaterialTheme.typography.bodySmall, color = muted)
-            }
             for (row in graph.rows) for (agent in row) key(agent.id) {
                 val center = centers.getValue(agent.id)
                 val cardWidth = if (row.size == 1) single else width
@@ -105,7 +96,7 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
                         onConnect?.invoke(target, agent.id)
                     } else onSelect(agent.id)
                 }
-                AgentCard(agent, activity[agent.id].orEmpty(), selected == agent.id, graph.outputs, target, editing,
+                AgentCard(agent, if (agent.input) emptyList() else activity[agent.id].orEmpty(), selected == agent.id, graph.outputs, target, editing,
                     enabled, ::select, { pending = if (target == it) null else it },
                     Modifier.offset(center.x - cardWidth / 2, center.y - 24.dp).size(cardWidth, height + 48.dp))
             }
@@ -156,7 +147,7 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, active: Boolean, ou
     Box(modifier) {
         Column(Modifier.fillMaxSize().padding(vertical = 24.dp).clip(CompactShape)
             .background(if (active) SelectedSurface else Slate).border(1.dp, if (active) muted else line, CompactShape)
-            .selectable(active, enabled, role = Role.Button, onClick = select)) {
+            .selectable(active, enabled && (!agent.input || pending == null), role = Role.Button, onClick = select)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(if (editing) 50.dp else 60.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
                 FlowAgentIcon(agent)
@@ -173,16 +164,16 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, active: Boolean, ou
         val input = pending?.color ?: muted
         val linked = pending != null && agent.rules.any { it.agentId == pending.source &&
             (it.event == pending.event || it.event == "finished" || it.event == "contains") }
-        Box(Modifier.align(Alignment.TopCenter).size(48.dp).then(if (pending == null) Modifier else Modifier
+        if (!agent.input) Box(Modifier.align(Alignment.TopCenter).size(48.dp).then(if (pending == null) Modifier else Modifier
             .semantics { contentDescription = "Input to ${agent.label}" }
             .clickable(enabled, onClickLabel = if (linked) "Disconnect" else "Connect", role = Role.Button, onClick = select)),
             contentAlignment = Alignment.Center) {
             Port(input, pending != null, pending != null) { if (linked) ChatIcon.Close.Draw(it) else Chevron(it) }
         }
         Row(Modifier.align(Alignment.BottomCenter)) {
-            for (event in listOf("success", "failure")) {
+            for (event in agent.outputs) {
                 val output = FlowOutput(agent.id, event)
-                val label = event.replaceFirstChar { it.uppercase() }
+                val label = if (agent.input) "Output" else event.replaceFirstChar { it.uppercase() }
                 val connected = output in outputs
                 val click = if (!editing) Modifier else Modifier.semantics { contentDescription = "$label from ${agent.label}" }
                     .selectable(output == pending, enabled, role = Role.Button) { choose(output) }
@@ -190,12 +181,12 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, active: Boolean, ou
                     if (editing) Text(label, color = output.color, style = MaterialTheme.typography.labelMedium)
                     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                         Port(output.color, connected || output == pending, output == pending) { tint ->
-                            val icon = when {
-                                editing && !connected && output != pending -> ChatIcon.Plus
-                                event == "success" -> ChatIcon.Check
-                                else -> ChatIcon.Close
+                            when {
+                                editing && !connected && output != pending -> ChatIcon.Plus.Draw(tint, Modifier.size(15.dp))
+                                agent.input -> Chevron(tint)
+                                event == "success" -> ChatIcon.Check.Draw(tint, Modifier.size(15.dp))
+                                else -> ChatIcon.Close.Draw(tint, Modifier.size(15.dp))
                             }
-                            icon.Draw(tint, Modifier.size(15.dp))
                         }
                     }
                 }

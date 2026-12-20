@@ -19,8 +19,8 @@ NLOHMANN_JSON_SERIALIZE_ENUM(Scope, {{Scope::INVALID, nullptr}, {Scope::TASK, "t
 enum class Policy { INVALID, ALL, ANY, MINIMUM };
 NLOHMANN_JSON_SERIALIZE_ENUM(Policy, {{Policy::INVALID, nullptr}, {Policy::ALL, "all"},
     {Policy::ANY, "any"}, {Policy::MINIMUM, "minimum"}})
-enum class Event { INVALID, SUCCESS, FAILURE, FINISHED, CONTAINS };
-NLOHMANN_JSON_SERIALIZE_ENUM(Event, {{Event::INVALID, nullptr}, {Event::SUCCESS, "success"},
+enum class Event { INVALID, INPUT, SUCCESS, FAILURE, FINISHED, CONTAINS };
+NLOHMANN_JSON_SERIALIZE_ENUM(Event, {{Event::INVALID, nullptr}, {Event::INPUT, "input"}, {Event::SUCCESS, "success"},
     {Event::FAILURE, "failure"}, {Event::FINISHED, "finished"}, {Event::CONTAINS, "contains"}})
 // For task summaries, active work takes precedence over terminal verdicts.
 enum class Status { INVALID, DELETED, SUCCESS, FAILURE, ERROR, QUEUED, RUNNING };
@@ -57,7 +57,7 @@ struct AgentMode {
 void to_json(json& target, AgentMode mode) { target = executionModeName(mode.value); }
 void from_json(const json& source, AgentMode& mode) { mode.value = parseExecutionMode(source.get<std::string>()); }
 
-struct Agent {
+struct AgentFields {
     std::string id, name, icon, color, instructions, criterion, onSuccess, onFailure;
     AgentMode mode;
     bool notify, notifySuccess, notifyFailure;
@@ -65,10 +65,26 @@ struct Agent {
     Policy policy;
     Count minimum;
     std::vector<Rule> rules;
-    bool operator==(const Agent&) const = default;
+    bool operator==(const AgentFields&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Agent, id, name, icon, color, instructions, criterion, onSuccess, onFailure,
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(AgentFields, id, name, icon, color, instructions, criterion, onSuccess, onFailure,
     mode, notify, notifySuccess, notifyFailure, scope, policy, minimum, rules)
+
+struct Agent : AgentFields {
+    bool input = false;
+    bool operator==(const Agent&) const = default;
+
+    // Task inputs start runs directly, never as part of a result batch.
+    std::size_t triggerCount() const { return rules.size() - std::ranges::count(rules, Event::INPUT, &Rule::event); }
+};
+void to_json(json& target, const Agent& agent) {
+    to_json(target, static_cast<const AgentFields&>(agent));
+    if (agent.input) target["input"] = true;
+}
+void from_json(const json& source, Agent& agent) {
+    from_json(source, static_cast<AgentFields&>(agent));
+    agent.input = source.value("input", false);
+}
 
 using Stage = std::vector<Agent>;
 struct Flow {
@@ -108,12 +124,17 @@ void validate(const Flow& flow) {
     if (blank(flow.name) || flow.stages.empty()) throw std::invalid_argument("A flow needs a name and a stage");
     struct Source { const Agent* agent; std::size_t stage; };
     std::map<std::string, Source> sources;
+    bool hasInput = false, connectedInput = false;
     for (std::size_t i = 0; i < flow.stages.size(); ++i) {
         if (flow.stages[i].empty()) throw std::invalid_argument("A stage needs at least one agent");
         for (const auto& agent : flow.stages[i]) {
             if (blank(agent.name) || blank(agent.id) || !sources.emplace(agent.id, Source{&agent, i}).second)
                 throw std::invalid_argument("Each agent needs a name and a unique ID");
-            if (blank(agent.instructions) || blank(agent.criterion) || blank(agent.onSuccess) || blank(agent.onFailure))
+            if (agent.input) {
+                if (!flow.graph || !agent.rules.empty())
+                    throw std::invalid_argument("Inputs are graph sources and cannot have incoming links");
+                hasInput = true;
+            } else if (blank(agent.instructions) || blank(agent.criterion) || blank(agent.onSuccess) || blank(agent.onFailure))
                 throw std::invalid_argument("Each agent needs instructions, a success criterion and both output descriptions");
             if (agent.scope == Scope::INVALID || agent.policy == Policy::INVALID)
                 throw std::invalid_argument("Unknown flow scope or policy");
@@ -124,7 +145,8 @@ void validate(const Flow& flow) {
         if (!flow.graph && stage == 0 && !agent.rules.empty())
             throw std::invalid_argument("First-stage agents cannot have triggers");
         if (agent.rules.empty() && (flow.graph || stage == 0)) continue;
-        if (agent.rules.empty() || (agent.policy == Policy::MINIMUM && agent.minimum.value > agent.rules.size()))
+        const auto triggers = agent.triggerCount();
+        if (agent.rules.empty() || (triggers && agent.policy == Policy::MINIMUM && agent.minimum.value > triggers))
             throw std::invalid_argument("The agent needs enough triggers for its policy");
         std::set<std::string> seen;
         for (const auto& rule : agent.rules) {
@@ -134,17 +156,29 @@ void validate(const Flow& flow) {
             if (!flow.graph && source->second.stage + 1 != stage)
                 throw std::invalid_argument("Triggers must name agents in the preceding stage");
             const auto& parent = *source->second.agent;
+            if (parent.input || rule.event == Event::INPUT) {
+                if (!parent.input || rule.event != Event::INPUT || rule.count.value != 1 || rule.required || !rule.match.empty())
+                    throw std::invalid_argument("An input link must connect an input to an agent without trigger settings");
+                connectedInput = true;
+                continue;
+            }
             if (agent.scope == Scope::TASK && rule.count.value > 1 &&
-                    (parent.rules.empty() || (!flow.graph && parent.scope == Scope::TASK)))
+                    (!parent.triggerCount() || (!flow.graph && parent.scope == Scope::TASK)))
                 throw std::invalid_argument("Use Across tasks to collect multiple results from this agent");
             if (rule.event == Event::INVALID || (rule.event == Event::CONTAINS && blank(rule.match)) ||
                     (rule.required && agent.policy != Policy::MINIMUM))
                 throw std::invalid_argument("Invalid agent trigger");
         }
     }
+    if (hasInput && !connectedInput) throw std::invalid_argument("Connect at least one input to an agent");
 }
 
 std::set<const Agent*> graphStarts(const Flow& flow) {
+    std::set<const Agent*> starts;
+    for (const auto& agent : flow.agents())
+        if (std::ranges::contains(agent.rules, Event::INPUT, &Rule::event)) starts.insert(&agent);
+    if (!starts.empty()) return starts;
+
     std::map<std::string, std::vector<const Agent*>> targets;
     for (const auto& agent : flow.agents())
         for (const auto& rule : agent.rules) targets[rule.agentId].push_back(&agent);
@@ -169,7 +203,6 @@ std::set<const Agent*> graphStarts(const Flow& flow) {
     for (const auto& agent : flow.agents())
         if (visit(&agent)) candidates.push_back(&agent);
     reached.clear();
-    std::set<const Agent*> starts;
     for (const auto* agent : std::views::reverse(candidates))
         if (visit(agent)) starts.insert(agent);
     return starts;
@@ -259,7 +292,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Record, workspace, revisions, tasks, runs, pe
 
 std::vector<std::size_t> Record::takeBatch(const Agent& agent, std::size_t taskIndex) {
     const auto& task = tasks.at(taskIndex);
-    const auto threshold = agent.policy == Policy::ALL ? agent.rules.size() :
+    const auto threshold = agent.policy == Policy::ALL ? agent.triggerCount() :
         agent.policy == Policy::ANY ? 1 : agent.minimum.value;
     std::size_t mandatory = std::ranges::count_if(agent.rules, &Rule::required);
     std::size_t optional = threshold > mandatory ? threshold - mandatory : 0;
@@ -307,7 +340,7 @@ std::string agentNames(auto&& agents) {
 std::string connections(const Flow& flow, const Agent& agent) {
     if (flow.graph) {
         auto inputs = flow.agents() | std::views::filter([&](const Agent& source) {
-            return std::ranges::contains(agent.rules, source.id, &Rule::agentId);
+            return !source.input && std::ranges::contains(agent.rules, source.id, &Rule::agentId);
         });
         auto outputs = flow.agents() | std::views::filter([&](const Agent& receiver) {
             return std::ranges::contains(receiver.rules, agent.id, &Rule::agentId);
