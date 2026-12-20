@@ -23,6 +23,7 @@ public:
     explicit FlowStore(std::filesystem::path sessionsDirectory);
     ~FlowStore();
     nlohmann::json list(const std::string& workspace) const;
+    bool ownsSession(const std::string& sessionId) const;
     std::string save(const std::string& workspace, const nlohmann::json& flow);
     std::string submit(const std::string& workspace, const std::string& flowId,
         const std::string& request, const ProviderSelection& selection = {});

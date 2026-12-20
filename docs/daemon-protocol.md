@@ -644,7 +644,10 @@ and the same request ID; the final `flow.state` supplies `parts` instead of
 so watching clients can refresh with `flow.list`. Run IDs are independent of
 session IDs. A run's `parents` are the IDs of exactly the runs consumed at
 launch; the inverse links give its children. The `sessionId` becomes available
-when the daemon binds the run to its own session. Use `session.attach` as usual.
+when the daemon binds the run to its own session. Open the run from its flow
+using `session.attach` as usual. Run sessions, including completed runs, are
+omitted from `session.listed` and `sessions.changed` catalogs across workspaces.
+Independent forks remain ordinary conversations in those catalogs.
 `anchor` is the recorded user message ID, also preserved in independent forks.
 
 Stages are ordered arrays of parallel agents. Each agent has `id`, `name`,

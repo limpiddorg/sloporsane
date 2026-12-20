@@ -280,11 +280,15 @@ TEST_F(FlowStoreTest, InterruptionsAndTechnicalErrorsDoNotReplayOrReleaseFinishe
         const auto ready = store.ready(ROOT);
         ASSERT_EQ(ready.size(), 3);
         store.start(ready[0].runId, "interrupted");
+        EXPECT_TRUE(store.ownsSession("interrupted"));
         store.finish(ready[1].runId, std::nullopt, "No session");
         store.pause(ROOT, id, true);
         EXPECT_THROW(store.start(ready[2].runId, "paused"), std::logic_error);
+        EXPECT_FALSE(store.ownsSession("paused"));
     }
     FlowStore store(directory);
+    EXPECT_TRUE(store.ownsSession("interrupted"));
+    EXPECT_FALSE(store.ownsSession(""));
     EXPECT_TRUE(store.ready(ROOT).empty());
     store.pause(ROOT, id, false);
     const auto queued = store.ready(ROOT);
