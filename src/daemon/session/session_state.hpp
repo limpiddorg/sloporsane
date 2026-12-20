@@ -5,6 +5,7 @@
 #include "../config.hpp"
 #include "../permissions/execution_mode.hpp"
 #include "../providers/provider_selection.hpp"
+#include "agent_worktree.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -60,6 +61,9 @@ struct SessionInfo {
     // An explicit unpin must win over legacy pins imported from another device.
     std::optional<bool> pinned;
     bool ephemeral = false;
+    AgentWorktree::Location linkedWorktree;
+    std::filesystem::path worktreeFallback(const std::filesystem::path& launch) const;
+    void moveWorkspace(const std::filesystem::path& destination, bool replacingSource, AgentWorktree::Location location = {});
     std::filesystem::path configurationDirectory() const { return configurationWorkspace.empty() ? workspace : configurationWorkspace; }
     std::filesystem::path executionDirectory() const { return executionWorkspace.empty() ? workspace : executionWorkspace; }
 };

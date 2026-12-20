@@ -9,7 +9,7 @@ const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'
 const outfile = resolve(root, 'build-ai/web-unit/flow_graph.mjs');
 require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/flows/graph.ts')],
   outfile, platform: 'node', format: 'esm', bundle: true });
-const { canGroup, changeType, disconnect, groupBoth, layout, newNode, outputs, replacePolicy, toggleConnection, ungroup, withInput } =
+const { canGroup, disconnect, groupBoth, layout, newNode, outputs, replacePolicy, toggleConnection, ungroup, withInput } =
   await import(pathToFileURL(outfile));
 
 function connect(source, target, event = 'success') {
@@ -36,29 +36,18 @@ test('one input output can start several agents, with no incoming or implicit li
   assert.equal(right.rules[0].event, 'input');
 });
 
-test('changing type requires disconnecting the node first', () => {
-  const input = newNode(true), node = newNode(), target = newNode();
-  const nodes = [input, node, target];
-  connect(input, node, 'input');
-  connect(input, target, 'input');
-  connect(node, target, 'failure');
-  changeType(nodes, node);
-  assert.deepEqual(outputs(node), ['success', 'failure']);
-  connect(input, node, 'input');
-  changeType(nodes, node);
-  assert.equal(node.input, false);
-  connect(node, target, 'failure');
-  changeType(nodes, node);
-  assert.deepEqual(outputs(node), ['input']);
-  assert.deepEqual(node.rules, []);
-  assert.deepEqual(target.rules.map(rule => rule.agentId), [input.id]);
-  connect(node, target, 'input');
-  changeType(nodes, node);
-  assert.equal(node.input, true);
-  connect(node, target, 'input');
-  changeType(nodes, node);
-  assert.deepEqual(outputs(node), ['success', 'failure']);
-  assert.deepEqual(target.rules.map(rule => rule.agentId), [input.id]);
+test('new nodes have distinct defaults and return to the same isolated state after disconnecting', () => {
+  const input = newNode(true), agent = newNode();
+  assert.notEqual(input.id, agent.id);
+  assert.deepEqual([input.name, input.icon, outputs(input)], ['Input', 'list-checks', ['input']]);
+  assert.deepEqual([agent.name, agent.icon, outputs(agent)], ['New agent', 'bot', ['success', 'failure']]);
+  const nodes = [input, agent];
+  const original = structuredClone(nodes);
+  assert.deepEqual(layout(withInput(nodes), 900).lines, []);
+  connect(input, agent, 'input');
+  assert.equal(agent.rules.length, 1);
+  connect(input, agent, 'input');
+  assert.deepEqual(nodes, original);
 });
 
 test('legacy cycles and roots keep their starts and saved result policies', () => {

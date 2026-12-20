@@ -37,7 +37,8 @@
   import FlowPanel from './lib/flows/FlowPanel.svelte';
   import Notice from './lib/Notice.svelte';
   import RunHeader from './lib/flows/RunHeader.svelte';
-  import type { FlowRun } from './lib/flows/types';
+  import UnreadAnchor from './lib/flows/UnreadAnchor.svelte';
+  import { isUnreadResult, type FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
   import Disclosure from './lib/ui/Disclosure.svelte';
@@ -201,7 +202,7 @@
     else await navigate(item.sessionId);
   }
   // This includes results arriving while their session is already on screen.
-  const unreadRun = $derived(flowId === null && run?.unread && !live.restoring && live.connected ? run.id : '');
+  const unreadRun = $derived(flowId === null && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
   $effect(() => {
     if (unreadRun) void connection.request('flow.read', { runId: unreadRun }).catch(failure => error = failure.message);
   });
@@ -1357,7 +1358,8 @@
         {/if}
       {/snippet}
       {#if live.info.agent_flows && !selecting && !hasSessionFilters}
-        <div class="flow-heading"><h2 class="recents-heading" id="flows-heading">Flows</h2>
+        <div class="flow-heading">
+          <h2 class="recents-heading" id="flows-heading">Flows{#if live.flows.runs.some(isUnreadResult)}<UnreadAnchor />{/if}</h2>
           <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
         </div>
         {#if live.flows.flows.length}
@@ -1368,7 +1370,7 @@
               <button type="button" class="recent-session" disabled={!ready} aria-current={flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
                 {#if active}<LoadingBuoy />{:else}<Icon name="workflow" />{/if}
                 <span class="recent-session-title">{flow.name}</span>
-                {#if runs.some(item => item.unread)}<span role="img" aria-label="Unread results" style:color="var(--color-attention)"><Icon name="bell" /></span>{/if}
+                {#if runs.some(isUnreadResult)}<UnreadAnchor />{/if}
               </button>
             {/each}
           </nav>

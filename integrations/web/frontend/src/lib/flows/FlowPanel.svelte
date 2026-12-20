@@ -6,11 +6,13 @@
   import Icon from '../ui/Icon.svelte';
   import IconMenu from '../ui/IconMenu.svelte';
   import LoadingBuoy from '../ui/LoadingBuoy.svelte';
+  import { loop } from '../ui/motion';
   import AgentIcon from './AgentIcon.svelte';
   import FlowEditor from './FlowEditor.svelte';
   import FlowGraph from './FlowGraph.svelte';
   import TriggerTree from './TriggerTree.svelte';
-  import { runNumberLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
+  import UnreadAnchor from './UnreadAnchor.svelte';
+  import { flowVersionLabel, isUnreadResult, runNumberLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
   let { state: live, flowId, triggers, onRequest, onOpenRun, onSelect, onMenu, error }: {
     state: FlowState; flowId: string; triggers: boolean; error: string;
@@ -19,26 +21,24 @@
   } = $props();
 
   let editing = $state(false), adding = $state(false);
-  let view = $state<'all' | 'jobs'>('all');
   let agentId = $state(''), request = $state(''), busy = $state(false);
   let deleteId = $state('');
   let confirming = $state.raw<FlowBatch>();
   const flow = $derived(live.flows.find(item => item.id === flowId));
   const agents = $derived(new Map(flow?.stages.flat().filter(node => !node.input).map(agent => [agent.id, agent])));
   const selected = $derived(agents.get(agentId));
-  const inputJobs = $derived(view === 'jobs' && !selected);
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
   const runs = $derived(live.runs.filter(run => run.flowId === flowId).reverse());
-  const alerts = $derived(runs.filter(run => run.unread));
+  const alerts = $derived(runs.filter(isUnreadResult));
   const notifyRunning = $derived(runs.some(run => run.status === 'running' && agents.get(run.agentId)?.notify));
-  const agentRuns = $derived(selected ? runs.filter(run => run.agentId === selected.id) : []);
-  const visible = $derived((view === 'jobs' ? agentRuns : runs).slice()
-    .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')));
-  const running = $derived((inputJobs ? tasks : visible).filter(item => item.status === 'running').length);
+  const agentRuns = $derived(selected ? runs.filter(run => run.agentId === selected.id)
+    .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')) : []);
+  const activity = $derived(selected ? agentRuns : tasks);
+  const running = $derived(activity.filter(item => item.status === 'running').length);
   const batches = $derived(live.batches?.filter(batch => batch.flowId === flowId) ?? []);
   // Frozen jobs may still target an agent removed from the current graph.
   const selectedBatches = $derived(batches.filter(batch => selected
-    ? view === 'jobs' && batch.agentId === selected.id : !agents.has(batch.agentId)));
+    ? batch.agentId === selected.id : !agents.has(batch.agentId)));
   const canConfirm = $derived.by(() => {
     const snapshot = confirming;
     return triggers && !!snapshot && selectedBatches.some(batch => batch.canTrigger && batch.agentId === snapshot.agentId &&
@@ -63,7 +63,7 @@
     return counts;
   });
   const queues = $derived.by(() => {
-    if (view !== 'jobs' || !selected) return [];
+    if (!selected) return [];
     const pending = legacyQueues.filter(queue => queue.agentId === selected.id);
     if (!pending.length) return [];
     // Include empty sources for context, keeping the daemon's FIFO order within each source.
@@ -83,10 +83,10 @@
     return byTask;
   });
 
-  $effect.pre(() => { flowId; editing = adding = false; agentId = request = deleteId = ''; confirming = undefined; view = 'all'; });
+  $effect.pre(() => { flowId; editing = adding = false; agentId = request = deleteId = ''; confirming = undefined; });
   $effect.pre(() => { if (deleteId && !deleting?.canDelete) deleteId = ''; });
 
-  function selectNode(id: string) { agentId = id; view = 'jobs'; }
+  function selectNode(id: string) { agentId = id; }
   function label(value: string) { return value.charAt(0).toUpperCase() + value.slice(1); }
   function taskLabel(id: string) { return `#${id} ${requests.get(id) ?? ''}`; }
   function runSummary(run: FlowRun) { return `${runNumberLabel(run)}${run.manual ? ' · Manual ·' : ''} ${requests.get(run.taskId) ?? ''}`; }
@@ -103,7 +103,7 @@
   }
   async function save(draft: Flow) {
     const saved = await send('flow.save', { flow: draft });
-    if (saved && flowId === draft.id) { editing = false; agentId = ''; view = 'all'; }
+    if (saved && flowId === draft.id) { editing = false; agentId = ''; }
     return saved;
   }
   async function trigger() {
@@ -117,7 +117,7 @@
     if (!request.trim()) return;
     const submitted = await send('flow.submit', { flowId, request: request.trim() });
     if (!submitted || flowId !== id) return;
-    closeTask(); agentId = ''; view = flow?.paused ? 'jobs' : 'all';
+    closeTask(); agentId = '';
   }
 </script>
 
@@ -125,12 +125,12 @@
   <button class="icon-control menu" type="button" aria-label="Saved sessions" aria-controls="session-sidebar" onclick={onMenu}><Icon name="menu" /></button>
 {/snippet}
 
-{#snippet signal(status: FlowRun['status'])}
-  <span class="session-signal" aria-hidden="true">
-    {#if status === 'running'}<LoadingBuoy />
-    {:else if status === 'queued'}<Icon name="clock" />
-    {:else}<span class="session-sprite anchor"></span>{/if}
-  </span>
+{#snippet signal(status: FlowRun['status'], unread = false)}
+  {#if status === 'running' || status === 'queued'}
+    <span class="session-signal" aria-hidden="true">
+      {#if status === 'running'}<LoadingBuoy />{:else}<Icon name="clock" />{/if}
+    </span>
+  {:else if unread}<UnreadAnchor />{/if}
 {/snippet}
 
 {#snippet taskRuns(items: FlowRun[])}
@@ -138,7 +138,7 @@
     <span class="secondary relation">Jobs</span>
     {#each items as item (item.id)}
       <Button title={runLabel(item)} aria-label={`Jobs ${runLabel(item)}`} disabled={!item.sessionId} onclick={() => onOpenRun(item)}>
-        {@render signal(item.status)}
+        {@render signal(item.status, isUnreadResult(item))}
         <span class="clip">{item.agentName}</span>
         <span class="secondary clip">{runNumberLabel(item)}{item.manual ? ' · Manual' : ''}</span>
         {#if item.status === 'failure' || item.status === 'error'}<span class="failure">{label(item.status)}</span>{/if}
@@ -154,13 +154,15 @@
       <FlowEditor flow={flow ?? null} {runs} {agentId} {triggers} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
     {:else if flow}
       {@const pauseLabel = flow.paused ? 'Resume flow' : 'Pause flow'}
+      {@const version = flowVersionLabel(flow.version)}
       <header>
         {@render menu()}
-        <h1 class="type-section"><button class="title" title="Show all jobs" onclick={() => view = 'all'}>
+        <h1 class="type-section">
           <span class="clip">{flow.name}</span>
+          {#if version}<span class="secondary">{version}</span>{/if}
           {#if notifyRunning}{@render signal('running')}{/if}
-          {#if alerts.length}<span role="img" aria-label="Unread results" style:color={alerts.some(run => run.status !== 'success') ? 'var(--color-tool)' : 'var(--color-skill)'}><Icon name="bell" /></span>{/if}
-        </button></h1>
+          {#if alerts.length}<UnreadAnchor />{/if}
+        </h1>
         <Button class="icon-control" variant="ghost" title={pauseLabel} aria-label={pauseLabel} disabled={busy}
           onclick={() => send('flow.pause', { flowId, paused: !flow.paused })}>
           <Icon name={flow.paused ? 'play' : 'pause'} />
@@ -174,17 +176,13 @@
         <FlowGraph {flow} {runs} {pendingCounts} selected={agentId} onInput={selectNode} onSelect={selectNode} />
         {#each alerts as run (run.id)}
           <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} onclick={() => run.sessionId ? onOpenRun(run) : send('flow.read', { runId: run.id })}>
-            <span style:color={run.status === 'success' ? 'var(--color-skill)' : 'var(--color-tool)'}><Icon name="bell" /></span>
+            <UnreadAnchor />
             <span class="clip">{run.agentName}</span><strong class:failure={run.status !== 'success'}>{label(run.status)}</strong>
             <span class="clip sub">{runSummary(run)}</span><Icon name="chevronRight" />
           </Button>
         {/each}
-        <div class="views" role="group" aria-label="Flow activity">
-          <div class="tabs">
-            <Button variant="ghost" aria-pressed={view === 'all'} onclick={() => view = 'all'}>All Jobs <span class="sub">{runs.length}</span></Button>
-            <Button variant="ghost" aria-pressed={view === 'jobs'} title={selected ? `Show ${selected.name} jobs` : 'Show input tasks'}
-              onclick={() => view = 'jobs'}>Jobs <span class="sub">{selected ? agentRuns.length : tasks.length}</span></Button>
-          </div>
+        <div class="activity-heading" role="group" aria-label="Flow activity">
+          <h2 class="type-subsection">Jobs <span class="sub">{activity.length}</span></h2>
           <span class="sub count" role="status">{#if flow.paused}Paused{running ? ' · ' : ''}{/if}{#if running || !flow.paused}{running} running{/if}</span>
         </div>
         {#if selectedBatches.length}
@@ -222,7 +220,7 @@
             </section>
           {/each}
         {/if}
-        {#if inputJobs}
+        {#if !selected}
           <div class="row tasks heading secondary"><span>Task</span><span>Status</span><span>Jobs</span></div>
           {#each tasks as task (task.id)}
             {@const items = runsByTask.get(task.id) ?? []}
@@ -236,7 +234,7 @@
             </div>
           {:else}<p class="empty-list">No tasks yet.</p>{/each}
         {:else}
-          {#if selected && queues.length}
+          {#if queues.length}
             <section class="queue" aria-label="Waiting results">
               <div class="queue-title"><strong>Results waiting for {selected.name}</strong><span class="secondary">{selected.scope === 'flow' ? 'Across tasks · ' : ''}Oldest first</span></div>
               {#each queues as [sourceId, ids] (sourceId)}
@@ -258,17 +256,21 @@
             </section>
           {/if}
           <div class="row heading secondary"><span>Agent / Task</span></div>
-          {#each visible as run (run.id)}
+          {#each agentRuns as run (run.id)}
             <div class="row">
               <Button variant="ghost" class="run" title={runLabel(run)} aria-label={runLabel(run)} disabled={!run.sessionId} onclick={() => onOpenRun(run)}>
-                {@render signal(run.status)}
+                {@render signal(run.status, isUnreadResult(run))}
                 <span class="summary">
                   <span class="name"><span class="clip">{run.agentName}</span>
-                    {#if run.status === 'failure' || run.status === 'error'}<strong class="failure">{label(run.status)}</strong>
-                    {:else if run.status === 'queued'}<span class="sub">Queued</span>{/if}
+                    {#if run.status === 'queued'}<span class="sub">Queued</span>{/if}
                   </span>
                   <span class="clip sub">{runSummary(run)}</span>
                 </span>
+                {#if run.status === 'success' || run.status === 'failure' || run.status === 'error'}
+                  <span class="session-signal" aria-hidden="true">
+                    <span class="job-flag" class:success={run.status === 'success'} use:loop={{ kind: 'buoy', active: true }}></span>
+                  </span>
+                {/if}
               </Button>
               <IconMenu class="more-run" label={`More actions: ${runLabel(run)}`} title="Job actions" align="end"
                 disabled={busy || !run.canDelete} items={[
@@ -322,12 +324,12 @@
 <style>
   .flow-panel { flex: 1; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; }
   .session-signal :global(.buoy-slot) { color: var(--color-text-secondary); }
-  header, .views, .related, .title, .name, .queue-title, .batch-actions, .fifo { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+  .job-flag { width: 24px; height: 24px; background: #ff7482; mask: url('../../assets/job_torn.png') 0% 0% / 1000% 2000% no-repeat; }
+  .job-flag.success { background: #64df9f; mask-image: url('../../assets/job_success.png'); }
+  header, .activity-heading, .related, h1, .name, .queue-title, .batch-actions, .fifo { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
   header { padding: var(--space-4) var(--space-6); }
-  h1 { min-width: 0; flex: 1; }
+  h1 { flex: 1; }
   .menu { display: none; }
-  .title { max-width: 100%; padding: 0; background: none; color: inherit; border: 0; letter-spacing: inherit; }
-  .title:hover { color: var(--color-text-secondary); }
   .activity { max-width: 970px; margin: var(--space-4) auto var(--space-8); padding-inline: var(--space-7); }
   .clip { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
   .sub, .empty-list { color: var(--color-text-secondary); font-size: var(--text-control); font-weight: var(--font-weight-regular); }
@@ -336,10 +338,7 @@
   .activity :global(.result strong) { color: var(--color-added); }
   .activity :global(.result .sub) { margin-right: auto; }
   .failure, .activity :global(.result strong.failure) { color: var(--color-error); }
-  .views { margin-block: var(--space-5) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
-  .tabs { display: flex; gap: var(--space-2); overflow-x: auto; }
-  .views :global([aria-pressed='true']) { background: var(--color-selected); }
-  .views :global(.control) { white-space: nowrap; }
+  .activity-heading { margin-block: var(--space-5) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
   .count { margin-left: auto; flex: none; }
   .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
   .trash { color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
@@ -348,7 +347,7 @@
   .heading { padding-block: var(--space-3); }
   .heading span:first-child { padding-left: var(--space-3); }
   .row :global(.run), .row :global(.task) { padding: var(--space-2) var(--space-3); justify-content: flex-start; text-align: left; font-size: var(--text-body); line-height: var(--leading-body); min-width: 0; }
-  .summary { min-width: 0; display: grid; gap: var(--space-1); }
+  .summary { min-width: 0; display: grid; gap: var(--space-1); margin-right: auto; }
   .related { flex-wrap: wrap; gap: var(--space-2); }
   .related :global(button) { font-weight: var(--font-weight-regular); padding-inline: var(--space-3); }
   .relation { display: none; }
@@ -366,7 +365,7 @@
   @container workspace (max-width: 680px) {
     header { padding: var(--space-3) var(--space-4); gap: var(--space-2); }
     h1 { font-size: var(--text-conversation); }
-    header :global(.control), .views :global(.control) { padding-inline: var(--space-2); gap: var(--space-2); }
+    header :global(.control) { padding-inline: var(--space-2); gap: var(--space-2); }
     .activity { margin-top: var(--space-2); padding-inline: var(--space-4); }
     .row, .row.tasks { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); padding-block: var(--space-3); }
     .related, .fifo { grid-column: 1 / -1; }

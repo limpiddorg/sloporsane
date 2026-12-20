@@ -155,7 +155,7 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
                 FlowAgentIcon(agent)
                 Text(agent.label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (runs.any { it.unread }) UnreadBell(runs.any { it.unread && it.status != "success" })
+                if (runs.any { it.unreadResult }) UnreadFlowAnchor(Modifier.size(24.dp))
                 if (running > 0) {
                     LoadingBuoy(muted, Modifier.size(26.dp, 22.dp).semantics { contentDescription = "$running running" })
                     Muted(running.toString())

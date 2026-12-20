@@ -4,6 +4,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     json.at("type").get_to(request.type);
     request.requestId = json.value("requestId", "");
     if (request.type == "flow.list") {
+        if (json.contains("flowPush")) request.flowPush = FlowPush::parse(json.at("flowPush"));
     } else if (request.type == "flow.save") {
         request.flowDefinition = json.at("flow");
     } else if (request.type == "flow.read" || request.type == "flow.delete") {

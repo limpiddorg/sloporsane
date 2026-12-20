@@ -603,7 +603,8 @@ void Record::appendTo(json& result) const {
             const auto& parent = runs.at(index);
             if (parent.status != Status::DELETED) parents.push_back(parent.id);
         }
-        result["runs"].push_back({{"id", run.id}, {"runNumber", run.runNumber}, {"flowId", flow.id}, {"taskId", task.id}, {"agentId", run.agentId},
+        result["runs"].push_back({{"id", run.id}, {"runNumber", run.runNumber}, {"flowId", flow.id},
+            {"flowVersion", task.version}, {"taskId", task.id}, {"agentId", run.agentId},
             {"agentName", run.agentName}, {"sessionId", run.sessionId}, {"anchor", run.anchor}, {"parents", parents}, {"status", run.status},
             {"output", run.output}, {"unread", run.unread && notifies(run)}, {"canResume", actions[i].canResume},
             {"canDelete", actions[i].canDelete}, {"manual", run.manual}});
@@ -899,7 +900,7 @@ void FlowStore::setAnchor(const std::string& runId, const std::string& userId) {
     commit(std::move(next));
 }
 
-void FlowStore::finish(const std::string& runId, std::optional<bool> success, const std::string& output) {
+bool FlowStore::finish(const std::string& runId, std::optional<bool> success, const std::string& output) {
     auto next = *state;
     auto [record, index] = next.locate(runId);
     auto& run = record.runs.at(index);
@@ -911,5 +912,7 @@ void FlowStore::finish(const std::string& runId, std::optional<bool> success, co
         record.complete(run, *success ? Status::SUCCESS : Status::FAILURE, output);
         next.route(record, index);
     }
+    const bool notify = run.unread;
     commit(std::move(next));
+    return notify;
 }

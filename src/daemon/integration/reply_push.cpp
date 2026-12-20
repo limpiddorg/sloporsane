@@ -11,6 +11,13 @@
 
 namespace {
 constexpr std::size_t MAX_PUSHES = 4;
+constexpr std::size_t MAX_FLOW_REFERENCES = 32;
+
+bool validToken(const nlohmann::json& value) {
+    if (!value.is_string()) return false;
+    const auto& text = value.get_ref<const std::string&>();
+    return text.size() == 64 && text.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
 }
 
 ReplyWatch ReplyWatch::start(const std::optional<ReplyPush>& sender) {
@@ -35,14 +42,41 @@ void ReplyWatch::subscribe(const ReplyPush& push) {
 }
 
 std::optional<ReplyPush> ReplyPush::parse(const nlohmann::json& value) {
-    const auto valid = [&](const char* key) {
-        const auto field = value.find(key);
-        if (field == value.end() || !field->is_string()) return false;
-        const auto& text = field->get_ref<const std::string&>();
-        return text.size() == 64 && text.find_first_not_of("0123456789abcdef") == std::string::npos;
-    };
-    if (!valid("delivery") || !valid("reference")) return std::nullopt;
+    if (!value.contains("delivery") || !validToken(value.at("delivery")) ||
+        !value.contains("reference") || !validToken(value.at("reference"))) return std::nullopt;
     return ReplyPush{value.at("delivery").get<std::string>(), value.at("reference").get<std::string>()};
+}
+
+std::optional<FlowPush> FlowPush::parse(const nlohmann::json& value) {
+    if (!value.contains("delivery") || !validToken(value.at("delivery")) || !value.contains("references")) return std::nullopt;
+    const auto& refs = value.at("references");
+    if (!refs.is_array() || refs.empty() || refs.size() > MAX_FLOW_REFERENCES) return std::nullopt;
+    FlowPush result{value.at("delivery").get<std::string>(), {}};
+    for (const auto& ref : refs) {
+        if (!validToken(ref)) return std::nullopt;
+        const auto& token = ref.get_ref<const std::string&>();
+        if (token == result.delivery || std::ranges::contains(result.references, token)) return std::nullopt;
+        result.references.push_back(token);
+    }
+    return result;
+}
+
+void FlowPushSubscriptions::subscribe(const std::string& workspace, const FlowPush& push, Clock::time_point now) {
+    std::erase_if(subscriptions, [&](const auto& item) {
+        return item.expires <= now || item.push.delivery == push.delivery;
+    });
+    if (subscriptions.size() < MAX_PUSHES) subscriptions.push_back({workspace, push, now + std::chrono::hours(24)});
+}
+
+std::vector<ReplyPush> FlowPushSubscriptions::take(const std::string& workspace, Clock::time_point now) {
+    std::vector<ReplyPush> result;
+    for (auto& item : subscriptions) {
+        if (item.workspace != workspace || item.expires <= now) continue;
+        result.push_back({item.push.delivery, std::move(item.push.references.back())});
+        item.push.references.pop_back();
+    }
+    std::erase_if(subscriptions, [&](const auto& item) { return item.expires <= now || item.push.references.empty(); });
+    return result;
 }
 
 namespace {

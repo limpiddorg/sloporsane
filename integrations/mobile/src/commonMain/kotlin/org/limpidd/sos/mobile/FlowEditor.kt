@@ -28,22 +28,20 @@ import androidx.compose.ui.unit.dp
 import kotlin.uuid.Uuid
 
 @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
-private fun newAgent() = FlowAgent(id = Uuid.random().toString(), policy = "any")
+private fun newNode(input: Boolean): FlowAgent {
+    val id = Uuid.random().toString()
+    return if (input) FlowAgent(id = id, input = true, name = "Input", icon = "list-checks", policy = "any")
+        else FlowAgent(id = id, policy = "any")
+}
 
 internal val FlowAgent.label get() = name.trim().ifEmpty { "Unnamed" }
 
-private fun FlowAgent.switchedType(): FlowAgent {
-    val defaults = if (input) FlowAgent() else FlowAgent(name = "Input", icon = "list-checks")
-    return copy(input = !input, trigger = null, name = if (name == "New agent" || name == "Input") defaults.name else name,
-        icon = if (icon == "bot" || icon == "list-checks") defaults.icon else icon)
-}
-
 internal fun Flow.asGraph(): Flow {
-    val nodes = stages.flatten().ifEmpty { listOf(newAgent()) }
+    val nodes = stages.flatten().ifEmpty { listOf(newNode(input = true), newNode(input = false)) }
     if (nodes.any { it.input }) return copy(graph = true, stages = listOf(nodes))
     // The first row includes the legacy entry point of each source cycle.
     val starts = FlowGraphLayout(nodes).rows.first().map { it.id }.toSet()
-    val input = newAgent().switchedType()
+    val input = newNode(input = true)
     val linked = nodes.map { if (it.id in starts) it.copy(rules = it.rules + FlowRule(input.id, "input")) else it }
     return copy(graph = true, stages = listOf(listOf(input) + linked))
 }
@@ -76,7 +74,6 @@ internal class FlowDraft(initial: Flow) {
     private val agents get() = flow.stages.single()
     private var selected by mutableStateOf(agents.first().id)
     val agent get() = agents.first { it.id == selected }
-    val connected get() = agent.rules.isNotEmpty() || agents.any { node -> node.rules.any { it.agentId == selected } }
     class Focus(val field: String, val message: String = "") {
         val onCanvas = field == "Flow name" || field == "Graph"
     }
@@ -94,16 +91,12 @@ internal class FlowDraft(initial: Flow) {
     }
 
     fun update(node: FlowAgent) {
-        flow = flow.copy(stages = listOf(agents.map { if (node.id == it.id) node else it }))
+        flow = flow.copy(stages = listOf(agents.map { if (node.id == it.id && node.input == it.input) node else it }))
         focus = null
     }
 
-    fun changeType() {
-        if (!connected) update(agent.switchedType())
-    }
-
-    fun insert() {
-        val node = newAgent()
+    fun insert(input: Boolean) {
+        val node = newNode(input)
         flow = flow.copy(stages = listOf(agents + node))
         select(node.id)
         focus = Focus("Name")
@@ -198,7 +191,7 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
         Column(Modifier.weight(1f).verticalScrollCompat().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 draft.Input("Flow name", draft.flow.name, !busy, modifier = Modifier.weight(1f), change = draft::rename)
-                TextButton(onClick = { draft.insert(); settings = true }, enabled = !busy) { Text("Add node") }
+                AddNodeButton(!busy) { input -> draft.insert(input); settings = true }
             }
             FlowGraph(draft.flow, runs, draft.agent.id, { draft.select(it); settings = true },
                 onConnect = { output, target -> draft.toggle(output, target, flowTriggers) }, enabled = !busy)
@@ -224,6 +217,24 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
 }
 
 @Composable
+private fun AddNodeButton(enabled: Boolean, insert: (Boolean) -> Unit) {
+    var choosing by remember(enabled) { mutableStateOf(false) }
+    fun choose(input: Boolean) {
+        if (!choosing) return
+        choosing = false
+        insert(input)
+    }
+    Box {
+        TextButton(onClick = { choosing = true }, enabled = enabled) { Text("Add node") }
+        DropdownMenu(choosing, { choosing = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
+            DropdownMenuItem({ Text("Input") }, { choose(input = true) })
+            DropdownMenuItem({ Text("Agent") }, { choose(input = false) })
+            DropdownMenuItem({ Text("Cancel") }, { choosing = false })
+        }
+    }
+}
+
+@Composable
 private fun FlowDraft.Input(label: String, value: String, enabled: Boolean, lines: Int = 1,
                             modifier: Modifier = Modifier, change: (String) -> Unit) {
     val request = focus?.takeIf { it.field == label }
@@ -241,13 +252,6 @@ internal fun Modifier.choiceBackground(active: Boolean) = semantics { selected =
 private fun NodeSettings(draft: FlowDraft, enabled: Boolean) {
     val agent = draft.agent
     var choosing by remember { mutableStateOf(false) }
-    val connected = draft.connected
-    val canChangeType = enabled && !connected
-    SettingsRow("Input node", if (connected) "Disconnect this node to change its type."
-        else "An input node sends each new task to the connected agents.",
-        Modifier.fillMaxWidth().toggleable(agent.input, enabled = canChangeType, role = Role.Switch) { draft.changeType() }) {
-        SettingsSwitch(agent.input, canChangeType)
-    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = { choosing = true }, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Choose icon and color" }) {
             FlowAgentIcon(agent)

@@ -32,22 +32,24 @@ class FlowEditorTest {
     }
 
     @Test
-    fun createsDisconnectedAgentsAndValidatesUnselectedFields() {
+    fun newFlowNeedsAManualInputLinkAndValidatesUnselectedFields() {
         val draft = FlowDraft(Flow())
         val (input, agent) = draft.flow.stages.single()
-        assertTrue(input.input)
-        assertEquals("Input", input.name)
-        assertEquals(listOf(FlowRule(input.id, "input")), agent.rules)
+        assertEquals(listOf(FlowAgent(input.id, "Input", "list-checks", policy = "any", input = true),
+            FlowAgent(agent.id, policy = "any")), draft.flow.stages.single())
         assertNull(draft.prepareSave())
         assertEquals("Flow name", draft.focus?.field)
         draft.rename("  Browser delivery  ")
         draft.select(agent.id)
         draft.update(draft.agent.copy(name = " Implement ", instructions = "Implement the task."))
-        draft.insert()
+        assertNull(draft.prepareSave())
+        assertEquals("Graph", draft.focus?.field)
+        draft.toggle(FlowOutput(input.id, "input"), agent.id)
+        draft.insert(input = false)
         draft.update(draft.agent.copy(name = "Tests"))
-        draft.insert()
+        draft.insert(input = false)
         draft.update(draft.agent.copy(name = "Review", instructions = "Review the changes.", mode = "sane"))
-        draft.insert()
+        draft.insert(input = false)
         draft.update(draft.agent.copy(name = "Handoff", instructions = "Report the result."))
         assertNull(draft.prepareSave())
         assertEquals("Tests", draft.agent.name)
@@ -59,8 +61,10 @@ class FlowEditorTest {
         assertEquals(listOf("Implement", "Tests", "Review", "Handoff"), agents.map { it.name })
         assertEquals(listOf("slop", "slop", "sane", "slop"), agents.map { it.mode })
         assertEquals(5, flow.stages.single().map { it.id }.distinct().size)
+        assertEquals(listOf(FlowRule(input.id, "input")), agents.first().rules)
         assertTrue(agents.drop(1).all { it.rules.isEmpty() && it.policy == "any" })
         assertTrue(flow.payload().flag("graph"))
+        assertEquals(flow, FlowDraft(flow).prepareSave())
     }
 
     @Test
@@ -68,7 +72,7 @@ class FlowEditorTest {
         val draft = FlowDraft(Flow(id = "delivery", name = "Delivery", stages = listOf(listOf(agent("Build")))))
         draft.select("Build")
         draft.update(draft.agent.copy(name = "Compile"))
-        draft.insert()
+        draft.insert(input = false)
         draft.update(draft.agent.copy(name = "Build", instructions = "Build the app."))
         val (_, renamed, added) = assertNotNull(draft.prepareSave()).stages.single()
         assertEquals("Build", renamed.id)
@@ -88,7 +92,7 @@ class FlowEditorTest {
         assertTrue(saved.paused)
         assertEquals("delivery", saved.id)
         assertEquals(join, saved.stages.single().last())
-        draft.insert()
+        draft.insert(input = false)
         assertEquals(join, draft.flow.stages.single().first { it.id == join.id })
         draft.remove()
         draft.select("Tests")
@@ -131,37 +135,36 @@ class FlowEditorTest {
     }
 
     @Test
-    fun changingTypeRequiresDisconnectedNodesAndKeepsCustomSettings() {
-        val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Review")))))
-        draft.insert()
-        assertFalse(draft.connected)
-        draft.changeType()
+    fun insertsOnlyTheChosenNodeAndPreservesExistingLinksAndTypes() {
+        val existing = listOf(FlowAgent(id = "start", input = true, name = "Requests"),
+            agent("Build").copy(rules = listOf(FlowRule("start", "input"))),
+            agent("Review").copy(rules = listOf(FlowRule("Build", "failure"))))
+        val draft = FlowDraft(Flow("delivery", "Delivery", listOf(existing), graph = true))
+        draft.insert(input = true)
         val input = draft.agent
-        assertTrue(input.input)
-        assertEquals("Input", input.name)
-        draft.toggle(FlowOutput(input.id, "input"), "Review")
-        val saved = assertNotNull(draft.prepareSave())
-        assertEquals(2, saved.stages.single()[1].rules.size)
-        assertEquals(saved, FlowDraft(saved).prepareSave())
-        draft.select(input.id)
-        assertTrue(draft.connected)
-        draft.changeType()
-        assertTrue(draft.agent.input)
-        draft.toggle(FlowOutput(input.id, "input"), "Review")
-        draft.changeType()
-        assertFalse(draft.agent.input)
-        draft.select(input.id)
-        draft.changeType()
-        assertFalse(draft.agent.input)
-        assertEquals("New agent", draft.agent.name)
-        assertNull(draft.prepareSave())
-        assertEquals("Instructions", draft.focus?.field)
-        draft.update(draft.agent.copy(name = "Tests", instructions = "Run tests", notify = true))
+        assertEquals(FlowAgent(input.id, "Input", "list-checks", policy = "any", input = true), input)
+        assertEquals(existing + input, draft.flow.stages.single())
+        assertEquals("Name", draft.focus?.field)
+        draft.insert(input = false)
+        val agent = draft.agent
+        assertEquals(FlowAgent(agent.id, policy = "any"), agent)
+        assertEquals(existing + input + agent, draft.flow.stages.single())
+        assertEquals("Name", draft.focus?.field)
+        draft.update(agent.copy(name = "Tests", instructions = "Run tests", notify = true))
         val tests = draft.agent
-        draft.changeType()
-        assertEquals("Tests", draft.agent.name)
-        draft.changeType()
-        assertEquals(tests, draft.agent)
+        val output = FlowOutput(input.id, "input")
+        draft.update(input.copy(input = false))
+        draft.toggle(output, tests.id)
+        draft.update(draft.agent.copy(input = true))
+        val saved = assertNotNull(draft.prepareSave())
+        assertEquals(existing + input + tests.copy(rules = listOf(FlowRule(input.id, "input"))), saved.stages.single())
+        val reopened = FlowDraft(saved)
+        assertEquals(saved, reopened.prepareSave())
+        reopened.toggle(output, tests.id)
+        reopened.update(tests.copy(input = true))
+        assertEquals(existing + input + tests, assertNotNull(reopened.prepareSave()).stages.single())
+        reopened.toggle(output, "Build")
+        assertEquals(listOf(FlowRule("start", "input"), FlowRule(input.id, "input")), reopened.agent.rules)
     }
 
     @Test
@@ -257,9 +260,12 @@ class FlowEditorTest {
         assertEquals(listOf(condition.copy(event = "failure")), draft.agent.trigger?.children)
         draft.toggle(failure, "Review")
         assertEquals(TriggerGroup(), draft.agent.trigger)
-        draft.toggle(FlowOutput(draft.flow.stages.single().first().id, "input"), "Review")
-        draft.changeType()
-        assertTrue(draft.agent.input)
+        val input = FlowOutput(draft.flow.stages.single().first().id, "input")
+        draft.toggle(input, "Review")
+        assertEquals(TriggerGroup(), draft.agent.trigger)
+        draft.toggle(input, "Review")
+        assertEquals(TriggerGroup(), assertNotNull(draft.prepareSave()).stages.single().last().trigger)
+        draft.insert(input = true)
         assertNull(draft.agent.trigger)
     }
 

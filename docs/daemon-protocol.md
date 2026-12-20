@@ -609,8 +609,10 @@ turn.
 
 `info.agent_flows` advertises the flow commands. Only web and native mobile
 clients expose flow management. The TUI has no flow editor or dashboard.
-Clients label agent runs as jobs. **All Jobs** lists the flow's runs; **Jobs**
-lists the selected agent's runs or, for **Input**, the flow's tasks.
+Clients label agent runs as jobs. Opening or switching flows selects the first
+**Input**. **Jobs** lists and counts the flow's tasks with their associated runs
+for an input, or only the selected agent's runs for an agent. This selection is
+local to the client and does not change task routing.
 Runs use the normal Discussion journals, live attachment, questions,
 permission requests and cancellation on all integrations. A flow belongs to
 the connection's launch workspace, never to a path supplied in a flow request.
@@ -632,7 +634,7 @@ Neither tool is installed in flow runs, subsessions, BTW or Implement.
 
 | Request | Fields |
 | --- | --- |
-| `flow.list` | None |
+| `flow.list` | Optional `flowPush` on remote phones with `info.flow_push` |
 | `flow.save` | `flow` with `id` (empty for creation), `name`, `paused`, `stages`, optional `graph` |
 | `flow.submit` | `flowId`, `request` (nonempty text) |
 | `flow.trigger` | `flowId`, `agentId`, `runIds` (the exact ordered IDs of one pending batch; requires `info.flow_triggers`) |
@@ -685,6 +687,14 @@ using `session.attach` as usual. Run sessions, including completed runs, are
 omitted from `session.listed` and `sessions.changed` catalogs across workspaces.
 Independent forks remain ordinary conversations in those catalogs.
 `anchor` is the recorded user message ID, also preserved in independent forks.
+
+Each flow's `version` starts at 1 and increases by one when `flow.save` changes
+its definition. Identical saves, pauses and notification-only edits do not
+advance it. Each task records that `version` at submission. Its runs expose the
+same value as `flowVersion`, including downstream jobs and resumed jobs after an
+edit. Display the current `vN` on the flow and `Flow vN` beside the job number.
+If an older daemon omits `flowVersion`, omit the job's version rather than using
+the current definition or the `flowRevision` refresh counter.
 
 Each run has a positive integer `runNumber` for display as `#N`. Numbering starts
 at 1 for each `(flowId, agentId)` and advances by one when a run is queued.
@@ -800,6 +810,25 @@ the rule. The job has `manual: true` (default false). A failed store write
 does not publish consumption or enqueue a job. Schema 1 `flows.json` stores
 are read as legacy data and written as schema 2 on the next commit, so older
 daemons cannot silently ignore explicit triggers.
+
+A result is `unread` only when the agent requested that outcome on completion
+(`notifySuccess` for success, `notifyFailure` for failure or execution error),
+that setting is still enabled and the result has not been acknowledged. Display
+the unread anchor on the job, its agent, its flow and the Flows menu. A parent
+keeps its anchor until the last such job clears. Running activity (`notify`)
+is independent. The `anchor` message ID is unrelated to these indicators.
+
+With `info.flow_push`, an authenticated remote phone can include
+`flowPush: {delivery, references}` in `flow.list` for its launch workspace.
+Use the [reply push](#send-a-message) delivery credential and 1–32 distinct,
+fresh, phone-generated random references, each 64 lowercase hex characters.
+Local and malformed subscriptions are ignored. Up to four deliveries are held
+in memory only. A new batch replaces that delivery's previous batch. Disconnecting
+does not cancel it; expiry (24 hours), exhaustion or daemon restart ends it.
+Each newly committed unread result consumes one reference per subscribed phone
+and schedules the same best-effort relay request as a chat reply. Reading,
+listing or re-enabling notifications never replays old results. Flow turns do
+not also subscribe through ordinary chat steering or `message.watch`.
 
 The system context contains the role and result contract. The initial user
 message contains the human task. Only the model input includes each actual
@@ -2433,7 +2462,10 @@ Unix `kind: "web"` clients return to the launch workspace from `integration.conf
 (including the managed portal). WebSocket clients return to the daemon's launch
 workspace. For web and remote clients, a stale `message.send.workspace` cannot
 override this directory. No worktree is created or removed. A saved session resumes
-in its own last workspace; a missing directory fails explicitly without falling back elsewhere.
+in its own last workspace. If a linked worktree was removed outside SOS, an idle
+Discussion or flow job returns to its repository's Primary on attach or the next
+direct send. Both `session.workspace` and `info.workspace` reflect the persisted
+move. An unrelated missing folder or an unidentifiable Primary still fails on load.
 
 When `info.temporary_chats` is true, `session.new` accepts `"ephemeral":true`.
 The Web sidebar and mobile drawer offer **New temporary chat** beside **New chat**.
