@@ -187,6 +187,7 @@ protected:
     fs::path implementationData, configurationDirectory;
     std::optional<std::string> previousData, previousConfig;
     void exerciseReviewRework(const std::string& pace, bool revisePlan = false, bool activeSuccessor = false);
+    void exerciseFailedFlowResume(bool removeWorktree);
     void prepareImplementationRepository() {
         if (const auto* value = std::getenv("XDG_DATA_HOME")) previousData = value;
         implementationData = fs::current_path() / "build-ai" / ("wire-worktree-" + directory.filename().string());
@@ -1296,6 +1297,38 @@ TEST_F(SessionTest, FlowProgressWaitsForAReplyButFirstVerdictStopsRemainingSubse
 }
 
 TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtraMessage) {
+    exerciseFailedFlowResume(false);
+}
+
+TEST_F(SessionTest, FailedFlowResumesInPrimaryAfterExternalWorktreeRemoval) {
+    exerciseFailedFlowResume(true);
+}
+
+TEST_F(SessionTest, FlowResumeKeepsJobIdentityWhenItsLaunchWorktreeDisappears) {
+    prepareImplementationRepository();
+    const auto launch = AgentWorktree(directory).create("flow-launch");
+    provider->respond = [](const json&, std::size_t call) {
+        return call == 1 ? reply("blocked", R"({"success":false,"output":"Need input"})") :
+            reply("fixed", R"({"success":true,"output":"Done"})");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        const auto run = co_await runBuildFlow(client, launch.string(), "Verify the build");
+        co_await client.send({{"type", "session.attach"}, {"sessionId", run.at("sessionId")}});
+        co_await discussionEvent(client, "session.attached");
+        EXPECT_EQ(core::runProcess("git", {"worktree", "remove", launch.string()}, directory).exitCode, 0);
+        co_await client.send({{"type", "flow.resume"}, {"runId", run.at("id")}, {"sessionId", run.at("sessionId")}, {"text", "Continue"}});
+        const auto accepted = co_await discussionEvent(client, "message.accepted");
+        EXPECT_EQ(accepted.at("info").at("workspace"), directory.string());
+        EXPECT_EQ(accepted.at("info").at("configuration_workspace"), directory.string());
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "flow.list"}});
+        const auto listed = co_await discussionEvent(client, "flow.state");
+        EXPECT_EQ(listed.at("state").at("runs").at(0).at("status"), "success");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+}
+
+void SessionTest::exerciseFailedFlowResume(bool removeWorktree) {
     prepareImplementationRepository();
     const auto launch = configurationDirectory.string(); // A plain directory outside the repository.
     provider->respond = [&](const json& input, std::size_t call) {
@@ -1330,6 +1363,11 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
         const auto sessionId = run.at("sessionId");
         co_await client.send({{"type", "session.list"}});
         EXPECT_EQ((co_await receiveWebEvent(client)).at("sessions"), json::array());
+        if (removeWorktree) {
+            const auto saved = SessionJournal(directory / "sessions" / sessionId.get<std::string>()).info().value();
+            EXPECT_EQ(saved.workspace.filename(), "flow-test");
+            EXPECT_EQ(core::runProcess("git", {"worktree", "remove", saved.workspace.string()}, directory).exitCode, 0);
+        }
         co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
         const auto attached = co_await receiveWebEvent(client);
         EXPECT_EQ(attached.at("session").at("title"), "Build · #1");
@@ -1338,7 +1376,9 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
         EXPECT_EQ(history.back().at("metadata").at("flow_success"), false);
         EXPECT_EQ(history.back().at("content").front().at("text"), "Missing detail");
         const auto workspace = attached.at("info").at("workspace").get<std::string>();
-        EXPECT_EQ(fs::path(workspace).filename(), "flow-test");
+        if (removeWorktree) EXPECT_EQ(workspace, directory.string());
+        else EXPECT_EQ(fs::path(workspace).filename(), "flow-test");
+        EXPECT_EQ(attached.at("session").at("workspace"), workspace);
         EXPECT_EQ(attached.at("info").at("configuration_workspace"), launch);
         json resume{{"type", "flow.resume"}, {"requestId", "resume"}, {"runId", run.at("id")}, {"sessionId", sessionId},
             {"text", " "}, {"mode", "sane"}, {"model", "override"}};
@@ -2202,6 +2242,77 @@ TEST_F(SessionTest, WebNewSessionReturnsToLaunchWorkspaceAndResumeKeepsTheWorktr
         EXPECT_EQ(resumed.at("info").at("workspace"), created.at("workspace"));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
+}
+
+TEST_F(SessionTest, RemovedExternalWorktreeRestoresPrimaryButNotForMissingSubfolders) {
+    prepareImplementationRepository();
+    const auto tree = configurationDirectory / "manual";
+    ASSERT_EQ(core::runProcess("git", {"worktree", "add", "--detach", tree.string()}, directory).exitCode, 0);
+    SessionRegistry registry(directory / "sessions", factory());
+    auto selected = info();
+    selected.workspace = tree / "subfolder";
+    fs::create_directory(selected.workspace);
+    const auto id = registry.create(selected)->getInfo().id;
+    fs::remove(selected.workspace);
+    EXPECT_THROW(registry.load(id), std::runtime_error);
+    ASSERT_EQ(core::runProcess("git", {"worktree", "remove", tree.string()}, directory).exitCode, 0);
+    const auto restored = registry.load(id)->getInfo();
+    EXPECT_EQ(restored.workspace, directory);
+    EXPECT_EQ(restored.configurationDirectory(), directory);
+    EXPECT_EQ(registry.inspect(id).workspace, directory);
+    EXPECT_EQ(registry.list().front().workspace, directory);
+    EXPECT_FALSE(fs::exists(tree));
+}
+
+TEST_F(SessionTest, LegacyWorktreeRecoveryMatchesStorageToVisitedRepository) {
+    prepareImplementationRepository();
+    const auto target = AgentWorktree(directory).create("legacy");
+    SessionRegistry registry(directory / "sessions", factory());
+    auto selected = info();
+    selected.workspace = target;
+    selected.configurationWorkspace = configurationDirectory;
+    const auto id = registry.create(selected)->getInfo().id;
+    auto saved = registry.inspect(id);
+    saved.linkedWorktree = {}; // Journal predating the saved checkout location.
+    SessionJournal(directory / "sessions" / id).save({}, saved);
+    ASSERT_EQ(core::runProcess("git", {"worktree", "remove", target.string()}, directory).exitCode, 0);
+    EXPECT_THROW(registry.load(id), std::runtime_error); // The plain configuration folder is not a fallback.
+    saved.workspaceVisits[directory.string()] = 1;
+    SessionJournal(directory / "sessions" / id).save({}, saved);
+    const auto restored = registry.load(id)->getInfo();
+    EXPECT_EQ(restored.workspace, directory);
+    EXPECT_EQ(restored.configurationDirectory(), configurationDirectory);
+    EXPECT_TRUE(restored.createdWorktrees.empty());
+}
+
+TEST_F(SessionTest, ReattachingAnIdleLiveSessionRecoversAnExternallyRemovedWorktree) {
+    prepareImplementationRepository();
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "slop"}});
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "worktree.create"}, {"name", "live"}});
+        const auto created = co_await receiveEvent(client);
+        const auto target = created.at("workspace").get<std::string>();
+        fs::remove_all(target);
+        co_await client.send({{"type", "session.attach"}, {"sessionId", created.at("sessionId")}});
+        const auto restored = co_await receiveEvent(client);
+        EXPECT_EQ(restored.at("type"), "session.attached") << restored.dump();
+        EXPECT_EQ(restored.at("session").at("id"), created.at("sessionId"));
+        EXPECT_EQ(restored.at("session").at("workspace"), directory.string());
+        EXPECT_EQ(restored.at("info").at("workspace"), directory.string());
+        EXPECT_FALSE(fs::exists(target));
+
+        // A job panel can reopen the already-attached conversation without another attach request.
+        co_await client.send({{"type", "worktree.create"}, {"name", "live-send"}});
+        const auto second = co_await discussionEvent(client, "worktree.switched");
+        fs::remove_all(second.at("workspace").get<std::string>());
+        co_await client.send({{"type", "message.send"}, {"workspace", second.at("workspace")}, {"text", "Continue"}});
+        const auto accepted = co_await discussionEvent(client, "message.accepted");
+        EXPECT_EQ(accepted.at("info").at("workspace"), directory.string());
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
 }
 
 TEST_F(SessionTest, NewSessionKeepsCurrentWorktreeAndConfirmedDeletionRelocatesClosedSession) {

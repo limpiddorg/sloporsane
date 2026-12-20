@@ -42,7 +42,7 @@ public:
     std::string resumeTarget(const Session& discussion) const;
     std::shared_ptr<Session> load(const std::string& id, std::optional<ProviderSelection> selection = {});
     asio::awaitable<std::shared_ptr<Session>> loadAsync(const std::string& id,
-        std::optional<ProviderSelection> selection, core::CancellationCheck cancelled = {});
+        std::optional<ProviderSelection> selection, core::CancellationCheck cancelled = {}, std::filesystem::path launch = {});
     asio::awaitable<std::string> previewAsync(const std::string& id, core::CancellationCheck cancelled = {});
     SessionInfo inspect(const std::string& id) const;
     std::string renameSession(const std::string& id, std::string title, Session* current);
@@ -91,7 +91,7 @@ private:
     std::shared_ptr<Session> editableSession(const std::string& id, Session* current);
     std::shared_ptr<Session> createJournal(SessionInfo info, std::vector<Message> snapshot);
     std::shared_ptr<Session> readSession(const std::string& id, std::optional<ProviderSelection> selection,
-        core::CancellationCheck cancelled = {}) const;
+        core::CancellationCheck cancelled = {}, const std::filesystem::path& launch = {}) const;
     std::filesystem::path directory;
     std::shared_ptr<FlowStore> flowStore;
     std::uint64_t flowsVersion = 0;

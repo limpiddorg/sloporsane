@@ -8,6 +8,11 @@
 class AgentWorktree {
 public:
     explicit AgentWorktree(const std::filesystem::path& workspace);
+    struct Location {
+        std::filesystem::path root, primary;
+    };
+    static Location linkedLocation(const std::filesystem::path& workspace);
+    std::filesystem::path primaryForMissing(const std::filesystem::path& workspace) const;
     nlohmann::json list() const;
     nlohmann::json deletionPlan(const std::vector<std::string>& paths) const;
     struct DiskUsage {

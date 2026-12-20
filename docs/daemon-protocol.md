@@ -2379,7 +2379,10 @@ Unix `kind: "web"` clients return to the launch workspace from `integration.conf
 (including the managed portal). WebSocket clients return to the daemon's launch
 workspace. For web and remote clients, a stale `message.send.workspace` cannot
 override this directory. No worktree is created or removed. A saved session resumes
-in its own last workspace; a missing directory fails explicitly without falling back elsewhere.
+in its own last workspace. If a linked worktree was removed outside SOS, an idle
+Discussion or flow job returns to its repository's Primary on attach or the next
+direct send. Both `session.workspace` and `info.workspace` reflect the persisted
+move. An unrelated missing folder or an unidentifiable Primary still fails on load.
 
 When `info.temporary_chats` is true, `session.new` accepts `"ephemeral":true`.
 The Web sidebar and mobile drawer offer **New temporary chat** beside **New chat**.

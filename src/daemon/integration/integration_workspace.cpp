@@ -340,6 +340,26 @@ asio::awaitable<nlohmann::json> Integration::deleteWorktree(const std::filesyste
     }
 }
 
+asio::awaitable<void> Integration::recoverMissingWorktree() {
+    // Rejoining a live session (or sending to an already open job) bypasses journal loading.
+    if (!session || session->isExecuting() || queuedMessage || summaryCancellation || btwPreparationCancellation ||
+        !btwRuns.empty() || fs::exists(currentWorkspace())) co_return;
+    const auto previous = session->getInfo();
+    auto task = std::async(std::launch::async, &SessionInfo::worktreeFallback, previous, peer ? peer->launchWorkspace : permissions->root());
+    co_await awaitFuture(task);
+    const auto primary = task.get();
+    if (primary.empty() || closing || !session || session->getInfo().id != previous.id || currentWorkspace() != previous.workspace) co_return;
+    registry.requireWorkspaceAvailable(previous.workspace);
+    registry.requireWorkspaceAvailable(primary);
+    co_await session->switchWorkspace(primary, primary, !fs::is_directory(previous.configurationDirectory()));
+    // Keep launchWorkspace intact: it identifies the flow even if that checkout disappeared.
+    const auto root = permissions->root();
+    permissions->configure(fs::is_directory(root) ? root : primary, permissions->mode(), true);
+    permissions->setExecutionRoot(primary);
+    registry.publishSessionActivity(true);
+    events->push(WorkspaceChanged{false});
+}
+
 asio::awaitable<nlohmann::json> Integration::handleWorkspace(const WorkspaceRequest& request) {
     try {
         if (closing) throw std::runtime_error("Conversation is no longer attached");
