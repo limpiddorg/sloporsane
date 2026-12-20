@@ -36,6 +36,9 @@
     {#if args.explanation}<p class="permission-explanation">{args.explanation}</p>{/if}
     {#if directory}<p class="secondary permission-directory">Working directory: <span>{directory}</span></p>{/if}
     {#if typeof args.command === 'string'}<CodeBlock code={args.command} label="Command" />{/if}
+    {#if permission.permission === 'flow' && typeof args.request === 'string'}
+      <CodeBlock code={args.request} label="Flow task" />
+    {/if}
     {#if typeof details.diff === 'string'}<CodeBlock code={details.diff} label="Proposed changes" diff />{/if}
     <Disclosure title="Technical details"><CodeBlock code={JSON.stringify(permission.arguments ?? permission.details ?? {}, null, 2)} label="Request details" /></Disclosure>
     {#if scopes.length}<div class="permission-scope">

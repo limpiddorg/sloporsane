@@ -1,6 +1,7 @@
 #include "integration.hpp"
 #include "../flows/flow_store.hpp"
 #include <asio/co_spawn.hpp>
+#include <asio/post.hpp>
 #include <iostream>
 
 FlowStore& SessionRegistry::flows() {
@@ -26,19 +27,47 @@ nlohmann::json Integration::handleFlow(const IntegrationRequest& request) {
     } else if (request.type == "flow.delete") {
         store.deleteRun(workspace, request.flowRunId);
     } else if (request.type == "flow.submit") {
-        registry.requireWorkspaceAvailable(workspace);
-        if (providers) providers->requireAuth(providerConnection.selection().provider);
-        store.submit(workspace, flowId, request.text, providerConnection.selection());
-        dispatchFlows(workspace);
+        submitFlowTask(workspace, {flowId, {}, request.text}, providerConnection.selection());
     } else if (request.type == "flow.pause") {
         store.pause(workspace, flowId, request.flowPaused);
         if (!request.flowPaused) dispatchFlows(workspace);
     } else if (request.type != "flow.list") {
         throw std::invalid_argument("Unknown flow request");
     }
-    if (request.type != "flow.list") registry.publishFlows();
+    if (request.type != "flow.list" && request.type != "flow.submit") registry.publishFlows();
     return {{"type", "flow.state"}, {"requestId", request.requestId}, {"flowId", flowId},
         {"flowRevision", registry.flowRevision()}, {"state", store.list(workspace)}};
+}
+
+std::string Integration::submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection) {
+    registry.requireWorkspaceAvailable(workspace);
+    if (providers) providers->requireAuth(selection.provider);
+    auto id = registry.flows().submit(workspace, task.flowId, task.request, selection, task.inputId);
+    dispatchFlows(workspace);
+    registry.publishFlows();
+    return id;
+}
+
+Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request) {
+    // Neither the current viewer nor a workspace switch may retarget an accepted turn.
+    const auto sender = request.remoteSource.lock();
+    const auto launch = request.queuedLaunchWorkspace.empty() && sender ? sender->launchWorkspace : request.queuedLaunchWorkspace;
+    if (launch.empty()) return {};
+    return [executor = io.get_executor(), owner = weak_from_this(), workspace = launch.string(), selection = providerConnection.selection()]
+        (std::optional<Agent::FlowTask> task, const std::function<void()>& check) {
+        // The worker waits for the daemon's decision, including a committed task ID on cancellation.
+        std::packaged_task<nlohmann::json()> action([owner, workspace, selection, task = std::move(task), check]() -> nlohmann::json {
+            auto self = owner.lock();
+            if (!self || self->closing) throw core::Cancelled();
+            if (check) check();
+            if (!task) return self->registry.flows().catalog(workspace);
+            const auto id = self->submitFlowTask(workspace, *task, selection);
+            return {{"taskId", id}, {"flowId", task->flowId}, {"inputId", task->inputId}};
+        });
+        auto result = action.get_future();
+        asio::post(executor, std::move(action));
+        return result.get();
+    };
 }
 
 void Integration::dispatchFlows(const std::string& workspace) {

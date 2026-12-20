@@ -52,6 +52,53 @@ protected:
     void TearDown() override { std::error_code ignored; fs::remove_all(directory, ignored); }
 };
 
+TEST_F(FlowStoreTest, CatalogAndSubmissionUseOnlyTheSelectedInputOfTheCurrentRevision) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, graph({{agent("Build")}}));
+    EXPECT_THROW(store.submit(ROOT, id, "No agent IDs", {}, "Build"), std::invalid_argument);
+    store.submit(ROOT, id, "Original request", {}, "input");
+    complete(store, store.ready(ROOT).at(0));
+
+    auto build = agent("build-in"), check = agent("check-in"), unused = agent("unused");
+    build["input"] = check["input"] = unused["input"] = true;
+    check["name"] = "Check a change";
+    auto first = rule("build-in", "input"), second = rule("check-in", "input");
+    first["match"] = second["match"] = "";
+    auto definition = graph({{build, check, unused, agent("Build", {first}), agent("Check", {second, rule("Build")})}});
+    definition["id"] = id;
+    store.save(ROOT, definition);
+    const auto catalog = store.catalog(ROOT);
+    ASSERT_EQ(catalog.at("flows").size(), 1);
+    const auto& inputs = catalog.at("flows")[0].at("inputs");
+    ASSERT_EQ(inputs.size(), 3);
+    EXPECT_EQ(inputs[1].at("id"), "check-in");
+    EXPECT_EQ(inputs[1].at("name"), "Check a change");
+    EXPECT_EQ(inputs[1].at("connected"), true);
+    EXPECT_EQ(inputs[2].at("connected"), false);
+    EXPECT_FALSE(catalog.dump().contains("Original request"));
+    EXPECT_FALSE(catalog.dump().contains("Role of"));
+    for (const auto* invalid : {"input", "Build", "missing", "unused"})
+        EXPECT_THROW(store.submit(ROOT, id, "Wrong input", {}, invalid), std::invalid_argument);
+    EXPECT_EQ(store.list(ROOT).at("tasks").size(), 1);
+
+    const auto task = store.submit(ROOT, id, "Check only", {}, "check-in");
+    const auto ready = store.ready(ROOT);
+    ASSERT_EQ(ready.size(), 1);
+    EXPECT_EQ(ready.front().agentId, "Check");
+    EXPECT_EQ(ready.front().taskId, task);
+    complete(store, ready.front());
+    EXPECT_EQ(FlowStore(directory).list(ROOT).at("tasks").back().at("inputId"), "check-in");
+
+    // An input edge does not add a mandatory parent to an all-results join.
+    store.submit(ROOT, id, "Build then check", {}, "build-in");
+    const auto launches = store.ready(ROOT);
+    ASSERT_EQ(launches.size(), 1);
+    EXPECT_EQ(launches.front().agentId, "Build");
+    complete(store, launches.front());
+    ASSERT_EQ(store.ready(ROOT).size(), 1);
+    EXPECT_EQ(store.ready(ROOT).front().agentId, "Check");
+}
+
 TEST_F(FlowStoreTest, NumbersRunsPerNodeAcrossRenamesAndRestarts) {
     auto definition = flow({{agent("Build")}, {agent("Review", {rule("Build")})}});
     {

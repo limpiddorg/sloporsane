@@ -622,6 +622,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         } else {
             next.messageMode = peer->mode;
             next.queuedRoot = configurationRoot(peer);
+            next.queuedLaunchWorkspace = peer->launchWorkspace;
             // A different sender or mode needs its own permission scope. Keep the
             // existing next-turn dispatcher rather than inheriting live grants.
             if (session->isExecuting() && session->getInfo().discussionId.empty() &&
@@ -1512,6 +1513,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (closing) { consumePreparationCancellation(); co_return nullptr; }
     if (consumePreparationCancellation()) co_return cancelledReply(request, session->getInfo(), startedAt);
     permissions->setMode(mode);
+    session->setFlowTools(flowHandler(request), mode);
     if (providers) session->setSubsessionDepth(providers->subsessionSettings().depth());
     retraction.reset();
     const bool grace = request.retractable && !request.requestId.empty() && !request.saneRequest &&

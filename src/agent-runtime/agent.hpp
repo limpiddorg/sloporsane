@@ -27,6 +27,9 @@ public:
     void enableProjectContext(const std::filesystem::path& workspace, const std::filesystem::path& configuration = {});
     using WorkspaceHandler = std::function<nlohmann::json(const nlohmann::json&, const std::function<void()>&)>;
     void setWorkspaceHandler(WorkspaceHandler handler);
+    struct FlowTask { std::string flowId, inputId, request; };
+    using FlowHandler = std::function<nlohmann::json(std::optional<FlowTask>, const std::function<void()>&)>;
+    void setFlowTools(FlowHandler handler, bool canSubmit);
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     std::vector<Message> getMessages() const;
     bool hasImages() const;

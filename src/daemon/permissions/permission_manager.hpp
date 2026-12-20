@@ -70,6 +70,7 @@ private:
     bool editsApproved = false;
     std::set<std::string> shellCommands;
     std::set<std::string> mcpTools;
+    std::set<std::string> flowInputs;
     std::optional<Pending> pending;
     // A reply from a former attachment must never match another context's pending decision.
     inline static std::atomic<std::uint64_t> nextId{0};

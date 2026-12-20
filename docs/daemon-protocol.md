@@ -619,6 +619,17 @@ the task or configured role authorizes using `workspace` first to enter the
 clearly identified target repository. Neither this move nor creating a worktree
 changes the flow's launch workspace or moves other agents.
 
+Ordinary Discussion agents on all clients can call `list_flows` with no arguments.
+It returns `{flows: [{id, name, paused, inputs: [{id, name, connected}]}]}` for
+the sender's launch workspace, without role instructions, task text or run history.
+Slop Discussion also offers `submit_flow_task` with `flowId`, `inputId` and a
+nonblank `request`. Use it only on an explicit user request. The `flow` permission
+uses the normal policy; remembered approval covers only that flow and input. The
+daemon checks the current definition, uses the submitting turn's model selection
+and returns `{taskId, flowId, inputId}` on acceptance, not completion. Paused
+flows keep the task queued. No task is created for missing or disconnected inputs.
+Neither tool is installed in flow runs, subsessions, BTW or Implement.
+
 | Request | Fields |
 | --- | --- |
 | `flow.list` | None |
@@ -698,7 +709,11 @@ feed multiple agents. Each destination stores a rule with the input's `agentId`,
 may source this event and they cannot source verdict events. At least one
 input must be connected if the graph contains inputs.
 
-Each submission starts every direct input destination once, even if several
+`submit_flow_task` starts only the agents linked to the selected input and
+records `inputId` on the task. Without explicit input nodes, `list_flows`
+exposes one `Input` with ID `input` that preserves legacy stage or graph starts.
+
+`flow.submit` starts every direct input destination once, even if several
 inputs point to it. Disconnected agents and cycles do not start implicitly.
 Input links do not count toward verdict policies or result queues. Graphs
 without input nodes retain their legacy starts: every agent without incoming
