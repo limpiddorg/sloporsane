@@ -134,9 +134,10 @@ state. Never enter real credentials in a fixture.
 
 ## Live workflows
 
-- In **Edit flow**, select an agent to edit its settings, or **Add agent** to create a disconnected one. Choose **Success** or **Failure**, then a highlighted input to connect it. Repeat to disconnect. The graph rearranges after selecting the destination. A loop starts a fresh run each time it matches, without a limit. **Pause flow** holds new launches.
+- A new flow connects **Input** to **New agent**. Choose **Add node** and turn on **Input node** to create a task source instead of an agent. It has a single **Output**, no incoming links and no runs. Disconnect a node before changing its type.
+- Choose **Output**, **Success** or **Failure**, then a highlighted agent input to connect it. Repeat to disconnect. One output can feed several agents. Each task starts each agent directly connected to any input once. Keep at least one such link. Older flows show an input connected to their original starting agents. A loop starts a fresh run each time it matches, without a limit. **Pause flow** holds new launches.
 - A gray buoy and count on an agent show its active runs even when its running notification is off. Filtering the list does not change the graph counts.
-- **Input** is selected by default in a flow. Select **Input** to see all tasks and show **Add task** again.
+- The first input is selected by default. Select any input to see all tasks and show **Add task** again.
 - Select an agent to see its **Runs** and waiting results. **All Runs** and **Tasks** show the whole flow without clearing the selection. Open a run and choose **Triggers** to see which runs triggered it and which runs it triggered.
 - Open a failed run and send a message to continue with the same agent, history and workspace. The message field is available when the flow is not paused and no downstream agent has used or queued the failure. **Fork to chat** remains independent.
 - The three dots next to **Search conversations** offer **Filter by tag** and **Select**. Pick a suggestion or enter an existing tag with Space or Enter. All active tags must match. Select rows across both lists without opening them; the count includes selections hidden by search. Use the blue tag above the list to add tags without replacing existing ones, or the red trash icon to confirm permanent deletion. If an edit fails, only unfinished conversations remain selected.

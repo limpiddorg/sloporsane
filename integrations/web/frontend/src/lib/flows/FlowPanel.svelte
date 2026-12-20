@@ -22,7 +22,7 @@
   let agentId = $state(''), request = $state(''), busy = $state(false);
   let deleteId = $state('');
   const flow = $derived(live.flows.find(item => item.id === flowId));
-  const agents = $derived(new Map(flow?.stages.flat().map(agent => [agent.id, agent])));
+  const agents = $derived(new Map(flow?.stages.flat().filter(node => !node.input).map(agent => [agent.id, agent])));
   const selected = $derived(agents.get(agentId));
   const activeView = $derived(view === 'runs' && !selected ? 'all' : view);
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
@@ -38,7 +38,7 @@
     const pending = live.queues.filter(queue => queue.flowId === flowId && queue.agentId === selected.id);
     if (!pending.some(queue => queue.runIds.length)) return [];
     // Include empty sources for context, keeping the daemon's FIFO order within each source.
-    const sources = new Map<string, string[]>(selected.rules.map(rule => [rule.agentId, []]));
+    const sources = new Map<string, string[]>(selected.rules.filter(rule => rule.event !== 'input').map(rule => [rule.agentId, []]));
     for (const { sourceId, runIds } of pending) sources.set(sourceId, runIds);
     return [...sources];
   });
@@ -63,7 +63,7 @@
   $effect.pre(() => { if (deleteId && !deleting?.canDelete) deleteId = ''; });
 
   function selectAgent(id: string) { agentId = id; view = 'runs'; }
-  function selectInput() { agentId = ''; view = 'tasks'; }
+  function selectInput(id: string) { agentId = id; view = 'tasks'; }
   function label(value: string) { return value.charAt(0).toUpperCase() + value.slice(1); }
   function taskLabel(id: string) { return `#${id} ${requests.get(id) ?? ''}`; }
   function runSummary(run: FlowRun) { return `${runNumberLabel(run)} ${requests.get(run.taskId) ?? ''}`; }
@@ -121,7 +121,7 @@
   <section class="flow-panel" aria-label="Flow">
     {#if error && !adding && !deleting}<Notice title={error} tone="error" />{/if}
     {#if !flowId || (flow && editing)}
-      <FlowEditor flow={flow ?? null} {runs} agentId={selected?.id} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
+      <FlowEditor flow={flow ?? null} {runs} {agentId} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
     {:else if flow}
       {@const pauseLabel = flow.paused ? 'Resume flow' : 'Pause flow'}
       <header>
@@ -141,7 +141,7 @@
         {/if}
       </header>
       <div class="activity">
-        <FlowGraph {flow} {runs} selected={selected?.id ?? ''} onInput={selectInput} onSelect={selectAgent} />
+        <FlowGraph {flow} {runs} selected={agentId} onInput={selectInput} onSelect={selectAgent} />
         {#each alerts as run (run.id)}
           <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} onclick={() => run.sessionId ? onOpenRun(run) : send('flow.read', { runId: run.id })}>
             <span style:color={run.status === 'success' ? 'var(--color-skill)' : 'var(--color-tool)'}><Icon name="bell" /></span>
@@ -234,7 +234,7 @@
           <form id="flow-task" onsubmit={event => { event.preventDefault(); void submit(); }}>
             <label>What needs to be done?<textarea bind:value={request} disabled={busy} rows="4" required></textarea></label>
             <div class="agent-modes">
-              {#each flow.stages.flat() as agent (agent.id)}
+              {#each agents.values() as agent (agent.id)}
                 <p><span aria-hidden="true"><ModeGlyph mode={agent.mode} /></span>{agent.name} · {label(agent.mode)}</p>
               {/each}
             </div>

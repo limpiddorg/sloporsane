@@ -26,7 +26,7 @@ internal fun UnreadBell(failed: Boolean) {
 @Composable
 internal fun FlowSignals(flows: List<Flow>, runs: List<FlowRun>) {
     val running = remember(flows, runs) {
-        val enabled = flows.associate { flow -> flow.id to flow.stages.flatten().filter { it.notify }.map { it.id }.toSet() }
+        val enabled = flows.associate { flow -> flow.id to flow.stages.flatten().filter { !it.input && it.notify }.map { it.id }.toSet() }
         runs.any { it.status == "running" && enabled[it.flowId]?.contains(it.agentId) == true }
     }
     if (running) LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant)
@@ -81,9 +81,9 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
         }, ::back)
         return
     }
-    val index = remember(live, selected) {
-        live.flows.find { it.id == selected }?.let { FlowActivityIndex(live, it) }
-    }
+    val current = live.flows.find { it.id == selected }
+    val graph = remember(current) { current?.asGraph() }
+    val index = remember(live, graph) { graph?.let { FlowActivityIndex(live, it) } }
     val selectedAgent = index?.agents?.get(view.agentId)
     Column(Modifier.fillMaxSize()) {
         FlowHeader(index?.flow?.name ?: "Flows", ::back) {
@@ -144,7 +144,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             AlertDialog(onDismissRequest = { if (!busy) adding = false }, title = { Text("Add task") }, text = {
                 Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Field("What needs to be done?", request, { request = it }, lines = 4, enabled = !state.updatingFlow)
-                    for (agent in flow.stages.flatten()) {
+                    for (agent in index.agents.values) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             ModeGlyph(agent.mode)
                             Text("${agent.name} · ${agent.mode.replaceFirstChar { it.uppercase() }}", style = MaterialTheme.typography.bodyMedium)
@@ -167,7 +167,9 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
 
 // Keep links across tasks even when the user filters the list to a single agent.
 internal class FlowActivityIndex(live: FlowState, val flow: Flow) {
-    val agents = flow.stages.flatten().associateBy { it.id }
+    val nodes = flow.stages.flatten().associateBy { it.id }
+    val agents = nodes.filterValues { !it.input }
+    val firstInput = nodes.values.firstOrNull { it.input }
     val runs = live.runs.asReversed().filter { it.flowId == flow.id }
     val tasks = live.tasks.asReversed().filter { it.flowId == flow.id }
     val requests = tasks.associate { it.id to it.request }
@@ -192,8 +194,10 @@ private fun FlowActivity(index: FlowActivityIndex, view: FlowView, agent: FlowAg
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
         item {
-            FlowGraph(index.flow, index.runs, agent?.id, { onView(FlowView(FlowTab.RUNS, it)) },
-                onInput = { onView(FlowView(FlowTab.TASKS)) })
+            val selected = index.nodes[view.agentId] ?: index.firstInput
+            FlowGraph(index.flow, index.runs, selected?.id, {
+                onView(FlowView(if (it in index.agents) FlowTab.RUNS else FlowTab.TASKS, it))
+            })
         }
         items(index.runs.filter { it.unread }, key = { "unread:${it.id}" }) { run ->
             TextButton(onClick = { open(run) }, modifier = Modifier.fillMaxWidth(), shape = CompactShape) {
@@ -298,7 +302,7 @@ private fun WaitingResults(agent: FlowAgent, index: FlowActivityIndex, open: (Fl
     Panel {
         Text("Results waiting for ${agent.name}", style = MaterialTheme.typography.titleMedium)
         Muted((if (agent.scope == "flow") "Across tasks · " else "") + "Oldest first")
-        for (source in agent.rules.map { it.agentId }.toSet() + pending.keys) {
+        for (source in agent.rules.filterNot { it.event == "input" }.map { it.agentId }.toSet() + pending.keys) {
             val ids = pending[source].orEmpty()
             val name = index.agents[source]?.name ?: index.byId[ids.firstOrNull()]?.agentName ?: source
             Muted("$name · ${ids.size} waiting")
