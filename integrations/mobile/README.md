@@ -50,11 +50,12 @@ each agent directly connected to any input once. Keep at least one such link.
 Older flows show an input connected to their original starting agents. A loop
 starts a fresh job each time it matches, without a limit. **Pause flow** holds
 new launches. The gray buoy and running count on each agent stay visible
-independently of the job filter and notification settings.
-The monitor opens on **All Jobs** with the first input selected. **All Jobs**
-lists every agent job without changing the selection. Tap any input to see tasks
-under **Jobs**, or tap an agent to see its jobs and waiting results in consumption order.
-Only inputs show **Add task**. Adding a task while paused opens **Jobs** for the first input.
+independently of the selected node and notification settings.
+Opening or switching flows selects the first **Input**. **Jobs** shows the flow's
+tasks with their associated jobs. Tap an agent to see only its jobs and waiting
+results in consumption order. The total and running counts refer to tasks on an
+input and jobs on an agent. Tap any input to return to the tasks and use **Add task**.
+Saving a flow or adding a task returns to the first input, even when paused.
 The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the
 agent's job number and `v1` is the flow version when the task was submitted.
 Editing the flow does not change it for existing jobs.
