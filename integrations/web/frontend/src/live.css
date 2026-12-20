@@ -82,7 +82,7 @@
 .recent-session-row:not(.departing) .recent-session.open-elsewhere { color: var(--color-text-secondary); }
 .recent-session[aria-current='page'] { background: var(--color-selected); }
 .pending-session-title { display: grid; place-items: center; min-height: var(--menu-item-height); border-radius: var(--radius-sm); background: var(--color-selected); color: var(--color-text-secondary); }
-.session-signal { display: grid; place-content: center; flex: none; width: 32px; height: 24px; color: var(--color-info); }
+.session-signal { display: grid; place-content: center; flex: none; width: 32px; height: 24px; }
 .signal-icon { grid-area: 1 / 1; display: grid; place-content: center; }
 .session-sail { width: 36px; height: 36px; background: var(--color-text-secondary); mask: url('./assets/session_sail.png') 0 0 / 2000% 3000% no-repeat; }
 .session-sprite { width: 32px; height: 32px; mask-size: 1000% 2000%; mask-repeat: no-repeat; background: var(--color-tool); mask-image: url('./assets/session_hand.png'); }
