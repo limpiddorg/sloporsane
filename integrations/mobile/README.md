@@ -65,7 +65,7 @@ masked key in a draft until **Save** succeeds. **Providers** distinguishes the
 selected provider from other connected accounts.
 
 Conversation titles slide 36 dp to make room for a signal. A coral waving hand means
-the daemon needs input, a turquoise buoy means work is in progress, and a yellow
+the daemon needs input, a buoy matching the title means work is in progress, and a yellow
 Admiralty anchor marks a completion while away. With reduced motion the icons
 stay on their first frame. Temporary chats keep their dashed bubble. During
 the deletion grace period a Mist Blue sailboat counts down and sinks over the
