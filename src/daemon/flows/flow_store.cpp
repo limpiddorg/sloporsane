@@ -22,8 +22,8 @@ enum class Event { INVALID, SUCCESS, FAILURE, FINISHED, CONTAINS };
 NLOHMANN_JSON_SERIALIZE_ENUM(Event, {{Event::INVALID, nullptr}, {Event::SUCCESS, "success"},
     {Event::FAILURE, "failure"}, {Event::FINISHED, "finished"}, {Event::CONTAINS, "contains"}})
 // For task summaries, active work takes precedence over terminal verdicts.
-enum class Status { INVALID, SUCCESS, FAILURE, ERROR, QUEUED, RUNNING };
-NLOHMANN_JSON_SERIALIZE_ENUM(Status, {{Status::INVALID, nullptr}, {Status::QUEUED, "queued"},
+enum class Status { INVALID, DELETED, SUCCESS, FAILURE, ERROR, QUEUED, RUNNING };
+NLOHMANN_JSON_SERIALIZE_ENUM(Status, {{Status::INVALID, nullptr}, {Status::DELETED, "deleted"}, {Status::QUEUED, "queued"},
     {Status::RUNNING, "running"}, {Status::SUCCESS, "success"}, {Status::FAILURE, "failure"}, {Status::ERROR, "error"}})
 
 bool blank(const std::string& text) { return text.find_first_not_of(" \t\r\n") == std::string::npos; }
@@ -192,7 +192,8 @@ struct Record {
         run.unread = notifies(run);
     }
     std::vector<std::size_t> takeBatch(const Agent& agent, std::size_t taskIndex);
-    std::vector<bool> resumableRuns() const;
+    struct RunActions { bool canResume, canDelete; };
+    std::vector<RunActions> runActions() const;
     FlowLaunch launch(const Run& run) const;
     void appendTo(json& result) const;
 };
@@ -276,35 +277,44 @@ FlowLaunch Record::launch(const Run& run) const {
         std::move(prompt), agent.mode.value, task.selection};
 }
 
-std::vector<bool> Record::resumableRuns() const {
-    std::vector<bool> eligible(runs.size());
-    if (revisions.back().paused) return eligible;
-    // A result already consumed or reserved for a join must remain immutable.
+std::vector<Record::RunActions> Record::runActions() const {
+    std::vector<RunActions> actions(runs.size());
     for (std::size_t i = 0; i < runs.size(); ++i) {
         const auto& run = runs[i];
-        eligible[i] = run.status == Status::FAILURE && !run.sessionId.empty() && !run.anchor.empty();
-        for (auto parent : run.parents) eligible.at(parent) = false;
+        actions[i].canResume = !revisions.back().paused && run.status == Status::FAILURE &&
+            !run.sessionId.empty() && !run.anchor.empty();
+        actions[i].canDelete = run.status == Status::SUCCESS || run.status == Status::FAILURE || run.status == Status::ERROR;
+        // Even a deleted child consumed its parents. Only queued children still need their output.
+        for (auto parent : run.parents) {
+            actions.at(parent).canResume = false;
+            if (run.status == Status::QUEUED) actions.at(parent).canDelete = false;
+        }
     }
-    for (const auto& item : pending) eligible.at(item.run) = false;
-    return eligible;
+    for (const auto& item : pending) actions.at(item.run).canResume = false;
+    return actions;
 }
 
 void Record::appendTo(json& result) const {
     const auto& flow = revisions.back();
     auto& definition = result["flows"].emplace_back(flow);
     definition["version"] = revisions.size();
-    std::vector<Status> statuses(tasks.size(), Status::SUCCESS);
-    const auto resumable = resumableRuns();
+    std::vector<Status> statuses(tasks.size(), Status::DELETED);
+    const auto actions = runActions();
     for (std::size_t i = 0; i < runs.size(); ++i) {
         const auto& run = runs[i];
+        if (run.status == Status::DELETED) continue;
         const auto& task = tasks.at(run.task);
         auto& status = statuses.at(run.task);
         status = std::max(status, run.status);
         std::vector<std::string> parents;
-        for (auto index : run.parents) parents.push_back(runs.at(index).id);
+        for (auto index : run.parents) {
+            const auto& parent = runs.at(index);
+            if (parent.status != Status::DELETED) parents.push_back(parent.id);
+        }
         result["runs"].push_back({{"id", run.id}, {"flowId", flow.id}, {"taskId", task.id}, {"agentId", run.agentId},
             {"agentName", run.agentName}, {"sessionId", run.sessionId}, {"anchor", run.anchor}, {"parents", parents}, {"status", run.status},
-            {"output", run.output}, {"unread", run.unread && notifies(run)}, {"canResume", resumable[i]}});
+            {"output", run.output}, {"unread", run.unread && notifies(run)}, {"canResume", actions[i].canResume},
+            {"canDelete", actions[i].canDelete}});
     }
     std::map<std::pair<std::string, std::string>, std::vector<std::string>> queues;
     std::set<std::size_t> waiting;
@@ -318,8 +328,9 @@ void Record::appendTo(json& result) const {
     for (std::size_t i = 0; i < tasks.size(); ++i) {
         auto& task = result["tasks"].emplace_back(tasks[i]);
         task["flowId"] = flow.id;
-        task["status"] = statuses[i];
-        if (waiting.contains(i) && (statuses[i] == Status::SUCCESS || statuses[i] == Status::FAILURE)) task["status"] = "waiting";
+        if (statuses[i] == Status::DELETED) task["status"] = "no runs";
+        else if (waiting.contains(i) && (statuses[i] == Status::SUCCESS || statuses[i] == Status::FAILURE)) task["status"] = "waiting";
+        else task["status"] = statuses[i];
     }
 }
 }
@@ -337,7 +348,8 @@ struct FlowStore::State {
     std::pair<Record&, std::size_t> locate(const std::string& runId) {
         for (auto& record : records) {
             auto it = std::ranges::find(record.runs, runId, &Run::id);
-            if (it != record.runs.end()) return {record, static_cast<std::size_t>(it - record.runs.begin())};
+            if (it != record.runs.end() && it->status != Status::DELETED)
+                return {record, static_cast<std::size_t>(it - record.runs.begin())};
         }
         throw std::invalid_argument("Unknown flow run");
     }
@@ -345,7 +357,7 @@ struct FlowStore::State {
         auto [record, index] = locate(runId);
         auto& run = record.runs.at(index);
         if (record.workspace != workspace || run.sessionId != sessionId) throw std::invalid_argument("Unknown flow run");
-        if (!record.resumableRuns().at(index)) throw std::logic_error("This flow run cannot be resumed");
+        if (!record.runActions().at(index).canResume) throw std::logic_error("This flow run cannot be resumed");
         return {record, run};
     }
     void enqueue(Record& record, std::size_t task, const Agent& agent, std::vector<std::size_t> parents = {}) {
@@ -465,6 +477,20 @@ void FlowStore::read(const std::string& workspace, const std::string& runId) {
     auto& run = record.runs.at(index);
     if (!run.unread) return;
     run.unread = false;
+    commit(std::move(next));
+}
+
+void FlowStore::deleteRun(const std::string& workspace, const std::string& runId) {
+    auto next = *state;
+    auto [record, index] = next.locate(runId);
+    if (record.workspace != workspace) throw std::invalid_argument("Unknown flow run");
+    if (!record.runActions().at(index).canDelete) throw std::logic_error("This flow run cannot be deleted");
+    // Keep the slot and routing history so a later sibling cannot repeat a same-task join.
+    auto& run = record.runs.at(index);
+    run.status = Status::DELETED;
+    run.output.clear();
+    run.unread = false;
+    std::erase_if(record.pending, [index](const Pending& item) { return item.run == index; });
     commit(std::move(next));
 }
 

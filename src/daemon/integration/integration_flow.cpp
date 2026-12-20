@@ -23,6 +23,8 @@ nlohmann::json Integration::handleFlow(const IntegrationRequest& request) {
         flowId = store.save(workspace, request.flowDefinition);
     } else if (request.type == "flow.read") {
         store.read(workspace, request.flowRunId);
+    } else if (request.type == "flow.delete") {
+        store.deleteRun(workspace, request.flowRunId);
     } else if (request.type == "flow.submit") {
         registry.requireWorkspaceAvailable(workspace);
         if (providers) providers->requireAuth(providerConnection.selection().provider);

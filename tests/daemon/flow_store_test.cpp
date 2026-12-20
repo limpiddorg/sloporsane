@@ -271,6 +271,104 @@ TEST_F(FlowStoreTest, PendingAndConsumedFailuresCannotBeRewritten) {
     EXPECT_THROW(store.resume(ROOT, a, "session-a"), std::logic_error);
 }
 
+TEST_F(FlowStoreTest, DeleteProtectsActiveRunsAndInputsUntilDispatchThenKeepsTheChild) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, flow({{agent("A"), agent("B")}, {agent("Join", {rule("A"), rule("B")})}}));
+    store.submit(ROOT, id, "Audit");
+    const auto first = store.ready(ROOT);
+    const auto& a = first.at(0).runId;
+    EXPECT_FALSE(store.list(ROOT)["runs"][0]["canDelete"]);
+    EXPECT_THROW(store.deleteRun(ROOT, a), std::logic_error);
+    store.start(a, "session-a");
+    EXPECT_FALSE(store.list(ROOT)["runs"][0]["canDelete"]);
+    EXPECT_THROW(store.deleteRun(ROOT, a), std::logic_error);
+    store.finish(a, true, "Needed for launch");
+    EXPECT_TRUE(store.list(ROOT)["runs"][0]["canDelete"]);
+    store.start(first.at(1).runId, "session-b");
+    store.pause(ROOT, id, true);
+    store.finish(first.at(1).runId, true, "B ready");
+    const auto paused = store.list(ROOT);
+    for (const auto& run : paused["runs"]) EXPECT_FALSE(run["canDelete"]);
+    EXPECT_THROW(store.deleteRun(ROOT, a), std::logic_error);
+    EXPECT_EQ(store.list(ROOT), paused);
+
+    store.pause(ROOT, id, false);
+    const auto child = store.ready(ROOT).at(0);
+    EXPECT_TRUE(child.prompt.contains("Needed for launch"));
+    store.start(child.runId, "session-join");
+    EXPECT_TRUE(store.list(ROOT)["runs"][0]["canDelete"]);
+    EXPECT_THROW(store.deleteRun("/other", a), std::invalid_argument);
+    store.deleteRun(ROOT, a);
+    const auto state = store.list(ROOT);
+    ASSERT_EQ(state["runs"].size(), 2);
+    EXPECT_EQ(state["runs"][1]["status"], "running");
+    EXPECT_EQ(state["runs"][1]["parents"], json::array({first.at(1).runId}));
+    store.finish(child.runId, true, "Done");
+    EXPECT_EQ(FlowStore(directory).list(ROOT), store.list(ROOT));
+}
+
+TEST_F(FlowStoreTest, DeleteWithdrawsPendingResultsFromEveryQueueAcrossRestarts) {
+    FlowStore store(directory);
+    auto join = agent("Join", {rule("A", "success", 2)});
+    join["scope"] = "flow";
+    auto copy = join;
+    copy["id"] = "Copy";
+    const auto id = store.save(ROOT, flow({{agent("A")}, {join, copy}}));
+    for (int i = 0; i < 3; ++i) store.submit(ROOT, id, "Audit");
+    const auto runs = store.ready(ROOT);
+    complete(store, runs.at(0));
+    const auto& deleted = runs.at(0).runId;
+    const auto before = store.list(ROOT);
+    EXPECT_EQ(before["queues"].size(), 2);
+    EXPECT_EQ(before["tasks"][0]["status"], "waiting");
+    EXPECT_TRUE(before["runs"][0]["unread"]);
+    store.deleteRun(ROOT, deleted);
+
+    FlowStore reopened(directory);
+    const auto state = reopened.list(ROOT);
+    EXPECT_EQ(state["tasks"][0]["id"], runs[0].taskId);
+    EXPECT_EQ(state["tasks"][0]["status"], "no runs");
+    EXPECT_EQ(state["runs"].size(), 2);
+    EXPECT_TRUE(state["queues"].empty());
+    EXPECT_THROW(reopened.deleteRun(ROOT, deleted), std::invalid_argument);
+    EXPECT_THROW(reopened.read(ROOT, deleted), std::invalid_argument);
+    complete(reopened, runs.at(1));
+    EXPECT_EQ(reopened.ready(ROOT).size(), 1);
+    complete(reopened, runs.at(2));
+    const auto after = reopened.list(ROOT);
+    ASSERT_EQ(after["runs"].size(), 4);
+    for (auto index : {2, 3}) EXPECT_EQ(after["runs"][index]["parents"], json::array({runs[1].runId, runs[2].runId}));
+}
+
+TEST_F(FlowStoreTest, DeletingAChildDoesNotReopenItsParentOrRepeatASameTaskJoin) {
+    FlowStore store(directory);
+    auto either = agent("Either", {rule("A", "failure"), rule("B")});
+    either["policy"] = "any";
+    const auto id = store.save(ROOT, flow({{agent("A"), agent("B")}, {either}}));
+    store.submit(ROOT, id, "Audit");
+    const auto first = store.ready(ROOT);
+    const auto& a = first.at(0).runId;
+    store.start(a, "session-a");
+    store.setAnchor(a, "anchor");
+    store.finish(a, false, "Blocked");
+    const auto child = store.ready(ROOT).at(1);
+    store.finish(child.runId, std::nullopt, "Launch failed");
+    EXPECT_TRUE(store.list(ROOT)["runs"][2]["canDelete"]);
+    store.deleteRun(ROOT, child.runId);
+
+    FlowStore reopened(directory);
+    complete(reopened, first.at(1));
+    EXPECT_TRUE(reopened.ready(ROOT).empty());
+    const auto state = reopened.list(ROOT);
+    EXPECT_FALSE(state["runs"][0]["canResume"]);
+    EXPECT_THROW(reopened.resume(ROOT, a, "session-a"), std::logic_error);
+    EXPECT_EQ(state["tasks"][0]["status"], "failure");
+    EXPECT_TRUE(state["runs"][0]["canDelete"]);
+    reopened.deleteRun(ROOT, a);
+    EXPECT_THROW(reopened.resume(ROOT, a, "session-a"), std::invalid_argument);
+    EXPECT_EQ(reopened.list(ROOT)["tasks"][0]["status"], "success");
+}
+
 TEST_F(FlowStoreTest, InterruptionsAndTechnicalErrorsDoNotReplayOrReleaseFinishedTriggers) {
     std::string id;
     {

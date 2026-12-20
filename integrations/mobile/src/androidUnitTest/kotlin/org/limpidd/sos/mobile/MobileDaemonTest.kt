@@ -437,5 +437,12 @@ class MobileDaemonTest {
                 }
             } finally { other.close(true) }
         }
+        assertTrue(result.canDelete)
+        controller.deleteFlowRun(result.id)
+        val remaining = snapshot { it.runs.none { run -> run.id == result.id } }
+        assertEquals(result.parents.toSet(), remaining.runs.map { it.id }.toSet())
+        controller.attach(result.sessionId)
+        assertNull(controller.state.value.flowRun)
+        assertTrue(controller.state.value.records.any { it.str("id") == result.anchor })
     }
 }

@@ -2811,6 +2811,48 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(failed.locator('p strong')).to_have_text('context')
         await expect(passed.get_by_text('Success', exact=True)).to_be_visible()
 
+    async def test_delete_run_from_flow_requires_confirmation_and_waits_for_daemon(self):
+        page = self.page
+        agent = dict(id='build', name='Builder', icon='book', color='blue', rules=[])
+        flow = dict(id='f', name='Delivery', stages=[[agent]], paused=False)
+        task = dict(id='1', flowId='f', request='Build changes', status='success')
+        run = dict(id='done', flowId='f', taskId='1', agentId='build', agentName='Builder', sessionId='s1',
+                   parents=[], status='success', canDelete=True)
+        active = dict(run, id='active', taskId='2', status='running', sessionId='s2', canDelete=False)
+        state = dict(flows=[flow], tasks=[task, dict(task, id='2', status='running')], runs=[run, active], queues=[])
+        await self.emit(dict(type='execution.completed', info=dict(agent_flows=True)))
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state))
+        await page.get_by_role('button', name='Delivery').click()
+        actions = page.get_by_role('button', name=re.compile('^More actions: Builder · #1'))
+        await expect(page.get_by_role('button', name=re.compile('^More actions: Builder · #2'))).to_be_disabled()
+        dialog = page.get_by_role('dialog', name='Delete run?')
+        for width in (1280, 390):
+            await page.set_viewport_size(dict(width=width, height=800))
+            await actions.click()
+            await page.get_by_role('menuitem', name='Delete run').click()
+            await expect(dialog).to_contain_text('Builder · #1 Build changes')
+            if width == 1280:
+                await dialog.get_by_role('button', name='Cancel').click()
+                await expect(dialog).to_have_count(0)
+        self.assertFalse(any(r['type'] in ('session.attach', 'flow.delete') for r in self.requests))
+        confirm = dialog.get_by_role('button', name='Delete run')
+        await confirm.click()
+        request = await self.next_request('flow.delete')
+        self.assertEqual(request, dict(type='flow.delete', requestId=request['requestId'], runId='done'))
+        await expect(confirm).to_be_disabled()
+        await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Run is in use'))
+        await expect(dialog).to_contain_text('Run is in use')
+        await confirm.click()
+        request = await self.next_request('flow.delete')
+        state['runs'] = [active]
+        task['status'] = 'no runs'
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=2, state=state))
+        await expect(dialog).to_have_count(0)
+        await expect(actions).to_have_count(0)
+        await expect(page.get_by_role('button', name='Runs 1')).to_be_visible()
+        await page.get_by_role('button', name='Tasks 2').click()
+        await expect(page.get_by_text('No runs', exact=True)).to_be_visible()
+
     async def test_resume_failed_run_keeps_anchor_and_never_treats_fork_chat_as_a_result(self):
         session = self.session['id']
         task = dict(id='1', request='Review changes')

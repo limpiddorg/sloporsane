@@ -1188,6 +1188,7 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
         EXPECT_EQ(input.back().at("content"), "Use the existing target");
         return reply("fixed", R"({"success":true,"output":"Done"})");
     };
+    std::string conversationId;
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
         const auto run = co_await runBuildFlow(client, launch, "Create a worktree for this change");
         EXPECT_EQ(run.at("canResume"), true) << run.dump();
@@ -1224,7 +1225,8 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
         }
         EXPECT_TRUE(sawVerdict);
         co_await client.send({{"type", "flow.list"}});
-        const auto runs = (co_await receiveWebEvent(client)).at("state").at("runs");
+        const auto listed = co_await receiveWebEvent(client);
+        const auto& runs = listed.at("state").at("runs");
         EXPECT_EQ(runs.size(), 1);
         EXPECT_EQ(runs[0]["id"], run.at("id"));
         EXPECT_EQ(runs[0]["anchor"], run.at("anchor"));
@@ -1237,10 +1239,23 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
         const auto sessions = (co_await receiveWebEvent(client)).at("sessions");
         EXPECT_EQ(sessions.size(), 1);
         EXPECT_EQ(sessions.at(0).at("id"), fork.at("sessionId"));
+        EXPECT_EQ(runs[0]["canDelete"], true);
+        conversationId = sessionId.get<std::string>();
+        co_await client.send({{"type", "flow.delete"}, {"requestId", "delete"}, {"runId", run.at("id")}});
+        const auto deleted = co_await receiveWebEvent(client);
+        EXPECT_EQ(deleted.at("type"), "flow.state");
+        EXPECT_EQ(deleted.at("requestId"), "delete");
+        EXPECT_GT(deleted.at("flowRevision"), listed.at("flowRevision"));
+        EXPECT_TRUE(deleted.at("state").at("runs").empty());
+        EXPECT_EQ(deleted.at("state").at("tasks").size(), 1);
+        co_await client.send(resume);
+        EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
     EXPECT_EQ(provider->inputs.size(), 4);
     EXPECT_NE(provider->model, "override");
+    SessionRegistry registry(directory / "sessions", factory());
+    EXPECT_EQ(registry.load(conversationId)->lastUserMessage(), "Use the existing target");
 }
 
 TEST_F(SessionTest, LiveFlowForkCopiesOnlyCompleteBatchesWithoutManualApprovals) {

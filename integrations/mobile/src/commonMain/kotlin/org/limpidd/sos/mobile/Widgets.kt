@@ -22,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -92,6 +93,13 @@ internal fun Panel(modifier: Modifier = Modifier, color: Color = Slate, content:
     Surface(modifier.fillMaxWidth(), shape = CompactShape, color = color) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
+}
+
+@Composable
+internal fun DeleteButton(label: String, enabled: Boolean, click: () -> Unit) {
+    IconButton(onClick = click, enabled = enabled, modifier = Modifier.size(48.dp).clip(CompactShape)
+        .background(SlopModeColor.copy(alpha = .14f)).semantics { contentDescription = label },
+        colors = IconButtonDefaults.iconButtonColors(contentColor = SlopModeColor)) { TrashIcon() }
 }
 
 @Composable
