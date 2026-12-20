@@ -2903,6 +2903,46 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator(anchor)).to_have_count(0)
         await expect(node.locator('.loading-buoy')).to_be_visible()
 
+    async def test_flow_job_flags_keep_exact_status_and_respect_reduced_motion(self):
+        page = self.page
+        flow = dict(id='f', name='Delivery', stages=[[dict(id='build', name='Builder', rules=[])]])
+        task = dict(id='1', flowId='f', request='Build changes', status='running')
+        runs = [dict(id=status, flowId='f', taskId='1', agentId='build', agentName='Builder',
+                     runNumber=i, status=status, parents=[], sessionId=status if status != 'error' else '')
+                for i, status in enumerate(('success', 'failure', 'error', 'running', 'queued'), 1)]
+        state = dict(flows=[flow], tasks=[task], runs=runs, queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        await page.get_by_role('button', name='Delivery').click()
+
+        def job(number, status):
+            return page.get_by_role('button', name=f'Builder · #{number} Build changes · {status}', exact=True)
+
+        for number, status in enumerate(('Success', 'Failure', 'Error'), 1):
+            row = job(number, status)
+            flag = row.locator('.job-flag')
+            sprite, color = ('job_success', 'rgb(100, 223, 159)') if status == 'Success' else ('job_torn', 'rgb(255, 116, 130)')
+            await expect(row.locator('.session-signal > *')).to_have_count(1)
+            await expect(flag).to_have_css('mask-image', re.compile(rf'{sprite}.*\.png'))
+            await expect(flag).to_have_css('background-color', color)
+            await expect(flag).not_to_have_css('mask-position', '0% 0%')
+            await expect(row).not_to_contain_text(status)
+        await expect(job(3, 'Error')).to_be_disabled()
+        await expect(job(4, 'Running').locator('.loading-buoy')).to_be_visible()
+        await expect(job(5, 'Queued')).to_contain_text('Queued')
+        flags = page.locator('.run .job-flag')
+        await expect(flags).to_have_count(3)
+
+        await page.emulate_media(reduced_motion='reduce')
+        await page.set_viewport_size(dict(width=390, height=800))
+        await page.get_by_role('button', name='Show Builder jobs').click()
+        await expect(flags).to_have_count(3)
+        for flag in await flags.all():
+            await expect(flag).to_be_visible()
+            await expect(flag).to_have_css('mask-position', '0% 0%')
+        await page.get_by_role('button', name='Input', exact=True).click()
+        await expect(page.locator('.job-flag')).to_have_count(0)
+        await expect(page.get_by_role('button', name='Jobs Builder · #3')).to_contain_text('Error')
+
     async def test_flow_jobs_show_agent_numbers_and_frozen_versions(self):
         builder = dict(id='build', name='Builder', rules=[])
         reviewer = dict(id='review', name='Reviewer', rules=[dict(agentId='build')])
