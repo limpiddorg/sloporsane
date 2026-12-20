@@ -1,4 +1,4 @@
-"""Split Linux integration tests by case, including cases in the same file."""
+"""Split integration tests by case, including cases in the same file."""
 
 import os
 import sys
