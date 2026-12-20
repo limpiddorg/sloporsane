@@ -51,18 +51,6 @@ export function disconnect(agent: Agent, source: string) {
   agent.minimum = Math.min(agent.minimum, triggers.length || 1);
 }
 
-export function connected(nodes: Agent[], node: Agent) {
-  return node.rules.length > 0 || nodes.some(other => other.rules.some(rule => rule.agentId === node.id));
-}
-
-export function changeType(nodes: Agent[], node: Agent) {
-  if (connected(nodes, node)) return;
-  const defaults = newNode(!node.input, node.id);
-  node.input = defaults.input;
-  if (node.name === 'New agent' || node.name === 'Input') node.name = defaults.name;
-  if (node.icon === 'bot' || node.icon === 'list-checks') node.icon = defaults.icon;
-}
-
 export function toggleConnection(agent: Agent, { source, event }: Port) {
   if (agent.input) return;
   const rule = agent.rules.find(item => item.agentId === source);
