@@ -56,6 +56,7 @@
   $effect.pre(() => { flowId; editing = adding = showingTasks = false; filter = request = ''; });
 
   function showRuns(agentId = '') { showingTasks = false; filter = agentId; }
+  function showTasks() { showingTasks = true; filter = ''; }
   function label(value: string) { return value.charAt(0).toUpperCase() + value.slice(1); }
   function taskLabel(id: string) { return `#${id} ${requests.get(id) ?? ''}`; }
   function runLabel(run: FlowRun) { return `${run.agentName} · ${taskLabel(run.taskId)} · ${label(run.status)}`; }
@@ -127,10 +128,12 @@
           <Icon name={flow.paused ? 'play' : 'pause'} />
         </Button>
         <Button disabled={busy} onclick={() => editing = true}><Icon name="pencil" size="sm" />Edit flow</Button>
-        <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
+        {#if !selected}
+          <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
+        {/if}
       </header>
       <div class="activity">
-        <FlowGraph {flow} {runs} selected={selected?.id ?? ''} onSelect={id => showRuns(id === selected?.id ? '' : id)} />
+        <FlowGraph {flow} {runs} selected={selected?.id ?? ''} onInput={showTasks} onSelect={id => showRuns(id === selected?.id ? '' : id)} />
         {#each alerts as run (run.id)}
           <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} onclick={() => run.sessionId ? onOpenRun(run) : send('flow.read', { runId: run.id })}>
             <span style:color={run.status === 'success' ? 'var(--color-skill)' : 'var(--color-tool)'}><Icon name="bell" /></span>
@@ -140,7 +143,7 @@
         {/each}
         <div class="views" role="group" aria-label="Flow activity">
           <Button variant="ghost" aria-pressed={!showingTasks} onclick={() => showRuns()}>Runs <span class="sub">{visible.length}</span></Button>
-          <Button variant="ghost" aria-pressed={showingTasks} onclick={() => { filter = ''; showingTasks = true; }}>Tasks <span class="sub">{tasks.length}</span></Button>
+          <Button variant="ghost" aria-pressed={showingTasks} onclick={showTasks}>Tasks <span class="sub">{tasks.length}</span></Button>
           {#if selected}
             <Button class="filter" variant="ghost" aria-label="Show all runs" onclick={() => showRuns()}><span class="clip">{selected.name}</span><Icon name="close" size="xs" /></Button>
           {/if}
