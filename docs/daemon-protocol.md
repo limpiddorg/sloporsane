@@ -669,7 +669,7 @@ including for existing runs. Use `id` for run links and commands and `taskId` fo
 task membership, never `runNumber`. Clients fall back to `taskId` for display
 when connected to a daemon that omits `runNumber`.
 
-With `graph: true`, `stages` is an ordered array of agent arrays for storage
+With `graph: true`, `stages` is an ordered array of node arrays for storage
 only. Editors save a single array inside `stages`. Connections come exclusively
 from the destination's `rules`, not from positions in the diagram. Each rule
 names one distinct source `agentId` anywhere in the graph, including itself.
@@ -677,26 +677,38 @@ names one distinct source `agentId` anywhere in the graph, including itself.
 outputs to the same input produces one `finished` rule. `contains` checks for
 literal `match` text in either verdict. One output can feed several agents.
 
-Submitting a task starts all agents without incoming links. For a cycle with
-no outside input, the daemon also starts the first agent in definition order
-of each source strongly connected component. This initial launch needs no
-parent. Subsequent launches consume fresh results: `any` (editor default)
+An `input: true` node is a task source, not an executing agent. It uses the
+same fields for storage but has no incoming rules, needs no instructions or
+verdict descriptions, and creates no run or session. Its single output can
+feed multiple agents. Each destination stores a rule with the input's `agentId`,
+`event: "input"`, `count: 1`, empty `match` and `required: false`. Only inputs
+may source this event and they cannot source verdict events. At least one
+input must be connected if the graph contains inputs.
+
+Each submission starts every direct input destination once, even if several
+inputs point to it. Disconnected agents and cycles do not start implicitly.
+Input links do not count toward verdict policies or result queues. Graphs
+without input nodes retain their legacy starts: every agent without incoming
+links and the first agent in definition order of each source strongly connected
+component. Editors represent these starts with a single input on the next save.
+
+The initial launch needs no parent. Subsequent launches consume fresh results: `any` (editor default)
 accepts any complete rule, `all` waits for every rule, and `minimum` waits
 for at least `minimum` rules including every `required` source. A return is a
 new run, not `flow.resume`. There is no iteration limit. `flow.pause` holds
 new launches. A rule has a positive `count`; collecting multiple results from
-a source with no incoming links requires `flow` scope.
+a source with no incoming verdict links requires `flow` scope.
 
 When `graph` is absent or false, legacy stages remain ordered arrays of
 parallel agents. First-stage agents have no rules. Other agents reference
 only the previous stage and same-task rules start at most once per agent
 and task. Tasks keep their original definition even after a graph edit.
 
-Each agent has `id`, `name`,
+Each node has `id`, `name`, optional `input` (default false),
 `icon`, `color`, `mode` (`slop` or `sane`), `instructions`, `criterion`, `onSuccess`, `onFailure`, three
 independent notification flags (`notify`, `notifySuccess`, `notifyFailure`),
 `scope` (`task` or `flow`), `policy` (`all`, `any`, `minimum`), `minimum` and
-`rules`. A rule names an `agentId`, an `event` (`success`,
+`rules`. A rule names an `agentId`, an `event` (`input`, `success`,
 `failure`, `finished` or `contains`), a positive `count`, literal `match` text
 and a `required` flag for the minimum policy. Only complete matching groups
 are consumed, oldest completion first per receiver. Across-task

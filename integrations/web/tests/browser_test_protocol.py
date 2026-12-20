@@ -2788,7 +2788,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='execution.completed', info=dict(agent_flows=True)))
         await self.emit(dict(type='flow.state', flowRevision=1, state=state))
         await page.get_by_role('button', name='Delivery').click()
-        graph = page.get_by_role('group', name='Flow agents')
+        graph = page.get_by_role('group', name='Flow nodes')
         await page.get_by_role('button', name='Show Build jobs').click()
         await expect(graph.locator('.loading-buoy')).to_have_count(1)
         await page.get_by_role('button', name='Edit flow').click()
@@ -2798,6 +2798,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             return graph.get_by_role('button', name=name, exact=True)
 
         await page.emulate_media(reduced_motion='reduce')
+        await button('Output from Input').click()
+        await button('Input of Fix').click()
         fix = button('Fix')
         before = await fix.bounding_box()
         await button('Failure from Review').click()
@@ -2815,9 +2817,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         saved = (await self.next_request('flow.save'))['flow']
         self.assertTrue(saved['graph'])
         [nodes] = saved['stages']
-        build, fix, review = nodes
-        self.assertEqual(build['rules'], [])
-        self.assertEqual(review['policy'], 'any')
+        entry, build, fix, review = nodes
+        self.assertTrue(entry['input'])
+        self.assertEqual(build['rules'], [dict(rule, agentId=entry['id'], event='input')])
+        self.assertEqual(review['policy'], 'all')
         self.assertEqual(review['rules'], [rule, dict(rule, agentId='Fix')])
         self.assertEqual(fix['rules'], [dict(rule, agentId=source, event='failure') for source in ('Review', 'Fix')])
 
@@ -2856,7 +2859,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='Jobs Builder')).to_be_visible()
 
     async def test_flow_run_numbers_are_local_to_agents_not_tasks(self):
-        builder = dict(id='build', name='Builder')
+        builder = dict(id='build', name='Builder', rules=[])
         reviewer = dict(id='review', name='Reviewer', rules=[dict(agentId='build')])
         flow = dict(id='flow', name='Delivery', stages=[[builder], [reviewer]])
         task = dict(id='42', flowId='flow', request='Review changes', status='success')

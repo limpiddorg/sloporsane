@@ -19,8 +19,10 @@ internal data class FlowAgent(
     val onFailure: String = "Explain the blocker and what is needed next.",
     val notify: Boolean = false, val notifySuccess: Boolean = false, val notifyFailure: Boolean = false,
     val scope: String = "task", val policy: String = "all", val minimum: Int = 1, val rules: List<FlowRule> = emptyList(),
+    val input: Boolean = false,
 ) {
-    fun payload() = obj("id" to id, "name" to name, "icon" to icon, "color" to color, "mode" to mode, "instructions" to instructions,
+    val outputs get() = if (input) listOf("input") else listOf("success", "failure")
+    fun payload() = obj("id" to id, "name" to name, "icon" to icon, "color" to color, "input" to input, "mode" to mode, "instructions" to instructions,
         "criterion" to criterion, "onSuccess" to onSuccess, "onFailure" to onFailure, "notify" to notify,
         "notifySuccess" to notifySuccess, "notifyFailure" to notifyFailure, "scope" to scope, "policy" to policy,
         "minimum" to minimum, "rules" to rules.map { it.payload() })
@@ -64,6 +66,7 @@ private fun Record.flowAgent() = FlowAgent(
     str("instructions"), str("criterion"), str("onSuccess"), str("onFailure"),
     flag("notify"), flag("notifySuccess"), flag("notifyFailure"), str("scope"), str("policy"), int("minimum") ?: 1,
     items("rules").map { FlowRule(it.str("agentId"), it.str("event"), it.int("count") ?: 1, it.str("match"), it.flag("required")) },
+    input = flag("input"),
 )
 
 internal fun Record.flowState(): FlowState {

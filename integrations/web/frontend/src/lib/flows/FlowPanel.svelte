@@ -1,7 +1,6 @@
 <script lang="ts">
   import Button from '../Button.svelte';
   import FeatureDialog from '../FeatureDialog.svelte';
-  import ModeGlyph from '../ModeGlyph.svelte';
   import Notice from '../Notice.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconMenu from '../ui/IconMenu.svelte';
@@ -22,7 +21,7 @@
   let agentId = $state(''), request = $state(''), busy = $state(false);
   let deleteId = $state('');
   const flow = $derived(live.flows.find(item => item.id === flowId));
-  const agents = $derived(new Map(flow?.stages.flat().map(agent => [agent.id, agent])));
+  const agents = $derived(new Map(flow?.stages.flat().filter(node => !node.input).map(agent => [agent.id, agent])));
   const selected = $derived(agents.get(agentId));
   const inputJobs = $derived(view === 'jobs' && !selected);
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
@@ -38,7 +37,7 @@
     const pending = live.queues.filter(queue => queue.flowId === flowId && queue.agentId === selected.id);
     if (!pending.some(queue => queue.runIds.length)) return [];
     // Include empty sources for context, keeping the daemon's FIFO order within each source.
-    const sources = new Map<string, string[]>(selected.rules.map(rule => [rule.agentId, []]));
+    const sources = new Map<string, string[]>(selected.rules.filter(rule => rule.event !== 'input').map(rule => [rule.agentId, []]));
     for (const { sourceId, runIds } of pending) sources.set(sourceId, runIds);
     return [...sources];
   });
@@ -74,12 +73,13 @@
     if (saved && flowId === draft.id) { editing = false; agentId = ''; view = 'all'; }
     return saved;
   }
+  function closeTask() { adding = false; request = ''; }
   async function submit() {
     const id = flowId;
     if (!request.trim()) return;
     const submitted = await send('flow.submit', { flowId, request: request.trim() });
     if (!submitted || flowId !== id) return;
-    request = ''; adding = false; agentId = ''; view = flow?.paused ? 'jobs' : 'all';
+    closeTask(); agentId = ''; view = flow?.paused ? 'jobs' : 'all';
   }
 </script>
 
@@ -113,7 +113,7 @@
   <section class="flow-panel" aria-label="Flow">
     {#if error && !adding && !deleting}<Notice title={error} tone="error" />{/if}
     {#if !flowId || (flow && editing)}
-      <FlowEditor flow={flow ?? null} {runs} agentId={selected?.id} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
+      <FlowEditor flow={flow ?? null} {runs} {agentId} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
     {:else if flow}
       {@const pauseLabel = flow.paused ? 'Resume flow' : 'Pause flow'}
       <header>
@@ -133,7 +133,7 @@
         {/if}
       </header>
       <div class="activity">
-        <FlowGraph {flow} {runs} selected={selected?.id ?? ''} onInput={() => selectNode('')} onSelect={selectNode} />
+        <FlowGraph {flow} {runs} selected={agentId} onInput={selectNode} onSelect={selectNode} />
         {#each alerts as run (run.id)}
           <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} onclick={() => run.sessionId ? onOpenRun(run) : send('flow.read', { runId: run.id })}>
             <span style:color={run.status === 'success' ? 'var(--color-skill)' : 'var(--color-tool)'}><Icon name="bell" /></span>
@@ -218,18 +218,15 @@
           {/snippet}
         </FeatureDialog>
       {:else if adding}
-        <FeatureDialog title="Add task" {busy} onclose={() => { adding = false; request = ''; }}>
+        <FeatureDialog title="Add task" {busy} showClose={false} onclose={closeTask}>
           <form id="flow-task" onsubmit={event => { event.preventDefault(); void submit(); }}>
             <label>What needs to be done?<textarea bind:value={request} disabled={busy} rows="4" required></textarea></label>
-            <div class="agent-modes">
-              {#each flow.stages.flat() as agent (agent.id)}
-                <p><span aria-hidden="true"><ModeGlyph mode={agent.mode} /></span>{agent.name} · {label(agent.mode)}</p>
-              {/each}
-            </div>
-            <p class="secondary">Sane agents have read-only access. Slop agents can make changes, subject to your permissions.</p>
           </form>
           {#if error}<Notice title={error} tone="error" />{/if}
-          {#snippet actions()}<Button variant="primary" type="submit" form="flow-task" loading={busy} disabled={!request.trim()}>Add task</Button>{/snippet}
+          {#snippet actions()}
+            <Button disabled={busy} onclick={closeTask}>Cancel</Button>
+            <Button variant="primary" type="submit" form="flow-task" loading={busy} disabled={!request.trim()}>Add task</Button>
+          {/snippet}
         </FeatureDialog>
       {/if}
     {:else}
@@ -278,8 +275,6 @@
   .fifo :global(button) { flex: none; color: var(--color-text-secondary); padding-inline: var(--space-3); }
   .fifo :global(button:first-child) { background: color-mix(in srgb, var(--color-info) 10%, transparent); color: var(--color-info); }
   textarea { resize: vertical; }
-  #flow-task { display: grid; gap: var(--space-3); }
-  .agent-modes { font-size: var(--text-control); }
   @media (max-width: 700px) { .menu { display: inline-flex; } }
   @container workspace (max-width: 680px) {
     header { padding: var(--space-3) var(--space-4); gap: var(--space-2); }
