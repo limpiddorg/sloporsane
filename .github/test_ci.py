@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import ci
+from run_shard import shard
 
 
 class ChecksTest(unittest.TestCase):
@@ -32,6 +33,30 @@ class ChecksTest(unittest.TestCase):
                      'integrations/web/frontend/src/walkthrough/viewer.js'):
             self.assertEqual(ci.checks(path), ci.WEB | {'tui', 'macos'})
         self.assertEqual(ci.checks('tests/session_fixture.cpp'), ci.ALL)
+
+    def test_integration_matrix_respects_path_selection(self):
+        self.assertEqual(ci.integration_jobs({'native', 'macos'}), [])
+        for selected, expected in (({'tui'}, {'tui'}), ({'web'}, {'web', 'browser'}),
+                                   (ci.ALL, {'web', 'browser', 'live', 'docker', 'tui'})):
+            jobs = ci.integration_jobs(selected)
+            self.assertEqual({job['suite'] for job in jobs}, expected)
+            self.assertCountEqual([job['suite'] for job in jobs if 'shard' not in job], selected & ci.WEB)
+
+    def test_matrix_shards_cover_each_case_once_across_discovery_orders(self):
+        tests = list(unittest.TestLoader().loadTestsFromTestCase(ChecksTest))
+        for suite in ('tui', 'browser'):
+            parts = [job['shard'] for job in ci.integration_jobs(ci.ALL) if job['suite'] == suite]
+            self.assertGreater(len(parts), 1)
+            combined = []
+            for part in parts:
+                tests.reverse()
+                combined.extend(shard(unittest.TestSuite([unittest.TestSuite(tests)]), part))
+            self.assertCountEqual(combined, tests)
+
+    def test_invalid_or_empty_shards_fail(self):
+        for part in ('0/3', '4/3', '2/3', ''):
+            with self.subTest(part=part), self.assertRaises(ValueError):
+                shard(unittest.TestSuite([self]), part)
 
     @patch('ci.subprocess.check_output')
     def test_combines_changes_including_renames(self, diff):

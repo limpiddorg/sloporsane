@@ -23,6 +23,7 @@ jobs:
       linux: ${{ steps.select.outputs.linux }}
       macos: ${{ steps.select.outputs.macos }}
       native: ${{ steps.select.outputs.native }}
+      design: ${{ steps.select.outputs.design }}
       suites: ${{ steps.select.outputs.suites }}
     steps:
       - uses: actions/checkout@v4
@@ -94,13 +95,29 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  design:
+    needs: changes
+    if: needs.changes.outputs.design == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.8.22'
+      - uses: ./.github/actions/integration-tests
+        with:
+          suite: design
+
   integration:
     needs: [changes, linux]
     if: needs.changes.outputs.suites != '[]'
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(needs.changes.outputs.suites) }}
+        include: ${{ fromJSON(needs.changes.outputs.suites) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -130,3 +147,4 @@ jobs:
       - uses: ./.github/actions/integration-tests
         with:
           suite: ${{ matrix.suite }}
+          shard: ${{ matrix.shard }}

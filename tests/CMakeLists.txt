@@ -34,7 +34,8 @@ target_link_libraries(session-fixture PRIVATE daemon-sessions)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME daemon-service-transport COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/daemon_service_test.py"
     $<TARGET_FILE:sosd> $<TARGET_FILE:session-fixture>)
-set_tests_properties(daemon-service-transport PROPERTIES TIMEOUT 55)
+# Start the 30-second lifecycle check while other tests can still fill the workers.
+set_tests_properties(daemon-service-transport PROPERTIES TIMEOUT 55 COST 30)
 
 add_test(NAME daemon-session-recovery COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/daemon_recovery_test.py"
     $<TARGET_FILE:sosd>)
