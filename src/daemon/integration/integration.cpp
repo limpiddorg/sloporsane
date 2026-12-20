@@ -732,7 +732,12 @@ asio::awaitable<void> Integration::stopExecution(bool drainBtw) {
 void Integration::saveSession() { if (session) session->save(); }
 nlohmann::json Integration::listSessions(const IntegrationPeer& destination) const {
     auto result = nlohmann::json::array();
+    // A damaged flow store must not prevent access to ordinary conversations.
+    const FlowStore* flows = nullptr;
+    try { flows = &registry.flows(); }
+    catch (const std::exception& error) { std::cerr << "[sosd] Could not identify flow sessions: " << error.what() << '\n'; }
     for (const auto& info : registry.list()) {
+        if (flows && flows->ownsSession(info.id)) continue;
         nlohmann::json item = info;
         item.erase("terminalOpenings");
         for (const auto& opening : info.terminalOpenings)

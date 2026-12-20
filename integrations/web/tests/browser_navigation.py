@@ -228,6 +228,8 @@ async def check_flow_navigation(page, project):
     allow = page.get_by_role('button', name='Allow once', exact=True)
     await expect(run('Review')).to_be_enabled(timeout=15000)
     await expect(run('Handoff')).to_have_count(0)
+    run_rows = page.locator('.recent-session-title').filter(has_text=re.compile(r'^(Implement|Tests|Review|Handoff) · #'))
+    await expect(run_rows).to_have_count(0)
     await run('Tests', 'Running').click()
     await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
     await expect(allow).to_be_enabled(timeout=15000)
@@ -244,6 +246,7 @@ async def check_flow_navigation(page, project):
     assert target.read_text() == 'Tests agent fixture.\n'
     await flow.click()
     await expect(run('Handoff')).to_be_enabled(timeout=15000)
+    await expect(run_rows).to_have_count(0)
     await page.get_by_role('button', name=re.compile(r'^Fork: Tests · #')).click()
     await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
     await expect(conversation).not_to_contain_text('Tests result.')

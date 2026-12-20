@@ -1109,7 +1109,9 @@ asio::awaitable<json> runBuildFlow(ConnectionSocket& client, std::string launch,
     co_await client.send({{"type", "flow.submit"}, {"flowId", saved.at("flowId")}, {"request", "Initial task"}});
     auto run = (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
     while (run.at("status") == "running") {
-        while ((co_await receiveEvent(client)).at("type") != "sessions.changed") {}
+        const auto update = co_await receiveEvent(client);
+        if (update.at("type") != "sessions.changed") continue;
+        if (update.contains("sessions")) EXPECT_EQ(update.at("sessions"), json::array());
         co_await client.send({{"type", "flow.list"}});
         run = (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
     }
@@ -1190,6 +1192,8 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
         const auto run = co_await runBuildFlow(client, launch, "Create a worktree for this change");
         EXPECT_EQ(run.at("canResume"), true) << run.dump();
         const auto sessionId = run.at("sessionId");
+        co_await client.send({{"type", "session.list"}});
+        EXPECT_EQ((co_await receiveWebEvent(client)).at("sessions"), json::array());
         co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
         const auto attached = co_await receiveWebEvent(client);
         const auto& history = attached.at("messages");
@@ -1226,6 +1230,13 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
         EXPECT_EQ(runs[0]["anchor"], run.at("anchor"));
         EXPECT_EQ(runs[0]["status"], "success");
         EXPECT_EQ(runs[0]["output"], "Done");
+        co_await client.send({{"type", "session.fork"}, {"sessionId", sessionId}, {"anchor", run.at("anchor")}});
+        const auto fork = co_await receiveWebEvent(client);
+        EXPECT_NE(fork.at("sessionId"), sessionId);
+        co_await client.send({{"type", "session.list"}});
+        const auto sessions = (co_await receiveWebEvent(client)).at("sessions");
+        EXPECT_EQ(sessions.size(), 1);
+        EXPECT_EQ(sessions.at(0).at("id"), fork.at("sessionId"));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
     EXPECT_EQ(provider->inputs.size(), 4);

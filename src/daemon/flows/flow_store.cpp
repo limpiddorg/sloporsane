@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 
 namespace {
@@ -326,6 +327,7 @@ void Record::appendTo(json& result) const {
 struct FlowStore::State {
     std::uint64_t sequence = 0;
     std::vector<Record> records;
+    std::unordered_set<std::string> sessionIds;
     std::string id(const std::string& prefix) { return prefix + std::to_string(++sequence); }
     Record& flow(const std::string& workspace, const std::string& flowId) {
         for (auto& record : records)
@@ -385,6 +387,7 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory)
         for (const auto& flow : record.revisions) validate(flow);
         for (auto& run : record.runs) {
             if (run.status == Status::INVALID) throw std::runtime_error("Invalid flow run status");
+            if (!run.sessionId.empty()) state->sessionIds.insert(run.sessionId);
             if (run.status != Status::RUNNING) continue;
             record.complete(run, Status::ERROR, "Execution interrupted by daemon shutdown.");
             interrupted = true;
@@ -399,6 +402,10 @@ FlowStore::~FlowStore() = default;
 void FlowStore::commit(State&& next) {
     writePrivateJson(path, {{"schema", 1}, {"sequence", next.sequence}, {"records", next.records}});
     *state = std::move(next);
+}
+
+bool FlowStore::ownsSession(const std::string& sessionId) const {
+    return state->sessionIds.contains(sessionId);
 }
 
 json FlowStore::list(const std::string& workspace) const {
@@ -477,9 +484,7 @@ void FlowStore::start(const std::string& runId, const std::string& sessionId) {
     auto [record, index] = next.locate(runId);
     auto& run = record.runs.at(index);
     if (run.status != Status::QUEUED || record.revisions.back().paused) throw std::logic_error("Flow run is not ready");
-    for (const auto& other : next.records)
-        if (std::ranges::find(other.runs, sessionId, &Run::sessionId) != other.runs.end())
-            throw std::logic_error("Flow session is already bound to another run");
+    if (!next.sessionIds.insert(sessionId).second) throw std::logic_error("Flow session is already bound to another run");
     run.sessionId = sessionId;
     run.status = Status::RUNNING;
     commit(std::move(next));

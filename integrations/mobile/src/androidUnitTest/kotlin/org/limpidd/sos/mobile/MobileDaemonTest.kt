@@ -419,6 +419,9 @@ class MobileDaemonTest {
         assertFalse(discussion().attached)
         assertEquals(FlowResult("failure", result.output), discussion().results.values.single())
         assertEquals(3, controller.state.value.flowState.runs.size)
+        val listed = controller.ask("session.list").items("sessions").map { it.str("id") }
+        assertTrue(controller.state.value.sessionId in listed)
+        assertTrue(live.runs.none { it.sessionId in listed })
         // A dashboard on another connection sees the acknowledgement and can pause the same flow.
         daemonHttpClient().use { client ->
             val other = openWire(client, url, token)
