@@ -21,6 +21,7 @@
 #include <functional>
 #include <future>
 #include <map>
+struct FlowLaunch;
 struct IntegrationRequest {
     std::string type;
     std::string requestId;
@@ -139,6 +140,7 @@ public:
     std::string workingSessionFamily() const;
     std::string waitingFor() const;
     void notifySessionsChanged(bool catalogChanged);
+    void dispatchTimerJobs();
 
 private:
     struct Disconnected {};
@@ -292,6 +294,7 @@ private:
     Agent::FlowHandler flowHandler(const IntegrationRequest& request);
     std::string submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
     void dispatchFlows(const std::string& workspace);
+    void dispatchJobs(std::vector<FlowLaunch> jobs);
     void recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict, const std::string& output);
     asio::awaitable<void> launchFlowTurn();
     void finishFlowTurn(std::string error);

@@ -244,6 +244,95 @@ class FlowEditorTest {
     }
 
     @Test
+    fun movingTimersAndAgentsAcrossBracketsPreservesDraftIdentityRoutingAndSaveOrder() {
+        val draft = FlowDraft(Flow(name = "Release", stages = listOf(listOf("Build", "Review", "Audit", "Ship").map(::agent))))
+        for (source in listOf("Build", "Review", "Audit")) draft.toggle(FlowOutput(source, "success"), "Ship")
+        val routes = draft.agent.rules
+        val initial = assertNotNull(draft.agent.trigger).addTimer()
+        val (build, review, audit) = initial.children.take(3)
+        val minute = initial.children.last() as TriggerTimer
+        assertEquals(60, minute.durationSeconds)
+        val timer = minute.copy(durationSeconds = 300)
+        val flat = initial.replace(3, timer)
+        val first = TriggerOrder(flat).move(timer, 2, 0)
+        assertEquals(listOf(build, review, timer, audit), first.children)
+        val outer = first.group(1).copy(op = "and")
+        val moved = TriggerOrder(outer).move(audit as TriggerCondition, 2, 1)
+        val inner = TriggerGroup("or", listOf(review, audit, timer))
+        assertEquals(TriggerGroup("and", listOf(build, inner)), moved)
+        assertEquals(flat, initial.replace(3, timer))
+        draft.update(draft.agent.copy(trigger = moved, scope = "flow"))
+        val saved = assertNotNull(draft.prepareSave())
+        val state = obj("flows" to listOf(saved.payload()), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
+        val reopened = FlowDraft(state.flows.single())
+        reopened.select("Ship")
+        assertEquals(draft.agent, reopened.agent)
+        assertEquals(routes, reopened.agent.rules)
+        assertEquals(obj("timerId" to minute.timerId, "durationSeconds" to 300), timer.payload())
+        reopened.toggle(FlowOutput("Review", "failure"), "Ship")
+        val edited = assertNotNull(reopened.agent.trigger)
+        assertEquals(TriggerCondition("Review", "finished"), (edited.children[1] as TriggerGroup).children.first())
+        assertEquals(timer, (edited.children[1] as TriggerGroup).children.last())
+        assertEquals(outer, TriggerOrder(moved).move(audit, 3, 0))
+        assertEquals(TriggerGroup("and", listOf(build, review, audit)), outer.relocate(timer))
+        assertEquals(TriggerGroup("and", listOf(timer, build, review, audit)), TriggerOrder(outer).move(timer, 0, 0))
+        for (source in listOf("Build", "Review", "Audit")) reopened.toggle(FlowOutput(source, "success"), "Ship")
+        reopened.toggle(FlowOutput("Review", "failure"), "Ship")
+        assertEquals(TriggerGroup("and", listOf(timer)), reopened.agent.trigger)
+        assertEquals("flow", reopened.agent.scope)
+        reopened.toggle(FlowOutput("Audit", "success"), "Ship")
+        assertEquals(TriggerGroup("and", listOf(timer, audit)), reopened.agent.trigger)
+    }
+
+    @Test
+    fun bracketBoundaryAcceptsEitherDepthAndPreservesEventsAndCounts() {
+        val build = TriggerCondition("Build", "failure", 4)
+        val review = TriggerCondition("Review", "finished", 2)
+        val timer = TriggerTimer("delay", 17)
+        val pair = TriggerGroup("and", listOf(review, timer))
+        val tree = TriggerGroup("or", listOf(build, pair))
+        val order = TriggerOrder(tree)
+        assertEquals(tree, order.move(build, 0, 0))
+        assertEquals(tree, order.move(build, -1, 0))
+        assertEquals(listOf(pair.copy(children = listOf(build, review, timer))), order.move(build, 0, 1).children)
+        assertEquals(listOf(pair, build), order.move(build, 2, 0).children)
+        assertEquals(listOf(pair.copy(children = listOf(review, timer, build))), order.move(build, 2, 1).children)
+        assertEquals(listOf(build, pair.copy(children = listOf(timer, review))), order.move(timer, 1, 1).children)
+        assertEquals(listOf(build, review, timer), order.move(timer, 2, 0).children)
+        assertEquals(listOf(build, timer), tree.changePort("Review", null).children)
+    }
+
+    @Test
+    fun dragBetweenAdjacentBracketsCanTargetTheStartOfTheSecondGroup() {
+        val first = TriggerGroup("and", listOf(TriggerCondition("Build", "success"), TriggerCondition("Review", "success")))
+        val second = TriggerGroup("or", listOf(TriggerCondition("Audit", "success"), TriggerCondition("Tests", "success")))
+        val timer = TriggerTimer("delay", 300)
+        val tree = TriggerGroup("and", listOf(first, second, timer))
+        val order = TriggerOrder(tree)
+        assertEquals(listOf(first, second.copy(children = listOf(timer) + second.children)), order.move(timer, 2, 1).children)
+        assertEquals(listOf(first.copy(children = first.children + timer), second), order.place(timer, 2, 1, nearerNext = false).children)
+        assertEquals(tree, order.move(order.rows[2], 2, 1))
+        assertEquals(listOf(first, timer, second), order.move(timer, 2, 0).children)
+    }
+
+    @Test
+    fun timersAreDistinctPositiveWholeSecondsWithNoResultCount() {
+        val group = TriggerGroup(children = listOf(TriggerCondition("Build", "success"))).addTimer().addTimer()
+        assertEquals(2, group.children.filterIsInstance<TriggerTimer>().map { it.timerId }.distinct().size)
+        val max = TriggerTimer("max", Int.MAX_VALUE)
+        assertEquals(max, group.replace(2, max).payload().triggerGroup().children.last())
+        val duplicate = group.replace(2, group.children[1]).group(0)
+        assertFailsWith<IllegalArgumentException> { duplicate.payload().triggerGroup() }
+        for (seconds in listOf(0, -1, 2147483648L, 3.5, "30")) {
+            val invalid = obj("timerId" to "invalid", "durationSeconds" to seconds)
+            assertFailsWith<IllegalArgumentException> { obj("op" to "or", "children" to listOf(invalid)).triggerGroup() }
+        }
+        val counted = Record(max.payload() + obj("count" to 1))
+        assertFailsWith<IllegalArgumentException> { obj("op" to "or", "children" to listOf(counted)).triggerGroup() }
+    }
+
+    @Test
     fun verdictPortsForceEventsButNeverResetCountsOrAddInputConditions() {
         val draft = FlowDraft(Flow(name = "Check", stages = listOf(listOf(agent("Review")))))
         val success = FlowOutput("Review", "success")

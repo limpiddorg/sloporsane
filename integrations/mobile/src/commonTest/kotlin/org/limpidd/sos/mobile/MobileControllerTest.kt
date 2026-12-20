@@ -145,6 +145,36 @@ class MobileControllerTest {
     }
 
     @Test
+    fun timerSavesRequireTheSeparateTimerCapability() = runTest {
+        val group = TriggerGroup(children = listOf(TriggerCondition("source", "success"))).addTimer().group(0)
+        val flow = Flow(id = "f", graph = true, stages = listOf(listOf(FlowAgent(id = "agent", trigger = group))))
+        val triggerInfo = Record(flowInfo + obj("flow_triggers" to true))
+        for (supported in listOf(false, true)) {
+            val info = if (supported) Record(triggerInfo + obj("flow_timers" to true)) else triggerInfo
+            withController(info = info) { controller, (wire) ->
+                wire.take("session.list")
+                wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+                runCurrent()
+                wire.emit(obj("type" to "session.reset"))
+                runCurrent()
+                assertTrue(controller.state.value.flowTriggers)
+                assertEquals(supported, controller.state.value.flowTimers)
+                controller.saveFlow(flow)
+                runCurrent()
+                if (supported) {
+                    val save = wire.take("flow.save")
+                    assertEquals(flow.payload(), save.obj("flow"))
+                    wire.reply(save, "flow.state", "state" to flowSnapshot, "flowRevision" to 2)
+                    runCurrent()
+                } else {
+                    wire.assertNoRequest()
+                    assertNotNull(controller.state.value.flowError)
+                }
+            }
+        }
+    }
+
+    @Test
     fun triggersSendOnlyTheExactConfirmedBatchAndRequireDaemonSupport() = runTest {
         val result = TriggerCondition("a", "success", 1, "Build", "bot", "cyan", received = 2, satisfied = true)
         val group = TriggerGroup("and", listOf(result, TriggerCondition("r", "finished")))

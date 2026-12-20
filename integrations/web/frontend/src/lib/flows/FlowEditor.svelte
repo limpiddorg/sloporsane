@@ -10,11 +10,12 @@
   import AgentIcon, { agentColors, agentIcons } from './AgentIcon.svelte';
   import FlowGraph from './FlowGraph.svelte';
   import TriggerTree from './TriggerTree.svelte';
-  import { disconnect, newNode, replacePolicy, toggleConnection, withInput } from './graph';
+  import { disconnect, hasTimer, newNode, replacePolicy, toggleConnection, withInput } from './graph';
   import type { Flow, FlowRun } from './types';
 
-  let { flow, runs, agentId, triggers, onSave, onCancel }: {
-    flow: Flow | null; runs: FlowRun[]; agentId?: string; triggers: boolean; onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
+  let { flow, runs, agentId, triggers, timers, onSave, onCancel }: {
+    flow: Flow | null; runs: FlowRun[]; agentId?: string; triggers: boolean; timers: boolean;
+    onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
   } = $props();
   const fields = [
     ['instructions', 'Instructions'], ['criterion', 'What counts as success?'],
@@ -74,6 +75,10 @@
     const result = $state.snapshot(draft);
     if (!triggers && result.stages[0].some(node => node.trigger)) {
       error = 'This daemon does not support flow triggers. Reconnect to a compatible daemon before saving.';
+      return;
+    }
+    if (!timers && result.stages[0].some(node => node.trigger && hasTimer(node.trigger))) {
+      error = 'This daemon does not support flow timers. Reconnect to a compatible daemon before saving.';
       return;
     }
     result.name = result.name.trim();
@@ -151,15 +156,16 @@
             <section class="conditions" aria-label="When to trigger">
               <div class="row mode">
                 <span class="caption">When to trigger</span>
-                {#if agent.trigger && verdicts.length}
+                {#if agent.trigger?.children.length}
                   <Select label="Trigger scope: {agent.scope === 'flow' ? 'Across tasks' : 'Same task'}" options={scopes} bind:value={agent.scope} />
                 {/if}
               </div>
               {#if !verdicts.length}
                 <p class="secondary">Connect a Success or Failure output to add a condition.</p>
-              {:else if agent.trigger}
-                <TriggerTree bind:group={agent.trigger} agents={byId} rules={verdicts} />
-              {:else}
+              {/if}
+              {#if agent.trigger}
+                <TriggerTree bind:group={agent.trigger} agents={byId} rules={verdicts} timers={timers && !!verdicts.length} />
+              {:else if verdicts.length}
                 <p class="secondary">Existing policy: {agent.policy}{agent.policy === 'minimum' ? ` ${agent.minimum}` : ''}.
                   Replacing it starts with OR and keeps result counts. Each launch sends all pending results and resets the counters.
                   {#if verdicts.some(rule => rule.required)}Required sources will become optional.{/if}

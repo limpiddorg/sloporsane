@@ -2853,6 +2853,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await graph.get_by_role('button', name='Input of Ship').click()
         await ship.click()
         section = page.get_by_role('region', name='When to trigger')
+        await expect(section.get_by_role('button', name='Add timer')).to_have_count(0)
         operators = section.get_by_role('button', name=re.compile('between'))
         await expect(operators).to_have_text(['OR', 'OR', 'OR'])
         await expect(section.get_by_role('button', name='Verdict from Tests: Success')).to_be_disabled()
@@ -2898,6 +2899,138 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(operators).to_have_text(['AND', 'AND', 'AND'])
         await expect(section.locator('.bracket')).to_have_count(1)
 
+    async def test_flow_timer_editor_drag_group_save_and_reopen(self):
+        page = self.page
+        await page.emulate_media(reduced_motion='reduce')
+        names = ['Build', 'Review', 'Audit', 'Ship']
+        nodes = [dict(id=name, name=name, icon='bot', color='mist', mode='slop', scope='task',
+                      policy='any', minimum=1, rules=[], instructions=name, criterion='Done',
+                      onSuccess='Ready', onFailure='Blocked', notify=False, notifySuccess=False, notifyFailure=False)
+                 for name in names]
+        links = [dict(agentId=name, event='success', count=1, match='', required=False) for name in names[:-1]]
+        leaves = [dict(agentId=name, event='success', count=1) for name in names[:-1]]
+        nodes[-1].update(rules=links, trigger=dict(op='or', children=leaves))
+        flow = dict(id='f', name='Delivery', paused=False, graph=True, stages=[nodes])
+        state = dict(flows=[flow], runs=[], tasks=[], queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state,
+                             info=dict(agent_flows=True, flow_triggers=True, flow_timers=True)))
+        await page.get_by_role('button', name='Delivery').click()
+        edit = page.get_by_role('button', name='Edit flow')
+        ship = page.get_by_role('group', name='Flow nodes').get_by_role('button', name='Ship', exact=True)
+        await edit.click()
+        await ship.click()
+        section = page.get_by_role('region', name='When to trigger')
+        add_timer = section.get_by_role('button', name='Add timer')
+        await expect(add_timer.locator('svg.lucide-plus')).to_be_visible()
+        await expect(add_timer.locator('svg.lucide-clock')).to_be_visible()
+        await add_timer.click()
+        control = section.get_by_role('button', name='Timer duration: 1 min')
+        await control.click()
+        await expect(page.get_by_role('option')).to_have_text(['1 min', '5 min', '15 min', '1 hour', 'Custom…'])
+        await page.get_by_role('option', name='Custom…').click()
+        seconds = page.get_by_role('spinbutton', name='Duration in seconds')
+        apply = page.get_by_role('button', name='Apply', exact=True)
+        for invalid in ['0', '1.5', '2147483648']:
+            await seconds.fill(invalid)
+            await expect(apply).to_be_disabled()
+        await seconds.fill('45')
+        await apply.click()
+        await section.get_by_role('button', name='Timer duration: 45 sec').click()
+        await page.get_by_role('option', name='5 min', exact=True).click()
+        await section.get_by_role('button', name='Increase results from Audit').click()
+        await section.evaluate('el => el.scrollIntoView({block: "center"})')
+
+        async def position(name):
+            box = await section.get_by_role('button', name=re.compile(f'^Move {name}')).bounding_box()
+            return dict(x=box['x'] + box['width'] / 2, y=box['y'] + box['height'] / 2)
+
+        rows = section.locator('.source')
+        for cancel in (True, False):
+            start, end = await position('Timer'), await position('Audit')
+            await page.mouse.move(**start)
+            await page.mouse.down()
+            await page.mouse.move(end['x'], end['y'] - 4, steps=4)
+            await expect(section.locator('.lifted')).to_contain_text('Timer')
+            await expect(rows).to_have_text(['Build', 'Review', 'Timer', 'Audit'])
+            if cancel:
+                await page.keyboard.press('Escape')
+            await page.mouse.up()
+            await expect(section.locator('.lifted')).to_have_count(0)
+            if cancel:
+                await expect(rows).to_have_text(['Build', 'Review', 'Audit', 'Timer'])
+        operators = section.get_by_role('button', name=re.compile('between'))
+        await operators.nth(1).click()
+        await page.get_by_role('menu').get_by_text('Group both', exact=True).click()
+        await operators.first.click()
+        await page.get_by_role('menu').get_by_text('AND', exact=True).click()
+
+        await page.set_viewport_size(dict(width=360, height=800))
+        await section.evaluate('el => el.scrollIntoView({block: "center"})')
+        touch = await page.context.new_cdp_session(page)
+        start, end = await position('Audit'), await position('Timer')
+        end['y'] -= 4
+        for kind, points in [('touchStart', [start]), ('touchMove', [end]), ('touchEnd', [])]:
+            await touch.send('Input.dispatchTouchEvent', dict(type=kind, touchPoints=points))
+        nested = section.locator('.bracket .source')
+        await expect(nested).to_have_text(['Review', 'Audit', 'Timer'])
+        await expect(operators).to_have_text(['AND', 'OR', 'OR'])
+        self.assertTrue(await section.evaluate('el => el.scrollWidth <= el.clientWidth'))
+        await page.get_by_role('button', name='Done').click()
+        await page.get_by_role('button', name='Save flow').click()
+        request = await self.next_request('flow.save')
+        saved = request['flow']
+        target = saved['stages'][0][-1]
+        self.assertEqual(target['rules'], links)
+        timer = target['trigger']['children'][1]['children'][2]
+        self.assertTrue(timer['timerId'])
+        self.assertEqual(timer, dict(timerId=timer['timerId'], durationSeconds=300))
+        self.assertEqual(target['trigger'], dict(op='and', children=[leaves[0], dict(op='or', children=[
+            leaves[1], dict(leaves[2], count=2), timer])]))
+        state['flows'] = [saved]
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=2, state=state))
+        await edit.click()
+        await ship.click()
+        await expect(nested).to_have_text(['Review', 'Audit', 'Timer'])
+        await section.evaluate('el => el.scrollIntoView({block: "center"})')
+        start, end = await position('Timer'), await position('Build')
+        await page.mouse.move(**start)
+        await page.mouse.down()
+        await page.mouse.move(end['x'], start['y'], steps=3)
+        await page.mouse.up()
+        await expect(nested).to_have_text(['Review', 'Audit'])
+        await expect(operators).to_have_text(['AND', 'OR', 'AND'])
+        await page.mouse.down()
+        await page.mouse.move(**start, steps=3)
+        await page.mouse.up()
+        await expect(nested).to_have_text(['Review', 'Audit', 'Timer'])
+        await add_timer.click()
+        await add_timer.click()
+        await expect(control).to_have_count(2)
+        await page.get_by_role('button', name='Done').click()
+        await page.get_by_role('button', name='Save flow').click()
+        request = await self.next_request('flow.save')
+        saved = request['flow']
+        build, group, first, second = saved['stages'][0][-1]['trigger']['children']
+        self.assertEqual(group['children'][-1], timer)
+        self.assertEqual([first['durationSeconds'], second['durationSeconds']], [60, 60])
+        self.assertEqual(len({item['timerId'] for item in (timer, first, second)}), 3)
+        state['flows'] = [saved]
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state))
+        await edit.click()
+        await ship.click()
+        await section.get_by_role('button', name='Remove timer: 1 min').first.click()
+        await expect(control).to_have_count(1)
+        await expect(nested).to_have_text(['Review', 'Audit', 'Timer'])
+        await section.locator('.bracket').get_by_role('button', name='Remove timer: 5 min').click()
+        await expect(nested).to_have_text(['Review', 'Audit'])
+        await expect(control).to_have_count(1)
+        await expect(operators).to_have_text(['AND', 'OR', 'AND'])
+        await page.get_by_role('button', name='Done').click()
+        await page.get_by_role('button', name='Save flow').click()
+        final = (await self.next_request('flow.save'))['flow']['stages'][0][-1]
+        self.assertEqual(final['trigger'], dict(op='and', children=[build, dict(op='or', children=[
+            leaves[1], dict(leaves[2], count=2)]), second]))
+
     async def test_flow_trigger_batches_are_live_isolated_and_confirmed_by_exact_ids(self):
         page = self.page
         await page.emulate_media(reduced_motion='reduce')
@@ -2908,22 +3041,31 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 for i in range(1, 5)]
         build = dict(agentId='Build', name='Build', icon='bot', color='mist', event='success', count=1,
                      received=2, satisfied=True)
+        timer = dict(timerId='limit', durationSeconds=300, deadlineMs=301000, serverNowMs=1000, satisfied=False)
         trigger = dict(op='and', satisfied=False, children=[build, dict(op='or', satisfied=False, children=[
-            dict(build, agentId=name, name=name, received=0, satisfied=False) for name in ('Review', 'Audit')])])
+            dict(build, agentId=name, name=name, received=0, satisfied=False) for name in ('Review', 'Audit')]), timer])
         batch = dict(flowId='f', agentId='Ship', agentName='Ship', provider='local', version=1, taskId='',
                      runIds=['r2', 'r1'], trigger=trigger, hint='Need Review or Audit.', canTrigger=True)
         other = dict(batch, provider='remote', version=2, taskId='3', runIds=['r3'], canTrigger=False,
                      trigger=dict(trigger, children=[dict(build, received=1), trigger['children'][1]]))
         queue = dict(flowId='f', agentId='Ship', sourceId='Build', runIds=['r2', 'r1', 'r3'])
         state = dict(flows=[flow], runs=runs, tasks=[], queues=[queue], batches=[batch, other])
-        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True, flow_triggers=True)))
+        await page.clock.install()
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state,
+                             info=dict(agent_flows=True, flow_triggers=True, flow_timers=True)))
         await page.get_by_role('button', name='Delivery').click()
+        await page.clock.fast_forward(120_000)
         batches = page.get_by_role('region', name='Pending results for Ship')
         await expect(batches).to_have_count(0)
         await page.get_by_role('button', name='Show Ship jobs · 0 running · 3 pending').click()
         await expect(batches).to_have_count(2)
         await expect(page.get_by_role('region', name='Waiting results')).to_have_count(0)
         local = batches.filter(has_text='Across tasks · Version 1 · local')
+        await expect(local.get_by_role('timer')).to_have_text(re.compile(r'03:00|02:5\d'))
+        await expect(local).to_contain_text('5 min · Waiting')
+        await page.clock.fast_forward(180_000)
+        await expect(local.get_by_role('timer')).to_have_text('00:00')
+        self.assertFalse(any(request['type'] == 'flow.trigger' for request in self.requests))
         await expect(local).to_contain_text('2/1 · Satisfied')
         await expect(local).to_contain_text('Need Review or Audit.')
         await expect(local.locator('.bracket')).to_have_count(1)
@@ -2943,7 +3085,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         batch['runIds'].append('r4')
         queue['runIds'].append('r4')
         build['received'] = 3
+        timer.update(satisfied=True, serverNowMs=301000)
         await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await expect(local).to_contain_text('5 min · Satisfied')
         await expect(confirm).to_be_disabled()
         await dialog.get_by_role('button', name='Cancel').click()
         self.assertFalse(any(request['type'] == 'flow.trigger' for request in self.requests))

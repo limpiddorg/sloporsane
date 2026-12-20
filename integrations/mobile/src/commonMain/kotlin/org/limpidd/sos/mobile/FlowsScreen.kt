@@ -93,7 +93,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                 editing = null
                 nodeId = ""
             }
-        }, ::back, flowTriggers = state.flowTriggers)
+        }, ::back, flowTriggers = state.flowTriggers, flowTimers = state.flowTimers)
         return
     }
     val current = live.flows.find { it.id == selected }
@@ -146,17 +146,19 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) controller.readFlow(run.id)
         }
         confirming?.let { batch ->
-            val currentBatch = batch in index.batches[batch.agentId].orEmpty()
+            // A refreshed clock sample does not change the confirmed set of results.
+            val currentBatch = index.batches[batch.agentId]?.find { it.canTrigger && it.version == batch.version &&
+                it.provider == batch.provider && it.taskId == batch.taskId && it.runIds == batch.runIds }
             AlertDialog(onDismissRequest = ::back, title = { Text("Trigger ${batch.agentName} now?") }, text = {
                 Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("The trigger conditions are incomplete. This will send all ${batch.resultsLabel} to ${batch.agentName} " +
                         "and reset this batch’s counters.")
-                    if (!currentBatch) Failure("This batch changed. Cancel and review the pending results.")
+                    if (currentBatch == null) Failure("This batch changed. Cancel and review the pending results.")
                 }
             }, dismissButton = { TextButton(onClick = ::back) { Text("Cancel") } }, confirmButton = {
-                Button(enabled = !busy && currentBatch, onClick = {
+                Button(enabled = !busy && currentBatch != null, onClick = {
                     confirming = null
-                    controller.triggerFlow(batch)
+                    currentBatch?.let(controller::triggerFlow)
                 }) { Text("Trigger now") }
             })
         }

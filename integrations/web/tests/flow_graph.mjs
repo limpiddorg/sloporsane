@@ -9,7 +9,7 @@ const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'
 const outfile = resolve(root, 'build-ai/web-unit/flow_graph.mjs');
 require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/flows/graph.ts')],
   outfile, platform: 'node', format: 'esm', bundle: true });
-const { canGroup, disconnect, groupBoth, layout, newNode, outputs, replacePolicy, toggleConnection, ungroup, withInput } =
+const { canGroup, disconnect, groupBoth, hasTimer, layout, newNode, newTimer, outputs, placeCondition, replacePolicy, toggleConnection, ungroup, withInput } =
   await import(pathToFileURL(outfile));
 
 function connect(source, target, event = 'success') {
@@ -132,4 +132,56 @@ test('existing minimum and text filters change only on explicit replacement', ()
   assert.equal(agent.policy, 'any');
   assert.deepEqual(agent.rules[0], { agentId: 'old', event: 'finished', count: 1, match: '', required: false });
   assert.deepEqual(agent.trigger.children[0], { agentId: 'old', event: 'finished', count: 3 });
+});
+
+test('moving an agent into a timer group changes only the expression, not routing or identities', () => {
+  const ship = newNode();
+  for (const id of ['Build', 'Review', 'Audit']) connect(newNode(false, id), ship);
+  ship.scope = 'flow';
+  const rules = structuredClone(ship.rules);
+  const timer = newTimer();
+  assert.notEqual(newTimer().timerId, timer.timerId);
+  assert.equal(timer.durationSeconds, 60);
+  timer.durationSeconds = 300;
+  const root = ship.trigger;
+  const [build, review, audit] = root.children;
+  audit.count = 3;
+  root.children.push(timer);
+  const reordered = placeCondition(root, timer, { level: root, index: 2 });
+  assert.deepEqual(root.children, [build, review, audit, timer]); // Cancelling leaves the draft untouched.
+  groupBoth(reordered, 1);
+  reordered.op = 'and';
+  ship.trigger = placeCondition(reordered, audit, { level: reordered.children[1], index: 1 });
+  const saved = JSON.parse(JSON.stringify(ship));
+  assert.deepEqual(saved.trigger, { op: 'and', children: [build, { op: 'or', children: [review, audit, timer] }] });
+  assert.deepEqual(saved.rules, rules);
+  assert.equal(saved.scope, 'flow');
+  assert.equal(hasTimer(saved.trigger), true);
+  disconnect(ship, 'Audit');
+  const pair = ship.trigger.children[1];
+  const reverse = placeCondition(ship.trigger, timer, { level: pair, index: 0 });
+  assert.deepEqual(reverse.children[1], { op: 'or', children: [timer, review] });
+  const outside = placeCondition(ship.trigger, timer, { level: ship.trigger, index: 2 });
+  assert.deepEqual(outside, { op: 'and', children: [build, review, timer] });
+  const removed = placeCondition(ship.trigger, timer);
+  assert.deepEqual(removed, { op: 'and', children: [build, review] });
+  assert.equal(hasTimer(removed), false);
+  connect(newNode(false, 'Review'), ship, 'failure');
+  assert.equal(review.event, 'finished');
+  assert.equal(pair.children[1], timer);
+});
+
+test('timer display uses elapsed time since receipt, never the client wall clock or a local trigger', async () => {
+  const timers = resolve(root, 'build-ai/web-unit/flow_timers.mjs');
+  require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/flows/timers.ts')],
+    outfile: timers, platform: 'node', format: 'esm', bundle: true });
+  const { clock, durationLabel, remainingSeconds } = await import(pathToFileURL(timers));
+  const timer = { timerId: 'limit', durationSeconds: 300, serverNowMs: 1000, deadlineMs: 301000, satisfied: false };
+  for (const [elapsed, expected] of [[0, '05:00'], [999, '05:00'], [1000, '04:59'], [120000, '03:00'], [600000, '00:00']]) {
+    assert.equal(clock(remainingSeconds(timer, elapsed)), expected);
+  }
+  assert.equal(remainingSeconds({ ...timer, satisfied: true }, 0), 0);
+  assert.equal(remainingSeconds({ ...timer, serverNowMs: 300999 }, 0), 1);
+  assert.equal(clock(3600), '01:00:00');
+  assert.equal(durationLabel(300), '5 min');
 });

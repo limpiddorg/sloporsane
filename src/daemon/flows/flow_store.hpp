@@ -4,6 +4,7 @@
 #include "../permissions/execution_mode.hpp"
 #include "../providers/provider_selection.hpp"
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -23,7 +24,8 @@ struct FlowLaunch {
 // One owner on the daemon's io_context thread. The caller supplies the authorized workspace.
 class FlowStore {
 public:
-    explicit FlowStore(std::filesystem::path sessionsDirectory);
+    using Clock = std::function<std::int64_t()>; // Unix milliseconds, including time spent offline.
+    explicit FlowStore(std::filesystem::path sessionsDirectory, Clock clock = {});
     ~FlowStore();
     nlohmann::json list(const std::string& workspace) const;
     nlohmann::json catalog(const std::string& workspace) const;
@@ -32,6 +34,9 @@ public:
     std::string submit(const std::string& workspace, const std::string& flowId,
         const std::string& request, const ProviderSelection& selection = {}, const std::string& inputId = {});
     void pause(const std::string& workspace, const std::string& flowId, bool paused);
+    std::optional<std::int64_t> nextDeadline() const;
+    void expireTimers();
+    std::vector<FlowLaunch> readyTimerJobs() const;
     void trigger(const std::string& workspace, const std::string& flowId, const std::string& agentId,
         const std::vector<std::string>& runIds, const std::function<void(const std::string&)>& requireAuth = {});
     void read(const std::string& workspace, const std::string& runId);
@@ -52,6 +57,7 @@ private:
     struct State;
     void commit(State&& next);
     std::filesystem::path path;
+    Clock now;
     std::unique_ptr<State> state;
 };
 

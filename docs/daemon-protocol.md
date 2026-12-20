@@ -784,15 +784,45 @@ preserves absent `trigger` and legacy policies, counts, required flags and
 text matching on ordinary edits. Replacing a policy is explicit and applies
 only to subsequent tasks. Existing tasks and queues keep their frozen rules.
 
+With `info.flow_timers: true`, groups may also contain timer leaves, e.g.:
+
+```json
+{"op":"and","children":[
+  {"agentId":"build","event":"success","count":1},
+  {"timerId":"delay","durationSeconds":300}
+]}
+```
+
+`timerId` is nonblank and unique within the receiver's tree. Durations are
+whole seconds from 1 to 2147483647; multiple timers may use the same duration.
+Moving a leaf preserves its ID and settings. The destination group's operator
+applies; removing a leaf lifts a lone sibling out of a redundant subgroup.
+Save `children` in display order, independently of `rules` and routing order.
+
 For explicit triggers, `batches` lists nonempty queues, isolated by launch
 workspace, `flowId`, receiving `agentId`, flow definition `version`, `provider`
 and `taskId` (empty for `scope: "flow"`, Across tasks). Each entry includes
 these fields except workspace, plus frozen `agentName`, `runIds` in arrival
 order, `trigger`, `hint` and `canTrigger`. The daemon annotates every trigger
-node with `satisfied` and conditions with `name`, `icon`, `color` and uncapped
-`received`. A condition is satisfied at `received >= count`. Do not sum
+node with `satisfied` and agent conditions with `name`, `icon`, `color` and uncapped
+`received`. An agent condition is satisfied at `received >= count`. Do not sum
 incompatible batches to infer readiness. `queues` remains the compatibility
 view by receiver and source, including the same run IDs and legacy queues.
+
+Each timer reports `deadlineMs` and `serverNowMs` (Unix milliseconds).
+Display the difference minus local elapsed time since receipt, clamped at
+zero. Only the daemon evaluates the tree. Each deadline is relative to the
+oldest still-pending routed result in this exact batch, regardless of verdict;
+later arrivals never postpone it. Elapsed time includes downtime and pause.
+Timers are ordinary AND/OR operands, not post-trigger delays. A timer creates
+neither an output nor a parent. Without pending results there is no clock or
+automatic launch. Manual or automatic consumption ends all timers in that batch.
+
+The daemon schedules one wake for the nearest active deadline, recalculating
+after changes and on startup. A wake rechecks live queues and frozen rules on
+the same event loop as result arrival. Pause suspends timer dispatch; unpause
+rechecks overdue batches. No client, polling or periodic task is required.
+An edit, including removal of a timer, affects only subsequent revisions.
 
 When the expression becomes true, the daemon enqueues **one** job with every
 routed result in that batch, including surplus, other branches and verdicts
@@ -807,9 +837,10 @@ live pause, frozen provider authorization and exact nonempty ordered `runIds`
 again. Subsets, changed or consumed queues and legacy policies are refused.
 It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
-does not publish consumption or enqueue a job. Schema 1 `flows.json` stores
-are read as legacy data and written as schema 2 on the next commit, so older
-daemons cannot silently ignore explicit triggers.
+does not publish consumption or enqueue a job. Schema 1 (legacy) and 2
+`flows.json` stores are read and written as schema 3 on the next commit.
+Schema 3 persists `arrivedMs` on pending entries alongside the frozen rules,
+so restarting cannot reset a timer and older daemons cannot ignore it.
 
 A result is `unread` only when the agent requested that outcome on completion
 (`notifySuccess` for success, `notifyFailure` for failure or execution error),
@@ -1172,9 +1203,12 @@ A missed pong, EOF or `integration.close` detaches the client without cancelling
 an active session turn. The daemon saves the result or waits for user input.
 `session.attach` restores the live turn and any pending prompt. Use
 `execution.cancel` to interrupt the turn explicitly.
-When the last integration, detached turn and temporary chat expiry timer have finished, the local daemon stops accepting,
-removes its socket and exits. At startup it allows 30 seconds for a first
-connection. These durations live in `daemon/config.hpp`.
+When the last integration, detached turn, temporary chat expiry and active
+flow deadline have finished, the local daemon stops accepting, removes its
+socket and exits. Paused flows and batches waiting only for agent results
+do not keep it alive. At startup the 30-second initial connection timeout
+does not interrupt restored deadlines or detached jobs. Health and idle
+timeouts live in `daemon/config.hpp`.
 
 The next TUI launch starts a fresh daemon as needed; saved sessions remain
 available. The TUI does not initiate heartbeat checks or reconnect automatically

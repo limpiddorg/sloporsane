@@ -14,8 +14,8 @@
   import UnreadAnchor from './UnreadAnchor.svelte';
   import { flowVersionLabel, isUnreadResult, runNumberLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
-  let { state: live, flowId, triggers, onRequest, onOpenRun, onSelect, onMenu, error }: {
-    state: FlowState; flowId: string; triggers: boolean; error: string;
+  let { state: live, flowId, triggers, timers, onRequest, onOpenRun, onSelect, onMenu, error }: {
+    state: FlowState; flowId: string; triggers: boolean; timers: boolean; error: string;
     onRequest: (type: string, fields: Record<string, unknown>) => Promise<boolean>;
     onOpenRun: (run: FlowRun) => void; onSelect: (flowId: string | null) => void; onMenu: () => void;
   } = $props();
@@ -151,7 +151,7 @@
   <section class="flow-panel" aria-label="Flow">
     {#if error && !adding && !deleting && !confirming}<Notice title={error} tone="error" />{/if}
     {#if !flowId || (flow && editing)}
-      <FlowEditor flow={flow ?? null} {runs} {agentId} {triggers} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
+      <FlowEditor flow={flow ?? null} {runs} {agentId} {triggers} {timers} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
     {:else if flow}
       {@const pauseLabel = flow.paused ? 'Resume flow' : 'Pause flow'}
       {@const version = flowVersionLabel(flow.version)}
@@ -193,7 +193,7 @@
                 <strong>Pending results for {batch.agentName}</strong>
                 <span class="secondary">{batchLabel(batch)}</span>
               </div>
-              <TriggerTree group={batch.trigger} />
+              <TriggerTree group={batch.trigger} receivedAt={live.receivedAt} />
               {#if batch.hint}<p class="sub" role="status">{batch.hint}</p>{/if}
               <div class="batch-actions">
                 <span class="sub">{count} pending · Oldest first</span>

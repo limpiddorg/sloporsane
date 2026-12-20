@@ -14,9 +14,16 @@ export interface TriggerLeaf {
   count: number;
 }
 
+export interface TriggerTimer {
+  timerId: string;
+  durationSeconds: number;
+}
+
+export type TriggerCondition = TriggerLeaf | TriggerTimer;
+
 export interface TriggerGroup {
   op: 'and' | 'or';
-  children: (TriggerGroup | TriggerLeaf)[];
+  children: (TriggerGroup | TriggerCondition)[];
 }
 
 export interface Agent {
@@ -93,9 +100,15 @@ export interface TriggerProgressLeaf extends TriggerLeaf {
   satisfied: boolean;
 }
 
+export interface TriggerTimerProgress extends TriggerTimer {
+  deadlineMs: number;
+  serverNowMs: number;
+  satisfied: boolean;
+}
+
 export interface TriggerProgressGroup {
   op: TriggerGroup['op'];
-  children: (TriggerProgressGroup | TriggerProgressLeaf)[];
+  children: (TriggerProgressGroup | TriggerProgressLeaf | TriggerTimerProgress)[];
   satisfied: boolean;
 }
 
@@ -112,4 +125,7 @@ export interface FlowBatch {
   canTrigger: boolean;
 }
 
-export interface FlowState { flows: Flow[]; tasks: FlowTask[]; runs: FlowRun[]; queues: FlowQueue[]; batches?: FlowBatch[] }
+export interface FlowState {
+  flows: Flow[]; tasks: FlowTask[]; runs: FlowRun[]; queues: FlowQueue[]; batches?: FlowBatch[];
+  receivedAt?: number;
+}

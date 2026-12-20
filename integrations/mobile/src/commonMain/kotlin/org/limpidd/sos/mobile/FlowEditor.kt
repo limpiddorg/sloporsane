@@ -51,10 +51,12 @@ private fun FlowAgent.withoutSource(id: String): FlowAgent {
     val remaining = rules.filterNot { it.agentId == id }
     if (removed.event == "input") return copy(rules = remaining)
     val count = remaining.count { it.event != "input" }
+    val updated = trigger?.changePort(id, null)
+    val empty = count == 0 && updated?.hasTimers != true
     return copy(rules = if (count < 2) remaining.map { it.copy(required = false) } else remaining,
-        scope = if (count == 0) "task" else scope, policy = if (count < 2) "any" else policy,
+        scope = if (empty) "task" else scope, policy = if (count < 2) "any" else policy,
         minimum = minimum.coerceAtMost(count.coerceAtLeast(1)),
-        trigger = trigger?.let { if (count == 0) TriggerGroup() else it.changePort(id, null) })
+        trigger = updated?.let { if (empty) TriggerGroup() else it })
 }
 
 internal fun FlowAgent.replacePolicy(): FlowAgent {
@@ -173,7 +175,7 @@ internal class FlowDraft(initial: Flow) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSave: Boolean, error: String?, onSave: (Flow) -> Unit,
-                        onCancel: () -> Unit, flowTriggers: Boolean) {
+                        onCancel: () -> Unit, flowTriggers: Boolean, flowTimers: Boolean = false) {
     // Live updates to runs and notifications must not replace an in-progress edit.
     val draft = remember(initial.id) { FlowDraft(initial) }
     var settings by remember(initial.id) { mutableStateOf(false) }
@@ -205,7 +207,7 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
             Column(Modifier.weight(1f, fill = false).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 NodeSettings(draft, !busy)
                 if (initial.id.isNotEmpty() && !draft.agent.input) Muted("Notifications apply immediately after saving. Other changes apply to new tasks only.")
-                if (flowTriggers && !draft.agent.input) TriggerSettings(draft, !busy)
+                if (flowTriggers && !draft.agent.input) TriggerSettings(draft, !busy, flowTimers)
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (draft.canRemove) DeleteButton("Remove node", !busy) { draft.remove(); settings = false }
@@ -286,23 +288,31 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean) {
 }
 
 @Composable
-private fun TriggerSettings(draft: FlowDraft, enabled: Boolean) {
+private fun TriggerSettings(draft: FlowDraft, enabled: Boolean, flowTimers: Boolean) {
     val agent = draft.agent
     val group = agent.trigger
     val rules = agent.verdictRules
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Muted("When to trigger", Modifier.weight(1f))
-        if (group != null && rules.isNotEmpty()) {
+        if (group != null && group.children.isNotEmpty()) {
             TriggerMenu("Trigger scope", agent.scope, mapOf("task" to "Same task", "flow" to "Across tasks"), enabled,
                 select = { draft.update(agent.copy(scope = it)) })
         }
     }
     if (rules.isEmpty()) {
         Muted("Connect a Success or Failure output to add a condition.")
-    } else if (group != null) {
+    }
+    if (group != null) {
         val sources = draft.flow.stages.single().associateBy { it.id }
         FlowTriggerTree(group, sources, rules, enabled) { draft.update(agent.copy(trigger = it)) }
-    } else {
+        if (flowTimers && rules.isNotEmpty()) OutlinedButton(onClick = { draft.update(agent.copy(trigger = group.addTimer())) },
+            modifier = Modifier.semantics { contentDescription = "Add timer" }, enabled = enabled,
+            shape = CompactShape, contentPadding = PaddingValues(horizontal = 8.dp)) {
+            ChatIcon.Plus.Draw(LocalContentColor.current)
+            Spacer(Modifier.width(4.dp))
+            ChatIcon.Clock.Draw(LocalContentColor.current)
+        }
+    } else if (rules.isNotEmpty()) {
         val policy = if (agent.policy == "minimum") "minimum ${agent.minimum}" else agent.policy
         Muted(buildString {
             append("Existing policy: $policy. Replacing it starts with OR and keeps result counts. Each launch sends all pending results and resets the counters.")

@@ -1,11 +1,38 @@
 package org.limpidd.sos.mobile
 
 import kotlin.test.*
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TestTimeSource
 
 class FlowBatchTest {
     private val flow = Flow(id = "f", stages = listOf(listOf(FlowAgent(id = "review"), FlowAgent(id = "audit"))))
     private val batch = FlowBatch("f", "review", "Review", 1, "codex", "", listOf("r2", "r1"), TriggerGroup(), "Need Build.", true)
     private val queue = FlowQueue("f", "review", "build", batch.runIds)
+
+    @Test
+    fun timerUsesDaemonIntervalAtReceiptNotTheTimeJobsOpensOrTheDeviceClock() {
+        val clock = TestTimeSource()
+        val server = 1_800_000_000_000L
+        val timer = obj("timerId" to "delay", "durationSeconds" to 300, "serverNowMs" to server,
+            "deadlineMs" to server + 300_000, "satisfied" to false)
+        val trigger = obj("op" to "and", "children" to listOf(TriggerCondition("Build", "success").payload(), timer))
+        val pending = obj("version" to 1, "trigger" to trigger, "runIds" to listOf("run"), "canTrigger" to true)
+        val state = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(), "runs" to emptyList<Record>(),
+            "queues" to emptyList<Record>(), "batches" to listOf(pending)).flowState(clock.markNow())
+        val batch = state.batches.single()
+        val parsed = batch.trigger.children.last() as TriggerTimer
+        assertEquals("5 min", parsed.label)
+        assertEquals("05:00", countdownLabel(parsed.remainingMs()))
+        clock += 2_500.milliseconds
+        assertEquals("04:58", countdownLabel(parsed.remainingMs()))
+        assertEquals("00:00", countdownLabel(parsed.copy(satisfied = true).remainingMs()))
+        clock += 300_000.milliseconds
+        assertEquals("00:00", countdownLabel(parsed.remainingMs()))
+        assertFalse(parsed.satisfied)
+        assertTrue(batch.canTrigger)
+        assertEquals(listOf("run"), batch.runIds)
+        assertEquals(TriggerTimer("delay", 300).payload(), parsed.payload())
+    }
 
     @Test
     fun keepsBatchesSeparateAndCountsResultsOncePerReceiver() {

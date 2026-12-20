@@ -5,6 +5,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 internal data class FlowRule(
     val agentId: String = "", val event: String = "success", val count: Int = 1,
@@ -83,7 +85,7 @@ private fun Record.flowAgent() = FlowAgent(
 private fun Record.flowVersion(key: String) =
     (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it > 0 }
 
-internal fun Record.flowState(): FlowState {
+internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow()): FlowState {
     fun rows(key: String, label: String = key) = requireNotNull(get(key) as? JsonArray) { "Missing flow $label." }.map { it.jsonObject }
     return FlowState(
         flows = rows("flows").map { flow ->
@@ -98,7 +100,7 @@ internal fun Record.flowState(): FlowState {
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
         batches = if ("batches" !in this) emptyList() else rows("batches").map {
             FlowBatch(it.str("flowId"), it.str("agentId"), it.str("agentName"), requireNotNull(it.long("version")),
-                it.str("provider"), it.str("taskId"), it.words("runIds"), it.obj("trigger").triggerGroup(),
+                it.str("provider"), it.str("taskId"), it.words("runIds"), it.obj("trigger").triggerGroup(received),
                 it.str("hint"), it.flag("canTrigger"))
         },
     )
