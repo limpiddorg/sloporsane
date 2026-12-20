@@ -9,10 +9,11 @@
   import Select from '../ui/Select.svelte';
   import AgentIcon, { agentColors, agentIcons } from './AgentIcon.svelte';
   import FlowGraph from './FlowGraph.svelte';
-  import type { Agent, Flow, Rule } from './types';
+  import { disconnect, toggleConnection } from './graph';
+  import type { Agent, Flow, FlowRun, Rule } from './types';
 
-  let { flow, agentId, onSave, onCancel }: {
-    flow: Flow | null; agentId?: string; onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
+  let { flow, runs, agentId, onSave, onCancel }: {
+    flow: Flow | null; runs: FlowRun[]; agentId?: string; onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
   } = $props();
   const fields = [
     ['instructions', 'Instructions'], ['criterion', 'What counts as success?'],
@@ -32,7 +33,7 @@
       onSuccess: 'Summarize the result and supporting evidence.',
       onFailure: 'Explain the blocker and what is needed next.',
       notify: false, notifySuccess: false, notifyFailure: false,
-      scope: 'task', policy: 'all', minimum: 1, rules: [],
+      scope: 'task', policy: 'any', minimum: 1, rules: [],
     };
   }
   function newRule(source: Agent): Rule {
@@ -40,56 +41,46 @@
   }
 
   // Keep the draft independent of live run and notification updates until the save is acknowledged.
-  const draft = $state<Flow>(untrack(() => flow ? $state.snapshot(flow) : { id: '', name: '', paused: false, stages: [[newAgent()]] }));
-  let selected = $state(untrack(() => draft.stages.flat().find(a => a.id === agentId)?.id ?? draft.stages[0][0].id));
-  const stage = $derived(draft.stages.findIndex(column => column.some(a => a.id === selected)));
-  const agent = $derived(draft.stages[stage].find(a => a.id === selected)!);
-  const sources = $derived(draft.stages[stage - 1] ?? []);
-  const policies = $derived(sources.length === 2
+  const draft = $state<Flow>(untrack(() => ({
+    id: flow?.id ?? '', name: flow?.name ?? '', paused: flow?.paused ?? false, graph: true,
+    stages: [flow ? $state.snapshot(flow.stages).flat() : [newAgent()]],
+  })));
+  const agents = $derived(draft.stages[0]);
+  const byId = $derived(new Map(agents.map(node => [node.id, node])));
+  let selected = $state(untrack(() => agentId && byId.has(agentId) ? agentId : agents[0].id));
+  const agent = $derived(byId.get(selected)!);
+  const sources = $derived(agent.rules.map(rule => byId.get(rule.agentId)!));
+  const policies = $derived(sources.length === 2 && agent.policy !== 'minimum'
     ? [{ value: 'any', label: 'Either rule' }, { value: 'all', label: 'Both rules' }]
     : [{ value: 'any', label: 'Any rule' }, { value: 'all', label: 'All rules' }, { value: 'minimum', label: 'Choose how many' }]);
   let form: HTMLFormElement;
   let nameInput = $state<HTMLInputElement>();
+  let settings = $state(false);
   let expanded = $state(false), saving = $state(false), error = $state('');
   let choosing = $state(false), icon = $state(''), color = $state('');
 
-  // A rule belongs to an edge, not to an agent's position within the preceding stage.
-  function syncRules() {
-    draft.stages.forEach((column, i) => {
-      const previous = draft.stages[i - 1] ?? [];
-      for (const node of column) {
-        node.rules = previous.map(source => node.rules.find(rule => rule.agentId === source.id) ?? newRule(source));
-        if (!previous.length) node.scope = 'task';
-        if (previous.length < 2 || (previous.length < 3 && node.policy === 'minimum')) node.policy = 'all';
-        node.minimum = Math.min(node.minimum, previous.length || 1);
-      }
-    });
-  }
-  syncRules();
-
-  function select(id: string) {
+  function edit(id: string) {
     selected = id;
     expanded = false;
+    settings = true;
   }
-  async function insert(position?: number) {
+  async function insert() {
     const node = newAgent();
-    if (position === undefined) draft.stages[stage].push(node);
-    else draft.stages.splice(position, 0, [node]);
-    syncRules();
-    select(node.id);
+    agents.push(node);
+    edit(node.id);
     await tick();
     nameInput?.select();
   }
   function remove() {
-    const index = stage;
-    draft.stages[index] = draft.stages[index].filter(a => a.id !== selected);
-    if (!draft.stages[index].length) draft.stages.splice(index, 1);
-    syncRules();
-    select(draft.stages[Math.min(index, draft.stages.length - 1)][0].id);
+    const index = agents.indexOf(agent);
+    agents.splice(index, 1);
+    for (const node of agents) if (node.rules.some(rule => rule.agentId === selected)) disconnect(node, selected);
+    selected = agents[Math.min(index, agents.length - 1)].id;
+    settings = false;
   }
   function reset() {
     agent.rules = sources.map(newRule);
-    agent.policy = 'all';
+    agent.policy = 'any';
     agent.minimum = 1;
     agent.scope = 'task';
   }
@@ -113,6 +104,7 @@
 
   async function invalid(field: string, message: string, id = selected, rules = false) {
     selected = id;
+    settings = field !== 'flowName';
     expanded = rules;
     await tick();
     const input = form.elements.namedItem(field);
@@ -124,6 +116,7 @@
   }
   async function save() {
     if (saving) return;
+    if (settings) { settings = false; return; }
     error = '';
     const result = $state.snapshot(draft);
     result.name = result.name.trim();
@@ -138,7 +131,7 @@
         if (!Number.isSafeInteger(rule.count) || rule.count < 1) {
           return invalid(`count-${i}`, 'Enter a positive whole number.', node.id, true);
         }
-        if (node.scope === 'task' && rule.count > 1 && result.stages.flat().find(source => source.id === rule.agentId)?.scope === 'task') {
+        if (node.scope === 'task' && rule.count > 1 && !byId.get(rule.agentId)?.rules.length) {
           return invalid(`count-${i}`, 'Choose Across tasks to collect more than one result from this agent.', node.id, true);
         }
         if (rule.event === 'contains' && !rule.match.trim()) return invalid(`match-${i}`, 'Enter the text to find.', node.id, true);
@@ -161,21 +154,16 @@
   <header class="row">
     <input class="title" name="flowName" aria-label="Flow name" placeholder="Flow name" bind:value={draft.name} required disabled={saving} />
     <span class="context">/ {draft.id ? 'Edit flow' : 'New flow'}</span>
+    <Button variant="ghost" aria-label="Add agent" title="Add agent" onclick={insert} disabled={saving}><Icon name="plus" /><span class="add-label">Add agent</span></Button>
     <Button variant="ghost" onclick={onCancel} disabled={saving}>Cancel</Button>
     <Button type="submit" variant="primary" loading={saving}>Save flow</Button>
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
   <div inert={saving}>
-    <FlowGraph flow={draft} {selected} onSelect={select} onInsert={insert} />
-    {#key selected}
+    <FlowGraph flow={draft} {selected} {runs} onSelect={edit} onConnect={(port, id) => { toggleConnection(byId.get(id)!, port); selected = id; }} />
+    {#if settings}
+      <FeatureDialog title="Agent settings" wide showClose={false} onclose={() => settings = false}>
       <section class="editor" aria-label="Agent settings">
-        <div class="row">
-          <h2>Agent</h2>
-          <Button variant="ghost" onclick={() => insert()}><Icon name="parallel" />Add parallel agent</Button>
-          {#if draft.stages.length > 1 || draft.stages[0].length > 1}
-            <button type="button" class="trash" aria-label="Remove agent" title="Remove agent" onclick={remove}><Icon name="trash" /></button>
-          {/if}
-        </div>
         <div class="field">
           <label for="flow-agent-name">Name</label>
           <div class="row">
@@ -249,7 +237,14 @@
         </Disclosure>
         {#if draft.id}<p class="secondary">Notifications apply immediately after saving. Other changes apply to new tasks only.</p>{/if}
       </section>
-    {/key}
+      {#snippet actions()}
+        {#if agents.length > 1}
+          <button type="button" class="trash" aria-label="Remove agent" title="Remove agent" onclick={remove}><Icon name="trash" /></button>
+        {/if}
+        <Button variant="primary" onclick={() => settings = false}>Done</Button>
+      {/snippet}
+      </FeatureDialog>
+    {/if}
   </div>
 </form>
 
@@ -283,9 +278,9 @@
   .flow-editor .title, #flow-agent-name { min-width: 0; flex: 1; padding-block: var(--space-3); font-size: var(--text-subsection); font-weight: var(--font-weight-medium); }
   .flow-editor .title { flex: 0 1 16rem; font-size: var(--text-section); background: transparent; }
   .context { margin-right: auto; font-size: var(--text-control); color: var(--color-text-secondary); }
-  .editor { max-width: 748px; margin: var(--space-7) auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
+  .editor { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
   .row :global(.control) { flex-shrink: 0; }
-  .row :is(h2,h3) { margin-right: auto; overflow-wrap: anywhere; }
+  .row h3 { margin-right: auto; overflow-wrap: anywhere; }
   .trash { flex: none; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); color: var(--color-slop);
     background: color-mix(in srgb, currentColor 14%, transparent); width: var(--control-height); height: var(--control-height); }
   .trash:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
@@ -317,7 +312,7 @@
   @container workspace (max-width: 680px) {
     .flow-editor { padding-inline: var(--space-4); }
     .flow-editor .title { flex: 1; font-size: var(--text-body); }
-    .context { display: none; }
+    .context, .add-label { display: none; }
     .row { gap: var(--space-2); }
     .rules { grid-template-columns: minmax(0, 1fr) 144px 54px; column-gap: var(--space-2); }
     .rules input[type=number] { padding-inline: var(--space-2); }

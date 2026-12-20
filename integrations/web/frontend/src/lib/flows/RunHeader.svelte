@@ -33,6 +33,7 @@
 <style>
   .run-heading, .actions { display: flex; align-items: center; gap: var(--space-2); }
   .run-heading { flex: none; padding: var(--space-4) 6rem var(--space-3) var(--panel-padding); }
+  .run-heading :global(.buoy-slot) { color: var(--color-text-secondary); }
   .actions { margin-left: auto; flex: none; }
   .actions :global(.triggers) { width: auto; font-size: var(--text-control); padding-inline: var(--control-padding-x); gap: var(--space-2); }
   @container workspace (max-width: 650px) {

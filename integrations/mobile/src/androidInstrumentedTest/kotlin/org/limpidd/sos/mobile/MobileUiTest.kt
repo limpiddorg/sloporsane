@@ -542,9 +542,21 @@ class MobileUiTest {
         compose.onNodeWithText("Edit flow").performClick()
         compose.onNodeWithText("Input").assertDoesNotExist()
         compose.onNodeWithText("Save flow").assertIsEnabled()
+        compose.onNodeWithText("Agent settings").assertDoesNotExist()
+        compose.onNodeWithText("Build").performClick()
         compose.onNodeWithText("Slop").performScrollTo().assertIsSelected()
         compose.onNodeWithText("Sane").performClick().assertIsSelected()
         compose.onNodeWithText("This agent has read-only access.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithText("Build").performClick()
+        compose.onNodeWithText("Sane").assertIsSelected()
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithText("Add agent").performClick()
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithText("Save flow").performClick()
+        compose.onNodeWithText("Enter instructions for New agent.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Remove agent").performClick()
+        compose.onNodeWithText("Agent settings").assertDoesNotExist()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithText("Add task").performClick()
         compose.onNodeWithText("What needs to be done?").assertExists()
@@ -563,6 +575,33 @@ class MobileUiTest {
         compose.onNodeWithText("Results waiting for Review").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("#1").performScrollTo().performClick()
         compose.runOnIdle { assertEquals("s1", opened) }
+    }
+
+    @Test
+    fun flowEditorHighlightsEveryInputAndKeepsLiveCountsWithoutNotifications() {
+        val build = FlowAgent(id = "a", name = "Build", instructions = "Build the app.")
+        val review = FlowAgent(id = "b", name = "Review", instructions = "Review the app.")
+        val flow = Flow("f", "Delivery", listOf(listOf(build, review)))
+        val run = FlowRun(flowId = "f", agentId = "b", status = "running")
+        val runs = mutableStateOf(listOf(run, run.copy(flowId = "other")))
+        var saved: Flow? = null
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme { FlowEditor(flow, runs.value, false, true, null, { saved = it }, {}) }
+            }
+        }
+        compose.onNodeWithContentDescription("1 running").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Failure from Review").performClick().assertIsSelected()
+        compose.onNodeWithContentDescription("Input to Build").assertIsDisplayed()
+        compose.runOnIdle { runs.value = listOf(run, run.copy(id = "second")) }
+        compose.onNodeWithContentDescription("2 running").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Input to Review").performClick()
+        compose.onNodeWithContentDescription("Input to Build").assertDoesNotExist()
+        compose.onNodeWithText("Agent settings").assertDoesNotExist()
+        compose.onNodeWithText("Save flow").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(FlowRule("b", "failure")), saved?.stages?.single()?.last()?.rules)
+        }
     }
 
     @Test

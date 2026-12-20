@@ -134,6 +134,8 @@ state. Never enter real credentials in a fixture.
 
 ## Live workflows
 
+- In **Edit flow**, select an agent to edit its settings, or **Add agent** to create a disconnected one. Choose **Success** or **Failure**, then a highlighted input to connect it. Repeat to disconnect. The graph rearranges after selecting the destination. A loop starts a fresh run each time it matches, without a limit. **Pause flow** holds new launches.
+- A gray buoy and count on an agent show its active runs even when its running notification is off. Filtering the list does not change the graph counts.
 - **Input** is selected by default in a flow. Select **Input** to see all tasks and show **Add task** again.
 - Select an agent to see its **Runs** and waiting results. **All Runs** and **Tasks** show the whole flow without clearing the selection. Open a run and choose **Triggers** to see which runs triggered it and which runs it triggered.
 - Open a failed run and send a message to continue with the same agent, history and workspace. The message field is available when the flow is not paused and no downstream agent has used or queued the failure. **Fork to chat** remains independent.

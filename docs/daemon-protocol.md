@@ -620,7 +620,7 @@ changes the flow's launch workspace or moves other agents.
 | Request | Fields |
 | --- | --- |
 | `flow.list` | None |
-| `flow.save` | `flow` with `id` (empty for creation), `name`, `paused`, `stages` |
+| `flow.save` | `flow` with `id` (empty for creation), `name`, `paused`, `stages`, optional `graph` |
 | `flow.submit` | `flowId`, `request` (nonempty text) |
 | `flow.pause` | `flowId`, `paused` (hold new launches, not already accepted turns) |
 | `flow.read` | `runId` (acknowledge a result notification) |
@@ -667,16 +667,37 @@ including for existing runs. Use `id` for run links and commands and `taskId` fo
 task membership, never `runNumber`. Clients fall back to `taskId` for display
 when connected to a daemon that omits `runNumber`.
 
-Stages are ordered arrays of parallel agents. Each agent has `id`, `name`,
+With `graph: true`, `stages` is an ordered array of agent arrays for storage
+only. Editors save a single array inside `stages`. Connections come exclusively
+from the destination's `rules`, not from positions in the diagram. Each rule
+names one distinct source `agentId` anywhere in the graph, including itself.
+`success` and `failure` route only their respective verdicts. Connecting both
+outputs to the same input produces one `finished` rule. `contains` checks for
+literal `match` text in either verdict. One output can feed several agents.
+
+Submitting a task starts all agents without incoming links. For a cycle with
+no outside input, the daemon also starts the first agent in definition order
+of each source strongly connected component. This initial launch needs no
+parent. Subsequent launches consume fresh results: `any` (editor default)
+accepts any complete rule, `all` waits for every rule, and `minimum` waits
+for at least `minimum` rules including every `required` source. A return is a
+new run, not `flow.resume`. There is no iteration limit. `flow.pause` holds
+new launches. A rule has a positive `count`; collecting multiple results from
+a source with no incoming links requires `flow` scope.
+
+When `graph` is absent or false, legacy stages remain ordered arrays of
+parallel agents. First-stage agents have no rules. Other agents reference
+only the previous stage and same-task rules start at most once per agent
+and task. Tasks keep their original definition even after a graph edit.
+
+Each agent has `id`, `name`,
 `icon`, `color`, `mode` (`slop` or `sane`), `instructions`, `criterion`, `onSuccess`, `onFailure`, three
 independent notification flags (`notify`, `notifySuccess`, `notifyFailure`),
 `scope` (`task` or `flow`), `policy` (`all`, `any`, `minimum`), `minimum` and
-`rules`. A rule names an `agentId` in the previous stage, an `event` (`success`,
+`rules`. A rule names an `agentId`, an `event` (`success`,
 `failure`, `finished` or `contains`), a positive `count`, literal `match` text
-and a `required` flag for the minimum policy. The first stage has no rules.
-Only complete matching groups are consumed, oldest completion first per
-receiver. Same-task rules start at most once per agent and task. Collecting
-multiple results from a once-per-task source requires `flow` scope. Across-task
+and a `required` flag for the minimum policy. Only complete matching groups
+are consumed, oldest completion first per receiver. Across-task
 queues never mix flow revisions or providers; the final contributing result
 supplies the downstream task. Each new agent defaults to Slop in the editor.
 Clients save an explicit mode per agent. Each run uses its agent's mode from the

@@ -28,8 +28,9 @@ internal data class FlowAgent(
 
 internal data class Flow(
     val id: String = "", val name: String = "", val stages: List<List<FlowAgent>> = emptyList(), val paused: Boolean = false,
+    val graph: Boolean = false,
 ) {
-    fun payload() = obj("id" to id, "name" to name, "paused" to paused,
+    fun payload() = obj("id" to id, "name" to name, "paused" to paused, "graph" to graph,
         "stages" to stages.map { stage -> stage.map { it.payload() } })
 }
 
@@ -68,7 +69,7 @@ internal fun Record.flowState(): FlowState {
     return FlowState(
         flows = rows("flows").map { flow ->
             val stages = flow.getValue("stages").jsonArray.map { stage -> stage.jsonArray.map { it.jsonObject.flowAgent() } }
-            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("paused"))
+            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("paused"), flow.flag("graph"))
         },
         tasks = rows("tasks").map { FlowTask(it.str("id"), it.str("flowId"), it.str("request"), it.str("status")) },
         runs = rows("runs").map { FlowRun(it.str("id"), it.str("flowId"), it.str("taskId"), it.str("agentId"), it.str("agentName"),
