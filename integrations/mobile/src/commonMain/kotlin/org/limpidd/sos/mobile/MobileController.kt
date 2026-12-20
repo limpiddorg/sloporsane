@@ -355,6 +355,10 @@ internal class MobileController(
         flowRequest("flow.submit", "flowId" to flowId, "request" to request.trim()) { onSubmitted() }
     fun pauseFlow(flowId: String, paused: Boolean) = flowRequest("flow.pause", "flowId" to flowId, "paused" to paused)
     fun readFlow(runId: String) = flowRequest("flow.read", "runId" to runId)
+    fun deleteFlowRun(runId: String) {
+        if (s.flowBusy || s.flowState.runs.none { it.id == runId && it.canDelete }) return
+        flowRequest("flow.delete", "runId" to runId)
+    }
 
     // Unlike dashboard requests, a resume is acknowledged by message.accepted.
     fun resumeFlow(run: FlowRun) = task {

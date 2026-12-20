@@ -555,6 +555,42 @@ class MobileUiTest {
     }
 
     @Test
+    fun deletingARunRequiresConfirmationAndDismissesStaleSelections() {
+        val flow = Flow("f", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build"))))
+        val run = FlowRun(id = "r", flowId = "f", taskId = "1", agentId = "a", agentName = "Build", sessionId = "s1",
+            status = "success", canDelete = true)
+        val ready = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow), runs = listOf(run)))
+        val state = mutableStateOf(ready.copy(flowOperation = "flow.list"))
+        var opened = ""
+        val activity = compose.activity
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent { SosTheme { FlowsScreen(state.value, controller, flow.id, {}) { opened = it } } }
+        }
+        val actions = compose.onNodeWithContentDescription("More actions: Build #1")
+        actions.performScrollTo().assertIsNotEnabled()
+        compose.runOnIdle { state.value = ready }
+        actions.performClick()
+        compose.onNodeWithText("Delete run").performClick()
+        compose.onNodeWithText("Delete run?").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Delete run").assertIsEnabled()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Delete run?").assertDoesNotExist()
+        compose.runOnIdle { assertEquals("", opened) }
+        actions.performClick()
+        compose.onNodeWithText("Delete run").performClick()
+        compose.runOnIdle { state.value = ready.copy(flowOperation = "flow.delete") }
+        compose.onNodeWithContentDescription("Delete run").assertIsNotEnabled()
+        compose.runOnIdle { state.value = ready.copy(flowError = "Run is in use") }
+        compose.onNodeWithText("Run is in use").assertIsDisplayed()
+        compose.runOnIdle { state.value = ready.copy(flowState = ready.flowState.copy(runs = listOf(run.copy(canDelete = false)))) }
+        compose.onNodeWithText("Delete run?").assertDoesNotExist()
+        actions.assertIsNotEnabled()
+        compose.onNodeWithText("Success").performClick()
+        compose.runOnIdle { assertEquals("s1", opened) }
+    }
+
+    @Test
     fun runNavigationAndComposerStaySeparateFromTheForkedTranscript() {
         val source = FlowRun(id = "source", taskId = "1", agentName = "Implement", sessionId = "s1", status = "success", output = "Implemented.")
         val run = FlowRun(id = "tests", taskId = "1", agentName = "Tests", sessionId = "s2", status = "running", parents = listOf(source.id), anchor = "work")

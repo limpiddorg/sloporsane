@@ -47,6 +47,7 @@ export interface FlowRun {
   output: string;
   unread: boolean;
   canResume?: boolean;
+  canDelete?: boolean;
 }
 
 export interface FlowTask { id: string; flowId: string; request: string; status: string }

@@ -83,6 +83,54 @@ class MobileControllerTest {
     }
 
     @Test
+    fun deletingARunUsesDaemonEligibilityAndKeepsTheAttachedConversation() = runTest {
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            val kept = listOf(obj("id" to "legacy"), obj("id" to "blocked", "canDelete" to false))
+            val run = obj("id" to "run", "sessionId" to "s1", "status" to "success", "canDelete" to true, "unread" to true)
+            val initial = Record(flowSnapshot + obj("runs" to kept + run))
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 1)
+            runCurrent()
+            controller.discussionVisible(false)
+            val message = connectSession(controller, wire)
+            assertTrue(assertNotNull(controller.state.value.flowRun).canDelete)
+            controller.deleteFlowRun("legacy")
+            controller.deleteFlowRun("blocked")
+            runCurrent()
+            wire.assertNoRequest()
+
+            controller.deleteFlowRun("run")
+            runCurrent()
+            val request = wire.take("flow.delete")
+            assertEquals(obj("type" to "flow.delete", "requestId" to request.str("requestId"), "runId" to "run"), request)
+            assertTrue(controller.state.value.flowBusy)
+            controller.deleteFlowRun("run")
+            runCurrent()
+            wire.assertNoRequest()
+            wire.reply(request, "request.failed", "error" to "Run is in use")
+            runCurrent()
+            assertEquals("Run is in use", controller.state.value.flowError)
+            assertEquals(initial.flowState(), controller.state.value.flowState)
+            assertFalse(controller.state.value.flowBusy)
+
+            controller.deleteFlowRun("run")
+            runCurrent()
+            val updated = Record(initial + obj("runs" to kept, "queues" to emptyList<Record>()))
+            wire.reply(wire.take("flow.delete"), "flow.state", "state" to updated, "flowRevision" to 2)
+            runCurrent()
+            val state = controller.state.value
+            assertNull(state.flowError)
+            assertEquals(updated.flowState(), state.flowState)
+            assertNull(state.flowRun)
+            assertEquals("s1", state.sessionId)
+            assertEquals(message, state.records.single())
+            controller.deleteFlowRun("run")
+            runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun watchedFlowRevisionsCoalesceAndIncompleteSnapshotsNeverReplaceState() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")

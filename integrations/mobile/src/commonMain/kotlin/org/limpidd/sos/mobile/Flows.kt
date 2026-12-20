@@ -37,6 +37,7 @@ internal data class FlowRun(
     val id: String = "", val flowId: String = "", val taskId: String = "", val agentId: String = "",
     val agentName: String = "", val sessionId: String = "", val anchor: String = "", val parents: List<String> = emptyList(),
     val status: String = "", val output: String = "", val unread: Boolean = false, val canResume: Boolean = false,
+    val canDelete: Boolean = false,
 )
 
 internal data class FlowTask(val id: String = "", val flowId: String = "", val request: String = "", val status: String = "")
@@ -67,7 +68,8 @@ internal fun Record.flowState(): FlowState {
         },
         tasks = rows("tasks").map { FlowTask(it.str("id"), it.str("flowId"), it.str("request"), it.str("status")) },
         runs = rows("runs").map { FlowRun(it.str("id"), it.str("flowId"), it.str("taskId"), it.str("agentId"), it.str("agentName"),
-            it.str("sessionId"), it.str("anchor"), it.words("parents"), it.str("status"), it.str("output"), it.flag("unread"), it.flag("canResume")) },
+            it.str("sessionId"), it.str("anchor"), it.words("parents"), it.str("status"), it.str("output"), it.flag("unread"),
+            it.flag("canResume"), it.flag("canDelete")) },
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
     )
 }

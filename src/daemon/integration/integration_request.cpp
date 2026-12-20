@@ -6,7 +6,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     if (request.type == "flow.list") {
     } else if (request.type == "flow.save") {
         request.flowDefinition = json.at("flow");
-    } else if (request.type == "flow.read") {
+    } else if (request.type == "flow.read" || request.type == "flow.delete") {
         json.at("runId").get_to(request.flowRunId);
     } else if (request.type == "flow.resume") {
         // Use the ordinary send path (including cancellation and cooldown), but
