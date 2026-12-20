@@ -37,6 +37,31 @@ class FlowRunDiscussionTest {
     }
 
     @Test
+    fun runNumbersLabelEachAgentWithoutChangingTaskOrTriggerLinks() {
+        val snapshot = obj("flows" to emptyList<Record>(), "queues" to emptyList<Record>(),
+            "tasks" to listOf(obj("id" to "9", "request" to "Deliver the fixture.")),
+            "runs" to listOf(
+                obj("id" to "a", "taskId" to "8", "agentId" to "build", "agentName" to "Build", "runNumber" to 1),
+                obj("id" to "b", "taskId" to "9", "agentId" to "build", "agentName" to "Compile", "runNumber" to 2),
+                obj("id" to "c", "taskId" to "9", "agentId" to "review", "agentName" to "Review", "runNumber" to 1,
+                    "sessionId" to "s3", "parents" to listOf("b")))).flowState()
+        val discussion = assertNotNull(state.copy(flowState = snapshot).runDiscussion(emptyList()))
+        assertEquals("Review #1", discussion.source.label)
+        assertEquals("Compile #2", discussion.inputs.single().label)
+        assertEquals("Deliver the fixture.", discussion.request)
+        val index = FlowActivityIndex(snapshot, Flow())
+        assertEquals(listOf("Compile #2", "Build #1"), index.byAgent.getValue("build").map { it.label })
+        assertEquals(listOf("c", "b"), index.byTask.getValue("9").map { it.id })
+    }
+
+    @Test
+    fun olderDaemonsKeepTaskNumbersAsRunLabels() {
+        val snapshot = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(), "queues" to emptyList<Record>(),
+            "runs" to listOf(obj("agentName" to "Build", "taskId" to "9"))).flowState()
+        assertEquals("Build #9", snapshot.runs.single().label)
+    }
+
+    @Test
     fun attachedRunUsesConsumedInputsInOrderAndInverseLinks() {
         val discussion = assertNotNull(state.runDiscussion(project(listOf(work, reply))))
         assertTrue(discussion.attached)

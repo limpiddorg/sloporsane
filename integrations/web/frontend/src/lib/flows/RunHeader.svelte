@@ -3,7 +3,7 @@
   import IconMenu from '../ui/IconMenu.svelte';
   import Button from '../Button.svelte';
   import LoadingBuoy from '../ui/LoadingBuoy.svelte';
-  import type { FlowRun } from './types';
+  import { runNumberLabel, type FlowRun } from './types';
 
   let { run, inputs, outputs, disabled, onOpen, onBack, onFork }: {
     run: FlowRun; inputs: FlowRun[]; outputs: FlowRun[]; disabled: boolean;
@@ -11,14 +11,14 @@
   } = $props();
   function items(runs: FlowRun[], group: string, icon: 'chevronLeft' | 'chevronRight') {
     return runs.map(item => ({ group, icon, disabled: !item.sessionId, onselect: () => onOpen(item),
-      label: `${item.agentName} #${item.taskId} · ${item.status}` }));
+      label: `${item.agentName} ${runNumberLabel(item)} · ${item.status}` }));
   }
   const links = $derived([...items(inputs, 'Triggered by', 'chevronLeft'), ...items(outputs, 'Triggered', 'chevronRight')]);
 </script>
 
 <header class="run-heading">
   <button class="icon-control" aria-label="Back to flow" title="Back to flow" onclick={onBack}><Icon name="chevronLeft" /></button>
-  <h1 class="session-title">{run.agentName} <span class="secondary">#{run.taskId}</span></h1>
+  <h1 class="session-title">{run.agentName} <span class="secondary">{runNumberLabel(run)}</span></h1>
   {#if run.status === 'running'}<LoadingBuoy />{/if}
   <div class="actions">
     <IconMenu label="Triggers" class="triggers" items={links} disabled={disabled || !links.length} align="end">

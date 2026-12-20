@@ -133,7 +133,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
         if (deleting != null) {
             AlertDialog(onDismissRequest = ::back, title = { Text("Delete run?") }, text = {
                 Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("${deleting.agentName} #${deleting.taskId} · ${deleting.status}")
+                    Text("${deleting.label} · ${deleting.status}")
                     Muted("This removes the run and its waiting results from the flow. The task and conversation history are kept.")
                     state.flowError?.let { Failure(it) }
                 }
@@ -191,7 +191,7 @@ private fun FlowActivity(index: FlowActivityIndex, tasks: Boolean, selected: Flo
         items(index.runs.filter { it.unread }, key = { "unread:${it.id}" }) { run ->
             TextButton(onClick = { open(run) }, modifier = Modifier.fillMaxWidth(), shape = CompactShape) {
                 UnreadBell(run.status != "success")
-                Text("${run.agentName} #${run.taskId} · ${run.status}", Modifier.weight(1f).padding(start = 8.dp))
+                Text("${run.label} · ${run.status}", Modifier.weight(1f).padding(start = 8.dp))
                 ChatIcon.Right.Draw(LocalContentColor.current)
             }
         }
@@ -241,7 +241,7 @@ private fun FlowActivity(index: FlowActivityIndex, tasks: Boolean, selected: Flo
 @Composable
 private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, open: (FlowRun) -> Unit, delete: (String) -> Unit) {
     val enabled = !busy && run.canDelete
-    val label = "${run.agentName} #${run.taskId}"
+    val label = run.label
     var menu by remember(run.id, enabled) { mutableStateOf<Boolean?>(null) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(enabled = run.sessionId.isNotEmpty()) { open(run) }.padding(vertical = 10.dp),
@@ -250,7 +250,7 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, open: (Flow
             else if (run.status != "queued") AnimatedSignal(Res.drawable.session_anchor, Sand, Modifier.size(32.dp), true)
             Column(Modifier.weight(1f)) {
                 Text(run.agentName, style = MaterialTheme.typography.titleMedium)
-                Text("#${run.taskId} $request", style = MaterialTheme.typography.bodySmall,
+                Text("${run.numberLabel} $request", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Text(run.status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelLarge,
@@ -276,7 +276,7 @@ private fun RelatedRuns(label: String, runs: List<FlowRun>, open: (FlowRun) -> U
             runs.forEach { run ->
                 TextButton(onClick = { open(run) }, enabled = run.sessionId.isNotEmpty()) {
                     if (run.status == "running") LoadingBuoy(Lagoon)
-                    Text("${run.agentName} #${run.taskId}")
+                    Text(run.label)
                     if (run.status == "failure" || run.status == "error") Text(" · ${run.status}", color = Rose)
                 }
             }
@@ -297,7 +297,7 @@ private fun WaitingResults(agent: FlowAgent, index: FlowActivityIndex, open: (Fl
             Muted("$name · ${ids.size} waiting")
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 ids.mapNotNull { index.byId[it] }.forEach { run ->
-                    TextButton(enabled = run.sessionId.isNotBlank(), onClick = { open(run) }) { Text("#${run.taskId}") }
+                    TextButton(enabled = run.sessionId.isNotBlank(), onClick = { open(run) }) { Text(run.numberLabel) }
                 }
             }
         }

@@ -526,9 +526,9 @@ class MobileUiTest {
         val source = FlowAgent(id = "a", name = "Build", instructions = "Build the app.")
         val review = FlowAgent(id = "b", name = "Review", mode = "sane", instructions = "Review the app.", rules = listOf(FlowRule("a")))
         val flow = Flow("f", "Delivery", listOf(listOf(source), listOf(review)))
-        val run = FlowRun(id = "r", flowId = "f", taskId = "1", agentId = "a", agentName = "Build", sessionId = "s1", status = "success")
+        val run = FlowRun(id = "r", flowId = "f", taskId = "9", runNumber = 1, agentId = "a", agentName = "Build", sessionId = "s1", status = "success")
         val state = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow),
-            listOf(FlowTask("1", "f", "Check the release", "running")), listOf(run), listOf(FlowQueue("f", "b", "a", listOf("r")))))
+            listOf(FlowTask("9", "f", "Check the release", "running")), listOf(run), listOf(FlowQueue("f", "b", "a", listOf("r")))))
         var opened = ""
         val activity = compose.activity
         compose.runOnIdle {
@@ -592,9 +592,11 @@ class MobileUiTest {
 
     @Test
     fun runNavigationAndComposerStaySeparateFromTheForkedTranscript() {
-        val source = FlowRun(id = "source", taskId = "1", agentName = "Implement", sessionId = "s1", status = "success", output = "Implemented.")
-        val run = FlowRun(id = "tests", taskId = "1", agentName = "Tests", sessionId = "s2", status = "running", parents = listOf(source.id), anchor = "work")
-        val task = FlowTask(id = "1", request = "Deliver the fixture.")
+        val task = FlowTask(id = "9", request = "Deliver the fixture.")
+        val source = FlowRun(id = "source", taskId = task.id, runNumber = 3, agentName = "Implement", sessionId = "s1",
+            status = "success", output = "Implemented.")
+        val run = FlowRun(id = "tests", taskId = task.id, runNumber = 2, agentName = "Tests", sessionId = "s2",
+            status = "running", parents = listOf(source.id), anchor = "work")
         val work = obj("id" to "work", "role" to "user", "metadata" to obj("mode" to "slop"),
             "content" to listOf(obj("type" to "text", "text" to task.request)))
         val state = MobileState(Endpoints(), connected = true, session = obj("id" to "s2"), agentFlows = true,
@@ -605,12 +607,14 @@ class MobileUiTest {
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
 
         val done = run.copy(status = "failure", output = "Tests failed.")
-        val next = FlowRun(id = "next", taskId = "1", agentName = "Handoff", status = "queued", parents = listOf(run.id))
+        val next = FlowRun(id = "next", taskId = task.id, runNumber = 1, agentName = "Handoff", status = "queued", parents = listOf(run.id))
         val reply = obj("id" to "answer", "role" to "assistant", "content" to listOf(obj("type" to "text",
             "text" to """{"success":false,"output":"Tests failed."}""")))
         val complete = state.copy(work = Work.IDLE, records = listOf(work, reply),
             flowState = state.flowState.copy(runs = listOf(source, done, next)))
         showDiscussion(complete)
+        compose.onNodeWithText("Tests #2").assertIsDisplayed()
+        compose.onNodeWithText("Implement #3").assertIsDisplayed()
         compose.onNodeWithText("SOS · New work").assertIsDisplayed()
         compose.onAllNodesWithContentDescription("Slop").assertCountEquals(2)
         compose.onNodeWithText("Success").assertIsDisplayed()
@@ -622,7 +626,7 @@ class MobileUiTest {
         compose.onNodeWithText("Triggered by").assertIsDisplayed()
         compose.onNodeWithText("Triggered").assertIsDisplayed()
         compose.onNodeWithText("Handoff #1 · queued").assertIsNotEnabled()
-        compose.onNodeWithText("Implement #1 · success").performClick()
+        compose.onNodeWithText("Implement #3 · success").performClick()
 
         val failed = complete.copy(flowState = complete.flowState.copy(runs = listOf(source, done.copy(canResume = true))))
         showDiscussion(failed.copy(session = obj("id" to "fork")))

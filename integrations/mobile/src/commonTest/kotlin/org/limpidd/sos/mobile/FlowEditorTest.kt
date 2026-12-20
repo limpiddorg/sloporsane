@@ -48,6 +48,17 @@ class FlowEditorTest {
     }
 
     @Test
+    fun renamingAnAgentKeepsItsIdAndReusingItsNameCreatesADistinctNode() {
+        val draft = FlowDraft(Flow(id = "delivery", name = "Delivery", stages = listOf(listOf(agent("Build")))))
+        draft.update(draft.agent.copy(name = "Compile"))
+        draft.insert()
+        draft.update(draft.agent.copy(name = "Build", instructions = "Build the app."))
+        val (renamed, added) = assertNotNull(draft.prepareSave()).stages.single()
+        assertEquals("Build", renamed.id)
+        assertTrue(added.id.isNotBlank() && added.id != renamed.id)
+    }
+
+    @Test
     fun keepsRulesWithTheirSourceAndDropsObsoleteEdgesWithoutChangingOriginal() {
         val review = FlowRule("Review", "contains", match = "approved", required = true)
         val join = agent("Join").copy(policy = "minimum", minimum = 2, rules = listOf(review, FlowRule("Tests")))

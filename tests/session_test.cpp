@@ -1192,11 +1192,13 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
         const auto run = co_await runBuildFlow(client, launch, "Create a worktree for this change");
         EXPECT_EQ(run.at("canResume"), true) << run.dump();
+        EXPECT_EQ(run.at("runNumber"), 1);
         const auto sessionId = run.at("sessionId");
         co_await client.send({{"type", "session.list"}});
         EXPECT_EQ((co_await receiveWebEvent(client)).at("sessions"), json::array());
         co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
         const auto attached = co_await receiveWebEvent(client);
+        EXPECT_EQ(attached.at("session").at("title"), "Build · #1");
         const auto& history = attached.at("messages");
         EXPECT_EQ(std::count_if(history.begin(), history.end(), [](const auto& m) { return m.at("id") == "blocked"; }), 1);
         EXPECT_EQ(history.back().at("metadata").at("flow_success"), false);
@@ -1229,6 +1231,7 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
         const auto& runs = listed.at("state").at("runs");
         EXPECT_EQ(runs.size(), 1);
         EXPECT_EQ(runs[0]["id"], run.at("id"));
+        EXPECT_EQ(runs[0]["runNumber"], run.at("runNumber"));
         EXPECT_EQ(runs[0]["anchor"], run.at("anchor"));
         EXPECT_EQ(runs[0]["status"], "success");
         EXPECT_EQ(runs[0]["output"], "Done");

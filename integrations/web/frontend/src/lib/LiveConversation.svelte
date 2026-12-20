@@ -18,7 +18,7 @@
   import { renderMarkdown, textContent } from './markdown';
   import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
   import type { Mode } from './protocol';
-  import type { FlowRun } from './flows/types';
+  import { runNumberLabel, type FlowRun } from './flows/types';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
     compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings, flowWork }: {
     flowWork?: { run: FlowRun; inputs: FlowRun[]; request: string };
@@ -202,7 +202,7 @@
                 <p class="plain-message">{flowWork.request}</p>
                 {#each flowWork.inputs as input (input.id)}
                   <div class="flow-input">
-                    <strong>{input.agentName} #{input.taskId}</strong> · <span class:failure={input.status === 'failure'}>{input.status === 'success' ? 'Success' : 'Failure'}</span>
+                    <strong>{input.agentName} {runNumberLabel(input)}</strong> · <span class:failure={input.status === 'failure'}>{input.status === 'success' ? 'Success' : 'Failure'}</span>
                     <p class="plain-message">{input.output}</p>
                   </div>
                 {/each}

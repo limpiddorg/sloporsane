@@ -9,7 +9,7 @@
   import AgentIcon from './AgentIcon.svelte';
   import FlowEditor from './FlowEditor.svelte';
   import FlowGraph from './FlowGraph.svelte';
-  import type { Flow, FlowRun, FlowState } from './types';
+  import { runNumberLabel, type Flow, type FlowRun, type FlowState } from './types';
 
   let { state: live, flowId, onRequest, onOpenRun, onSelect, onMenu, error }: {
     state: FlowState; flowId: string; error: string;
@@ -63,7 +63,8 @@
   function showTasks() { showingTasks = true; filter = ''; }
   function label(value: string) { return value.charAt(0).toUpperCase() + value.slice(1); }
   function taskLabel(id: string) { return `#${id} ${requests.get(id) ?? ''}`; }
-  function runLabel(run: FlowRun) { return `${run.agentName} · ${taskLabel(run.taskId)} · ${label(run.status)}`; }
+  function runSummary(run: FlowRun) { return `${runNumberLabel(run)} ${requests.get(run.taskId) ?? ''}`; }
+  function runLabel(run: FlowRun) { return `${run.agentName} · ${runSummary(run)} · ${label(run.status)}`; }
 
   async function send(type: string, fields: Record<string, unknown>) {
     if (busy) return false;
@@ -106,7 +107,7 @@
         {#if task || item.status === 'running' || item.status === 'queued'}{@render signal(item.status)}
         {:else if agent}<AgentIcon icon={agent.icon} color={agent.color} />{/if}
         <span class="clip">{item.agentName}</span>
-        {#if !task}<span class="secondary clip">#{item.taskId}</span>{/if}
+        <span class="secondary clip">{runNumberLabel(item)}</span>
         {#if item.status === 'failure' || item.status === 'error'}<span class="failure">{label(item.status)}</span>{/if}
       </Button>
     {:else}<span class="secondary">–</span>{/each}
@@ -142,7 +143,7 @@
           <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} onclick={() => run.sessionId ? onOpenRun(run) : send('flow.read', { runId: run.id })}>
             <span style:color={run.status === 'success' ? 'var(--color-skill)' : 'var(--color-tool)'}><Icon name="bell" /></span>
             <span class="clip">{run.agentName}</span><strong class:failure={run.status !== 'success'}>{label(run.status)}</strong>
-            <span class="clip sub">{taskLabel(run.taskId)}</span><Icon name="chevronRight" />
+            <span class="clip sub">{runSummary(run)}</span><Icon name="chevronRight" />
           </Button>
         {/each}
         <div class="views" role="group" aria-label="Flow activity">
@@ -181,7 +182,7 @@
                   <div class="fifo">
                     {#each ids as id (id)}
                       {@const run = byId.get(id)}
-                      {#if run}<Button variant="ghost" title={runLabel(run)} aria-label={runLabel(run)} disabled={!run.sessionId} onclick={() => onOpenRun(run)}>#{run.taskId}</Button>{/if}
+                      {#if run}<Button variant="ghost" title={runLabel(run)} aria-label={runLabel(run)} disabled={!run.sessionId} onclick={() => onOpenRun(run)}>{runNumberLabel(run)}</Button>{/if}
                     {/each}
                   </div>
                 </div>
@@ -198,7 +199,7 @@
                     {#if run.status === 'failure' || run.status === 'error'}<strong class="failure">{label(run.status)}</strong>
                     {:else if run.status === 'queued'}<span class="sub">Queued</span>{/if}
                   </span>
-                  <span class="clip sub">{taskLabel(run.taskId)}</span>
+                  <span class="clip sub">{runSummary(run)}</span>
                 </span>
               </Button>
               {@render related('Triggered by', run.parents.map(id => byId.get(id)).filter(item => item !== undefined))}
