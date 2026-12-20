@@ -664,6 +664,8 @@ void SessionRegistry::notifyDrained() {
 void SessionRegistry::closeExecutions() {
     expiryContext = nullptr;
     expiryTimers.clear();
+    flowTimer.reset();
+    dispatchTimerJobs = {};
     for (const auto& [key, context] : executions) context->close(true);
 }
 

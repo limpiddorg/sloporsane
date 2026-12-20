@@ -67,6 +67,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 
 @RunWith(AndroidJUnit4::class)
 class MobileUiTest {
@@ -825,6 +827,7 @@ class MobileUiTest {
         compose.onNodeWithText("Node settings").assertDoesNotExist()
         compose.onNodeWithText("Review").performClick()
         compose.onNodeWithText("When to trigger").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Add timer").assertDoesNotExist()
         compose.onNodeWithText("Same task").performClick()
         compose.onNodeWithText("Across tasks").performClick()
         compose.onNodeWithContentDescription("Verdict for Review: Failure").performScrollTo().assertIsNotEnabled()
@@ -838,6 +841,84 @@ class MobileUiTest {
             assertEquals("flow", edited?.scope)
             assertEquals(listOf(TriggerCondition("b", "failure", 2)), edited?.trigger?.children)
         }
+    }
+
+    @Test
+    fun timerDraftUsesPresetsAndValidatesCustomSecondsInNodeSettings() {
+        val build = FlowAgent(id = "a", name = "Build", instructions = "Build the app.")
+        val ship = FlowAgent(id = "b", name = "Ship", instructions = "Ship the app.", rules = listOf(FlowRule("a"))).replacePolicy()
+        val flow = Flow("f", "Delivery", listOf(listOf(build, ship)))
+        var saved: Flow? = null
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme { FlowEditor(flow, emptyList(), false, true, null, { saved = it }, {}, flowTriggers = true, flowTimers = true) }
+            }
+        }
+        compose.onNodeWithText("Ship").performClick()
+        compose.onNodeWithContentDescription("Add timer").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Timer duration: 1 min").performScrollTo().performClick()
+        compose.onNodeWithText("5 min").performClick()
+        compose.onNodeWithContentDescription("Timer duration: 5 min").performClick()
+        compose.onNodeWithText("Custom…").performClick()
+        compose.onNodeWithText("Duration in seconds").performTextReplacement("0")
+        compose.onNodeWithText("Apply").assertIsNotEnabled()
+        compose.onNodeWithText("Duration in seconds").performTextReplacement("45")
+        compose.onNodeWithText("Apply").performClick()
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithText("Ship").performClick()
+        compose.onNodeWithContentDescription("Timer duration: 45 sec").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithText("Save flow").performClick()
+        compose.runOnIdle {
+            val edited = saved!!.stages.single().last()
+            assertEquals(45, (edited.trigger!!.children.last() as TriggerTimer).durationSeconds)
+            assertEquals(ship.rules, edited.rules)
+        }
+    }
+
+    @Test
+    fun narrowDragPreviewCancelsOrMovesBothKindsOfRowsAcrossBrackets() {
+        val names = listOf("Build", "Review", "Audit")
+        val sources = names.associateWith { FlowAgent(id = it, name = it) }
+        val rules = names.map { FlowRule(it) }
+        val leaves = names.map { TriggerCondition(it, "success") }
+        val timer = TriggerTimer("delay", 300)
+        val initial = TriggerGroup("or", leaves + timer)
+        val tree = mutableStateOf(initial)
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    Column(Modifier.requiredWidth(320.dp).verticalScrollCompat()) {
+                        FlowTriggerTree(tree.value, sources, rules) { tree.value = it }
+                    }
+                }
+            }
+        }
+        fun handle(name: String) = compose.onNodeWithContentDescription("Reorder $name")
+        fun move(from: String, to: String, drop: Boolean = true) {
+            val start = handle(from).performScrollTo()
+            val delta = handle(to).fetchSemanticsNode().boundsInRoot.center - start.fetchSemanticsNode().boundsInRoot.center
+            start.performTouchInput {
+                down(center)
+                moveBy(delta / 2f)
+                moveBy(delta / 2f)
+                if (drop) up() else cancel()
+            }
+        }
+        move("Timer", "Audit", drop = false)
+        compose.runOnIdle { assertEquals(initial, tree.value) }
+        move("Timer", "Audit")
+        compose.onNodeWithContentDescription("Operator between Review and Timer: OR").performClick()
+        compose.onNodeWithText("Group both").performClick()
+        compose.onNodeWithContentDescription("Operator between Build and Review: OR").performClick()
+        compose.onNodeWithText("AND").performClick()
+        move("Audit", "Timer")
+        val nested = TriggerGroup("or", listOf(leaves[1], leaves[2], timer))
+        compose.runOnIdle { assertEquals(TriggerGroup("and", listOf(leaves[0], nested)), tree.value) }
+        val duration = compose.onNodeWithContentDescription("Timer duration: 5 min").getUnclippedBoundsInRoot()
+        assertEquals(compose.onNodeWithContentDescription("Verdict for Audit: Success").getUnclippedBoundsInRoot().left, duration.left)
+        compose.onNodeWithContentDescription("Remove timer: 5 min").performClick()
+        compose.runOnIdle { assertEquals(TriggerGroup("and", listOf(leaves[0], nested.copy(children = leaves.drop(1)))), tree.value) }
     }
 
     @Test
@@ -1003,6 +1084,29 @@ class MobileUiTest {
         compose.onNodeWithText("Jobs").assertIsDisplayed()
         compose.onNodeWithText("Review #1").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals("s2", opened) }
+    }
+
+    @Test
+    fun timerInJobsUsesTheVerdictColumnAndDoesNotTriggerOrConsumeResultsOnItsOwn() {
+        val clock = TestTimeSource()
+        val timer = TriggerTimer("delay", 300, clock.markNow() + 300.seconds)
+        val rule = TriggerCondition("a", "success", name = "Build", received = 1, satisfied = true)
+        val tree = mutableStateOf(TriggerGroup("and", listOf(rule, timer)))
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme { Box(Modifier.requiredWidth(320.dp)) { FlowTriggerTree(tree.value) } }
+            }
+        }
+        val verdict = compose.onNodeWithText("Success").getUnclippedBoundsInRoot()
+        assertEquals(verdict.left, compose.onNodeWithText("05:00").getUnclippedBoundsInRoot().left)
+        compose.onNodeWithText("5 min").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Remove timer: 5 min").assertDoesNotExist()
+        compose.runOnIdle { clock += 300.seconds }
+        compose.mainClock.advanceTimeBy(1100)
+        compose.onNodeWithText("00:00").assertIsDisplayed()
+        compose.onNodeWithText("1/1 · Satisfied").assertIsDisplayed()
+        compose.runOnIdle { tree.value = tree.value.replace(1, timer.copy(satisfied = true)) }
+        compose.onNodeWithText("00:00").assert(hasAnyAncestor(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Satisfied")))
     }
 
     @Test

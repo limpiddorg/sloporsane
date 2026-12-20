@@ -6,30 +6,48 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 private val operators = mapOf("or" to "OR", "and" to "AND")
 private val verdicts = mapOf("success" to "Success", "failure" to "Failure", "finished" to "Either")
 private val FlowTrigger.status get() = if (satisfied) "Satisfied" else "Waiting"
-private fun FlowTrigger.edge(first: Boolean): String = when (this) {
-    is TriggerCondition -> agentId
-    is TriggerGroup -> (if (first) children.first() else children.last()).edge(first)
+private fun TriggerGroup.depthOf(leaf: TriggerLeaf): Int? = children.firstNotNullOfOrNull {
+    if (it is TriggerGroup) it.depthOf(leaf)?.plus(1) else if (it == leaf) 0 else null
 }
 
 @Composable
 internal fun FlowTriggerTree(group: TriggerGroup, sources: Map<String, FlowAgent> = emptyMap(),
                              rules: List<FlowRule> = emptyList(), enabled: Boolean = true, change: ((TriggerGroup) -> Unit)? = null) {
+    fun name(node: FlowTrigger, first: Boolean): String = when (node) {
+        is TriggerCondition -> sources[node.agentId]?.label ?: node.name.ifBlank { node.agentId }
+        is TriggerTimer -> "Timer"
+        is TriggerGroup -> name(if (first) node.children.first() else node.children.last(), first)
+    }
+    val drag = remember(group, enabled) { if (change != null) TriggerDrag(group) else null }
+    val commit by rememberUpdatedState(change)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        // Leave room for the controls even when several brackets share a narrow screen.
-        val indent = minOf(12.dp, maxWidth / 3 / (group.levels() - 1).coerceAtLeast(1))
+        val indent = minOf(12.dp, maxWidth / 4 / (group.levels() - 1).coerceAtLeast(1))
+        val capture = if (drag == null || !enabled) Modifier else drag.capture(indent) { commit?.invoke(it) }
+        val preview = drag?.preview ?: group
+        val moving = drag?.moving
+        @Composable
+        fun row(leaf: TriggerLeaf, depth: Int, update: (TriggerLeaf) -> Unit) {
+            TriggerRow(leaf, name(leaf, true), (leaf as? TriggerCondition)?.let { sources[it.agentId] },
+                rules, enabled, handle = { drag?.Handle(leaf, name(leaf, true), depth, if (enabled) change else null) },
+                change = if (change == null) null else update, remove = { change?.invoke(group.relocate(leaf)) })
+        }
         @Composable
         fun level(current: TriggerGroup, depth: Int, update: (TriggerGroup) -> Unit, ungroup: (() -> Unit)? = null) {
             Column(if (ungroup == null) Modifier else Modifier.bracket(indent)) {
@@ -40,8 +58,8 @@ internal fun FlowTriggerTree(group: TriggerGroup, sources: Map<String, FlowAgent
                                 color = if (current.satisfied) Mint else MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall)
                         } else {
-                            val left = sources[current.children[index - 1].edge(false)]?.label
-                            val right = sources[child.edge(true)]?.label
+                            val left = name(current.children[index - 1], false)
+                            val right = name(child, true)
                             TriggerMenu("Operator between $left and $right", current.op, operators, enabled,
                                 select = { update(current.copy(op = it)) },
                                 groupBoth = if (current.canGroup(index - 1, depth)) ({ update(current.group(index - 1)) }) else null,
@@ -50,17 +68,30 @@ internal fun FlowTriggerTree(group: TriggerGroup, sources: Map<String, FlowAgent
                     }
                     when (child) {
                         is TriggerGroup -> level(child, depth + 1, { update(current.replace(index, it)) }, { update(current.ungroup(index)) })
-                        is TriggerCondition -> {
-                            val source = if (change == null) null else sources[child.agentId]
-                            val rule = if (change == null) null else rules.find { it.agentId == child.agentId }
-                            ConditionRow(child, source, rule, enabled,
-                                if (change == null) null else ({ update(current.replace(index, it)) }))
+                        is TriggerLeaf -> if (child != moving) {
+                            row(child, depth) { update(current.replace(index, it)) }
+                        } else {
+                            Spacer(Modifier.fillMaxWidth().height(48.dp).drawBehind {
+                                val start = Offset(0f, -2.dp.toPx())
+                                drawLine(SosColors.onSurface, start, start.copy(x = size.width), 2.dp.toPx())
+                                drawCircle(SosColors.onSurfaceVariant, 3.dp.toPx(), start)
+                            })
                         }
                     }
                 }
             }
         }
-        level(group, 0, change ?: {})
+        Box(capture.fillMaxWidth()) {
+            level(preview, 0, change ?: {})
+            if (moving != null) {
+                val depth = preview.depthOf(moving) ?: 0
+                Surface(Modifier.padding(start = indent * depth).offset { IntOffset(0, drag.top.roundToInt()) },
+                    shape = CompactShape, color = SelectedSurface, shadowElevation = 6.dp,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, SosColors.outline)) {
+                    row(moving, depth) {}
+                }
+            }
+        }
     }
 }
 
@@ -80,55 +111,74 @@ private fun Modifier.bracket(indent: Dp) = drawBehind {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ConditionRow(condition: TriggerCondition, source: FlowAgent?, rule: FlowRule?, enabled: Boolean,
-                         change: ((TriggerCondition) -> Unit)?) {
-    val agent = source ?: FlowAgent(name = condition.name.ifBlank { condition.agentId }, icon = condition.icon, color = condition.color)
-    val name = agent.label
+private fun TriggerRow(leaf: TriggerLeaf, name: String, source: FlowAgent?, rules: List<FlowRule>, enabled: Boolean,
+                       handle: @Composable () -> Unit, change: ((TriggerLeaf) -> Unit)?, remove: () -> Unit) {
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, itemVerticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).widthIn(min = 88.dp).padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FlowAgentIcon(agent)
-            Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.weight(1f).widthIn(min = if (change == null) 72.dp else 88.dp).padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            handle()
+            when (leaf) {
+                is TriggerTimer -> ChatIcon.Clock.Draw(SosColors.onSurfaceVariant)
+                is TriggerCondition -> FlowAgentIcon(source ?: FlowAgent(name = name, icon = leaf.icon, color = leaf.color))
+            }
+            Text(name, Modifier.padding(start = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
         }
         if (change == null) {
-            Muted(verdicts[condition.event] ?: condition.event, Modifier.padding(end = 8.dp))
-            Text("${condition.received}/${condition.count} · ${condition.status}", style = MaterialTheme.typography.bodySmall,
-                color = if (condition.satisfied) Mint else MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            val event = when (rule?.event) {
-                "success", "failure" -> rule.event
-                else -> condition.event
+            when (leaf) {
+                is TriggerTimer -> TimerProgress(leaf)
+                is TriggerCondition -> Row(Modifier.width(172.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Muted(verdicts[leaf.event] ?: leaf.event, Modifier.width(64.dp))
+                    Text("${leaf.received}/${leaf.count} · ${leaf.status}", Modifier.weight(1f), textAlign = TextAlign.End,
+                        style = MaterialTheme.typography.bodySmall, color = if (leaf.satisfied) Mint else SosColors.onSurfaceVariant)
+                }
             }
-            TriggerMenu("Verdict for $name", event, verdicts, enabled && rule?.event == "finished",
-                select = { change(condition.copy(event = it)) })
-            val count = condition.count.coerceAtLeast(1)
-            Row(Modifier.width(IntrinsicSize.Max), verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ change(condition.copy(event = event, count = count - 1)) },
-                    Modifier.semantics { contentDescription = "Decrease required results for $name"; stateDescription = count.toString() },
-                    enabled = enabled && count > 1) {
-                    Text("−", style = MaterialTheme.typography.titleLarge)
+        } else Row(Modifier.width(174.dp), verticalAlignment = Alignment.CenterVertically) {
+            when (leaf) {
+                is TriggerTimer -> {
+                    TimerMenu(leaf, enabled, change)
+                    Spacer(Modifier.weight(1f))
+                    DeleteButton("Remove timer: ${leaf.label}", enabled, remove)
                 }
-                Text(count.toString(), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                IconButton({ change(condition.copy(event = event, count = count + 1)) },
-                    Modifier.semantics { contentDescription = "Increase required results for $name"; stateDescription = count.toString() },
-                    enabled = enabled && count < Int.MAX_VALUE) {
-                    ChatIcon.Plus.Draw(LocalContentColor.current)
-                }
+                is TriggerCondition -> ConditionControls(leaf, name, rules.find { it.agentId == leaf.agentId }, enabled, change)
             }
         }
     }
 }
 
 @Composable
+private fun RowScope.ConditionControls(condition: TriggerCondition, name: String, rule: FlowRule?, enabled: Boolean,
+                                       change: (TriggerCondition) -> Unit) {
+    val event = when (rule?.event) {
+        "success", "failure" -> rule.event
+        else -> condition.event
+    }
+    TriggerMenu("Verdict for $name", event, verdicts, enabled && rule?.event == "finished",
+        select = { change(condition.copy(event = it)) }, inColumn = true)
+    val count = condition.count.coerceAtLeast(1)
+    IconButton({ change(condition.copy(event = event, count = count - 1)) },
+        Modifier.width(38.dp).semantics { contentDescription = "Decrease required results for $name"; stateDescription = count.toString() },
+        enabled = enabled && count > 1) {
+        Text("−", style = MaterialTheme.typography.titleLarge)
+    }
+    Text(count.toString(), Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge)
+    IconButton({ change(condition.copy(event = event, count = count + 1)) },
+        Modifier.width(38.dp).semantics { contentDescription = "Increase required results for $name"; stateDescription = count.toString() },
+        enabled = enabled && count < Int.MAX_VALUE) {
+        ChatIcon.Plus.Draw(LocalContentColor.current)
+    }
+}
+
+@Composable
 internal fun TriggerMenu(label: String, value: String, options: Map<String, String>, enabled: Boolean, select: (String) -> Unit,
-                        groupBoth: (() -> Unit)? = null, ungroup: (() -> Unit)? = null) {
+                        groupBoth: (() -> Unit)? = null, ungroup: (() -> Unit)? = null, inColumn: Boolean = false) {
     var expanded by remember(enabled) { mutableStateOf(false) }
     val current = options[value] ?: value
+    val modifier = if (inColumn) Modifier.width(76.dp) else Modifier
     Box {
-        TextButton({ expanded = true }, Modifier.semantics { contentDescription = "$label: $current" }, enabled = enabled,
+        TextButton({ expanded = true }, modifier.semantics { contentDescription = "$label: $current" }, enabled = enabled,
             colors = ButtonDefaults.textButtonColors(disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
             shape = CompactShape, contentPadding = PaddingValues(horizontal = 4.dp)) {
-            Text(current, style = MaterialTheme.typography.labelMedium)
+            Text(current, Modifier.weight(1f, fill = inColumn), style = MaterialTheme.typography.labelMedium)
             Chevron(LocalContentColor.current, if (expanded) 180f else 0f)
         }
         DropdownMenu(expanded, { expanded = false }, containerColor = WorkspaceBottom, shape = CompactShape) {

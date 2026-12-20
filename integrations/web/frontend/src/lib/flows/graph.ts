@@ -1,4 +1,4 @@
-import type { Agent, Rule, TriggerGroup, TriggerLeaf } from './types';
+import type { Agent, Rule, TriggerCondition, TriggerGroup, TriggerLeaf, TriggerTimer } from './types';
 
 export type Output = 'input' | 'success' | 'failure';
 export type Port = { source: string; event: Output };
@@ -61,7 +61,7 @@ function syncPort(group: TriggerGroup, source: string, event?: TriggerLeaf['even
     if ('children' in child) {
       syncPort(child, source, event);
       if (child.children.length < 2) group.children.splice(i, 1, ...child.children);
-    } else if (child.agentId === source) {
+    } else if ('agentId' in child && child.agentId === source) {
       if (event) child.event = event;
       else group.children.splice(i, 1);
       return;
@@ -69,9 +69,36 @@ function syncPort(group: TriggerGroup, source: string, event?: TriggerLeaf['even
   }
 }
 
+export function newTimer(): TriggerTimer {
+  return { timerId: crypto.randomUUID(), durationSeconds: 60 };
+}
+
+export function hasTimer(group: TriggerGroup): boolean {
+  return group.children.some(child => 'children' in child ? hasTimer(child) : 'timerId' in child);
+}
+
+export type TriggerSlot = { level: TriggerGroup; index: number };
+
+// Compute a preview against the original gaps. Insert before collapsing any
+// stranded groups, so moving within a pair never loses its operator.
+export function placeCondition(group: TriggerGroup, row: TriggerCondition, slot?: TriggerSlot): TriggerGroup {
+  const children: TriggerGroup['children'] = [];
+  for (const [index, child] of group.children.entries()) {
+    if (group === slot?.level && slot.index === index) children.push(row);
+    if (child === row) continue;
+    if ('children' in child) {
+      const nested = placeCondition(child, row, slot);
+      if (nested.children.length < 2) children.push(...nested.children);
+      else children.push(nested);
+    } else children.push(child);
+  }
+  if (group === slot?.level && slot.index === group.children.length) children.push(row);
+  return { op: children.length ? group.op : 'or', children };
+}
+
 const MAX_TRIGGER_LEVELS = 32;
 
-function levels(node: TriggerGroup | TriggerLeaf): number {
+export function levels(node: TriggerGroup | TriggerCondition): number {
   return 'children' in node ? 1 + node.children.reduce((max, child) => Math.max(max, levels(child)), 0) : 0;
 }
 
@@ -99,7 +126,7 @@ export function disconnect(agent: Agent, source: string) {
     if (!agent.trigger.children.length) agent.trigger.op = 'or';
   }
   const triggers = agent.rules.filter(rule => rule.event !== 'input');
-  if (!triggers.length) agent.scope = 'task';
+  if (!triggers.length && !agent.trigger?.children.length) agent.scope = 'task';
   if (triggers.length < 2) {
     agent.policy = 'any';
     for (const rule of triggers) rule.required = false;

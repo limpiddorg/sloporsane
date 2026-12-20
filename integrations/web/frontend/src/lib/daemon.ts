@@ -595,7 +595,7 @@ export class DaemonConnection {
       }
       this.settle(event);
     } else if (type === 'flow.state') {
-      this.state.flows = event.state;
+      this.state.flows = { ...event.state, receivedAt: performance.now() };
       this.state.flowRevision = event.flowRevision;
     } else if (type === 'session.listed' || type === 'sessions.changed') {
       if (event.flowRevision !== undefined && event.flowRevision !== this.state.flowRevision && this.state.info.agent_flows)

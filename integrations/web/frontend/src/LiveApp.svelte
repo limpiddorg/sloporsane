@@ -1429,7 +1429,7 @@
   </Sidebar>
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
     {#if flowId !== null && live.info.agent_flows}
-      <FlowPanel state={live.flows} {flowId} triggers={live.info.flow_triggers === true} error={error || live.error}
+      <FlowPanel state={live.flows} {flowId} triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
         onRequest={flowRequest} onOpenRun={openRun} onSelect={selectFlow} onMenu={() => sidebarOpen = !sidebarOpen} />
     {:else}
     <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>

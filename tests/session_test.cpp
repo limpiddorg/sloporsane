@@ -1215,6 +1215,85 @@ asio::awaitable<json> runBuildFlow(ConnectionSocket& client, std::string launch,
     co_return run;
 }
 
+json timedBuildFlow() {
+    auto definition = buildFlow("Check the build");
+    definition["graph"] = true;
+    auto& nodes = definition["stages"][0];
+    auto join = nodes[0];
+    join.update({{"id", "join"}, {"name", "Join"}, {"policy", "any"}});
+    join["rules"] = json::array({{{"agentId", "build"}, {"event", "success"}, {"count", 1}, {"match", ""}, {"required", false}}});
+    join["trigger"] = {{"op", "and"}, {"children", json::array({
+        {{"agentId", "build"}, {"event", "success"}, {"count", 1}}, {{"timerId", "delay"}, {"durationSeconds", 300}}})}};
+    nodes.push_back(join);
+    return definition;
+}
+
+TEST_F(SessionTest, FlowTimerRearmsAfterAFailedWriteAndCancelsTheRetryOnPause) {
+    const auto workspace = directory.string();
+    const auto sessions = directory / "sessions";
+    std::string id;
+    {
+        FlowStore store(sessions, [] { return 1000; });
+        id = store.save(workspace, timedBuildFlow());
+        store.submit(workspace, id, "Build a release");
+        const auto parent = store.ready(workspace).at(0).runId;
+        store.start(parent, "build-session");
+        store.finish(parent, true, "Package built");
+    }
+    asio::io_context io;
+    SessionRegistry registry(sessions, factory());
+    registry.startFlowTimers(io, [] {});
+    fs::rename(sessions / "flows.json", sessions / "saved");
+    fs::create_directory(sessions / "flows.json");
+    ASSERT_EQ(io.run_one_for(std::chrono::seconds(1)), 1u);
+    EXPECT_TRUE(registry.pendingExpiry());
+    EXPECT_TRUE(registry.flows().readyTimerJobs().empty());
+    EXPECT_EQ(registry.flows().list(workspace)["batches"].size(), 1u);
+    fs::remove(sessions / "flows.json");
+    fs::rename(sessions / "saved", sessions / "flows.json");
+    registry.flows().pause(workspace, id, true);
+    registry.publishFlows();
+    EXPECT_FALSE(registry.pendingExpiry());
+    io.poll();
+    EXPECT_TRUE(registry.flows().readyTimerJobs().empty());
+    registry.flows().pause(workspace, id, false);
+    EXPECT_EQ(registry.flows().readyTimerJobs().size(), 1u);
+}
+
+TEST_F(SessionTest, FlowTimerRestoresAnOverdueBatchAndDispatchesWithoutAnyClient) {
+    const auto workspace = directory.string();
+    const auto sessions = directory / "sessions";
+    std::string parent;
+    {
+        FlowStore store(sessions, [] { return 1000; });
+        const auto id = store.save(workspace, timedBuildFlow());
+        store.submit(workspace, id, "Build a release");
+        parent = store.ready(workspace).at(0).runId;
+        store.start(parent, "build-session");
+        store.finish(parent, true, "Package built");
+        EXPECT_EQ(store.nextDeadline(), 301000);
+        EXPECT_TRUE(store.ready(workspace).empty());
+    }
+    provider->respond = [](const json& input, std::size_t) {
+        EXPECT_TRUE(input.dump().contains("Package built"));
+        return reply("verdict", R"({"success":true,"output":"Report ready"})");
+    };
+    asio::io_context io;
+    SessionRegistry registry(sessions, factory());
+    Integration dispatcher(io, std::unique_ptr<MessageChannel>{}, registry, SessionTitleGenerator{});
+    registry.startFlowTimers(io, [&] { dispatcher.dispatchTimerJobs(); });
+    EXPECT_TRUE(registry.pendingExpiry());
+    io.run_for(std::chrono::seconds(5));
+    EXPECT_FALSE(registry.pendingExpiry());
+    EXPECT_FALSE(registry.hasExecutions());
+    const auto state = registry.flows().list(workspace);
+    ASSERT_EQ(state.at("runs").size(), 2u);
+    EXPECT_EQ(state.at("runs").back().at("parents"), json::array({parent}));
+    EXPECT_EQ(state.at("runs").back().at("status"), "success");
+    EXPECT_TRUE(state.at("batches").empty());
+    EXPECT_EQ(provider->inputs.size(), 1u);
+}
+
 TEST_F(SessionTest, FlowTriggerDispatchesOnlyTheConfirmedBatchThroughTheNormalSession) {
     auto definition = buildFlow("Check the build");
     definition["graph"] = true;
@@ -1236,7 +1315,9 @@ TEST_F(SessionTest, FlowTriggerDispatchesOnlyTheConfirmedBatchThroughTheNormalSe
         return reply("verdict", R"({"success":true,"output":"Report ready"})");
     };
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
-        EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("flow_triggers"));
+        const auto info = (co_await receiveEvent(client)).at("info");
+        EXPECT_TRUE(info.at("flow_triggers"));
+        EXPECT_TRUE(info.at("flow_timers"));
         co_await client.send({{"type", "integration.configure"}, {"workspace", workspace}, {"mode", "sane"}, {"kind", "web"}});
         EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "integration.configured");
         const json trigger{{"type", "flow.trigger"}, {"flowId", id}, {"agentId", "join"}, {"runIds", json::array({parent})}};

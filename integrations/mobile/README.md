@@ -59,6 +59,14 @@ condition, initially OR with a count of one. Connect both outputs to choose
 Choose **Same task** or **Across tasks**, adjust the counts, and tap the operator
 between two conditions to change that level, **Group both** or **Ungroup**.
 Existing policies stay in use unless you choose **Replace policy**.
+Drag a row by its six-dot handle to reorder conditions without changing the
+graph links. At a bracket edge, move sideways to choose whether the insertion
+line sits inside or outside the group. Swipe anywhere else to scroll.
+With `flow_timers`, tap **Add timer** (plus and clock) below the conditions.
+A timer starts at **1 min**. Choose **5 min**, **15 min**, **1 hour** or
+**Custom…** for a positive whole number of seconds. The red trash button removes
+just that timer, including inside a group. **Done** keeps the draft until you
+choose **Save flow**.
 
 Opening or switching flows selects the first **Input**. **Jobs** shows the flow's
 tasks with their associated jobs. Tap an agent to see only its jobs and waiting
@@ -69,10 +77,12 @@ The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is t
 agent's job number and `v1` is the flow version when the task was submitted.
 Editing the flow does not change it for existing jobs.
 
-Pending batches show the saved conditions and live counts, separately by flow
-version, provider and task scope. If the receiving agent has been removed,
-select an input to see its pending batches. Tap a result to open its conversation
-or **Output** to read its verdict. **Trigger now** asks for confirmation before
+Pending batches show the saved conditions, live counts and timer countdowns,
+separately by flow version, provider and task scope. Timers start with the first
+pending result. The daemon owns deadlines and launches, even when the app is
+closed. If the receiving agent has been removed, select an input to see its
+pending batches. Tap a result to open its conversation or **Output** to read
+its verdict. **Trigger now** asks for confirmation before
 sending every result in that batch, even when its conditions are incomplete.
 The resulting job is marked **Manual**. Both automatic and manual launches send
 even uncounted verdicts and reset the counters for that batch.

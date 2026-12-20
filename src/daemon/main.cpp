@@ -185,13 +185,14 @@ int main(int argc, char* argv[]) {
             signals.cancel();
         };
         if (!persistent) registry.onExecutionsDrained([&] {
-            if (!stopping) {
+            // A restored timer can complete before the launching client connects.
+            if (!stopping && (nextId != 0 || initialIdle.expiry() <= std::chrono::steady_clock::now())) {
                 std::cout << "[sosd] No integrations remain; shutting down" << std::endl;
                 stop();
             }
         });
         if (!persistent) initialIdle.async_wait([&](const asio::error_code& error) {
-            if (!error && connections.empty() && !registry.pendingExpiry()) {
+            if (!error && connections.empty() && !registry.hasExecutions() && !registry.pendingExpiry()) {
                 std::cout << "[sosd] No integration connected; shutting down" << std::endl;
                 stop();
             }
@@ -232,6 +233,12 @@ int main(int argc, char* argv[]) {
             }
         }
         registry.startExpiry(io);
+        registry.startFlowTimers(io, [&] {
+            Integration dispatcher(io, std::unique_ptr<MessageChannel>{}, registry, SessionTitleGenerator{},
+                Integration::ReasoningEffortsLoader{}, IntegrationHealthSettings{}, providers,
+                CompactionService::ProviderFactory{}, Integration::BtwProviderFactory{}, mcps);
+            dispatcher.dispatchTimerJobs();
+        });
         asio::co_spawn(io, acceptConnections(io, server, registry, connections, initialIdle, stopping, providers, mcps,
              nextId, remoteWorkspace), listenerFinished);
         if (remote) asio::co_spawn(io, acceptConnections(io, *remote, registry, connections, initialIdle, stopping,

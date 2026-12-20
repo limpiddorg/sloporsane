@@ -4,6 +4,7 @@
 #include "session.hpp"
 #include "../integration/reply_push.hpp"
 #include <asio/steady_timer.hpp>
+#include <asio/system_timer.hpp>
 #include <atomic>
 #include <map>
 #include <set>
@@ -36,6 +37,7 @@ public:
     std::shared_ptr<Session> create(SessionInfo info, const std::string& flowInstructions = {});
     FlowStore& flows();
     FlowPushSubscriptions flowPushes;
+    void startFlowTimers(asio::io_context& io, std::function<void()> dispatch);
     void publishFlows();
     std::uint64_t flowRevision() const { return flowsVersion; }
     std::shared_ptr<Session> createFork(Session& source, const std::string& anchor);
@@ -53,7 +55,8 @@ public:
     SessionInfo deleteSession(const std::string& id, bool closeImplementation = false);
     void startExpiry(asio::io_context& io, std::chrono::milliseconds grace = daemon_config::TEMPORARY_CHAT_GRACE);
     void scheduleExpiry(const SessionInfo& discussion);
-    bool pendingExpiry() const { return !expiryTimers.empty(); }
+    bool pendingExpiry() const { return !expiryTimers.empty() || flowTimer; }
+    bool hasExecutions() const { return !executions.empty(); }
     std::vector<SessionInfo> list(bool authoritative = false) const;
     asio::awaitable<std::vector<SessionInfo>> worktreeSessions(bool authoritative) const;
     std::string catalogVersion() const;
@@ -96,6 +99,9 @@ private:
         core::CancellationCheck cancelled = {}, const std::filesystem::path& launch = {}) const;
     std::filesystem::path directory;
     std::shared_ptr<FlowStore> flowStore;
+    void scheduleFlowTimer(bool retry = false);
+    std::shared_ptr<asio::system_timer> flowTimer;
+    std::function<void()> dispatchTimerJobs;
     std::uint64_t flowsVersion = 0;
     std::string catalogId;
     std::string epoch;

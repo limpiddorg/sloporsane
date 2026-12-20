@@ -9,7 +9,50 @@ FlowStore& SessionRegistry::flows() {
     return *flowStore;
 }
 
+void SessionRegistry::startFlowTimers(asio::io_context& io, std::function<void()> dispatch) {
+    expiryContext = &io;
+    dispatchTimerJobs = std::move(dispatch);
+    try {
+        dispatchTimerJobs(); // Recover jobs committed just before shutdown, without replaying running jobs.
+        scheduleFlowTimer();
+    } catch (const std::exception& error) {
+        std::cerr << "[sosd] Cannot restore flow timers: " << error.what() << '\n';
+        if (flowStore) scheduleFlowTimer(true);
+    }
+}
+
+void SessionRegistry::scheduleFlowTimer(bool retry) {
+    if (!dispatchTimerJobs) return;
+    // A failed commit leaves the batch due. Retry without spinning on its past deadline.
+    auto when = std::chrono::system_clock::now() + std::chrono::seconds(5);
+    if (!retry) {
+        const auto deadline = flows().nextDeadline();
+        if (!deadline) {
+            flowTimer.reset();
+            return;
+        }
+        when = std::chrono::system_clock::time_point(std::chrono::milliseconds(*deadline));
+    }
+    if (flowTimer && flowTimer->expiry() == when) return;
+    flowTimer = std::make_shared<asio::system_timer>(*expiryContext, when);
+    flowTimer->async_wait([this, pending = std::weak_ptr(flowTimer)](const asio::error_code& error) {
+        // Even a wake already posted to the mailbox may have been superseded by a result or pause.
+        if (error || pending.expired()) return;
+        flowTimer.reset();
+        try {
+            flows().expireTimers();
+            dispatchTimerJobs();
+            publishFlows(); // A leaf may have elapsed without satisfying the entire tree.
+        } catch (const std::exception& failure) {
+            std::cerr << "[sosd] Cannot process flow timer: " << failure.what() << '\n';
+            scheduleFlowTimer(true);
+        }
+        notifyDrained();
+    });
+}
+
 void SessionRegistry::publishFlows() {
+    scheduleFlowTimer();
     ++flowsVersion;
     for (const auto& [key, context] : executions) context->notifySessionsChanged(false);
 }
@@ -79,8 +122,17 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request) {
 }
 
 void Integration::dispatchFlows(const std::string& workspace) {
+    dispatchJobs(registry.flows().ready(workspace));
+}
+
+void Integration::dispatchTimerJobs() {
+    dispatchJobs(registry.flows().readyTimerJobs());
+}
+
+void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
     auto& store = registry.flows();
-    for (auto& launch : store.ready(workspace)) {
+    for (auto& launch : jobs) {
+        const auto& workspace = launch.workspace;
         try {
             // Use the ordinary detached mailbox, journal and permission checks. Each agent
             // gets a fresh permission manager, even when it consumes the same result.
@@ -145,7 +197,9 @@ void Integration::finishFlowTurn(std::string error) {
     flowResult.reset();
     try {
         recordFlowResult(flowWorkspace, runId, verdict, error);
-        if (!closing) dispatchFlows(flowWorkspace);
+        // A synchronous launch error creates no children. Its siblings may still be
+        // in the dispatch loop, so don't try to launch them a second time.
+        if (!closing && verdict.has_value()) dispatchFlows(flowWorkspace);
         registry.publishFlows();
     } catch (const std::exception& failure) {
         std::cerr << "[sosd] Could not record flow result: " << failure.what() << '\n';
