@@ -210,7 +210,17 @@ async def check_flow_navigation(page, project):
     flow = page.get_by_role('navigation', name='Flows').get_by_role('button', name='Browser delivery')
     await expect(flow).to_have_attribute('aria-current', 'page')
     assert (await flow.bounding_box())['height'] < 48
-    await page.get_by_role('button', name='Add task', exact=True).click()
+    entry = page.get_by_role('button', name='Input', exact=True)
+    add_task = page.get_by_role('button', name='Add task', exact=True)
+    await expect(entry).to_have_attribute('aria-pressed', 'true')
+    await expect(add_task).to_be_visible()
+    await page.get_by_role('button', name='Show Implement runs').click()
+    await expect(entry).to_have_attribute('aria-pressed', 'false')
+    await expect(add_task).to_have_count(0)
+    await entry.click()
+    await expect(entry).to_have_attribute('aria-pressed', 'true')
+    await expect(page.get_by_text('No tasks yet.', exact=True)).to_be_visible()
+    await add_task.click()
     dialog = page.get_by_role('dialog', name='Add task')
     await expect(dialog.locator('.agent-modes p')).to_have_text([
         'Implement · Slop', 'Tests · Slop', 'Review · Sane', 'Handoff · Slop'])

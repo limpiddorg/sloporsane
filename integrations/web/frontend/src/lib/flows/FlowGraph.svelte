@@ -4,8 +4,9 @@
   import AgentIcon from './AgentIcon.svelte';
   import type { Flow, FlowRun } from './types';
 
-  let { flow, selected, onSelect, onInsert, runs = [] }: {
-    flow: Flow; selected: string; onSelect: (id: string) => void; onInsert?: (stage: number) => void; runs?: FlowRun[];
+  let { flow, selected, onSelect, onInput, onInsert, runs = [] }: {
+    flow: Flow; selected: string; onSelect: (id: string) => void;
+    onInput?: () => void; onInsert?: (stage: number) => void; runs?: FlowRun[];
   } = $props();
   let diagram: HTMLDivElement;
   let width = $state(0);
@@ -38,7 +39,8 @@
     // Measure in the diagram's coordinates so scrolling never moves the arrows off their nodes.
     const buttons = diagram.querySelectorAll<HTMLButtonElement>('.node');
     let index = 0;
-    const stages = flow.stages.map(stage => stage.map(() => buttons[index++]));
+    const stages = onInput ? [[buttons[index++]]] : [];
+    for (const stage of flow.stages) stages.push(stage.map(() => buttons[index++]));
     const stacked = vertical;
     const observer = new ResizeObserver(() => {
       lines = stages.slice(1).flatMap((stage, i) => stages[i].flatMap(from => stage.map(to => arrow(from, to, stacked))));
@@ -63,6 +65,15 @@
     <svg aria-hidden="true"><g transform={vertical ? 'matrix(0 1 1 0 0 0)' : undefined}>
       {#each lines as d}<path {d} />{/each}
     </g></svg>
+    {#if onInput}
+      <div class="stage">
+        <button type="button" class="node" title="Show tasks" aria-pressed={!selected} onclick={onInput}>
+          <AgentIcon icon="list-checks" color="mist" size={vertical ? 'md' : 'lg'} />
+          <span class="name">Input</span>
+        </button>
+      </div>
+      <div class="bridge"></div>
+    {/if}
     {#each flow.stages as stage, i}
       {#if i}<div class="bridge">{#if onInsert}{@render insert(i)}{/if}</div>{/if}
       <div class="stage">
