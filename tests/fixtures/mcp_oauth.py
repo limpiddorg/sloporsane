@@ -2,8 +2,8 @@
 import base64
 import hashlib
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingTCPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
 from urllib.error import HTTPError
@@ -141,7 +141,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, {})
 
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-base = f"http://127.0.0.1:{server.server_port}"
+# HTTPServer resolves the host name at bind time, which can stall readiness on macOS.
+server = ThreadingTCPServer(("127.0.0.1", 0), Handler)
+server.daemon_threads = True
+base = f"http://127.0.0.1:{server.server_address[1]}"
 print(json.dumps({"url": base}), flush=True)
 server.serve_forever()
