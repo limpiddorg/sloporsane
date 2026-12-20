@@ -510,14 +510,17 @@ class MobileUiTest {
         compose.onNodeWithText("Success").assertDoesNotExist()
         input.performClick().assertIsSelected()
         add.assertIsEnabled()
-        compose.onNodeWithText("Runs 2").assertIsDisplayed()
+        compose.onNodeWithText("All Runs 2").assertIsDisplayed()
+        node("Runs").assertIsNotEnabled()
+        compose.onNodeWithText("Tasks 1").assertIsSelected()
         compose.onNodeWithText("Running").assertIsDisplayed()
 
         node("Review").performClick().assertIsSelected()
         compose.onNodeWithText("Queued").assertIsDisplayed()
-        node("Review").performClick()
-        input.assertIsSelected()
-        add.assertIsEnabled()
+        compose.onNodeWithText("All Runs 2").performClick().assertIsSelected()
+        node("Review").assertIsSelected()
+        input.assertIsNotSelected()
+        add.assertDoesNotExist()
         compose.onNodeWithText("Success").assertIsDisplayed()
     }
 
@@ -548,10 +551,64 @@ class MobileUiTest {
         compose.onNodeWithText("Build · Slop").assertExists()
         compose.onNodeWithText("Review · Sane").assertExists()
         compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Runs").assertIsNotEnabled()
         compose.onNodeWithText("Review").performClick()
+        compose.onNodeWithText("Runs 0").assertIsEnabled().assertIsSelected()
+        compose.onNodeWithText("Results waiting for Review").assertIsDisplayed()
+        compose.onNodeWithText("All Runs 1").performClick()
+        compose.onNodeWithText("Results waiting for Review").assertDoesNotExist()
+        compose.onNodeWithText("Tasks 1").performClick()
+        compose.onNodeWithText("Results waiting for Review").assertDoesNotExist()
+        compose.onNodeWithText("Runs 0").performClick()
         compose.onNodeWithText("Results waiting for Review").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("#1").performScrollTo().performClick()
         compose.runOnIdle { assertEquals("s1", opened) }
+    }
+
+    @Test
+    fun flowHistoryKeepsTheAgentSelectedAcrossGlobalViews() {
+        val build = FlowAgent(id = "a", name = "Build")
+        val review = FlowAgent(id = "b", name = "Review", rules = listOf(FlowRule("a")))
+        val flow = Flow("f", "Delivery", listOf(listOf(build), listOf(review)))
+        val source = FlowRun("r1", "f", "1", "a", "Build", "s1", status = "success", unread = true)
+        val child = FlowRun("r2", "f", "1", "b", "Review", "s2", status = "running", parents = listOf("r1"))
+        val state = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow),
+            listOf(FlowTask("1", "f", "Check the release", "running")), listOf(source, child)))
+        val activity = compose.activity
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent { SosTheme { Box(Modifier.requiredWidth(320.dp)) { FlowsScreen(state, controller, "f", {}) {} } } }
+        }
+        fun node(name: String) = compose.onNode(hasText(name) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
+        val all = compose.onNodeWithText("All Runs 2")
+        val runs = compose.onNodeWithText("Runs 1")
+        val tasks = compose.onNodeWithText("Tasks 1")
+        all.assertIsSelected()
+        node("Build").performClick()
+        val left = all.getUnclippedBoundsInRoot()
+        val middle = runs.assertIsSelected().getUnclippedBoundsInRoot()
+        val right = tasks.getUnclippedBoundsInRoot()
+        assertTrue(left.top == middle.top && middle.top == right.top)
+        assertTrue(left.right <= middle.left && middle.right <= right.left)
+        compose.onNodeWithText("0 running").assertIsDisplayed()
+        compose.onNodeWithText("Triggered").assertIsDisplayed()
+        compose.onNodeWithText("Review #1").assertIsEnabled()
+        all.performClick().assertIsSelected()
+        node("Build").assertIsSelected()
+        compose.onNodeWithText("1 running").assertIsDisplayed()
+        runs.performClick().assertIsSelected()
+        compose.onNodeWithText("0 running").assertIsDisplayed()
+        tasks.performClick().assertIsSelected()
+        node("Build").assertIsSelected()
+        compose.onNodeWithText("1 running").assertIsDisplayed()
+        node("Build").performClick().performClick()
+        runs.assertIsSelected()
+        compose.onNodeWithText("0 running").assertIsDisplayed()
+        node("Review").performClick().assertIsSelected()
+        compose.onNodeWithText("1 running").assertIsDisplayed()
+        compose.onNodeWithText("Build #1 · success").assertIsDisplayed()
+        compose.onNodeWithText("Triggered by").assertDoesNotExist()
+        compose.onNodeWithText("Triggered").assertDoesNotExist()
     }
 
     @Test

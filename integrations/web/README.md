@@ -134,8 +134,9 @@ state. Never enter real credentials in a fixture.
 
 ## Live workflows
 
-- **Input** is selected by default in a flow. Select an agent to filter its runs, or select **Input** to see all tasks and show **Add task** again.
-- In **Flows**, open a failed run and send a message to continue with the same agent, history and workspace. The message field is available when the flow is not paused and no downstream agent has used or queued the failure. **Fork to chat** remains independent.
+- **Input** is selected by default in a flow. Select **Input** to see all tasks and show **Add task** again.
+- Select an agent to see its **Runs** and waiting results. **All Runs** and **Tasks** show the whole flow without clearing the selection. Open a run and choose **Triggers** to see which runs triggered it and which runs it triggered.
+- Open a failed run and send a message to continue with the same agent, history and workspace. The message field is available when the flow is not paused and no downstream agent has used or queued the failure. **Fork to chat** remains independent.
 - The three dots next to **Search conversations** offer **Filter by tag** and **Select**. Pick a suggestion or enter an existing tag with Space or Enter. All active tags must match. Select rows across both lists without opening them; the count includes selections hidden by search. Use the blue tag above the list to add tags without replacing existing ones, or the red trash icon to confirm permanent deletion. If an edit fails, only unfinished conversations remain selected.
 - Pull down at the top of Pinned or Conversations and release to refresh saved sessions. Returning to the app also checks for changes. The browser keeps the list in page memory and checks its version on refresh or reconnect. A fresh page or changed catalog loads the full metadata list so search and pins still cover every conversation.
 - Pin a conversation to move it from Conversations to Pinned above it. Click its filled pin to move it back. Search filters both lists, each ordered by the most recent user message. Pinned is hidden when empty. Pins and tags are shared across clients of the same daemon. Existing browser pins are imported unless the daemon already has a pin or unpin saved. The three-dot menu offers Rename, Tags and Delete, with confirmation before deletion.
