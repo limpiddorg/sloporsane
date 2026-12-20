@@ -49,8 +49,9 @@ independently of the run filter and notification settings.
 The monitor opens on **All Runs** with **Input** selected. Only **Input** shows
 **Add task**. Tap **Input** to see tasks, or tap an agent to open its **Runs**
 and see waiting results in consumption order. The **All Runs** and **Tasks** tabs
-keep the agent selected so **Runs** returns to it. In a run, **Triggers** opens both the
-sessions that supplied its inputs and the sessions it triggered. **Fork to chat**
+keep the agent selected so **Runs** returns to it. Trigger links appear only in
+the run's session. Tap a run, then **Triggers** to open a session under
+**Triggered by** (inputs) or **Triggered** (outputs). **Fork to chat**
 starts an independent Discussion. If a failure has no downstream consumer or
 waiting trigger, open the run and send a message to resume the same agent in
 context. Unpause the flow first if needed. Flow definitions, queues and unread results

@@ -165,7 +165,6 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     }
 }
 
-// Keep links across tasks even when the user filters the list to a single agent.
 internal class FlowActivityIndex(live: FlowState, val flow: Flow) {
     val agents = flow.stages.flatten().associateBy { it.id }
     val runs = live.runs.asReversed().filter { it.flowId == flow.id }
@@ -174,11 +173,7 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow) {
     val byId = runs.associateBy { it.id }
     val byTask = runs.groupBy { it.taskId }
     val byAgent = runs.groupBy { it.agentId }
-    val children = mutableMapOf<String, MutableList<FlowRun>>()
     val queues = live.queues.filter { it.flowId == flow.id }.groupBy { it.agentId }
-    init {
-        for (run in runs) for (parent in run.parents) children.getOrPut(parent) { mutableListOf() }.add(run)
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -230,7 +225,7 @@ private fun FlowActivity(index: FlowActivityIndex, view: FlowView, agent: FlowAg
                     Text("#${task.id} ${task.request}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Muted(task.status.replaceFirstChar { it.uppercase() })
                 }
-                RelatedRuns("Runs", related, open)
+                TaskRuns(related, open)
             }
         } else {
             if (tab == FlowTab.RUNS && agent != null) item { WaitingResults(agent, index, open) }
@@ -239,7 +234,6 @@ private fun FlowActivity(index: FlowActivityIndex, view: FlowView, agent: FlowAg
                 HorizontalDivider()
                 FlowRunRow(run, index.requests[run.taskId].orEmpty(), busy, open, delete)
                 if (run.sessionId.isEmpty() && run.output.isNotBlank()) Failure(run.output)
-                RelatedRuns("Triggered", index.children[run.id].orEmpty(), open)
             }
         }
     }
@@ -275,10 +269,10 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, open: (Flow
 }
 
 @Composable
-private fun RelatedRuns(label: String, runs: List<FlowRun>, open: (FlowRun) -> Unit) {
+private fun TaskRuns(runs: List<FlowRun>, open: (FlowRun) -> Unit) {
     if (runs.isEmpty()) return
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Muted(label, Modifier.width(84.dp))
+        Muted("Runs", Modifier.width(84.dp))
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             runs.forEach { run ->
                 TextButton(onClick = { open(run) }, enabled = run.sessionId.isNotEmpty()) {

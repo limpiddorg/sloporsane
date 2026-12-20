@@ -613,10 +613,11 @@ class MobileUiTest {
         val child = FlowRun("r2", "f", "1", "b", "Review", "s2", status = "running", parents = listOf("r1"))
         val state = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow),
             listOf(FlowTask("1", "f", "Check the release", "running")), listOf(source, child)))
+        var opened = ""
         val activity = compose.activity
         compose.runOnIdle {
             val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
-            activity.setContent { SosTheme { Box(Modifier.requiredWidth(320.dp)) { FlowsScreen(state, controller, "f", {}) {} } } }
+            activity.setContent { SosTheme { Box(Modifier.requiredWidth(320.dp)) { FlowsScreen(state, controller, "f", {}) { opened = it } } } }
         }
         fun node(name: String) = compose.onNode(hasText(name) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
         val all = compose.onNodeWithText("All Runs 2")
@@ -630,16 +631,22 @@ class MobileUiTest {
         assertTrue(left.top == middle.top && middle.top == right.top)
         assertTrue(left.right <= middle.left && middle.right <= right.left)
         compose.onNodeWithText("0 running").assertIsDisplayed()
-        compose.onNodeWithText("Triggered").assertIsDisplayed()
-        compose.onNodeWithText("Review #1").assertIsEnabled()
+        compose.onNodeWithText("Triggered").assertDoesNotExist()
+        compose.onNodeWithText("Review #1").assertDoesNotExist()
+        compose.onNodeWithText("#1 Check the release").performClick()
+        compose.runOnIdle { assertEquals("s1", opened) }
         all.performClick().assertIsSelected()
         node("Build").assertIsSelected()
         compose.onNodeWithText("1 running").assertIsDisplayed()
+        compose.onNodeWithText("Triggered by").assertDoesNotExist()
+        compose.onNodeWithText("Triggered").assertDoesNotExist()
         runs.performClick().assertIsSelected()
         compose.onNodeWithText("0 running").assertIsDisplayed()
         tasks.performClick().assertIsSelected()
         node("Build").assertIsSelected()
         compose.onNodeWithText("1 running").assertIsDisplayed()
+        compose.onNodeWithText("Review #1").performClick()
+        compose.runOnIdle { assertEquals("s2", opened) }
         node("Build").performClick().performClick()
         runs.assertIsSelected()
         compose.onNodeWithText("0 running").assertIsDisplayed()
