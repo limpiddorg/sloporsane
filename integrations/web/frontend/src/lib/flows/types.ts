@@ -2,7 +2,7 @@ import type { Mode } from '../protocol';
 
 export interface Rule {
   agentId: string;
-  event: 'success' | 'failure' | 'finished' | 'contains';
+  event: 'input' | 'success' | 'failure' | 'finished' | 'contains';
   count: number;
   match: string;
   required: boolean;
@@ -10,6 +10,7 @@ export interface Rule {
 
 export interface Agent {
   id: string;
+  input?: boolean;
   name: string;
   mode: Mode;
   icon: string;

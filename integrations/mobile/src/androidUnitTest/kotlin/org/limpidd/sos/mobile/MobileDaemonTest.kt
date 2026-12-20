@@ -370,16 +370,22 @@ class MobileDaemonTest {
                 !it.flowBusy && matches(it.flowState)
             }.flowState
         }
-        val tests = FlowAgent(id = "tests", name = "Tests", instructions = "Report the test results.")
-        val review = FlowAgent(id = "review", name = "Review", mode = "sane", instructions = "Review this change.")
+        val input = FlowAgent(id = "start", name = "Input", input = true)
+        val extra = input.copy(id = "extra", name = "Extra")
+        val tests = FlowAgent(id = "tests", name = "Tests", instructions = "Report the test results.",
+            rules = listOf(FlowRule(input.id, "input"), FlowRule(extra.id, "input")))
+        val review = FlowAgent(id = "review", name = "Review", mode = "sane", instructions = "Review this change.",
+            rules = listOf(FlowRule(input.id, "input")))
         val handoff = FlowAgent(id = "handoff", name = "Handoff", mode = "sane", instructions = "Summarize both results.", notifyFailure = true,
             rules = listOf(FlowRule(tests.id, "finished"), FlowRule(review.id)))
-        controller.saveFlow(Flow(name = "Mobile fixture", stages = listOf(listOf(tests, review), listOf(handoff)), paused = true))
+        val nodes = listOf(input, extra, tests, review, handoff, FlowAgent(id = "idle", instructions = "Stay idle."))
+        controller.saveFlow(Flow(name = "Mobile fixture", stages = listOf(nodes), paused = true, graph = true))
         val flow = snapshot { it.flows.isNotEmpty() }.flows.single()
-        assertEquals(listOf(tests, review, handoff), flow.stages.flatten())
+        assertEquals(nodes, flow.stages.single())
         assertEquals("sane", controller.state.value.mode)
         controller.submitFlow(flow.id, "Exercise mobile flow")
-        snapshot { it.runs.size == 2 && it.runs.all { run -> run.status == "queued" } }
+        val queued = snapshot { it.runs.size == 2 && it.runs.all { run -> run.status == "queued" } }
+        assertEquals(setOf(tests.id, review.id), queued.runs.map { it.agentId }.toSet())
         controller.stopWatchingSessions()
         controller.pauseFlow(flow.id, false)
         // A Sane reviewer cannot write. Only the parallel Slop agent can request approval.

@@ -40,14 +40,19 @@ On a daemon advertising `agent_flows`, open **Flows** in the drawer to create,
 edit, pause or resume a flow and add tasks. Set each agent's mode in the editor:
 **Slop** (the default for new agents) can make changes subject to your permissions;
 **Sane** has read-only access. **Add task** lists the modes independently of the
-current chat. Tap an agent to edit its settings. **Add agent** creates a
-disconnected agent. Tap **Success** or **Failure**, then a highlighted input
-to toggle a connection. The graph rearranges after the second tap. A loop
+current chat. A new flow connects **Input** to **New agent**. **Add node** opens
+**Node settings** for a disconnected agent. Turn on **Input node** to create
+a task source instead. It has a single **Output**, no incoming links and no
+runs. Disconnect a node before changing its type. Tap **Output**, **Success**
+or **Failure**, then a highlighted agent input
+to toggle a connection. One output can feed several agents. Each task starts
+each agent directly connected to any input once. Keep at least one such link.
+Older flows show an input connected to their original starting agents. A loop
 starts a fresh run each time it matches, without a limit. **Pause flow** holds
 new launches. The gray buoy and running count on each agent stay visible
 independently of the run filter and notification settings.
-The monitor opens on **All Runs** with **Input** selected. Only **Input** shows
-**Add task**. Tap **Input** to see tasks, or tap an agent to open its **Runs**
+The monitor opens on **All Runs** with the first input selected. Only input
+nodes show **Add task**. Tap an input to see tasks, or tap an agent to open its **Runs**
 and see waiting results in consumption order. The **All Runs** and **Tasks** tabs
 keep the agent selected so **Runs** returns to it. Trigger links appear only in
 the run's session. Tap a run, then **Triggers** to open a session under
