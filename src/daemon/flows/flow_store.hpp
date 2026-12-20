@@ -25,11 +25,13 @@ public:
     explicit FlowStore(std::filesystem::path sessionsDirectory);
     ~FlowStore();
     nlohmann::json list(const std::string& workspace) const;
+    bool ownsSession(const std::string& sessionId) const;
     std::string save(const std::string& workspace, const nlohmann::json& flow);
     std::string submit(const std::string& workspace, const std::string& flowId,
         const std::string& request, const ProviderSelection& selection = {});
     void pause(const std::string& workspace, const std::string& flowId, bool paused);
     void read(const std::string& workspace, const std::string& runId);
+    void deleteRun(const std::string& workspace, const std::string& runId);
 
     // Persist the session binding before starting any tools. Only queued runs are dispatchable.
     std::vector<FlowLaunch> ready(const std::string& workspace) const;

@@ -127,7 +127,7 @@ internal fun SubsessionDrawer(mode: String, group: SubsessionGroup, read: (Pair<
     }
     TimelineHeader(mode, active, expanded, color, { group.expanded.forEach { it.value = !expanded } }) {
         Muted("Subsessions")
-        if (active) LoadingBuoy(Lagoon)
+        if (active) LoadingBuoy(color)
         val count = if (group.roots.size == 1) "1 subsession" else "${group.roots.size} subsessions"
         Muted("• $count • ${metrics(summary)}")
     }
@@ -156,7 +156,7 @@ private fun SubsessionRows(group: SubsessionGroup, items: List<Record>, depth: I
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(item.str("name"), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall)
-                        if (item.flag("running")) LoadingBuoy(Lagoon)
+                        if (item.flag("running")) LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Muted(metrics(item))
                 }
@@ -237,7 +237,7 @@ internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<Strin
             Text(item.str("name"), Modifier.padding(horizontal = 16.dp), maxLines = 1,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
         }
-        if (running) LoadingBuoy(Lagoon, Modifier.align(Alignment.BottomEnd)
+        if (running) LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.align(Alignment.BottomEnd)
             .padding(end = 16.dp, bottom = 24.dp).size(42.dp, 32.dp).semantics { contentDescription = "Subsession running" })
     }
 }

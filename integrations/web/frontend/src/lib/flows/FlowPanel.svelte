@@ -4,6 +4,7 @@
   import ModeGlyph from '../ModeGlyph.svelte';
   import Notice from '../Notice.svelte';
   import Icon from '../ui/Icon.svelte';
+  import IconMenu from '../ui/IconMenu.svelte';
   import LoadingBuoy from '../ui/LoadingBuoy.svelte';
   import AgentIcon from './AgentIcon.svelte';
   import FlowEditor from './FlowEditor.svelte';
@@ -18,6 +19,7 @@
 
   let editing = $state(false), adding = $state(false), showingTasks = $state(false);
   let filter = $state(''), request = $state(''), busy = $state(false);
+  let deleteId = $state('');
   const flow = $derived(live.flows.find(item => item.id === flowId));
   const agents = $derived(new Map(flow?.stages.flat().map(agent => [agent.id, agent])));
   const selected = $derived(agents.get(filter));
@@ -39,6 +41,7 @@
   });
   const requests = $derived(new Map(tasks.map(task => [task.id, task.request])));
   const byId = $derived(new Map(runs.map(run => [run.id, run])));
+  const deleting = $derived(byId.get(deleteId));
   const links = $derived.by(() => {
     const children = new Map<string, FlowRun[]>(), byTask = new Map<string, FlowRun[]>();
     function add(index: Map<string, FlowRun[]>, id: string, run: FlowRun) {
@@ -53,9 +56,11 @@
     return { children, byTask };
   });
 
-  $effect.pre(() => { flowId; editing = adding = showingTasks = false; filter = request = ''; });
+  $effect.pre(() => { flowId; editing = adding = showingTasks = false; filter = request = deleteId = ''; });
+  $effect.pre(() => { if (deleteId && !deleting?.canDelete) deleteId = ''; });
 
   function showRuns(agentId = '') { showingTasks = false; filter = agentId; }
+  function showTasks() { showingTasks = true; filter = ''; }
   function label(value: string) { return value.charAt(0).toUpperCase() + value.slice(1); }
   function taskLabel(id: string) { return `#${id} ${requests.get(id) ?? ''}`; }
   function runSummary(run: FlowRun) { return `${runNumberLabel(run)} ${requests.get(run.taskId) ?? ''}`; }
@@ -111,7 +116,7 @@
 
 {#key flowId}
   <section class="flow-panel" aria-label="Flow">
-    {#if error && !adding}<Notice title={error} tone="error" />{/if}
+    {#if error && !adding && !deleting}<Notice title={error} tone="error" />{/if}
     {#if !flowId || (flow && editing)}
       <FlowEditor flow={flow ?? null} agentId={selected?.id} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
     {:else if flow}
@@ -128,10 +133,12 @@
           <Icon name={flow.paused ? 'play' : 'pause'} />
         </Button>
         <Button disabled={busy} onclick={() => editing = true}><Icon name="pencil" size="sm" />Edit flow</Button>
-        <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
+        {#if !selected}
+          <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
+        {/if}
       </header>
       <div class="activity">
-        <FlowGraph {flow} {runs} selected={selected?.id ?? ''} onSelect={id => showRuns(id === selected?.id ? '' : id)} />
+        <FlowGraph {flow} {runs} selected={selected?.id ?? ''} onInput={showTasks} onSelect={id => showRuns(id === selected?.id ? '' : id)} />
         {#each alerts as run (run.id)}
           <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} onclick={() => run.sessionId ? onOpenRun(run) : send('flow.read', { runId: run.id })}>
             <span style:color={run.status === 'success' ? 'var(--color-skill)' : 'var(--color-tool)'}><Icon name="bell" /></span>
@@ -141,7 +148,7 @@
         {/each}
         <div class="views" role="group" aria-label="Flow activity">
           <Button variant="ghost" aria-pressed={!showingTasks} onclick={() => showRuns()}>Runs <span class="sub">{visible.length}</span></Button>
-          <Button variant="ghost" aria-pressed={showingTasks} onclick={() => { filter = ''; showingTasks = true; }}>Tasks <span class="sub">{tasks.length}</span></Button>
+          <Button variant="ghost" aria-pressed={showingTasks} onclick={showTasks}>Tasks <span class="sub">{tasks.length}</span></Button>
           {#if selected}
             <Button class="filter" variant="ghost" aria-label="Show all runs" onclick={() => showRuns()}><span class="clip">{selected.name}</span><Icon name="close" size="xs" /></Button>
           {/if}
@@ -197,12 +204,29 @@
               </Button>
               {@render related('Triggered by', run.parents.map(id => byId.get(id)).filter(item => item !== undefined))}
               {@render related('Triggered', links.children.get(run.id) ?? [])}
+              <div class="run-actions">
+                <IconMenu class="more-run" label={`More actions: ${runLabel(run)}`} title="Run actions" align="end"
+                  disabled={busy || !run.canDelete} items={[
+                    { label: 'Delete run', icon: 'trash', danger: true, onselect: () => deleteId = run.id },
+                  ]}><Icon name="more" /></IconMenu>
+              </div>
             </div>
             {#if !run.sessionId && run.output}<Notice tone="error" title={run.output} />{/if}
           {:else}<p class="empty-list">No runs yet.</p>{/each}
         {/if}
       </div>
-      {#if adding}
+      {#if deleting?.canDelete}
+        <FeatureDialog title="Delete run?" {busy} showClose={false} onclose={() => deleteId = ''}>
+          <p>{runLabel(deleting)}</p>
+          <p class="secondary">This removes the run and its waiting results from the flow. The task and conversation history are kept.</p>
+          {#if error}<Notice title={error} tone="error" />{/if}
+          {#snippet actions()}
+            <Button disabled={busy} onclick={() => deleteId = ''}>Cancel</Button>
+            <button type="button" class="icon-control trash" aria-label="Delete run" title="Delete run" disabled={busy}
+              onclick={() => send('flow.delete', { runId: deleteId })}><Icon name="trash" /></button>
+          {/snippet}
+        </FeatureDialog>
+      {:else if adding}
         <FeatureDialog title="Add task" {busy} onclose={() => { adding = false; request = ''; }}>
           <form id="flow-task" onsubmit={event => { event.preventDefault(); void submit(); }}>
             <label>What needs to be done?<textarea bind:value={request} disabled={busy} rows="4" required></textarea></label>
@@ -243,7 +267,9 @@
   .views :global([aria-pressed='true']) { background: var(--color-selected); }
   .views :global(.filter) { min-width: 0; }
   .count { margin-left: auto; flex: none; }
-  .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1.25fr) repeat(2, minmax(0, 1fr)); gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
+  .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1.25fr) repeat(2, minmax(0, 1fr)) var(--control-height); gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
+  .trash { color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
+  .trash:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
   .row.tasks { grid-template-columns: minmax(0, 1fr) minmax(0, .4fr) minmax(0, 1.25fr); }
   .heading { padding-block: var(--space-3); }
   .heading span:first-child { padding-left: var(--space-3); }
@@ -267,9 +293,9 @@
     h1 { font-size: var(--text-conversation); }
     header :global(.control), .views :global(.control) { padding-inline: var(--space-2); gap: var(--space-2); }
     .activity { margin-top: var(--space-2); padding-inline: var(--space-4); }
-    .row, .row.tasks { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-block: var(--space-3); }
-    .row.tasks { grid-template-columns: minmax(0, 1fr) auto; }
-    .row.tasks .related, .fifo { grid-column: 1 / -1; }
+    .row, .row.tasks { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); padding-block: var(--space-3); }
+    .run-actions { grid-area: 1 / 2; }
+    .related, .fifo { grid-column: 1 / -1; }
     .heading, .related.empty { display: none; }
     .related { padding-left: var(--space-3); }
     .relation { display: block; min-width: 4.75rem; }

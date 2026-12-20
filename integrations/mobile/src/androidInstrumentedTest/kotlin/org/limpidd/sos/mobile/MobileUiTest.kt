@@ -21,6 +21,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
@@ -479,6 +480,48 @@ class MobileUiTest {
     }
 
     @Test
+    fun flowInputClearsTheAgentFilterAndControlsTaskCreation() {
+        val build = FlowAgent(id = "a", name = "Build")
+        val review = FlowAgent(id = "b", name = "Review")
+        val flow = Flow("f", "Delivery", listOf(listOf(build, review)))
+        val run = FlowRun(id = "r", flowId = "f", taskId = "1", agentId = "a", agentName = "Build", status = "success")
+        val queued = run.copy(id = "q", agentId = "b", agentName = "Review", status = "queued")
+        val state = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow),
+            listOf(FlowTask("1", "f", "Check the release", "running")), listOf(run, queued)))
+        val activity = compose.activity
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent { SosTheme { FlowsScreen(state, controller, flow.id, {}) {} } }
+        }
+        fun node(name: String) = compose.onNode(hasText(name) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
+        val input = node("Input")
+        val add = compose.onNodeWithText("Add task")
+        val inputBounds = input.assertIsSelected().getUnclippedBoundsInRoot()
+        for (agent in listOf(build, review)) {
+            assertTrue(inputBounds.bottom < node(agent.name).getUnclippedBoundsInRoot().top)
+        }
+        add.assertIsEnabled()
+        compose.onNodeWithText("Success").assertIsDisplayed()
+
+        node("Review").performClick().assertIsSelected()
+        input.assertIsNotSelected()
+        add.assertDoesNotExist()
+        compose.onNodeWithText("Runs 1").assertIsDisplayed()
+        compose.onNodeWithText("Success").assertDoesNotExist()
+        input.performClick().assertIsSelected()
+        add.assertIsEnabled()
+        compose.onNodeWithText("Runs 2").assertIsDisplayed()
+        compose.onNodeWithText("Running").assertIsDisplayed()
+
+        node("Review").performClick().assertIsSelected()
+        compose.onNodeWithText("Queued").assertIsDisplayed()
+        node("Review").performClick()
+        input.assertIsSelected()
+        add.assertIsEnabled()
+        compose.onNodeWithText("Success").assertIsDisplayed()
+    }
+
+    @Test
     fun flowMonitorOpensTheEditorAndNavigatesToTheSelectedSession() {
         val source = FlowAgent(id = "a", name = "Build", instructions = "Build the app.")
         val review = FlowAgent(id = "b", name = "Review", mode = "sane", instructions = "Review the app.", rules = listOf(FlowRule("a")))
@@ -494,6 +537,7 @@ class MobileUiTest {
         }
         compose.onNodeWithText("Delivery").performClick()
         compose.onNodeWithText("Edit flow").performClick()
+        compose.onNodeWithText("Input").assertDoesNotExist()
         compose.onNodeWithText("Save flow").assertIsEnabled()
         compose.onNodeWithText("Slop").performScrollTo().assertIsSelected()
         compose.onNodeWithText("Sane").performClick().assertIsSelected()
@@ -507,6 +551,42 @@ class MobileUiTest {
         compose.onNodeWithText("Review").performClick()
         compose.onNodeWithText("Results waiting for Review").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("#1").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("s1", opened) }
+    }
+
+    @Test
+    fun deletingARunRequiresConfirmationAndDismissesStaleSelections() {
+        val flow = Flow("f", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build"))))
+        val run = FlowRun(id = "r", flowId = "f", taskId = "1", agentId = "a", agentName = "Build", sessionId = "s1",
+            status = "success", canDelete = true)
+        val ready = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow), runs = listOf(run)))
+        val state = mutableStateOf(ready.copy(flowOperation = "flow.list"))
+        var opened = ""
+        val activity = compose.activity
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent { SosTheme { FlowsScreen(state.value, controller, flow.id, {}) { opened = it } } }
+        }
+        val actions = compose.onNodeWithContentDescription("More actions: Build #1")
+        actions.performScrollTo().assertIsNotEnabled()
+        compose.runOnIdle { state.value = ready }
+        actions.performClick()
+        compose.onNodeWithText("Delete run").performClick()
+        compose.onNodeWithText("Delete run?").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Delete run").assertIsEnabled()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Delete run?").assertDoesNotExist()
+        compose.runOnIdle { assertEquals("", opened) }
+        actions.performClick()
+        compose.onNodeWithText("Delete run").performClick()
+        compose.runOnIdle { state.value = ready.copy(flowOperation = "flow.delete") }
+        compose.onNodeWithContentDescription("Delete run").assertIsNotEnabled()
+        compose.runOnIdle { state.value = ready.copy(flowError = "Run is in use") }
+        compose.onNodeWithText("Run is in use").assertIsDisplayed()
+        compose.runOnIdle { state.value = ready.copy(flowState = ready.flowState.copy(runs = listOf(run.copy(canDelete = false)))) }
+        compose.onNodeWithText("Delete run?").assertDoesNotExist()
+        actions.assertIsNotEnabled()
+        compose.onNodeWithText("Success").performClick()
         compose.runOnIdle { assertEquals("s1", opened) }
     }
 

@@ -194,11 +194,11 @@ internal fun conversationSignal(waitingFor: String, working: Boolean, unseen: Bo
     }
 
 @Composable
-private fun SignalSlot(signal: ConversationSignal?, expiry: TimeMark?, active: Boolean) {
+private fun SignalSlot(signal: ConversationSignal?, expiry: TimeMark?, active: Boolean, titleColor: Color) {
     @Composable fun icon(shown: ConversationSignal?, deadline: TimeMark?) {
         Box(Modifier.size(if (shown == null) 12.dp else 48.dp, 36.dp), contentAlignment = Alignment.Center) {
             when (shown) {
-                ConversationSignal.Working -> LoadingBuoy(Lagoon, active = active)
+                ConversationSignal.Working -> LoadingBuoy(titleColor, active = active)
                 ConversationSignal.Finished -> AnimatedSignal(Res.drawable.session_anchor, Sand, Modifier.size(32.dp), active)
                 ConversationSignal.Sail -> AnimatedSignal(Res.drawable.session_sail, MaterialTheme.colorScheme.onSurfaceVariant,
                     Modifier.size(36.dp), active, deadline)
@@ -244,6 +244,8 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
         signal?.description).joinToString(" · ")
     val canOpen = !saving && (!elsewhere || shared)
     val canEdit = !saving && !elsewhere
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val titleColor = if (elsewhere) secondary else MaterialTheme.colorScheme.onSurface
     if (checked != null) {
         Surface(shape = CompactShape, color = if (checked) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f) else Color.Transparent) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -253,25 +255,24 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
                 Checkbox(checked, onCheckedChange = null, enabled = !saving && (checked || !elsewhere),
                     colors = CheckboxDefaults.colors(checkedColor = Color.White, checkmarkColor = Ink))
                 Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
-                    color = if (elsewhere) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+                    color = titleColor)
             }
         }
         return
     }
     // Don't create an animated popup for every row when scrolling. Keep it through dismissal.
     var menu by remember(item.str("id"), canEdit) { mutableStateOf<Boolean?>(null) }
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(shape = CompactShape, color = if (current) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f) else Color.Transparent) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
             selected = current
             if (status.isNotEmpty()) stateDescription = status
         }
             .clickable(enabled = canOpen, onClick = open), verticalAlignment = Alignment.CenterVertically) {
-            SignalSlot(signal, expiry, animate)
+            SignalSlot(signal, expiry, animate, titleColor)
             if (temporary) ChatIcon.TemporaryChat.Draw(secondary, Modifier.padding(end = 6.dp).size(16.dp))
             Text(title, Modifier.weight(1f),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
-                color = if (elsewhere) secondary else MaterialTheme.colorScheme.onSurface)
+                color = titleColor)
             IconToggleButton(pinned, { togglePin?.invoke() }, Modifier.semantics {
                 contentDescription = when {
                     togglePin == null -> "Update the daemon to pin conversations"

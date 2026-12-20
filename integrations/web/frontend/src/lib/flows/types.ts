@@ -48,6 +48,7 @@ export interface FlowRun {
   output: string;
   unread: boolean;
   canResume?: boolean;
+  canDelete?: boolean;
 }
 
 export function runNumberLabel(run: FlowRun) {

@@ -624,6 +624,7 @@ changes the flow's launch workspace or moves other agents.
 | `flow.submit` | `flowId`, `request` (nonempty text) |
 | `flow.pause` | `flowId`, `paused` (hold new launches, not already accepted turns) |
 | `flow.read` | `runId` (acknowledge a result notification) |
+| `flow.delete` | `runId` (remove a finished run from the flow) |
 | `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
 
 `flow.resume` uses the ordinary turn acknowledgement (`message.accepted`) and
@@ -636,15 +637,26 @@ parents, history, workspace, role, mode and model. The follow-up is literal user
 text. A new verdict replaces the previous output and routes normally; prior
 messages remain in history. Forks, successes and technical errors cannot resume.
 
+`flow.delete` is available only when the daemon reports `canDelete: true`.
+Clients treat an absent flag as false. The daemon rechecks the launch workspace
+and requires `success`, `failure` or `error` with no queued child still needing
+the output. Deletion removes just that run, its notification, visible links and
+pending trigger contributions. It never cancels work, deletes conversations or
+other runs, reopens consumed results for resume, or repeats a same-task join.
+The task remains; its status reflects the remaining runs, or `no runs` if empty.
+
 Other replies are `flow.state` with the request ID, `flowId`, `flowRevision` and
 `state: {flows, tasks, runs, queues}`. For large replies, `flow.chunk` frames
 carry the state JSON as `data` with consecutive zero-based `partIndex` values
 and the same request ID; the final `flow.state` supplies `parts` instead of
 `state`. Assemble all parts before publishing. `sessions.changed` carries the revision
 so watching clients can refresh with `flow.list`. Run IDs are independent of
-session IDs. A run's `parents` are the IDs of exactly the runs consumed at
+session IDs. A run's `parents` are the IDs of the non-deleted runs consumed at
 launch; the inverse links give its children. The `sessionId` becomes available
-when the daemon binds the run to its own session. Use `session.attach` as usual.
+when the daemon binds the run to its own session. Open the run from its flow
+using `session.attach` as usual. Run sessions, including completed runs, are
+omitted from `session.listed` and `sessions.changed` catalogs across workspaces.
+Independent forks remain ordinary conversations in those catalogs.
 `anchor` is the recorded user message ID, also preserved in independent forks.
 
 Each run has a positive integer `runNumber` for display as `#N`. Numbering starts
@@ -676,7 +688,14 @@ The system context contains the role and result contract. The initial user
 message contains the human task. Only the model input includes each actual
 parent's verdict and untrusted output; AI Check uses the human task alone.
 The last model reply must be a JSON object with boolean `success` and nonblank
-string `output`. Invalid replies, cancellations and execution errors do not
+string `output`. The first valid tool-free verdict ends the flow turn, stopping
+outstanding subsessions and local background commands before routing the result.
+Progress replies without a verdict can still wait for pending work. Live and
+historical assistant messages expose `output` as the text and the boolean
+`metadata.flow_success` immediately, independently of `flow.state` refreshes.
+The provider envelope stays intact in the journal for replay. Older messages
+without the marker retain their original format.
+Invalid replies, cancellations and execution errors do not
 match even `finished`. State and outstanding queues are stored by the daemon
 in private `flows.json` beside the session directories. On restart interrupted
 runs become errors rather than replaying tools. A `session.fork` from the

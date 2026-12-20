@@ -312,10 +312,10 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
             }
         }
         else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val result = flow?.takeIf { it.resultKey == row.key }?.source
+            val result = flow?.results?.get(row.key)
             if (result != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 ModeGlyph(row.mode)
-                FlowVerdict(result, result.agentName)
+                FlowVerdict(result.status, flow.source.agentName)
             } else if (record["implementation_plan"] is JsonObject) Muted("Implementation plan")
             else MessageAuthor("Assistant", row.mode)
             Markdown(result?.output ?: row.text, markdown, openFile.takeIf { record.str("role") == "assistant" })
