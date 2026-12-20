@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 #include <unordered_set>
@@ -74,8 +75,10 @@ struct Flow {
     std::string id, name;
     std::vector<Stage> stages;
     bool paused;
+    bool graph = false;
     bool operator==(const Flow&) const = default;
 
+    auto agents() const { return std::views::join(stages); }
     const Agent* find(const std::string& agentId) const {
         for (const auto& stage : stages) {
             auto it = std::ranges::find(stage, agentId, &Agent::id);
@@ -89,38 +92,87 @@ struct Flow {
         throw std::runtime_error("Missing agent in flow revision");
     }
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Flow, id, name, stages, paused)
+void to_json(json& target, const Flow& flow) {
+    target = {{"id", flow.id}, {"name", flow.name}, {"stages", flow.stages}, {"paused", flow.paused}};
+    if (flow.graph) target["graph"] = true;
+}
+void from_json(const json& source, Flow& flow) {
+    source.at("id").get_to(flow.id);
+    source.at("name").get_to(flow.name);
+    source.at("stages").get_to(flow.stages);
+    source.at("paused").get_to(flow.paused);
+    flow.graph = source.value("graph", false);
+}
 
 void validate(const Flow& flow) {
     if (blank(flow.name) || flow.stages.empty()) throw std::invalid_argument("A flow needs a name and a stage");
-    std::set<std::string> ids;
+    struct Source { const Agent* agent; std::size_t stage; };
+    std::map<std::string, Source> sources;
     for (std::size_t i = 0; i < flow.stages.size(); ++i) {
         if (flow.stages[i].empty()) throw std::invalid_argument("A stage needs at least one agent");
         for (const auto& agent : flow.stages[i]) {
-            if (blank(agent.name) || blank(agent.id) || !ids.insert(agent.id).second)
+            if (blank(agent.name) || blank(agent.id) || !sources.emplace(agent.id, Source{&agent, i}).second)
                 throw std::invalid_argument("Each agent needs a name and a unique ID");
             if (blank(agent.instructions) || blank(agent.criterion) || blank(agent.onSuccess) || blank(agent.onFailure))
                 throw std::invalid_argument("Each agent needs instructions, a success criterion and both output descriptions");
             if (agent.scope == Scope::INVALID || agent.policy == Policy::INVALID)
                 throw std::invalid_argument("Unknown flow scope or policy");
-            if (i == 0 && !agent.rules.empty()) throw std::invalid_argument("First-stage agents cannot have triggers");
-            if (i == 0) continue;
-            if (agent.rules.empty() || (agent.policy == Policy::MINIMUM && agent.minimum.value > agent.rules.size()))
-                throw std::invalid_argument("The agent needs enough triggers for its policy");
-            std::set<std::string> sources;
-            const auto& previous = flow.stages[i - 1];
-            for (const auto& rule : agent.rules) {
-                const auto source = std::ranges::find(previous, rule.agentId, &Agent::id);
-                if (!sources.insert(rule.agentId).second || source == previous.end())
-                    throw std::invalid_argument("Triggers must name distinct agents in the preceding stage");
-                if (agent.scope == Scope::TASK && rule.count.value > 1 && (i == 1 || source->scope == Scope::TASK))
-                    throw std::invalid_argument("Use Across tasks to collect multiple results from this agent");
-                if (rule.event == Event::INVALID || (rule.event == Event::CONTAINS && blank(rule.match)) ||
-                        (rule.required && agent.policy != Policy::MINIMUM))
-                    throw std::invalid_argument("Invalid agent trigger");
-            }
         }
     }
+    for (const auto& agent : flow.agents()) {
+        const auto stage = sources.at(agent.id).stage;
+        if (!flow.graph && stage == 0 && !agent.rules.empty())
+            throw std::invalid_argument("First-stage agents cannot have triggers");
+        if (agent.rules.empty() && (flow.graph || stage == 0)) continue;
+        if (agent.rules.empty() || (agent.policy == Policy::MINIMUM && agent.minimum.value > agent.rules.size()))
+            throw std::invalid_argument("The agent needs enough triggers for its policy");
+        std::set<std::string> seen;
+        for (const auto& rule : agent.rules) {
+            const auto source = sources.find(rule.agentId);
+            if (source == sources.end() || !seen.insert(rule.agentId).second)
+                throw std::invalid_argument("Triggers must name distinct agents in the flow");
+            if (!flow.graph && source->second.stage + 1 != stage)
+                throw std::invalid_argument("Triggers must name agents in the preceding stage");
+            const auto& parent = *source->second.agent;
+            if (agent.scope == Scope::TASK && rule.count.value > 1 &&
+                    (parent.rules.empty() || (!flow.graph && parent.scope == Scope::TASK)))
+                throw std::invalid_argument("Use Across tasks to collect multiple results from this agent");
+            if (rule.event == Event::INVALID || (rule.event == Event::CONTAINS && blank(rule.match)) ||
+                    (rule.required && agent.policy != Policy::MINIMUM))
+                throw std::invalid_argument("Invalid agent trigger");
+        }
+    }
+}
+
+std::set<const Agent*> graphStarts(const Flow& flow) {
+    std::map<std::string, std::vector<const Agent*>> targets;
+    for (const auto& agent : flow.agents())
+        for (const auto& rule : agent.rules) targets[rule.agentId].push_back(&agent);
+
+    std::set<const Agent*> reached;
+    auto visit = [&](const Agent* root) {
+        if (!reached.insert(root).second) return false;
+        std::vector<const Agent*> stack{root};
+        while (!stack.empty()) {
+            const auto* node = stack.back();
+            stack.pop_back();
+            for (const auto* child : targets[node->id])
+                if (reached.insert(child).second) stack.push_back(child);
+        }
+        return true;
+    };
+
+    // The first node of each source component is always a candidate, even in a
+    // cycle. Downstream candidates can only be reached from later candidates,
+    // so visiting in reverse removes them without depending on storage order.
+    std::vector<const Agent*> candidates;
+    for (const auto& agent : flow.agents())
+        if (visit(&agent)) candidates.push_back(&agent);
+    reached.clear();
+    std::set<const Agent*> starts;
+    for (const auto* agent : std::views::reverse(candidates))
+        if (visit(agent)) starts.insert(agent);
+    return starts;
 }
 
 struct Task {
@@ -243,24 +295,37 @@ std::vector<std::size_t> Record::takeBatch(const Agent& agent, std::size_t taskI
     return parents;
 }
 
-std::string stageNames(const Stage& stage) {
+std::string agentNames(auto&& agents) {
     std::string names;
-    for (const auto& agent : stage) {
+    for (const auto& agent : agents) {
         if (!names.empty()) names += ", ";
         names += agent.name;
     }
-    return names;
+    return names.empty() ? "none" : names;
+}
+
+std::string connections(const Flow& flow, const Agent& agent) {
+    if (flow.graph) {
+        auto inputs = flow.agents() | std::views::filter([&](const Agent& source) {
+            return std::ranges::contains(agent.rules, source.id, &Rule::agentId);
+        });
+        auto outputs = flow.agents() | std::views::filter([&](const Agent& receiver) {
+            return std::ranges::contains(receiver.rules, agent.id, &Rule::agentId);
+        });
+        return "the graph.\nPossible triggers: " + agentNames(inputs) + "\nPossible recipients: " + agentNames(outputs);
+    }
+    const auto index = flow.stageOf(agent.id);
+    return "the stages.\nPrevious stage: " + (index ? agentNames(flow.stages[index - 1]) : "none") +
+        "\nCurrent stage: " + agentNames(flow.stages[index]) +
+        "\nNext stage: " + (index + 1 < flow.stages.size() ? agentNames(flow.stages[index + 1]) : "none");
 }
 
 FlowLaunch Record::launch(const Run& run) const {
     const auto& task = tasks.at(run.task);
     const auto& flow = revision(run);
-    const auto index = flow.stageOf(run.agentId);
     const auto& agent = *flow.find(run.agentId);
     std::string instructions = "You are " + agent.name + " in the agent flow \"" + flow.name + "\". "
-        "Perform only your role; the daemon coordinates the stages.\nPrevious stage: " +
-        (index ? stageNames(flow.stages[index - 1]) : "none") + "\nCurrent stage: " + stageNames(flow.stages[index]) +
-        "\nNext stage: " + (index + 1 < flow.stages.size() ? stageNames(flow.stages[index + 1]) : "none") +
+        "Perform only your role; the daemon coordinates " + connections(flow, agent) +
         "\n\nRole instructions:\n" + agent.instructions + "\n\nSuccess criterion: " + agent.criterion +
         "\nOn success: " + agent.onSuccess + "\nOn failure: " + agent.onFailure;
     instructions += "\n\nThis role is part of the user-invoked workflow. If the role or task calls for a worktree and you are outside "
@@ -373,20 +438,20 @@ struct FlowStore::State {
     void route(Record& record, std::size_t index) {
         const auto& run = record.runs.at(index);
         const auto& flow = record.revision(run);
-        const auto next = flow.stageOf(run.agentId) + 1;
-        if (next == flow.stages.size()) return;
-        for (const auto& agent : flow.stages[next]) {
+        for (const auto& agent : flow.agents()) {
             const auto rule = std::ranges::find(agent.rules, run.agentId, &Rule::agentId);
             if (rule == agent.rules.end() || !matches(*rule, run)) continue;
-            // A later sibling must not start a second same-task run after an either/quorum join.
-            if (agent.scope == Scope::TASK && std::ranges::any_of(record.runs, [&](const Run& existing) {
+            // Legacy same-task joins ignore later siblings. Graphs consume only
+            // the selected results, so another batch can fire on the same task.
+            const bool once = !flow.graph && agent.scope == Scope::TASK;
+            if (once && std::ranges::any_of(record.runs, [&](const Run& existing) {
                 return existing.task == run.task && existing.agentId == agent.id;
             })) continue;
             record.pending.push_back({agent.id, index});
             auto parents = record.takeBatch(agent, run.task);
             if (parents.empty()) continue;
             enqueue(record, run.task, agent, std::move(parents));
-            if (agent.scope == Scope::TASK) std::erase_if(record.pending, [&](const Pending& item) {
+            if (once) std::erase_if(record.pending, [&](const Pending& item) {
                 return item.receiver == agent.id && record.runs.at(item.run).task == run.task;
             });
         }
@@ -467,7 +532,14 @@ std::string FlowStore::submit(const std::string& workspace, const std::string& f
     auto& record = next.flow(workspace, flowId);
     auto id = next.id("");
     record.tasks.push_back({id, request, record.revisions.size(), selection});
-    for (const auto& agent : record.revisions.back().stages.front()) next.enqueue(record, record.tasks.size() - 1, agent);
+    const auto& flow = record.revisions.back();
+    if (flow.graph) {
+        const auto starts = graphStarts(flow);
+        for (const auto& agent : flow.agents())
+            if (starts.contains(&agent)) next.enqueue(record, record.tasks.size() - 1, agent);
+    } else {
+        for (const auto& agent : flow.stages.front()) next.enqueue(record, record.tasks.size() - 1, agent);
+    }
     commit(std::move(next));
     return id;
 }

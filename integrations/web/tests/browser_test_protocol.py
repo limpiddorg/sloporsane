@@ -2773,6 +2773,54 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(label).to_have_count(0)
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
+    async def test_flow_editor_connects_inputs_without_moving_targets_until_the_second_click(self):
+        page = self.page
+        def agent(name, rules):
+            return dict(id=name, name=name, icon='bot', color='mist', mode='slop', scope='task',
+                        policy='all', minimum=1, rules=rules, instructions=name, criterion='Done',
+                        onSuccess='Ready', onFailure='Blocked', notify=False, notifySuccess=False, notifyFailure=False)
+
+        rule = dict(agentId='Build', event='success', count=1, match='', required=False)
+        flow = dict(id='f', name='Delivery', paused=False,
+                    stages=[[agent('Build', []), agent('Fix', [])], [agent('Review', [rule])]])
+        run = dict(id='r', flowId='f', taskId='1', agentId='Review', agentName='Review', status='running', parents=[])
+        state = dict(flows=[flow], runs=[run], tasks=[], queues=[])
+        await self.emit(dict(type='execution.completed', info=dict(agent_flows=True)))
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state))
+        await page.get_by_role('button', name='Delivery').click()
+        graph = page.get_by_role('group', name='Flow agents')
+        await page.get_by_role('button', name='Show Build runs').click()
+        await expect(graph.locator('.loading-buoy')).to_have_count(1)
+        await page.get_by_role('button', name='Edit flow').click()
+        await expect(graph.locator('.loading-buoy')).to_have_count(1)
+
+        def button(name):
+            return graph.get_by_role('button', name=name, exact=True)
+
+        await page.emulate_media(reduced_motion='reduce')
+        fix = button('Fix')
+        before = await fix.bounding_box()
+        await button('Failure from Review').click()
+        await expect(graph.get_by_role('button', name=re.compile('^Input of '))).to_have_count(3)
+        self.assertEqual(await fix.bounding_box(), before)
+        await button('Input of Fix').click()
+        self.assertGreater((await fix.bounding_box())['x'], (await button('Review').bounding_box())['x'])
+        await page.set_viewport_size(dict(width=390, height=800))
+        for source, target in [('Success from Fix', 'Review'), ('Failure from Fix', 'Fix'),
+                               ('Success from Fix', 'Fix'), ('Success from Fix', 'Fix')]:
+            await button(source).click()
+            await button(f'Input of {target}').click()
+        await expect(page.get_by_role('dialog')).to_have_count(0)
+        await page.get_by_role('button', name='Save flow').click()
+        saved = (await self.next_request('flow.save'))['flow']
+        self.assertTrue(saved['graph'])
+        [nodes] = saved['stages']
+        build, fix, review = nodes
+        self.assertEqual(build['rules'], [])
+        self.assertEqual(review['policy'], 'any')
+        self.assertEqual(review['rules'], [rule, dict(rule, agentId='Fix')])
+        self.assertEqual(fix['rules'], [dict(rule, agentId=source, event='failure') for source in ('Review', 'Fix')])
+
     async def test_flow_run_numbers_are_local_to_agents_not_tasks(self):
         builder = dict(id='build', name='Builder')
         reviewer = dict(id='review', name='Reviewer', rules=[dict(agentId='build')])
@@ -2799,7 +2847,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.page.get_by_role('button', name='Back to flow').click()
         panel = self.page.get_by_role('region', name='Flow', exact=True)
         await expect(panel.get_by_role('button', name='Reviewer · #1 Review changes · Success', exact=True)).to_contain_text('#1 Review changes')
-        await expect(panel.get_by_role('button', name='Triggered by Builder')).to_contain_text('#2')
+        await expect(panel.get_by_role('button', name='Triggered Reviewer')).to_contain_text('#1')
+        await expect(panel.get_by_role('button', name='Builder · #2 Review changes · Success', exact=True)).to_be_visible()
         await panel.get_by_role('button', name='Tasks 1').click()
         await expect(panel.get_by_role('button', name='#42 Review changes')).to_be_visible()
         await expect(panel.get_by_role('button', name='Runs Reviewer')).to_contain_text('#1')

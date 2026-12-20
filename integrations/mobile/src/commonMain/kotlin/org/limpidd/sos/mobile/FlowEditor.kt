@@ -27,46 +27,36 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.uuid.Uuid
 
 @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
-private fun newAgent() = FlowAgent(id = Uuid.random().toString())
+private fun newAgent() = FlowAgent(id = Uuid.random().toString(), policy = "any")
 
 private fun newRule(source: FlowAgent) = FlowRule(agentId = source.id)
-private val FlowAgent.label get() = name.trim().ifEmpty { "Unnamed" }
+internal val FlowAgent.label get() = name.trim().ifEmpty { "Unnamed" }
 
-// A rule follows its source ID, not its position in a row of parallel agents.
-private fun Flow.syncRules() = copy(stages = stages.mapIndexed { i, stage ->
-    val previous = stages.getOrNull(i - 1).orEmpty()
-    stage.map { agent ->
-        val existing = agent.rules.associateBy { it.agentId }
-        agent.copy(
-            rules = previous.map { existing[it.id] ?: newRule(it) },
-            scope = if (previous.isEmpty()) "task" else agent.scope,
-            policy = if (previous.size < 2 || (previous.size == 2 && agent.policy == "minimum")) "all" else agent.policy,
-            minimum = agent.minimum.coerceAtMost(previous.size.coerceAtLeast(1)),
-        )
-    }
-})
+private fun FlowAgent.withoutSource(id: String): FlowAgent {
+    val remaining = rules.filterNot { it.agentId == id }
+    if (remaining.size == rules.size) return this
+    return copy(rules = remaining, scope = if (remaining.isEmpty()) "task" else scope,
+        policy = if (remaining.size < 2) "any" else policy, minimum = minimum.coerceAtMost(remaining.size.coerceAtLeast(1)))
+}
 
 internal class FlowDraft(initial: Flow) {
-    var flow by mutableStateOf(initial.copy(stages = initial.stages.ifEmpty { listOf(listOf(newAgent())) }).syncRules())
+    var flow by mutableStateOf(initial.copy(graph = true, stages = listOf(initial.stages.flatten().ifEmpty { listOf(newAgent()) })))
         private set
-    var stage by mutableIntStateOf(0)
-        private set
-    private var position by mutableIntStateOf(0)
-    val agent get() = flow.stages[stage][position]
-    val sources get() = flow.stages.getOrNull(stage - 1).orEmpty()
+    private val agents get() = flow.stages.single()
+    private var selected by mutableStateOf(agents.first().id)
+    val agent get() = agents.first { it.id == selected }
+    val sources get() = agent.rules.map { rule -> agents.first { it.id == rule.agentId } }
     var expanded by mutableStateOf(false)
     class Focus(val field: String, val message: String = "")
     var focus by mutableStateOf<Focus?>(null)
         private set
 
-    fun select(index: Int, agentIndex: Int) {
-        stage = index
-        position = agentIndex
+    fun select(id: String) {
+        selected = id
         expanded = false
         focus = null
     }
@@ -77,43 +67,55 @@ internal class FlowDraft(initial: Flow) {
     }
 
     fun update(node: FlowAgent) {
-        val stages = flow.stages.toMutableList()
-        stages[stage] = stages[stage].toMutableList().apply { set(position, node) }
-        flow = flow.copy(stages = stages)
+        flow = flow.copy(stages = listOf(agents.map { if (node.id == it.id) node else it }))
         focus = null
     }
 
-    fun insert(at: Int? = null) {
-        val stages = flow.stages.toMutableList()
+    fun insert() {
         val node = newAgent()
-        if (at == null) stages[stage] = stages[stage] + node else stages.add(at, listOf(node))
-        flow = flow.copy(stages = stages).syncRules()
-        val index = at ?: stage
-        select(index, stages[index].lastIndex)
+        flow = flow.copy(stages = listOf(agents + node))
+        select(node.id)
         focus = Focus("Name")
     }
 
-    val canRemove get() = flow.stages.size > 1 || flow.stages[stage].size > 1
+    val canRemove get() = agents.size > 1
 
     fun remove() {
         if (!canRemove) return
-        val stages = flow.stages.toMutableList()
-        val remaining = stages[stage] - agent
-        if (remaining.isEmpty()) stages.removeAt(stage) else stages[stage] = remaining
-        flow = flow.copy(stages = stages).syncRules()
-        select(stage.coerceAtMost(stages.lastIndex), 0)
+        val remaining = (agents - agent).map { it.withoutSource(selected) }
+        flow = flow.copy(stages = listOf(remaining))
+        select(remaining.first().id)
     }
 
-    fun resetRules() = update(agent.copy(rules = sources.map(::newRule), policy = "all", minimum = 1, scope = "task"))
+    fun toggle(output: FlowOutput, target: String) {
+        val node = agents.first { it.id == target }
+        val rule = node.rules.find { it.agentId == output.source }
+        val updated = when {
+            rule == null -> node.copy(rules = node.rules + FlowRule(output.source, output.event),
+                policy = if (node.rules.size < 2) "any" else node.policy)
+            rule.event == output.event -> node.withoutSource(output.source)
+            else -> {
+                val event = when (rule.event) {
+                    "finished", "contains" -> if (output.event == "success") "failure" else "success"
+                    else -> "finished"
+                }
+                node.copy(rules = node.rules.map { if (it == rule) it.copy(event = event, match = "") else it })
+            }
+        }
+        update(updated)
+        select(target)
+    }
+
+    fun resetRules() = update(agent.copy(rules = sources.map(::newRule), policy = "any", minimum = 1, scope = "task"))
 
     fun prepareSave(): Flow? {
         if (flow.name.isBlank()) {
             focus = Focus("Flow name", "Enter a flow name.")
             return null
         }
-        val stages = flow.stages.mapIndexed { i, row -> row.mapIndexed { j, node ->
+        val nodes = agents.map { node ->
             fun invalid(field: String, message: String, rules: Boolean = false): Flow? {
-                select(i, j)
+                select(node.id)
                 expanded = rules
                 focus = Focus(field, message)
                 return null
@@ -125,9 +127,9 @@ internal class FlowDraft(initial: Flow) {
             if (node.onFailure.isBlank()) return invalid("Output on failure", "Describe the output on failure for ${node.label}.")
             val minimum = if (node.policy == "minimum") node.minimum else 1
             val rules = node.rules.mapIndexed { k, rule ->
-                val source = flow.stages[i - 1][k]
+                val source = agents.first { it.id == rule.agentId }
                 if (rule.count < 1) return invalid("count-$k", "Enter a positive whole number.", true)
-                if (node.scope == "task" && source.scope == "task" && rule.count > 1)
+                if (node.scope == "task" && source.rules.isEmpty() && rule.count > 1)
                     return invalid("count-$k", "Choose Across tasks to collect more than one result from ${source.label}.", true)
                 if (rule.event == "contains" && rule.match.isBlank())
                     return invalid("match-$k", "Enter the text to find in ${source.label} output.", true)
@@ -136,29 +138,50 @@ internal class FlowDraft(initial: Flow) {
             if (minimum !in 1..rules.size.coerceAtLeast(1))
                 return invalid("Minimum rules", "Enter a whole number from 1 to ${rules.size}.", true)
             node.copy(name = node.name.trim(), minimum = minimum, rules = rules)
-        } }
+        }
         focus = null
-        return flow.copy(name = flow.name.trim(), stages = stages)
+        return flow.copy(name = flow.name.trim(), stages = listOf(nodes))
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun FlowEditor(initial: Flow, busy: Boolean, canSave: Boolean, error: String?, onSave: (Flow) -> Unit, onCancel: () -> Unit) {
+internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSave: Boolean, error: String?, onSave: (Flow) -> Unit, onCancel: () -> Unit) {
     // Live updates to runs and notifications must not replace an in-progress edit.
     val draft = remember(initial.id) { FlowDraft(initial) }
+    var settings by remember(initial.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (initial.id.isEmpty()) "New flow" else "Edit flow", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = onCancel, enabled = !busy) { Text("Cancel") }
-            Button(onClick = { draft.prepareSave()?.let(onSave) }, enabled = canSave) { Text("Save flow") }
+            Button(onClick = {
+                val flow = draft.prepareSave()
+                if (flow != null) onSave(flow) else settings = draft.focus?.field != "Flow name"
+            }, enabled = canSave) { Text("Save flow") }
         }
-        Failure(draft.focus?.message.orEmpty().ifEmpty { error.orEmpty() })
+        Failure(draft.focus?.takeIf { it.field == "Flow name" }?.message.orEmpty().ifEmpty { error.orEmpty() })
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(Modifier.weight(1f).verticalScrollCompat().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            draft.Input("Flow name", draft.flow.name, !busy, change = draft::rename)
-            FlowStages(draft, !busy)
-            key(draft.agent.id) { AgentSettings(draft, !busy) }
-            if (initial.id.isNotEmpty()) Muted("Notifications apply immediately after saving. Other changes apply to new tasks only.")
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                draft.Input("Flow name", draft.flow.name, !busy, modifier = Modifier.weight(1f), change = draft::rename)
+                TextButton(onClick = { draft.insert(); settings = true }, enabled = !busy) { Text("Add agent") }
+            }
+            FlowGraph(draft.flow, runs, draft.agent.id, { draft.select(it); settings = true }, onConnect = draft::toggle, enabled = !busy)
+        }
+    }
+    if (settings) ModalBottomSheet(onDismissRequest = { settings = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Slate) {
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Agent settings", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (draft.canRemove) DeleteButton("Remove agent", !busy) { draft.remove(); settings = false }
+                TextButton(onClick = { settings = false }) { Text("Done") }
+            }
+            Failure(draft.focus?.message.orEmpty())
+            Column(Modifier.verticalScrollCompat().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                AgentSettings(draft, !busy)
+                if (initial.id.isNotEmpty()) Muted("Notifications apply immediately after saving. Other changes apply to new tasks only.")
+            }
         }
     }
 }
@@ -175,35 +198,6 @@ private fun FlowDraft.Input(label: String, value: String, enabled: Boolean, line
 }
 
 @Composable
-private fun FlowStages(draft: FlowDraft, enabled: Boolean) {
-    Panel {
-        draft.flow.stages.forEachIndexed { index, stage ->
-            if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Muted("Stage ${index + 1}")
-                Column(Modifier.weight(1f)) {
-                    FlowActions {
-                        stage.forEachIndexed { position, agent ->
-                            Row(Modifier.clip(CompactShape).choiceBackground(agent.id == draft.agent.id)
-                                .selectable(agent.id == draft.agent.id, enabled = enabled, role = Role.Button) { draft.select(index, position) }
-                                .heightIn(min = 48.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FlowAgentIcon(agent)
-                                Text(agent.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-                IconButton(onClick = { draft.insert(index + 1) }, enabled = enabled,
-                    modifier = Modifier.semantics { contentDescription = "Add agent at position ${index + 2}" }) {
-                    ChatIcon.Plus.Draw(LocalContentColor.current)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun Modifier.choiceBackground(active: Boolean) = semantics { selected = active }
     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (active) .08f else 0f))
 
@@ -211,13 +205,6 @@ private fun Modifier.choiceBackground(active: Boolean) = semantics { selected = 
 private fun AgentSettings(draft: FlowDraft, enabled: Boolean) {
     val agent = draft.agent
     var choosing by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("Agent", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        TextButton(onClick = { draft.insert() }, enabled = enabled) { Text("Add parallel agent") }
-        if (draft.canRemove) IconButton(onClick = draft::remove, enabled = enabled, modifier = Modifier.size(48.dp)
-            .clip(CompactShape).background(SlopModeColor.copy(alpha = .14f)).semantics { contentDescription = "Remove agent" },
-            colors = IconButtonDefaults.iconButtonColors(contentColor = SlopModeColor)) { TrashIcon() }
-    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = { choosing = true }, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Choose icon and color" }) {
             FlowAgentIcon(agent)
@@ -322,7 +309,7 @@ private fun StartRules(draft: FlowDraft, enabled: Boolean) {
     }
     if (sources.size > 1) {
         Muted("Rules needed to start")
-        val policies = if (sources.size == 2) mapOf("any" to "Either rule", "all" to "Both rules")
+        val policies = if (sources.size == 2 && node.policy != "minimum") mapOf("any" to "Either rule", "all" to "Both rules")
             else mapOf("any" to "Any rule", "all" to "All rules", "minimum" to "Choose how many")
         RuleChoice("Rules needed to start", node.policy, policies, enabled) { draft.update(node.copy(policy = it)) }
     }
@@ -337,7 +324,8 @@ private fun StartRules(draft: FlowDraft, enabled: Boolean) {
     }
     Muted("Count results from")
     RuleChoice("Count results from", node.scope, scopes, enabled) { draft.update(node.copy(scope = it)) }
-    if (node.scope == "task" && node.rules.any { it.count > 1 }) Muted("Choose Across tasks to combine results from different tasks.")
+    if (node.scope == "task" && node.rules.indices.any { node.rules[it].count > 1 && sources[it].rules.isEmpty() })
+        Muted("Choose Across tasks to combine results from different tasks.")
 }
 
 private fun Int.displayCount() = if (this == 0) "" else toString()

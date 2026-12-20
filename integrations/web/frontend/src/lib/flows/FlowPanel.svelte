@@ -121,7 +121,7 @@
   <section class="flow-panel" aria-label="Flow">
     {#if error && !adding && !deleting}<Notice title={error} tone="error" />{/if}
     {#if !flowId || (flow && editing)}
-      <FlowEditor flow={flow ?? null} agentId={selected?.id} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
+      <FlowEditor flow={flow ?? null} {runs} agentId={selected?.id} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
     {:else if flow}
       {@const pauseLabel = flow.paused ? 'Resume flow' : 'Pause flow'}
       <header>
@@ -252,6 +252,7 @@
 
 <style>
   .flow-panel { flex: 1; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; }
+  .session-signal :global(.buoy-slot) { color: var(--color-text-secondary); }
   header, .views, .related, .title, .name, .queue-title, .fifo { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
   header { padding: var(--space-4) var(--space-6); }
   h1 { min-width: 0; flex: 1; }

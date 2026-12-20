@@ -83,7 +83,7 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
         }
         Text(run.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (run.status == "running") LoadingBuoy(Lagoon, Modifier.size(24.dp))
+        if (run.status == "running") LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(24.dp))
         Box {
             var expanded by remember(run.id) { mutableStateOf(false) }
             TextButton(onClick = { expanded = true }, enabled = enabled && (discussion.inputs.isNotEmpty() || discussion.outputs.isNotEmpty())) {

@@ -30,6 +30,7 @@ export interface Agent {
 export interface Flow {
   id: string;
   name: string;
+  graph?: boolean;
   stages: Agent[][];
   paused: boolean;
 }
