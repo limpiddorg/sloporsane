@@ -51,6 +51,15 @@ Older flows show an input connected to their original starting agents. A loop
 starts a fresh job each time it matches, without a limit. **Pause flow** holds
 new launches. The gray buoy and running count on each agent stay visible
 independently of the selected node and notification settings.
+
+With `flow_triggers`, connect an agent's verdict output, then open the receiving
+node's **When to trigger** settings. Each connected agent contributes one
+condition, initially OR with a count of one. Connect both outputs to choose
+**Success**, **Failure** or **Either**.
+Choose **Same task** or **Across tasks**, adjust the counts, and tap the operator
+between two conditions to change that level, **Group both** or **Ungroup**.
+Existing policies stay in use unless you choose **Replace policy**.
+
 Opening or switching flows selects the first **Input**. **Jobs** shows the flow's
 tasks with their associated jobs. Tap an agent to see only its jobs and waiting
 results in consumption order. The total and running counts refer to tasks on an
@@ -59,6 +68,15 @@ Saving a flow or adding a task returns to the first input, even when paused.
 The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the
 agent's job number and `v1` is the flow version when the task was submitted.
 Editing the flow does not change it for existing jobs.
+
+Pending batches show the saved conditions and live counts, separately by flow
+version, provider and task scope. If the receiving agent has been removed,
+select an input to see its pending batches. Tap a result to open its conversation
+or **Output** to read its verdict. **Trigger now** asks for confirmation before
+sending every result in that batch, even when its conditions are incomplete.
+The resulting job is marked **Manual**. Both automatic and manual launches send
+even uncounted verdicts and reset the counters for that batch.
+
 Trigger links appear only in the job's session. Tap a job, then **Triggers** to open a session under
 **Triggered by** (inputs) or **Triggered** (outputs). **Fork to chat**
 starts an independent Discussion. On daemons advertising `flow_message_queue`,

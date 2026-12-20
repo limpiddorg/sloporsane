@@ -28,6 +28,12 @@ nlohmann::json Integration::handleFlow(const IntegrationRequest& request) {
         store.deleteRun(workspace, request.flowRunId);
     } else if (request.type == "flow.submit") {
         submitFlowTask(workspace, {flowId, {}, request.text}, providerConnection.selection());
+    } else if (request.type == "flow.trigger") {
+        registry.requireWorkspaceAvailable(workspace);
+        store.trigger(workspace, flowId, request.flowAgentId, request.flowRunIds, [&](const std::string& provider) {
+            if (providers) providers->requireAuth(provider);
+        });
+        dispatchFlows(workspace);
     } else if (request.type == "flow.pause") {
         store.pause(workspace, flowId, request.flowPaused);
         if (!request.flowPaused) dispatchFlows(workspace);

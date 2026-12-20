@@ -1,4 +1,4 @@
-import type { Agent, Rule } from './types';
+import type { Agent, Rule, TriggerGroup, TriggerLeaf } from './types';
 
 export type Output = 'input' | 'success' | 'failure';
 export type Port = { source: string; event: Output };
@@ -37,11 +37,67 @@ export function connects(rule: Rule, event: Output) {
   return rule.event === event || (event !== 'input' && (rule.event === 'finished' || rule.event === 'contains'));
 }
 
+// Only replace legacy policy and result filters at the user's request.
+export function replacePolicy(agent: Agent) {
+  const children: TriggerLeaf[] = [];
+  for (const rule of agent.rules) {
+    if (rule.event === 'input') continue;
+    if (rule.event === 'contains') rule.event = 'finished';
+    children.push({ agentId: rule.agentId, event: rule.event, count: rule.count });
+    rule.count = 1;
+    rule.required = false;
+    rule.match = '';
+  }
+  agent.trigger = { op: 'or', children };
+  agent.policy = 'any';
+  agent.minimum = 1;
+}
+
+// Keep the order and nesting of untouched conditions. A subgroup losing a
+// neighbor disappears, leaving its surviving child in the same position.
+function syncPort(group: TriggerGroup, source: string, event?: TriggerLeaf['event']) {
+  for (let i = 0; i < group.children.length; i++) {
+    const child = group.children[i];
+    if ('children' in child) {
+      syncPort(child, source, event);
+      if (child.children.length < 2) group.children.splice(i, 1, ...child.children);
+    } else if (child.agentId === source) {
+      if (event) child.event = event;
+      else group.children.splice(i, 1);
+      return;
+    }
+  }
+}
+
+const MAX_TRIGGER_LEVELS = 32;
+
+function levels(node: TriggerGroup | TriggerLeaf): number {
+  return 'children' in node ? 1 + node.children.reduce((max, child) => Math.max(max, levels(child)), 0) : 0;
+}
+
+export function canGroup(group: TriggerGroup, index: number, depth: number) {
+  return (depth === 0 || group.children.length > 2) &&
+    depth + 2 + Math.max(levels(group.children[index]), levels(group.children[index + 1])) <= MAX_TRIGGER_LEVELS;
+}
+
+export function groupBoth(group: TriggerGroup, index: number) {
+  const children = group.children.slice(index, index + 2);
+  group.children.splice(index, 2, { op: group.op, children });
+}
+
+export function ungroup(parent: TriggerGroup, group: TriggerGroup) {
+  parent.children.splice(parent.children.indexOf(group), 1, ...group.children);
+}
+
 export function disconnect(agent: Agent, source: string) {
   const removed = agent.rules.find(rule => rule.agentId === source);
   if (!removed) return;
   agent.rules = agent.rules.filter(rule => rule.agentId !== source);
   if (removed.event === 'input') return;
+  if (agent.trigger) {
+    syncPort(agent.trigger, source);
+    if (!agent.trigger.children.length) agent.trigger.op = 'or';
+  }
   const triggers = agent.rules.filter(rule => rule.event !== 'input');
   if (!triggers.length) agent.scope = 'task';
   if (triggers.length < 2) {
@@ -51,17 +107,24 @@ export function disconnect(agent: Agent, source: string) {
   agent.minimum = Math.min(agent.minimum, triggers.length || 1);
 }
 
-export function toggleConnection(agent: Agent, { source, event }: Port) {
+export function toggleConnection(agent: Agent, { source, event }: Port, triggers = true) {
   if (agent.input) return;
   const rule = agent.rules.find(item => item.agentId === source);
   if (!rule) {
-    if (event !== 'input' && !agent.rules.some(item => item.event !== 'input')) agent.policy = 'any';
+    if (event !== 'input') {
+      if (!agent.rules.some(item => item.event !== 'input')) {
+        agent.policy = 'any';
+        if (triggers && !agent.trigger) replacePolicy(agent);
+      }
+      agent.trigger?.children.push({ agentId: source, event, count: 1 });
+    }
     agent.rules.push({ agentId: source, event, count: 1, match: '', required: false });
   } else if (rule.event === event) {
     disconnect(agent, source);
   } else {
     rule.event = connects(rule, event) ? (event === 'success' ? 'failure' : 'success') : 'finished';
     rule.match = '';
+    if (agent.trigger) syncPort(agent.trigger, source, rule.event);
   }
 }
 

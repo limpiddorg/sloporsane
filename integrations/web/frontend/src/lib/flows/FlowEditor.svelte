@@ -6,19 +6,22 @@
   import Icon from '../ui/Icon.svelte';
   import IconMenu from '../ui/IconMenu.svelte';
   import PacePicker from '../ui/PacePicker.svelte';
+  import Select from '../ui/Select.svelte';
   import AgentIcon, { agentColors, agentIcons } from './AgentIcon.svelte';
   import FlowGraph from './FlowGraph.svelte';
-  import { disconnect, newNode, toggleConnection, withInput } from './graph';
+  import TriggerTree from './TriggerTree.svelte';
+  import { disconnect, newNode, replacePolicy, toggleConnection, withInput } from './graph';
   import type { Flow, FlowRun } from './types';
 
-  let { flow, runs, agentId, onSave, onCancel }: {
-    flow: Flow | null; runs: FlowRun[]; agentId?: string; onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
+  let { flow, runs, agentId, triggers, onSave, onCancel }: {
+    flow: Flow | null; runs: FlowRun[]; agentId?: string; triggers: boolean; onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
   } = $props();
   const fields = [
     ['instructions', 'Instructions'], ['criterion', 'What counts as success?'],
     ['onSuccess', 'Output on success'], ['onFailure', 'Output on failure'],
   ] as const;
   const modes = [{ value: 'slop', label: 'Slop' }, { value: 'sane', label: 'Sane' }];
+  const scopes = [{ value: 'task', label: 'Same task' }, { value: 'flow', label: 'Across tasks' }];
 
   // Keep the draft independent of live run and notification updates until the save is acknowledged.
   const draft = $state<Flow>(untrack(() => ({
@@ -29,6 +32,7 @@
   const byId = $derived(new Map(agents.map(node => [node.id, node])));
   let selected = $state(untrack(() => agentId && byId.has(agentId) ? agentId : (agents.find(node => !node.input) ?? agents[0]).id));
   const agent = $derived(byId.get(selected)!);
+  const verdicts = $derived(agent.rules.filter(rule => rule.event !== 'input'));
   let form: HTMLFormElement;
   let nameInput = $state<HTMLInputElement>();
   let settings = $state(false), saving = $state(false), error = $state('');
@@ -68,6 +72,10 @@
     if (settings) { settings = false; return; }
     error = '';
     const result = $state.snapshot(draft);
+    if (!triggers && result.stages[0].some(node => node.trigger)) {
+      error = 'This daemon does not support flow triggers. Reconnect to a compatible daemon before saving.';
+      return;
+    }
     result.name = result.name.trim();
     if (!result.name) return invalid('flowName', 'Enter a flow name.');
     for (const node of result.stages[0]) {
@@ -104,7 +112,7 @@
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
   <div inert={saving}>
-    <FlowGraph flow={draft} {selected} {runs} onSelect={edit} onConnect={(port, id) => { toggleConnection(byId.get(id)!, port); selected = id; error = ''; }} />
+    <FlowGraph flow={draft} {selected} {runs} onSelect={edit} onConnect={(port, id) => { toggleConnection(byId.get(id)!, port, triggers); selected = id; error = ''; }} />
     {#if settings}
       <FeatureDialog title="Node settings" wide showClose={false} onclose={() => settings = false}>
       <section class="editor" aria-label="Node settings">
@@ -139,6 +147,28 @@
             </div>
           </div>
           {#if draft.id}<p class="secondary">Notifications apply immediately after saving. Other changes apply to new tasks only.</p>{/if}
+          {#if triggers}
+            <section class="conditions" aria-label="When to trigger">
+              <div class="row mode">
+                <span class="caption">When to trigger</span>
+                {#if agent.trigger && verdicts.length}
+                  <Select label="Trigger scope: {agent.scope === 'flow' ? 'Across tasks' : 'Same task'}" options={scopes} bind:value={agent.scope} />
+                {/if}
+              </div>
+              {#if !verdicts.length}
+                <p class="secondary">Connect a Success or Failure output to add a condition.</p>
+              {:else if agent.trigger}
+                <TriggerTree bind:group={agent.trigger} agents={byId} rules={verdicts} />
+              {:else}
+                <p class="secondary">Existing policy: {agent.policy}{agent.policy === 'minimum' ? ` ${agent.minimum}` : ''}.
+                  Replacing it starts with OR and keeps result counts. Each launch sends all pending results and resets the counters.
+                  {#if verdicts.some(rule => rule.required)}Required sources will become optional.{/if}
+                  {#if verdicts.some(rule => rule.event === 'contains')}Text filters will be removed and either verdict will count.{/if}
+                </p>
+                <Button onclick={() => replacePolicy(agent)}>Replace policy</Button>
+              {/if}
+            </section>
+          {/if}
         {/if}
       </section>
       {#snippet actions()}
@@ -190,6 +220,9 @@
   .trash:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
   .field, .caption { color: var(--color-text-secondary); font-size: var(--text-control); }
   .mode { flex-wrap: wrap; }
+  .conditions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+  .conditions .row { justify-content: space-between; }
+  .conditions :global(.control) { justify-self: start; }
   .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
   .field .picker { padding: var(--space-2); gap: var(--space-2); align-self: stretch; }
   .field textarea { resize: vertical; padding: var(--space-3) var(--space-4); background: var(--color-surface); font-size: var(--text-body); line-height: var(--leading-body); }

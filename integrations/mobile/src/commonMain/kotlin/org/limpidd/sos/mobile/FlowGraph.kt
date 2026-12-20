@@ -44,7 +44,8 @@ private val FlowOutput.side get() = when (event) {
 
 @Composable
 internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSelect: (String) -> Unit,
-                       onConnect: ((FlowOutput, String) -> Unit)? = null, enabled: Boolean = true) {
+                       onConnect: ((FlowOutput, String) -> Unit)? = null, enabled: Boolean = true,
+                       pendingCounts: Map<String, Int> = emptyMap()) {
     val graph = remember(flow.stages) { FlowGraphLayout(flow.stages.flatten()) }
     if (graph.rows.isEmpty()) return
     val activity = remember(flow.id, runs) { runs.filter { it.flowId == flow.id }.groupBy { it.agentId } }
@@ -96,8 +97,8 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
                         onConnect?.invoke(target, agent.id)
                     } else onSelect(agent.id)
                 }
-                AgentCard(agent, if (agent.input) emptyList() else activity[agent.id].orEmpty(), selected == agent.id, graph.outputs, target, editing,
-                    enabled, ::select, { pending = if (target == it) null else it },
+                AgentCard(agent, if (agent.input) emptyList() else activity[agent.id].orEmpty(), pendingCounts[agent.id] ?: 0,
+                    selected == agent.id, graph.outputs, target, editing, enabled, ::select, { pending = if (target == it) null else it },
                     Modifier.offset(center.x - cardWidth / 2, center.y - 24.dp).size(cardWidth, height + 48.dp))
             }
         }
@@ -139,7 +140,7 @@ private fun DrawScope.connection(start: DpOffset, end: DpOffset, color: Color, l
 }
 
 @Composable
-private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, active: Boolean, outputs: Set<FlowOutput>, pending: FlowOutput?,
+private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, active: Boolean, outputs: Set<FlowOutput>, pending: FlowOutput?,
                       editing: Boolean, enabled: Boolean, select: () -> Unit, choose: (FlowOutput) -> Unit, modifier: Modifier) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val line = muted.copy(alpha = .24f)
@@ -147,8 +148,9 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, active: Boolean, ou
     Box(modifier) {
         Column(Modifier.fillMaxSize().padding(vertical = 24.dp).clip(CompactShape)
             .background(if (active) SelectedSurface else Slate).border(1.dp, if (active) muted else line, CompactShape)
-            .selectable(active, enabled && (!agent.input || pending == null), role = Role.Button, onClick = select)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(if (editing) 50.dp else 60.dp),
+            .selectable(active, enabled && (!agent.input || pending == null), role = Role.Button, onClick = select),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = if (editing) Arrangement.Top else Arrangement.Center) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(if (editing) 50.dp else if (pendingCount > 0) 22.dp else 60.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
                 FlowAgentIcon(agent)
                 Text(agent.label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
@@ -159,6 +161,7 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, active: Boolean, ou
                     Muted(running.toString())
                 }
             }
+            if (pendingCount > 0) Text("$pendingCount pending", style = MaterialTheme.typography.labelSmall, color = muted)
             if (editing) HorizontalDivider(Modifier.padding(horizontal = 8.dp), color = line)
         }
         val input = pending?.color ?: muted

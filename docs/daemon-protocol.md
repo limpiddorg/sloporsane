@@ -637,6 +637,7 @@ Neither tool is installed in flow runs, subsessions, BTW or Implement.
 | `flow.list` | Optional `flowPush` on remote phones with `info.flow_push` |
 | `flow.save` | `flow` with `id` (empty for creation), `name`, `paused`, `stages`, optional `graph` |
 | `flow.submit` | `flowId`, `request` (nonempty text) |
+| `flow.trigger` | `flowId`, `agentId`, `runIds` (the exact ordered IDs of one pending batch; requires `info.flow_triggers`) |
 | `flow.pause` | `flowId`, `paused` (hold new launches, not already accepted turns) |
 | `flow.read` | `runId` (acknowledge a result notification) |
 | `flow.delete` | `runId` (remove a finished run from the flow) |
@@ -674,7 +675,7 @@ other runs, reopens consumed results for resume, or repeats a same-task join.
 The task remains; its status reflects the remaining runs, or `no runs` if empty.
 
 Other replies are `flow.state` with the request ID, `flowId`, `flowRevision` and
-`state: {flows, tasks, runs, queues}`. For large replies, `flow.chunk` frames
+`state: {flows, tasks, runs, queues, batches}` (`batches` absent on older daemons). For large replies, `flow.chunk` frames
 carry the state JSON as `data` with consecutive zero-based `partIndex` values
 and the same request ID; the final `flow.state` supplies `parts` instead of
 `state`. Assemble all parts before publishing. `sessions.changed` carries the revision
@@ -730,11 +731,11 @@ without input nodes retain their legacy starts: every agent without incoming
 links and the first agent in definition order of each source strongly connected
 component. Editors represent these starts with a single input on the next save.
 
-The initial launch needs no parent. Subsequent launches consume fresh results: `any` (editor default)
+The initial launch needs no parent. Without an explicit `trigger`, subsequent launches use the legacy policy: `any`
 accepts any complete rule, `all` waits for every rule, and `minimum` waits
 for at least `minimum` rules including every `required` source. A return is a
 new run, not `flow.resume`. There is no iteration limit. `flow.pause` holds
-new launches. A rule has a positive `count`; collecting multiple results from
+new launches. A legacy rule has a positive `count`; collecting multiple results from
 a source with no incoming verdict links requires `flow` scope.
 
 When `graph` is absent or false, legacy stages remain ordered arrays of
@@ -748,7 +749,7 @@ independent notification flags (`notify`, `notifySuccess`, `notifyFailure`),
 `scope` (`task` or `flow`), `policy` (`all`, `any`, `minimum`), `minimum` and
 `rules`. A rule names an `agentId`, an `event` (`input`, `success`,
 `failure`, `finished` or `contains`), a positive `count`, literal `match` text
-and a `required` flag for the minimum policy. Only complete matching groups
+and a `required` flag for the minimum policy. In the legacy format only complete matching groups
 are consumed, oldest completion first per receiver. Across-task
 queues never mix flow revisions or providers; the final contributing result
 supplies the downstream task. Each new agent defaults to Slop in the editor.
@@ -756,6 +757,59 @@ Clients save an explicit mode per agent. Each run uses its agent's mode from the
 task's frozen definition, never the submitting conversation's mode or a parent's
 mode. Sane remains read-only and Slop follows normal permission checks. Tasks
 retain their model selection. Notifications and pausing are live settings.
+
+**When to trigger.** Require `info.flow_triggers: true` before creating an
+explicit `trigger` on a non-input graph agent. Its `rules` still describe
+routing: one plain link per source (`count: 1`, `required: false`, empty
+`match`, `policy: "any"` on the agent). The separate `trigger` is a group
+with `op` (`or` or `and`) and ordered `children`, each a group or a condition:
+
+```json
+{"op":"and","children":[
+  {"agentId":"developer","event":"success","count":2},
+  {"op":"or","children":[
+    {"agentId":"reviewer","event":"success","count":1},
+    {"agentId":"tester","event":"failure","count":2}
+  ]}
+]}
+```
+
+Each direct non-input source occurs exactly once by stable ID. A single port
+requires its own verdict; `finished` routing allows `success`, `failure` or
+`finished` (Either) for counting. Counts are integers from 1 to 2147483647.
+Groups nest up to 32 levels including the root. Only the root may have fewer
+than two children; an empty root has no verdict trigger. The editor starts
+with a flat OR, one result per source and `scope: "task"` (Same task). It
+preserves absent `trigger` and legacy policies, counts, required flags and
+text matching on ordinary edits. Replacing a policy is explicit and applies
+only to subsequent tasks. Existing tasks and queues keep their frozen rules.
+
+For explicit triggers, `batches` lists nonempty queues, isolated by launch
+workspace, `flowId`, receiving `agentId`, flow definition `version`, `provider`
+and `taskId` (empty for `scope: "flow"`, Across tasks). Each entry includes
+these fields except workspace, plus frozen `agentName`, `runIds` in arrival
+order, `trigger`, `hint` and `canTrigger`. The daemon annotates every trigger
+node with `satisfied` and conditions with `name`, `icon`, `color` and uncapped
+`received`. A condition is satisfied at `received >= count`. Do not sum
+incompatible batches to infer readiness. `queues` remains the compatibility
+view by receiver and source, including the same run IDs and legacy queues.
+
+When the expression becomes true, the daemon enqueues **one** job with every
+routed result in that batch, including surplus, other branches and verdicts
+not counted. `parents` preserves arrival order. The last arrival supplies the
+task and model selection. Consumption and enqueue commit together, before
+dispatch; arrivals during execution form a fresh batch. Other receivers keep
+their results. Pausing holds dispatch, not completion of accepted jobs.
+
+Only offer **Trigger now** for `canTrigger: true`. Confirm the incomplete
+batch, not a live selection. `flow.trigger` checks the same launch workspace,
+live pause, frozen provider authorization and exact nonempty ordered `runIds`
+again. Subsets, changed or consumed queues and legacy policies are refused.
+It uses the same atomic consumption and normal launch path without changing
+the rule. The job has `manual: true` (default false). A failed store write
+does not publish consumption or enqueue a job. Schema 1 `flows.json` stores
+are read as legacy data and written as schema 2 on the next commit, so older
+daemons cannot silently ignore explicit triggers.
 
 A result is `unread` only when the agent requested that outcome on completion
 (`notifySuccess` for success, `notifyFailure` for failure or execution error),

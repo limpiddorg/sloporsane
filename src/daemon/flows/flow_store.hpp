@@ -5,6 +5,7 @@
 #include "../providers/provider_selection.hpp"
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -31,6 +32,8 @@ public:
     std::string submit(const std::string& workspace, const std::string& flowId,
         const std::string& request, const ProviderSelection& selection = {}, const std::string& inputId = {});
     void pause(const std::string& workspace, const std::string& flowId, bool paused);
+    void trigger(const std::string& workspace, const std::string& flowId, const std::string& agentId,
+        const std::vector<std::string>& runIds, const std::function<void(const std::string&)>& requireAuth = {});
     void read(const std::string& workspace, const std::string& runId);
     void deleteRun(const std::string& workspace, const std::string& runId);
 

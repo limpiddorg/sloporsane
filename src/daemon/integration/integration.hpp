@@ -82,7 +82,8 @@ struct IntegrationRequest {
     std::string sizeScan;
     walkthrough::Request walkthrough;
     std::string explanationTurn;
-    std::string flowId, flowRunId;
+    std::string flowId, flowRunId, flowAgentId;
+    std::vector<std::string> flowRunIds;
     bool flowPaused = false;
     nlohmann::json flowDefinition;
     std::vector<Image> images;

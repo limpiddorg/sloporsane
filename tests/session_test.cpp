@@ -1215,6 +1215,55 @@ asio::awaitable<json> runBuildFlow(ConnectionSocket& client, std::string launch,
     co_return run;
 }
 
+TEST_F(SessionTest, FlowTriggerDispatchesOnlyTheConfirmedBatchThroughTheNormalSession) {
+    auto definition = buildFlow("Check the build");
+    definition["graph"] = true;
+    auto& nodes = definition["stages"][0];
+    auto join = nodes[0];
+    join.update({{"id", "join"}, {"name", "Join"}, {"policy", "any"}, {"scope", "flow"}});
+    join["rules"] = json::array({{{"agentId", "build"}, {"event", "finished"}, {"count", 1}, {"match", ""}, {"required", false}}});
+    join["trigger"] = {{"op", "or"}, {"children", json::array({{{"agentId", "build"}, {"event", "success"}, {"count", 2}}})}};
+    nodes.push_back(join);
+    const auto workspace = directory.string();
+    FlowStore store(directory / "sessions");
+    const auto id = store.save(workspace, definition);
+    store.submit(workspace, id, "Build a release");
+    const auto parent = store.ready(workspace).at(0).runId;
+    store.start(parent, "build-session");
+    store.finish(parent, false, "Build failed");
+    provider->respond = [](const json& input, std::size_t) {
+        EXPECT_TRUE(input.dump().contains("Build failed"));
+        return reply("verdict", R"({"success":true,"output":"Report ready"})");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("flow_triggers"));
+        co_await client.send({{"type", "integration.configure"}, {"workspace", workspace}, {"mode", "sane"}, {"kind", "web"}});
+        EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "integration.configured");
+        const json trigger{{"type", "flow.trigger"}, {"flowId", id}, {"agentId", "join"}, {"runIds", json::array({parent})}};
+        co_await client.send(trigger);
+        const auto state = (co_await receiveWebEvent(client)).at("state");
+        EXPECT_TRUE(state.at("batches").empty());
+        const auto& job = state.at("runs").at(1);
+        EXPECT_TRUE(job.at("manual"));
+        EXPECT_EQ(job.at("flowVersion"), 1);
+        EXPECT_EQ(job.at("parents"), trigger.at("runIds"));
+        EXPECT_FALSE(job.at("sessionId").empty());
+        co_await client.send(trigger);
+        EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
+        co_await client.send({{"type", "flow.list"}});
+        auto latest = (co_await receiveWebEvent(client)).at("state");
+        while (latest.at("runs").at(1).at("status") == "running") {
+            co_await discussionEvent(client, "sessions.changed");
+            co_await client.send({{"type", "flow.list"}});
+            latest = (co_await receiveWebEvent(client)).at("state");
+        }
+        EXPECT_EQ(latest.at("runs").size(), 2);
+        EXPECT_EQ(latest.at("runs").at(1).at("output"), "Report ready");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(8), std::chrono::milliseconds(1000));
+    EXPECT_EQ(provider->inputs.size(), 1u);
+}
+
 TEST_F(SessionTest, RemoteFlowPushFollowsUnreadResultsOnlyAndNeverEntersState) {
     const std::string delivery(64, 'a'), reference(64, 'b');
     provider->respond = [](const json&, std::size_t call) {

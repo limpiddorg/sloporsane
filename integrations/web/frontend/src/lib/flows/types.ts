@@ -8,6 +8,17 @@ export interface Rule {
   required: boolean;
 }
 
+export interface TriggerLeaf {
+  agentId: string;
+  event: 'success' | 'failure' | 'finished';
+  count: number;
+}
+
+export interface TriggerGroup {
+  op: 'and' | 'or';
+  children: (TriggerGroup | TriggerLeaf)[];
+}
+
 export interface Agent {
   id: string;
   input?: boolean;
@@ -26,6 +37,7 @@ export interface Agent {
   policy: 'all' | 'any' | 'minimum';
   minimum: number;
   rules: Rule[];
+  trigger?: TriggerGroup;
 }
 
 export interface Flow {
@@ -51,6 +63,7 @@ export interface FlowRun {
   status: 'queued' | 'running' | 'success' | 'failure' | 'error';
   output: string;
   unread: boolean;
+  manual?: boolean;
   canResume?: boolean;
   canDelete?: boolean;
 }
@@ -71,4 +84,32 @@ export function isUnreadResult(run: FlowRun) {
 
 export interface FlowTask { id: string; flowId: string; request: string; status: string }
 export interface FlowQueue { flowId: string; agentId: string; sourceId: string; runIds: string[] }
-export interface FlowState { flows: Flow[]; tasks: FlowTask[]; runs: FlowRun[]; queues: FlowQueue[] }
+
+export interface TriggerProgressLeaf extends TriggerLeaf {
+  name: string;
+  icon: string;
+  color: string;
+  received: number;
+  satisfied: boolean;
+}
+
+export interface TriggerProgressGroup {
+  op: TriggerGroup['op'];
+  children: (TriggerProgressGroup | TriggerProgressLeaf)[];
+  satisfied: boolean;
+}
+
+export interface FlowBatch {
+  flowId: string;
+  agentId: string;
+  agentName: string;
+  version: number;
+  provider: string;
+  taskId: string;
+  runIds: string[];
+  trigger: TriggerProgressGroup;
+  hint: string;
+  canTrigger: boolean;
+}
+
+export interface FlowState { flows: Flow[]; tasks: FlowTask[]; runs: FlowRun[]; queues: FlowQueue[]; batches?: FlowBatch[] }

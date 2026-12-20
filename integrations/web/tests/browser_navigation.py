@@ -311,8 +311,8 @@ async def check_flow_editor(page, command):
 
 async def check_flow_navigation(page, project, command):
     flow, nodes, saved = await check_flow_editor(page, command)
-    # Keep exercising a pre-existing join, which is no longer configured in the editor.
-    nodes['Handoff']['policy'] = 'all'
+    # Wait for both verdicts before Handoff starts.
+    nodes['Handoff']['trigger']['op'] = 'and'
     await command('flow.save', flow=saved)
     entry = page.get_by_role('button', name='Input', exact=True)
     add_task = page.get_by_role('button', name='Add task', exact=True)

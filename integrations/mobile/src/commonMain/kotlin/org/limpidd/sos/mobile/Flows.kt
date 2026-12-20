@@ -22,12 +22,16 @@ internal data class FlowAgent(
     val notify: Boolean = false, val notifySuccess: Boolean = false, val notifyFailure: Boolean = false,
     val scope: String = "task", val policy: String = "all", val minimum: Int = 1, val rules: List<FlowRule> = emptyList(),
     val input: Boolean = false,
+    val trigger: TriggerGroup? = null,
 ) {
     val outputs get() = if (input) listOf("input") else listOf("success", "failure")
+    val verdictRules get() = rules.filterNot { it.event == "input" }
     fun payload() = obj("id" to id, "name" to name, "icon" to icon, "color" to color, "input" to input, "mode" to mode, "instructions" to instructions,
         "criterion" to criterion, "onSuccess" to onSuccess, "onFailure" to onFailure, "notify" to notify,
         "notifySuccess" to notifySuccess, "notifyFailure" to notifyFailure, "scope" to scope, "policy" to policy,
-        "minimum" to minimum, "rules" to rules.map { it.payload() })
+        "minimum" to minimum, "rules" to rules.map { it.payload() }).let { fields ->
+            if (trigger == null) fields else Record(fields + ("trigger" to trigger.payload()))
+        }
 }
 
 internal data class Flow(
@@ -44,8 +48,10 @@ internal data class FlowRun(
     val status: String = "", val output: String = "", val unread: Boolean = false, val canResume: Boolean = false,
     val canDelete: Boolean = false,
     val runNumber: Long? = null, val flowVersion: Long? = null,
+    val manual: Boolean = false,
 ) {
-    val numberLabel get() = "#${runNumber ?: taskId}" + flowVersion?.let { " · Flow v$it" }.orEmpty()
+    val numberLabel get() = "#${runNumber ?: taskId}" + flowVersion?.let { " · Flow v$it" }.orEmpty() +
+        if (manual) " · Manual" else ""
     val label get() = "$agentName $numberLabel"
     val unreadResult get() = unread && (status == "success" || status == "failure" || status == "error")
 }
@@ -61,6 +67,7 @@ internal data class FlowQueue(
 internal data class FlowState(
     val flows: List<Flow> = emptyList(), val tasks: List<FlowTask> = emptyList(),
     val runs: List<FlowRun> = emptyList(), val queues: List<FlowQueue> = emptyList(),
+    val batches: List<FlowBatch> = emptyList(),
 )
 
 private fun Record.flowAgent() = FlowAgent(
@@ -70,6 +77,7 @@ private fun Record.flowAgent() = FlowAgent(
     flag("notify"), flag("notifySuccess"), flag("notifyFailure"), str("scope"), str("policy"), int("minimum") ?: 1,
     items("rules").map { FlowRule(it.str("agentId"), it.str("event"), it.int("count") ?: 1, it.str("match"), it.flag("required")) },
     input = flag("input"),
+    trigger = get("trigger")?.jsonObject?.triggerGroup(),
 )
 
 private fun Record.flowVersion(key: String) =
@@ -85,7 +93,13 @@ internal fun Record.flowState(): FlowState {
         tasks = rows("tasks").map { FlowTask(it.str("id"), it.str("flowId"), it.str("request"), it.str("status")) },
         runs = rows("runs", "jobs").map { FlowRun(it.str("id"), it.str("flowId"), it.str("taskId"), it.str("agentId"), it.str("agentName"),
             it.str("sessionId"), it.str("anchor"), it.words("parents"), it.str("status"), it.str("output"), it.flag("unread"),
-            it.flag("canResume"), it.flag("canDelete"), it.long("runNumber")?.takeIf { number -> number > 0 }, it.flowVersion("flowVersion")) },
+            it.flag("canResume"), it.flag("canDelete"), it.long("runNumber")?.takeIf { number -> number > 0 },
+            it.flowVersion("flowVersion"), it.flag("manual")) },
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
+        batches = if ("batches" !in this) emptyList() else rows("batches").map {
+            FlowBatch(it.str("flowId"), it.str("agentId"), it.str("agentName"), requireNotNull(it.long("version")),
+                it.str("provider"), it.str("taskId"), it.words("runIds"), it.obj("trigger").triggerGroup(),
+                it.str("hint"), it.flag("canTrigger"))
+        },
     )
 }

@@ -1,6 +1,7 @@
 #include <daemon/flows/flow_store.hpp>
 #include <gtest/gtest.h>
 #include <cstdlib>
+#include <fstream>
 #include <sys/stat.h>
 
 namespace {
@@ -27,6 +28,20 @@ json inputRule(const std::string& id) {
     auto link = rule(id, "input");
     link["match"] = "";
     return link;
+}
+json condition(const std::string& id, const std::string& event = "success", int count = 1) {
+    return {{"agentId", id}, {"event", event}, {"count", count}};
+}
+json group(const std::string& op, std::vector<json> children) {
+    return {{"op", op}, {"children", std::move(children)}};
+}
+json receiver(const std::string& id, std::vector<json> routes, json trigger, const std::string& scope = "task") {
+    for (auto& route : routes) route["match"] = "";
+    auto node = agent(id, std::move(routes));
+    node["policy"] = "any";
+    node["scope"] = scope;
+    node["trigger"] = std::move(trigger);
+    return node;
 }
 json flow(std::vector<std::vector<json>> stages) {
     return {{"id", ""}, {"name", "Audit"}, {"stages", std::move(stages)}, {"paused", false}};
@@ -508,6 +523,7 @@ TEST_F(FlowStoreTest, GraphJoinsKeepUnusedResultsForTheNextBatchInCompletionOrde
     const auto before = initial.list(ROOT);
     ASSERT_EQ(before["runs"].size(), 8);
     ASSERT_EQ(before["queues"].size(), 1);
+    EXPECT_TRUE(before.at("batches").empty());
     EXPECT_EQ(before["queues"][0]["runIds"], json::array({first[0].runId, a2.runId}));
     EXPECT_EQ(before["runs"][5]["agentId"], "All");
     EXPECT_EQ(before["runs"][5]["parents"], json::array({first[1].runId, first[0].runId, a2.runId}));
@@ -530,6 +546,251 @@ TEST_F(FlowStoreTest, GraphRulesRequireDistinctExistingSources) {
     EXPECT_THROW(store.save(ROOT, graph({{agent("A", {rule("A"), rule("A", "failure")})}})), std::invalid_argument);
     EXPECT_THROW(store.save(ROOT, graph({{agent("A"), agent("B", {rule("A", "success", 2)})}})), std::invalid_argument);
     EXPECT_TRUE(store.list(ROOT)["flows"].empty());
+}
+
+TEST_F(FlowStoreTest, ExistingStoreKeepsPartialLegacyBatchesAfterOptingInOnAnotherRevision) {
+    auto definition = graph({{agent("A"), agent("B"), agent("Join", {rule("A"), rule("B")})}});
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, definition);
+    initial.submit(ROOT, id, "Original");
+    const auto first = initial.ready(ROOT);
+    complete(initial, first.at(0));
+    const auto path = directory / "flows.json";
+    auto saved = json::parse(std::ifstream(path));
+    saved["schema"] = 1;
+    for (auto& run : saved["records"][0]["runs"]) run.erase("manual");
+    std::ofstream(path) << saved;
+
+    FlowStore store(directory);
+    const auto original = store.list(ROOT);
+    store.save(ROOT, original["flows"][0]);
+    EXPECT_EQ(store.list(ROOT), original);
+    definition["id"] = id;
+    definition["stages"][0][2] = receiver("Join", {rule("A"), rule("B")}, group("or", {condition("A"), condition("B")}));
+    store.save(ROOT, definition);
+    EXPECT_THROW(store.save(ROOT, original["flows"][0]), std::invalid_argument);
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", {first[0].runId}), std::logic_error);
+    store.submit(ROOT, id, "New task");
+    complete(store, store.ready(ROOT).at(1));
+    complete(store, first.at(1));
+    const auto state = FlowStore(directory).list(ROOT);
+    ASSERT_EQ(state["runs"].size(), 6);
+    EXPECT_EQ(state["runs"][4]["parents"], json::array({state["runs"][2]["id"]}));
+    EXPECT_EQ(state["runs"][5]["parents"], json::array({first[0].runId, first[1].runId}));
+    EXPECT_TRUE(state["queues"].empty());
+}
+
+TEST_F(FlowStoreTest, ManualAndAutomaticTriggersEachConsumeTheEntireRoutedBatchInCompletionOrder) {
+    const auto trigger = group("and", {condition("Developer", "success", 2),
+        group("or", {condition("Reviewer"), condition("Tester", "failure", 2)})});
+    const std::vector<json> routes{rule("Developer", "finished"), rule("Reviewer", "finished"), rule("Tester", "finished")};
+    const auto definition = graph({{agent("Developer"), agent("Reviewer"), agent("Tester"),
+        receiver("Ship", routes, trigger, "flow"), receiver("Copy", routes, trigger, "flow")}});
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, definition);
+    for (const auto* request : {"First", "Second", "Third"}) initial.submit(ROOT, id, request, ProviderSelection{"local"});
+    const auto jobs = initial.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 9);
+    complete(initial, jobs[6], true, "First completion");
+    complete(initial, jobs[0]);
+    complete(initial, jobs[4], false, "Review blocked");
+    complete(initial, jobs[3], true, "Extra result");
+    complete(initial, jobs[2], false, "Test failed");
+    std::vector<std::string> ids{jobs[6].runId, jobs[0].runId, jobs[4].runId, jobs[3].runId, jobs[2].runId};
+
+    FlowStore store(directory);
+    const auto pending = store.list(ROOT);
+    EXPECT_EQ(pending["flows"][0]["stages"], definition["stages"]);
+    ASSERT_EQ(pending["runs"].size(), 9);
+    ASSERT_EQ(pending.at("batches").size(), 2);
+    EXPECT_EQ(pending["queues"].size(), 6);
+    auto progress = trigger;
+    progress["satisfied"] = false;
+    auto& either = progress["children"][1];
+    either["satisfied"] = false;
+    auto addProgress = [](json& leaf, int received, bool satisfied) {
+        leaf.update({{"name", leaf["agentId"]}, {"icon", "book"}, {"color", "blue"},
+            {"received", received}, {"satisfied", satisfied}});
+    };
+    addProgress(progress["children"][0], 3, true);
+    addProgress(either["children"][0], 0, false);
+    addProgress(either["children"][1], 1, false);
+    for (const auto& batch : pending["batches"]) {
+        EXPECT_EQ(batch["flowId"], id);
+        EXPECT_EQ(batch["agentName"], batch["agentId"]);
+        EXPECT_EQ(batch["version"], 1);
+        EXPECT_EQ(batch["provider"], "local");
+        EXPECT_EQ(batch["taskId"], "");
+        EXPECT_EQ(batch["runIds"], json(ids));
+        EXPECT_EQ(batch["canTrigger"], true);
+        EXPECT_EQ(batch.at("trigger"), progress);
+    }
+    EXPECT_THROW(store.trigger(ROOT, id, "Ship", ids, [](const auto& provider) {
+        EXPECT_EQ(provider, "local");
+        throw std::runtime_error("Provider unavailable");
+    }), std::runtime_error);
+    EXPECT_EQ(store.list(ROOT), pending);
+    store.trigger(ROOT, id, "Ship", ids);
+    EXPECT_THROW(store.trigger(ROOT, id, "Ship", ids), std::logic_error);
+    const auto manual = store.list(ROOT);
+    ASSERT_EQ(manual["runs"].size(), 10);
+    EXPECT_EQ(manual["runs"].back()["manual"], true);
+    EXPECT_EQ(manual["runs"].back()["parents"], json(ids));
+    ASSERT_EQ(manual["batches"].size(), 1);
+    EXPECT_EQ(manual["batches"][0]["agentId"], "Copy");
+    EXPECT_EQ(manual["batches"][0]["runIds"], json(ids));
+    const auto ship = store.ready(ROOT).back();
+    EXPECT_EQ(ship.agentId, "Ship");
+    EXPECT_EQ(ship.taskId, jobs[2].taskId);
+    EXPECT_TRUE(ship.prompt.contains("Review blocked"));
+    EXPECT_TRUE(ship.prompt.contains("Extra result"));
+    EXPECT_TRUE(ship.prompt.ends_with("Test failed"));
+
+    store.start(ship.runId, "ship-in-progress");
+    complete(store, jobs[1]);
+    EXPECT_THROW(store.trigger(ROOT, id, "Copy", ids), std::logic_error);
+    ids.push_back(jobs[1].runId);
+    const auto after = store.list(ROOT);
+    ASSERT_EQ(after["runs"].size(), 11);
+    EXPECT_EQ(after["runs"].back()["agentId"], "Copy");
+    EXPECT_EQ(after["runs"].back()["manual"], false);
+    EXPECT_EQ(after["runs"].back()["parents"], json(ids));
+    ASSERT_EQ(after["batches"].size(), 1);
+    EXPECT_EQ(after["batches"][0]["agentId"], "Ship");
+    EXPECT_EQ(after["batches"][0]["runIds"], json::array({jobs[1].runId}));
+    EXPECT_THROW(store.trigger(ROOT, id, "Ship", ids), std::logic_error);
+    store.finish(ship.runId, true, "Shipped");
+    EXPECT_EQ(FlowStore(directory).list(ROOT), store.list(ROOT));
+}
+
+TEST_F(FlowStoreTest, NestedHintAndManualTriggerRequireTheExactLiveBatchAndSuccessfulPublication) {
+    FlowStore store(directory);
+    auto join = receiver("Join", {rule("Build"), rule("Review"), rule("Tests"), rule("Audit")},
+        group("and", {condition("Build"), group("or", {condition("Review"),
+            group("and", {condition("Tests"), condition("Audit")})})}));
+    const auto id = store.save(ROOT, graph({{agent("Build"), agent("Review"), agent("Tests"), agent("Audit"), join}}));
+    const auto task = store.submit(ROOT, id, "Release");
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 4);
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", {}), std::logic_error);
+    complete(store, jobs[0]);
+    EXPECT_EQ(store.list(ROOT)["batches"][0]["hint"], "Need Review or both Tests and Audit.");
+    complete(store, jobs[2]);
+    const auto before = store.list(ROOT);
+    const auto& batch = before.at("batches").at(0);
+    EXPECT_EQ(batch["taskId"], task);
+    EXPECT_EQ(batch["hint"], "Need Review or Audit.");
+    const std::vector<std::string> ids{jobs[0].runId, jobs[2].runId};
+    EXPECT_THROW(store.trigger("/other", id, "Join", ids), std::invalid_argument);
+    EXPECT_THROW(store.trigger(ROOT, id, "Build", ids), std::logic_error);
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", {ids[0]}), std::logic_error);
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", {ids[1], ids[0]}), std::logic_error);
+    store.pause(ROOT, id, true);
+    EXPECT_EQ(store.list(ROOT)["batches"][0]["canTrigger"], false);
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", ids), std::logic_error);
+    store.pause(ROOT, id, false);
+    fs::rename(directory / "flows.json", directory / "saved");
+    fs::create_directory(directory / "flows.json");
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", ids), fs::filesystem_error);
+    EXPECT_EQ(store.list(ROOT), before);
+    fs::remove(directory / "flows.json");
+    fs::rename(directory / "saved", directory / "flows.json");
+    store.trigger(ROOT, id, "Join", ids);
+    EXPECT_TRUE(store.list(ROOT)["batches"].empty());
+    EXPECT_EQ(store.list(ROOT)["runs"].size(), 5);
+
+    store.submit(ROOT, id, "Another release");
+    const auto more = store.ready(ROOT);
+    ASSERT_EQ(more.size(), 7);
+    complete(store, more[3]); // Build
+    complete(store, more[5]); // Tests
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", {more[3].runId}), std::logic_error);
+    complete(store, more[6]); // Audit, without Review
+    const auto automatic = store.list(ROOT);
+    EXPECT_TRUE(automatic["batches"].empty());
+    ASSERT_EQ(automatic["runs"].size(), 10);
+    EXPECT_EQ(automatic["runs"].back()["parents"], json::array({more[3].runId, more[5].runId, more[6].runId}));
+}
+
+TEST_F(FlowStoreTest, TriggerBatchesCannotMixTasksProvidersOrRevisions) {
+    FlowStore store(directory);
+    const auto both = group("and", {condition("A"), condition("B")});
+    auto data = graph({{agent("A"), agent("B"), receiver("Local", {rule("A"), rule("B")}, both),
+        receiver("Shared", {rule("A"), rule("B")}, both, "flow")}});
+    const auto id = store.save(ROOT, data);
+    store.submit(ROOT, id, "First");
+    store.submit(ROOT, id, "Second");
+    store.submit(ROOT, id, "Other provider", ProviderSelection{"other"});
+    data["id"] = id;
+    data["stages"][0][3]["trigger"]["children"][0]["count"] = 2;
+    store.save(ROOT, data);
+    store.submit(ROOT, id, "Other revision");
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 8);
+    for (auto index : {0, 5, 7}) complete(store, jobs[index]);
+    const auto before = store.list(ROOT);
+    ASSERT_EQ(before["runs"].size(), 8);
+    ASSERT_EQ(before["batches"].size(), 6);
+    EXPECT_THROW(store.trigger(ROOT, id, "Shared", {jobs[0].runId, jobs[5].runId}), std::logic_error);
+    EXPECT_THROW(store.trigger(ROOT, id, "Shared", {jobs[0].runId, jobs[7].runId}), std::logic_error);
+    complete(store, jobs[3]);
+    const auto after = store.list(ROOT);
+    ASSERT_EQ(after["runs"].size(), 9);
+    EXPECT_EQ(after["runs"].back()["agentId"], "Shared");
+    EXPECT_EQ(after["runs"].back()["taskId"], jobs[3].taskId);
+    EXPECT_EQ(after["runs"].back()["parents"], json::array({jobs[0].runId, jobs[3].runId}));
+    ASSERT_EQ(after["batches"].size(), 6);
+    EXPECT_THROW(store.trigger(ROOT, id, "Local", {jobs[0].runId, jobs[3].runId}), std::logic_error);
+    store.trigger(ROOT, id, "Local", {jobs[0].runId});
+    EXPECT_EQ(store.list(ROOT)["runs"].back()["taskId"], jobs[0].taskId);
+}
+
+TEST_F(FlowStoreTest, InputStartsBypassTriggersAndLoopsConsumeOnlyFreshRoutedVerdicts) {
+    FlowStore store(directory);
+    auto build = receiver("Build", {inputRule("Task")}, group("and", {}));
+    auto check = receiver("Check", {rule("Build"), rule("Check", "finished")},
+        group("or", {condition("Build"), condition("Check", "finished")}));
+    const auto id = store.save(ROOT, graph({{input("Task"), build, check}}));
+    store.submit(ROOT, id, "No check");
+    complete(store, store.ready(ROOT).at(0), false);
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    const auto task = store.submit(ROOT, id, "Check again");
+    complete(store, store.ready(ROOT).at(0));
+    const auto first = store.ready(ROOT).at(0);
+    ASSERT_EQ(first.agentId, "Check");
+    complete(store, first, false);
+    const auto retry = store.ready(ROOT).at(0);
+    EXPECT_EQ(retry.taskId, task);
+    EXPECT_EQ(retry.runNumber, 2);
+    EXPECT_EQ(store.list(ROOT)["runs"].back()["parents"], json::array({first.runId}));
+    store.finish(retry.runId, std::nullopt, "Launch failed");
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_TRUE(store.list(ROOT)["queues"].empty());
+    EXPECT_TRUE(store.list(ROOT)["batches"].empty());
+}
+
+TEST_F(FlowStoreTest, RejectsMalformedTriggersAndConditionsOutsideTheirConnectedVerdictPorts) {
+    FlowStore store(directory);
+    const auto build = agent("Build", {inputRule("Task")});
+    for (const auto& trigger : {condition("Build"), group("xor", {condition("Build")}),
+            group("and", {}), group("and", {condition("Build"), condition("Build")}),
+            group("and", {group("or", {})}), group("and", {group("or", {condition("Build")})}),
+            group("and", {condition("Build", "success", 0)}), group("and", {condition("Build", "contains")}),
+            group("and", {condition("Build", "failure")}), group("and", {condition("Build", "finished")}),
+            group("and", {condition("Task")}), group("and", {condition("Unlinked")})}) {
+        SCOPED_TRACE(trigger.dump());
+        auto join = receiver("Join", {inputRule("Task"), rule("Build")}, trigger);
+        EXPECT_THROW(store.save(ROOT, graph({{input("Task"), build, agent("Unlinked"), join}})), std::invalid_argument);
+    }
+    const auto single = group("or", {condition("Build")});
+    for (const auto& route : {rule("Build", "failure"), rule("Build", "success", 2), rule("Build", "success", 1, true)}) {
+        SCOPED_TRACE(route.dump());
+        auto join = receiver("Join", {route}, single, "flow");
+        EXPECT_THROW(store.save(ROOT, graph({{agent("Build"), join}})), std::invalid_argument);
+    }
+    EXPECT_TRUE(store.list(ROOT)["flows"].empty());
+    auto join = receiver("Join", {rule("Build")}, single);
+    EXPECT_NO_THROW(store.save(ROOT, graph({{agent("Build"), join}})));
 }
 
 TEST_F(FlowStoreTest, ResumesOnlyTheFailedNodeAndRoutesItsReplacementVerdictOnce) {

@@ -19,6 +19,10 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.type = "message.send";
         request.model.clear();
         request.interpretCommands = false;
+    } else if (request.type == "flow.trigger") {
+        json.at("flowId").get_to(request.flowId);
+        json.at("agentId").get_to(request.flowAgentId);
+        json.at("runIds").get_to(request.flowRunIds);
     } else if (request.type == "flow.submit" || request.type == "flow.pause") {
         json.at("flowId").get_to(request.flowId);
         if (request.type == "flow.submit") json.at("request").get_to(request.text);

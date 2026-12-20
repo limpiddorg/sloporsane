@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <map>
 #include <ranges>
 #include <set>
@@ -50,6 +51,45 @@ struct Rule {
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Rule, agentId, event, count, match, required)
 
+// Rules route verdicts; only this expression decides when to drain the queue.
+struct Trigger {
+    enum class Kind { CONDITION, AND, OR } kind = Kind::CONDITION;
+    std::vector<Trigger> children;
+    std::string agentId;
+    Event event = Event::INVALID;
+    Count count{1};
+    bool operator==(const Trigger&) const = default;
+};
+
+Trigger parseTrigger(const json& source, unsigned depth = 0) {
+    Trigger node;
+    if (source.contains("agentId")) {
+        if (!depth || source.contains("op") || source.contains("children"))
+            throw std::invalid_argument("Expected a trigger group");
+        source.at("agentId").get_to(node.agentId);
+        source.at("event").get_to(node.event);
+        source.at("count").get_to(node.count);
+        if (node.count.value > std::numeric_limits<std::int32_t>::max())
+            throw std::invalid_argument("Trigger count is too large");
+        return node;
+    }
+    constexpr unsigned MAX_GROUP_DEPTH = 32;
+    if (depth >= MAX_GROUP_DEPTH) throw std::invalid_argument("Too many nested trigger groups");
+    const auto& children = source.at("children");
+    if (!children.is_array() || (depth && children.size() < 2))
+        throw std::invalid_argument("A nested trigger group needs at least two conditions");
+    if (source.at("op") == "and") node.kind = Trigger::Kind::AND;
+    else if (source.at("op") == "or") node.kind = Trigger::Kind::OR;
+    else throw std::invalid_argument("Unknown trigger operator");
+    for (const auto& child : children) node.children.push_back(parseTrigger(child, depth + 1));
+    return node;
+}
+void to_json(json& target, const Trigger& node) {
+    if (node.kind == Trigger::Kind::CONDITION)
+        target = {{"agentId", node.agentId}, {"event", node.event}, {"count", node.count}};
+    else target = {{"op", node.kind == Trigger::Kind::AND ? "and" : "or"}, {"children", node.children}};
+}
+
 struct AgentMode {
     ExecutionMode value;
     bool operator==(const AgentMode&) const = default;
@@ -72,6 +112,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(AgentFields, id, name, icon, color, instructi
 
 struct Agent : AgentFields {
     bool input = false;
+    std::optional<Trigger> trigger;
     bool operator==(const Agent&) const = default;
 
     // Task inputs start runs directly, never as part of a result batch.
@@ -80,10 +121,12 @@ struct Agent : AgentFields {
 void to_json(json& target, const Agent& agent) {
     to_json(target, static_cast<const AgentFields&>(agent));
     if (agent.input) target["input"] = true;
+    if (agent.trigger) target["trigger"] = *agent.trigger;
 }
 void from_json(const json& source, Agent& agent) {
     from_json(source, static_cast<AgentFields&>(agent));
     agent.input = source.value("input", false);
+    if (source.contains("trigger")) agent.trigger = parseTrigger(source.at("trigger"));
 }
 
 constexpr auto DEFAULT_INPUT = "input";
@@ -122,6 +165,29 @@ void from_json(const json& source, Flow& flow) {
     flow.graph = source.value("graph", false);
 }
 
+void validateTrigger(const Flow& flow, const Agent& agent) {
+    if (!flow.graph || agent.input || agent.policy != Policy::ANY)
+        throw std::invalid_argument("Trigger groups require a graph agent without a legacy policy");
+    std::map<std::string, Event> ports;
+    for (const auto& rule : agent.rules) {
+        if (rule.event == Event::INPUT) continue;
+        if (rule.count.value != 1 || rule.required || !rule.match.empty() || rule.event == Event::CONTAINS)
+            throw std::invalid_argument("Trigger groups require plain verdict links");
+        ports.emplace(rule.agentId, rule.event);
+    }
+    auto visit = [&](auto&& self, const Trigger& node) -> void {
+        if (node.kind == Trigger::Kind::CONDITION) {
+            const auto port = ports.find(node.agentId);
+            if (port == ports.end() || (port->second != Event::FINISHED && port->second != node.event) ||
+                (node.event != Event::SUCCESS && node.event != Event::FAILURE && node.event != Event::FINISHED))
+                throw std::invalid_argument("Trigger condition does not match a connected verdict port");
+            ports.erase(port);
+        } else for (const auto& child : node.children) self(self, child);
+    };
+    visit(visit, *agent.trigger);
+    if (!ports.empty()) throw std::invalid_argument("Each connected agent needs a trigger condition");
+}
+
 void validate(const Flow& flow) {
     if (blank(flow.name) || flow.stages.empty()) throw std::invalid_argument("A flow needs a name and a stage");
     struct Source { const Agent* agent; std::size_t stage; };
@@ -140,6 +206,7 @@ void validate(const Flow& flow) {
                 throw std::invalid_argument("Each agent needs instructions, a success criterion and both output descriptions");
             if (agent.scope == Scope::INVALID || agent.policy == Policy::INVALID)
                 throw std::invalid_argument("Unknown flow scope or policy");
+            if (agent.trigger) validateTrigger(flow, agent);
         }
     }
     for (const auto& agent : flow.agents()) {
@@ -250,8 +317,9 @@ struct Run {
     std::string sessionId, anchor, output;
     bool unread = false;
     std::size_t runNumber = 0;
+    bool manual = false;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Run, id, task, agentId, agentName, parents, status, sessionId, anchor, output, unread)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Run, id, task, agentId, agentName, parents, status, sessionId, anchor, output, unread, manual)
 
 struct Pending {
     std::string receiver;
@@ -269,6 +337,93 @@ bool matches(const Rule& rule, const Run& run) {
         default: return false;
     }
 }
+
+struct BatchKey {
+    std::string receiver;
+    std::size_t version;
+    std::string provider, taskId;
+    auto operator<=>(const BatchKey&) const = default;
+};
+
+BatchKey batchKey(const Agent& agent, const Task& task) {
+    return {agent.id, task.version, task.selection.provider, agent.scope == Scope::TASK ? task.id : ""};
+}
+
+struct VerdictCounts {
+    std::size_t successes = 0, failures = 0;
+    std::size_t received(Event event) const {
+        if (event == Event::SUCCESS) return successes;
+        if (event == Event::FAILURE) return failures;
+        return successes + failures;
+    }
+};
+
+struct Batch {
+    std::vector<std::size_t> parents;
+    std::map<std::string, VerdictCounts> counts;
+
+    void add(std::size_t index, const Run& run) {
+        parents.push_back(index);
+        if (run.status == Status::SUCCESS) ++counts[run.agentId].successes;
+        if (run.status == Status::FAILURE) ++counts[run.agentId].failures;
+    }
+
+    // The monitor annotates a copy of the exact tree used for dispatch. A
+    // satisfied branch contributes nothing to the explanation of what is left.
+    struct Evaluation {
+        bool satisfied;
+        std::string missing;
+        Trigger::Kind join = Trigger::Kind::CONDITION;
+        std::size_t terms = 1;
+
+        std::string qualifier(Trigger::Kind parent) const {
+            if (join == parent || join == Trigger::Kind::CONDITION) return {};
+            if (join == Trigger::Kind::OR) return "either ";
+            return terms == 2 ? "both " : "all of ";
+        }
+    };
+    Evaluation evaluate(const Trigger& node, const Flow& flow, json* progress = nullptr) const {
+        Evaluation result;
+        if (node.kind == Trigger::Kind::CONDITION) {
+            const auto it = counts.find(node.agentId);
+            const auto received = it == counts.end() ? 0 : it->second.received(node.event);
+            result.satisfied = received >= node.count.value;
+            if (progress) {
+                const auto& source = *flow.find(node.agentId);
+                progress->update({{"received", received}, {"name", source.name}, {"icon", source.icon}, {"color", source.color}});
+                if (!result.satisfied) {
+                    if (node.count.value > 1) result.missing = std::to_string(node.count.value - received) + " more from ";
+                    result.missing += source.name;
+                }
+            }
+        } else {
+            const bool all = node.kind == Trigger::Kind::AND;
+            result.satisfied = all;
+            std::size_t terms = 0;
+            for (std::size_t i = 0; i < node.children.size(); ++i) {
+                const auto child = evaluate(node.children[i], flow, progress ? &progress->at("children").at(i) : nullptr);
+                result.satisfied = all ? result.satisfied && child.satisfied : result.satisfied || child.satisfied;
+                if (child.missing.empty()) continue;
+                if (++terms == 1) {
+                    result.missing = child.missing;
+                    result.join = child.join;
+                    result.terms = child.terms;
+                    continue;
+                }
+                // If only one branch is still waiting, lift its explanation.
+                // Otherwise distinguish “A and either B or C” from “A and B or C”.
+                result.missing.insert(0, result.qualifier(node.kind));
+                result.join = node.kind;
+                result.terms = terms;
+                result.missing += all ? " and " : " or ";
+                result.missing += child.qualifier(node.kind) + child.missing;
+            }
+            if (result.satisfied) result.missing.clear();
+        }
+        if (progress) (*progress)["satisfied"] = result.satisfied;
+        return result;
+    }
+};
 
 struct Record {
     std::string workspace;
@@ -292,7 +447,9 @@ struct Record {
         run.output = output;
         run.unread = notifies(run);
     }
-    std::vector<std::size_t> takeBatch(const Agent& agent, std::size_t taskIndex);
+    std::vector<std::size_t> takeLegacyBatch(const Agent& agent, std::size_t taskIndex);
+    std::vector<std::size_t> takeBatch(const Agent& agent, std::size_t taskIndex,
+        const std::vector<std::string>* confirmed = nullptr);
     struct RunActions { bool canResume, canDelete; };
     std::vector<RunActions> runActions() const;
     FlowLaunch launch(const Run& run) const;
@@ -300,7 +457,28 @@ struct Record {
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Record, workspace, revisions, tasks, runs, pending)
 
-std::vector<std::size_t> Record::takeBatch(const Agent& agent, std::size_t taskIndex) {
+std::vector<std::size_t> Record::takeBatch(const Agent& agent, std::size_t taskIndex,
+        const std::vector<std::string>* confirmed) {
+    const auto& task = tasks.at(taskIndex);
+    const auto key = batchKey(agent, task);
+    auto belongs = [&](const Pending& item) {
+        return item.receiver == agent.id && batchKey(agent, tasks.at(runs.at(item.run).task)) == key;
+    };
+    Batch batch;
+    for (const auto& item : pending)
+        if (belongs(item)) batch.add(item.run, runs.at(item.run));
+    const bool ready = batch.evaluate(*agent.trigger, revisions.at(task.version - 1)).satisfied;
+    if (confirmed) {
+        // A confirmation is a snapshot, never a client-selected subset of parents.
+        if (ready || batch.parents.empty() || !std::ranges::equal(batch.parents, *confirmed, {},
+                [&](std::size_t index) -> const std::string& { return runs.at(index).id; }))
+            throw std::logic_error("Pending results changed. Review the current batch before triggering.");
+    } else if (!ready) return {};
+    std::erase_if(pending, belongs);
+    return std::move(batch.parents);
+}
+
+std::vector<std::size_t> Record::takeLegacyBatch(const Agent& agent, std::size_t taskIndex) {
     const auto& task = tasks.at(taskIndex);
     const auto threshold = agent.policy == Policy::ALL ? agent.triggerCount() :
         agent.policy == Policy::ANY ? 1 : agent.minimum.value;
@@ -429,14 +607,29 @@ void Record::appendTo(json& result) const {
             {"flowVersion", task.version}, {"taskId", task.id}, {"agentId", run.agentId},
             {"agentName", run.agentName}, {"sessionId", run.sessionId}, {"anchor", run.anchor}, {"parents", parents}, {"status", run.status},
             {"output", run.output}, {"unread", run.unread && notifies(run)}, {"canResume", actions[i].canResume},
-            {"canDelete", actions[i].canDelete}});
+            {"canDelete", actions[i].canDelete}, {"manual", run.manual}});
     }
     std::map<std::pair<std::string, std::string>, std::vector<std::string>> queues;
+    std::map<BatchKey, Batch> batches;
     std::set<std::size_t> waiting;
     for (const auto& item : pending) {
         const auto& run = runs.at(item.run);
         queues[{item.receiver, run.agentId}].push_back(run.id);
+        const auto& agent = *revision(run).find(item.receiver);
+        if (agent.trigger) batches[batchKey(agent, tasks.at(run.task))].add(item.run, run);
         waiting.insert(run.task);
+    }
+    for (const auto& [key, batch] : batches) {
+        const auto& frozen = revisions.at(key.version - 1);
+        const auto& agent = *frozen.find(key.receiver);
+        std::vector<std::string> ids;
+        for (auto index : batch.parents) ids.push_back(runs.at(index).id);
+        json progress = *agent.trigger;
+        const auto evaluation = batch.evaluate(*agent.trigger, frozen, &progress);
+        result["batches"].push_back({{"flowId", flow.id}, {"agentId", agent.id}, {"agentName", agent.name},
+            {"version", key.version}, {"provider", key.provider}, {"taskId", key.taskId}, {"runIds", ids},
+            {"trigger", std::move(progress)}, {"hint", evaluation.satisfied ? "Ready." : "Need " + evaluation.missing + "."},
+            {"canTrigger", !flow.paused && !evaluation.satisfied}});
     }
     for (const auto& [key, ids] : queues)
         result["queues"].push_back({{"flowId", flow.id}, {"agentId", key.first}, {"sourceId", key.second}, {"runIds", ids}});
@@ -485,14 +678,13 @@ struct FlowStore::State {
         for (const auto& agent : flow.agents()) {
             const auto rule = std::ranges::find(agent.rules, run.agentId, &Rule::agentId);
             if (rule == agent.rules.end() || !matches(*rule, run)) continue;
-            // Legacy same-task joins ignore later siblings. Graphs consume only
-            // the selected results, so another batch can fire on the same task.
+            // Legacy same-task joins ignore later siblings. Graphs can fire again.
             const bool once = !flow.graph && agent.scope == Scope::TASK;
             if (once && std::ranges::any_of(record.runs, [&](const Run& existing) {
                 return existing.task == run.task && existing.agentId == agent.id;
             })) continue;
             record.pending.push_back({agent.id, index});
-            auto parents = record.takeBatch(agent, run.task);
+            auto parents = agent.trigger ? record.takeBatch(agent, run.task) : record.takeLegacyBatch(agent, run.task);
             if (parents.empty()) continue;
             enqueue(record, run.task, agent, std::move(parents));
             if (once) std::erase_if(record.pending, [&](const Pending& item) {
@@ -505,8 +697,12 @@ struct FlowStore::State {
 FlowStore::FlowStore(std::filesystem::path sessionsDirectory)
     : path(std::move(sessionsDirectory) / "flows.json"), state(std::make_unique<State>()) {
     if (!std::filesystem::exists(path)) return;
-    const auto data = readPrivateJson(path);
-    if (data.value("schema", 0) != 1) throw std::runtime_error("Unsupported flow store format");
+    auto data = readPrivateJson(path);
+    const auto schema = data.value("schema", 0);
+    if (schema == 1) {
+        for (auto& record : data.at("records"))
+            for (auto& run : record.at("runs")) run["manual"] = false;
+    } else if (schema != 2) throw std::runtime_error("Unsupported flow store format");
     data.at("sequence").get_to(state->sequence);
     data.at("records").get_to(state->records);
     bool interrupted = false;
@@ -529,7 +725,7 @@ FlowStore::~FlowStore() = default;
 // A completion, all its queue consumptions and all child runs publish together.
 // A failed write leaves the previous in-memory and on-disk states usable.
 void FlowStore::commit(State&& next) {
-    writePrivateJson(path, {{"schema", 1}, {"sequence", next.sequence}, {"records", next.records}});
+    writePrivateJson(path, {{"schema", 2}, {"sequence", next.sequence}, {"records", next.records}});
     *state = std::move(next);
 }
 
@@ -538,7 +734,8 @@ bool FlowStore::ownsSession(const std::string& sessionId) const {
 }
 
 json FlowStore::list(const std::string& workspace) const {
-    json result = {{"flows", json::array()}, {"tasks", json::array()}, {"runs", json::array()}, {"queues", json::array()}};
+    json result = {{"flows", json::array()}, {"tasks", json::array()}, {"runs", json::array()},
+        {"queues", json::array()}, {"batches", json::array()}};
     for (const auto& record : state->records) if (record.workspace == workspace) record.appendTo(result);
     return result;
 }
@@ -576,6 +773,8 @@ std::string FlowStore::save(const std::string& workspace, const json& data) {
         for (auto& stage : current.stages) for (auto& agent : stage) {
             const auto* edited = flow.find(agent.id);
             if (!edited) continue;
+            if (agent.trigger && !edited->trigger && edited->triggerCount())
+                throw std::invalid_argument("Use a trigger-aware editor to change this agent");
             agent.notify = edited->notify;
             agent.notifySuccess = edited->notifySuccess;
             agent.notifyFailure = edited->notifyFailure;
@@ -609,6 +808,25 @@ std::string FlowStore::submit(const std::string& workspace, const std::string& f
 void FlowStore::pause(const std::string& workspace, const std::string& flowId, bool paused) {
     auto next = *state;
     next.flow(workspace, flowId).revisions.back().paused = paused;
+    commit(std::move(next));
+}
+
+void FlowStore::trigger(const std::string& workspace, const std::string& flowId, const std::string& agentId,
+        const std::vector<std::string>& runIds, const std::function<void(const std::string&)>& requireAuth) {
+    auto next = *state;
+    auto& record = next.flow(workspace, flowId);
+    if (record.revisions.back().paused) throw std::logic_error("Unpause the flow before triggering");
+    if (runIds.empty()) throw std::invalid_argument("No pending results to trigger");
+    // The last arrival provides the frozen task, selection and definition, as in route().
+    const auto last = std::ranges::find(record.runs, runIds.back(), &Run::id);
+    if (last == record.runs.end()) throw std::invalid_argument("Unknown flow job");
+    const auto* agent = record.revision(*last).find(agentId);
+    if (!agent || !agent->trigger) throw std::invalid_argument("Unknown flow trigger");
+    const auto task = last->task;
+    auto parents = record.takeBatch(*agent, task, &runIds);
+    if (requireAuth) requireAuth(record.tasks.at(task).selection.provider);
+    next.enqueue(record, task, *agent, std::move(parents));
+    record.runs.back().manual = true;
     commit(std::move(next));
 }
 
