@@ -75,7 +75,15 @@ def integration_jobs(selected):
     return jobs
 
 
+def release_suites():
+    # Both hosts run the full suite. Only the separate Docker job needs an image.
+    return integration_jobs(ALL - {'docker'})
+
+
 if __name__ == '__main__':
+    if sys.argv[1] == '--release':
+        print(f'suites={json.dumps(release_suites())}')
+        sys.exit(0)
     selected = select(sys.argv[1])
     suites = integration_jobs(selected)
     print(f'linux={json.dumps(bool(suites) or "native" in selected)}')

@@ -1,5 +1,5 @@
 name: Build and test SOS
-description: Compile and smoke-test a host archive, including all integration suites for releases.
+description: Run native tests, build and smoke-test a host archive, or both.
 inputs:
   platform:
     description: Stable release platform name
@@ -8,7 +8,7 @@ inputs:
     description: Embedded release version, or dev
     default: dev
   checks:
-    description: All checks (all), native and bundle tests (native), or just the bundle smoke test (bundle)
+    description: All checks (all), native and bundle (native), native tests only (tests), or archive only (bundle)
     default: all
 runs:
   using: composite
@@ -28,8 +28,9 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       run: brew install ccache ninja openssl@3 libxml2 ripgrep
-    - uses: ./.github/actions/ccache
-      if: inputs.checks != 'all'
+    - id: ccache
+      uses: ./.github/actions/ccache
+      if: inputs.version == 'dev' && inputs.checks != 'all'
       with:
         scope: host
     - name: Set up Python and detect runner parallelism
@@ -42,8 +43,8 @@ runs:
       shell: bash
       env:
         SOS_VERSION: ${{ inputs.version }}
-        CMAKE_C_COMPILER_LAUNCHER: ${{ inputs.checks != 'all' && 'ccache' || '' }}
-        CMAKE_CXX_COMPILER_LAUNCHER: ${{ inputs.checks != 'all' && 'ccache' || '' }}
+        CMAKE_C_COMPILER_LAUNCHER: ${{ steps.ccache.outcome == 'success' && 'ccache' || '' }}
+        CMAKE_CXX_COMPILER_LAUNCHER: ${{ steps.ccache.outcome == 'success' && 'ccache' || '' }}
       run: |
         # yaml-cpp 0.8 declares pre-3.5 policies, which CMake 4 no longer accepts.
         cmake -S . -B build-ai -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -56,13 +57,14 @@ runs:
       if: inputs.checks != 'bundle'
       shell: bash
       run: |
-        cmake --build build-ai --parallel "$SOS_BUILD_JOBS" --target sosd sos-web-native agent-runtime-tests daemon-transport-tests daemon-session-tests session-fixture
+        cmake --build build-ai --parallel "$SOS_BUILD_JOBS" --target sosd agent-runtime-tests daemon-transport-tests daemon-session-tests session-fixture
         ctest --test-dir build-ai --output-on-failure --parallel "$SOS_BUILD_JOBS" -E '^TuiBundleTest\.'
     - uses: ./.github/actions/integration-tests
       if: inputs.checks == 'all'
       with:
         suite: tui
     - name: Build and smoke-test standalone archive
+      if: inputs.checks != 'tests'
       shell: bash
       run: |
         case "$(uname -s):$(uname -m):$PLATFORM" in
@@ -78,7 +80,7 @@ runs:
         cp "${archive[0]}" "build-ai/release/sos-${PLATFORM}.tar.gz"
       env:
         PLATFORM: ${{ inputs.platform }}
-    - if: inputs.checks != 'all'
+    - if: steps.ccache.outcome == 'success'
       shell: bash
       run: ccache --show-stats
     - uses: ./.github/actions/integration-tests

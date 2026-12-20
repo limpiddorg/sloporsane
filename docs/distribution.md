@@ -22,8 +22,11 @@ objects, Docker layers and tool dependencies, not passing test results.
 Run CI manually to bypass path selection and include the full macOS integration
 suites. `.github/workflows/release.yml` always builds and tests the exact commit
 tagged `vMAJOR.MINOR.PATCH` (optionally with a prerelease suffix) on both hosts,
-without relying on CI artifacts. Both workflows use `.github/actions/build` and
-`.github/actions/integration-tests`. The archive includes `sos`, the native `sos web` launcher/relay and the
+without relying on CI artifacts or cached native objects. Each host builds and
+runs the native tests in parallel with packaging. The packaging job smoke-tests
+its archive and shares that run's binaries and archive with the integration
+suites without waiting for native tests. Both workflows use `.github/actions/build`
+and `.github/actions/integration-tests`. The archive includes `sos`, the native `sos web` launcher/relay and the
 shared daemon, without fixture pages or galleries. Web assets live in the single
 `ghcr.io/limpiddorg/sos-web` image. No provider credentials are
 needed. All project build, test and installation paths are under `build-ai/`.
@@ -45,9 +48,13 @@ There is no macOS Intel or Linux ARM64 asset. Bundles are not cross-compiled.
 macOS distributions are not Developer ID signed or notarized; Gatekeeper can
 block downloaded software. Linux bundles are not static universal executables.
 
-After both host builds and Android signing pass, release jobs build and exercise the web image
-natively on Linux AMD64 and ARM64, then push those tested images to the same GHCR
-package using version/architecture tags. A versioned multiarchitecture manifest
+Alongside the host builds, read-only jobs build and test the versioned web images
+and compile the Kubernetes daemon natively on Linux AMD64 and ARM64. Linux Docker
+integration tests load the saved AMD64 image rather than rebuilding it. Only after
+all host and image checks, daemon builds and Android signing pass can jobs push
+to GHCR. Buildx uses the matching daemon binary from this run as the
+`daemon-binary` context when assembling each Kubernetes image. Both tested web
+images go to the same GHCR package using version/architecture tags. A versioned multiarchitecture manifest
 joins them. `scripts/bind_web_image.py` binds the tested host archives to that
 manifest's digest before checksums are generated. It only changes
 `sos/_internal/sos_web/WEB_IMAGE`; the tested native binaries remain unchanged.

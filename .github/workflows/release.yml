@@ -13,15 +13,25 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-24.04
+    outputs:
+      suites: ${{ steps.matrix.outputs.suites }}
     steps:
       - name: Validate version tag
         shell: bash
         env:
           TAG: ${{ github.ref_name }}
         run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]'
-  build:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - id: matrix
+        run: |
+          python3 -B -m unittest discover -s .github
+          python3 -B .github/ci.py --release >> "$GITHUB_OUTPUT"
+  native-tests:
     needs: validate
-    strategy:
+    strategy: &hosts
       fail-fast: false
       matrix:
         include:
@@ -39,12 +49,125 @@ jobs:
         with:
           platform: ${{ matrix.platform }}
           version: ${{ github.ref_name }}
+          checks: tests
+  build-linux:
+    needs: validate
+    runs-on: ubuntu-24.04
+    env: &linux
+      PLATFORM: linux-x86_64
+    timeout-minutes: 60
+    steps: &package
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build
+        with:
+          platform: ${{ env.PLATFORM }}
+          version: ${{ github.ref_name }}
+          checks: bundle
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.platform }}
+          name: test-binaries-${{ env.PLATFORM }}
+          path: |
+            build-ai/bin/sosd
+            build-ai/bin/sos-web-native
+            build-ai/bin/session-fixture
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ env.PLATFORM }}
           path: build-ai/release/*.tar.gz
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
+  build-macos:
+    needs: validate
+    runs-on: macos-15
+    env: &macos
+      PLATFORM: macos-arm64
+    timeout-minutes: 60
+    steps: *package
+  design:
+    needs: validate
+    strategy: *hosts
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.8.22'
+      - uses: ./.github/actions/integration-tests
+        with:
+          suite: design
+  integration-linux:
+    needs: [validate, build-linux]
+    strategy: &suites
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.validate.outputs.suites) }}
+    runs-on: ubuntu-24.04
+    env: *linux
+    timeout-minutes: 30
+    steps: &integration
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-binaries-${{ env.PLATFORM }}
+          path: build-ai/bin
+      - uses: actions/download-artifact@v4
+        if: matrix.suite == 'live' || matrix.suite == 'docker'
+        with:
+          name: release-${{ env.PLATFORM }}
+          path: build-ai/tui/dist
+      - uses: actions/download-artifact@v4
+        if: matrix.suite == 'docker'
+        with:
+          name: web-image-amd64
+          path: build-ai
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.8.22'
+      - name: Prepare test runner
+        shell: bash
+        run: |
+          chmod +x build-ai/bin/{sosd,sos-web-native,session-fixture}
+          echo "SOS_BUILD_JOBS=$(python3 -c 'import os; print(os.cpu_count() or 1)')" >> "$GITHUB_ENV"
+          if [[ $RUNNER_OS == macOS ]]; then
+            brew install openssl@3 libxml2 ripgrep
+            echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          elif ! command -v rg; then
+            sudo apt-get update
+            sudo apt-get install -y ripgrep
+          fi
+      - uses: ./.github/actions/integration-tests
+        with:
+          suite: ${{ matrix.suite }}
+          shard: ${{ matrix.shard }}
+          docker-image: build-ai/web.tar
+  integration-macos:
+    needs: [validate, build-macos]
+    strategy: *suites
+    runs-on: macos-15
+    env: *macos
+    timeout-minutes: 30
+    steps: *integration
+  integration-docker:
+    needs: [build-linux, web-image]
+    strategy:
+      matrix:
+        include:
+          - suite: docker
+            shard: ''
+    runs-on: ubuntu-24.04
+    env: *linux
+    timeout-minutes: 30
+    steps: *integration
   android:
     needs: validate
     runs-on: ubuntu-24.04
@@ -135,10 +258,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   web-image:
-    needs: [build, sign-android]
+    needs: validate
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &linux-images
         include:
           - runner: ubuntu-24.04
             arch: amd64
@@ -146,9 +269,6 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -163,7 +283,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake g++ ninja-build libssl-dev
           cmake -S . -B build-ai -G Ninja -DSOS_WEB_ONLY=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-ai --parallel 2 --target sos-web-native
+          cmake --build build-ai --parallel "$(nproc)" --target sos-web-native
           uv sync --project integrations/web --locked --group test --python 3.12
       - name: Build and test the platform image before publishing
         env:
@@ -174,6 +294,65 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$TAG" .
           build-ai/web-venv/bin/python -B integrations/web/tests/container_smoke.py --image sos-web:test
+          docker save -o build-ai/web.tar sos-web:test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-image-${{ matrix.arch }}
+          path: build-ai/web.tar
+          if-no-files-found: error
+          retention-days: 1
+  kubernetes-daemon:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix: *linux-images
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - id: parallelism
+        run: echo "jobs=$(nproc)" >> "$GITHUB_OUTPUT"
+      - name: Compile the Kubernetes daemon without publishing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deployment/k8s/daemon/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          target: daemon-binary
+          build-args: BUILD_JOBS=${{ steps.parallelism.outputs.jobs }}
+          outputs: type=local,dest=build-ai/k8s-bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: k8s-bin-${{ matrix.arch }}
+          path: build-ai/k8s-bin/sosd
+          if-no-files-found: error
+          retention-days: 1
+  web-publish:
+    needs: &release-checks
+      - native-tests
+      - integration-linux
+      - integration-macos
+      - integration-docker
+      - design
+      - sign-android
+      - kubernetes-daemon
+    strategy:
+      fail-fast: false
+      matrix: *linux-images
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-image-${{ matrix.arch }}
+          path: build-ai
+      - name: Restore the tested image
+        run: docker load --input build-ai/web.tar
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -193,7 +372,7 @@ jobs:
           docker tag sos-web:test "$reference"
           docker push "$reference"
   web-manifest:
-    needs: web-image
+    needs: web-publish
     runs-on: ubuntu-24.04
     permissions:
       packages: write
@@ -221,15 +400,17 @@ jobs:
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "image=$image@$digest" >> "$GITHUB_OUTPUT"
   kubernetes-images:
-    needs: [build, sign-android]
+    needs: *release-checks
     strategy:
       fail-fast: false
       matrix:
+        component: [portal, daemon]
+        arch: [amd64, arm64]
         include:
-          - runner: ubuntu-24.04
-            arch: amd64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -239,41 +420,37 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: matrix.component == 'daemon'
+        with:
+          name: k8s-bin-${{ matrix.arch }}
+          path: build-ai/k8s-bin
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Publish the portal image by digest
-        id: portal
+      - name: Publish the image by digest
+        id: image
         uses: docker/build-push-action@v6
         with:
-          context: deployment/k8s/portal
+          context: ${{ matrix.component == 'portal' && 'deployment/k8s/portal' || '.' }}
+          file: deployment/k8s/${{ matrix.component }}/Dockerfile
+          build-contexts: ${{ matrix.component == 'daemon' && 'daemon-binary=./build-ai/k8s-bin' || '' }}
           platforms: linux/${{ matrix.arch }}
-          outputs: type=image,name=ghcr.io/limpiddorg/sos-remote-portal,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=ghcr.io/limpiddorg/sos-remote-${{ matrix.component }},push-by-digest=true,name-canonical=true,push=true
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-      - name: Publish the daemon image by digest
-        id: daemon
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deployment/k8s/daemon/Dockerfile
-          platforms: linux/${{ matrix.arch }}
-          outputs: type=image,name=ghcr.io/limpiddorg/sos-remote-daemon,push-by-digest=true,name-canonical=true,push=true
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-      - name: Record image digests
+      - name: Record image digest
         shell: bash
         env:
-          PORTAL_DIGEST: ${{ steps.portal.outputs.digest }}
-          DAEMON_DIGEST: ${{ steps.daemon.outputs.digest }}
+          DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           mkdir -p build-ai/k8s-digests
-          printf '%s\n' "$PORTAL_DIGEST" > build-ai/k8s-digests/portal
-          printf '%s\n' "$DAEMON_DIGEST" > build-ai/k8s-digests/daemon
+          printf '%s\n' "$DIGEST" > build-ai/k8s-digests/${{ matrix.component }}-${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
-          name: k8s-digests-${{ matrix.arch }}
+          name: k8s-digests-${{ matrix.component }}-${{ matrix.arch }}
           path: build-ai/k8s-digests/*
           if-no-files-found: error
   kubernetes-publish:
@@ -290,6 +467,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: k8s-digests-*
+          merge-multiple: true
           path: build-ai/k8s-digests
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -310,8 +488,8 @@ jobs:
           bash deployment/k8s/package-chart.sh "$version"
           for component in portal daemon; do
             image="ghcr.io/limpiddorg/sos-remote-$component"
-            read -r amd64 < "build-ai/k8s-digests/k8s-digests-amd64/$component"
-            read -r arm64 < "build-ai/k8s-digests/k8s-digests-arm64/$component"
+            read -r amd64 < "build-ai/k8s-digests/$component-amd64"
+            read -r arm64 < "build-ai/k8s-digests/$component-arm64"
             [[ "$amd64" =~ ^sha256:[0-9a-f]{64}$ && "$arm64" =~ ^sha256:[0-9a-f]{64}$ ]]
             docker buildx imagetools create --tag "$image:$version" "$image@$amd64" "$image@$arm64"
           done
@@ -320,7 +498,7 @@ jobs:
           helm push "build-ai/k8s-release/sos-remote-$version.tgz" oci://ghcr.io/limpiddorg/charts
           helm registry logout ghcr.io
   draft:
-    needs: [build, sign-android, web-manifest, kubernetes-publish]
+    needs: [sign-android, web-manifest, kubernetes-publish]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

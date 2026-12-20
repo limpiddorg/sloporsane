@@ -5,7 +5,10 @@ inputs:
     description: tui, web, browser, design, live, docker or all-web
     required: true
   shard:
-    description: One-based test partition for Linux CI (e.g. 1/3)
+    description: One-based test partition (e.g. 1/3)
+    default: ''
+  docker-image:
+    description: Saved release image to test instead of building the CI image
     default: ''
 runs:
   using: composite
@@ -89,9 +92,9 @@ runs:
       shell: bash
       run: build-ai/web-venv/bin/python -B integrations/web/tests/browser_smoke.py --native-only
     - uses: docker/setup-buildx-action@v3
-      if: inputs.suite == 'docker'
+      if: inputs.suite == 'docker' && !inputs.docker-image
     - uses: docker/build-push-action@v6
-      if: inputs.suite == 'docker'
+      if: inputs.suite == 'docker' && !inputs.docker-image
       with:
         context: .
         file: integrations/web/Dockerfile
@@ -99,7 +102,13 @@ runs:
         load: true
         cache-from: type=gha,scope=ci-web
         cache-to: type=gha,scope=ci-web,mode=max,ignore-error=true
-    - name: Build the release test image without CI caches
+    - name: Load the tested release image
+      if: inputs.suite == 'docker' && inputs.docker-image
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.docker-image }}
+      run: docker load --input "$IMAGE"
+    - name: Build the test image without CI caches
       if: inputs.suite == 'all-web' && runner.os == 'Linux'
       shell: bash
       run: docker build -f integrations/web/Dockerfile -t sos-web:test .
