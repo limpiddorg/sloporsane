@@ -250,10 +250,14 @@ async def check_flow_navigation(page, project, command):
     await expect(page.get_by_text('No tasks yet.', exact=True)).to_be_visible()
     await add_task.click()
     dialog = page.get_by_role('dialog', name='Add task')
-    await expect(dialog.locator('.agent-modes p')).to_have_text([
-        'Implement · Slop', 'Tests · Slop', 'Review · Sane', 'Handoff · Slop'])
-    await expect(dialog).to_contain_text('Slop agents can make changes, subject to your permissions.')
-    await dialog.get_by_label('What needs to be done?').fill('Deliver the browser fixture.')
+    await expect(dialog.locator('form')).to_have_text('What needs to be done?')
+    await expect(dialog.get_by_role('button')).to_have_text(['Cancel', 'Add task'])
+    request = dialog.get_by_label('What needs to be done?')
+    await request.fill('Discard this task.')
+    await dialog.get_by_role('button', name='Cancel').click()
+    await add_task.click()
+    await expect(request).to_have_value('')
+    await request.fill('Deliver the browser fixture.')
     await dialog.get_by_role('button', name='Add task').click()
 
     def run(name, status='Success'):
