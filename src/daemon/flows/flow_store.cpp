@@ -455,13 +455,13 @@ struct FlowStore::State {
             if (it != record.runs.end() && it->status != Status::DELETED)
                 return {record, static_cast<std::size_t>(it - record.runs.begin())};
         }
-        throw std::invalid_argument("Unknown flow run");
+        throw std::invalid_argument("Unknown flow job");
     }
     std::pair<Record&, Run&> resumable(const std::string& workspace, const std::string& runId, const std::string& sessionId) {
         auto [record, index] = locate(runId);
         auto& run = record.runs.at(index);
-        if (record.workspace != workspace || run.sessionId != sessionId) throw std::invalid_argument("Unknown flow run");
-        if (!record.runActions().at(index).canResume) throw std::logic_error("This flow run cannot be resumed");
+        if (record.workspace != workspace || run.sessionId != sessionId) throw std::invalid_argument("Unknown flow job");
+        if (!record.runActions().at(index).canResume) throw std::logic_error("This flow job cannot be resumed");
         return {record, run};
     }
     void enqueue(Record& record, std::size_t task, const Agent& agent, std::vector<std::size_t> parents = {}) {
@@ -503,7 +503,7 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory)
         if (record.revisions.empty()) throw std::runtime_error("Missing flow definition");
         for (const auto& flow : record.revisions) validate(flow);
         for (auto& run : record.runs) {
-            if (run.status == Status::INVALID) throw std::runtime_error("Invalid flow run status");
+            if (run.status == Status::INVALID) throw std::runtime_error("Invalid flow job status");
             record.numberRun(run);
             if (!run.sessionId.empty()) state->sessionIds.insert(run.sessionId);
             if (run.status != Status::RUNNING) continue;
@@ -586,7 +586,7 @@ void FlowStore::pause(const std::string& workspace, const std::string& flowId, b
 void FlowStore::read(const std::string& workspace, const std::string& runId) {
     auto next = *state;
     auto [record, index] = next.locate(runId);
-    if (record.workspace != workspace) throw std::invalid_argument("Unknown flow run");
+    if (record.workspace != workspace) throw std::invalid_argument("Unknown flow job");
     auto& run = record.runs.at(index);
     if (!run.unread) return;
     run.unread = false;
@@ -596,8 +596,8 @@ void FlowStore::read(const std::string& workspace, const std::string& runId) {
 void FlowStore::deleteRun(const std::string& workspace, const std::string& runId) {
     auto next = *state;
     auto [record, index] = next.locate(runId);
-    if (record.workspace != workspace) throw std::invalid_argument("Unknown flow run");
-    if (!record.runActions().at(index).canDelete) throw std::logic_error("This flow run cannot be deleted");
+    if (record.workspace != workspace) throw std::invalid_argument("Unknown flow job");
+    if (!record.runActions().at(index).canDelete) throw std::logic_error("This flow job cannot be deleted");
     // Keep the slot and routing history so a later sibling cannot repeat a same-task join.
     auto& run = record.runs.at(index);
     run.status = Status::DELETED;
@@ -622,8 +622,8 @@ void FlowStore::start(const std::string& runId, const std::string& sessionId) {
     auto next = *state;
     auto [record, index] = next.locate(runId);
     auto& run = record.runs.at(index);
-    if (run.status != Status::QUEUED || record.revisions.back().paused) throw std::logic_error("Flow run is not ready");
-    if (!next.sessionIds.insert(sessionId).second) throw std::logic_error("Flow session is already bound to another run");
+    if (run.status != Status::QUEUED || record.revisions.back().paused) throw std::logic_error("Flow job is not ready");
+    if (!next.sessionIds.insert(sessionId).second) throw std::logic_error("Flow session is already bound to another job");
     run.sessionId = sessionId;
     run.status = Status::RUNNING;
     commit(std::move(next));
@@ -658,7 +658,7 @@ void FlowStore::finish(const std::string& runId, std::optional<bool> success, co
     auto [record, index] = next.locate(runId);
     auto& run = record.runs.at(index);
     if (run.status != Status::RUNNING && !(run.status == Status::QUEUED && !success))
-        throw std::logic_error("Flow run is not running");
+        throw std::logic_error("Flow job is not running");
     if (!success || blank(output)) {
         record.complete(run, Status::ERROR, blank(output) ? "Agent returned no output." : output);
     } else {

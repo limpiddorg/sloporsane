@@ -43,26 +43,26 @@ edit, pause or resume a flow and add tasks. Set each agent's mode in the editor:
 **Add node** opens
 **Node settings** for a disconnected agent. Turn on **Input node** to create
 a task source instead. It has a single **Output**, no incoming links and no
-runs. Disconnect a node before changing its type. Tap **Output**, **Success**
+jobs. Disconnect a node before changing its type. Tap **Output**, **Success**
 or **Failure**, then a highlighted agent input
 to toggle a connection. One output can feed several agents. Each task starts
 each agent directly connected to any input once. Keep at least one such link.
 Older flows show an input connected to their original starting agents. A loop
-starts a fresh run each time it matches, without a limit. **Pause flow** holds
+starts a fresh job each time it matches, without a limit. **Pause flow** holds
 new launches. The gray buoy and running count on each agent stay visible
-independently of the run filter and notification settings.
-The monitor opens on **All Runs** with the first input selected. Only input
-nodes show **Add task**. Tap an input to see tasks, or tap an agent to open its **Runs**
-and see waiting results in consumption order. The **All Runs** and **Tasks** tabs
-keep the agent selected so **Runs** returns to it. Trigger links appear only in
-the run's session. Tap a run, then **Triggers** to open a session under
+independently of the job filter and notification settings.
+The monitor opens on **All Jobs** with the first input selected. **All Jobs**
+lists every agent job without changing the selection. Tap any input to see tasks
+under **Jobs**, or tap an agent to see its jobs and waiting results in consumption order.
+Only inputs show **Add task**. Adding a task while paused opens **Jobs** for the first input.
+Trigger links appear only in the job's session. Tap a job, then **Triggers** to open a session under
 **Triggered by** (inputs) or **Triggered** (outputs). **Fork to chat**
 starts an independent Discussion. On daemons advertising `flow_message_queue`,
 send literal text to a running agent through the shared **Pending** strip. Tap
 the return arrow to recall the message before the agent takes it. A message
-that misses the run's end stays a draft and never starts another turn.
+that misses the job's end stays a draft and never starts another turn.
 If a failure has no downstream consumer or
-waiting trigger, open the run and send a message to resume the same agent in
+waiting trigger, open the job and send a message to resume the same agent in
 context. Unpause the flow first if needed. Flow definitions, queues and unread results
 are shared with the web client. The TUI can attach to sessions but does not
 manage flows.

@@ -1491,10 +1491,10 @@
               {/if}
               {#if canQueueRun}{@render pendingMessage()}{/if}
               {#if canQueueRun || canResumeRun}
-                {@const action = canQueueRun ? 'Queue message' : 'Resume run'}
+                {@const action = canQueueRun ? 'Queue message' : 'Resume job'}
                 <form class="chat-composer run-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
-                  <textarea rows="2" aria-label={canQueueRun ? 'Run message' : 'Resume message'}
-                    placeholder={canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this run`}
+                  <textarea rows="2" aria-label={canQueueRun ? 'Job message' : 'Resume message'}
+                    placeholder={canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
                     bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
                   {@render sendTimer()}
                   <button type="submit" class="icon-control send-control" aria-label={action} title="{action} (Enter) · New line (Shift+Enter)"

@@ -627,7 +627,7 @@ private fun FlowRunComposer(run: FlowRun, state: MobileState, resume: Boolean, d
     val waitSeconds = deadlineSeconds(state.sendDeadline)
     val label = when {
         waitSeconds > 0 -> if (resume) "Resume in ${waitSeconds}s" else "Send in ${waitSeconds}s"
-        resume -> "Message ${run.agentName} to resume this run"
+        resume -> "Message ${run.agentName} to resume this job"
         else -> "Message ${run.agentName}"
     }
     var confirm by remember { mutableStateOf(false) }
@@ -639,10 +639,10 @@ private fun FlowRunComposer(run: FlowRun, state: MobileState, resume: Boolean, d
                 draft.text.isNotBlank() && draft.images.isEmpty(), shape = CompactShape,
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface,
                 contentColor = MaterialTheme.colorScheme.background),
-            modifier = Modifier.semantics { contentDescription = if (resume) "Resume run" else "Queue message" }) { VerticalArrow() }
+            modifier = Modifier.semantics { contentDescription = if (resume) "Resume job" else "Queue message" }) { VerticalArrow() }
     }
-    if (confirm) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history. Sending now resumes this run.",
-        "Resume run", { confirm = false }) { confirm = false; send() }
+    if (confirm) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history. Sending now resumes this job.",
+        "Resume job", { confirm = false }) { confirm = false; send() }
 }
 
 @Composable

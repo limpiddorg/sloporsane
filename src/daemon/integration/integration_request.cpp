@@ -14,7 +14,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("runId").get_to(request.flowRunId);
         json.at("sessionId").get_to(request.sessionId);
         json.at("text").get_to(request.text);
-        if (request.flowRunId.empty()) throw std::invalid_argument("Missing flow run ID");
+        if (request.flowRunId.empty()) throw std::invalid_argument("Missing flow job ID");
         request.type = "message.send";
         request.model.clear();
         request.interpretCommands = false;

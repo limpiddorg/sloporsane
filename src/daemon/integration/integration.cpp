@@ -615,7 +615,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         if (!flowRunId.empty()) {
             // The agent owns this turn, not the connection viewing its journal.
             if (!next.images.empty() || !next.skills.empty())
-                throw std::invalid_argument("Flow runs accept plain text only");
+                throw std::invalid_argument("Flow jobs accept plain text only");
             next.flowRunId = flowRunId;
             next.interpretCommands = false;
             session->setPendingInput(next.text);
@@ -1679,7 +1679,7 @@ asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bo
     auto& next = *queuedMessage;
     std::string error;
     if (!next.flowRunId.empty()) {
-        error = "The run ended before the pending message could be delivered.";
+        error = "The job ended before the pending message could be delivered.";
     } else if (success && !closing) {
         turnCompleted = false;
         next.type = "message.send";

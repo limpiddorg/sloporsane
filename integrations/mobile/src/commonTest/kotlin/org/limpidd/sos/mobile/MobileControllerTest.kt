@@ -83,7 +83,7 @@ class MobileControllerTest {
     }
 
     @Test
-    fun deletingARunUsesDaemonEligibilityAndKeepsTheAttachedConversation() = runTest {
+    fun deletingAJobUsesDaemonEligibilityAndKeepsTheAttachedConversation() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")
             val kept = listOf(obj("id" to "legacy"), obj("id" to "blocked", "canDelete" to false))
@@ -107,9 +107,9 @@ class MobileControllerTest {
             controller.deleteFlowRun("run")
             runCurrent()
             wire.assertNoRequest()
-            wire.reply(request, "request.failed", "error" to "Run is in use")
+            wire.reply(request, "request.failed", "error" to "Job is in use")
             runCurrent()
-            assertEquals("Run is in use", controller.state.value.flowError)
+            assertEquals("Job is in use", controller.state.value.flowError)
             assertEquals(initial.flowState(), controller.state.value.flowState)
             assertFalse(controller.state.value.flowBusy)
 
@@ -299,10 +299,10 @@ class MobileControllerTest {
             assertEquals("Peer\n\n$text\n\nStill typing", append.str("text"))
             wire.reply(append, "message.queued", "sessionId" to "s1")
             controller.editDraft("Newer", commands = false)
-            wire.emit("execution.completed", "queueError" to "Run finished")
+            wire.emit("execution.completed", "queueError" to "Job finished")
             runCurrent()
             assertEquals("${append.str("text")}\n\nNewer", controller.state.value.draft.text)
-            assertEquals("Run finished", controller.state.value.failure)
+            assertEquals("Job finished", controller.state.value.failure)
             assertFalse(controller.state.value.canQueue)
             controller.queueFlow(run)
             runCurrent()
@@ -328,10 +328,11 @@ class MobileControllerTest {
             assertFalse(controller.state.value.canQueue)
             assertFalse(controller.state.value.canCompose)
             assertTrue(controller.state.value.canStartNew)
-            controller.editDraft("Not for a run")
+            controller.editDraft("Not for a job")
             controller.submit()
             controller.queueFlow(run)
-            assertFailsWith<IllegalArgumentException> { controller.forkFlow(run.copy(anchor = "other")) }
+            val error = assertFailsWith<IllegalArgumentException> { controller.forkFlow(run.copy(anchor = "other")) }
+            assertEquals("Open the agent job before forking it.", error.message)
             runCurrent()
             wire.assertNoRequest()
             controller.task { controller.forkFlow(run) }

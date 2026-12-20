@@ -56,7 +56,7 @@
       {@const failure = tally?.failure}
       {@const name = agent.name.trim() || 'Unnamed'}
       {@const linked = active && agent.rules.some(rule => rule.agentId === active.source && connects(rule, active.event))}
-      {@const title = onConnect || agent.input ? name : [`Show ${name} runs`, `${running} running`,
+      {@const title = onConnect || agent.input ? name : [`Show ${name} jobs`, `${running} running`,
         success && `Unread success: ${success}`, failure && `Unread failure: ${failure}`].filter(Boolean).join(' · ')}
       <div class="card" style:left="{left}px" style:top="{top}px" style:width="{graph.cardWidth}px" style:height="{graph.cardHeight}px">
         <button type="button" class="node" title={agent.input && onInput ? 'Show tasks' : title} aria-label={title}
