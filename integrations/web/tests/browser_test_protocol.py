@@ -2813,7 +2813,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await button(f'Input of {target}').click()
         await expect(page.get_by_role('dialog')).to_have_count(0)
         await page.get_by_role('button', name='Save flow').click()
-        saved = (await self.next_request('flow.save'))['flow']
+        request = await self.next_request('flow.save')
+        saved = request['flow']
         self.assertTrue(saved['graph'])
         [nodes] = saved['stages']
         entry, build, fix, review = nodes
@@ -2822,40 +2823,117 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(review['policy'], 'all')
         self.assertEqual(review['rules'], [rule, dict(rule, agentId='Fix')])
         self.assertEqual(fix['rules'], [dict(rule, agentId=source, event='failure') for source in ('Review', 'Fix')])
+        state['flows'] = [saved]
+        state['tasks'] = [dict(id='1', flowId='f', request='Ship changes', status='running')]
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=2, state=state))
+        await expect(button('Input')).to_have_attribute('aria-pressed', 'true')
+        await expect(page.get_by_text('#1 Ship changes', exact=True)).to_be_visible()
+        await expect(page.get_by_role('button', name='Jobs Review')).to_be_visible()
+        await expect(page.get_by_text('All Jobs')).to_have_count(0)
 
-    async def test_flow_jobs_follow_the_selected_node_and_keep_paused_tasks_visible(self):
+    async def test_flow_jobs_follow_the_selected_node_and_reset_on_switch(self):
         page = self.page
         agent = dict(id='build', name='Builder', rules=[], mode='slop')
-        flow = dict(id='f', name='Delivery', stages=[[agent]], paused=True)
+        reviewer = dict(agent, id='review', name='Reviewer', rules=[dict(agentId='build', event='success')])
+        flow = dict(id='f', name='Delivery', stages=[[agent], [reviewer]], paused=False)
+        empty = dict(flow, id='g', name='Empty')
+        task = dict(id='1', flowId='f', request='Build changes', status='running')
+        build = dict(id='b', flowId='f', taskId='1', agentId='build', agentName='Builder',
+                     runNumber=1, status='success', parents=[], unread=True, sessionId='s1')
+        review = dict(build, id='r', agentId='review', agentName='Reviewer', parents=['b'], unread=False, sessionId='s2')
+        retry = dict(build, id='retry', runNumber=2, status='running', unread=False, sessionId='s3')
+        queue = dict(flowId='f', agentId='review', sourceId='build', runIds=['b'])
+        state = dict(flows=[flow, empty], tasks=[task], runs=[build, review, retry], queues=[queue])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        delivery = page.get_by_role('navigation', name='Flows').get_by_role('button', name='Delivery')
+        entry = page.get_by_role('button', name='Input', exact=True)
+        activity = page.get_by_role('group', name='Flow activity')
+        jobs = page.locator('.row .run')
+        waiting = page.get_by_role('region', name='Waiting results')
+
+        async def counts(total, running):
+            await expect(activity.get_by_role('heading')).to_have_accessible_name(f'Jobs {total}')
+            await expect(activity.get_by_role('status')).to_have_text(f'{running} running')
+            await expect(page.get_by_text('All Jobs')).to_have_count(0)
+
+        async def input_tasks():
+            await counts(1, 1)
+            await expect(entry).to_have_attribute('aria-pressed', 'true')
+            await expect(page.get_by_role('button', name='#1 Build changes', exact=True)).to_be_visible()
+            await expect(page.get_by_role('button', name='Jobs Builder')).to_have_count(2)
+            await expect(page.get_by_role('button', name='Jobs Reviewer')).to_be_visible()
+            await expect(jobs).to_have_count(0)
+
+        await delivery.click()
+        await input_tasks()
+        await expect(page.get_by_role('heading', name='Delivery').get_by_role('button')).to_have_count(0)
+        builder = page.get_by_role('button', name='Show Builder jobs')
+        await builder.click()
+        await counts(2, 1)
+        await expect(jobs).to_have_text([re.compile('Builder.*#2'), re.compile('Builder.*#1')])
+        await expect(waiting).to_have_count(0)
+        await page.get_by_role('button', name='Show Reviewer jobs').click()
+        await counts(1, 0)
+        await expect(jobs).to_have_text([re.compile('Reviewer.*#1')])
+        await expect(waiting).to_contain_text('1 waiting')
+        await expect(page.get_by_role('button', name='Unread Builder')).to_be_enabled()
+        await entry.click()
+        await input_tasks()
+        await builder.click()
+        await page.get_by_role('button', name='Empty', exact=True).click()
+        await counts(0, 0)
+        await expect(entry).to_have_attribute('aria-pressed', 'true')
+        await expect(page.get_by_text('No tasks yet.')).to_be_visible()
+        await builder.click()
+        await delivery.click()
+        await input_tasks()
+
+    async def test_flow_submit_shows_input_tasks_active_and_paused(self):
+        page = self.page
+        first = dict(id='start', name='Input', input=True, rules=[])
+        other = dict(first, id='other', name='Other')
+        agent = dict(id='build', name='Builder', mode='slop',
+                     rules=[dict(agentId=node['id'], event='input') for node in (first, other)])
+        flow = dict(id='f', name='Delivery', stages=[[first, other, agent]], paused=False, graph=True)
         state = dict(flows=[flow], tasks=[], runs=[], queues=[])
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
         await page.get_by_role('button', name='Delivery').click()
         await expect(page.get_by_role('heading', name='Delivery', exact=True)).to_be_visible()
-        await page.get_by_role('button', name='Add task').click()
-        dialog = page.get_by_role('dialog', name='Add task')
-        await dialog.get_by_label('What needs to be done?').fill('Build changes')
-        await dialog.get_by_role('button', name='Add task').click()
-        request = await self.next_request('flow.submit')
-        state['tasks'] = [dict(id='1', flowId='f', request=request['request'], status='queued')]
-        state['runs'] = [dict(id='r', flowId='f', taskId='1', agentId='build', agentName='Builder', status='queued', parents=[])]
-        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=2, state=state))
+        entry = page.get_by_role('button', name='Input', exact=True)
+        for number, status in enumerate(('running', 'queued'), 1):
+            if status == 'queued':
+                await page.get_by_role('button', name='Pause flow').click()
+                pause = await self.next_request('flow.pause')
+                flow['paused'] = pause['paused']
+                await self.emit(dict(type='flow.state', requestId=pause['requestId'], flowRevision=3, state=state))
+                await expect(page.get_by_role('button', name='Resume flow')).to_be_visible()
+            await page.get_by_role('button', name='Other', exact=True).click()
+            await page.get_by_role('button', name='Add task').click()
+            dialog = page.get_by_role('dialog', name='Add task')
+            await dialog.get_by_label('What needs to be done?').fill('Build changes')
+            await dialog.get_by_role('button', name='Add task').click()
+            request = await self.next_request('flow.submit')
+            state['tasks'].append(dict(id=str(number), flowId='f', request=request['request'], status=status))
+            state['runs'].append(dict(id=f'r{number}', flowId='f', taskId=str(number), agentId='build',
+                                      agentName='Builder', status=status, parents=[]))
+            await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=2 * number, state=state))
+            await expect(dialog).to_have_count(0)
+            await expect(entry).to_have_attribute('aria-pressed', 'true')
+            await expect(page.get_by_role('heading', name=f'Jobs {number}')).to_be_visible()
+            activity = page.get_by_role('group', name='Flow activity')
+            await expect(activity.get_by_role('status')).to_have_text('Paused · 1 running' if flow['paused'] else '1 running')
+            await expect(page.get_by_text(f'#{number} Build changes', exact=True)).to_be_visible()
+            await expect(page.get_by_role('button', name='Jobs Builder')).to_have_count(number)
+            await expect(page.get_by_text('All Jobs')).to_have_count(0)
+            await expect(page.locator('.row .run')).to_have_count(0)
 
-        jobs = page.get_by_role('button', name='Jobs 1', exact=True)
-        task = page.get_by_text('#1 Build changes', exact=True)
-        await expect(jobs).to_have_attribute('aria-pressed', 'true')
-        await expect(task).to_be_visible()
-        builder = page.get_by_role('button', name='Show Builder jobs')
-        await builder.click()
-        await page.get_by_role('button', name='All Jobs 1').click()
-        await expect(builder).to_have_attribute('aria-pressed', 'true')
-        await jobs.click()
-        await expect(page.get_by_role('button', name='Builder · #1 Build changes · Queued', exact=True)).to_be_disabled()
+        await page.get_by_role('button', name='Show Builder jobs').click()
+        await expect(page.get_by_role('button', name='Builder · #2 Build changes · Queued', exact=True)).to_be_disabled()
         # A concurrent edit removes the selected agent, not the task or its queued job.
-        flow['stages'] = [[dict(agent, id='review', name='Reviewer')]]
-        await self.emit(dict(type='flow.state', flowRevision=3, state=state))
-        await expect(page.get_by_role('button', name='Input', exact=True)).to_have_attribute('aria-pressed', 'true')
-        await expect(jobs).to_have_attribute('aria-pressed', 'true')
-        await expect(page.get_by_role('button', name='Jobs Builder')).to_be_visible()
+        flow['stages'] = [[first, other, dict(agent, id='review', name='Reviewer')]]
+        await self.emit(dict(type='flow.state', flowRevision=5, state=state))
+        await expect(entry).to_have_attribute('aria-pressed', 'true')
+        await expect(page.get_by_role('button', name='Jobs Builder')).to_have_count(2)
 
     async def test_unread_job_anchors_follow_the_job_through_flows_and_clear_on_read(self):
         page = self.page
@@ -2874,6 +2952,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         delivery = menu.get_by_role('button', name='Delivery')
         await delivery.click()
         node = page.get_by_role('button', name='Show Build jobs')
+        await node.click()
         job = page.get_by_role('button', name='Build · #1 Check the release · Failure', exact=True)
         anchor = '.session-sprite.anchor'
         await expect(job).to_be_visible()
@@ -2890,7 +2969,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='Show Review jobs').locator(anchor)).to_have_count(0)
         await expect(job.locator(anchor)).to_be_visible()
         await expect(page.locator('.row .run').locator(anchor)).to_have_count(1)
-        await page.get_by_role('button', name='Jobs 1', exact=True).click()
+        await page.get_by_role('button', name='Input', exact=True).click()
         related = page.get_by_role('button', name='Jobs Build')
         await expect(related.locator(anchor)).to_be_visible()
         await related.click()
@@ -2899,7 +2978,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         failure['unread'] = False
         await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state))
         await page.get_by_role('button', name='Back to flow').click()
-        await expect(job).to_be_visible()
+        await expect(related).to_be_visible()
         await expect(page.locator(anchor)).to_have_count(0)
         await expect(node.locator('.loading-buoy')).to_be_visible()
 
@@ -2913,6 +2992,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         state = dict(flows=[flow], tasks=[task], runs=runs, queues=[])
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
         await page.get_by_role('button', name='Delivery').click()
+        await page.get_by_role('button', name='Show Builder jobs').click()
 
         def job(number, status):
             return page.get_by_role('button', name=f'Builder · #{number} Build changes · {status}', exact=True)
@@ -2934,7 +3014,6 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
         await page.emulate_media(reduced_motion='reduce')
         await page.set_viewport_size(dict(width=390, height=800))
-        await page.get_by_role('button', name='Show Builder jobs').click()
         await expect(flags).to_have_count(3)
         for flag in await flags.all():
             await expect(flag).to_be_visible()
@@ -2974,16 +3053,15 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.page.get_by_role('button', name='Back to flow').click()
         panel = self.page.get_by_role('region', name='Flow', exact=True)
         await expect(panel.get_by_role('heading', name='Delivery v3', exact=True)).to_be_visible()
-        await expect(panel.get_by_role('button', name='Reviewer · #1 · Flow v1 Review changes · Success', exact=True)).to_contain_text('#1 · Flow v1 Review changes')
-        await expect(panel.get_by_role('button', name='Builder · #2 · Flow v1 Review changes · Success', exact=True)).to_be_visible()
         activity = panel.get_by_role('group', name='Flow activity')
-        await expect(activity.get_by_role('button')).to_have_count(2)
-        await expect(activity.get_by_role('button', name='All Jobs 2')).to_have_attribute('aria-pressed', 'true')
-        await activity.get_by_role('button', name='Jobs 1', exact=True).click()
+        await expect(activity.get_by_role('heading')).to_have_accessible_name('Jobs 1')
         await expect(panel.get_by_role('button', name='#42 Review changes')).to_be_visible()
         await expect(panel.get_by_role('button', name='Jobs Reviewer')).to_contain_text('#1 · Flow v1')
+        await panel.get_by_role('button', name='Show Reviewer jobs').click()
+        await expect(panel.get_by_role('button', name='Reviewer · #1 · Flow v1 Review changes · Success', exact=True)).to_contain_text('#1 · Flow v1 Review changes')
         await panel.get_by_role('button', name='Show Builder jobs').click()
-        await expect(activity.get_by_role('button', name='Jobs 1', exact=True)).to_have_attribute('aria-pressed', 'true')
+        await expect(panel.get_by_role('button', name='Builder · #2 · Flow v1 Review changes · Success', exact=True)).to_be_visible()
+        await expect(activity.get_by_role('heading')).to_have_accessible_name('Jobs 1')
         await expect(panel.get_by_text('Triggered', exact=True)).to_have_count(0)
         await expect(panel.get_by_role('button', name='Triggered Reviewer')).to_have_count(0)
 
@@ -3036,6 +3114,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         state = dict(flows=[flow], tasks=[task, dict(task, id='2', status='running')], runs=[run, active], queues=[])
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
         await page.get_by_role('button', name='Delivery').click()
+        await page.get_by_role('button', name='Show Builder jobs').click()
         actions = page.get_by_role('button', name=re.compile('^More actions: Builder · #1'))
         await expect(page.get_by_role('button', name=re.compile('^More actions: Builder · #2'))).to_be_disabled()
         dialog = page.get_by_role('dialog', name='Delete job?')
@@ -3062,8 +3141,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=2, state=state))
         await expect(dialog).to_have_count(0)
         await expect(actions).to_have_count(0)
-        await expect(page.get_by_role('button', name='All Jobs 1')).to_be_visible()
-        await page.get_by_role('button', name='Jobs 2', exact=True).click()
+        await expect(page.get_by_role('heading', name='Jobs 1')).to_be_visible()
+        await page.get_by_role('button', name='Input', exact=True).click()
+        await expect(page.get_by_role('heading', name='Jobs 2')).to_be_visible()
         await expect(page.get_by_text('No jobs', exact=True)).to_be_visible()
 
     async def test_running_flow_queues_literal_text_and_recalls_shared_pending(self):

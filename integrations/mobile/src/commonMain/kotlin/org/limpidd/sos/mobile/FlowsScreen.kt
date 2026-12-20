@@ -12,7 +12,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,15 +58,12 @@ private fun FlowHeader(flow: Flow?, back: () -> Unit, actions: @Composable RowSc
     }
 }
 
-private enum class FlowTab { ALL_JOBS, JOBS }
-private data class FlowView(val tab: FlowTab = FlowTab.ALL_JOBS, val agentId: String = "")
-
 @Composable
 internal fun FlowsScreen(state: MobileState, controller: MobileController, initialFlow: String, home: () -> Unit, open: (String) -> Unit) {
-    var selected by remember { mutableStateOf(initialFlow) }
-    var editing by remember { mutableStateOf<Flow?>(null) }
-    var adding by remember { mutableStateOf(false) }
-    var view by remember(selected) { mutableStateOf(FlowView()) }
+    var selected by remember(initialFlow) { mutableStateOf(initialFlow) }
+    var editing by remember(selected) { mutableStateOf<Flow?>(null) }
+    var adding by remember(selected) { mutableStateOf(false) }
+    var nodeId by remember(selected) { mutableStateOf("") }
     var deleteId by remember(selected) { mutableStateOf<String?>(null) }
     val live = state.flowState
     val deleting = deleteId?.let { id -> live.runs.find { it.flowId == selected && it.id == id && it.canDelete } }
@@ -90,7 +86,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             controller.saveFlow(updated) { id ->
                 selected = id
                 editing = null
-                view = FlowView()
+                nodeId = ""
             }
         }, ::back)
         return
@@ -98,15 +94,15 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     val current = live.flows.find { it.id == selected }
     val graph = remember(current) { current?.asGraph() }
     val index = remember(live, graph) { graph?.let { FlowActivityIndex(live, it) } }
-    val selectedAgent = index?.agents?.get(view.agentId)
-    if (index != null && view.agentId.isNotEmpty() && view.agentId !in index.nodes) SideEffect { view = view.copy(agentId = "") }
+    val node = index?.nodes?.get(nodeId) ?: index?.firstInput
+    if (index != null && nodeId.isNotEmpty() && nodeId !in index.nodes) SideEffect { nodeId = "" }
     Column(Modifier.fillMaxSize()) {
         FlowHeader(current, ::back) {
             if (index == null) {
                 Button(onClick = { editing = Flow() }, enabled = !busy, shape = CompactShape) { Text("New flow") }
             } else {
                 FlowSignals(listOf(index.flow), index.runs)
-                if (selectedAgent == null) {
+                if (node?.input == true) {
                     Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape) { Text("Add task") }
                 }
             }
@@ -140,7 +136,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
         }
-        FlowActivity(index, view, selectedAgent, busy, { deleteId = it }, { view = it }) { run ->
+        FlowActivity(index, node, busy, { deleteId = it }, { nodeId = it }) { run ->
             if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) controller.readFlow(run.id)
         }
         if (deleting != null) {
@@ -165,7 +161,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                 Button(enabled = !busy && request.isNotBlank(), onClick = {
                     controller.submitFlow(flow.id, request) {
                         adding = false
-                        view = FlowView(if (flow.paused) FlowTab.JOBS else FlowTab.ALL_JOBS)
+                        nodeId = ""
                     }
                 }) { Text("Add task") }
             })
@@ -188,19 +184,14 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FlowActivity(index: FlowActivityIndex, view: FlowView, agent: FlowAgent?, busy: Boolean,
-                         delete: (String) -> Unit, onView: (FlowView) -> Unit, open: (FlowRun) -> Unit) {
-    val tab = view.tab
-    val showTasks = tab == FlowTab.JOBS && agent == null
-    val agentRuns = agent?.let { index.byAgent[it.id].orEmpty() }
-    val runs = remember(index, view) {
-        (if (tab == FlowTab.ALL_JOBS) index.runs else agentRuns.orEmpty()).sortedByDescending { it.status == "running" }
+private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boolean,
+                         delete: (String) -> Unit, onSelect: (String) -> Unit, open: (FlowRun) -> Unit) {
+    val agent = node?.takeUnless { it.input }
+    val runs = remember(index, agent) {
+        agent?.let { index.byAgent[it.id] }.orEmpty().sortedByDescending { it.status == "running" }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-        item {
-            val selected = index.nodes[view.agentId] ?: index.firstInput
-            FlowGraph(index.flow, index.runs, selected?.id, { onView(FlowView(FlowTab.JOBS, it)) })
-        }
+        item { FlowGraph(index.flow, index.runs, node?.id, onSelect) }
         items(index.runs.filter { it.unreadResult }, key = { "unread:${it.id}" }) { run ->
             TextButton(onClick = { open(run) }, modifier = Modifier.fillMaxWidth(), shape = CompactShape) {
                 UnreadFlowAnchor()
@@ -211,20 +202,12 @@ private fun FlowActivity(index: FlowActivityIndex, view: FlowView, agent: FlowAg
         item {
             FlowRow(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
                 itemVerticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    @Composable fun button(target: FlowTab, label: String) {
-                        TextButton(onClick = { onView(view.copy(tab = target)) }, shape = CompactShape,
-                            modifier = Modifier.semantics { selected = tab == target }, colors = ButtonDefaults.textButtonColors(
-                                containerColor = if (tab == target) SelectedSurface else MaterialTheme.colorScheme.background)) { Text(label) }
-                    }
-                    button(FlowTab.ALL_JOBS, "All Jobs ${index.runs.size}")
-                    button(FlowTab.JOBS, "Jobs ${agentRuns?.size ?: index.tasks.size}")
-                }
-                val count = if (showTasks) index.tasks.count { it.status == "running" } else runs.count { it.status == "running" }
+                Text("Jobs ${if (agent == null) index.tasks.size else runs.size}", style = MaterialTheme.typography.titleMedium)
+                val count = if (agent == null) index.tasks.count { it.status == "running" } else runs.count { it.status == "running" }
                 Muted((if (index.flow.paused) "Paused · " else "") + "$count running")
             }
         }
-        if (showTasks) {
+        if (agent == null) {
             if (index.tasks.isEmpty()) item { Muted("No tasks yet.") }
             items(index.tasks, key = { "task:${it.id}" }) { task ->
                 val related = index.byTask[task.id].orEmpty()
@@ -238,7 +221,7 @@ private fun FlowActivity(index: FlowActivityIndex, view: FlowView, agent: FlowAg
                 TaskRuns(related, open)
             }
         } else {
-            if (tab == FlowTab.JOBS && agent != null) item { WaitingResults(agent, index, open) }
+            item { WaitingResults(agent, index, open) }
             if (runs.isEmpty()) item { Muted("No jobs yet.") }
             items(runs, key = { it.id }) { run ->
                 HorizontalDivider()
