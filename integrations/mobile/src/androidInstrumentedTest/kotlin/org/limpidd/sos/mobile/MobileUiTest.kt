@@ -684,7 +684,7 @@ class MobileUiTest {
         compose.onNodeWithText("Node settings").assertDoesNotExist()
         compose.onNodeWithText("Build").performClick()
         compose.onNodeWithText("Start rules").assertDoesNotExist()
-        compose.onNodeWithText("Input node").assertIsOff().assertIsNotEnabled()
+        compose.onNodeWithText("Input node").assertDoesNotExist()
         compose.onNodeWithText("Slop").performScrollTo().assertIsSelected()
         compose.onNodeWithText("Sane").performClick().assertIsSelected()
         compose.onNodeWithText("This agent has read-only access.").performScrollTo().assertIsDisplayed()
@@ -692,12 +692,30 @@ class MobileUiTest {
         compose.onNodeWithText("Build").performClick()
         compose.onNodeWithText("Sane").assertIsSelected()
         compose.onNodeWithText("Done").performClick()
+        fun option(label: String) = compose.onNode(hasText(label) and hasAnyAncestor(androidx.compose.ui.test.isPopup()))
         compose.onNodeWithText("Add node").performClick()
-        compose.onNodeWithText("Input node").performScrollTo().assertIsOff().performClick().assertIsOn()
+        option("Input").assertIsDisplayed()
+        option("Agent").assertIsDisplayed()
+        compose.onNodeWithText("Node settings").assertDoesNotExist()
+        option("Cancel").performClick()
+        compose.onNodeWithText("Build").assertIsSelected()
+        compose.onAllNodesWithContentDescription("Output from Input").assertCountEquals(1)
+        compose.onNodeWithText("New agent").assertDoesNotExist()
+        compose.onNodeWithText("Add node").performClick()
+        option("Input").performClick()
+        compose.onNodeWithText("Node settings").assertIsDisplayed()
+        compose.onNodeWithText("Input node").assertDoesNotExist()
+        compose.onNode(hasSetTextAction() and hasText("Input")).assertIsFocused()
         compose.onNodeWithText("Mode").assertDoesNotExist()
         compose.onNodeWithText("Instructions").assertDoesNotExist()
         compose.onNodeWithText("Notify me").assertDoesNotExist()
-        compose.onNodeWithText("Input node").performClick().assertIsOff()
+        compose.onNodeWithContentDescription("Remove node").performClick()
+        compose.onNodeWithText("Add node").performClick()
+        option("Agent").performClick()
+        compose.onNodeWithText("Node settings").assertIsDisplayed()
+        compose.onNodeWithText("Input node").assertDoesNotExist()
+        compose.onNode(hasSetTextAction() and hasText("New agent")).assertIsFocused()
+        compose.onNodeWithText("Slop").assertIsSelected()
         compose.onNodeWithText("Done").performClick()
         compose.onNodeWithText("Save flow").performClick()
         compose.onNodeWithText("Enter instructions for New agent.").assertIsDisplayed()
@@ -722,6 +740,61 @@ class MobileUiTest {
         compose.onNodeWithText("Results waiting for Review").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("#1 · Flow v1").performScrollTo().performClick()
         compose.runOnIdle { assertEquals("s1", opened) }
+    }
+
+    @Test
+    fun newFlowRequiresManualWiringAndSettingsNeverOfferTypeConversion() {
+        val initial = mutableStateOf(Flow(name = "Delivery"))
+        var saved: Flow? = null
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme { FlowEditor(initial.value, emptyList(), false, true, null, { saved = it }, {}) }
+            }
+        }
+        fun settings(name: String, input: Boolean) {
+            compose.onNodeWithText(name).performClick()
+            compose.onNodeWithText("Node settings").assertIsDisplayed()
+            compose.onNodeWithText("Input node").assertDoesNotExist()
+            compose.onNodeWithText("Disconnect this node to change its type.").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Choose icon and color").assertIsEnabled()
+            if (input) compose.onNodeWithText("Mode").assertDoesNotExist()
+            else compose.onNodeWithText("Slop").assertIsSelected()
+            compose.onNodeWithText("Done").performClick()
+        }
+        fun toggleLink() {
+            compose.onNodeWithContentDescription("Output from Input").performClick()
+            compose.onNodeWithContentDescription("Input to New agent").performClick()
+        }
+        fun checkSettings() {
+            settings("Input", input = true)
+            settings("New agent", input = false)
+        }
+        compose.onNodeWithText("New agent").performClick()
+        compose.onNodeWithText("Instructions").performScrollTo().performTextInput("Build the app.")
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithText("Save flow").performClick()
+        compose.onNodeWithText("Connect an input node to an agent to start the flow.").assertIsDisplayed()
+        compose.runOnIdle { assertNull(saved) }
+        checkSettings()
+        toggleLink()
+        checkSettings()
+        compose.onNodeWithText("Save flow").performClick()
+        compose.runOnIdle {
+            val flow = requireNotNull(saved)
+            val (input, agent) = flow.stages.single()
+            assertTrue(input.input)
+            assertFalse(agent.input)
+            assertEquals(listOf(FlowRule(input.id, "input")), agent.rules)
+            initial.value = flow.copy(id = "delivery")
+            saved = null
+        }
+        compose.onNodeWithText("Edit flow").assertIsDisplayed()
+        checkSettings()
+        toggleLink()
+        checkSettings()
+        compose.onNodeWithText("Save flow").performClick()
+        compose.onNodeWithText("Connect an input node to an agent to start the flow.").assertIsDisplayed()
+        compose.runOnIdle { assertNull(saved) }
     }
 
     @Test

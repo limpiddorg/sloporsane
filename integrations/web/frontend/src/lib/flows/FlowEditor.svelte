@@ -4,10 +4,11 @@
   import FeatureDialog from '../FeatureDialog.svelte';
   import Choice from '../ui/Choice.svelte';
   import Icon from '../ui/Icon.svelte';
+  import IconMenu from '../ui/IconMenu.svelte';
   import PacePicker from '../ui/PacePicker.svelte';
   import AgentIcon, { agentColors, agentIcons } from './AgentIcon.svelte';
   import FlowGraph from './FlowGraph.svelte';
-  import { changeType, connected, disconnect, newNode, toggleConnection, withInput } from './graph';
+  import { disconnect, newNode, toggleConnection, withInput } from './graph';
   import type { Flow, FlowRun } from './types';
 
   let { flow, runs, agentId, onSave, onCancel }: {
@@ -22,13 +23,12 @@
   // Keep the draft independent of live run and notification updates until the save is acknowledged.
   const draft = $state<Flow>(untrack(() => ({
     id: flow?.id ?? '', name: flow?.name ?? '', paused: flow?.paused ?? false, graph: true,
-    stages: [withInput(flow ? $state.snapshot(flow.stages).flat() : [newNode()])],
+    stages: [flow ? withInput($state.snapshot(flow.stages).flat()) : [newNode(true), newNode()]],
   })));
   const agents = $derived(draft.stages[0]);
   const byId = $derived(new Map(agents.map(node => [node.id, node])));
   let selected = $state(untrack(() => agentId && byId.has(agentId) ? agentId : (agents.find(node => !node.input) ?? agents[0]).id));
   const agent = $derived(byId.get(selected)!);
-  const linked = $derived(connected(agents, agent));
   let form: HTMLFormElement;
   let nameInput = $state<HTMLInputElement>();
   let settings = $state(false), saving = $state(false), error = $state('');
@@ -38,8 +38,8 @@
     selected = id;
     settings = true;
   }
-  async function insert() {
-    const node = newNode();
+  async function insert(input: boolean) {
+    const node = newNode(input);
     agents.push(node);
     edit(node.id);
     await tick();
@@ -70,13 +70,10 @@
     const result = $state.snapshot(draft);
     result.name = result.name.trim();
     if (!result.name) return invalid('flowName', 'Enter a flow name.');
-    for (const [i, node] of result.stages[0].entries()) {
+    for (const node of result.stages[0]) {
       node.name = node.name.trim();
       if (!node.name) return invalid('agentName', 'Enter a node name.', node.id);
-      if (node.input) {
-        result.stages[0][i] = { ...newNode(true, node.id), name: node.name, icon: node.icon, color: node.color };
-        continue;
-      }
+      if (node.input) continue;
       for (const [field] of fields) {
         if (!node[field].trim()) return invalid(field, 'Required for every agent.', node.id);
       }
@@ -96,7 +93,12 @@
   <header class="row">
     <input class="title" name="flowName" aria-label="Flow name" placeholder="Flow name" bind:value={draft.name} required disabled={saving} />
     <span class="context">/ {draft.id ? 'Edit flow' : 'New flow'}</span>
-    <Button variant="ghost" aria-label="Add node" title="Add node" onclick={insert} disabled={saving}><Icon name="plus" /><span class="add-label">Add node</span></Button>
+    <IconMenu class="add-node" label="Add node" title="Add node" disabled={saving} items={[
+      { label: 'Input', onselect: () => insert(true) },
+      { label: 'Agent', onselect: () => insert(false) },
+    ]}>
+      <Icon name="plus" /><span class="add-label">Add node</span>
+    </IconMenu>
     <Button variant="ghost" onclick={onCancel} disabled={saving}>Cancel</Button>
     <Button type="submit" variant="primary" loading={saving}>Save flow</Button>
   </header>
@@ -106,10 +108,6 @@
     {#if settings}
       <FeatureDialog title="Node settings" wide showClose={false} onclose={() => settings = false}>
       <section class="editor" aria-label="Node settings">
-        <div class="row mode">
-          <Choice kind="switch" label="Input node" checked={!!agent.input} disabled={linked} onchange={() => changeType(agents, agent)} />
-          <span class="secondary">{linked ? 'Disconnect this node to change its type.' : 'An input node sends each new task to the connected agents.'}</span>
-        </div>
         <div class="field">
           <label for="flow-agent-name">Name</label>
           <div class="row">
@@ -181,6 +179,7 @@
   .row, .checks { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
   .checks { flex-wrap: wrap; column-gap: var(--space-7); }
   header { padding-block: var(--space-5); }
+  header :global(.add-node) { width: auto; padding-inline: var(--control-padding-x); white-space: nowrap; }
   .flow-editor .title, #flow-agent-name { min-width: 0; flex: 1; padding-block: var(--space-3); font-size: var(--text-subsection); font-weight: var(--font-weight-medium); }
   .flow-editor .title { flex: 0 1 16rem; font-size: var(--text-section); background: transparent; }
   .context { margin-right: auto; font-size: var(--text-control); color: var(--color-text-secondary); }

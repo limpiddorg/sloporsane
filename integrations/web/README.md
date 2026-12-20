@@ -134,7 +134,7 @@ state. Never enter real credentials in a fixture.
 
 ## Live workflows
 
-- A new flow connects **Input** to **New agent**. Choose **Add node** and turn on **Input node** to create a task source instead of an agent. It has a single **Output**, no incoming links and no jobs. Disconnect a node before changing its type.
+- A new flow starts with **Input** and **New agent** disconnected. Choose **Add node**, then **Input** or **Agent** to create a disconnected node and open **Node settings**. Closing the menu without choosing creates nothing. The type is fixed. An input sends tasks through a single **Output** and has no incoming links or jobs.
 - Choose **Output**, **Success** or **Failure**, then a highlighted agent input to connect it. Repeat to disconnect. One output can feed several agents. Each task starts each agent directly connected to any input once. Keep at least one such link. Older flows show an input connected to their original starting agents. A loop starts a fresh job each time it matches, without a limit. **Pause flow** holds new launches.
 - A gray buoy and count on an agent show its active jobs even when its running notification is off. Filtering the list does not change the graph counts.
 - The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the agent's job number and `v1` is the flow version when the task was submitted. Editing the flow does not change it for existing jobs.

@@ -185,57 +185,133 @@ async def check_turn_navigation(page, project, provider, sent):
     provider.navigation = False
 
 
-async def check_flow_navigation(page, project, command):
+async def check_flow_editor(page, command):
+    graph = page.get_by_role('group', name='Flow nodes')
+    links = graph.locator('.diagram > svg path')
+    add = page.get_by_role('button', name='Add node', exact=True)
+    menu = page.get_by_role('menu', name='Add node')
+    settings = page.get_by_role('dialog', name='Node settings')
+    done = settings.get_by_role('button', name='Done')
+    save = page.get_by_role('button', name='Save flow')
+
+    def button(name):
+        return graph.get_by_role('button', name=name, exact=True)
+
+    async def check_settings(name, is_input):
+        await expect(settings.get_by_label('Name', exact=True)).to_have_value(name)
+        await expect(settings.get_by_role('button', name='Choose icon and color')).to_be_visible()
+        await expect(settings.get_by_role('switch')).to_have_count(0)
+        await expect(settings.get_by_text('Input node', exact=True)).to_have_count(0)
+        await expect(settings).not_to_contain_text('Disconnect this node to change its type.')
+        await expect(settings.get_by_label('Instructions', exact=True)).to_have_count(0 if is_input else 1)
+        await expect(settings.get_by_role('group', name='Agent mode')).to_have_count(0 if is_input else 1)
+        await expect(settings.get_by_role('group', name='Notify me')).to_have_count(0 if is_input else 1)
+
+    async def check_entry_settings():
+        for name in ('Input', 'Implement'):
+            await button(name).click()
+            await check_settings(name, name == 'Input')
+            await done.click()
+
+    async def insert(kind):
+        await add.click()
+        await menu.get_by_role('menuitem', name=kind, exact=True).click()
+
     async def agent(name, mode='Slop'):
-        await page.get_by_label('Name', exact=True).fill(name)
-        picker = page.get_by_role('group', name='Agent mode')
+        await check_settings('New agent', False)
+        await settings.get_by_label('Name', exact=True).fill(name)
+        picker = settings.get_by_role('group', name='Agent mode')
         await expect(picker.get_by_role('radio', name='Slop')).to_be_checked()
         if mode != 'Slop':
             await picker.get_by_text(mode, exact=True).click()
             await expect(picker.get_by_role('radio', name=mode)).to_be_checked()
         await page.get_by_label('Instructions', exact=True).fill(f'Report the {name} verdict.')
-        await page.get_by_role('button', name='Done', exact=True).click()
+        await done.click()
+
+    async def toggle_entry():
+        await button('Output from Input').click()
+        await expect(button('Input of Input')).to_have_count(0)
+        await button('Input of Implement').click()
 
     # Keep the composer in Sane. Only the Tests agent should ask for permission to write.
     await expect(page.get_by_role('switch', name='Slop mode', exact=True)).not_to_be_checked()
     await page.get_by_role('button', name='New flow', exact=True).click()
     await page.get_by_label('Flow name', exact=True).fill('Browser delivery')
-    await page.get_by_role('button', name='New agent', exact=True).click()
+    await expect(graph.locator('.node')).to_have_count(2)
+    await expect(links).to_have_count(0)
+    await add.click()
+    await expect(menu.get_by_role('menuitem')).to_have_text(['Input', 'Agent'])
+    await page.keyboard.press('Escape')
+    await expect(menu).to_have_count(0)
+    await expect(settings).to_have_count(0)
+    await expect(graph.locator('.node')).to_have_count(2)
+    await button('New agent').click()
     await agent('Implement')
-    await page.get_by_role('button', name='Input', exact=True).click()
-    await page.get_by_role('button', name='Remove node', exact=True).click()
-    await page.get_by_role('button', name='Save flow').click()
+    await check_entry_settings()
+    await save.click()
     await expect(page.get_by_role('alert')).to_contain_text('Connect an input node')
-    add_node = page.get_by_role('button', name='Add node', exact=True)
-    await add_node.click()
-    switch = page.get_by_role('switch', name='Input node', exact=True)
-    await expect(switch).not_to_be_checked()
-    await expect(page.get_by_text('Start rules', exact=True)).to_have_count(0)
-    await switch.click()
-    await expect(switch).to_be_checked()
-    await expect(page.get_by_label('Instructions', exact=True)).to_have_count(0)
-    await page.get_by_role('button', name='Done', exact=True).click()
-    await expect(page.get_by_role('button', name=re.compile('^(Success|Failure) from Input$'))).to_have_count(0)
-    await page.get_by_role('button', name='Output from Input', exact=True).click()
-    await expect(page.get_by_role('button', name='Input of Input', exact=True)).to_have_count(0)
-    await page.get_by_role('button', name='Input of Implement', exact=True).click()
-    await add_node.click()
+    await toggle_entry()
+    await insert('Input')
+    await check_settings('Input', True)
+    await settings.get_by_label('Name', exact=True).fill('Spare')
+    await done.click()
+    await expect(graph.locator('.node')).to_have_count(3)
+    await expect(links).to_have_count(1)
+    await insert('Agent')
     await agent('Tests')
-    await add_node.click()
-    await agent('Review', 'Sane')
-    await add_node.click()
-    await agent('Handoff')
+    await expect(graph.locator('.node')).to_have_count(4)
+    await expect(links).to_have_count(1)
+    await check_entry_settings()
+    await toggle_entry()
+    await expect(links).to_have_count(0)
+    await check_entry_settings()
+    await save.click()
+    await expect(page.get_by_role('alert')).to_contain_text('Connect an input node')
+    await button('Spare').click()
+    await settings.get_by_role('button', name='Remove node').click()
+    await toggle_entry()
+    for name, mode in [('Review', 'Sane'), ('Handoff', 'Slop')]:
+        await insert('Agent')
+        await agent(name, mode)
     for source, target in [('Implement', 'Tests'), ('Implement', 'Review'), ('Tests', 'Handoff'), ('Review', 'Handoff')]:
-        await page.get_by_role('button', name=f'Success from {source}', exact=True).click()
-        await page.get_by_role('button', name=f'Input of {target}', exact=True).click()
-    await page.get_by_role('button', name='Save flow').click()
+        await button(f'Success from {source}').click()
+        await button(f'Input of {target}').click()
+    await save.click()
     flow = page.get_by_role('navigation', name='Flows').get_by_role('button', name='Browser delivery')
     await expect(flow).to_have_attribute('aria-current', 'page')
     assert (await flow.bounding_box())['height'] < 48
-    # Keep exercising a pre-existing join, which is no longer configured in the editor.
     saved = next(item for item in (await command('flow.list'))['state']['flows'] if item['name'] == 'Browser delivery')
     nodes = {node['name']: node for node in saved['stages'][0]}
-    assert nodes['Input']['input'] and nodes['Implement']['rules'][0]['event'] == 'input'
+    assert [name for name, node in nodes.items() if node.get('input')] == ['Input']
+    assert {name: [(r['agentId'], r['event']) for r in node['rules']] for name, node in nodes.items()} == {
+        'Input': [], 'Implement': [(nodes['Input']['id'], 'input')],
+        'Tests': [(nodes['Implement']['id'], 'success')], 'Review': [(nodes['Implement']['id'], 'success')],
+        'Handoff': [(nodes['Tests']['id'], 'success'), (nodes['Review']['id'], 'success')],
+    }
+    edit = page.get_by_role('button', name='Edit flow')
+    await edit.click()
+    await expect(links).to_have_count(5)
+    await expect(button('Output from Input')).to_be_visible()
+    await expect(button('Success from Tests')).to_be_visible()
+    await page.get_by_role('button', name='Cancel', exact=True).click()
+
+    # A saved graph without explicit inputs must still start at Implement only.
+    legacy = [dict(nodes['Implement'], rules=[]), nodes['Tests']]
+    await command('flow.save', flow=dict(saved, id='', name='Legacy entry', stages=[legacy]))
+    await page.get_by_role('navigation', name='Flows').get_by_role('button', name='Legacy entry').click()
+    await edit.click()
+    await expect(links).to_have_count(2)
+    await button('Output from Input').click()
+    await expect(button('Input of Implement')).to_have_attribute('title', 'Disconnect from Implement')
+    await expect(button('Input of Tests')).to_have_attribute('title', 'Connect to Tests')
+    await page.get_by_role('button', name='Cancel', exact=True).click()
+    await flow.click()
+    return flow, nodes, saved
+
+
+async def check_flow_navigation(page, project, command):
+    flow, nodes, saved = await check_flow_editor(page, command)
+    # Keep exercising a pre-existing join, which is no longer configured in the editor.
     nodes['Handoff']['policy'] = 'all'
     await command('flow.save', flow=saved)
     entry = page.get_by_role('button', name='Input', exact=True)
