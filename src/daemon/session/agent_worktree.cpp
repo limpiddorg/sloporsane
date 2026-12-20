@@ -78,6 +78,43 @@ AgentWorktree::AgentWorktree(const fs::path& workspace) {
     root = *found;
 }
 
+AgentWorktree::Location AgentWorktree::linkedLocation(const fs::path& workspace) {
+    // Linked checkouts have a gitfile. Avoid spawning Git for ordinary folders and primary checkouts.
+    try {
+        auto folder = workspace;
+        while (folder != folder.root_path() && !fs::exists(folder / ".git")) folder = folder.parent_path();
+        if (!fs::is_regular_file(folder / ".git")) return {};
+        const auto entries = AgentWorktree(folder).list();
+        if (entries.front().value("bare", false)) return {};
+        for (const auto& entry : entries) {
+            if (!entry.value("primary", false) && !entry.value("internal", false) && entry.at("path") == folder.string())
+                return {folder, fs::canonical(entries.front().at("path").get<std::string>())};
+        }
+    } catch (const std::exception&) {
+        // Optional recovery metadata must not prevent entering a directory.
+    }
+    return {};
+}
+
+fs::path AgentWorktree::primaryForMissing(const fs::path& workspace) const {
+    const auto entries = list();
+    if (entries.front().value("bare", false)) return {};
+    const auto primary = fs::canonical(entries.front().at("path").get<std::string>());
+    if (AgentWorktree(primary).root != primary) return {};
+    // Older journals have no saved Primary. Git may still list the missing checkout;
+    // after `git worktree remove`, SOS storage still identifies its exact clone.
+    for (const auto& entry : entries) {
+        const fs::path path = entry.at("path").get<std::string>();
+        if (!entry.value("primary", false) && !entry.value("internal", false) &&
+            containsWorkspace(path, workspace) && !fs::exists(path)) return primary;
+    }
+    const auto storage = fs::weakly_canonical(repositoryStorageDirectory(primary));
+    const auto relative = workspace.lexically_relative(storage);
+    if (!relative.empty() && *relative.begin() != ".." && *relative.begin() != "." &&
+        !fs::exists(storage / *relative.begin())) return primary;
+    return {};
+}
+
 std::string AgentWorktree::git(const std::vector<std::string>& arguments) const {
     std::vector<std::string> args;
     for (auto variable = environ; *variable; ++variable) {

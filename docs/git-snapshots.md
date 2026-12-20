@@ -99,8 +99,11 @@ Escape cancels. The primary checkout and worktrees used
 by connected integrations, attached or loading sessions cannot be deleted. Usage is
 checked by the daemon, with a reservation against concurrent attach/switch while
 removal runs. Git refuses dirty or locked worktrees; no force is used and the branch
-is kept. Closed saved sessions do not block removal, but cannot resume if their
-workspace is missing; restore that directory before resuming.
+is kept. If a linked worktree disappears outside SOS, reopening an ordinary
+conversation or flow job moves it to the saved Primary without recreating the
+worktree. For older journals, the daemon can match a known repository by its Git
+listing or clone-specific SOS storage path. It does not substitute an unrelated
+launch folder or redirect active Implement work.
 Frozen read-only archives remain readable from stored history even if their user
 workspace no longer exists.
 

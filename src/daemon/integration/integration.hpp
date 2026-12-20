@@ -176,6 +176,7 @@ private:
     asio::awaitable<nlohmann::json> removeWorktrees(std::filesystem::path primary, nlohmann::json targets);
     asio::awaitable<void> collectImpact(nlohmann::json& plan, const std::vector<std::string>& paths) const;
     asio::awaitable<nlohmann::json> handleWorkspace(const WorkspaceRequest& request);
+    asio::awaitable<void> recoverMissingWorktree();
     asio::awaitable<nlohmann::json> workspaceFile(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> autoPlan(const IntegrationRequest& request);
     asio::awaitable<void> finishAutoPlan(const AgentEvent& event);

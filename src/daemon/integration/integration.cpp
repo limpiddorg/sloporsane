@@ -944,10 +944,10 @@ asio::awaitable<void> Integration::prepareAttachment(const std::string& sessionI
     }
     if (!session || session->getInfo().id != sessionId) {
         saveSession();
-        auto selected = co_await registry.loadAsync(sessionId, std::nullopt, cancelled);
+        auto selected = co_await registry.loadAsync(sessionId, std::nullopt, cancelled, peer ? peer->launchWorkspace : permissions->root());
         detachSession();
         session = std::move(selected);
-    }
+    } else if (!preparingCancellation) co_await recoverMissingWorktree();
     if (!session->getInfo().discussionId.empty()) {
         if (!discussion || discussion->getInfo().id != session->getInfo().discussionId)
             discussion = co_await registry.loadAsync(session->getInfo().discussionId, std::nullopt, cancelled);
@@ -995,6 +995,7 @@ nlohmann::json Integration::queuedSnapshot() const {
 asio::awaitable<void> Integration::sendAttachedHistory(const IntegrationRequest& request, bool restoreLive) {
     nlohmann::json live;
     if (restoreLive) {
+        co_await recoverMissingWorktree();
         live = {{"executing", session->isExecuting()}, {"permission", pendingPermission}, {"question", pendingQuestion}};
         if (session->isExecuting()) {
             live["turnRequestId"] = turnRequestId;
@@ -1453,6 +1454,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         (request.saneRequest || (request.messageMode && *request.messageMode != ExecutionMode::SANE)))
         throw std::logic_error("Implement accepts ordinary Sane messages only");
     const bool resumingFlow = !request.flowRunId.empty();
+    if (request.queuedRoot.empty()) co_await recoverMissingWorktree();
     if (resumingFlow) {
         if (!peer || !session || request.sessionId != session->getInfo().id || !session->getInfo().activeImplementationId.empty())
             throw std::logic_error("Open the original flow session before resuming");
@@ -1460,7 +1462,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         providerConnection.restoreSelection(settings.selection);
         // Like an initial launch, a resumed agent can receive input from other
         // viewers. Never carry the resuming connection's temporary grants into it.
-        permissions->configure(peer->launchWorkspace, settings.mode, true);
+        const auto& launch = peer->launchWorkspace;
+        permissions->configure(std::filesystem::exists(launch) ? launch : session->getInfo().configurationDirectory(), settings.mode, true);
         permissionOwner.reset();
         subscribe();
         selectedMode = settings.mode;
