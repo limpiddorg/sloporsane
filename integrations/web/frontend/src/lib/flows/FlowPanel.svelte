@@ -45,18 +45,13 @@
   const requests = $derived(new Map(tasks.map(task => [task.id, task.request])));
   const byId = $derived(new Map(runs.map(run => [run.id, run])));
   const deleting = $derived(byId.get(deleteId));
-  const links = $derived.by(() => {
-    const children = new Map<string, FlowRun[]>(), byTask = new Map<string, FlowRun[]>();
-    function add(index: Map<string, FlowRun[]>, id: string, run: FlowRun) {
-      const group = index.get(id);
-      if (group) group.push(run); else index.set(id, [run]);
-    }
-    // A selected agent can trigger runs on other tasks.
+  const runsByTask = $derived.by(() => {
+    const byTask = new Map<string, FlowRun[]>();
     for (const run of runs) {
-      add(byTask, run.taskId, run);
-      for (const parent of run.parents) add(children, parent, run);
+      const group = byTask.get(run.taskId);
+      if (group) group.push(run); else byTask.set(run.taskId, [run]);
     }
-    return { children, byTask };
+    return byTask;
   });
 
   $effect.pre(() => { flowId; editing = adding = false; agentId = request = deleteId = ''; view = 'all'; });
@@ -101,14 +96,12 @@
   </span>
 {/snippet}
 
-{#snippet related(title: string, items: FlowRun[], task = false)}
+{#snippet taskRuns(items: FlowRun[])}
   <div class="related" class:empty={!items.length}>
-    <span class="secondary relation">{title}</span>
+    <span class="secondary relation">Runs</span>
     {#each items as item (item.id)}
-      {@const agent = agents.get(item.agentId)}
-      <Button title={runLabel(item)} aria-label={`${title} ${runLabel(item)}`} disabled={!item.sessionId} onclick={() => onOpenRun(item)}>
-        {#if task || item.status === 'running' || item.status === 'queued'}{@render signal(item.status)}
-        {:else if agent}<AgentIcon icon={agent.icon} color={agent.color} />{/if}
+      <Button title={runLabel(item)} aria-label={`Runs ${runLabel(item)}`} disabled={!item.sessionId} onclick={() => onOpenRun(item)}>
+        {@render signal(item.status)}
         <span class="clip">{item.agentName}</span>
         <span class="secondary clip">{runNumberLabel(item)}</span>
         {#if item.status === 'failure' || item.status === 'error'}<span class="failure">{label(item.status)}</span>{/if}
@@ -161,14 +154,14 @@
         {#if activeView === 'tasks'}
           <div class="row tasks heading secondary"><span>Task</span><span>Status</span><span>Runs</span></div>
           {#each tasks as task (task.id)}
-            {@const items = links.byTask.get(task.id) ?? []}
+            {@const items = runsByTask.get(task.id) ?? []}
             {@const target = items.find(run => run.status === 'running' && run.sessionId) ?? items.find(run => run.sessionId)}
             <div class="row tasks">
               {#if target}
                 <Button variant="ghost" class="task" title={taskLabel(task.id)} onclick={() => onOpenRun(target)}><span class="clip">{taskLabel(task.id)}</span></Button>
               {:else}<span class="task clip" title={task.request}>{taskLabel(task.id)}</span>{/if}
               <span class="sub">{label(task.status)}</span>
-              {@render related('Runs', items, true)}
+              {@render taskRuns(items)}
             </div>
           {:else}<p class="empty-list">No tasks yet.</p>{/each}
         {:else}
@@ -193,7 +186,7 @@
               {/each}
             </section>
           {/if}
-          <div class="row heading secondary"><span>Agent / Task</span><span>Triggered</span></div>
+          <div class="row heading secondary"><span>Agent / Task</span></div>
           {#each visible as run (run.id)}
             <div class="row">
               <Button variant="ghost" class="run" title={runLabel(run)} aria-label={runLabel(run)} disabled={!run.sessionId} onclick={() => onOpenRun(run)}>
@@ -206,13 +199,10 @@
                   <span class="clip sub">{runSummary(run)}</span>
                 </span>
               </Button>
-              {@render related('Triggered', links.children.get(run.id) ?? [])}
-              <div class="run-actions">
-                <IconMenu class="more-run" label={`More actions: ${runLabel(run)}`} title="Run actions" align="end"
-                  disabled={busy || !run.canDelete} items={[
-                    { label: 'Delete run', icon: 'trash', danger: true, onselect: () => deleteId = run.id },
-                  ]}><Icon name="more" /></IconMenu>
-              </div>
+              <IconMenu class="more-run" label={`More actions: ${runLabel(run)}`} title="Run actions" align="end"
+                disabled={busy || !run.canDelete} items={[
+                  { label: 'Delete run', icon: 'trash', danger: true, onselect: () => deleteId = run.id },
+                ]}><Icon name="more" /></IconMenu>
             </div>
             {#if !run.sessionId && run.output}<Notice tone="error" title={run.output} />{/if}
           {:else}<p class="empty-list">No runs yet.</p>{/each}
@@ -272,7 +262,7 @@
   .views :global([aria-pressed='true']) { background: var(--color-selected); }
   .views :global(.control) { white-space: nowrap; }
   .count { margin-left: auto; flex: none; }
-  .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) var(--control-height); gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
+  .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
   .trash { color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
   .trash:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
   .row.tasks { grid-template-columns: minmax(0, 1fr) minmax(0, .4fr) minmax(0, 1.25fr); }
@@ -299,7 +289,6 @@
     header :global(.control), .views :global(.control) { padding-inline: var(--space-2); gap: var(--space-2); }
     .activity { margin-top: var(--space-2); padding-inline: var(--space-4); }
     .row, .row.tasks { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); padding-block: var(--space-3); }
-    .run-actions { grid-area: 1 / 2; }
     .related, .fifo { grid-column: 1 / -1; }
     .heading, .related.empty { display: none; }
     .related { padding-left: var(--space-3); }

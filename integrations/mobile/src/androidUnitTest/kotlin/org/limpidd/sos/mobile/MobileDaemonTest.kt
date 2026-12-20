@@ -399,13 +399,13 @@ class MobileDaemonTest {
         assertEquals("failure", result.status)
         assertEquals("Fix the failing test before merging.", result.output)
         assertEquals(setOf("Review passed.", "One test failed."), result.parents.map { index.byId.getValue(it).output }.toSet())
-        assertTrue(result.parents.all { index.children[it]?.single() == result })
+        fun discussion() = controller.state.value.run { assertNotNull(runDiscussion(project(records))) }
+        assertEquals(listOf(result), discussion().outputs)
         controller.discussionVisible(false)
         controller.attach(result.sessionId)
         assertEquals("sane", controller.state.value.mode)
         assertEquals("sane", controller.state.value.records.single { it.str("id") == result.anchor }.obj("metadata").str("mode"))
         assertFalse(controller.state.value.canCompose)
-        fun discussion() = controller.state.value.run { assertNotNull(runDiscussion(project(records))) }
         assertTrue(discussion().attached)
         assertEquals(result.parents, discussion().inputs.map { it.id })
         assertEquals(FlowResult("failure", result.output), discussion().results.values.single())
