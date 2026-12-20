@@ -36,6 +36,43 @@ protected:
     void TearDown() override { std::error_code ignored; fs::remove_all(directory, ignored); }
 };
 
+TEST_F(FlowStoreTest, NumbersRunsPerNodeAcrossRenamesAndRestarts) {
+    auto definition = flow({{agent("Build")}, {agent("Review", {rule("Build")})}});
+    {
+        FlowStore store(directory);
+        const auto id = store.save(ROOT, definition);
+        definition["id"] = id;
+        store.submit(ROOT, id, "No review");
+        complete(store, store.ready(ROOT).at(0), false);
+        definition["stages"][0][0]["name"] = "Compile";
+        store.save(ROOT, definition);
+    }
+
+    FlowStore store(directory);
+    const auto task = store.submit(ROOT, definition.at("id"), "With review");
+    const auto build = store.ready(ROOT).at(0);
+    EXPECT_EQ(build.agentName, "Compile");
+    EXPECT_EQ(build.runNumber, 2);
+    complete(store, build);
+    const auto review = store.ready(ROOT).at(0);
+    EXPECT_EQ(review.agentId, "Review");
+    EXPECT_EQ(review.runNumber, 1);
+    const auto other = store.save(ROOT, flow({{agent("Build")}}));
+    store.submit(ROOT, other, "Independent flow");
+
+    const auto runs = store.list(ROOT).at("runs");
+    ASSERT_EQ(runs.size(), 4);
+    EXPECT_EQ(runs[0]["agentName"], "Build");
+    EXPECT_EQ(runs[0]["runNumber"], 1);
+    EXPECT_EQ(runs[1]["runNumber"], 2);
+    EXPECT_EQ(runs[2]["runNumber"], 1);
+    EXPECT_EQ(runs[1]["taskId"], task);
+    EXPECT_EQ(runs[2]["taskId"], task);
+    EXPECT_EQ(runs[2]["parents"], json::array({build.runId}));
+    EXPECT_EQ(runs[3]["runNumber"], 1);
+    EXPECT_EQ(FlowStore(directory).list(ROOT).at("runs"), runs);
+}
+
 TEST_F(FlowStoreTest, FreezesConfigurationAndInputsButAppliesLivePauseAndNotifications) {
     FlowStore store(directory);
     auto definition = flow({{agent("A"), agent("B")}, {agent("Review", {rule("A"), rule("B", "failure")})},
@@ -111,6 +148,8 @@ TEST_F(FlowStoreTest, ConsumesOnlyOldestMatchingBatchesInCompletionOrderAcrossRe
     auto state = store.list(ROOT);
     ASSERT_EQ(state["runs"].size(), 10);
     EXPECT_EQ(state["runs"][8]["parents"], json::array({initial[4].runId, initial[0].runId, initial[1].runId}));
+    EXPECT_EQ(state["runs"][8]["runNumber"], 1);
+    EXPECT_EQ(state["runs"][9]["runNumber"], 1);
     EXPECT_EQ(state["runs"][9]["parents"], json::array({initial[1].runId}));
     EXPECT_EQ(state["queues"][0]["runIds"], json::array({initial[6].runId, initial[2].runId}));
     const auto ready = store.ready(ROOT);
@@ -125,6 +164,8 @@ TEST_F(FlowStoreTest, ConsumesOnlyOldestMatchingBatchesInCompletionOrderAcrossRe
     state = store.list(ROOT);
     ASSERT_EQ(state["runs"].size(), 12);
     EXPECT_EQ(state["runs"][10]["parents"], json::array({initial[6].runId, initial[2].runId, initial[3].runId}));
+    EXPECT_EQ(state["runs"][10]["runNumber"], 2);
+    EXPECT_EQ(state["runs"][11]["runNumber"], 2);
     EXPECT_TRUE(state["queues"].empty());
     struct stat status{};
     ASSERT_EQ(::stat((directory / "flows.json").c_str(), &status), 0);

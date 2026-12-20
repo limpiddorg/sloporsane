@@ -3,6 +3,7 @@
 
 #include "../permissions/execution_mode.hpp"
 #include "../providers/provider_selection.hpp"
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -15,6 +16,7 @@ struct FlowLaunch {
     std::string instructions, request, prompt;
     ExecutionMode mode;
     ProviderSelection selection;
+    std::size_t runNumber;
 };
 
 // One owner on the daemon's io_context thread. The caller supplies the authorized workspace.

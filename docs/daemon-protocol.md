@@ -647,6 +647,14 @@ launch; the inverse links give its children. The `sessionId` becomes available
 when the daemon binds the run to its own session. Use `session.attach` as usual.
 `anchor` is the recorded user message ID, also preserved in independent forks.
 
+Each run has a positive integer `runNumber` for display as `#N`. Numbering starts
+at 1 for each `(flowId, agentId)` and advances by one when a run is queued.
+Renaming an agent preserves its `id` and numbering across revisions. Resuming a
+run keeps its number. The daemon derives numbers from the stored enqueue order,
+including for existing runs. Use `id` for run links and commands and `taskId` for
+task membership, never `runNumber`. Clients fall back to `taskId` for display
+when connected to a daemon that omits `runNumber`.
+
 Stages are ordered arrays of parallel agents. Each agent has `id`, `name`,
 `icon`, `color`, `mode` (`slop` or `sane`), `instructions`, `criterion`, `onSuccess`, `onFailure`, three
 independent notification flags (`notify`, `notifySuccess`, `notifyFailure`),

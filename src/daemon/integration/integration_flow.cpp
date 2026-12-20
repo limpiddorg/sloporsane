@@ -52,7 +52,7 @@ void Integration::dispatchFlows(const std::string& workspace) {
             IntegrationRequest request;
             request.workspace = workspace;
             auto info = target->makeSessionInfo(request);
-            info.title = launch.agentName + " · #" + launch.taskId;
+            info.title = launch.agentName + " · #" + std::to_string(launch.runNumber);
             target->session = registry.create(std::move(info), launch.instructions);
             target->flowRunId = launch.runId;
             target->flowWorkspace = workspace;

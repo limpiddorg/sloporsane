@@ -2770,6 +2770,37 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(label).to_have_count(0)
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
+    async def test_flow_run_numbers_are_local_to_agents_not_tasks(self):
+        builder = dict(id='build', name='Builder')
+        reviewer = dict(id='review', name='Reviewer', rules=[dict(agentId='build')])
+        flow = dict(id='flow', name='Delivery', stages=[[builder], [reviewer]])
+        task = dict(id='42', flowId='flow', request='Review changes', status='success')
+        parent = dict(id='input', flowId='flow', taskId='42', agentId='build', agentName='Builder',
+                      status='success', output='Patch ready', parents=[])
+        run = dict(id='run', flowId='flow', taskId='42', agentId='review', agentName='Reviewer',
+                   sessionId=self.session['id'], anchor='work', parents=['input'], status='success')
+        state = dict(flows=[flow], tasks=[task], runs=[parent, run], queues=[])
+        self.history_records = [dict(id='work', role='user', content=[dict(type='text', text=task['request'])])]
+        await self.emit(dict(type='execution.completed', info=dict(agent_flows=True)))
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state))
+        # Older daemons only supply the task identifier.
+        await expect(self.page.get_by_role('heading', name='Reviewer #42')).to_be_visible()
+
+        parent['runNumber'], run['runNumber'] = 2, 1
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await expect(self.page.get_by_role('heading', name='Reviewer #1')).to_be_visible()
+        await expect(self.page.locator('.flow-input strong')).to_have_text('Builder #2')
+        await self.page.get_by_role('button', name='Triggers', exact=True).click()
+        await expect(self.page.get_by_role('menuitem', name='Builder #2 · success')).to_be_visible()
+        await self.page.keyboard.press('Escape')
+        await self.page.get_by_role('button', name='Back to flow').click()
+        panel = self.page.get_by_role('region', name='Flow', exact=True)
+        await expect(panel.get_by_role('button', name='Reviewer · #1 Review changes · Success', exact=True)).to_contain_text('#1 Review changes')
+        await expect(panel.get_by_role('button', name='Triggered by Builder')).to_contain_text('#2')
+        await panel.get_by_role('button', name='Tasks 1').click()
+        await expect(panel.get_by_role('button', name='#42 Review changes')).to_be_visible()
+        await expect(panel.get_by_role('button', name='Runs Reviewer')).to_contain_text('#1')
+
     async def test_resume_failed_run_keeps_anchor_and_never_treats_fork_chat_as_a_result(self):
         session = self.session['id']
         task = dict(id='1', request='Review changes')

@@ -61,7 +61,7 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
         IconButton(onClick = { onFlow(run.flowId) }, modifier = Modifier.semantics { contentDescription = "Back to flow" }) {
             ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
         }
-        Text("${run.agentName} #${run.taskId}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+        Text(run.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (run.status == "running") LoadingBuoy(Lagoon, Modifier.size(24.dp))
         Box {
@@ -75,7 +75,7 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
                     if (links.isEmpty()) continue
                     Muted(label, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     for (link in links) DropdownMenuItem(
-                        text = { Text("${link.agentName} #${link.taskId} · ${link.status}") },
+                        text = { Text("${link.label} · ${link.status}") },
                         enabled = enabled && link.sessionId.isNotBlank(),
                         onClick = { expanded = false; onOpen(link) },
                     )
@@ -95,7 +95,7 @@ internal fun FlowWorkMessage(discussion: FlowRunDiscussion, request: String) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(request, style = MaterialTheme.typography.bodyLarge)
             for (input in discussion.inputs) Column {
-                FlowVerdict(input, "${input.agentName} #${input.taskId}")
+                FlowVerdict(input, input.label)
                 Text(input.output, style = MaterialTheme.typography.bodyLarge)
             }
         }

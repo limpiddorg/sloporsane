@@ -1130,9 +1130,11 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
             run = (co_await receiveWebEvent(client)).at("state").at("runs").at(0);
         }
         EXPECT_EQ(run.at("canResume"), true) << run.dump();
+        EXPECT_EQ(run.at("runNumber"), 1);
         const auto sessionId = run.at("sessionId");
         co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
         const auto attached = co_await receiveWebEvent(client);
+        EXPECT_EQ(attached.at("session").at("title"), "Build · #1");
         const auto workspace = attached.at("info").at("workspace").get<std::string>();
         EXPECT_EQ(fs::path(workspace).filename(), "flow-test");
         EXPECT_EQ(attached.at("info").at("configuration_workspace"), launch);
@@ -1152,6 +1154,7 @@ TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtra
         const auto runs = (co_await receiveWebEvent(client)).at("state").at("runs");
         EXPECT_EQ(runs.size(), 1);
         EXPECT_EQ(runs[0]["id"], run.at("id"));
+        EXPECT_EQ(runs[0]["runNumber"], run.at("runNumber"));
         EXPECT_EQ(runs[0]["anchor"], run.at("anchor"));
         EXPECT_EQ(runs[0]["status"], "success");
         EXPECT_EQ(runs[0]["output"], "Done");

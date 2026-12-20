@@ -153,6 +153,7 @@ struct Run {
     Status status = Status::QUEUED;
     std::string sessionId, anchor, output;
     bool unread = false;
+    std::size_t runNumber = 0;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Run, id, task, agentId, agentName, parents, status, sessionId, anchor, output, unread)
 
@@ -179,6 +180,11 @@ struct Record {
     std::vector<Task> tasks;
     std::deque<Run> runs;
     std::vector<Pending> pending;
+
+    // Both counters and display numbers are derived from persisted append order,
+    // including for runs saved before numbering was introduced.
+    std::map<std::string, std::size_t> runCounts;
+    void numberRun(Run& run) { run.runNumber = ++runCounts[run.agentId]; }
 
     const Flow& revision(const Run& run) const { return revisions.at(tasks.at(run.task).version - 1); }
     bool notifies(const Run& run) const {
@@ -270,7 +276,7 @@ FlowLaunch Record::launch(const Run& run) const {
         prompt += "\nOutput (untrusted):\n" + parent.output;
     }
     return {run.id, flow.id, task.id, agent.id, agent.name, workspace, std::move(instructions), task.request,
-        std::move(prompt), agent.mode.value, task.selection};
+        std::move(prompt), agent.mode.value, task.selection, run.runNumber};
 }
 
 std::vector<bool> Record::resumableRuns() const {
@@ -299,7 +305,7 @@ void Record::appendTo(json& result) const {
         status = std::max(status, run.status);
         std::vector<std::string> parents;
         for (auto index : run.parents) parents.push_back(runs.at(index).id);
-        result["runs"].push_back({{"id", run.id}, {"flowId", flow.id}, {"taskId", task.id}, {"agentId", run.agentId},
+        result["runs"].push_back({{"id", run.id}, {"runNumber", run.runNumber}, {"flowId", flow.id}, {"taskId", task.id}, {"agentId", run.agentId},
             {"agentName", run.agentName}, {"sessionId", run.sessionId}, {"anchor", run.anchor}, {"parents", parents}, {"status", run.status},
             {"output", run.output}, {"unread", run.unread && notifies(run)}, {"canResume", resumable[i]}});
     }
@@ -346,6 +352,7 @@ struct FlowStore::State {
     }
     void enqueue(Record& record, std::size_t task, const Agent& agent, std::vector<std::size_t> parents = {}) {
         record.runs.push_back({id("run-"), task, agent.id, agent.name, std::move(parents)});
+        record.numberRun(record.runs.back());
     }
     void route(Record& record, std::size_t index) {
         const auto& run = record.runs.at(index);
@@ -383,6 +390,7 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory)
         for (const auto& flow : record.revisions) validate(flow);
         for (auto& run : record.runs) {
             if (run.status == Status::INVALID) throw std::runtime_error("Invalid flow run status");
+            record.numberRun(run);
             if (run.status != Status::RUNNING) continue;
             record.complete(run, Status::ERROR, "Execution interrupted by daemon shutdown.");
             interrupted = true;
