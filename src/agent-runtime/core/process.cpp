@@ -7,7 +7,6 @@
 #include <cstring>
 #include <fcntl.h>
 #include <poll.h>
-#include <spawn.h>
 #include <stdexcept>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -28,6 +27,18 @@ struct Pipe {
 void checked(int code) {
     if (code) throw std::runtime_error(std::string("Process setup failed: ") + std::strerror(code));
 }
+}
+
+void configureStdioOnlySpawn(posix_spawn_file_actions_t& actions, posix_spawnattr_t& attributes) {
+    // Apply the policy inside spawn: other threads can open sockets or pipes right up to the fork.
+    short flags = POSIX_SPAWN_SETPGROUP;
+#ifdef __APPLE__
+    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT; // Keep only explicit open/dup2 destinations.
+#else
+    checked(posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1));
+#endif
+    checked(posix_spawnattr_setflags(&attributes, flags));
+    checked(posix_spawnattr_setpgroup(&attributes, 0));
 }
 
 ProcessResult runProcess(const std::filesystem::path& executable, const std::vector<std::string>& arguments,
@@ -71,8 +82,7 @@ ProcessResult runProcess(const std::filesystem::path& executable, const std::vec
     posix_spawnattr_t attributes;
     checked(posix_spawnattr_init(&attributes));
     struct AttributesGuard { posix_spawnattr_t* value; ~AttributesGuard() { posix_spawnattr_destroy(value); } } attrGuard{&attributes};
-    checked(posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP));
-    checked(posix_spawnattr_setpgroup(&attributes, 0));
+    configureStdioOnlySpawn(actions, attributes);
     pid_t pid;
     checked(posix_spawnp(&pid, executable.c_str(), &actions, &attributes, argv.data(), env.empty() ? environ : env.data()));
     output.closeEnd(1);

@@ -1,8 +1,10 @@
 #include <daemon/mcp/client.hpp>
 #include <daemon/mcp/stdio_transport.hpp>
 #include <gtest/gtest.h>
+#include <cstdio>
 #include <deque>
 #include <cstdlib>
+#include <fcntl.h>
 #include <thread>
 
 namespace {
@@ -108,6 +110,24 @@ std::unique_ptr<mcp::Client> localClient(int timeout = 1000, mcp::Credentials cr
         std::filesystem::temp_directory_path(), credentials), timeout);
     client->initialize(1000);
     return client;
+}
+
+TEST(McpClientTest, StdioChildDoesNotInheritUnrelatedDescriptors) {
+    std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen("/dev/null", "r"), std::fclose);
+    ASSERT_TRUE(file);
+    const int fd = fileno(file.get());
+    ASSERT_EQ(fcntl(fd, F_SETFD, 0), 0);
+    mcp::Local local{{"python3", "-c", R"(
+import os, sys
+try:
+    os.fstat(int(sys.argv[1]))
+    print('true')
+except OSError:
+    print('false')
+)", std::to_string(fd)}, {}, {}};
+    mcp::StdioTransport transport(local, std::filesystem::current_path());
+    EXPECT_EQ(transport.receive(std::chrono::steady_clock::now() + std::chrono::seconds(2), {}), false);
+    EXPECT_EQ(fcntl(fd, F_GETFD), 0);
 }
 
 TEST(McpClientTest, RealStdioDiscoversCallsAndClosesWithoutInheritingUnrelatedSecrets) {
