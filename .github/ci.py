@@ -67,10 +67,19 @@ def select(base):
     return selected
 
 
+def integration_jobs(selected):
+    jobs = [{'suite': suite} for suite in sorted(selected & WEB)]
+    for check, suite, count in (('web', 'browser', 3), ('tui', 'tui', 3)):
+        if check in selected:
+            jobs.extend({'suite': suite, 'shard': f'{i}/{count}'} for i in range(1, count + 1))
+    return jobs
+
+
 if __name__ == '__main__':
     selected = select(sys.argv[1])
-    suites = sorted(selected & (WEB | {'tui'}))
+    suites = integration_jobs(selected)
     print(f'linux={json.dumps(bool(suites) or "native" in selected)}')
     print(f'suites={json.dumps(suites)}')
+    print(f'design={json.dumps("live" in selected)}')
     for job in ('native', 'macos'):
         print(f'{job}={json.dumps(job in selected)}')
