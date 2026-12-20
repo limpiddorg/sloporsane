@@ -83,6 +83,65 @@ class MobileControllerTest {
     }
 
     @Test
+    fun triggersSendOnlyTheExactConfirmedBatchAndRequireDaemonSupport() = runTest {
+        val result = TriggerCondition("a", "success", 1, "Build", "bot", "cyan", received = 2, satisfied = true)
+        val group = TriggerGroup("and", listOf(result, TriggerCondition("r", "finished")))
+        val agent = FlowAgent(id = "b", policy = "any", rules = listOf(FlowRule("a"), FlowRule("r", "finished")), trigger = group)
+        val flow = Flow(id = "f", graph = true, stages = listOf(listOf(agent)))
+        val progress = obj("op" to "and", "satisfied" to false, "children" to listOf(
+            obj("agentId" to "a", "event" to "success", "count" to 1, "name" to "Build", "icon" to "bot",
+                "color" to "cyan", "received" to 2, "satisfied" to true), group.children[1].payload()))
+        val batch = obj("flowId" to "f", "agentId" to "b", "agentName" to "Ship", "provider" to "openai", "version" to 3,
+            "taskId" to "", "runIds" to listOf("r2", "r1"), "trigger" to progress, "hint" to "Need Review.", "canTrigger" to true)
+        val snapshot = Record(flowSnapshot + obj("batches" to listOf(batch)))
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot, "flowRevision" to 1)
+            runCurrent()
+            assertFalse(controller.state.value.flowTriggers)
+            controller.saveFlow(flow)
+            controller.triggerFlow(controller.state.value.flowState.batches.single())
+            runCurrent()
+            wire.assertNoRequest()
+            assertNotNull(controller.state.value.flowError)
+        }
+        withController(info = Record(flowInfo + obj("flow_triggers" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            assertTrue(controller.state.value.flowTriggers)
+            controller.saveFlow(flow)
+            runCurrent()
+            val save = wire.take("flow.save")
+            val saved = save.obj("flow").getValue("stages").jsonArray.single().jsonArray.single().jsonObject.obj("trigger")
+            assertEquals(obj("agentId" to "a", "event" to "success", "count" to 1), saved.items("children").first())
+            wire.reply(save, "flow.state", "state" to snapshot, "flowRevision" to 2)
+            runCurrent()
+            val pending = controller.state.value.flowState.batches.single()
+            assertEquals(FlowBatch("f", "b", "Ship", 3, "openai", "", listOf("r2", "r1"), group, "Need Review.", true), pending)
+            controller.triggerFlow(pending.copy(runIds = pending.runIds.reversed()))
+            controller.triggerFlow(pending.copy(canTrigger = false))
+            runCurrent()
+            wire.assertNoRequest()
+            controller.triggerFlow(pending)
+            controller.triggerFlow(pending)
+            runCurrent()
+            val message = wire.take("flow.trigger")
+            assertEquals(obj("type" to "flow.trigger", "requestId" to message.str("requestId"), "flowId" to "f",
+                "agentId" to "b", "runIds" to listOf("r2", "r1")), message)
+            wire.assertNoRequest()
+            val next = Record(flowSnapshot + obj("runs" to listOf(obj("id" to "r3", "manual" to true)), "queues" to emptyList<Record>()))
+            wire.reply(message, "flow.state", "state" to next, "flowRevision" to 3)
+            runCurrent()
+            assertTrue(controller.state.value.flowState.batches.isEmpty())
+            assertTrue(controller.state.value.flowState.runs.single().manual)
+            controller.triggerFlow(pending)
+            runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun deletingAJobUsesDaemonEligibilityAndKeepsTheAttachedConversation() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")

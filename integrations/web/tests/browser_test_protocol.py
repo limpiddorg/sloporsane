@@ -2822,6 +2822,143 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(review['policy'], 'all')
         self.assertEqual(review['rules'], [rule, dict(rule, agentId='Fix')])
         self.assertEqual(fix['rules'], [dict(rule, agentId=source, event='failure') for source in ('Review', 'Fix')])
+        self.assertNotIn('trigger', fix)
+
+    async def test_flow_trigger_editor_groups_adjacent_rows_and_restores_the_saved_tree(self):
+        page = self.page
+        await page.emulate_media(reduced_motion='reduce')
+        names = ['Build', 'Review', 'Tests', 'Audit', 'Ship']
+        nodes = [dict(id=name, name=name, icon='bot', color='mist', mode='slop', scope='task',
+                      policy='any', minimum=1, rules=[], instructions=name, criterion='Done',
+                      onSuccess='Ready', onFailure='Blocked', notify=False, notifySuccess=False, notifyFailure=False)
+                 for name in names]
+        flow = dict(id='f', name='Delivery', paused=False, graph=True, stages=[nodes])
+        state = dict(flows=[flow], runs=[], tasks=[], queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True, flow_triggers=True)))
+        await page.get_by_role('button', name='Delivery').click()
+        edit = page.get_by_role('button', name='Edit flow')
+        await edit.click()
+        graph = page.get_by_role('group', name='Flow nodes')
+        ship = graph.get_by_role('button', name='Ship', exact=True)
+        for port in [*(f'Success from {name}' for name in names[:-1]), 'Failure from Build']:
+            await graph.get_by_role('button', name=port).click()
+            await graph.get_by_role('button', name='Input of Ship').click()
+        await ship.click()
+        section = page.get_by_role('region', name='When to trigger')
+        operators = section.get_by_role('button', name=re.compile('between'))
+        await expect(operators).to_have_text(['OR', 'OR', 'OR'])
+        await expect(section.get_by_role('button', name='Verdict from Tests: Success')).to_be_disabled()
+        await expect(section.get_by_role('button', name='Decrease results from Tests')).to_be_disabled()
+        await section.get_by_role('button', name='Verdict from Build: Either').click()
+        await page.get_by_role('option', name='Failure').click()
+        await section.get_by_role('button', name='Increase results from Tests').click()
+        await section.get_by_role('button', name='Trigger scope: Same task').click()
+        await page.get_by_role('option', name='Across tasks').click()
+
+        async def change(index, action):
+            await operators.nth(index).click()
+            menu = page.get_by_role('menu')
+            await expect(menu.get_by_role('menuitemradio', checked=True)).to_have_count(1)
+            await menu.get_by_text(action, exact=True).click()
+
+        await change(2, 'Group both')
+        await change(2, 'AND')
+        await change(1, 'Group both')
+        await change(0, 'AND')
+        await expect(operators).to_have_text(['AND', 'OR', 'AND'])
+        await expect(section.locator('.bracket .bracket')).to_have_count(1)
+        await page.get_by_role('button', name='Done').click()
+        await page.get_by_role('button', name='Save flow').click()
+        request = await self.next_request('flow.save')
+        saved = request['flow']
+        target = saved['stages'][0][-1]
+        self.assertEqual(target['scope'], 'flow')
+        self.assertEqual(target['rules'][1]['event'], 'finished')  # Both ports still connected.
+        self.assertNotIn('trigger', saved['stages'][0][0])
+        build, nested = target['trigger']['children']
+        self.assertEqual(build, dict(agentId='Build', event='failure', count=1))
+        self.assertEqual(nested['children'][1]['children'][0], dict(agentId='Tests', event='success', count=2))
+        state['flows'] = [saved]
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=2, state=state))
+        await page.set_viewport_size(dict(width=360, height=800))
+        await edit.click()
+        await ship.click()
+        await expect(operators).to_have_text(['AND', 'OR', 'AND'])
+        await expect(section.get_by_role('button', name='Trigger scope: Across tasks')).to_be_visible()
+        self.assertTrue(await section.evaluate('el => el.scrollWidth <= el.clientWidth'))
+        await change(1, 'Ungroup')
+        await expect(operators).to_have_text(['AND', 'AND', 'AND'])
+        await expect(section.locator('.bracket')).to_have_count(1)
+
+    async def test_flow_trigger_batches_are_live_isolated_and_confirmed_by_exact_ids(self):
+        page = self.page
+        await page.emulate_media(reduced_motion='reduce')
+        flow = dict(id='f', name='Delivery', paused=False, graph=True,
+                    stages=[[dict(id=name, name=name, rules=[]) for name in ('Build', 'Ship')]])
+        runs = [dict(id=f'r{i}', flowId='f', taskId=str(i), agentId='Build', agentName='Build', runNumber=i,
+                     status='success', parents=[], output=f'Output {i}', sessionId=f's{i}') for i in range(1, 5)]
+        build = dict(agentId='Build', name='Build', icon='bot', color='mist', event='success', count=1,
+                     received=2, satisfied=True)
+        trigger = dict(op='and', satisfied=False, children=[build, dict(op='or', satisfied=False, children=[
+            dict(build, agentId=name, name=name, received=0, satisfied=False) for name in ('Review', 'Audit')])])
+        batch = dict(flowId='f', agentId='Ship', agentName='Ship', provider='local', version=1, taskId='',
+                     runIds=['r2', 'r1'], trigger=trigger, hint='Need Review or Audit.', canTrigger=True)
+        other = dict(batch, provider='remote', version=2, taskId='3', runIds=['r3'], canTrigger=False,
+                     trigger=dict(trigger, children=[dict(build, received=1), trigger['children'][1]]))
+        queue = dict(flowId='f', agentId='Ship', sourceId='Build', runIds=['r2', 'r1', 'r3'])
+        state = dict(flows=[flow], runs=runs, tasks=[], queues=[queue], batches=[batch, other])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True, flow_triggers=True)))
+        await page.get_by_role('button', name='Delivery').click()
+        batches = page.get_by_role('region', name='Pending results for Ship')
+        await expect(batches).to_have_count(0)
+        await page.get_by_role('button', name='Show Ship jobs · 0 running · 3 pending').click()
+        await expect(batches).to_have_count(2)
+        await expect(page.get_by_role('region', name='Waiting results')).to_have_count(0)
+        local = batches.filter(has_text='Across tasks · Version 1 · local')
+        await expect(local).to_contain_text('2/1 · Satisfied')
+        await expect(local).to_contain_text('Need Review or Audit.')
+        await expect(local.locator('.bracket')).to_have_count(1)
+        await expect(batches.filter(has_text='Task #3 · Version 2 · remote')).not_to_contain_text('Trigger now')
+        outputs = local.locator('.pending-job .ds-disclosure-toggle')
+        await expect(outputs).to_contain_text(['Build #2 · Success', 'Build #1 · Success'])
+        await outputs.first.click()
+        await expect(local.get_by_text('Output 2', exact=True)).to_be_visible()
+        await expect(local.get_by_role('button', name='Open conversation: Build · #2')).to_be_enabled()
+        start = local.get_by_role('button', name='Trigger now with 2 results')
+        dialog = page.get_by_role('dialog', name='Trigger Ship now?')
+        confirm = dialog.get_by_role('button', name='Trigger now', exact=True)
+        await start.click()
+        await expect(dialog).to_contain_text('resets its counters')
+        await dialog.get_by_role('button', name='Cancel').click()
+        await start.click()
+        batch['runIds'].append('r4')
+        queue['runIds'].append('r4')
+        build['received'] = 3
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await expect(confirm).to_be_disabled()
+        await dialog.get_by_role('button', name='Cancel').click()
+        self.assertFalse(any(request['type'] == 'flow.trigger' for request in self.requests))
+        await page.set_viewport_size(dict(width=360, height=800))
+        await expect(local).to_contain_text('3/1 · Satisfied')
+        self.assertTrue(await local.evaluate('el => el.scrollWidth <= el.clientWidth'))
+        await local.get_by_role('button', name='Trigger now with 3 results').click()
+        await confirm.click()
+        request = await self.next_request('flow.trigger')
+        self.assertEqual((request['flowId'], request['agentId'], request['runIds']), ('f', 'Ship', ['r2', 'r1', 'r4']))
+        state['batches'] = [other]
+        queue['runIds'] = ['r3']
+        runs.append(dict(runs[0], id='ship', agentId='Ship', agentName='Ship', manual=True, parents=batch['runIds']))
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state))
+        await expect(dialog).to_have_count(0)
+        await expect(batches).to_have_count(1)
+        await expect(page.get_by_role('button', name=re.compile('^Ship · #1 · Manual'))).to_be_visible()
+        # A newer definition can remove the receiver without cancelling older batches.
+        flow['stages'][0].pop()
+        other['canTrigger'] = True
+        state['batches'].append(dict(other, agentId='archive', agentName='Archive'))
+        await self.emit(dict(type='flow.state', flowRevision=4, state=state))
+        await expect(batches.get_by_role('button', name='Trigger now with 1 result')).to_be_enabled()
+        await expect(page.get_by_role('region', name='Pending results for Archive')).to_be_visible()
 
     async def test_flow_jobs_follow_the_selected_node_and_keep_paused_tasks_visible(self):
         page = self.page

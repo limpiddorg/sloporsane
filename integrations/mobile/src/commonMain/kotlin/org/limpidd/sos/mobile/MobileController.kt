@@ -350,7 +350,17 @@ internal class MobileController(
     }
 
     fun listFlows() = flowRequest("flow.list")
-    fun saveFlow(flow: Flow, onSaved: (String) -> Unit = {}) = flowRequest("flow.save", "flow" to flow.payload(), onSuccess = onSaved)
+    fun saveFlow(flow: Flow, onSaved: (String) -> Unit = {}) {
+        if (!s.flowTriggers && flow.stages.any { stage -> stage.any { it.trigger != null } }) {
+            update { it.copy(flowError = "Update the daemon to save trigger conditions.") }
+            return
+        }
+        flowRequest("flow.save", "flow" to flow.payload(), onSuccess = onSaved)
+    }
+    fun triggerFlow(batch: FlowBatch) {
+        if (!s.flowTriggers || s.flowBusy || !batch.canTrigger || batch.runIds.isEmpty() || batch !in s.flowState.batches) return
+        flowRequest("flow.trigger", "flowId" to batch.flowId, "agentId" to batch.agentId, "runIds" to batch.runIds)
+    }
     fun submitFlow(flowId: String, request: String, onSubmitted: () -> Unit = {}) =
         flowRequest("flow.submit", "flowId" to flowId, "request" to request.trim()) { onSubmitted() }
     fun pauseFlow(flowId: String, paused: Boolean) = flowRequest("flow.pause", "flowId" to flowId, "paused" to paused)
@@ -525,7 +535,7 @@ internal class MobileController(
             val resume = resumeId()
             connection = wire
             update { it.copy(connected = true, connecting = false, connectionLabel = "Connected", info = if (resume.isEmpty()) info else it.info,
-                agentFlows = info.flag("agent_flows"),
+                agentFlows = info.flag("agent_flows"), flowTriggers = info.flag("agent_flows") && info.flag("flow_triggers"),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
             if (s.agentFlows) {
                 if (info.flag("session_watch")) {
@@ -618,7 +628,7 @@ internal class MobileController(
         dictation?.cancel()
         flowRevision = -1L
         watchedFlowRevision = -1L
-        if (s.agentFlows) update { it.copy(agentFlows = false, flowState = FlowState(), flowOperation = "", flowError = null) }
+        if (s.agentFlows) update { it.copy(agentFlows = false, flowTriggers = false, flowState = FlowState(), flowOperation = "", flowError = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
         historyRequests.values.toList().forEach { it.result.completeExceptionally(error) }

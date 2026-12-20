@@ -12,6 +12,17 @@ class FlowEditorTest {
     private fun agent(name: String) = FlowAgent(id = name, name = name, instructions = "Report the $name verdict.")
 
     @Test
+    fun groupingKeepsBothNeighborsWithinTheDaemonDepthLimit() {
+        var root = TriggerGroup(children = List(33) { TriggerCondition("agent$it", "success") })
+        repeat(31) {
+            assertTrue(root.canGroup(0, 0))
+            root = root.group(0)
+        }
+        assertFalse(root.canGroup(0, 0))
+        assertTrue(root.ungroup(0).canGroup(0, 0))
+    }
+
+    @Test
     fun unknownModesNeverDefaultToSlopWhenLoadingAFlow() {
         val flow = Flow(name = "Delivery", stages = listOf(listOf(agent("Review").copy(mode = "unknown"))))
         val snapshot = obj("flows" to listOf(flow.payload()), "tasks" to emptyList<Record>(),
@@ -193,6 +204,94 @@ class FlowEditorTest {
         val index = FlowActivityIndex(state, saved)
         assertEquals(input, index.firstInput)
         assertEquals(setOf("Build", "Review", "Fix"), index.agents.keys)
+    }
+
+    @Test
+    fun nestsAdjacentConditionsAndKeepsEachOperatorThroughSavingAndUngrouping() {
+        val sources = listOf("Build", "Review", "Tests", "Audit")
+        val draft = FlowDraft(Flow(name = "Release", stages = listOf((sources + "Ship").map(::agent))))
+        for (id in sources) draft.toggle(FlowOutput(id, "success"), "Ship")
+        val flat = assertNotNull(draft.agent.trigger)
+        val leaves = sources.map { TriggerCondition(it, "success") }
+        assertEquals(TriggerGroup("or", leaves), flat)
+        val paired = flat.group(2)
+        val both = (paired.children[2] as TriggerGroup).copy(op = "and")
+        val tree = paired.replace(2, both).group(1).copy(op = "and")
+        val branch = TriggerGroup("or", listOf(leaves[1], TriggerGroup("and", leaves.takeLast(2))))
+        assertEquals(TriggerGroup("and", listOf(leaves[0], branch)), tree)
+        draft.update(draft.agent.copy(trigger = tree, scope = "flow"))
+        val saved = assertNotNull(draft.prepareSave())
+        val state = obj("flows" to listOf(saved.payload()), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
+        val reopened = FlowDraft(state.flows.single())
+        reopened.select("Ship")
+        assertEquals(draft.agent, reopened.agent)
+        assertEquals(TriggerGroup("and", leaves), assertNotNull(reopened.agent.trigger).ungroup(1).ungroup(2))
+
+        reopened.select("Audit")
+        reopened.update(reopened.agent.copy(name = "Security"))
+        reopened.select("Ship")
+        assertEquals(tree, reopened.agent.trigger)
+        reopened.toggle(FlowOutput("Tests", "success"), "Ship")
+        assertEquals(TriggerGroup("and", listOf(leaves[0], TriggerGroup("or", listOf(leaves[1], leaves[3])))), reopened.agent.trigger)
+        reopened.select("Audit")
+        reopened.remove()
+        reopened.select("Ship")
+        assertEquals(TriggerGroup("and", leaves.take(2)), reopened.agent.trigger)
+    }
+
+    @Test
+    fun verdictPortsForceEventsButNeverResetCountsOrAddInputConditions() {
+        val draft = FlowDraft(Flow(name = "Check", stages = listOf(listOf(agent("Review")))))
+        val success = FlowOutput("Review", "success")
+        val failure = FlowOutput("Review", "failure")
+        draft.toggle(success, "Review")
+        val condition = TriggerCondition("Review", "success", 3)
+        val group = TriggerGroup(children = listOf(condition))
+        draft.update(draft.agent.copy(trigger = group))
+        draft.toggle(failure, "Review")
+        assertEquals(listOf(condition.copy(event = "finished")), draft.agent.trigger?.children)
+        draft.update(draft.agent.copy(trigger = group))
+        assertEquals(listOf(FlowRule("Review", "finished")), draft.agent.verdictRules)
+        draft.toggle(success, "Review")
+        assertEquals(listOf(condition.copy(event = "failure")), draft.agent.trigger?.children)
+        draft.toggle(failure, "Review")
+        assertEquals(TriggerGroup(), draft.agent.trigger)
+        draft.toggle(FlowOutput(draft.flow.stages.single().first().id, "input"), "Review")
+        draft.changeType()
+        assertTrue(draft.agent.input)
+        assertNull(draft.agent.trigger)
+    }
+
+    @Test
+    fun emptyAndSingleChildRootsRoundTripButInvalidSubgroupsNeverFallbackToLegacy() {
+        val one = TriggerGroup(children = listOf(TriggerCondition("A", "success")))
+        assertEquals(TriggerGroup(), TriggerGroup().payload().triggerGroup())
+        assertEquals(one, one.payload().triggerGroup())
+        assertFailsWith<IllegalArgumentException> { TriggerGroup(children = listOf(one)).payload().triggerGroup() }
+        assertFailsWith<IllegalArgumentException> { one.copy(op = "minimum").payload().triggerGroup() }
+        assertFailsWith<IllegalArgumentException> { one.replace(0, TriggerCondition("A", "success", 0)).payload().triggerGroup() }
+    }
+
+    @Test
+    fun replacingHistoricalPoliciesIsExplicitAndOldDaemonsKeepPlainRules() {
+        val rules = listOf(FlowRule("Build", "contains", 2, "ok", true), FlowRule("Audit", "failure"))
+        val review = agent("Review").copy(scope = "flow", policy = "minimum", minimum = 2, rules = rules)
+        val draft = FlowDraft(Flow(name = "Release", stages = listOf(listOf(agent("Build"), agent("Audit"), review))))
+        draft.toggle(FlowOutput("Build", "success"), "Audit", flowTriggers = false)
+        assertFalse("trigger" in draft.agent.payload())
+        assertEquals(review, assertNotNull(draft.prepareSave()).stages.single().last())
+        draft.toggle(FlowOutput("Review", "failure"), "Review")
+        assertNull(draft.agent.trigger)
+        assertEquals(rules, draft.agent.rules.take(2))
+        val replaced = draft.agent.replacePolicy()
+        assertEquals("flow", replaced.scope)
+        assertEquals("any", replaced.policy)
+        assertEquals(1, replaced.minimum)
+        assertEquals(listOf(FlowRule("Build", "finished"), rules[1], FlowRule("Review", "failure")), replaced.rules)
+        assertEquals(TriggerGroup("or", listOf(TriggerCondition("Build", "finished", 2), TriggerCondition("Audit", "failure"),
+            TriggerCondition("Review", "failure"))), replaced.trigger)
+        assertFalse("trigger" in review.payload())
     }
 
     @Test

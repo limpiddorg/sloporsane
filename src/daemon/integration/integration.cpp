@@ -129,6 +129,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["permission_check_version"] = 1;
     result["session_watch"] = true;
     result["agent_flows"] = true;
+    result["flow_triggers"] = true;
     result["flow_message_queue"] = true;
     result["session_tags"] = true;
     result["session_pins"] = true;
