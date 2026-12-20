@@ -366,7 +366,7 @@ TEST_F(FlowStoreTest, GraphInputsRequireSourceOnlyNodesAndPlainTaskLinks) {
     EXPECT_THROW(store.save(ROOT, graph({{input("Task"), agent("A")}})), std::invalid_argument);
     EXPECT_THROW(store.save(ROOT, graph({{agent("Task"), start}})), std::invalid_argument);
     auto incoming = input("Task");
-    incoming["rules"] = {rule("A")};
+    incoming["rules"] = json::array({rule("A")});
     EXPECT_THROW(store.save(ROOT, graph({{incoming, start}})), std::invalid_argument);
     for (const auto& invalid : {json{{"event", "success"}}, json{{"count", 2}}, json{{"required", true}}, json{{"match", "x"}}}) {
         auto link = inputRule("Task");
