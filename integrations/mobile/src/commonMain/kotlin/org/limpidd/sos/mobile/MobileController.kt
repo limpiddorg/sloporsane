@@ -408,9 +408,20 @@ internal class MobileController(
         }
     }
 
-    fun deleteFlowRun(runId: String) {
-        if (s.flowBusy || s.flowState.runs.none { it.id == runId && it.canDelete }) return
-        flowRequest("flow.delete", "runId" to runId)
+    fun deleteFlowRun(runId: String) = deleteFlowRuns(setOf(runId))
+
+    fun deleteFlowRuns(runIds: Set<String>, onDeleted: () -> Unit = {}) {
+        if (s.flowBusy || runIds.isEmpty()) return
+        fun eligible(id: String) = s.flowState.runs.any { it.id == id && it.canDelete }
+        if (!runIds.all(::eligible)) return
+        flowOperation("flow.delete") { source ->
+            // Each reply replaces the dashboard, including eligibility for the next job.
+            for (id in runIds) {
+                check(eligible(id)) { "The selected jobs changed. Review the remaining selection." }
+                requestFlowState(source, "flow.delete", "runId" to id) ?: return@flowOperation
+            }
+            onDeleted()
+        }
     }
 
     fun queueFlow(run: FlowRun) {
