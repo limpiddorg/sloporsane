@@ -253,7 +253,8 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
                     ?: related.firstOrNull { it.sessionId.isNotEmpty() }
                 HorizontalDivider()
                 Row(Modifier.fillMaxWidth().clickable(enabled = target != null) { target?.let(open) }.padding(vertical = 10.dp)) {
-                    Text("#${task.id} ${task.request}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Text("#${task.id} ${task.request}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Muted(task.statusLabel)
                 }
                 TaskRuns(related, open)
@@ -323,7 +324,7 @@ private fun TaskRuns(runs: List<FlowRun>, open: (FlowRun) -> Unit) {
             runs.forEach { run ->
                 TextButton(onClick = { open(run) }, enabled = run.sessionId.isNotEmpty()) {
                     JobSignal(run)
-                    Text(run.label)
+                    Text(run.label.replace('\n', ' ').replace('\r', ' '), maxLines = 1)
                     if (run.status == "failure" || run.status == "error") Text(" · ${run.status}", color = Rose)
                 }
             }

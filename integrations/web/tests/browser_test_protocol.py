@@ -3170,6 +3170,25 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await delivery.click()
         await input_tasks()
 
+    async def test_flow_task_jobs_scroll_on_one_line(self):
+        page = self.page
+        flow = dict(id='f', name='Delivery', stages=[[dict(id='build', name='Builder', rules=[])]])
+        task = dict(id='1', flowId='f', request='Build changes\n' * 20, status='success')
+        runs = [dict(id=str(i), flowId='f', taskId='1', agentId='build', agentName='Builder',
+                     runNumber=i, status='success', parents=[], sessionId=f's{i}') for i in range(1, 11)]
+        state = dict(flows=[flow], tasks=[task], runs=runs, queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        await page.get_by_role('button', name='Delivery').click()
+        jobs = page.get_by_role('button', name='Jobs Builder')
+        await expect(jobs).to_have_count(len(runs))
+        for width in (1280, 390):
+            await page.set_viewport_size(dict(width=width, height=800))
+            await jobs.first.scroll_into_view_if_needed()
+            await expect(jobs.last).not_to_be_in_viewport()
+            await jobs.last.scroll_into_view_if_needed()
+            await expect(jobs.last).to_be_in_viewport()
+            self.assertEqual((await jobs.first.bounding_box())['y'], (await jobs.last.bounding_box())['y'])
+
     async def test_flow_submit_shows_input_tasks_active_and_paused(self):
         page = self.page
         first = dict(id='start', name='Input', input=True, rules=[])
