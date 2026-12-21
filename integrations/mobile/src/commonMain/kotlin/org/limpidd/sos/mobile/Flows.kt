@@ -56,6 +56,7 @@ internal data class FlowRun(
         if (manual) " · Manual" else ""
     val label get() = "$agentName $numberLabel"
     val unreadResult get() = unread && (status == "success" || status == "failure" || status == "error")
+    val canOpenOrRead get() = sessionId.isNotBlank() || unreadResult
 }
 
 internal data class FlowTask(val id: String = "", val flowId: String = "", val request: String = "", val status: String = "") {

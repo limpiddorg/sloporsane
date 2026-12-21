@@ -3132,6 +3132,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         activity = page.get_by_role('group', name='Flow activity')
         jobs = page.locator('.row .run')
         waiting = page.get_by_role('region', name='Waiting results')
+        clear = page.get_by_role('button', name='Clear all notifications')
 
         async def counts(total, running):
             await expect(activity.get_by_role('heading')).to_have_accessible_name(f'Jobs {total}')
@@ -3146,6 +3147,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(page.get_by_role('button', name='Jobs Builder')).to_have_count(2)
             await expect(page.get_by_role('button', name='Jobs Reviewer')).to_be_visible()
             await expect(jobs).to_have_count(0)
+            await expect(clear).to_have_count(0)
 
         await delivery.click()
         await input_tasks()
@@ -3155,11 +3157,13 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await counts(2, 1)
         await expect(jobs).to_have_text([re.compile('Builder.*#2'), re.compile('Builder.*#1')])
         await expect(waiting).to_have_count(0)
+        await expect(clear).to_be_enabled()
         await page.get_by_role('button', name='Show Reviewer jobs').click()
         await counts(1, 0)
         await expect(jobs).to_have_text([re.compile('Reviewer.*#1')])
         await expect(waiting).to_contain_text('1 waiting')
         await expect(page.get_by_role('button', name='Unread Builder')).to_be_enabled()
+        await expect(clear).to_have_count(0)
         await entry.click()
         await input_tasks()
         await builder.click()
@@ -3170,6 +3174,25 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await builder.click()
         await delivery.click()
         await input_tasks()
+
+    async def test_flow_task_jobs_scroll_on_one_line(self):
+        page = self.page
+        flow = dict(id='f', name='Delivery', stages=[[dict(id='build', name='Builder', rules=[])]])
+        task = dict(id='1', flowId='f', request='Build changes\n' * 20, status='success')
+        runs = [dict(id=str(i), flowId='f', taskId='1', agentId='build', agentName='Builder',
+                     runNumber=i, status='success', parents=[], sessionId=f's{i}') for i in range(1, 11)]
+        state = dict(flows=[flow], tasks=[task], runs=runs, queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        await page.get_by_role('button', name='Delivery').click()
+        jobs = page.get_by_role('button', name='Jobs Builder')
+        await expect(jobs).to_have_count(len(runs))
+        for width in (1280, 390):
+            await page.set_viewport_size(dict(width=width, height=800))
+            await jobs.first.scroll_into_view_if_needed()
+            await expect(jobs.last).not_to_be_in_viewport()
+            await jobs.last.scroll_into_view_if_needed()
+            await expect(jobs.last).to_be_in_viewport()
+            self.assertEqual((await jobs.first.bounding_box())['y'], (await jobs.last.bounding_box())['y'])
 
     async def test_flow_submit_shows_input_tasks_active_and_paused(self):
         page = self.page
@@ -3333,7 +3356,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='flow.state', flowRevision=2, state=state))
         node = page.get_by_role('button', name=f'Show {name} jobs')
         await node.click()
-        job = page.locator('.run:disabled')
+        job = page.locator('.run').filter(has=page.locator('.job-flag'))
+        await expect(job).to_be_enabled()
         for width in (1280, 360):
             await page.set_viewport_size(dict(width=width, height=800))
             await self.assert_side_by_side(node, '.loading-buoy', '.anchor')
@@ -3353,8 +3377,50 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state))
         await expect(job.locator('.anchor')).to_have_count(0)
         await expect(job.locator('.job-flag')).to_be_visible()
+        await expect(job).to_be_disabled()
         await expect(page.get_by_text('Missing provider')).to_be_visible()
         self.assertFalse(any(r['type'] == 'session.attach' for r in self.requests))
+
+    async def test_clear_notifications_only_reads_the_selected_agents_snapshot(self):
+        page = self.page
+        builder = dict(id='build', name='Build', rules=[])
+        reviewer = dict(id='review', name='Review', rules=[])
+        flow = dict(id='f', name='Delivery', stages=[[builder, reviewer]])
+        success = dict(id='s', flowId='f', taskId='1', agentId='build', agentName='Build',
+                       status='success', parents=[], sessionId='s1', unread=True)
+        error = dict(success, id='e', taskId='2', status='error', sessionId='')
+        review = dict(success, id='r', agentId='review', agentName='Review', sessionId='s2')
+        other = dict(success, id='o', flowId='g', sessionId='s3')
+        elsewhere = dict(success, id='read-elsewhere', sessionId='s5')
+        runs = [success, elsewhere, error, review, other, dict(success, id='old', sessionId='s4', unread=False)]
+        state = dict(flows=[flow, dict(flow, id='g', name='Other')], tasks=[], runs=runs, queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        await page.get_by_role('button', name='Delivery').click()
+        build = page.get_by_role('button', name='Show Build jobs')
+        await build.click()
+        clear = page.get_by_role('button', name='Clear all notifications')
+        await clear.click()
+        pending = {run['id']: run for run in (success, error)}
+        for revision in (2, 3):
+            request = await self.next_request('flow.read')
+            await expect(clear).to_be_disabled()
+            pending.pop(request['runId'])['unread'] = False
+            if revision == 2:
+                elsewhere['unread'] = False
+                runs.append(dict(error, id='new', taskId='3', unread=True))
+            await self.emit(dict(type='flow.state', flowRevision=revision, requestId=request['requestId'], state=state))
+
+        await expect(clear).to_be_enabled()
+        await expect(page.locator('.run .session-sprite.anchor')).to_have_count(1)
+        await page.locator('.run').filter(has_text='#3').click()
+        request = await self.next_request('flow.read')
+        self.assertEqual(request['runId'], 'new')
+        runs[-1]['unread'] = False
+        await self.emit(dict(type='flow.state', flowRevision=4, requestId=request['requestId'], state=state))
+        await expect(clear).to_have_count(0)
+        await expect(build.locator('.session-sprite.anchor')).to_have_count(0)
+        await expect(page.get_by_role('button', name='Show Review jobs').locator('.session-sprite.anchor')).to_be_visible()
+        await expect(page.get_by_role('button', name='Other').locator('.session-sprite.anchor')).to_be_visible()
 
     async def test_flow_job_flags_keep_exact_status_and_respect_reduced_motion(self):
         page = self.page
@@ -3530,6 +3596,77 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Input', exact=True).click()
         await expect(page.get_by_role('heading', name='Jobs 2')).to_be_visible()
         await expect(page.get_by_text('No jobs', exact=True)).to_be_visible()
+
+    async def test_flow_job_selection_is_node_local_and_retries_only_remaining_jobs(self):
+        page = self.page
+        agent = dict(id='build', name='Builder', rules=[], mode='slop')
+        flow = dict(id='f', name='Delivery', stages=[[agent]], paused=False)
+        task = dict(id='1', flowId='f', request='Build changes', status='running')
+        done = dict(id='a', flowId='f', taskId='1', agentId='build', agentName='Builder', sessionId='s1',
+                    runNumber=1, parents=[], status='success', canDelete=True)
+        failed = dict(done, id='b', runNumber=2, status='error', sessionId='')
+        active = dict(done, id='c', runNumber=3, status='running', sessionId='s3', canDelete=False)
+        state = dict(flows=[flow], tasks=[task], runs=[done, failed, active], queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        await page.get_by_role('button', name='Delivery').click()
+        header = page.get_by_role('group', name='Flow activity')
+        select = header.get_by_role('button', name='Select', exact=True)
+        trash = header.get_by_role('button', name='Delete selected jobs')
+        builder = page.get_by_role('button', name='Show Builder jobs')
+        first = page.get_by_role('checkbox', name='Select Builder · #1')
+        await expect(select).to_have_count(0)
+        await builder.click()
+        await select.click()
+        await expect(trash).to_be_disabled()
+        await expect(page.get_by_role('checkbox', name='Select Builder · #3')).to_be_disabled()
+        await page.get_by_text('#1 Build changes', exact=True).click()
+        await expect(first).to_be_checked()
+        await page.get_by_role('button', name='Input', exact=True).click()
+        await builder.click()
+        await select.click()
+        await expect(first).not_to_be_checked()
+        await first.check()
+        await header.get_by_role('button', name='Cancel').click()
+        await page.set_viewport_size(dict(width=390, height=800))
+        await select.click()
+        await expect(trash).to_be_disabled()
+        await first.check()
+        done['canDelete'] = False
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await expect(first).to_be_disabled()
+        await expect(trash).to_be_disabled()
+        done['canDelete'] = True
+        await self.emit(dict(type='flow.state', flowRevision=3, state=state))
+        await expect(first).to_be_enabled()
+        await expect(first).not_to_be_checked()
+        await first.check()
+        await page.get_by_role('checkbox', name='Select Builder · #2').check()
+        await expect(header).to_contain_text('2 selected')
+        await trash.click()
+        dialog = page.get_by_role('dialog', name='Delete 2 jobs?')
+        await dialog.get_by_role('button', name='Cancel').click()
+        self.assertFalse(any(r['type'] in ('session.attach', 'flow.delete') for r in self.requests))
+        await trash.click()
+        await dialog.get_by_role('button', name='Delete 2 jobs').click()
+        request = await self.next_request('flow.delete')
+        self.assertIn(request['runId'], ('a', 'b'))
+        self.assertEqual(len([r for r in self.requests if r['type'] == 'flow.delete']), 1)
+        remaining = failed if request['runId'] == 'a' else done
+        state['runs'] = [remaining, active]
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=4, state=state))
+        request = await self.next_request('flow.delete')
+        self.assertEqual(request['runId'], remaining['id'])
+        await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Job is in use'))
+        retry = page.get_by_role('dialog', name='Delete job?')
+        await expect(retry).to_contain_text('Job is in use')
+        await retry.get_by_role('button', name='Delete job').click()
+        request = await self.next_request('flow.delete')
+        self.assertEqual(request['runId'], remaining['id'])
+        state['runs'] = [active]
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=5, state=state))
+        await expect(retry).to_have_count(0)
+        await expect(select).to_be_disabled()
+        await expect(header.get_by_role('heading')).to_have_accessible_name('Jobs 1')
 
     async def test_running_flow_queues_literal_text_and_recalls_shared_pending(self):
         session = self.session['id']

@@ -20,17 +20,21 @@
 
   let editing = $state(false), adding = $state(false);
   let agentId = $state(''), request = $state(''), busy = $state(false);
-  let deleteId = $state('');
+  let selecting = $state(false), deleting = $state(false);
+  let marked = $state<string[]>([]);
+  let selectionError = $state('');
   let confirming = $state.raw<FlowBatch>();
   const flow = $derived(live.flows.find(item => item.id === flowId));
   const agents = $derived(new Map(flow?.stages.flat().filter(node => !node.input).map(agent => [agent.id, agent])));
   const selected = $derived(agents.get(agentId));
+  const selectedAgentId = $derived(selected?.id);
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
   const runs = $derived(live.runs.filter(run => run.flowId === flowId).reverse());
   const alerts = $derived(runs.filter(isUnreadResult));
   const notifyRunning = $derived(runs.some(run => run.status === 'running' && agents.get(run.agentId)?.notify));
   const agentRuns = $derived(selected ? runs.filter(run => run.agentId === selected.id)
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')) : []);
+  const unreadJobs = $derived(agentRuns.filter(isUnreadResult));
   const activity = $derived(selected ? agentRuns : tasks);
   const running = $derived(activity.filter(item => item.status === 'running').length);
   const batches = $derived(live.batches?.filter(batch => batch.flowId === flowId) ?? []);
@@ -71,7 +75,8 @@
   });
   const requests = $derived(new Map(tasks.map(task => [task.id, task.request])));
   const byId = $derived(new Map(runs.map(run => [run.id, run])));
-  const deleting = $derived(byId.get(deleteId));
+  const chosen = $derived(marked.map(id => byId.get(id)).filter((run): run is FlowRun =>
+    !!run?.canDelete && run.agentId === selectedAgentId));
   const runsByTask = $derived.by(() => {
     const byTask = new Map<string, FlowRun[]>();
     for (const run of runs) {
@@ -81,8 +86,12 @@
     return byTask;
   });
 
-  $effect.pre(() => { flowId; editing = adding = false; agentId = request = deleteId = ''; confirming = undefined; });
-  $effect.pre(() => { if (deleteId && !deleting?.canDelete) deleteId = ''; });
+  $effect.pre(() => { flowId; editing = adding = false; agentId = request = ''; confirming = undefined; });
+  $effect.pre(() => { selectedAgentId; editing; cancelSelection(); });
+  $effect.pre(() => {
+    if (chosen.length !== marked.length) marked = chosen.map(run => run.id);
+    if (!chosen.length) deleting = false;
+  });
 
   function selectNode(id: string) { agentId = id; }
   function label(value: string) { return value.charAt(0).toUpperCase() + value.slice(1); }
@@ -98,6 +107,33 @@
     busy = true;
     try { return await onRequest(type, fields); }
     finally { busy = false; }
+  }
+  async function clearNotifications() {
+    // Keep the clicked node's snapshot even if a refresh brings in more results.
+    for (const run of unreadJobs) {
+      const current = byId.get(run.id);
+      if (!current || !isUnreadResult(current)) continue;
+      if (!await send('flow.read', { runId: run.id })) break;
+    }
+  }
+  function canOpenJob(run: FlowRun) { return !!run.sessionId || (!busy && isUnreadResult(run)); }
+  function openJob(run: FlowRun) {
+    if (run.sessionId) onOpenRun(run);
+    else if (isUnreadResult(run)) void send('flow.read', { runId: run.id });
+  }
+  function cancelSelection() { selecting = deleting = false; marked = []; selectionError = ''; }
+  function closeDelete() { deleting = false; if (!selecting) marked = []; }
+  async function deleteJobs() {
+    // Each reply refreshes the flow. Keep only the remaining jobs on failure.
+    selectionError = '';
+    for (const { id } of chosen) {
+      if (!byId.get(id)?.canDelete) {
+        selectionError = 'The selected jobs changed. Review the remaining selection.';
+        return;
+      }
+      if (!await send('flow.delete', { runId: id })) return;
+    }
+    cancelSelection();
   }
   async function save(draft: Flow) {
     const saved = await send('flow.save', { flow: draft });
@@ -128,7 +164,7 @@
     <span class="secondary relation">Jobs</span>
     {#each items as item (item.id)}
       <Button title={runLabel(item)} aria-label={`Jobs ${runLabel(item)}`} aria-describedby={isUnreadResult(item) ? 'unread-result' : undefined}
-        disabled={!item.sessionId} onclick={() => onOpenRun(item)}>
+        disabled={!canOpenJob(item)} onclick={() => openJob(item)}>
         <FlowSignals run={item} />
         <span class="clip">{item.agentName}</span>
         <span class="secondary clip">{runNumberLabel(item)}{item.manual ? ' · Manual' : ''}</span>
@@ -140,7 +176,7 @@
 
 {#key flowId}
   <section class="flow-panel" aria-label="Flow">
-    {#if error && !adding && !deleting && !confirming}<Notice title={error} tone="error" />{/if}
+    {#if (error || selectionError) && !adding && !deleting && !confirming}<Notice title={error || selectionError} tone="error" />{/if}
     {#if !flowId || (flow && editing)}
       <FlowEditor flow={flow ?? null} {runs} {agentId} {triggers} {timers} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
     {:else if flow}
@@ -166,15 +202,30 @@
       <div class="activity">
         <FlowGraph {flow} {runs} {pendingCounts} selected={agentId} onInput={selectNode} onSelect={selectNode} />
         {#each alerts as run (run.id)}
-          <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} onclick={() => run.sessionId ? onOpenRun(run) : send('flow.read', { runId: run.id })}>
+          <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} disabled={!canOpenJob(run)} onclick={() => openJob(run)}>
             <FlowSignals {run} />
             <span class="clip">{run.agentName}</span><strong class:failure={run.status !== 'success'}>{label(run.status)}</strong>
             <span class="clip sub">{runSummary(run)}</span><Icon name="chevronRight" />
           </Button>
         {/each}
         <div class="activity-heading" role="group" aria-label="Flow activity">
-          <h2 class="type-subsection">Jobs <span class="sub">{activity.length}</span></h2>
+          <div>
+            <h2 class="type-subsection">Jobs <span class="sub">{activity.length}</span></h2>
+            {#if selecting}<span class="sub" aria-live="polite">{chosen.length} selected</span>{/if}
+          </div>
           <span class="sub count" role="status" aria-label={`${flow.paused ? 'Paused · ' : ''}${running} running`}>{flow.paused ? 'Paused' : ''}</span>
+          {#if selected}
+            {#if selecting}
+              <Button variant="ghost" disabled={busy} onclick={cancelSelection}>Cancel</Button>
+              <button type="button" class="icon-control trash" aria-label="Delete selected jobs" title="Delete selected jobs"
+                aria-haspopup="dialog" disabled={busy || !chosen.length} onclick={() => deleting = true}><Icon name="trash" /></button>
+            {:else}
+              <Button class="select-jobs" disabled={busy || !agentRuns.some(run => run.canDelete)} onclick={() => selecting = true}>Select</Button>
+            {/if}
+          {/if}
+          {#if unreadJobs.length}
+            <Button disabled={busy} onclick={clearNotifications}>Clear all notifications</Button>
+          {/if}
         </div>
         {#if selectedBatches.length}
           {#each selectedBatches as batch (`${batch.agentId}:${batch.runIds[0]}`)}
@@ -252,9 +303,8 @@
           {/if}
           <div class="row heading secondary"><span>Agent / Task</span></div>
           {#each agentRuns as run (run.id)}
-            <div class="row">
-              <Button variant="ghost" class="run" title={runLabel(run)} aria-label={runLabel(run)} aria-describedby={isUnreadResult(run) ? 'unread-result' : undefined}
-                disabled={!run.sessionId} onclick={() => onOpenRun(run)}>
+            <div class="row" class:selecting>
+              {#snippet content()}
                 <FlowSignals {run} reserve />
                 <span class="summary">
                   <span class="name"><span class="clip">{run.agentName}</span>
@@ -262,11 +312,23 @@
                   </span>
                   <span class="clip sub">{runSummary(run)}</span>
                 </span>
-              </Button>
-              <IconMenu class="more-run" label={`More actions: ${runLabel(run)}`} title="Job actions" align="end"
-                disabled={busy || !run.canDelete} items={[
-                  { label: 'Delete job', icon: 'trash', danger: true, onselect: () => deleteId = run.id },
-                ]}><Icon name="more" /></IconMenu>
+              {/snippet}
+              {#if selecting}
+                <label class="control ghost run" title={runLabel(run)}>
+                  <input type="checkbox" aria-label={`Select ${runLabel(run)}`} aria-describedby={isUnreadResult(run) ? 'unread-result' : undefined}
+                    disabled={busy || !run.canDelete} value={run.id} bind:group={marked} />
+                  {@render content()}
+                </label>
+              {:else}
+                <Button variant="ghost" class="run" title={runLabel(run)} aria-label={runLabel(run)} aria-describedby={isUnreadResult(run) ? 'unread-result' : undefined}
+                  disabled={!canOpenJob(run)} onclick={() => openJob(run)}>
+                  {@render content()}
+                </Button>
+                <IconMenu class="more-run" label={`More actions: ${runLabel(run)}`} title="Job actions" align="end"
+                  disabled={busy || !run.canDelete} items={[
+                    { label: 'Delete job', icon: 'trash', danger: true, onselect: () => { marked = [run.id]; deleting = true; } },
+                  ]}><Icon name="more" /></IconMenu>
+              {/if}
             </div>
             {#if !run.sessionId && run.output}<Notice tone="error" title={run.output} />{/if}
           {:else}<p class="empty-list">No jobs yet.</p>{/each}
@@ -283,15 +345,20 @@
             <Button variant="primary" disabled={!canConfirm} loading={busy} onclick={trigger}>Trigger now</Button>
           {/snippet}
         </FeatureDialog>
-      {:else if deleting?.canDelete}
-        <FeatureDialog title="Delete job?" {busy} showClose={false} onclose={() => deleteId = ''}>
-          <p>{runLabel(deleting)}</p>
-          <p class="secondary">This removes the job and its waiting results from the flow. The task and conversation history are kept.</p>
-          {#if error}<Notice title={error} tone="error" />{/if}
+      {:else if deleting && chosen.length}
+        {@const action = chosen.length === 1 ? 'Delete job' : `Delete ${chosen.length} jobs`}
+        <FeatureDialog title="{action}?" {busy} showClose={false} onclose={closeDelete}>
+          {#each chosen as run (run.id)}<p>{runLabel(run)}</p>{/each}
+          {#if chosen.length === 1}
+            <p class="secondary">This removes the job and its waiting results from the flow. The task and conversation history are kept.</p>
+          {:else}
+            <p class="secondary">This removes the jobs and their waiting results from the flow. Tasks and conversation histories are kept.</p>
+          {/if}
+          {#if error || selectionError}<Notice title={error || selectionError} tone="error" />{/if}
           {#snippet actions()}
-            <Button disabled={busy} onclick={() => deleteId = ''}>Cancel</Button>
-            <button type="button" class="icon-control trash" aria-label="Delete job" title="Delete job" disabled={busy}
-              onclick={() => send('flow.delete', { runId: deleteId })}><Icon name="trash" /></button>
+            <Button disabled={busy} onclick={closeDelete}>Cancel</Button>
+            <button type="button" class="icon-control trash" aria-label={action} title={action} disabled={busy}
+              onclick={deleteJobs}><Icon name="trash" /></button>
           {/snippet}
         </FeatureDialog>
       {:else if adding}
@@ -330,15 +397,19 @@
   .activity-heading { margin-block: var(--space-5) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
   .count { margin-left: auto; flex: none; }
   .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
-  .trash { color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
-  .trash:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
+  .activity-heading :global(.select-jobs), .row label.run:has(:checked) { background: var(--color-selected); }
+  .row.selecting label { grid-column: 1 / -1; cursor: pointer; }
+  .row.selecting label:has(:disabled) { cursor: not-allowed; }
+  .row input[type=checkbox] { margin: 0; flex: none; width: 1rem; height: 1rem; accent-color: var(--color-text-primary); }
+  .trash.icon-control { color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
+  .trash.icon-control:hover:not(:disabled) { color: var(--color-slop); background: color-mix(in srgb, currentColor 22%, transparent); }
   .row.tasks { grid-template-columns: minmax(0, 1fr) minmax(0, .4fr) minmax(0, 1.25fr); }
   .heading { padding-block: var(--space-3); }
   .heading span:first-child { padding-left: var(--space-3); }
   .row :global(.run), .row :global(.task) { padding: var(--space-2) var(--space-3); justify-content: flex-start; text-align: left; font-size: var(--text-body); line-height: var(--leading-body); min-width: 0; }
   .summary { min-width: 0; display: grid; gap: var(--space-1); margin-right: auto; }
-  .related { flex-wrap: wrap; gap: var(--space-2); }
-  .related :global(button) { font-weight: var(--font-weight-regular); padding-inline: var(--space-3); }
+  .related { overflow-x: auto; gap: var(--space-2); }
+  .related :global(button) { flex: none; font-weight: var(--font-weight-regular); padding-inline: var(--space-3); }
   .relation { display: none; }
   .queue { background: var(--color-surface); padding: var(--panel-padding); border-radius: var(--radius-sm); margin-block: var(--space-5); }
   .queue-title, .batch-actions { flex-wrap: wrap; justify-content: space-between; margin-bottom: var(--space-3); overflow-wrap: anywhere; }
