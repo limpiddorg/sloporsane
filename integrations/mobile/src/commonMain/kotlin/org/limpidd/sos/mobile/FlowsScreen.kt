@@ -41,15 +41,15 @@ private fun UnreadFlowAnchor(modifier: Modifier) {
 }
 
 @Composable
-internal fun FlowSignals(runs: List<FlowRun>, notifyFlows: List<Flow>? = null) {
+internal fun FlowSignals(runs: List<FlowRun>, notifyFlows: List<Flow>? = null, showUnread: Boolean = true) {
     val (running, unread) = remember(runs, notifyFlows) { flowIndicators(runs, notifyFlows) }
-    if (running == 0 && !unread) return
+    if (running == 0 && !(showUnread && unread)) return
     val icon = Modifier.size(if (notifyFlows == null) 24.dp else 28.dp)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (running > 0) LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, icon.semantics {
             contentDescription = if (notifyFlows == null) "$running running" else "Running"
         })
-        if (unread) UnreadFlowAnchor(icon)
+        if (showUnread && unread) UnreadFlowAnchor(icon)
     }
 }
 
@@ -75,23 +75,24 @@ internal fun JobSignal(run: FlowRun, reserveAnchor: Boolean = false) {
 }
 
 @Composable
+private fun FlowBack(back: () -> Unit) {
+    IconButton(onClick = back, modifier = Modifier.semantics { contentDescription = "Back" }) {
+        ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
+    }
+}
+
+@Composable
 private fun FlowHeader(index: FlowActivityIndex?, onSessions: () -> Unit, back: () -> Unit, actions: @Composable RowScope.() -> Unit) {
     val flow = index?.flow
     Row(Modifier.fillMaxWidth().padding(end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (flow == null) {
-            ConversationMenu(onSessions)
-        } else {
-            IconButton(onClick = back, modifier = Modifier.semantics { contentDescription = "Back" }) {
-                ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
-            }
-        }
+        if (flow == null) ConversationMenu(onSessions) else FlowBack(back)
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(flow?.name ?: "Flows", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             flow?.version?.let { Muted("v$it") }
-            if (index != null) FlowSignals(index.runs, listOf(index.flow))
+            if (index != null) FlowSignals(index.runs, listOf(index.flow), showUnread = false)
         }
         actions()
     }
@@ -108,10 +109,15 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     var confirming by remember(selected) { mutableStateOf<FlowBatch?>(null) }
     val live = state.flowState
     val current = live.flows.find { it.id == selected }
+    var inbox by remember(current?.id) { mutableStateOf(false) }
     val busy = state.flowBusy || !state.connected || !state.agentFlows
+    fun openJob(run: FlowRun) {
+        if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) controller.readFlow(run.id)
+    }
     fun back() {
         if (state.updatingFlow && (editing != null || adding || deleteIds.isNotEmpty())) return
         when {
+            inbox -> inbox = false
             confirming != null -> confirming = null
             deleteIds.isNotEmpty() -> deleteIds = emptySet()
             adding -> adding = false
@@ -144,7 +150,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     if (jobs != selectedJobs) SideEffect { selectedJobs = jobs }
     if (deleting.size != deleteIds.size) SideEffect { deleteIds = deleting.mapTo(mutableSetOf()) { it.id } }
     Column(Modifier.fillMaxSize()) {
-        FlowHeader(index, onSessions, ::back) {
+        if (inbox) FlowBack(::back) else FlowHeader(index, onSessions, ::back) {
             if (index == null) {
                 Button(onClick = { editing = Flow() }, enabled = !busy, shape = CompactShape) { Text("New flow") }
             } else if (node?.input == true) {
@@ -173,7 +179,15 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             return@Column
         }
         val flow = index.flow
+        if (inbox) {
+            FlowInbox(index.unread, busy, { controller.clearFlowNotifications(flow.id) }, ::openJob)
+            return@Column
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (index.unread.isNotEmpty()) TextButton(onClick = { inbox = true }) {
+                UnreadFlowAnchor(Modifier.size(24.dp))
+                Text("Inbox", Modifier.padding(start = 4.dp))
+            }
             TextButton(onClick = { controller.pauseFlow(flow.id, !flow.paused) }, enabled = !busy) {
                 Text(if (flow.paused) "Resume flow" else "Pause flow")
             }
@@ -181,10 +195,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
         }
         FlowActivity(index, node, busy, jobs, selectJobs = { selectedJobs = it }, confirm = { confirming = it },
-            delete = { deleteIds = it }, onSelect = { nodeId = it },
-            clearNotifications = { controller.clearFlowNotifications(flow.id, it) }) { run ->
-            if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) controller.readFlow(run.id)
-        }
+            delete = { deleteIds = it }, onSelect = { nodeId = it }, open = ::openJob)
         confirming?.let { batch ->
             // A refreshed clock sample does not change the confirmed set of results.
             val currentBatch = index.batches[batch.agentId]?.find { it.canTrigger && it.version == batch.version &&
@@ -243,6 +254,7 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
     val agents = nodes.filterValues { !it.input }
     val firstInput = nodes.values.firstOrNull { it.input }
     val runs = live.runs.asReversed().filter { it.flowId == flow.id }
+    val unread = runs.filter { it.unreadResult }
     val tasks = live.tasks.asReversed().filter { it.flowId == flow.id }
     val requests = tasks.associate { it.id to it.request }
     val byId = runs.associateBy { it.id }
@@ -261,30 +273,36 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
     }
 }
 
+@Composable
+private fun FlowInbox(unread: List<FlowRun>, busy: Boolean, clear: () -> Unit, open: (FlowRun) -> Unit) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+        item {
+            if (unread.isEmpty()) Muted("No notifications.")
+            else TextButton(onClick = clear, enabled = !busy, shape = CompactShape) { Text("Clear all notifications") }
+        }
+        items(unread, key = { it.id }) { run ->
+            TextButton(onClick = { open(run) }, enabled = !busy || run.sessionId.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(), shape = CompactShape) {
+                JobSignal(run)
+                Text("${run.label} · ${run.status}", Modifier.weight(1f).padding(start = 8.dp))
+                ChatIcon.Right.Draw(LocalContentColor.current)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boolean,
                          jobs: Set<String>?, selectJobs: (Set<String>?) -> Unit,
                          confirm: (FlowBatch) -> Unit, delete: (Set<String>) -> Unit, onSelect: (String) -> Unit,
-                         clearNotifications: (FlowAgent) -> Unit, open: (FlowRun) -> Unit) {
+                         open: (FlowRun) -> Unit) {
     val agent = node?.takeUnless { it.input }
     val runs = remember(index, agent) {
         agent?.let { index.byAgent[it.id] }.orEmpty().sortedByDescending { it.status == "running" }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
         item { FlowGraph(index.flow, index.runs, node?.id, onSelect, pendingCounts = index.pendingCounts) }
-        items(index.runs.filter { it.unreadResult }, key = { "unread:${it.id}" }) { run ->
-            TextButton(onClick = { open(run) }, modifier = Modifier.fillMaxWidth(), shape = CompactShape) {
-                JobSignal(run)
-                Text("${run.label} · ${run.status}", Modifier.weight(1f).padding(start = 8.dp))
-                ChatIcon.Right.Draw(LocalContentColor.current)
-            }
-        }
-        if (agent != null && runs.any { it.unreadResult }) item {
-            TextButton(onClick = { clearNotifications(agent) }, enabled = !busy, shape = CompactShape) {
-                Text("Clear all notifications")
-            }
-        }
         item {
             FlowRow(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
                 itemVerticalAlignment = Alignment.CenterVertically) {
