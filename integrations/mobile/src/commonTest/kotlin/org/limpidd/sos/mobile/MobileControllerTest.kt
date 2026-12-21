@@ -356,6 +356,51 @@ class MobileControllerTest {
     }
 
     @Test
+    fun selectedJobsDeleteOneAtATimeAndStopOnFailureOrChangedEligibility() = runTest {
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            fun snapshot(vararg ids: String, blocked: String = "") = Record(flowSnapshot + obj("runs" to ids.map {
+                obj("id" to it, "canDelete" to (it != blocked))
+            }))
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot("a", "b", "c"), "flowRevision" to 1)
+            runCurrent()
+            var completed = false
+            controller.deleteFlowRuns(setOf("a", "missing"))
+            runCurrent()
+            wire.assertNoRequest()
+            controller.deleteFlowRuns(setOf("a", "b", "c")) { completed = true }
+            runCurrent()
+            val first = wire.take("flow.delete")
+            assertEquals("a", first.str("runId"))
+            wire.assertNoRequest()
+            val remaining = snapshot("b", "c")
+            wire.reply(first, "flow.state", "state" to remaining, "flowRevision" to 2)
+            runCurrent()
+            assertTrue(controller.state.value.flowBusy)
+            assertFalse(completed)
+            val second = wire.take("flow.delete")
+            assertEquals("b", second.str("runId"))
+            wire.reply(second, "request.failed", "error" to "Job is in use")
+            runCurrent()
+            wire.assertNoRequest()
+            assertFalse(completed)
+            assertEquals("Job is in use", controller.state.value.flowError)
+            assertEquals(remaining.flowState(), controller.state.value.flowState)
+
+            controller.deleteFlowRuns(setOf("b", "c")) { completed = true }
+            runCurrent()
+            val retry = wire.take("flow.delete")
+            assertEquals("b", retry.str("runId"))
+            wire.reply(retry, "flow.state", "state" to snapshot("c", blocked = "c"), "flowRevision" to 3)
+            runCurrent()
+            wire.assertNoRequest()
+            assertFalse(completed)
+            assertNotNull(controller.state.value.flowError)
+            assertFalse(controller.state.value.flowBusy)
+        }
+    }
+
+    @Test
     fun watchedFlowRevisionsCoalesceAndIncompleteSnapshotsNeverReplaceState() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")

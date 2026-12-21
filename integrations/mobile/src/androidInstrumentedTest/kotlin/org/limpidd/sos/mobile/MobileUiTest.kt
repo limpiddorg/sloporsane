@@ -1185,6 +1185,73 @@ class MobileUiTest {
     }
 
     @Test
+    fun agentJobSelectionCancelsOnNodeChangeAndDeletesOnlyConfirmedRows() {
+        val flow = Flow("f", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build"))))
+        val wire = FixtureWire(obj("agent_flows" to true))
+        val controller = wire.controller
+        var opened = ""
+        fun reply(revision: Int, vararg jobs: Int) = compose.runOnIdle {
+            val runs = jobs.map { number ->
+                obj("id" to "r$number", "flowId" to flow.id, "taskId" to "1", "agentId" to "a", "agentName" to "Build",
+                    "sessionId" to "s$number", "runNumber" to number, "canDelete" to (number != 3),
+                    "status" to if (number == 3) "running" else "success")
+            }
+            val task = obj("id" to "1", "flowId" to flow.id, "request" to "Check")
+            val snapshot = obj("flows" to listOf(flow.payload()), "tasks" to listOf(task), "runs" to runs, "queues" to emptyList<Record>())
+            wire.replies.trySend(obj("type" to "flow.state", "requestId" to wire.request.str("requestId"),
+                "flowRevision" to revision, "state" to snapshot))
+        }
+        try {
+            compose.runOnIdle {
+                controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+                compose.activity.setContent {
+                    SosTheme { FlowsScreen(controller.state.collectAsState().value, controller, flow.id, {}) { opened = it } }
+                }
+            }
+            reply(1, 1, 2, 3)
+            val select = compose.onNodeWithText("Select")
+            val trash = compose.onNodeWithContentDescription("Delete selected jobs")
+            val first = compose.onNodeWithText("#1 Check")
+            select.assertDoesNotExist()
+            flowNode("Build").performClick()
+            select.performClick()
+            trash.assertIsNotEnabled()
+            compose.onNodeWithText("#3 Check").assertIsNotEnabled()
+            compose.onNodeWithContentDescription("More actions: Build #1").assertDoesNotExist()
+            first.performScrollTo().assertIsNotSelected().performClick().assertIsSelected()
+            compose.onNodeWithText("Cancel").performClick()
+            select.performClick()
+            trash.assertIsNotEnabled()
+            first.performClick()
+            flowNode("Input").performClick()
+            trash.assertDoesNotExist()
+            flowNode("Build").performClick()
+            select.performClick()
+            first.assertIsNotSelected().performClick()
+            compose.onNodeWithText("#2 Check").performClick()
+            compose.onNodeWithText("2 selected").assertIsDisplayed()
+            trash.performClick()
+            compose.onNodeWithText("Delete 2 jobs?").assertIsDisplayed()
+            compose.onNode(hasAnyAncestor(isDialog()) and hasText("Cancel")).performClick()
+            compose.runOnIdle {
+                assertEquals("", opened)
+                assertEquals("flow.list", wire.request.kind)
+            }
+            trash.performClick()
+            compose.onNodeWithContentDescription("Delete 2 jobs").performClick()
+            compose.runOnIdle { assertEquals("r1", wire.request.str("runId")) }
+            reply(2, 2, 3)
+            compose.runOnIdle { assertEquals("r2", wire.request.str("runId")) }
+            reply(3, 3)
+            trash.assertDoesNotExist()
+            select.assertIsNotEnabled()
+            compose.onNodeWithText("Jobs 1").assertIsDisplayed()
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
+    }
+
+    @Test
     fun deletingAJobRequiresConfirmationAndDismissesStaleSelections() {
         val flow = Flow("f", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build"))))
         val run = FlowRun(id = "r", flowId = "f", taskId = "1", agentId = "a", agentName = "Build", sessionId = "s1",

@@ -85,6 +85,11 @@ The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is t
 agent's job number and `v1` is the flow version when the task was submitted.
 Editing the flow does not change it for existing jobs.
 
+On an agent, tap **Select** beside the running count, then tap jobs to mark them
+without opening their conversations. Locked jobs cannot be deleted. **Cancel**
+clears the selection. Use the red trash icon to review and confirm removal from
+the flow. Tasks and conversation history are kept.
+
 Pending batches show the saved conditions, live counts and timer countdowns,
 separately by flow version, provider and task scope. Timers start with the first
 pending result. The daemon owns deadlines and launches, even when the app is
