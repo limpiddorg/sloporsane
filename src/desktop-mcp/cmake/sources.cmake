@@ -1,5 +1,9 @@
 set(DESKTOP_MCP_SOURCES
     main.cpp
+    catalogue.cpp
+    catalogue.hpp
+    apps.cpp
+    apps.hpp
     screen.cpp
     screen.hpp
 )

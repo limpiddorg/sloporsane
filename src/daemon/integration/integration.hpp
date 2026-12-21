@@ -45,6 +45,8 @@ struct IntegrationRequest {
     std::string implementationPace;
     std::string repositoryTree, repositoryPath;
     std::uint64_t fileOffset = 0;
+    std::string desktopAction, desktopTool, desktopImage;
+    nlohmann::json desktopArguments;
     std::size_t subsessionOffset = 0;
     std::optional<bool> subsessionsEnabled;
     std::optional<std::uint64_t> maxSubsessionDepth;
@@ -180,6 +182,7 @@ private:
     asio::awaitable<nlohmann::json> handleWorkspace(const WorkspaceRequest& request);
     asio::awaitable<void> recoverMissingWorktree();
     asio::awaitable<nlohmann::json> workspaceFile(const IntegrationRequest& request);
+    asio::awaitable<nlohmann::json> desktopRequest(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> autoPlan(const IntegrationRequest& request);
     asio::awaitable<void> finishAutoPlan(const AgentEvent& event);
     void acceptImplementationPlan(const std::string& pace);

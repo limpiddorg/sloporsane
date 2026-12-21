@@ -32,6 +32,7 @@ public:
     std::size_t summaryRowsRead() const { return readSummaryRows + displayIndex.summaryRowsRead(); }
     std::function<Message(std::size_t)> reader(core::CancellationCheck cancelled = {}, bool pixels = true) const;
     Image readImage(const std::string& id) const;
+    Image readDesktopImage(const std::string& id) const;
     bool hasImages() const;
     BtwConversation createBtw(BtwConversation branch);
     void saveBtw(const BtwConversation& branch);

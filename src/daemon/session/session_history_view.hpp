@@ -23,6 +23,7 @@ class SessionHistoryView {
   static std::optional<std::string> skillScriptName(const std::string& tool, const nlohmann::json& arguments);
   static nlohmann::json fileArguments(const std::string& tool, const nlohmann::json& arguments);
   static nlohmann::json fileMetadata(const nlohmann::json& metadata);
+  static std::optional<std::string> desktopImage(const Message& message, const ToolResultContent& result);
   struct Page {
     std::vector<std::size_t> records;
     std::unordered_set<std::size_t> loadedGroups;
@@ -65,6 +66,7 @@ class SessionHistoryView {
     std::optional<GenerationMetadata> generation;
     std::optional<ModelCallMetadata> modelCall;
     bool missingModelCall = false;
+    std::vector<std::string> desktopImages;
   };
   std::size_t ensureGroup(const Message& message, std::size_t source,
                           std::size_t part);

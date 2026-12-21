@@ -1,11 +1,14 @@
 #include <daemon/desktop/desktop.hpp>
 #include <daemon/mcp/connections.hpp>
 #include <daemon/permissions/permission_manager.hpp>
+#include <daemon/session/session_journal.hpp>
 #include <agent-runtime/common/path_resolution.hpp>
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <future>
+#include <thread>
 
 namespace {
 using Json = nlohmann::json;
@@ -134,21 +137,120 @@ TEST_F(DesktopTest, RealCaptureAndBoundedInputUseMcpPermissions) {
     EXPECT_THROW(power("stop"), std::runtime_error);
     auto result = run("screenshot", Json::object());
     ASSERT_EQ(result.images.size(), 1);
-    EXPECT_EQ(result.images[0].width, 1152);
-    EXPECT_EQ(result.images[0].height, 800);
+    EXPECT_EQ(result.images[0].width, 1440);
+    EXPECT_EQ(result.images[0].height, 900);
     EXPECT_EQ(result.images[0].origin, "mcp");
     EXPECT_EQ(result.metadata.at("mcp_server"), "desktop");
+    EXPECT_FALSE(result.metadata.contains("desktop_image"));
+    EXPECT_THROW(run("screenshot", {{"save", true}}), std::runtime_error);
+    EXPECT_THROW(run("screenshot", {{"share", true}}), std::runtime_error);
+    EXPECT_THROW(run("clipboard", {{"action", "clear"}}), std::runtime_error);
+    EXPECT_THROW(run("actions", {{"actions", Json::array({{{"key", "Return"}}})}}), std::runtime_error);
     permissions.setMode(ExecutionMode::SLOP);
-    EXPECT_THROW(run("move", {{"x", 1152}, {"y", 0}}), std::runtime_error);
-    EXPECT_THROW(run("type", {{"text", "abc\n"}}), std::runtime_error);
+    EXPECT_THROW(run("move", {{"x", 1440}, {"y", 0}}), std::runtime_error);
+    EXPECT_THROW(run("type", {{"text", std::string(65537, 'x')}}), std::runtime_error);
     EXPECT_THROW(run("screenshot", {{"display", ":0"}}), std::runtime_error);
     EXPECT_THROW(run("key", {{"chord", "Ctrl+BadKey"}}), std::runtime_error);
-    run("move", {{"x", 1151}, {"y", 799}});
+    run("move", {{"x", 1439}, {"y", 899}});
     run("click", click);
     run("scroll", {{"x", 100}, {"y", 150}, {"steps", -2}});
     run("drag", {{"x", 100}, {"y", 150}, {"toX", 200}, {"toY", 150}});
     run("type", {{"text", "Hello World!"}});
     run("key", {{"chord", "Ctrl+u"}});
     power("stop");
+}
+
+TEST_F(DesktopTest, SharesOnlyValidatedExportsAndOpensPngAfterStop) {
+    const auto lifecycle = catalogue(agent);
+    EXPECT_THROW(lifecycle.front()->execute({{"action", "start"}, {"width", 0}, {"height", 960}}, context), std::invalid_argument);
+    const auto started = lifecycle.front()->execute({{"action", "start"}, {"width", 1280}, {"height", 960}}, context);
+    EXPECT_EQ(started.metadata.at("width"), 1280);
+    EXPECT_EQ(started.metadata.at("height"), 960);
+    auto tools = catalogue(agent);
+    const auto& shot = control(tools, "screenshot");
+    control(tools, "move").execute({{"x", 1279}, {"y", 959}}, context);
+    const Json region{{"x", 1200}, {"y", 900}, {"width", 80}, {"height", 60}};
+    auto args = Json{{"region", region}, {"zoom", 3}, {"showCursor", true}, {"share", true}, {"savePath", "shot.png"}};
+    auto child = context;
+    child.ask = [&](ToolPermissionRequest request) {
+        request.subsession = "child";
+        permissions.ask(request, [] {});
+    };
+    EXPECT_THROW(shot.execute(args, child), std::runtime_error);
+    EXPECT_FALSE(fs::exists(home / "shot.png"));
+    const auto result = shot.execute(args, context);
+    ASSERT_EQ(result.images.size(), 1);
+    const auto& image = result.images.front();
+    EXPECT_EQ(image.width, 240);
+    EXPECT_EQ(image.height, 180);
+    EXPECT_EQ(result.metadata.at("desktop_image"), image.id);
+    EXPECT_EQ(Json::parse(result.output).at("imageId"), image.id);
+    EXPECT_EQ(Json::parse(result.output).at("sharing"), "shared");
+    EXPECT_TRUE(fs::exists(home / "shot.png"));
+    fs::create_directory_symlink(home, home / "alias");
+    for (const auto* path : {"shot.png", "../escape.png", "/tmp/out.png", "alias/out.png", "wrong.txt"}) {
+        args["savePath"] = path;
+        EXPECT_THROW(shot.execute(args, context), std::runtime_error);
+    }
+    args.erase("savePath");
+    args["region"]["width"] = 81;
+    EXPECT_THROW(shot.execute(args, context), std::runtime_error);
+    Message message{"result", MessageRole::TOOL, {ToolResultContent{"shot", result.output, false}}};
+    std::get<ToolResultContent>(message.content.front()).metadata = result.metadata;
+    message.images = result.images;
+    SessionJournal(home).append({message}, 1);
+    power("stop");
+    fs::remove(home / "shot.png");
+    EXPECT_EQ(SessionJournal(home).readDesktopImage(image.id).data, image.data);
+}
+
+TEST_F(DesktopTest, TakeoverStopsBatchUntilExplicitHandback) {
+    using namespace std::chrono_literals;
+    auto viewer = std::make_shared<int>(0), second = std::make_shared<int>(0);
+    EXPECT_FALSE(agent->view(viewer, "frame").at("active").get<bool>());
+    power("start");
+    auto tools = catalogue(agent);
+    Json actions = Json::array();
+    for (int i = 0; i < 32; ++i) actions.push_back({{"move", {{"x", 100 + i}, {"y", 42}}}});
+    auto batch = std::async(std::launch::async, [&] {
+        try { control(tools, "actions").execute({{"actions", actions}}, context); }
+        catch (const std::runtime_error& error) { return std::string(error.what()); }
+        return std::string();
+    });
+    std::this_thread::sleep_for(400ms);
+    auto frame = agent->view(viewer, "frame");
+    EXPECT_TRUE(frame.contains("data"));
+    EXPECT_EQ(agent->view(viewer, "take").at("control"), "mine");
+    const auto interruption = Json::parse(batch.get());
+    EXPECT_GT(interruption.at("failedStep").get<int>(), 1);
+    EXPECT_EQ(agent->view(second, "frame").at("control"), "other");
+    EXPECT_THROW(agent->view(second, "take"), std::runtime_error);
+    EXPECT_THROW(control(tools, "key").execute({{"chord", "Return"}}, context), std::runtime_error);
+    EXPECT_THROW(power("stop"), std::runtime_error);
+    viewer.reset();
+    EXPECT_EQ(agent->view(second, "frame").at("control"), "paused");
+    agent->view(second, "take");
+    EXPECT_THROW(agent->view(second, "input", "record", {{"action", "start"}}), std::invalid_argument);
+    agent->view(second, "input", "move", {{"x", 50}, {"y", 80}});
+    EXPECT_EQ(agent->view(second, "release").at("control"), "agent");
+    const auto state = Json::parse(control(tools, "status").execute(Json::object(), context).output);
+    EXPECT_EQ(state.at("pointer"), Json({{"x", 50}, {"y", 80}}));
+    power("stop");
+    EXPECT_FALSE(agent->view(second, "frame").at("active").get<bool>());
+}
+
+TEST_F(DesktopTest, WaitCanBeCancelledAndSessionCleanedUp) {
+    using namespace std::chrono_literals;
+    power("start");
+    auto tools = catalogue(agent);
+    const auto deadline = std::chrono::steady_clock::now() + 200ms;
+    context.checkCancelled = [deadline] {
+        if (std::chrono::steady_clock::now() >= deadline) throw core::Cancelled();
+    };
+    EXPECT_THROW(control(tools, "wait").execute({{"condition", "stable"}, {"stableMs", 4000}}, context), core::Cancelled);
+    context.checkCancelled = {};
+    EXPECT_NO_THROW(control(tools, "status").execute(Json::object(), context));
+    power("stop");
+    EXPECT_TRUE(fs::is_empty(PathResolution::cacheDirectory() / "desktops"));
 }
 }

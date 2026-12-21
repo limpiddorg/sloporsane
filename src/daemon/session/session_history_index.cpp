@@ -64,6 +64,7 @@ SessionHistoryIndex::Group SessionHistoryIndex::group(std::int64_t id) const {
     record.generation = optionalValue<GenerationMetadata>(data, "generation");
     record.modelCall = optionalValue<ModelCallMetadata>(data, "model_call");
     record.missingModelCall = data.at("missing_call");
+    record.desktopImages = data.value("desktop_images", std::vector<std::string>{});
     result.count = data.at("count");
     result.kinds = data.at("kinds");
     result.turn = data.at("turn");
@@ -78,6 +79,7 @@ void SessionHistoryIndex::saveGroup(std::int64_t id, const Group& value) const {
     query.bind(3, Json{{"terminal", record.terminal}, {"started", optionalJson(record.startedMs)},
         {"duration", optionalJson(record.durationMs)}, {"generation", optionalJson(record.generation)},
         {"model_call", optionalJson(record.modelCall)}, {"missing_call", record.missingModelCall},
+        {"desktop_images", record.desktopImages},
         {"count", value.count}, {"kinds", value.kinds}, {"turn", value.turn}, {"metadata", optionalJson(value.metadata)}}.dump());
     query.step();
 }
@@ -157,6 +159,7 @@ void SessionHistoryIndex::updateGeneration(State& state, const Message& message,
 void SessionHistoryIndex::appendItem(State& state, const Message& message, std::size_t source, std::size_t part) {
     const auto& content = message.content[part];
     const auto* result = std::get_if<ToolResultContent>(&content);
+    const auto image = result ? SessionHistoryView::desktopImage(message, *result) : std::nullopt;
     if (result) {
         Statement call(db, "SELECT group_id,item FROM history_calls WHERE id=?");
         call.bind(1, result->callId);
@@ -171,7 +174,13 @@ void SessionHistoryIndex::appendItem(State& state, const Message& message, std::
             Statement remove(db, "DELETE FROM history_calls WHERE id=?");
             remove.bind(1, result->callId);
             remove.step();
-            if (refused(*result)) { auto value = group(id); value.kinds |= REFUSED; saveGroup(id, value); }
+            const bool isRefused = refused(*result);
+            if (isRefused || image) {
+                auto value = group(id);
+                if (isRefused) value.kinds |= REFUSED;
+                if (image) value.record.desktopImages.push_back(*image);
+                saveGroup(id, value);
+            }
             return;
         }
     }
@@ -192,6 +201,7 @@ void SessionHistoryIndex::appendItem(State& state, const Message& message, std::
         pending.step();
     } else value.kinds |= message.userSkill ? SKILLS : std::holds_alternative<ReasoningContent>(content) ? REASONING : TOOLS;
     if (result && refused(*result)) value.kinds |= REFUSED;
+    if (image) value.record.desktopImages.push_back(*image);
     ++value.count;
     saveGroup(id, value);
 }

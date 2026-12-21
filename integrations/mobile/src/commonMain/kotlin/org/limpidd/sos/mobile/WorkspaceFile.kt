@@ -84,24 +84,50 @@ internal suspend fun loadWorkspaceFile(read: suspend (Int) -> Record): ByteArray
     }
 }
 
+@OptIn(ExperimentalEncodingApi::class)
+internal suspend fun MobileController.desktopImage(sessionId: String, id: String): ImageAsset {
+    val response = ask("desktop.image", "sessionId" to sessionId, "id" to id)
+    val image = response.obj("image")
+    require(response.kind == "desktop.image" && ("sessionId" !in response || response.str("sessionId") == sessionId) &&
+        image.str("id") == id && image.str("mime") == "image/png") {
+        "Unexpected screenshot response."
+    }
+    return withContext(Dispatchers.Default) {
+        val data = image.str("data")
+        val bytes = Base64.decode(data)
+        require(bytes.size in 24..ImageLimit && bytes[0] == 0x89.toByte() && bytes.decodeToString(1, 4) == "PNG") { "Invalid screenshot." }
+        ImageAsset("Desktop screenshot.png", "image/png", data, bytes.size)
+    }
+}
+
 @Composable
-internal fun workspaceFileViewer(controller: MobileController, sessionId: String): (String) -> Unit {
-    var selected by remember { mutableStateOf<String?>(null) }
-    selected?.let { path ->
-        val name = path.substringAfterLast('/')
-        val mime = previewTypes.getValue(name.substringAfterLast('.').lowercase())
-        val file = remember(path) { LoadState<ByteArray>() }
-        LaunchedEffect(path) {
-            file.run { loadWorkspaceFile { offset ->
-                controller.ask("workspace.file", "sessionId" to sessionId, "path" to path, "offset" to offset)
-            } }
+internal fun workspaceFileViewer(controller: MobileController, sessionId: String) =
+    fileViewer<String>({ it.substringAfterLast('/') }) { path ->
+        loadWorkspaceFile { offset ->
+            controller.ask("workspace.file", "sessionId" to sessionId, "path" to path, "offset" to offset)
         }
+    }
+
+@OptIn(ExperimentalEncodingApi::class)
+@Composable
+internal fun desktopImageViewer() = fileViewer<ImageAsset>({ it.name }) { image ->
+    withContext(Dispatchers.Default) { Base64.decode(image.base64) }
+}
+
+@Composable
+private fun <T : Any> fileViewer(filename: (T) -> String, load: suspend (T) -> ByteArray): (T) -> Unit {
+    var selected by remember { mutableStateOf<T?>(null) }
+    selected?.let { source ->
+        val name = filename(source)
+        val mime = previewTypes.getValue(name.substringAfterLast('.').lowercase())
+        val file = remember(source) { LoadState<ByteArray>() }
+        LaunchedEffect(source) { file.run { load(source) } }
         Dialog({ selected = null }, DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.safeDrawingPadding().padding(8.dp)) {
                     val bytes = file.value
-                    val pages = remember(path) { PdfPages() }
-                    val save = remember(path) { LoadState<Unit>() }
+                    val pages = remember(source) { PdfPages() }
+                    val save = remember(source) { LoadState<Unit>() }
                     val download = bytes?.let { rememberDownload(name, mime, it, save) }
                     FileToolbar(name, pages, download, save.busy) { selected = null }
                     Failure(save.error) { save.error = "" }
@@ -117,7 +143,7 @@ internal fun workspaceFileViewer(controller: MobileController, sessionId: String
             }
         }
     }
-    return remember { { path -> selected = path } }
+    return remember { { source -> selected = source } }
 }
 
 @Composable

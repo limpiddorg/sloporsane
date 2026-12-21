@@ -52,6 +52,7 @@ public:
     void freezeImplementation();
     void returnToDiscussion();
     bool agentReady() const;
+    const Agent* discussionAgent() const { return state.discussionAgent.get(); }
     asio::awaitable<bool> prepareAgent(core::CancellationCheck cancelled);
     SessionHistoryService& history();
     nlohmann::json subsessionSummary(const std::string& message, bool continuation = false) const;

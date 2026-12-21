@@ -436,6 +436,29 @@ class MobileUiTest {
     }
 
     @Test
+    fun tappingSharedScreenshotOpensTheDownloadedPngWithoutAnotherRequest() {
+        val pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII="
+        var requests = 0
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    SharedScreenshot(1, enabled = true, load = {
+                        requests++
+                        ImageAsset("Desktop screenshot.png", "image/png", pixel, 68)
+                    }, open = desktopImageViewer())
+                }
+            }
+        }
+        compose.onNodeWithText("Desktop screenshot.png").assertDoesNotExist()
+        compose.onNodeWithText("Open screenshot 1").assertIsDisplayed().assertIsEnabled().performClick()
+        compose.onNodeWithText("Desktop screenshot.png").assertIsDisplayed()
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Download file").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Close file viewer").performClick()
+        compose.onNodeWithText("Open screenshot 1").assertIsDisplayed()
+        assertEquals(1, requests)
+    }
+
+    @Test
     fun waitLabelIsVisibleOnlyInLiveActivityEvenWhenCollapsed() {
         val activity = compose.activity
         val active = mutableStateOf(true)

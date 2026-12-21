@@ -28,7 +28,8 @@ struct SpawnAttributes {
 void check(int error) { if (error) throw std::runtime_error("Cannot configure MCP process"); }
 }
 
-StdioTransport::StdioTransport(const Local& local, const std::filesystem::path& workspace, const Credentials& credentials) {
+StdioTransport::StdioTransport(const Local& local, const std::filesystem::path& workspace, const Credentials& credentials,
+                               std::size_t responseLimit) : responseLimit(responseLimit) {
     try { launch(local, workspace, credentials); }
     catch (...) { close(); throw; }
 }
@@ -128,6 +129,8 @@ nlohmann::json StdioTransport::receive(Deadline deadline, core::CancellationChec
     std::array<char, 4096> buffer{};
     for (;;) {
         const auto newline = pending.find('\n');
+        if (pending.size() > responseLimit && newline >= responseLimit)
+            throw std::runtime_error("MCP response exceeds the message limit");
         if (newline != std::string::npos) {
             auto result = nlohmann::json::parse(pending.substr(0, newline), nullptr, false);
             pending.erase(0, newline + 1);
@@ -139,8 +142,6 @@ nlohmann::json StdioTransport::receive(Deadline deadline, core::CancellationChec
         if (count < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (count <= 0) throw std::runtime_error("MCP process exited before replying");
         pending.append(buffer.data(), count);
-        if (pending.size() > MAX_MESSAGE_BYTES && pending.find('\n') >= MAX_MESSAGE_BYTES)
-            throw std::runtime_error("MCP message exceeds 4 MiB");
     }
 }
 

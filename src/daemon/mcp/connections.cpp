@@ -16,6 +16,11 @@ std::shared_ptr<Manager> Connections::forWorkspace(const std::filesystem::path& 
 }
 
 void Connections::bind(Agent& agent, const std::filesystem::path& workspace, std::shared_ptr<Desktop> desktop) {
+    if (desktop) {
+        std::lock_guard lock(mutex);
+        std::erase_if(desktops, [](const auto& entry) { return entry.second.expired(); });
+        desktops[&agent] = desktop;
+    }
     // The workspace manager is shared. A screen must belong to just this agent.
     agent.setToolSource([this, workspace, manager = forWorkspace(workspace), desktop = std::move(desktop)](core::CancellationCheck cancelled) {
         waitForRestore(workspace, cancelled);
@@ -25,6 +30,12 @@ void Connections::bind(Agent& agent, const std::filesystem::path& workspace, std
         if (desktop) desktop->appendTools(tools, cancelled);
         return tools;
     });
+}
+
+std::shared_ptr<Desktop> Connections::desktopFor(const Agent* agent) {
+    std::lock_guard lock(mutex);
+    const auto entry = desktops.find(agent);
+    return entry == desktops.end() ? nullptr : entry->second.lock();
 }
 
 std::shared_future<void> Connections::restoreInBackground(const std::filesystem::path& workspace,

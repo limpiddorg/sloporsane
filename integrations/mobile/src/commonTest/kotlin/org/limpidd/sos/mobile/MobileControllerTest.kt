@@ -2627,6 +2627,27 @@ class MobileControllerTest {
     }
 
     @Test
+    fun savedScreenshotLoadsTheRequestedPngWithoutAnActiveDesktop() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            val pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII="
+            for (id in listOf("shared", "other")) {
+                val lookup = async { runCatching { controller.desktopImage("s1", "shared") } }
+                runCurrent()
+                val request = wire.take("desktop.image")
+                assertEquals("s1", request.str("sessionId"))
+                assertEquals("shared", request.str("id"))
+                wire.reply(request, "desktop.image", "image" to obj("id" to id, "mime" to "image/png", "data" to pixel,
+                    "width" to 1, "height" to 1))
+                val result = lookup.await()
+                if (id == "shared") assertEquals(ImageAsset("Desktop screenshot.png", "image/png", pixel, 68), result.getOrThrow())
+                else assertIs<IllegalArgumentException>(result.exceptionOrNull())
+                wire.assertNoRequest()
+            }
+        }
+    }
+
+    @Test
     fun snapshotDirectoryRejectsMismatchedTreeWithoutFallingBack() = runTest {
         withController { controller, (wire) ->
             val lookup = async { runCatching { controller.snapshotEntries("impl", 2, "frozen-tree", "src") } }

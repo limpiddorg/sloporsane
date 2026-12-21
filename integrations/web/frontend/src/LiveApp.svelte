@@ -2,6 +2,7 @@
   import { onMount, untrack, tick } from 'svelte';
   import Button from './lib/Button.svelte';
   import WorkspaceWaves from './lib/WorkspaceWaves.svelte';
+  import DesktopViewer from './lib/DesktopViewer.svelte';
   import ModelPicker from './lib/ModelPicker.svelte';
   import WorktreeDialog from './lib/WorktreeDialog.svelte';
   import FolderDialog from './lib/FolderDialog.svelte';
@@ -543,6 +544,7 @@
     else if (next.recovery === 'released' || switchingSession || id !== joinedSession) joinedSession = null;
     // The bridge can finish a switch while disconnected, without navigate() completing here.
     if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
+    if (feature === 'desktop' && (id !== live.session?.id || next.info.implementation_archive)) feature = '';
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
         id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
     // A refused attachment can still be retried here, but must not trap a reload.
@@ -1201,6 +1203,10 @@
     </form>
   </ConnectionDialog>
   {#if feature === 'mcps'}<McpsDialog {connection} initialAuth={live.mcpAuth} onclose={() => feature = ''} />
+  {:else if feature === 'desktop' && live.session}
+    <DesktopViewer {connection} sessionId={live.session.id} allowInput={!implementing && mode === 'slop'}
+      connected={live.connected && !live.restoring && !live.recovery && !live.navigating}
+      onclose={() => feature = ''} />
   {:else if feature === 'model' || feature === 'context'}<ModelsDialog {connection} info={live.info} editContext={feature === 'context'} onclose={() => feature = ''} />
   {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
@@ -1571,6 +1577,7 @@
                   <IconMenu class="attach-control" label="Add to conversation" side="top" disabled={!ready} items={[
                     { label: 'Add files', disabled: readingFiles, onselect: () => fileInput?.click() },
                     { label: 'MCP servers', onselect: () => feature = 'mcps' },
+                    { label: 'View desktop', disabled: !live.session, onselect: () => feature = 'desktop' },
                   ]}><Icon name="plus" size="lg" /></IconMenu>
                   <ModePicker mode={implementing ? 'sane' : mode} disabled={!ready || live.running || implementing} selecting={!!modeChange} onselect={changeMode} />
                   </div>

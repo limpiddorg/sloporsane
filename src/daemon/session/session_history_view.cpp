@@ -130,12 +130,13 @@ void SessionHistoryView::update(const std::vector<Message>& history) {
                 }
             } else if (const auto* result = std::get_if<ToolResultContent>(&content)) {
                 const auto found = calls.find(result->callId);
+                const auto group = found != calls.end() ? found->second.first : ensureGroup(message, indexed, part);
+                if (const auto image = desktopImage(message, *result)) records[group].desktopImages.push_back(*image);
                 if (found != calls.end()) {
-                    const auto [group, activity] = found->second;
-                    records[group].activities[activity].result = Reference{indexed, part};
+                    records[group].activities[found->second.second].result = Reference{indexed, part};
                     calls.erase(found);
                 } else {
-                    records[ensureGroup(message, indexed, part)].activities.push_back({{indexed, part}, {}});
+                    records[group].activities.push_back({{indexed, part}, {}});
                 }
             } else if (const auto* call = std::get_if<ToolCallContent>(&content)) {
                 const auto group = ensureGroup(message, indexed, part);
@@ -225,6 +226,15 @@ nlohmann::json SessionHistoryView::fileMetadata(const nlohmann::json& metadata) 
         }
     }
     return result;
+}
+
+std::optional<std::string> SessionHistoryView::desktopImage(const Message& message, const ToolResultContent& result) {
+    if (message.role != MessageRole::TOOL || result.isError) return std::nullopt;
+    const auto marker = result.metadata.find("desktop_image");
+    if (marker == result.metadata.end() || !marker->is_string()) return std::nullopt;
+    const auto& id = marker->get_ref<const std::string&>();
+    if (id.empty() || std::ranges::find(message.images, id, &Image::id) == message.images.end()) return std::nullopt;
+    return id;
 }
 
 std::optional<std::string> SessionHistoryView::skillScriptCommand(const std::string& tool, const nlohmann::json& arguments) {
@@ -351,6 +361,7 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
     if (detail) metadata = result->metadata;
     else {
         metadata.update(fileMetadata(result->metadata));
+        if (const auto image = desktopImage(resultMessage ? *resultMessage : sourceMessage, *result)) metadata["desktop_image"] = *image;
         for (const auto* key : {"exit", "timedOut", "background_job", "cancelled", "started", "refused_message_id", "mcp_server", "mcp_tool"})
             if (result->metadata.contains(key)) metadata[key] = result->metadata[key];
         const auto permissions = result->metadata.find("permissions");
@@ -410,6 +421,7 @@ nlohmann::json SessionHistoryView::record(const std::vector<Message>& history, s
     if (skills) result["kinds"].push_back("skill");
     if (reasoning) result["kinds"].push_back("reasoning");
     if (refused) result["kinds"].push_back("refused");
+    if (!entry.desktopImages.empty()) result["desktopImages"] = entry.desktopImages;
     if (entry.metadata) result["metadata"] = *history[*entry.metadata].metadata;
     if (entry.durationMs) result["duration_ms"] = *entry.durationMs;
     if (entry.startedMs) result["started_ms"] = *entry.startedMs;

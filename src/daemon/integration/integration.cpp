@@ -230,6 +230,7 @@ void Integration::cancelClientOperations() {
 }
 
 void Integration::releasePeer(const std::shared_ptr<IntegrationPeer>& source) {
+    source->desktopViewer.reset();
     std::erase(peers, source);
     if (peer == source) peer.reset();
     if (providerAuthOwner.lock() == source) {
@@ -382,7 +383,14 @@ void Integration::subscribe() {
         // Commit each call before running its tools, and the results before
         // the next generation. Compaction already has its own checkpoint.
         std::future<void> committed;
-        if (durable && !journaled && !event.messages.empty() && !event.persisted) {
+        // A shared screenshot is a promise to the user. Do not let the next
+        // generation see success until the journal has accepted the attachment.
+        const bool sharing = std::ranges::any_of(event.messages, [](const Message& message) {
+            if (message.role != MessageRole::TOOL || message.content.empty()) return false;
+            const auto* result = std::get_if<ToolResultContent>(&message.content.front());
+            return result && result->metadata.contains("desktop_image");
+        });
+        if ((durable || (sharing && !executor.running_in_this_thread())) && !journaled && !event.messages.empty() && !event.persisted) {
             event.persisted = std::make_shared<std::promise<void>>();
             committed = event.persisted->get_future();
         }
@@ -419,6 +427,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.blockedBySummary) throw std::logic_error("Wait for summary generation to finish");
     if (request.type.starts_with("flow.")) co_return handleFlow(request);
     if (request.type == "workspace.file") co_return co_await workspaceFile(request);
+    if (request.type == "desktop.view" || request.type == "desktop.image") co_return co_await desktopRequest(request);
     if (request.type == "walkthrough") co_return co_await handleWalkthrough(request);
     if (request.type == "changes.explain") co_return co_await explainChanges(request);
     if (request.type == "worktree.sizes" || request.type == "worktree.preview" || request.type == "worktree.list") {

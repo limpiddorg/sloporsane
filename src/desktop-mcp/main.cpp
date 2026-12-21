@@ -1,77 +1,156 @@
+#include "apps.hpp"
+#include "catalogue.hpp"
 #include "screen.hpp"
-#include <nlohmann/json.hpp>
-#include <algorithm>
+#include <openssl/evp.h>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 using Json = nlohmann::json;
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
 constexpr auto PROTOCOL = "2025-11-25";
 
-Json integer(int min, int max) {
-    return {{"type", "integer"}, {"minimum", min}, {"maximum", max}};
+void checkpoint() {
+    // The daemon must be able to interrupt a batch while the stdio request is pending.
+    const auto* runtime = std::getenv("XDG_RUNTIME_DIR");
+    if (runtime && std::filesystem::exists(std::filesystem::path(runtime) / "interrupt"))
+        throw std::runtime_error("Desktop input interrupted; inspect before continuing");
 }
 
-Json catalogue(const Screen& screen) {
-    Json tools = Json::array();
-    const auto add = [&](const char* name, const char* description, const Json& properties, bool readOnly = false) {
-        Json required = Json::array();
-        for (const auto& [key, _] : properties.items()) required.push_back(key);
-        tools.push_back({{"name", name}, {"description", description}, {"annotations", {{"readOnlyHint", readOnly}}},
-            {"inputSchema", {{"type", "object"}, {"properties", properties}, {"required", required}, {"additionalProperties", false}}}});
-    };
-    const auto x = integer(0, screen.width() - 1), y = integer(0, screen.height() - 1);
-    add("screenshot", "Capture the current desktop at 1:1 pixel resolution. Origin is top left.", Json::object(), true);
-    add("move", "Move the mouse to a pixel.", {{"x", x}, {"y", y}});
-    add("click", "Click at a pixel. Button: 1 left, 2 middle, 3 right. Count: 1 single, 2 double.",
-        {{"x", x}, {"y", y}, {"button", integer(1, 3)}, {"count", integer(1, 2)}});
-    add("drag", "Drag with the left button from (x,y) to (toX,toY).", {{"x", x}, {"y", y}, {"toX", x}, {"toY", y}});
-    add("scroll", "Scroll at a pixel. Positive steps move down, negative up.", {{"x", x}, {"y", y}, {"steps", integer(-20, 20)}});
-    add("key", "Press a case-sensitive X11 key or chord: Return, Escape, Tab, Ctrl+l, Alt+F4, Shift+Tab.",
-        {{"chord", {{"type", "string"}, {"minLength", 1}, {"maxLength", 64}}}});
-    add("type", "Type printable ASCII in the focused window. Does not press Return. Never type secrets.",
-        {{"text", {{"type", "string"}, {"minLength", 1}, {"maxLength", 512}}}});
-    return tools;
-}
-
-void validate(const Json& properties, const Json& args) {
-    if (!args.is_object() || args.size() != properties.size()) throw std::invalid_argument("Unexpected arguments");
-    for (const auto& [name, schema] : properties.items()) {
-        const auto& value = args.at(name);
-        if (schema.at("type") == "integer") {
-            if (!value.is_number_integer() || (value.is_number_unsigned() && value.get<uint64_t>() > INT32_MAX) ||
-                value < schema.at("minimum") || value > schema.at("maximum"))
-                throw std::invalid_argument("Invalid coordinate or input range: " + name);
-        } else {
-            const auto& text = value.get_ref<const std::string&>();
-            if (text.empty() || text.size() > schema.at("maxLength").get<size_t>() || text.contains('\0'))
-                throw std::invalid_argument("Invalid input: " + name);
+Json waitFor(Screen& screen, const Json& args, uint64_t before) {
+    const bool stable = args.value("condition", "stable") == "stable";
+    const auto quiet = std::chrono::milliseconds(args.value("stableMs", 400));
+    const auto start = Clock::now(), deadline = start + std::chrono::milliseconds(args.value("timeoutMs", 5000));
+    auto lastChange = start;
+    auto previous = before;
+    bool changed = false;
+    for (;;) {
+        checkpoint();
+        screen.refresh();
+        const auto current = screen.digest();
+        const auto now = Clock::now();
+        if (previous != current) {
+            changed = true;
+            lastChange = now;
+            previous = current;
         }
+        if (stable ? now - lastChange >= quiet : changed)
+            return {{"visualChanged", changed}, {"wait", stable ? "stable" : "changed"},
+                    {"elapsedMs", std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count()}};
+        if (now >= deadline) throw std::runtime_error(stable ? "Timed out waiting for a stable screen" : "Timed out waiting for a visual change");
+        std::this_thread::sleep_until(std::min(deadline, now + 65ms));
     }
 }
 
-Json call(Screen& screen, const Json& tools, const Json& params) {
-    const auto name = params.at("name").get<std::string>();
-    const auto args = params.value("arguments", Json::object());
-    const auto tool = std::find_if(tools.begin(), tools.end(), [&](const Json& t) { return t.at("name") == name; });
-    if (tool == tools.end()) throw std::invalid_argument("Unknown desktop tool");
-    validate(tool->at("inputSchema").at("properties"), args);
-    if (name == "screenshot") return {{"type", "image"}, {"mimeType", "image/png"}, {"data", screen.screenshot()}};
+void inject(Screen& screen, const std::string& name, const Json& args) {
+    checkpoint();
     if (name == "key") screen.key(args.at("chord"));
-    if (name == "type") screen.type(args.at("text"));
-    if (name == "move") screen.move(args.at("x"), args.at("y"));
-    if (name == "click") screen.click(args.at("x"), args.at("y"), args.at("button"), args.at("count"));
-    if (name == "drag") screen.drag(args.at("x"), args.at("y"), args.at("toX"), args.at("toY"));
-    if (name == "scroll") {
+    else if (name == "type") screen.type(args.at("text"));
+    else if (name == "move") screen.move(args.at("x"), args.at("y"));
+    else if (name == "click") screen.click(args.at("x"), args.at("y"), args.at("button"), args.at("count"));
+    else if (name == "drag") screen.drag(args.at("x"), args.at("y"), args.at("toX"), args.at("toY"));
+    else if (name == "scroll") {
         const int steps = args.at("steps");
         if (!steps) throw std::invalid_argument("Specify nonzero scroll steps");
         screen.click(args.at("x"), args.at("y"), steps > 0 ? 5 : 4, std::abs(steps));
+    } else if (name == "clipboard") {
+        if ((args.at("action") == "set") != args.contains("text")) throw std::invalid_argument("Only set requires clipboard text");
+        screen.clipboard(args.at("action"), args.value("text", ""));
+    } else throw std::invalid_argument("Expected one desktop input action");
+}
+
+void sequence(Screen& screen, const Json& actions, Json& result) {
+    auto& steps = result["steps"] = Json::array();
+    for (const auto& action : actions) {
+        if (!action.is_object() || action.size() != 1) throw std::invalid_argument("Expected a single key per action");
+        const auto name = action.begin().key();
+        Json args = action.begin().value();
+        if (name == "type" || name == "key") args = Json{{name == "type" ? "text" : "chord", args}};
+        if (args.contains("screenshot") || args.contains("waitForStableScreen"))
+            throw std::invalid_argument("Set screenshot and waitForStableScreen on the sequence");
+        screen.refresh();
+        validate(catalogue(screen), name, args);
+        inject(screen, name, args);
+        steps.push_back({{"step", steps.size() + 1}, {"action", name}, {"injected", true}});
+        if (name == "click") result["click"] = {{"x", args.at("x")}, {"y", args.at("y")}};
+        std::this_thread::sleep_for(65ms);
     }
-    return {{"type", "text"}, {"text", "Input sent"}};
+}
+
+Json capture(const Screen& screen, const Json& args, Json& result) {
+    const auto region = args.value("region", Json::object());
+    const auto x = region.value("x", 0), y = region.value("y", 0);
+    const auto w = region.value("width", screen.width()), h = region.value("height", screen.height());
+    const auto zoom = args.value("zoom", 1);
+    if (x + w > screen.width() || y + h > screen.height()) throw std::invalid_argument("Region extends outside desktop");
+    if (w * h * zoom * zoom > 1920 * 1200) throw std::invalid_argument("Zoomed region exceeds 2304000 pixels; use a smaller region");
+    result["imageWidth"] = w * zoom;
+    result["imageHeight"] = h * zoom;
+    result["sharing"] = args.value("share", false) ? "requested" : "private";
+    auto encoded = screen.screenshot(x, y, w, h, zoom, args.value("showCursor", false));
+    if (encoded.size() > 4 * ((5 * 1024 * 1024 + 2) / 3)) throw std::runtime_error("PNG exceeds 5 MiB. Capture a smaller region.");
+    if (args.contains("savePath") || args.value("save", false)) {
+        if (!args.value("save", true)) throw std::invalid_argument("savePath conflicts with save:false");
+        const auto path = args.value("savePath", "desktop-" + std::to_string(Clock::now().time_since_epoch().count()) + ".png");
+        std::vector<unsigned char> png(encoded.size() / 4 * 3);
+        const int length = EVP_DecodeBlock(png.data(), reinterpret_cast<const unsigned char*>(encoded.data()), encoded.size());
+        if (length < 3) throw std::runtime_error("Cannot decode PNG");
+        png.resize(length - (encoded.ends_with("==") ? 2 : encoded.ends_with("=") ? 1 : 0));
+        result.update(Apps::savePng(path, png));
+    }
+    return {{"type", "image"}, {"mimeType", "image/png"}, {"data", std::move(encoded)}};
+}
+
+Json call(Screen& screen, Apps& apps, const Json& params) {
+    const auto name = params.at("name").get<std::string>();
+    const auto args = params.value("arguments", Json::object());
+    screen.refresh();
+    validate(catalogue(screen), name, args);
+    Json result = Json::object();
+    Json content = Json::array();
+    try {
+        if (name == "record") result = apps.record(args);
+        else if (name == "windows") result = apps.windows(args);
+        else if (name == "launch") result = apps.launch(args);
+        else if (name == "wait") result = waitFor(screen, args, screen.digest());
+        else if (name != "status" && name != "screenshot") {
+            const auto before = screen.digest();
+            result["applicationSuccess"] = "unknown";
+            if (name == "actions") sequence(screen, args.at("actions"), result);
+            else {
+                inject(screen, name, args);
+                result["injected"] = true;
+                if (name == "click") result["click"] = {{"x", args.at("x")}, {"y", args.at("y")}};
+            }
+            if (args.value("waitForStableScreen", false)) result.update(waitFor(screen, args, before));
+            else {
+                std::this_thread::sleep_for(45ms);
+                screen.refresh();
+                result["visualChanged"] = before != screen.digest();
+            }
+        }
+        screen.refresh();
+        result.update(apps.status());
+        const auto [x, y] = screen.pointer();
+        result.update({{"active", true}, {"width", screen.width()}, {"height", screen.height()}, {"pointer", {{"x", x}, {"y", y}}}});
+        if (name == "screenshot" || args.value("screenshot", false)) content.push_back(capture(screen, args, result));
+    } catch (const std::exception& error) {
+        if (result.contains("steps") && result.at("steps").size() < args.at("actions").size())
+            result["failedStep"] = result.at("steps").size() + 1;
+        result["error"] = error.what();
+        if (args.value("share", false)) result["sharing"] = "failed";
+    }
+    content.push_back({{"type", "text"}, {"text", result.dump(-1, ' ', false, Json::error_handler_t::replace)}});
+    return {{"isError", result.contains("error")}, {"content", std::move(content)}, {"structuredContent", std::move(result)}};
 }
 
 void serve(Screen& screen) {
-    const auto tools = catalogue(screen);
+    Apps apps(screen);
     bool initialized = false, ready = false;
     for (std::string line; std::getline(std::cin, line);) {
         const auto request = Json::parse(line, nullptr, false);
@@ -89,19 +168,21 @@ void serve(Screen& screen) {
         Json response{{"jsonrpc", "2.0"}, {"id", request.at("id")}};
         if (method == "initialize" && !initialized) {
             response["result"] = {{"protocolVersion", PROTOCOL}, {"capabilities", {{"tools", Json::object()}}},
-                                  {"serverInfo", {{"name", "sos-desktop"}, {"version", "1"}}}};
+                                  {"serverInfo", {{"name", "sos-desktop"}, {"version", "2"}}}};
             initialized = true;
         } else if (method == "ping") response["result"] = Json::object();
         else if (!ready) response["error"] = {{"code", -32600}, {"message", "Initialize the MCP session first"}};
-        else if (method == "tools/list") response["result"] = {{"tools", tools}};
-        else if (method == "tools/call") {
+        else if (method == "tools/list") {
+            screen.refresh();
+            response["result"] = {{"tools", catalogue(screen)}};
+        } else if (method == "tools/call") {
             try {
-                response["result"] = {{"content", Json::array({call(screen, tools, request.at("params"))})}};
+                response["result"] = call(screen, apps, request.at("params"));
             } catch (const std::exception& error) {
                 response["result"] = {{"isError", true}, {"content", Json::array({{{"type", "text"}, {"text", error.what()}}})}};
             }
         } else response["error"] = {{"code", -32601}, {"message", "Unsupported method"}};
-        std::cout << response.dump() << std::endl;
+        std::cout << response.dump(-1, ' ', false, Json::error_handler_t::replace) << std::endl;
     }
 }
 }

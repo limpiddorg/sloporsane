@@ -7,6 +7,25 @@ import kotlin.test.*
 
 class HistoryEvidenceTest {
     @Test
+    fun onlyExplicitlySharedScreenshotsAppearInLiveAndCollapsedActivities() {
+        val saved = obj("id" to "group", "role" to "activity", "count" to 3,
+            "desktopImages" to listOf("first", "second", "", false))
+        val collapsed = project(listOf(saved)).single() as ActivityRow
+        assertTrue(collapsed.items.isEmpty())
+        assertEquals(listOf("first", "second"), collapsed.desktopImages().toList())
+
+        fun result(id: String, meta: Record) = obj("type" to "tool_result", "callId" to id, "metadata" to meta,
+            "images" to listOf(obj("id" to "attachment")))
+        val live = obj("role" to "tool", "content" to listOf(
+            obj("type" to "tool_result", "callId" to "bad", "isError" to true, "metadata" to obj("desktop_image" to "failed")),
+            result("inspect", obj("mcp_tool" to "screenshot")), result("share", obj("desktop_image" to "first")),
+            result("again", obj("desktop_image" to "first")), result("next", obj("desktop_image" to "second"))))
+        val row = project(listOf(live)).single() as ActivityRow
+        assertEquals(collapsed.desktopImages(), row.desktopImages())
+        assertEquals(listOf("first", "second"), row.copy(summary = saved).desktopImages().toList())
+    }
+
+    @Test
     fun liveShellSurvivesSteeringAndBackgroundCompletionHidesOpaqueOutput() {
         fun call(tool: String, id: String) = obj("type" to "tool_call", "toolName" to tool, "callId" to id,
             "arguments" to obj("mainCommand" to "gradle", "status" to "Waiting for CI..."))

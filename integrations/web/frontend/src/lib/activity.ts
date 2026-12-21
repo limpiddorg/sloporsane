@@ -107,7 +107,10 @@ export function activityRows(records: RecordMessage[], bundle = false) {
     } else rows.push(...run.map(record => ({ record, bundled: false })));
     run = [];
   }
-  for (const record of records.flatMap(splitReply)) {
+  for (const original of records.flatMap(splitReply)) {
+    // Tool screenshots stay in Activity. Only an explicit desktop_image yields a chat preview.
+    const record = original.role === 'tool' && original.images?.length && original.content.some(part =>
+      part.metadata?.desktop_image || part.metadata?.mcp_server === 'desktop') ? { ...original, images: undefined } : original;
     // Keep text, compaction and lazy history summaries as boundaries.
     const activityOnly = bundle && ['assistant', 'tool'].includes(record.role) && !record.compaction && !record.recap &&
       !record.id.startsWith('compaction-status-') && !record.images?.length && !record.metadata?.model &&

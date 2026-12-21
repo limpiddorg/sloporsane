@@ -109,8 +109,8 @@ JSON-RPC method-not-found, never implicit permission to run an action.
 ## Agent desktop
 
 The optional Linux build (`-DSOS_BUILD_DESKTOP_MCP=ON`) ships a separate
-`sos-desktop-mcp` executable. It uses XCB, XTEST, xkbcommon and libpng. Install
-`pkg-config libxcb-xtest0-dev libxkbcommon-dev libpng-dev` to build it and the
+`sos-desktop-mcp` executable. It uses XCB, XTEST, XFixes, xkbcommon and libpng. Install
+`pkg-config libxcb-xtest0-dev libxcb-xfixes0-dev libxkbcommon-dev libpng-dev` to build it and the
 [guest runtime](../deployment/k8s/README.md#agent-desktops) to use it. Keep
 `sos-desktop.sh` and `sos-desktop-mcp` beside `sosd`.
 
@@ -123,10 +123,60 @@ sharing, even for agents in the same workspace. Repeated start keeps the display
 Stop invalidates bindings immediately; the next generation drops the controls.
 Destroying the agent also closes the desktop. Replaying history never starts it.
 
-Only `screenshot` is declared read-only. `move`, `click`, `drag`, `scroll`,
-`key` and `type` use normal MCP permissions and the local snapshot hook.
-Coordinates match the 1152 × 800 PNG; `type` accepts printable ASCII and `key`
-accepts X11 names and chords. Desktop state and external effects are not undoable.
+Start accepts optional paired `width` and `height` (800–1920 by 600–1200,
+default 1440 × 900). `status` and screenshots report the actual root size;
+coordinates are zero-based pixels from the top left. `status` also includes the
+pointer, active window, applications and recording state. `launch` accepts an
+`app` (`browser`, `files`, `editor`, `terminal`, `images`, `pdf`) or HTTP(S)
+`url`. `windows` accepts `action: list`, `focus` with `id`, `move` with `id`,
+`x`, `y`, or `resize` with `id`, `width`, `height`. Window managers may adjust
+requests. Inspect the result, not just whether a command was sent.
+
+`screenshot` defaults to an internal PNG. `region` takes `x`, `y`, `width`,
+`height`; `zoom` multiplies its pixels 1–4 times, up to 2,304,000 output pixels.
+`showCursor` includes the native cursor. `save: true` creates a PNG in the
+launch workspace; `savePath` implies save. Exports must be new workspace-relative
+files, without parent traversal or symlinks. `share: true` attaches this image
+to the conversation, independent of saving it. The controller merely requests
+sharing; only the trusted daemon binding can mark a valid result for publication.
+The next generation waits for journal persistence. A shared image is not a
+public URL. See [viewer protocol](daemon-protocol.md#desktop-viewer).
+
+`move`, `click`, `drag`, `scroll`, `key` and `type` retain their existing fields.
+`type` accepts up to 65,536 UTF-8 bytes. Complex input uses a temporary native
+paste and restores the previous plain text. Rich formats are not retained;
+an unreadable selection is not replaced. `clipboard` supports `set` with text,
+`copy`, `paste` and `clear`, never a readback. Terminal copy/paste uses Ctrl+Shift.
+Paste does not inject Return, but applications may execute embedded newlines.
+Never put credentials on this desktop, on screen or in tool arguments.
+
+Optional `screenshot` and `waitForStableScreen` apply to single inputs or once
+after `actions`, for example:
+
+```json
+{"actions":[{"key":"Ctrl+t"},{"type":"https://example.org"},{"key":"Return"}],"waitForStableScreen":true,"screenshot":true}
+```
+
+Up to 32 ordered inputs, with one-based `steps` and `failedStep` on input
+failure. Other inputs use a nested object, e.g. `{"move":{"x":20,"y":30}}`.
+`wait` takes `condition: change` or `stable`, `stableMs` (default 400) and
+`timeoutMs` (default 5000, maximum 30000). Visual changes compare sampled root
+pixels, excluding the cursor. Neither injection nor a screen change proves
+application success. A cancellation or failed step never replays input.
+
+`record` requires explicit `action: start` with `format: gif` or `mp4`, then
+`stop` with a matching workspace `savePath`, or `cancel`. FFmpeg records only
+the display, without audio, until cancelled, stopped or the desktop closes.
+Stopping returns a relative Markdown link for intentional sharing. Unlike PNG
+attachments the recording is a workspace file, not embedded in chat history.
+
+Only `status`, `wait` and private `screenshot` are eligible in Sane. Export
+and share require separate mutating grants. Normal MCP permissions and the local
+snapshot hook apply; desktop state and external effects are not undoable. The
+private stdio response limit is 8 MiB for base64 PNGs (5 MiB decoded); configured
+servers retain their 4 MiB limit. With the guest runtime installed, run CTest
+with `-R 'DesktopTest|^desktop-'` for the controller, local Firefox page,
+recording decode and real daemon/loopback-provider integration checks.
 
 ## Ownership and lifecycle contracts
 
