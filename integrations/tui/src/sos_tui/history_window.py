@@ -1,10 +1,12 @@
 """One history window and its in-flight transfers, independent of Textual."""
 
 import asyncio
+import base64
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from .history_transfer import HistoryTransfer
+from .images import snapshot
 
 
 class HistoryWindow:
@@ -61,6 +63,8 @@ class HistoryWindow:
             return True  # Evicted page, reset, or cancelled activity request.
         if event["type"] == "request.failed":
             future.set_exception(ValueError(event["error"]))
+        elif event["type"] == "desktop.image":
+            future.set_result(event)
         elif event["type"] == "session.attach_started":
             if request_id in self.transfers or event["sessionId"] != self.session_id:
                 raise ValueError("Unexpected history transfer")
@@ -98,6 +102,20 @@ class HistoryWindow:
         finally:
             if generation == self.generation:
                 self.loading = False
+
+    async def desktop_image(self, send: Callable[[dict], Awaitable[None]], image_id: str) -> bytes:
+        generation = self.generation
+        result = await self.request(send, type="desktop.image", id=image_id)
+        if generation != self.generation:
+            raise asyncio.CancelledError
+        image = result.get("image")
+        if (result.get("sessionId", self.session_id) != self.session_id or not isinstance(image, dict)
+                or image.get("id") != image_id or image.get("mime") != "image/png" or not isinstance(image.get("data"), str)):
+            raise ValueError("Invalid screenshot response")
+        png = snapshot(base64.b64decode(image["data"], validate=True), "screenshot.png", "desktop")
+        if png.mime != "image/png" or (png.width, png.height) != (image.get("width"), image.get("height")):
+            raise ValueError("Invalid screenshot data")
+        return png.pixels
 
     async def activities(self, send: Callable[[dict], Awaitable[None]], group_id: str) -> dict:
         # Live drawers may not have appeared in a window snapshot yet. Their

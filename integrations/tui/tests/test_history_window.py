@@ -1,14 +1,17 @@
 """Window eviction, lazy activities, and bidirectional page replacement."""
 
 import asyncio
+import base64
 import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
+from urllib.parse import unquote, urlparse
 
 from textual.app import App
 from textual import events
 from sos_tui.history_window import HistoryWindow
-from sos_tui.history_viewport import HistoryActivity, HistoryViewport
+from sos_tui.history_viewport import DesktopImageLink, HistoryActivity, HistoryViewport
 from sos_tui.tool_view import ToolView
 from sos_tui.user_message import UserMessage
 from sos_tui.app import SosApp
@@ -17,6 +20,10 @@ from sos_tui.response_markdown import ResponseMarkdown
 from sos_tui.history_viewport import HistoryCompaction
 from sos_tui.history_loading_bar import HistoryLoadingBar
 from sos_tui.config import QUOTE_BACKGROUND_COLOR, MISC_MD
+
+
+SCREENSHOT = {"id": "shot-1", "mime": "image/png", "width": 1, "height": 1,
+              "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII="}
 
 
 def page(start=0, count=50, older=False, newer=False):
@@ -46,6 +53,16 @@ def respond(window, request, result, purpose="page", group_id="", activity_index
 
 
 class HistoryWindowTest(unittest.IsolatedAsyncioTestCase):
+    async def test_desktop_image_rejects_mismatched_or_invalid_response(self):
+        window = HistoryWindow()
+        window.install(page())
+        for change in ({"id": "other"}, {"mime": "text/html"}, {"data": "bad"}, {"width": 100}):
+            async def send(request):
+                window.accept(dict(request, image={**SCREENSHOT, **change}))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                await window.desktop_image(send, "shot-1")
+            self.assertFalse(window.pending)
+
     async def test_purge_drops_preloaded_and_requested_payloads_without_losing_window(self):
         window = HistoryWindow()
         initial = page()
@@ -482,6 +499,58 @@ class HistoryViewportTest(unittest.IsolatedAsyncioTestCase):
 
 
 class HistoryAppTest(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_screenshot_opens_only_on_click_live_and_from_collapsed_history(self):
+        app = SosApp()
+        sent = []
+
+        async def send(request):
+            sent.append(request)
+            app.handle_event({"type": "desktop.image", "requestId": request["requestId"], "image": SCREENSHOT})
+
+        with patch.object(app, "listen"), patch.object(app.client, "send", send), \
+             patch("webbrowser.open", return_value=True) as launch, patch("sos_tui.local_viewer.Timer") as timer:
+            async with app.run_test(size=(80, 24)) as pilot:
+                app.connected = True
+                app.session_id = app.history_window.session_id = "s"
+                viewport = app.query_one(HistoryViewport)
+                app.display_message({"id": "u", "role": "user", "content": [{"type": "text", "text": "Check"}]})
+                await pilot.pause()
+                for call, metadata in [("share", {"desktop_image": "shot-1"}), ("stop", {})]:
+                    app.display_message({"id": call, "role": "assistant", "content": [
+                        {"type": "tool_call", "toolName": "desktop", "callId": call, "arguments": {"action": call}}]})
+                    app.display_message({"id": f"{call}-result", "role": "tool", "content": [
+                        {"type": "tool_result", "callId": call, "metadata": metadata, "output": "ok", "isError": False}]})
+                await pilot.pause()  # Let the live tool widgets mount before the next-send purge.
+                for restored in (False, True):
+                    if restored:
+                        result = page(count=1)
+                        result["messages"].append(dict(group(), desktopImages=["shot-1"]))
+                        await viewport.replace(result)
+                    await viewport.purge_activities()
+                    await pilot.pause()
+                    self.assertFalse(viewport.query_one(HistoryActivity).toggle.expanded)
+                    self.assertEqual(sent, [])
+                    launch.assert_not_called()
+                    link = viewport.query_one(DesktopImageLink)
+                    await pilot.click(link)
+                    for worker in list(app.workers):
+                        if worker.node is link:
+                            await asyncio.wait_for(worker.wait(), 3)
+                    self.assertEqual(len(sent), 1)
+                    request = sent.pop()
+                    self.assertEqual(request, {"type": "desktop.image", "sessionId": "s", "id": "shot-1",
+                                               "requestId": request["requestId"]})
+                    launch.assert_called_once()
+                    uri = urlparse(launch.call_args.args[0])
+                    self.assertEqual(uri.scheme, "file")
+                    path = Path(unquote(uri.path))
+                    self.assertEqual(path.suffix, ".png")
+                    self.assertEqual(path.read_bytes(), base64.b64decode(SCREENSHOT["data"]))
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                    timer.call_args.args[1]()
+                    self.assertFalse(path.exists())
+                    launch.reset_mock()
+
     async def test_history_clicks_do_not_focus_or_restyle_the_viewport(self):
         app = SosApp()
         with patch.object(app, "listen"):

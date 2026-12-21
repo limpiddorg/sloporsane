@@ -112,6 +112,8 @@ bool PermissionManager::forbidden(const ToolPermissionRequest& request) const {
 }
 
 void PermissionManager::requireAllowed(const ToolPermissionRequest& request) const {
+    if (!request.subsession.empty() && request.permission == "mcp" && request.metadata.value("desktop_share", false))
+        throw std::runtime_error("Subsessions cannot publish desktop screenshots to the parent conversation");
     if (forbidden(request)) throw std::runtime_error(std::string(
         implementationPhase == ImplementationPhase::REVIEW ? "Forbidden in read-only review: " : "Forbidden in Sane mode: ") + request.toolName);
 }

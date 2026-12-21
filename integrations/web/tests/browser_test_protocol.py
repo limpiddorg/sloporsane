@@ -1875,6 +1875,150 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((auto['sessionId'], auto['pace']), (branch['id'], 'everything'))
         self.assertFalse(any(item['type'] == 'implementation.start' for item in self.requests))
 
+    async def test_shared_desktop_image_live_and_collapsed_history(self):
+        page = self.page
+        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        image = dict(id='shared', mime='image/png', data=data, width=300, height=150)
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='call', role='assistant', content=[dict(type='tool_call', toolName='desktop', callId='share')]),
+            dict(id='result', role='tool', images=[dict(id='shared')], content=[
+                dict(type='tool_result', callId='share', metadata={'desktop_image': 'shared'}),
+                dict(type='tool_result', callId='bad', isError=True, metadata={'desktop_image': 'failed'})]),
+            dict(id='ordinary', role='tool', images=[dict(id='private')], content=[
+                dict(type='tool_result', callId='inspect', metadata={'mcp_server': 'desktop', 'mcp_tool': 'screenshot'})]),
+        ]))
+        preview = page.get_by_role('button', name='Open shared desktop screenshot')
+        for stage in ('live', 'history'):
+            if stage == 'history':
+                self.history_records = [dict(id='saved', role='activity', content=[], count=2, desktopImages=['shared', '', False, 'shared'])]
+                await self.emit(dict(type='execution.completed'))
+            request = await self.next_request('desktop.image')
+            self.assertEqual((request['sessionId'], request['id']), (self.session['id'], 'shared'))
+            await expect(page.locator('.message-images')).to_have_count(0)
+            if stage == 'history':
+                await self.emit(dict(request, sessionId='different-session', image=image))
+                await expect(page.get_by_text('Shared screenshot unavailable.')).to_be_visible()
+                await expect(page.get_by_role('link', name='Open PNG')).to_have_count(0)
+                await page.get_by_role('button', name='Retry', exact=True).click()
+                request = await self.next_request('desktop.image')
+                await page.evaluate('''() => {
+                    const decode = HTMLImageElement.prototype.decode;
+                    HTMLImageElement.prototype.decode = async () => {
+                        HTMLImageElement.prototype.decode = decode;
+                        throw new Error('Preview unavailable');
+                    };
+                }''')
+                await self.emit(dict(request, image=image))
+                async with page.expect_download() as downloaded:
+                    await page.get_by_role('link', name='Open PNG').click()
+                png = await downloaded.value
+                self.assertEqual((await png.path()).read_bytes(), base64.b64decode(data))
+                await page.get_by_role('button', name='Retry', exact=True).click()
+                request = await self.next_request('desktop.image')
+            await self.emit(dict(request, image=image))
+            await expect(preview.locator('img')).to_have_js_property('naturalWidth', 300)
+            await preview.click()
+            viewer = page.get_by_role('dialog', name='Image viewer')
+            await expect(viewer.locator('img')).to_have_attribute('src', f'data:image/png;base64,{data}')
+            await page.keyboard.press('Escape')
+            await expect(viewer).to_have_count(0)
+        self.assertFalse(any(item['type'] in ('desktop.view', 'session.activities', 'session.activity_detail', 'workspace.image')
+                             for item in self.requests))
+
+    async def test_live_desktop_is_opt_in_scaled_and_does_not_replay_input(self):
+        page = self.page
+        self.session = dict(self.session, id='d' * 32, mode='slop')
+        await self.emit(dict(type='session.created', session=self.session))
+        await self.observe_browser_socket()
+        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        self.assertFalse(any(item['type'] == 'desktop.view' for item in self.requests))
+        await page.get_by_role('button', name='Add to conversation').click()
+        await page.get_by_text('View desktop', exact=True).click()
+        viewer = page.get_by_role('dialog', name='Live desktop')
+        screen = viewer.get_by_role('img')
+
+        async def receive(action, control=None):
+            request = await self.next_request('desktop.view')
+            while action != 'frame' and request['action'] == 'frame':
+                request = await self.next_request('desktop.view')
+            self.assertEqual((request['sessionId'], request['action']), (self.session['id'], action))
+            if control:
+                await self.emit(dict(type='desktop.view', requestId=request['requestId'], active=True,
+                                     control=control, width=600, height=300, data=data, recording=True))
+            return request
+
+        await receive('frame', 'agent')
+        await expect(viewer.get_by_text('Recording')).to_be_visible()
+        await screen.click()
+        await viewer.get_by_role('button', name='Pause and take control').click()
+        await receive('take', 'mine')
+        await expect(viewer.get_by_role('button', name='Return control')).to_be_visible()
+        await screen.click(position={'x': 75, 'y': 75})
+        click = await receive('input', 'mine')
+        self.assertEqual((click['tool'], click['arguments']), ('click', dict(x=150, y=150, button=1, count=1)))
+        await expect(viewer.get_by_role('button', name='Return control')).to_be_enabled()
+        box = await screen.bounding_box()
+        await page.mouse.move(box['x'] + 10, box['y'] + 15)
+        await page.mouse.down()
+        await page.mouse.move(box['x'] + 50, box['y'] + 80)
+        await page.mouse.up()
+        drag = await receive('input', 'mine')
+        self.assertEqual((drag['tool'], drag['arguments']), ('drag', dict(x=20, y=30, toX=100, toY=160)))
+        await expect(viewer.get_by_role('button', name='Return control')).to_be_enabled()
+        await page.mouse.wheel(0, -100)
+        scroll = await receive('input', 'mine')
+        self.assertEqual((scroll['tool'], scroll['arguments']), ('scroll', dict(x=100, y=160, steps=-1)))
+        await viewer.get_by_label('Desktop input').select_option('key')
+        await viewer.get_by_label('Key or chord').fill('Return')
+        await viewer.get_by_role('button', name='Send input').click()
+        key = await receive('input', 'mine')
+        self.assertEqual((key['tool'], key['arguments']), ('key', dict(chord='Return')))
+        await viewer.get_by_label('Desktop input').select_option('type')
+        field = viewer.get_by_label('Desktop text')
+        await field.fill('é' * 32768 + 'x')
+        await expect(viewer.get_by_role('alert')).to_contain_text('65,536 UTF-8 bytes')
+        await expect(viewer.get_by_role('button', name='Send input')).to_be_disabled()
+        await field.fill('é' * 32768)
+        await expect(viewer.get_by_role('button', name='Send input')).to_be_enabled()
+        multiline = 'First line\n' + 'Résumé 漢字' * 80
+        await field.fill(multiline)
+        await viewer.get_by_role('button', name='Send input').click()
+        text = await receive('input')
+        self.assertEqual((text['tool'], text['arguments']), ('type', dict(text=multiline)))
+        await page.evaluate('testSockets[0].close(4000)')
+        await expect(viewer.get_by_text(re.compile('Disconnected'))).to_be_visible()
+        await receive('frame', 'mine')
+        await expect(viewer.get_by_label('Desktop text')).to_have_value('')
+        await viewer.get_by_role('button', name='Return control').click()
+        await receive('release', 'agent')
+        await viewer.get_by_role('button', name='Close desktop viewer').click()
+        await expect(viewer).to_have_count(0)
+        self.assertEqual([r.get('tool') for r in self.requests if r.get('action') == 'input'], ['click', 'drag', 'scroll', 'key', 'type'])
+
+    async def test_desktop_unavailable_retry_and_sane_pause_without_input(self):
+        page = self.page
+        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        await page.get_by_role('button', name='Add to conversation').click()
+        await page.get_by_text('View desktop', exact=True).click()
+        viewer = page.get_by_role('dialog', name='Live desktop')
+        request = await self.next_request('desktop.view')
+        await self.emit(dict(request, active=False))
+        await expect(viewer.get_by_role('alert')).to_contain_text('No active desktop')
+        await viewer.get_by_role('button', name='Retry').click()
+        request = await self.next_request('desktop.view')
+        self.assertEqual(request['action'], 'frame')
+        await self.emit(dict(request, active=True, control='mine', data=data, width=300, height=150))
+        await expect(viewer.get_by_text('Desktop input requires Slop mode.')).to_be_visible()
+        await viewer.get_by_role('img').click()
+        await expect(viewer.get_by_role('textbox')).to_have_count(0)
+        await viewer.get_by_role('button', name='Return control').click()
+        request = await self.next_request('desktop.view')
+        self.assertEqual(request['action'], 'release')
+        await self.send_history('switch', dict(self.session, id='b' * 32), [])
+        await expect(viewer).to_have_count(0)
+        await self.emit(dict(request, active=True, control='agent', data=data, width=300, height=150))
+        await expect(viewer).to_have_count(0)
+
     async def test_explain_changes_is_scoped_to_the_saved_slop_reply_and_stays_collapsed(self):
         page = self.page
         self.history_records = [

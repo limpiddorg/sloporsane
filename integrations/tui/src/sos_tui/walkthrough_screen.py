@@ -4,7 +4,6 @@ from datetime import datetime
 import json
 from pathlib import Path
 import tempfile
-from threading import Timer
 import webbrowser
 
 from rich.text import Text
@@ -14,6 +13,7 @@ from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from .dialog_screen import DialogScreen
+from .local_viewer import open_private_file
 
 
 def viewer_html(document):
@@ -34,23 +34,7 @@ def viewer_html(document):
 
 
 def open_document(document):
-    # A private temporary file on the TUI host, not a server path or a bearer URL.
-    directory = tempfile.TemporaryDirectory(prefix='sos-walkthrough-')
-    opened = False
-    try:
-        path = Path(directory.name) / 'index.html'
-        path.write_text(viewer_html(document), encoding='utf-8')
-        path.chmod(0o600)
-        opened = webbrowser.open(path.as_uri())
-        return opened
-    finally:
-        if opened:
-            # Keep the private directory alive for asynchronous launchers, at most until exit.
-            cleanup = Timer(60, directory.cleanup)
-            cleanup.daemon = True
-            cleanup.start()
-        else:
-            directory.cleanup()
+    return open_private_file('index.html', viewer_html(document).encode('utf-8'))
 
 
 def download_document(document):

@@ -6,6 +6,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -44,6 +45,18 @@ internal data class MessageRow(override val key: String, val text: String, val r
                                override val mode: String = "") : TimelineRow
 internal data class ActivityRow(override val key: String, val summary: Record = emptyRecord, val items: List<Record> = emptyList(),
                                 val imported: Boolean = false, override val mode: String = "") : TimelineRow
+
+// A resumed activity can have both saved references and live results. Never infer sharing from attachments.
+internal fun ActivityRow.desktopImages() = buildSet<String> {
+    fun include(id: JsonElement?) {
+        if (id is JsonPrimitive && id.isString && id.content.isNotBlank()) add(id.content)
+    }
+    (summary["desktopImages"] as? JsonArray)?.forEach { include(it) }
+    for (item in items) {
+        val result = item.obj("result")
+        if (!result.flag("isError")) include(result.obj("metadata")["desktop_image"])
+    }
+}
 
 internal val TimelineRow?.checkpoint get() = this is MessageRow && record["compaction"] is JsonObject
 internal val TimelineRow?.compactionStarted get() = this is MessageRow && key.startsWith("compaction-status-") && text.substringBefore('\n') == "started"
@@ -334,6 +347,27 @@ private fun MessageAuthor(name: String, mode: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         ModeGlyph(mode)
         Muted(name)
+    }
+}
+
+@Composable
+internal fun SharedScreenshot(number: Int, enabled: Boolean, load: suspend () -> ImageAsset, open: (ImageAsset) -> Unit) {
+    val image = remember { LoadState<ImageAsset>() }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(enabled) { if (enabled && image.value == null) image.run(load) }
+    val asset = image.value
+    when {
+        asset != null -> Column(Modifier.clickable(role = Role.Button) { open(asset) }.padding(vertical = 8.dp)) {
+            attachmentPreview(asset)?.let { Image(it, null, Modifier.fillMaxWidth().heightIn(max = 280.dp)) }
+            Text("Open screenshot $number", color = Sky, style = MaterialTheme.typography.labelLarge,
+                textDecoration = TextDecoration.Underline, modifier = Modifier.padding(vertical = 8.dp))
+        }
+        !enabled -> Muted("Shared screenshot $number")
+        image.error.isEmpty() -> Progress("Loading shared screenshot…")
+        else -> {
+            Failure("Shared screenshot unavailable.")
+            TextButton(onClick = { scope.launch { image.run(load) } }) { Text("Retry screenshot $number") }
+        }
     }
 }
 

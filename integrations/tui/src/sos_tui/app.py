@@ -1590,7 +1590,8 @@ class SosApp(App[None]):
                     view = ToolView(content["callId"], "tool", {})
                     self.mount_activity(view)
                 view.set_result(content)
-                job = (content.get("metadata") or {}).get("background_job")
+                metadata = content.get("metadata") or {}
+                job = metadata.get("background_job")
                 if isinstance(job, str) and job and isinstance(view, ToolView) and self.running_activity:
                     key = f"background_{job}"
                     command = view.arguments.get("mainCommand")
@@ -1598,10 +1599,14 @@ class SosApp(App[None]):
                     self.running_activity.toggle.set_process_waiting(key, True, view.process_status())
                 item = {"toolName": view.tool if isinstance(view, ToolView) else "read", "callId": content["callId"],
                         "arguments": view.arguments, "result": content}
-                if was_ai_refused(item):
+                refused = was_ai_refused(item)
+                image_id = metadata.get("desktop_image") if not content.get("isError") else None
+                if refused or image_id:
                     drawer = next((parent for parent in view.ancestors if isinstance(parent, TurnActivity)), self.current_activity)
-                    if drawer is not None:
+                    if refused and drawer is not None:
                         drawer.add_refusal(ManualApprovalView(item))
+                    if image_id and isinstance(drawer, HistoryActivity):
+                        drawer.add_desktop_image(image_id)
 
     def mount_activity(self, widget: Widget, kind: str = "tools") -> None:
         self.ensure_activity().add_activity(widget, kind)

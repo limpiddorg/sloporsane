@@ -135,6 +135,7 @@ internal fun DiscussionScreen(
             workspaceFileViewer(controller, state.sessionId)
         }
     } else null
+    val openScreenshot = key(state.endpoint, state.sessionId) { desktopImageViewer() }
     val waiting = subsessions[projected.lastOrNull()?.key]?.summary?.flag("running") == true
     val rows = remember(projected, generating, outgoing, state.mode, waiting) {
         if (outgoing == null && (!generating || waiting || projected.lastOrNull() is ActivityRow)) return@remember projected
@@ -325,6 +326,13 @@ internal fun DiscussionScreen(
                             }
                             ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
                                 details = controller::activity, turnStart = turnStart)
+                            val screenshots = remember(row) { row.desktopImages() }
+                            screenshots.forEachIndexed { number, id ->
+                                key(state.endpoint, state.sessionId, id) {
+                                    SharedScreenshot(number + 1, state.sessionReady && !state.restoring && state.sessionId.isNotBlank(),
+                                        load = { controller.desktopImage(state.sessionId, id) }, open = openScreenshot)
+                                }
+                            }
                             if (index == rows.lastIndex && generating) ShellProgress(state.liveShells, row.mode)
                         }
                     }

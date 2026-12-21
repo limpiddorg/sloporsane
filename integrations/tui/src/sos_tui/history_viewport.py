@@ -3,15 +3,17 @@
 from collections.abc import Awaitable, Callable
 import asyncio
 from typing import Any
+import webbrowser
 
 from rich.text import Text
 from textual import events, work
 from .stable_scroll import StableScroll, ScrollExtent
 from textual.message import Message
 from textual.widget import AwaitMount, Widget
-from textual.widgets import Collapsible, Static
+from textual.widgets import Collapsible, Link, Static
 
 from .history_window import HistoryWindow
+from .local_viewer import open_private_file
 from .subsessions import SubsessionDrawer
 from .chat_collapsible import ChatCollapsible
 from .history_layout import HistoryLayout
@@ -39,6 +41,26 @@ def turn_outcome_widget(record: dict[str, Any]) -> Static:
     return Static(text, classes="chat-message generation-error")
 
 
+class DesktopImageLink(Link):
+    DEFAULT_CSS = "DesktopImageLink { margin: 0 1 0 5; }"
+
+    def __init__(self, image_id: str, number: int) -> None:
+        super().__init__(f"Open screenshot {number}", tooltip="Open the shared PNG in your browser")
+        self.image_id = image_id
+
+    @work(exclusive=True)
+    async def action_open_link(self) -> None:
+        viewport = next((parent for parent in self.ancestors if isinstance(parent, HistoryViewport)), None)
+        if viewport is None or not viewport.window.session_id:
+            return
+        try:
+            png = await viewport.window.desktop_image(viewport.send, self.image_id)
+            if self.is_attached and not await asyncio.to_thread(open_private_file, "screenshot.png", png):
+                self.notify("No browser available. Open this screenshot on web or mobile.", severity="warning")
+        except (OSError, ValueError, webbrowser.Error) as error:
+            self.notify(str(error), title="Could not open screenshot", severity="error", markup=False)
+
+
 class HistoryActivity(TurnActivity):
     class Requested(Message):
         def __init__(self, drawer: "HistoryActivity") -> None:
@@ -48,6 +70,9 @@ class HistoryActivity(TurnActivity):
     def __init__(self, record: dict[str, Any]) -> None:
         super().__init__()
         self.group_id = record["id"]
+        self.desktop_images: dict[str, DesktopImageLink] = {}
+        for image_id in record.get("desktopImages", []):
+            self.add_desktop_image(image_id)
         self.built = False
         self.loading = False
         self.toggle.is_terminal = record.get("terminal", True)
@@ -64,6 +89,18 @@ class HistoryActivity(TurnActivity):
         if not self.toggle.is_terminal and record.get("duration_ms") is not None:
             self.toggle.duration_ms = record["duration_ms"]
             self.toggle.update_elapsed()
+
+    def compose(self):
+        yield from super().compose()
+        yield from self.desktop_images.values()
+
+    def add_desktop_image(self, image_id: str) -> None:
+        if not isinstance(image_id, str) or not image_id or image_id in self.desktop_images:
+            return
+        link = DesktopImageLink(image_id, len(self.desktop_images) + 1)
+        self.desktop_images[image_id] = link
+        if self.is_mounted:
+            self.mount(link)
 
     @classmethod
     def live(cls, group_id: str = "") -> "HistoryActivity":

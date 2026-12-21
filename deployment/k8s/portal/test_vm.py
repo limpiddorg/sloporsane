@@ -64,6 +64,10 @@ class VMWorkerTest(unittest.TestCase):
         cloud = json.loads(secret['userdata'].split('\n', 1)[1])
         self.assertIn(cloud['ssh_keys']['ed25519_public'], secret['known_hosts'])
         self.assertIn('docker.io', cloud['packages'])
+        installer = Path(__file__).with_name('install-desktop.sh').read_text()
+        self.assertEqual(cloud['runcmd'][-2:], [['bash', '-c', installer], ['touch', '/var/lib/sos-guest-ready']])
+        self.assertIn('signed-by=/etc/apt/keyrings/mozilla.asc', installer)
+        self.assertIn('firefox/mozilla', installer)
         pod = self.apps.create_namespaced_deployment.call_args.args[1]['spec']['template']['spec']
         self.assertFalse(pod['automountServiceAccountToken'])
         self.assertNotIn('persistentVolumeClaim', str(pod))

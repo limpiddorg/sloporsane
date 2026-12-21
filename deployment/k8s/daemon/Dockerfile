@@ -1,7 +1,7 @@
 FROM ubuntu:24.04 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates cmake g++-14 libcurl4-openssl-dev libpsl-dev libssl-dev libxml2-dev ninja-build \
-    pkg-config libpng-dev libxcb-xtest0-dev libxkbcommon-dev \
+    pkg-config libpng-dev libxcb-xtest0-dev libxcb-xfixes0-dev libxkbcommon-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt ./

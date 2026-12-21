@@ -33,6 +33,14 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.walkthrough = {json.at("action").get<std::string>(), json.value("scope", ""), json.value("base", ""),
             json.value("id", std::int64_t{}), json.value("version", std::int64_t{}), json.value("query", ""),
             json.value("offset", std::int64_t{}), json.value("confirmation", ""), json.value("end", ""), json.value("after", "")};
+    } else if (request.type == "desktop.image" || request.type == "desktop.view") {
+        json.at("sessionId").get_to(request.sessionId);
+        if (request.type == "desktop.image") json.at("id").get_to(request.desktopImage);
+        else {
+            json.at("action").get_to(request.desktopAction);
+            request.desktopTool = json.value("tool", "");
+            request.desktopArguments = json.value("arguments", nlohmann::json::object());
+        }
     } else if (request.type == "workspace.file") {
         json.at("sessionId").get_to(request.sessionId);
         json.at("path").get_to(request.repositoryPath);

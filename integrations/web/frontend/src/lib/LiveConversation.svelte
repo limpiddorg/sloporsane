@@ -3,6 +3,7 @@
   import Button from './Button.svelte';
   import SafeContent from './SafeContent.svelte';
   import ChangeExplanation from './ChangeExplanation.svelte';
+  import DesktopImage from './DesktopImage.svelte';
   import LiveActivity from './LiveActivity.svelte';
   import Subsessions from './Subsessions.svelte';
   import { subsessionDrawers } from './subsessionDrawers';
@@ -51,6 +52,11 @@
   const runSession = $derived(sessionId === flowWork?.run.sessionId);
   const clockStart = $derived(generating ? startedAt || Date.now() : 0);
   const workspace = $derived(onpreview && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
+  function sharedImages(sources: ActivitySource[]) {
+    const ids = sources.flatMap(({ record }) => record.role === 'activity' ? (Array.isArray(record.desktopImages) ? record.desktopImages : []) :
+      record.content.filter(part => part.type === 'tool_result' && !part.isError).map(part => part.metadata?.desktop_image));
+    return new Set(ids.filter((id): id is string => typeof id === 'string' && !!id.trim()));
+  }
   function invokedPrefix(text: string, names: string[] = []) {
     let end = 0;
     for (const name of names) {
@@ -233,6 +239,9 @@
           {/if}
           <LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt} {...expansion} />
         {/if}
+        {#each sharedImages(row.sources) as id (id)}
+          <DesktopImage {id} {sessionId} {connection} />
+        {/each}
         {#if !runSession && record.model_call && !row.bundled && record.role !== 'activity'}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}
           <Disclosure class={turn.updated ? 'live-objective updated' : 'live-objective'} title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>

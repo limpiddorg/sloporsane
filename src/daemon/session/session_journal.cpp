@@ -295,6 +295,17 @@ Image SessionJournal::readImage(const std::string& id) const {
     return Json::parse(body).get<Image>();
 }
 
+Image SessionJournal::readDesktopImage(const std::string& id) const {
+    // Pixels are deduplicated. Only a share in the active journal grants access,
+    // not the origin of the first copy or an image retained for redo.
+    Statement shared(db, "SELECT 1 FROM messages m, json_each(m.summary,'$.content') part "
+        "WHERE m.role=? AND json_extract(part.value,'$.metadata.desktop_image')=? LIMIT 1");
+    shared.bind(1, static_cast<std::int64_t>(MessageRole::TOOL));
+    shared.bind(2, id);
+    if (!shared.step()) throw std::invalid_argument("Desktop image was not shared in this session");
+    return readImage(id);
+}
+
 bool SessionJournal::hasImages() const {
     Statement statement(db, "SELECT 1 FROM messages WHERE json_array_length(summary,'$.images')>0 LIMIT 1");
     return statement.step();
@@ -321,12 +332,12 @@ void SessionJournal::insert(const std::vector<Message>& messages, std::uint64_t 
         insert.bind(1, static_cast<std::int64_t>(first++));
         insert.bind(2, message.id);
         insert.bind(3, static_cast<std::int64_t>(message.role));
-        insert.bind(4, Json(summarize(message)).dump());
+        insert.bind(4, Json(summarize(stored)).dump());
         insert.bind(5, Json(stored).dump());
         insert.bind(6, static_cast<std::int64_t>(time));
         insert.step();
         recoveryIndex.append(message, first - 1);
-        displayIndex.append(message, first - 1);
+        displayIndex.append(stored, first - 1);
     }
 }
 
@@ -538,6 +549,7 @@ Message SessionJournal::summarize(const Message& message) {
             result.content.push_back(std::move(value));
         } else if (const auto* tool = std::get_if<ToolResultContent>(&part)) {
             ToolResultContent value{tool->callId, "", tool->isError};
+            if (const auto image = SessionHistoryView::desktopImage(message, *tool)) value.metadata["desktop_image"] = *image;
             if (tool->metadata.contains("approved_action")) {
                 const auto& replay = tool->metadata.at("approved_action");
                 value.metadata["approved_action"] = {{"id", replay.at("id")}, {"tool", replay.at("tool")}};

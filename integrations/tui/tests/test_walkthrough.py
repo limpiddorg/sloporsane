@@ -134,7 +134,7 @@ class WalkthroughTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('2026-', self.screen.choices[1][0])
         await self.pilot.press('down', 'enter')
         self.assertEqual((self.sent['action'], self.sent['id'], self.sent['version']), ('open', 42, 1))
-        with patch('webbrowser.open', return_value=True) as launch, patch('sos_tui.walkthrough_screen.Timer') as timer:
+        with patch('webbrowser.open', return_value=True) as launch, patch('sos_tui.local_viewer.Timer') as timer:
             self.reply(document={'id': 42, 'version': 1, 'content': {'title': 'Feature'}})
             await self.pilot.pause()
             launch.assert_called_once()

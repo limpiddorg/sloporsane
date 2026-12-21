@@ -9,9 +9,10 @@
   import ResizablePanel from './ui/ResizablePanel.svelte';
   import { modal } from './ui/overlays';
 
-  let { connection, path, sessionId, fileKey, compact, width = $bindable(), onclose }: {
-    connection: DaemonConnection; path: string; sessionId: string; fileKey: string;
+  let { connection, path, sessionId, fileKey, screenshot, compact, width = $bindable(), onclose }: {
+    connection: DaemonConnection; path: string; sessionId: string;
     compact: boolean; width?: number; onclose: () => void;
+    fileKey?: string; screenshot?: string;
   } = $props();
   const name = $derived(path.split('/').at(-1)!);
   const image = $derived(imagePath.test(path));
@@ -35,6 +36,9 @@
   function openDialog(node: HTMLDialogElement) { node.showModal(); }
   onMount(() => {
     viewport?.focus({ preventScroll: true });
+    // Shared screenshots are journal bytes, never relative workspace files.
+    if (screenshot !== undefined) { source = screenshot; return; }
+    if (!fileKey) { error = 'Workspace file access unavailable.'; return; }
     const type = image ? 'workspace.image' : 'workspace.preview';
     void connection.request(type, { sessionId, fileKey, path }).then(result => {
       const allowed = image ? /^image\/(png|jpeg|gif|webp|avif|svg\+xml)$/ : /^(application\/pdf|text\/(plain|markdown|html))$/;

@@ -454,7 +454,8 @@ export class DaemonConnection {
       event.state = JSON.parse(parts.join(''));
     }
     // Never publish private previews or explanations to chat subscribers, even after a timeout.
-    if (type === 'workspace.image' || type === 'workspace.preview' || type === 'changes.explained') {
+    if (type === 'workspace.image' || type === 'workspace.preview' || type === 'changes.explained' ||
+        type === 'desktop.image' || type === 'desktop.view') {
       const request = type === 'changes.explained' ? 'changes.explain' : type;
       if (this.pending.get(event.requestId)?.type === request) this.settle(event);
       return;
@@ -679,7 +680,8 @@ export class DaemonConnection {
     }
     else if (type === 'implementation.history') this.state.versions = event.implementations ?? [];
     else if (type === 'request.failed') {
-      if (['implementation.diff', 'implementation.version', 'workspace.image', 'workspace.preview', 'changes.explain'].includes(this.pending.get(event.requestId)?.type ?? '')) {
+      if (['implementation.diff', 'implementation.version', 'workspace.image', 'workspace.preview', 'changes.explain',
+           'desktop.image', 'desktop.view'].includes(this.pending.get(event.requestId)?.type ?? '')) {
         this.settle(event); return;
       }
       this.state.error = event.error || 'Request failed.';

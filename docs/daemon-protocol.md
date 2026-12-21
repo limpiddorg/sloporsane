@@ -100,6 +100,31 @@ file in the current workspace, not a snapshot. Absolute paths, parent components
 symlinks, frozen views and Implement branches are rejected. The web bridge issues
 these requests only for file navigations and does not forward chunks into chat.
 
+### Desktop viewer
+
+These request/reply pairs require `requestId` and the currently attached
+`sessionId`. Responses use the same type and identifiers, sent only to the
+requesting peer. There is no background subscription, public endpoint or replay.
+
+- `desktop.image` takes an `id` from a successful tool result's
+  `metadata.desktop_image` or an Activity's `desktopImages` list. Returns
+  `image` with `id`, `mime: image/png`, `width`, `height` and base64 `data`.
+  The daemon verifies explicit sharing in the active journal before loading
+  pixels. Stopping the desktop does not remove shared images. An unshared tool
+  result, another session, an undone share or a fork does not grant access.
+- `desktop.view` with `action: frame` samples the live desktop including the
+  cursor. Responses include `active` and, when true, `width`, `height`, base64
+  PNG `data`, `recording`, optional recent `click` and `control` (`agent`,
+  `mine`, `other`, `paused`). Web polls while the user has opened the viewer.
+- `take` interrupts pending batches/waits and waits for in-flight input before
+  granting exclusive control. Only that peer may `release` to the agent or send
+  `input` with a `tool` (`move`, `click`, `drag`, `scroll`, `key`, `type`) and
+  its MCP `arguments` in Slop. Coordinates refer to the unscaled root. Closing
+  the viewer never implies release. A disconnected owner's desktop stays paused
+  until another explicit take and release. A new desktop starts agent-owned.
+
+### Workspace controls
+
 Workspace controls and `/worktree` use these additive protocol-7 requests:
 
 - `workspace.info` returns the conversation or launch `workspace` and, in Git,

@@ -102,8 +102,9 @@ Before installing in the VM namespace:
    and `chown 107:107 /mnt/base/disk.img` on the mounted source volume. Unmount
    it before use. Never boot or customize that disk with user data. Set
    `storage.size` to the source PVC size and use the same storage class.
-3. Allow public Ubuntu package mirrors (including Universe) and DNS from the
-   guest. Keep the LAN, node addresses, API and metadata endpoints blocked.
+3. Allow public Ubuntu package mirrors (including Universe), HTTPS to
+   `packages.mozilla.org` and DNS from the guest. Keep the LAN, node addresses,
+   API and metadata endpoints blocked.
    Verify CNI enforcement for KubeVirt masquerade networking. The VM's only
    forwarded port is private SSH from relay pods and, when Terminal is enabled,
    the portal. Do not expose it via ingress.
@@ -167,24 +168,43 @@ integration key and rejection on a new connection after revocation propagates.
 
 ### Agent desktops
 
-New guests install Xvnc and XFCE without a display manager. The worker image
-delivers `sos-desktop-mcp` and `sos-desktop.sh` alongside `sosd`. No graphical
-session, MCP connection or VNC port starts at login. For an **existing** Ubuntu
-24.04 guest, install the runtime once before starting the updated daemon:
+Cloud-init installs Xvnc, XFCE, the applications and capture tools in **new
+guests**, not in the relay container. The worker delivers `sos-desktop-mcp` and
+`sos-desktop.sh` alongside `sosd`. No display manager, desktop session, MCP
+connection or VNC port starts at login. The X server uses local cookie
+authentication, no TCP or RFB listener and no VNC input.
+
+The [guest installer](portal/install-desktop.sh) checks the SHA-256 of Mozilla's
+APT key, scopes it to Mozilla's signed repository and pins native Firefox rather
+than Ubuntu's Snap transition package. If installation fails, cloud-init does
+not mark the guest ready. Inspect `/var/log/cloud-init-output.log`; on a key
+rotation verify the replacement independently before updating the checksum.
+Maintain guest packages, including Firefox, separately from SOS upgrades.
+
+An **existing** Ubuntu 24.04 VM does not rerun cloud-init on a daemon upgrade.
+From a trusted checkout of the matching release inside that guest, run once:
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y --no-install-recommends tigervnc-standalone-server xauth dbus-x11 \
-  xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-terminal fonts-dejavu-core \
-  libxcb-xtest0 libxkbcommon0 libpng16-16t64
+sudo bash deployment/k8s/portal/install-desktop.sh
 ```
 
+Run `bash deployment/k8s/daemon/smoke-desktop.sh` as the non-root guest user
+from that checkout to test a real display, launchers, default handlers and
+keyboard input to a local page in Firefox. No external website or model is
+required. The test uses a disposable workspace under `build-ai/`.
+
 With a vision-capable model in Slop, ask the agent to start its desktop, inspect
-the screen, test a GUI application, then stop the desktop. The terminal starts in
-the current workspace. Install any application under test separately. The desktop
-shares the VM user's home, files, network and privileges; it is **not a sandbox**.
-Keep secrets off screen: captures go to the model and session history. No live
-viewer or human input is exposed. See [desktop MCP lifecycle](../../docs/mcp.md#agent-desktop).
+the screen, test an application and stop. The terminal starts in the workspace.
+The XFCE panel offers the terminal, Thunar, Firefox (HTTP, HTTPS and HTML),
+Mousepad (text), Ristretto (images) and Atril (PDFs). The desktop gets a
+temporary home, XDG directories and Firefox profile. Welcome prompts and data
+submission are disabled without recording consent to terms. Save files you want
+to keep in the workspace before stopping. The desktop retains the VM user's
+filesystem access, network and privileges; it is **not a sandbox**. Keep
+secrets off screen: captures go to the model and session history. Web users can
+open **View desktop** from the composer and take control. No VNC port or public
+viewer URL is exposed. See [desktop MCP lifecycle](../../docs/mcp.md#agent-desktop).
 
 ## Release publishing
 

@@ -1,6 +1,7 @@
 """KubeVirt runs the user's OS. The worker Deployment only bridges its private SSH service."""
 import base64
 import json
+from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -38,10 +39,7 @@ def ssh_identity():
         'runcmd': ['set -e', ['install', '-d', '-o', 'sos', '-g', 'sos', '/data/workspace'],
                    ['usermod', '-aG', 'docker', 'sos'], ['systemctl', 'enable', '--now', 'docker'],
                    ['docker', 'compose', 'version'],
-                   # No display manager or graphical login at boot. Agents start private sessions on demand.
-                   ['env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', 'install', '-y', '--no-install-recommends',
-                    'tigervnc-standalone-server', 'xauth', 'dbus-x11', 'xfce4-session', 'xfwm4', 'xfce4-panel',
-                    'xfdesktop4', 'xfce4-terminal', 'fonts-dejavu-core', 'libxcb-xtest0', 'libxkbcommon0', 'libpng16-16t64'],
+                   ['bash', '-c', Path(__file__).with_name('install-desktop.sh').read_text()],
                    ['touch', '/var/lib/sos-guest-ready']],
     }
     return {'userdata': '#cloud-config\n' + json.dumps(config), 'identity': client,

@@ -241,6 +241,69 @@ TEST_F(SessionJournalTest, ImagesAreDeduplicatedTransactionalAndLoadedOnlyForCon
     EXPECT_FALSE(page.record(0)["images"][0].contains("data"));
 }
 
+TEST_F(SessionJournalTest, DesktopImageAccessRequiresASuccessfulShareInActiveHistory) {
+    auto image = validateImage({"", "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII=", 0, 0, "pixel.png", "clipboard"});
+    auto user = text("original");
+    user.images = {image};
+    image.origin = "desktop";
+    ToolResultContent failed{"failed", "Failed", true};
+    failed.metadata["desktop_image"] = image.id;
+    Message error{"error", MessageRole::TOOL, {failed}};
+    error.images = {image};
+    ToolResultContent share{"share", "Shared"};
+    share.metadata["desktop_image"] = image.id;
+    SessionJournal journal(directory);
+    journal.append({user, error, {"missing-image", MessageRole::TOOL, {share}}}, 1);
+    EXPECT_THROW(journal.readDesktopImage(image.id), std::invalid_argument);
+    EXPECT_EQ(journal.bytesRead(), 0);
+
+    TurnSnapshot turn;
+    turn.start = journal.count();
+    turn = journal.beginTurn(turn);
+    Message shared{"shared", MessageRole::TOOL, {share}};
+    shared.images = {image};
+    turn.messages = {text("request"), shared};
+    journal.append(turn.messages, 2);
+    EXPECT_EQ(journal.readDesktopImage(image.id).data, image.data);
+    turn.undone = true;
+    journal.navigate(turn, {});
+    EXPECT_EQ(journal.readImage(image.id).origin, "clipboard");
+    EXPECT_THROW(journal.readDesktopImage(image.id), std::invalid_argument);
+    turn.undone = false;
+    journal.navigate(turn, {});
+    EXPECT_EQ(SessionJournal(directory).readDesktopImage(image.id).data, image.data);
+}
+
+TEST_F(SessionJournalTest, OnlySharedDesktopImagesAppearInLazyActivityHistory) {
+    const auto hidden = validateImage({"", "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII=", 0, 0, "private.png", "desktop"});
+    const auto shared = validateImage({"", "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"});
+    ToolResultContent share{"share", "Shared"};
+    share.metadata["desktop_image"] = shared.id;
+    std::vector<Message> history{text("user"),
+        {"calls", MessageRole::ASSISTANT, {ToolCallContent{"private", "screenshot"}, ToolCallContent{"share", "screenshot"}}},
+        {"private-result", MessageRole::TOOL, {ToolResultContent{"private", "Captured"}}},
+        {"shared-result", MessageRole::TOOL, {share}}, text("next")};
+    history[2].images = {hidden};
+    history[3].images = {shared};
+    SessionHistoryView view;
+    view.update(history);
+    SessionJournal(directory).append(history, 1);
+    SessionJournal restored(directory);
+    const auto& index = restored.historyIndex();
+    const auto collapsed = index.record(1, false, restored.reader());
+    EXPECT_EQ(collapsed, view.record(history, 1, false));
+    EXPECT_EQ(collapsed.at("desktopImages"), Json::array({shared.id}));
+    EXPECT_FALSE(collapsed.contains("activities"));
+    EXPECT_EQ(restored.summaryRowsRead(), 0);
+    const auto expanded = index.activity("user/activity/0", restored.reader());
+    EXPECT_EQ(expanded, view.activities(history, "user/activity/0"));
+    EXPECT_EQ(expanded.dump().find(hidden.id), std::string::npos);
+    EXPECT_EQ(expanded.at("activities")[1].at("result").at("metadata").at("desktop_image"), shared.id);
+    EXPECT_THROW(restored.readDesktopImage(hidden.id), std::invalid_argument);
+    EXPECT_EQ(restored.bytesRead(), 0);
+    EXPECT_EQ(restored.readDesktopImage(shared.id).data, shared.data);
+}
+
 TEST_F(SessionJournalTest, WithdrawalRestoresMetadataHistoryAndRecoveryWithoutLeavingARedo) {
     SessionInfo previous;
     previous.id = "discussion";

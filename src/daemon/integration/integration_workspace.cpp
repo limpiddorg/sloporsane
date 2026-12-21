@@ -1,4 +1,6 @@
 #include "integration.hpp"
+#include "../desktop/desktop.hpp"
+#include "../mcp/connections.hpp"
 #include "../session/agent_worktree.hpp"
 #include "../snapshots/git_snapshot.hpp"
 #include "../transport/await_future.hpp"
@@ -45,6 +47,43 @@ nlohmann::json readWorkspaceChunk(const std::filesystem::path& root, const std::
     encoded.resize(EVP_EncodeBlock(reinterpret_cast<unsigned char*>(encoded.data()), bytes.data(), bytes.size()));
     return {{"size", size}, {"data", std::move(encoded)}, {"device", status.st_dev}, {"inode", status.st_ino}, {"mtime", status.st_mtime}};
 }
+}
+
+asio::awaitable<json> Integration::desktopRequest(const IntegrationRequest& request) {
+    if (!session || !peer || session->getInfo().id != request.sessionId)
+        throw std::invalid_argument("Attach to this conversation first");
+    json result;
+    if (request.type == "desktop.image") {
+        if (request.desktopImage.size() != 68 || !request.desktopImage.starts_with("img_"))
+            throw std::invalid_argument("Invalid desktop image ID");
+        auto job = std::async(std::launch::async, [directory = session->storageDirectory(), id = request.desktopImage] {
+            auto image = SessionJournal(directory).readDesktopImage(id);
+            // The same pixels may also have been attached under a private filename.
+            image.name = "desktop.png";
+            image.origin = "desktop";
+            return image;
+        });
+        co_await awaitFuture(job);
+        result = {{"image", job.get()}};
+    } else {
+        if (session->getInfo().frozen || !pendingWorkspace.empty() || currentWorkspace() != executionPermissionRoot(peer))
+            throw std::invalid_argument("No live desktop in this workspace");
+        if (request.desktopAction == "input" && peer->mode != ExecutionMode::SLOP)
+            throw std::invalid_argument("Switch to Slop to control the live desktop");
+        const auto desktop = mcps ? mcps->desktopFor(session->discussionAgent()) : nullptr;
+        if (!desktop) result = {{"active", false}};
+        else {
+            if (!peer->desktopViewer) peer->desktopViewer = std::make_shared<int>(0);
+            auto job = std::async(std::launch::async, &Desktop::view, desktop, peer->desktopViewer,
+                                  request.desktopAction, request.desktopTool, request.desktopArguments);
+            co_await awaitFuture(job);
+            result = job.get();
+        }
+    }
+    result["sessionId"] = request.sessionId;
+    result["type"] = request.type;
+    result["requestId"] = request.requestId;
+    co_return result;
 }
 
 asio::awaitable<nlohmann::json> Integration::workspaceFile(const IntegrationRequest& request) {

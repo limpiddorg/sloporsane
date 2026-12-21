@@ -39,6 +39,16 @@ add_executable(session-fixture session_fixture.cpp)
 target_link_libraries(session-fixture PRIVATE daemon-sessions)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+if(SOS_BUILD_DESKTOP_MCP)
+    add_test(NAME desktop-session COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/desktop_session.py" $<TARGET_FILE:sosd>)
+    set_tests_properties(desktop-session PROPERTIES TIMEOUT 65)
+    foreach(scenario browser media)
+        add_test(NAME desktop-${scenario} COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/desktop_${scenario}.py" $<TARGET_FILE_DIR:sos-desktop-mcp>)
+        set_tests_properties(desktop-${scenario} PROPERTIES TIMEOUT 120)
+    endforeach()
+endif()
 add_test(NAME daemon-service-transport COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/daemon_service_test.py"
     $<TARGET_FILE:sosd> $<TARGET_FILE:session-fixture>)
 # Start the 30-second lifecycle check while other tests can still fill the workers.

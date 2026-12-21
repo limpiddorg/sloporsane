@@ -8,7 +8,8 @@
 namespace mcp {
 class StdioTransport final : public Transport {
 public:
-    StdioTransport(const Local& local, const std::filesystem::path& workspace, const Credentials& credentials = {});
+    StdioTransport(const Local& local, const std::filesystem::path& workspace, const Credentials& credentials = {},
+                   std::size_t responseLimit = 4 * 1024 * 1024);
     ~StdioTransport() override;
     void send(const nlohmann::json& message, Deadline deadline, core::CancellationCheck cancelled) override;
     nlohmann::json receive(Deadline deadline, core::CancellationCheck cancelled) override;
@@ -22,6 +23,7 @@ private:
     int socket = -1;
     pid_t pid = -1;
     std::string pending;
+    const std::size_t responseLimit;
 };
 }
 
