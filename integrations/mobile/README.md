@@ -51,19 +51,21 @@ Older flows show an input connected to their original starting agents. A loop
 starts a fresh job each time it matches, without a limit. **Pause flow** holds
 new launches. Each active agent shows a gray buoy regardless of the selected
 node or notification settings. Enable **Running** to show it on the flow and
-in the drawer too. A yellow anchor beside it stays until the last unread result
-in that scope is read. Each finished job keeps its green success flag or red
+in the drawer too. Each finished job keeps its green success flag or red
 torn flag for a failure or error, even after its anchor clears.
 
 Under **Notify me**, **Running** shows activity only. **Success** and **Failure**
 mark unread jobs with a yellow anchor and notify Android phones with notifications
-enabled. **Failure** includes execution errors. The agent, flow header, flow list
-and **Flows** menu keep their anchors until their last unread job is read.
-Each unread job also appears above **Jobs** with its flag and anchor. Tap the
-alert or the job under **Input** or its agent to read it and dismiss the alert,
-even if an error left it without a session.
-Select an agent and tap **Clear all notifications** above **Jobs** to mark only
-that agent's currently unread jobs as read.
+enabled. **Failure** includes execution errors. The agent, flow list and **Flows**
+menu keep their anchors until their last unread job is read.
+
+When a flow has unread results, tap **Inbox** (the yellow anchor to the left of
+**Pause flow** or **Resume flow**) to see unread jobs from all its agents.
+Opening the inbox does not mark anything as read. Tap a job here, under **Input**
+or on its agent to read it, even if an error left it without a session.
+**Clear all notifications** marks only this flow's currently unread jobs as read.
+Results that arrive later stay in the inbox. Tap **Back** to return to the
+selected node.
 
 With `flow_triggers`, connect an agent's verdict output, then open the receiving
 node's **When to trigger** settings. Each connected agent contributes one

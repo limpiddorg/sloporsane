@@ -12,6 +12,15 @@ class FlowIndicatorsTest {
     private val failure = running.copy(id = "failed", status = "failure", unread = true)
 
     @Test
+    fun inboxShowsOnlyUnreadResultsAcrossAgentsNewestFirst() {
+        val review = FlowAgent(id = "review")
+        val delivery = flow.copy(stages = listOf(listOf(agent, review)))
+        val error = failure.copy(id = "error", agentId = review.id, status = "error")
+        val jobs = listOf(success, queued, running, failure.copy(unread = false), error, failure.copy(id = "elsewhere", flowId = "other"))
+        assertEquals(listOf(error, success), FlowActivityIndex(FlowState(runs = jobs), delivery).unread)
+    }
+
+    @Test
     fun activityAndUnreadSurvivePauseAndClearIndependently() {
         val jobs = listOf(running, queued, success, failure, success.copy(id = "old", unread = false))
         fun afterReading(vararg ids: String) = flowIndicators(jobs.map { if (it.id in ids) it.copy(unread = false) else it }, listOf(flow))

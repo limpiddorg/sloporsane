@@ -393,16 +393,16 @@ internal class MobileController(
         flowRequest("flow.submit", "flowId" to flowId, "request" to request.trim()) { onSubmitted() }
     fun pauseFlow(flowId: String, paused: Boolean) = flowRequest("flow.pause", "flowId" to flowId, "paused" to paused)
     fun readFlow(runId: String) = flowRequest("flow.read", "runId" to runId)
-    fun clearFlowNotifications(flowId: String, agent: FlowAgent) {
-        if (s.flowBusy || agent.input) return
+    fun clearFlowNotifications(flowId: String) {
+        if (s.flowBusy) return
         // Each read returns a fresh snapshot. Don't include jobs that finish after the tap.
         val ids = s.flowState.runs.asReversed().mapNotNull {
-            if (it.flowId == flowId && it.agentId == agent.id && it.unreadResult) it.id else null
+            if (it.flowId == flowId && it.unreadResult) it.id else null
         }
         if (ids.isEmpty()) return
         flowOperation("flow.read") { source ->
             for (id in ids) {
-                if (s.flowState.runs.none { it.id == id && it.unreadResult }) continue
+                if (s.flowState.runs.none { it.flowId == flowId && it.id == id && it.unreadResult }) continue
                 if (requestFlowState(source, "flow.read", "runId" to id) == null) break
             }
         }
