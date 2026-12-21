@@ -29,7 +29,7 @@ public:
     using WorkspaceHandler = std::function<nlohmann::json(const nlohmann::json&, const std::function<void()>&)>;
     void setWorkspaceHandler(WorkspaceHandler handler);
     struct FlowTask { std::string flowId, inputId, request; };
-    struct FlowCreation { std::string name; bool paused; nlohmann::json inputs, agents; };
+    struct FlowCreation { std::string name; nlohmann::json inputs, agents; };
     using FlowAction = std::variant<std::monostate, FlowCreation, FlowTask>;
     using FlowHandler = std::function<nlohmann::json(FlowAction, const std::function<void()>&)>;
     void setFlowTools(FlowHandler handler, bool canWrite);

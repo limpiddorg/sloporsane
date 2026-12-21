@@ -391,7 +391,6 @@ internal class MobileController(
     }
     fun submitFlow(flowId: String, request: String, onSubmitted: () -> Unit = {}) =
         flowRequest("flow.submit", "flowId" to flowId, "request" to request.trim()) { onSubmitted() }
-    fun pauseFlow(flowId: String, paused: Boolean) = flowRequest("flow.pause", "flowId" to flowId, "paused" to paused)
     fun readFlow(runId: String) = flowRequest("flow.read", "runId" to runId)
     fun clearFlowNotifications(flowId: String) {
         if (s.flowBusy) return

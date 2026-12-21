@@ -636,7 +636,7 @@ class MobileUiTest {
     }
 
     @Test
-    fun savingAndSubmittingActiveOrPausedReturnsToFirstInput() {
+    fun savingAndSubmittingReturnsToFirstInput() {
         val first = FlowAgent(id = "start", name = "Input", input = true)
         val other = first.copy(id = "other", name = "Other")
         val build = FlowAgent(id = "a", name = "Build", instructions = "Build the app.",
@@ -647,22 +647,21 @@ class MobileUiTest {
         val tasks = mutableListOf<Record>()
         val runs = mutableListOf<Record>()
         var revision = 0
-        fun reply(kind: String, paused: Boolean = false) = compose.runOnIdle {
+        fun reply(kind: String) = compose.runOnIdle {
             assertEquals(kind, wire.request.kind)
-            val state = obj("flows" to listOf(flow.copy(paused = paused).payload()), "tasks" to tasks, "runs" to runs, "queues" to emptyList<Record>())
+            val state = obj("flows" to listOf(flow.payload()), "tasks" to tasks, "runs" to runs, "queues" to emptyList<Record>())
             wire.replies.trySend(obj("type" to "flow.state", "requestId" to wire.request.str("requestId"),
                 "flowId" to flow.id, "flowRevision" to ++revision, "state" to state))
         }
-        fun submit(request: String, paused: Boolean) {
+        fun submit(request: String, status: String) {
             flowNode("Other").performClick().assertIsSelected()
             compose.onNodeWithText("Add task").performClick()
             compose.onNode(hasSetTextAction()).performTextInput(request)
             compose.onNode(hasAnyAncestor(isDialog()) and hasText("Add task") and hasClickAction()).performClick()
             val id = (tasks.size + 1).toString()
-            val status = if (paused) "queued" else "running"
             tasks.add(obj("id" to id, "flowId" to flow.id, "request" to request, "status" to status))
             runs.add(obj("id" to "r$id", "flowId" to flow.id, "taskId" to id, "agentId" to build.id, "agentName" to build.name, "status" to status))
-            reply("flow.submit", paused)
+            reply("flow.submit")
             flowNode("Input").assertIsSelected()
             compose.onNodeWithText("Jobs $id").assertIsDisplayed()
             compose.onNodeWithText("#$id $request").assertIsDisplayed()
@@ -683,13 +682,12 @@ class MobileUiTest {
             reply("flow.save")
             flowNode("Input").assertIsSelected()
             compose.onNodeWithText("No tasks yet.").assertIsDisplayed()
-            submit("Build now", paused = false)
+            submit("Build now", "running")
             checkJobs(1, 1)
-            compose.onNodeWithText("Pause flow").performClick()
-            reply("flow.pause", paused = true)
-            submit("Build later", paused = true)
+            compose.onNodeWithText("Pause flow").assertDoesNotExist()
+            compose.onNodeWithText("Resume flow").assertDoesNotExist()
+            submit("Build later", "queued")
             compose.onNodeWithText("Queued").assertIsDisplayed()
-            compose.onNodeWithText("Paused").assertIsDisplayed()
             checkJobs(2, 1)
         } finally {
             compose.runOnIdle { controller.close() }
@@ -1127,7 +1125,7 @@ class MobileUiTest {
         val clear = compose.onNodeWithText("Clear all notifications")
         val inbox = compose.onNodeWithText("Inbox")
         node.assert(hasText("Build")).assert(unread)
-        assertTrue(inbox.assert(unread).getUnclippedBoundsInRoot().right <= compose.onNodeWithText("Pause flow").getUnclippedBoundsInRoot().left)
+        assertTrue(inbox.assert(unread).getUnclippedBoundsInRoot().right <= compose.onNodeWithText("Edit flow").getUnclippedBoundsInRoot().left)
         // Only Inbox, the agent and its two related jobs carry an anchor.
         compose.onNode(hasText("Build #1", substring = true) and unread and withStatus("Failure")).assertExists()
         compose.onNode(hasText("Build #3", substring = true) and unread and withStatus("Success")).assertExists()
@@ -1196,7 +1194,7 @@ class MobileUiTest {
     fun inboxShowsOnlyThisFlowsUnreadJobsAndReadsSessionlessErrors() {
         val build = FlowAgent(id = "a", name = "Build", notifyFailure = true)
         val review = FlowAgent(id = "b", name = "Review", notifySuccess = true)
-        val flow = Flow("f", "Delivery", listOf(listOf(build, review)), paused = true)
+        val flow = Flow("f", "Delivery", listOf(listOf(build, review)))
         val wire = FixtureWire(obj("agent_flows" to true))
         val controller = wire.controller
         var opened = ""

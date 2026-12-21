@@ -170,7 +170,6 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         ChatIcon.Flows.Draw(LocalContentColor.current)
                         Text(item.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        if (item.paused) Muted("Paused")
                         FlowSignals(grouped[item.id].orEmpty(), listOf(item))
                         ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -187,9 +186,6 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             if (index.unread.isNotEmpty()) TextButton(onClick = { inbox = true }) {
                 UnreadFlowAnchor(Modifier.size(24.dp))
                 Text("Inbox", Modifier.padding(start = 4.dp))
-            }
-            TextButton(onClick = { controller.pauseFlow(flow.id, !flow.paused) }, enabled = !busy) {
-                Text(if (flow.paused) "Resume flow" else "Pause flow")
             }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
@@ -313,7 +309,6 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
                     if (jobs != null) Muted("${jobs.size} selected")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (index.flow.paused) Muted("Paused")
                     if (agent != null) {
                         SelectionButton(jobs != null, !busy && (jobs != null || runs.any { it.canDelete })) {
                             selectJobs(if (jobs == null) emptySet() else null)

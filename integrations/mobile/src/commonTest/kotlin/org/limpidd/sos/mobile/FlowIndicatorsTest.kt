@@ -5,7 +5,7 @@ import kotlin.test.assertEquals
 
 class FlowIndicatorsTest {
     private val agent = FlowAgent(id = "a", notify = true)
-    private val flow = Flow(id = "f", stages = listOf(listOf(agent)), paused = true)
+    private val flow = Flow(id = "f", stages = listOf(listOf(agent)))
     private val running = FlowRun(id = "active", flowId = flow.id, agentId = agent.id, status = "running")
     private val queued = running.copy(id = "next", status = "queued", unread = true)
     private val success = running.copy(id = "ok", status = "success", unread = true)
@@ -21,7 +21,7 @@ class FlowIndicatorsTest {
     }
 
     @Test
-    fun activityAndUnreadSurvivePauseAndClearIndependently() {
+    fun activityAndUnreadClearIndependently() {
         val jobs = listOf(running, queued, success, failure, success.copy(id = "old", unread = false))
         fun afterReading(vararg ids: String) = flowIndicators(jobs.map { if (it.id in ids) it.copy(unread = false) else it }, listOf(flow))
         assertEquals(FlowIndicators(1, true), afterReading())

@@ -37,10 +37,10 @@ internal data class FlowAgent(
 }
 
 internal data class Flow(
-    val id: String = "", val name: String = "", val stages: List<List<FlowAgent>> = emptyList(), val paused: Boolean = false,
+    val id: String = "", val name: String = "", val stages: List<List<FlowAgent>> = emptyList(),
     val graph: Boolean = false, val version: Long? = null,
 ) {
-    fun payload() = obj("id" to id, "name" to name, "paused" to paused, "graph" to graph,
+    fun payload() = obj("id" to id, "name" to name, "graph" to graph,
         "stages" to stages.map { stage -> stage.map { it.payload() } })
 }
 
@@ -91,7 +91,7 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
     return FlowState(
         flows = rows("flows").map { flow ->
             val stages = flow.getValue("stages").jsonArray.map { stage -> stage.jsonArray.map { it.jsonObject.flowAgent() } }
-            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("paused"), flow.flag("graph"), flow.flowVersion("version"))
+            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("graph"), flow.flowVersion("version"))
         },
         tasks = rows("tasks").map { FlowTask(it.str("id"), it.str("flowId"), it.str("request"), it.str("status")) },
         runs = rows("runs", "jobs").map { FlowRun(it.str("id"), it.str("flowId"), it.str("taskId"), it.str("agentId"), it.str("agentName"),

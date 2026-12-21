@@ -199,7 +199,6 @@
         {:else}<p class="empty-list" role="status">No notifications.</p>{/each}
       </div>
     {:else if flow}
-      {@const pauseLabel = flow.paused ? 'Resume flow' : 'Pause flow'}
       {@const version = flowVersionLabel(flow.version)}
       <span hidden id="unread-result">Unread result</span>
       <header>
@@ -212,10 +211,6 @@
         {#if alerts.length}
           <Button aria-label="Inbox" onclick={() => inbox = true}><FlowSignals unread />Inbox</Button>
         {/if}
-        <Button class="icon-control" variant="ghost" title={pauseLabel} aria-label={pauseLabel} disabled={busy}
-          onclick={() => send('flow.pause', { flowId, paused: !flow.paused })}>
-          <Icon name={flow.paused ? 'play' : 'pause'} />
-        </Button>
         <Button disabled={busy} onclick={() => editing = true}><Icon name="pencil" size="sm" />Edit flow</Button>
         {#if !selected}
           <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
@@ -228,7 +223,7 @@
             <h2 class="type-subsection">Jobs <span class="sub">{activity.length}</span></h2>
             {#if selecting}<span class="sub" aria-live="polite">{chosen.length} selected</span>{/if}
           </div>
-          <span class="sub count" role="status" aria-label={`${flow.paused ? 'Paused · ' : ''}${running} running`}>{flow.paused ? 'Paused' : ''}</span>
+          <span class="sub count" role="status" aria-label={`${running} running`}></span>
           {#if selected}
             {#if selecting}
               <Button variant="ghost" disabled={busy} onclick={cancelSelection}>Cancel</Button>

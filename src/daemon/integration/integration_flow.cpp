@@ -35,7 +35,7 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
             {"notifyFailure", agent.value("notifyFailure", false)}, {"scope", "flow"}, {"policy", policy},
             {"minimum", 1}, {"rules", std::move(rules)}});
     }
-    return {{"id", ""}, {"name", creation.name}, {"paused", creation.paused}, {"graph", true},
+    return {{"id", ""}, {"name", creation.name}, {"graph", true},
         {"stages", json::array({std::move(nodes)})}};
 }
 }
@@ -72,7 +72,7 @@ void SessionRegistry::scheduleFlowTimer(bool retry) {
     if (flowTimer && flowTimer->expiry() == when) return;
     flowTimer = std::make_shared<asio::system_timer>(*expiryContext, when);
     flowTimer->async_wait([this, pending = std::weak_ptr(flowTimer)](const asio::error_code& error) {
-        // Even a wake already posted to the mailbox may have been superseded by a result or pause.
+        // Even a wake already posted to the mailbox may have been superseded by a result.
         if (error || pending.expired()) return;
         flowTimer.reset();
         try {
@@ -113,9 +113,6 @@ nlohmann::json Integration::handleFlow(const IntegrationRequest& request) {
             if (providers) providers->requireAuth(provider);
         });
         dispatchFlows(workspace);
-    } else if (request.type == "flow.pause") {
-        store.pause(workspace, flowId, request.flowPaused);
-        if (!request.flowPaused) dispatchFlows(workspace);
     } else if (request.type == "flow.list") {
         if (peer->isRemote() && request.flowPush) registry.flowPushes.subscribe(workspace, *request.flowPush);
     } else {

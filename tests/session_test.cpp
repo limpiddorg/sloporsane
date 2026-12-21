@@ -1123,12 +1123,17 @@ TEST_F(SessionTest, FlowInstructionsRemainPrivateAcrossResumeAndAreNotInheritedB
     EXPECT_EQ(json(run->getMessages()), json(history));
 }
 
-json buildFlow(const std::string& instructions, bool paused = false) {
+json buildFlow(const std::string& instructions) {
     const json agent{{"id", "build"}, {"name", "Build"}, {"icon", "book"}, {"color", "blue"}, {"mode", "slop"},
         {"instructions", instructions}, {"criterion", "Build passes"}, {"onSuccess", "Report"},
         {"onFailure", "Report blockers"}, {"notify", true}, {"notifySuccess", true}, {"notifyFailure", true},
         {"scope", "task"}, {"policy", "all"}, {"minimum", 1}, {"rules", json::array()}};
-    return {{"id", ""}, {"name", "Build flow"}, {"paused", paused}, {"stages", json::array({json::array({agent})})}};
+    return {{"id", ""}, {"name", "Build flow"}, {"stages", json::array({json::array({agent})})}};
+}
+
+TEST(FlowRequestTest, RejectsLegacyPauseCommand) {
+    const json request{{"type", "flow.pause"}, {"flowId", "flow-1"}, {"paused", true}};
+    EXPECT_THROW(request.get<IntegrationRequest>(), std::invalid_argument);
 }
 
 asio::awaitable<void> approveSlopFlowTurn(ConnectionSocket& client, std::string workspace,
@@ -1150,17 +1155,24 @@ asio::awaitable<void> approveSlopFlowTurn(ConnectionSocket& client, std::string 
     EXPECT_TRUE(approved);
 }
 
-TEST_F(SessionTest, SlopDiscussionListsAndQueuesTasksOnlyInItsOwnWorkspace) {
+TEST_F(SessionTest, SlopDiscussionListsAndLaunchesTasksOnlyInItsOwnWorkspace) {
     const auto sessions = directory / "sessions";
-    const auto local = FlowStore(sessions).save(directory.string(), buildFlow("Check the build", true));
-    const auto other = FlowStore(sessions).save(configurationDirectory.string(), buildFlow("Other workspace", true));
+    const auto local = FlowStore(sessions).save(directory.string(), buildFlow("Check the build"));
+    const auto other = FlowStore(sessions).save(configurationDirectory.string(), buildFlow("Other workspace"));
+    auto build = std::make_shared<ProviderState>();
+    build->responseText = R"({"success":true,"output":"Build passed"})";
+    const std::vector states{provider, build};
+    auto create = [&](const SessionInfo& selection) {
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(states.at(constructed++)), selection.model,
+            ToolRegistry{}, ToolContext{}, selection.reasoning);
+    };
     provider->respond = [&](const json&, std::size_t call) {
         const auto& tools = provider->toolNames;
         EXPECT_EQ(std::count(tools.begin(), tools.end(), "list_flows"), 1);
         EXPECT_EQ(std::count(tools.begin(), tools.end(), "create_flow"), call <= 4 ? 1 : 0);
         EXPECT_EQ(std::count(tools.begin(), tools.end(), "submit_flow_task"), call <= 4 ? 1 : 0);
         if (call == 4) return reply("queued", "Queued the local build");
-        if (call > 4) return reply("done", "The build flow is paused");
+        if (call > 4) return reply("done", "Build flow");
         const auto args = call == 1 ? json::object() : json{{"flowId", call == 2 ? local : other},
             {"inputId", "input"}, {"request", "Check this change"}};
         auto result = submitImplementation(args, call);
@@ -1171,16 +1183,16 @@ TEST_F(SessionTest, SlopDiscussionListsAndQueuesTasksOnlyInItsOwnWorkspace) {
         co_await approveSlopFlowTurn(client, directory.string(), "Queue a build", "submit_flow_task", "call-2");
         co_await client.send({{"type", "mode.set"}, {"mode", "sane"}});
         co_await discussionEvent(client, "mode.updated");
-        co_await client.send({{"type", "message.send"}, {"mode", "sane"}, {"text", "Is the build flow paused?"}});
+        co_await client.send({{"type", "message.send"}, {"mode", "sane"}, {"text", "Which flow did you use?"}});
         co_await discussionEvent(client, "execution.completed");
         co_await client.send({{"type", "integration.close"}});
-    });
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, {}, create);
     ASSERT_EQ(provider->inputs.size(), 5u);
     const auto listed = json::parse(provider->inputs[1].back().at("output").get<std::string>()).at("flows");
     ASSERT_EQ(listed.size(), 1u);
     EXPECT_EQ(listed[0].at("id"), local);
     EXPECT_EQ(listed[0].at("name"), "Build flow");
-    EXPECT_EQ(listed[0].at("paused"), true);
+    EXPECT_FALSE(listed[0].contains("paused"));
     const auto& inputs = listed[0].at("inputs");
     ASSERT_EQ(inputs.size(), 1u);
     EXPECT_EQ(inputs[0].at("id"), "input");
@@ -1194,7 +1206,7 @@ TEST_F(SessionTest, SlopDiscussionListsAndQueuesTasksOnlyInItsOwnWorkspace) {
     EXPECT_EQ(state.at("tasks")[0].at("request"), "Check this change");
     ASSERT_EQ(state.at("runs").size(), 1u);
     EXPECT_EQ(state.at("runs")[0].at("taskId"), submitted.at("taskId"));
-    EXPECT_EQ(state.at("runs")[0].at("status"), "queued");
+    EXPECT_EQ(state.at("runs")[0].at("status"), "success");
     EXPECT_TRUE(store.list(configurationDirectory.string()).at("tasks").empty());
 }
 
@@ -1238,7 +1250,7 @@ TEST_F(SessionTest, SlopDiscussionCreatesAFlowWithoutRunningItOrReplacingAnExist
     EXPECT_EQ(flow.at("id"), flowId);
     EXPECT_EQ(flow.at("name"), definition.at("name"));
     EXPECT_EQ(flow.at("version"), 1);
-    EXPECT_EQ(flow.at("paused"), false);
+    EXPECT_FALSE(flow.contains("paused"));
     EXPECT_EQ(flow.at("graph"), true);
     ASSERT_EQ(flow.at("stages").size(), 1u);
     const auto& nodes = flow.at("stages")[0];
@@ -1289,13 +1301,12 @@ json timedBuildFlow() {
     return definition;
 }
 
-TEST_F(SessionTest, FlowTimerRearmsAfterAFailedWriteAndCancelsTheRetryOnPause) {
+TEST_F(SessionTest, FlowTimerRearmsAfterAFailedWriteAndRetriesOnRefresh) {
     const auto workspace = directory.string();
     const auto sessions = directory / "sessions";
-    std::string id;
     {
         FlowStore store(sessions, [] { return 1000; });
-        id = store.save(workspace, timedBuildFlow());
+        const auto id = store.save(workspace, timedBuildFlow());
         store.submit(workspace, id, "Build a release");
         const auto parent = store.ready(workspace).at(0).runId;
         store.start(parent, "build-session");
@@ -1312,12 +1323,9 @@ TEST_F(SessionTest, FlowTimerRearmsAfterAFailedWriteAndCancelsTheRetryOnPause) {
     EXPECT_EQ(registry.flows().list(workspace)["batches"].size(), 1u);
     fs::remove(sessions / "flows.json");
     fs::rename(sessions / "saved", sessions / "flows.json");
-    registry.flows().pause(workspace, id, true);
     registry.publishFlows();
+    io.run_for(std::chrono::seconds(1));
     EXPECT_FALSE(registry.pendingExpiry());
-    io.poll();
-    EXPECT_TRUE(registry.flows().readyTriggeredJobs().empty());
-    registry.flows().pause(workspace, id, false);
     EXPECT_EQ(registry.flows().readyTriggeredJobs().size(), 1u);
 }
 
