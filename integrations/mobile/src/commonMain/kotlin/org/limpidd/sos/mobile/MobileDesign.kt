@@ -70,8 +70,14 @@ private fun sosTypography(): Typography {
     )
 }
 
-internal enum class ChatIcon(path: String) {
-    Flows("M9 2H15V8H9Z M2 16H8V22H2Z M16 16H22V22H16Z M12 8V12 M5 16V12H19V16"),
+internal enum class ChatIcon(path: String, private val strokeWidth: Float = 1.8f) {
+    // Match the web client's Lucide Workflow icon.
+    Flows(
+        "M5 3H9A2 2 0 0 1 11 5V9A2 2 0 0 1 9 11H5A2 2 0 0 1 3 9V5A2 2 0 0 1 5 3Z " +
+            "M7 11V15A2 2 0 0 0 9 17H13 " +
+            "M15 13H19A2 2 0 0 1 21 15V19A2 2 0 0 1 19 21H15A2 2 0 0 1 13 19V15A2 2 0 0 1 15 13Z",
+        strokeWidth = 1.5f,
+    ),
     Branch("M6 3V15M9 18A3 3 0 1 1 3 18A3 3 0 1 1 9 18M21 6A3 3 0 1 1 15 6A3 3 0 1 1 21 6M18 9Q18 17 9 18"),
     Lock("M5 11H19V21H5ZM8 11V7A4 4 0 0 1 16 7V11M12 15V17"),
     Up("M12 20V4M5 11L12 4L19 11"),
@@ -103,7 +109,7 @@ internal enum class ChatIcon(path: String) {
     fun Draw(color: Color, modifier: Modifier = Modifier.size(18.dp)) {
         Canvas(modifier) {
             scale(size.width / 24f, pivot = Offset.Zero) {
-                drawPath(outline, color, style = Stroke(1.8f, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                drawPath(outline, color, style = Stroke(strokeWidth, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
             }
         }
     }
