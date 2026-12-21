@@ -84,7 +84,60 @@ public:
     }
     ToolResult execute(const nlohmann::json& arguments, const ToolContext& context) const override {
         if (!arguments.is_object() || !arguments.empty()) throw std::invalid_argument("list_flows takes no arguments");
-        return {"Flows", handler(std::nullopt, context.checkCancelled).dump()};
+        return {"Flows", handler(std::monostate{}, context.checkCancelled).dump()};
+    }
+private:
+    Agent::FlowHandler handler;
+};
+class CreateFlowTool : public Tool {
+    using Json = nlohmann::json;
+    static const Json& agentSchema() {
+        const Json text{{"type", "string"}, {"minLength", 1}};
+        const Json flag{{"type", "boolean"}};
+        const Json rule{{"type", "object"}, {"properties", {{"agentId", text},
+            {"event", {{"type", "string"}, {"enum", {"input", "success", "failure", "finished"}}}}}},
+            {"required", {"agentId", "event"}}, {"additionalProperties", false}};
+        static const Json agent{{"type", "object"}, {"properties", {
+            {"id", text}, {"name", text}, {"mode", {{"type", "string"}, {"enum", {"slop", "sane"}}}},
+            {"instructions", text}, {"criterion", text}, {"onSuccess", text}, {"onFailure", text},
+            {"notify", flag}, {"notifySuccess", flag}, {"notifyFailure", flag},
+            {"policy", {{"type", "string"}, {"enum", {"any", "all"}}}},
+            {"rules", {{"type", "array"}, {"minItems", 1}, {"items", rule}}}}},
+            {"required", {"id", "name", "mode", "instructions", "criterion", "onSuccess", "onFailure", "rules"}},
+            {"additionalProperties", false}};
+        return agent;
+    }
+public:
+    explicit CreateFlowTool(Agent::FlowHandler handler) : handler(std::move(handler)) {}
+    ToolDefinition getDefinition() const override {
+        const Json text{{"type", "string"}, {"minLength", 1}};
+        const Json input{{"type", "object"}, {"properties", {{"id", text}, {"name", text}}},
+            {"required", {"id", "name"}}, {"additionalProperties", false}};
+        return {"create_flow", "Create a new agent flow in the launch workspace only when explicitly requested. "
+            "Does not edit existing flows or start tasks. Use unique IDs across inputs and agents. "
+            "Each agent's rules name distinct sources by agentId: use event input for a task input, "
+            "or success, failure or finished (either verdict) for another agent. Connect at least one input. "
+            "Policy defaults to any; all waits for every verdict source on the same task. Sane agents are read-only. "
+            "Give each role a success criterion and describe both outputs. Omit secrets. Returns flowId.",
+            {{"type", "object"}, {"properties", {{"name", text}, {"paused", {{"type", "boolean"}}},
+                {"inputs", {{"type", "array"}, {"minItems", 1}, {"items", input}}},
+                {"agents", {{"type", "array"}, {"minItems", 1}, {"items", agentSchema()}}}}},
+                {"required", {"name", "inputs", "agents"}}, {"additionalProperties", false}}};
+    }
+    ToolResult execute(const nlohmann::json& arguments, const ToolContext& context) const override {
+        Agent::FlowCreation creation{arguments.at("name"), arguments.value("paused", false),
+            arguments.at("inputs"), arguments.at("agents")};
+        if (arguments.size() != 3 + arguments.count("paused") || creation.name.find_first_not_of(" \t\r\n") == std::string::npos ||
+            !creation.inputs.is_array() || creation.inputs.empty() || !creation.agents.is_array() || creation.agents.empty())
+            throw std::invalid_argument("Expected a new flow name, nonempty inputs and agents, and optional paused");
+        // Never silently drop an unsupported trigger or other agent setting supplied by a provider.
+        const auto& fields = agentSchema().at("properties");
+        for (const auto& agent : creation.agents)
+            for (const auto& [key, value] : agent.items())
+                if (!fields.contains(key)) throw std::invalid_argument("Unknown flow agent field: " + key);
+        context.ask({"flow", {"Create flow " + arguments.at("name").dump()}, {}});
+        const auto result = handler(std::move(creation), context.checkCancelled);
+        return {"Flow created", result.dump(), result};
     }
 private:
     Agent::FlowHandler handler;
@@ -348,14 +401,18 @@ void Agent::setWorkspaceHandler(WorkspaceHandler handler) {
     tools.add(std::make_unique<WorkspaceTool>(navigate));
 }
 
-void Agent::setFlowTools(FlowHandler handler, bool canSubmit) {
+void Agent::setFlowTools(FlowHandler handler, bool canWrite) {
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Cannot replace flow tools while running");
     tools.remove("list_flows");
+    tools.remove("create_flow");
     tools.remove("submit_flow_task");
     if (!handler) return;
     tools.add(std::make_unique<ListFlowsTool>(handler));
-    if (canSubmit) tools.add(std::make_unique<SubmitFlowTaskTool>(std::move(handler)));
+    if (canWrite) {
+        tools.add(std::make_unique<CreateFlowTool>(handler));
+        tools.add(std::make_unique<SubmitFlowTaskTool>(std::move(handler)));
+    }
 }
 
 void Agent::adoptWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root) {

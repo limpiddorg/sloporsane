@@ -1131,6 +1131,25 @@ json buildFlow(const std::string& instructions, bool paused = false) {
     return {{"id", ""}, {"name", "Build flow"}, {"paused", paused}, {"stages", json::array({json::array({agent})})}};
 }
 
+asio::awaitable<void> approveSlopFlowTurn(ConnectionSocket& client, std::string workspace,
+    std::string text, std::string tool, std::string expectedCall) {
+    co_await receiveEvent(client);
+    co_await client.send({{"type", "integration.configure"}, {"workspace", workspace}, {"mode", "slop"}});
+    co_await discussionEvent(client, "integration.configured");
+    co_await client.send({{"type", "message.send"}, {"workspace", workspace}, {"mode", "slop"}, {"text", text}});
+    bool approved = false;
+    for (;;) {
+        const auto event = co_await receiveEvent(client);
+        if (event.at("type") == "execution.completed") break;
+        if (event.at("type") != "permission.requested") continue;
+        EXPECT_EQ(event.at("permission"), "flow");
+        EXPECT_EQ(event.at("tool"), tool);
+        if (event.at("callId") == expectedCall) approved = true;
+        co_await client.send({{"type", "permission.reply"}, {"permissionId", event.at("permissionId")}, {"decision", "yes"}});
+    }
+    EXPECT_TRUE(approved);
+}
+
 TEST_F(SessionTest, SlopDiscussionListsAndQueuesTasksOnlyInItsOwnWorkspace) {
     const auto sessions = directory / "sessions";
     const auto local = FlowStore(sessions).save(directory.string(), buildFlow("Check the build", true));
@@ -1138,6 +1157,7 @@ TEST_F(SessionTest, SlopDiscussionListsAndQueuesTasksOnlyInItsOwnWorkspace) {
     provider->respond = [&](const json&, std::size_t call) {
         const auto& tools = provider->toolNames;
         EXPECT_EQ(std::count(tools.begin(), tools.end(), "list_flows"), 1);
+        EXPECT_EQ(std::count(tools.begin(), tools.end(), "create_flow"), call <= 4 ? 1 : 0);
         EXPECT_EQ(std::count(tools.begin(), tools.end(), "submit_flow_task"), call <= 4 ? 1 : 0);
         if (call == 4) return reply("queued", "Queued the local build");
         if (call > 4) return reply("done", "The build flow is paused");
@@ -1148,21 +1168,7 @@ TEST_F(SessionTest, SlopDiscussionListsAndQueuesTasksOnlyInItsOwnWorkspace) {
         return result;
     };
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
-        co_await receiveEvent(client);
-        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "slop"}});
-        co_await discussionEvent(client, "integration.configured");
-        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"mode", "slop"}, {"text", "Queue a build"}});
-        bool approvedLocal = false;
-        for (;;) {
-            const auto event = co_await receiveEvent(client);
-            if (event.at("type") == "execution.completed") break;
-            if (event.at("type") != "permission.requested") continue;
-            EXPECT_EQ(event.at("permission"), "flow");
-            EXPECT_EQ(event.at("tool"), "submit_flow_task");
-            if (event.at("callId") == "call-2") approvedLocal = true;
-            co_await client.send({{"type", "permission.reply"}, {"permissionId", event.at("permissionId")}, {"decision", "yes"}});
-        }
-        EXPECT_TRUE(approvedLocal);
+        co_await approveSlopFlowTurn(client, directory.string(), "Queue a build", "submit_flow_task", "call-2");
         co_await client.send({{"type", "mode.set"}, {"mode", "sane"}});
         co_await discussionEvent(client, "mode.updated");
         co_await client.send({{"type", "message.send"}, {"mode", "sane"}, {"text", "Is the build flow paused?"}});
@@ -1190,6 +1196,61 @@ TEST_F(SessionTest, SlopDiscussionListsAndQueuesTasksOnlyInItsOwnWorkspace) {
     EXPECT_EQ(state.at("runs")[0].at("taskId"), submitted.at("taskId"));
     EXPECT_EQ(state.at("runs")[0].at("status"), "queued");
     EXPECT_TRUE(store.list(configurationDirectory.string()).at("tasks").empty());
+}
+
+TEST_F(SessionTest, SlopDiscussionCreatesAFlowWithoutRunningItOrReplacingAnExistingDefinition) {
+    const json definition{{"name", "Build and review"}, {"inputs", json::array({{{"id", "brief"}, {"name", "Brief"}}})},
+        {"agents", json::array({
+            {{"id", "build"}, {"name", "Build"}, {"mode", "slop"}, {"instructions", "Build the change"},
+                {"criterion", "Build passes"}, {"onSuccess", "Report changes"}, {"onFailure", "Report blockers"},
+                {"rules", json::array({{{"agentId", "brief"}, {"event", "input"}}})}},
+            {{"id", "review"}, {"name", "Review"}, {"mode", "sane"}, {"instructions", "Review the changes"},
+                {"criterion", "No defects"}, {"onSuccess", "Approve"}, {"onFailure", "List defects"},
+                {"rules", json::array({{{"agentId", "build"}, {"event", "success"}}})}}})}};
+    std::string flowId;
+    provider->respond = [&](const json& input, std::size_t call) {
+        auto args = definition;
+        if (call == 2) {
+            flowId = json::parse(input.back().at("output").get<std::string>()).at("flowId");
+            args["id"] = flowId;
+            args["name"] = "Replacement";
+        }
+        if (call >= 3) {
+            EXPECT_TRUE(json::parse(input.back().at("output").get<std::string>()).contains("error"));
+            if (call == 5) return reply("done", "Created one flow");
+            if (call == 3) args["agents"][1]["rules"][0]["agentId"] = "missing";
+            if (call == 4) args["agents"][1]["trigger"] = "unsupported";
+        }
+        auto result = submitImplementation(args, call);
+        result["output"][0]["name"] = "create_flow";
+        return result;
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await approveSlopFlowTurn(client, directory.string(), "Create a build and review flow", "create_flow", "call-1");
+        co_await client.send({{"type", "integration.close"}});
+    });
+    ASSERT_EQ(provider->inputs.size(), 5u);
+    const auto state = FlowStore(directory / "sessions").list(directory.string());
+    EXPECT_TRUE(state.at("tasks").empty());
+    EXPECT_TRUE(state.at("runs").empty());
+    ASSERT_EQ(state.at("flows").size(), 1u);
+    const auto& flow = state.at("flows")[0];
+    EXPECT_EQ(flow.at("id"), flowId);
+    EXPECT_EQ(flow.at("name"), definition.at("name"));
+    EXPECT_EQ(flow.at("version"), 1);
+    EXPECT_EQ(flow.at("paused"), false);
+    EXPECT_EQ(flow.at("graph"), true);
+    ASSERT_EQ(flow.at("stages").size(), 1u);
+    const auto& nodes = flow.at("stages")[0];
+    ASSERT_EQ(nodes.size(), 3u);
+    EXPECT_EQ(nodes[0].at("input"), true);
+    EXPECT_EQ(nodes[0].at("id"), "brief");
+    EXPECT_EQ(nodes[1].at("mode"), "slop");
+    EXPECT_EQ(nodes[1].at("rules").at(0).at("agentId"), "brief");
+    EXPECT_EQ(nodes[1].at("rules").at(0).at("event"), "input");
+    EXPECT_EQ(nodes[2].at("mode"), "sane");
+    EXPECT_EQ(nodes[2].at("rules").at(0).at("agentId"), "build");
+    EXPECT_EQ(nodes[2].at("rules").at(0).at("event"), "success");
 }
 
 asio::awaitable<json> startBuildFlow(ConnectionSocket& client, std::string launch, std::string instructions) {
@@ -1526,7 +1587,7 @@ void SessionTest::exerciseFailedFlowResume(bool removeWorktree) {
     prepareImplementationRepository();
     const auto launch = configurationDirectory.string(); // A plain directory outside the repository.
     provider->respond = [&](const json& input, std::size_t call) {
-        for (const auto* name : {"list_flows", "submit_flow_task"})
+        for (const auto* name : {"list_flows", "create_flow", "submit_flow_task"})
             EXPECT_EQ(std::count(provider->toolNames.begin(), provider->toolNames.end(), name), 0);
         if (call <= 2) {
             EXPECT_TRUE(input.dump().contains("use workspace to enter it before calling worktree"));
