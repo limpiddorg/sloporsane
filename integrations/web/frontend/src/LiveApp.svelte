@@ -37,7 +37,7 @@
   import FlowPanel from './lib/flows/FlowPanel.svelte';
   import Notice from './lib/Notice.svelte';
   import RunHeader from './lib/flows/RunHeader.svelte';
-  import UnreadAnchor from './lib/flows/UnreadAnchor.svelte';
+  import FlowSignals from './lib/flows/FlowSignals.svelte';
   import { isUnreadResult, type FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
@@ -176,6 +176,12 @@
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
   let flowId = $state<string | null>(null);
+  const flowMenu = $derived(live.flows.flows.map(flow => {
+    const runs = live.flows.runs.filter(run => run.flowId === flow.id);
+    const notifying = new Set(flow.stages.flat().filter(agent => !agent.input && agent.notify).map(agent => agent.id));
+    const running = runs.some(run => run.status === 'running' && notifying.has(run.agentId));
+    return { flow, running, unread: runs.some(isUnreadResult) };
+  }));
   const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
   const run = $derived(live.flows.runs.find(item => item.sessionId && item.sessionId === live.session?.id));
   // Forks keep the original message IDs, but never inherit run navigation or execution.
@@ -1362,18 +1368,18 @@
       {/snippet}
       {#if live.info.agent_flows && !selecting && !hasSessionFilters}
         <div class="flow-heading">
-          <h2 class="recents-heading" id="flows-heading">Flows{#if live.flows.runs.some(isUnreadResult)}<UnreadAnchor />{/if}</h2>
+          <h2 class="recents-heading" id="flows-heading">
+            Flows <FlowSignals running={flowMenu.some(item => item.running)} unread={flowMenu.some(item => item.unread)} />
+          </h2>
           <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
         </div>
         {#if live.flows.flows.length}
           <nav class="pinned-sessions" aria-labelledby="flows-heading">
-            {#each live.flows.flows as flow (flow.id)}
-              {@const runs = live.flows.runs.filter(item => item.flowId === flow.id)}
-              {@const active = runs.some(item => item.status === 'running' && flow.stages.flat().some(agent => agent.id === item.agentId && agent.notify))}
+            {#each flowMenu as { flow, running, unread } (flow.id)}
               <button type="button" class="recent-session" disabled={!ready} aria-current={flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
-                {#if active}<LoadingBuoy />{:else}<Icon name="workflow" />{/if}
-                <span class="recent-session-title">{flow.name}</span>
-                {#if runs.some(isUnreadResult)}<UnreadAnchor />{/if}
+                <Icon name="workflow" />
+                <span class="recent-session-title" title={flow.name}>{flow.name}</span>
+                <FlowSignals {running} {unread} />
               </button>
             {/each}
           </nav>

@@ -96,6 +96,22 @@ internal fun Panel(modifier: Modifier = Modifier, color: Color = Slate, content:
 }
 
 @Composable
+internal fun SelectionButton(selecting: Boolean, enabled: Boolean, click: () -> Unit) {
+    val color = MaterialTheme.colorScheme.onSurface
+    TextButton(onClick = click, enabled = enabled, shape = CompactShape,
+        colors = ButtonDefaults.textButtonColors(containerColor = color.copy(alpha = .08f), contentColor = color)) {
+        Text(if (selecting) "Cancel" else "Select")
+    }
+}
+
+@Composable
+internal fun SelectionMark(checked: Boolean, selectable: Boolean) {
+    if (selectable) Checkbox(checked, null, Modifier.size(20.dp),
+        colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.onSurface, checkmarkColor = Slate))
+    else ChatIcon.Lock.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(20.dp))
+}
+
+@Composable
 internal fun DeleteButton(label: String, enabled: Boolean, click: () -> Unit) {
     IconButton(onClick = click, enabled = enabled, modifier = Modifier.size(48.dp).clip(CompactShape)
         .background(SlopModeColor.copy(alpha = .14f)).semantics { contentDescription = label },

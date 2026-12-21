@@ -5,6 +5,7 @@
 #include "transport/daemon_tokens.hpp"
 #include "integration/integration.hpp"
 #include "mcp/connections.hpp"
+#include "desktop/desktop.hpp"
 #include <agent-runtime/providers/openrouter_provider.hpp>
 #include <agent-runtime/common/path_resolution.hpp>
 #include <agent-runtime/core/ripgrep.hpp>
@@ -116,7 +117,7 @@ std::unique_ptr<Agent> createAgent(const SessionInfo& info, const ProviderConnec
     auto agent = std::make_unique<Agent>(std::move(provider), info.model,
         std::move(tools), std::move(context), info.reasoning);
     agent->enableProjectContext(info.executionDirectory(), info.configurationDirectory());
-    mcps.bind(*agent, info.configurationDirectory());
+    mcps.bind(*agent, info.configurationDirectory(), Desktop::available());
     return agent;
 }
 }

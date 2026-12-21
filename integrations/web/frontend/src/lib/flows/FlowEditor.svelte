@@ -149,6 +149,7 @@
               <Choice label="Success" bind:checked={agent.notifySuccess} />
               <Choice label="Failure" bind:checked={agent.notifyFailure} />
             </div>
+            <p class="secondary">Success and Failure show an anchor and notify your phone if enabled. Running only shows activity.</p>
           </div>
           {#if draft.id}<p class="secondary">Notifications apply immediately after saving. Other changes apply to new tasks only.</p>{/if}
           {#if triggers}

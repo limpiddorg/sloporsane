@@ -10,11 +10,14 @@ namespace mcp {
 // changed tool after reconnecting.
 class ToolAdapter final : public ::Tool {
 public:
+    using Invoke = std::function<nlohmann::json(const ToolDefinition&, const nlohmann::json&, core::CancellationCheck)>;
     ToolAdapter(std::shared_ptr<Manager> manager, const ServerStatus& server, ToolDefinition definition);
+    // Agent-private stdio servers are not part of a shared workspace manager.
+    ToolAdapter(std::string server, std::string identity, ToolDefinition definition, Invoke invoke);
     ::ToolDefinition getDefinition() const override;
     ToolResult execute(const nlohmann::json& arguments, const ToolContext& context) const override;
 private:
-    std::shared_ptr<Manager> manager;
+    Invoke call;
     std::string serverName, identity, id;
     bool local;
     ToolDefinition definition;

@@ -28,6 +28,13 @@ add_executable(daemon-session-tests ${DAEMON_SESSION_TEST_SOURCES})
 target_link_libraries(daemon-session-tests PRIVATE daemon-sessions GTest::gtest_main)
 gtest_discover_tests(daemon-session-tests)
 
+if(SOS_BUILD_DESKTOP_MCP)
+    add_executable(desktop-tests desktop_test.cpp)
+    add_dependencies(desktop-tests sos-desktop-mcp)
+    target_link_libraries(desktop-tests PRIVATE daemon-sessions GTest::gtest_main)
+    gtest_discover_tests(desktop-tests PROPERTIES TIMEOUT 40)
+endif()
+
 add_executable(session-fixture session_fixture.cpp)
 target_link_libraries(session-fixture PRIVATE daemon-sessions)
 

@@ -4,6 +4,42 @@
 #include <asio/post.hpp>
 #include <iostream>
 
+namespace {
+// Match the editors' single-stage graph format. Only the store may assign the flow ID.
+nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
+    using nlohmann::json;
+    auto nodes = json::array();
+    for (const auto& input : creation.inputs) {
+        if (input.size() != 2) throw std::invalid_argument("Flow inputs take only id and name");
+        nodes.push_back({{"id", input.at("id")}, {"name", input.at("name")}, {"input", true},
+            {"icon", "list-checks"}, {"color", "mist"}, {"mode", "slop"}, {"instructions", ""},
+            {"criterion", ""}, {"onSuccess", ""}, {"onFailure", ""}, {"notify", false},
+            {"notifySuccess", false}, {"notifyFailure", false}, {"scope", "flow"}, {"policy", "any"},
+            {"minimum", 1}, {"rules", json::array()}});
+    }
+    for (const auto& agent : creation.agents) {
+        const auto& sources = agent.at("rules");
+        if (!sources.is_array() || sources.empty()) throw std::invalid_argument("Each agent needs at least one source");
+        auto rules = json::array();
+        for (const auto& source : sources) {
+            if (source.size() != 2) throw std::invalid_argument("Flow rules take only agentId and event");
+            rules.push_back({{"agentId", source.at("agentId")}, {"event", source.at("event")},
+                {"count", 1}, {"match", ""}, {"required", false}});
+        }
+        const auto policy = agent.value("policy", "any");
+        if (policy != "any" && policy != "all") throw std::invalid_argument("Expected any or all for the verdict policy");
+        nodes.push_back({{"id", agent.at("id")}, {"name", agent.at("name")}, {"mode", agent.at("mode")},
+            {"icon", "bot"}, {"color", "mist"}, {"instructions", agent.at("instructions")},
+            {"criterion", agent.at("criterion")}, {"onSuccess", agent.at("onSuccess")}, {"onFailure", agent.at("onFailure")},
+            {"notify", agent.value("notify", false)}, {"notifySuccess", agent.value("notifySuccess", false)},
+            {"notifyFailure", agent.value("notifyFailure", false)}, {"scope", "flow"}, {"policy", policy},
+            {"minimum", 1}, {"rules", std::move(rules)}});
+    }
+    return {{"id", ""}, {"name", creation.name}, {"paused", creation.paused}, {"graph", true},
+        {"stages", json::array({std::move(nodes)})}};
+}
+}
+
 FlowStore& SessionRegistry::flows() {
     if (!flowStore) flowStore = std::make_shared<FlowStore>(directory);
     return *flowStore;
@@ -105,15 +141,22 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request) {
     const auto launch = request.queuedLaunchWorkspace.empty() && sender ? sender->launchWorkspace : request.queuedLaunchWorkspace;
     if (launch.empty()) return {};
     return [executor = io.get_executor(), owner = weak_from_this(), workspace = launch.string(), selection = providerConnection.selection()]
-        (std::optional<Agent::FlowTask> task, const std::function<void()>& check) {
-        // The worker waits for the daemon's decision, including a committed task ID on cancellation.
-        std::packaged_task<nlohmann::json()> action([owner, workspace, selection, task = std::move(task), check]() -> nlohmann::json {
+        (Agent::FlowAction operation, const std::function<void()>& check) {
+        // The worker waits for the daemon's decision, including any committed ID on cancellation.
+        std::packaged_task<nlohmann::json()> action([owner, workspace, selection, operation = std::move(operation), check]() -> nlohmann::json {
             auto self = owner.lock();
             if (!self || self->closing) throw core::Cancelled();
             if (check) check();
-            if (!task) return self->registry.flows().catalog(workspace);
-            const auto id = self->submitFlowTask(workspace, *task, selection);
-            return {{"taskId", id}, {"flowId", task->flowId}, {"inputId", task->inputId}};
+            if (const auto* creation = std::get_if<Agent::FlowCreation>(&operation)) {
+                const auto id = self->registry.flows().save(workspace, newFlowDefinition(*creation));
+                self->registry.publishFlows();
+                return {{"flowId", id}};
+            }
+            if (const auto* task = std::get_if<Agent::FlowTask>(&operation)) {
+                const auto id = self->submitFlowTask(workspace, *task, selection);
+                return {{"taskId", id}, {"flowId", task->flowId}, {"inputId", task->inputId}};
+            }
+            return self->registry.flows().catalog(workspace);
         });
         auto result = action.get_future();
         asio::post(executor, std::move(action));

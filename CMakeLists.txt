@@ -50,6 +50,7 @@ endif()
 
 option(SOS_WEB_ONLY "Build only the native web proxy and host relay" OFF)
 option(SOS_BUILD_TEXTUAL "Build and install the Python/Textual integration" ON)
+option(SOS_BUILD_DESKTOP_MCP "Build the optional Linux virtual desktop controller" OFF)
 # Only the packaged application and the web image need the native web transport.
 if(SOS_WEB_ONLY OR SOS_BUILD_TEXTUAL)
     add_subdirectory(src/web)
@@ -60,6 +61,11 @@ endif()
 
 add_subdirectory(src/agent-runtime)
 add_subdirectory(src/daemon)
+if(SOS_BUILD_DESKTOP_MCP)
+    add_subdirectory(src/desktop-mcp)
+    configure_file(src/daemon/desktop/start.sh "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/sos-desktop.sh" COPYONLY)
+    add_dependencies(sosd sos-desktop-mcp)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)

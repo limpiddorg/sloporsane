@@ -134,17 +134,19 @@ def main():
     os.environ['PATH'] = f'{HOME}/.local/bin:' + os.environ['PATH']
     with (HOME / '.sosd.lock').open('a') as lock, tempfile.TemporaryDirectory(dir=HOME) as directory:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        executable = Path(directory) / 'sosd'
-        size = header['size']
-        with executable.open('wb') as output:
-            while size:
-                block = stream.read(min(size, 65536))
-                if not block:
-                    raise EOFError('Incomplete daemon binary')
-                output.write(block)
-                size -= len(block)
-        executable.chmod(0o700)
-        return run(executable, stream)
+        for name, size in zip(('sosd', 'sos-desktop-mcp', 'sos-desktop.sh'), header['sizes'], strict=True):
+            executable = Path(directory) / name
+            if not isinstance(size, int) or size <= 0:
+                raise ValueError('Invalid program length')
+            with executable.open('xb') as output:
+                while size:
+                    block = stream.read(min(size, 65536))
+                    if not block:
+                        raise EOFError('Incomplete program delivery')
+                    output.write(block)
+                    size -= len(block)
+            executable.chmod(0o700)
+        return run(Path(directory) / 'sosd', stream)
 
 
 if __name__ == '__main__':

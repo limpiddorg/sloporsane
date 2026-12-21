@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <variant>
 
 class Agent {
 public:
@@ -28,8 +29,10 @@ public:
     using WorkspaceHandler = std::function<nlohmann::json(const nlohmann::json&, const std::function<void()>&)>;
     void setWorkspaceHandler(WorkspaceHandler handler);
     struct FlowTask { std::string flowId, inputId, request; };
-    using FlowHandler = std::function<nlohmann::json(std::optional<FlowTask>, const std::function<void()>&)>;
-    void setFlowTools(FlowHandler handler, bool canSubmit);
+    struct FlowCreation { std::string name; bool paused; nlohmann::json inputs, agents; };
+    using FlowAction = std::variant<std::monostate, FlowCreation, FlowTask>;
+    using FlowHandler = std::function<nlohmann::json(FlowAction, const std::function<void()>&)>;
+    void setFlowTools(FlowHandler handler, bool canWrite);
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     std::vector<Message> getMessages() const;
     bool hasImages() const;

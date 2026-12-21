@@ -6,11 +6,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from bridge import send_programs
 
 
 # Stand in for sosd: verify the supervisor's environment and open the readiness socket.
 FIXTURE = b'''#!/usr/bin/env python3
 import os, signal, socket, sys
+from pathlib import Path
+assert Path(sys.argv[0]).with_name('sos-desktop-mcp').read_bytes() == b'control'
+assert Path(sys.argv[0]).with_name('sos-desktop.sh').read_bytes() == b'launch'
 assert os.environ['SOS_SESSION_RECOVERY_EPOCH'] == 'epoch'
 assert sys.argv[1:4] == ['--remote-port', '8765', '--workspace']
 sock = socket.socket(socket.AF_UNIX)
@@ -31,9 +37,12 @@ class GuestTest(unittest.TestCase):
             with subprocess.Popen([sys.executable, '-Bu', '-c', script], cwd=home, env=env,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
                 try:
-                    header = json.dumps({'size': len(FIXTURE), 'epoch': 'epoch'}).encode()
+                    for name, content in [('sosd', FIXTURE), ('sos-desktop-mcp', b'control'), ('sos-desktop.sh', b'launch')]:
+                        (Path(home) / name).write_bytes(content)
                     digest = 'a' * 64 + ' 2000000000\n'
-                    guest.stdin.write(header + b'\n' + FIXTURE + json.dumps(digest).encode() + b'\n')
+                    with patch.dict(os.environ, SOS_SESSION_RECOVERY_EPOCH='epoch'):
+                        send_programs(guest.stdin, Path(home))
+                    guest.stdin.write(json.dumps(digest).encode() + b'\n')
                     guest.stdin.flush()
                     self.assertTrue(select.select([guest.stdout], [], [], 5)[0])
                     self.assertEqual(guest.stdout.readline(), b'ready\n')
