@@ -40,7 +40,7 @@ export interface Agent {
   notify: boolean;
   notifySuccess: boolean;
   notifyFailure: boolean;
-  scope: 'task' | 'flow';
+  scope?: 'task' | 'flow'; // Wire compatibility only. Saves always use 'flow'.
   policy: 'all' | 'any' | 'minimum';
   minimum: number;
   rules: Rule[];

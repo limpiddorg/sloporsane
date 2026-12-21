@@ -167,9 +167,9 @@ class FlowEditorTest {
     }
 
     @Test
-    fun inputLinksDoNotChangeLegacyMinimumScopeMatchesOrNotifications() {
+    fun inputLinksDoNotChangeLegacyMinimumMatchesOrNotifications() {
         val sources = listOf(agent("Build"), agent("Tests"), agent("Review"))
-        val join = agent("Join").copy(policy = "minimum", minimum = 2, scope = "flow", notify = true, notifyFailure = true,
+        val join = agent("Join").copy(policy = "minimum", minimum = 2, notify = true, notifyFailure = true,
             rules = listOf(FlowRule("Build"), FlowRule("Tests", "finished", 2), FlowRule("Review", "contains", 1, "approved", true)))
         val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(sources, listOf(join))))
         val output = FlowOutput(draft.flow.stages.single().first().id, "input")
@@ -209,6 +209,22 @@ class FlowEditorTest {
     }
 
     @Test
+    fun editingATaskScopedTriggerKeepsItsConditionsAndSavesAcrossTasks() {
+        val trigger = TriggerGroup(children = listOf(TriggerCondition("Build", "success", 2)))
+        val review = agent("Review").copy(policy = "any", rules = listOf(FlowRule("Build")), trigger = trigger)
+        val legacy = Record(review.payload() + obj("scope" to "task"))
+        val flow = obj("id" to "f", "name" to "Delivery", "graph" to true,
+            "stages" to listOf(listOf(agent("Build").payload(), legacy)))
+        val state = obj("flows" to listOf(flow), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
+        val draft = FlowDraft(state.flows.single())
+        draft.rename("Release")
+        val saved = assertNotNull(draft.prepareSave()).stages.single().last()
+        assertEquals(review, saved)
+        assertEquals("flow", saved.payload().str("scope"))
+    }
+
+    @Test
     fun nestsAdjacentConditionsAndKeepsEachOperatorThroughSavingAndUngrouping() {
         val sources = listOf("Build", "Review", "Tests", "Audit")
         val draft = FlowDraft(Flow(name = "Release", stages = listOf((sources + "Ship").map(::agent))))
@@ -221,8 +237,9 @@ class FlowEditorTest {
         val tree = paired.replace(2, both).group(1).copy(op = "and")
         val branch = TriggerGroup("or", listOf(leaves[1], TriggerGroup("and", leaves.takeLast(2))))
         assertEquals(TriggerGroup("and", listOf(leaves[0], branch)), tree)
-        draft.update(draft.agent.copy(trigger = tree, scope = "flow"))
+        draft.update(draft.agent.copy(trigger = tree))
         val saved = assertNotNull(draft.prepareSave())
+        assertEquals("flow", saved.stages.single().last().payload().str("scope"))
         val state = obj("flows" to listOf(saved.payload()), "tasks" to emptyList<Record>(),
             "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
         val reopened = FlowDraft(state.flows.single())
@@ -260,7 +277,7 @@ class FlowEditorTest {
         val inner = TriggerGroup("or", listOf(review, audit, timer))
         assertEquals(TriggerGroup("and", listOf(build, inner)), moved)
         assertEquals(flat, initial.replace(3, timer))
-        draft.update(draft.agent.copy(trigger = moved, scope = "flow"))
+        draft.update(draft.agent.copy(trigger = moved))
         val saved = assertNotNull(draft.prepareSave())
         val state = obj("flows" to listOf(saved.payload()), "tasks" to emptyList<Record>(),
             "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
@@ -279,7 +296,7 @@ class FlowEditorTest {
         for (source in listOf("Build", "Review", "Audit")) reopened.toggle(FlowOutput(source, "success"), "Ship")
         reopened.toggle(FlowOutput("Review", "failure"), "Ship")
         assertEquals(TriggerGroup("and", listOf(timer)), reopened.agent.trigger)
-        assertEquals("flow", reopened.agent.scope)
+        assertEquals("flow", reopened.agent.payload().str("scope"))
         reopened.toggle(FlowOutput("Audit", "success"), "Ship")
         assertEquals(TriggerGroup("and", listOf(timer, audit)), reopened.agent.trigger)
     }
@@ -370,7 +387,7 @@ class FlowEditorTest {
     @Test
     fun replacingHistoricalPoliciesIsExplicitAndOldDaemonsKeepPlainRules() {
         val rules = listOf(FlowRule("Build", "contains", 2, "ok", true), FlowRule("Audit", "failure"))
-        val review = agent("Review").copy(scope = "flow", policy = "minimum", minimum = 2, rules = rules)
+        val review = agent("Review").copy(policy = "minimum", minimum = 2, rules = rules)
         val draft = FlowDraft(Flow(name = "Release", stages = listOf(listOf(agent("Build"), agent("Audit"), review))))
         draft.toggle(FlowOutput("Build", "success"), "Audit", flowTriggers = false)
         assertFalse("trigger" in draft.agent.payload())
@@ -379,7 +396,7 @@ class FlowEditorTest {
         assertNull(draft.agent.trigger)
         assertEquals(rules, draft.agent.rules.take(2))
         val replaced = draft.agent.replacePolicy()
-        assertEquals("flow", replaced.scope)
+        assertEquals("flow", replaced.payload().str("scope"))
         assertEquals("any", replaced.policy)
         assertEquals(1, replaced.minimum)
         assertEquals(listOf(FlowRule("Build", "finished"), rules[1], FlowRule("Review", "failure")), replaced.rules)

@@ -117,7 +117,7 @@ public:
             "Does not edit existing flows or start tasks. Use unique IDs across inputs and agents. "
             "Each agent's rules name distinct sources by agentId: use event input for a task input, "
             "or success, failure or finished (either verdict) for another agent. Connect at least one input. "
-            "Policy defaults to any; all waits for every verdict source on the same task. Sane agents are read-only. "
+            "Policy defaults to any; all waits for every verdict source across tasks. Sane agents are read-only. "
             "Give each role a success criterion and describe both outputs. Omit secrets. Returns flowId.",
             {{"type", "object"}, {"properties", {{"name", text},
                 {"inputs", {{"type", "array"}, {"minItems", 1}, {"items", input}}},

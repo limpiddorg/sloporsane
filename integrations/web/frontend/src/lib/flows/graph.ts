@@ -15,7 +15,7 @@ export function newNode(input = false, id: string = crypto.randomUUID()): Agent 
     onSuccess: 'Summarize the result and supporting evidence.',
     onFailure: 'Explain the blocker and what is needed next.',
     notify: false, notifySuccess: false, notifyFailure: false,
-    scope: 'task', policy: 'any', minimum: 1, rules: [],
+    scope: 'flow', policy: 'any', minimum: 1, rules: [],
   };
 }
 
@@ -126,7 +126,6 @@ export function disconnect(agent: Agent, source: string) {
     if (!agent.trigger.children.length) agent.trigger.op = 'or';
   }
   const triggers = agent.rules.filter(rule => rule.event !== 'input');
-  if (!triggers.length && !agent.trigger?.children.length) agent.scope = 'task';
   if (triggers.length < 2) {
     agent.policy = 'any';
     for (const rule of triggers) rule.required = false;

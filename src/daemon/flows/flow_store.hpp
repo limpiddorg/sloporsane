@@ -35,7 +35,7 @@ public:
         const std::string& request, const ProviderSelection& selection = {}, const std::string& inputId = {});
     std::optional<std::int64_t> nextDeadline() const;
     void expireTimers();
-    std::vector<FlowLaunch> readyTimerJobs() const;
+    std::vector<FlowLaunch> readyTriggeredJobs() const;
     void trigger(const std::string& workspace, const std::string& flowId, const std::string& agentId,
         const std::vector<std::string>& runIds, const std::function<void(const std::string&)>& requireAuth = {});
     void read(const std::string& workspace, const std::string& runId);

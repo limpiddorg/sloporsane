@@ -1319,14 +1319,14 @@ TEST_F(SessionTest, FlowTimerRearmsAfterAFailedWriteAndRetriesOnRefresh) {
     fs::create_directory(sessions / "flows.json");
     ASSERT_EQ(io.run_one_for(std::chrono::seconds(1)), 1u);
     EXPECT_TRUE(registry.pendingExpiry());
-    EXPECT_TRUE(registry.flows().readyTimerJobs().empty());
+    EXPECT_TRUE(registry.flows().readyTriggeredJobs().empty());
     EXPECT_EQ(registry.flows().list(workspace)["batches"].size(), 1u);
     fs::remove(sessions / "flows.json");
     fs::rename(sessions / "saved", sessions / "flows.json");
     registry.publishFlows();
     io.run_for(std::chrono::seconds(1));
     EXPECT_FALSE(registry.pendingExpiry());
-    EXPECT_EQ(registry.flows().readyTimerJobs().size(), 1u);
+    EXPECT_EQ(registry.flows().readyTriggeredJobs().size(), 1u);
 }
 
 TEST_F(SessionTest, FlowTimerRestoresAnOverdueBatchAndDispatchesWithoutAnyClient) {
@@ -1350,7 +1350,7 @@ TEST_F(SessionTest, FlowTimerRestoresAnOverdueBatchAndDispatchesWithoutAnyClient
     asio::io_context io;
     SessionRegistry registry(sessions, factory());
     Integration dispatcher(io, std::unique_ptr<MessageChannel>{}, registry, SessionTitleGenerator{});
-    registry.startFlowTimers(io, [&] { dispatcher.dispatchTimerJobs(); });
+    registry.startFlowTimers(io, [&] { dispatcher.dispatchTriggeredJobs(); });
     EXPECT_TRUE(registry.pendingExpiry());
     io.run_for(std::chrono::seconds(5));
     EXPECT_FALSE(registry.pendingExpiry());
@@ -1361,6 +1361,47 @@ TEST_F(SessionTest, FlowTimerRestoresAnOverdueBatchAndDispatchesWithoutAnyClient
     EXPECT_EQ(state.at("runs").back().at("status"), "success");
     EXPECT_TRUE(state.at("batches").empty());
     EXPECT_EQ(provider->inputs.size(), 1u);
+}
+
+TEST_F(SessionTest, FlowStartupDispatchesAnAlreadyCompleteCrossTaskBatchWithoutATimer) {
+    const auto workspace = directory.string();
+    const auto sessions = directory / "sessions";
+    std::vector<std::string> parents;
+    {
+        FlowStore store(sessions, [] { return 1000; });
+        const auto id = store.save(workspace, timedBuildFlow());
+        for (const auto* request : {"First", "Second", "Third"}) {
+            store.submit(workspace, id, request);
+            const auto parent = store.ready(workspace).at(0).runId;
+            parents.push_back(parent);
+            store.start(parent, "session-" + parent);
+            store.finish(parent, true, request);
+        }
+    }
+    // Represent three results left pending by an older task-scoped trigger.
+    const auto path = sessions / "flows.json";
+    auto saved = json::parse(std::ifstream(path));
+    auto& join = saved["records"][0]["revisions"][0]["stages"][0][1];
+    join["scope"] = "task";
+    auto& conditions = join["trigger"]["children"];
+    conditions.erase(1);
+    conditions[0]["count"] = 3;
+    std::ofstream(path) << saved;
+
+    provider->respond = [](const json&, std::size_t) {
+        return reply("verdict", R"({"success":true,"output":"Report ready"})");
+    };
+    asio::io_context io;
+    SessionRegistry registry(sessions, factory());
+    Integration dispatcher(io, std::unique_ptr<MessageChannel>{}, registry, SessionTitleGenerator{});
+    registry.startFlowTimers(io, [&] { dispatcher.dispatchTriggeredJobs(); });
+    io.run_for(std::chrono::seconds(5));
+    EXPECT_EQ(provider->inputs.size(), 1u);
+    const auto state = FlowStore(sessions).list(workspace);
+    ASSERT_EQ(state.at("runs").size(), 4u);
+    EXPECT_EQ(state.at("runs").back().at("parents"), json(parents));
+    EXPECT_EQ(state.at("runs").back().at("status"), "success");
+    EXPECT_TRUE(state.at("batches").empty());
 }
 
 TEST_F(SessionTest, FlowTriggerDispatchesOnlyTheConfirmedBatchThroughTheNormalSession) {

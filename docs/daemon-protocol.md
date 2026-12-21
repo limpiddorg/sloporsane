@@ -648,7 +648,7 @@ submits a task. Creation has no remembered approval scope. Example arguments:
 
 Each agent needs at least one incoming rule. Use `input` for an input source,
 or `success`, `failure` or `finished` for an agent source. Verdicts are counted
-once per source in the same task, with optional `policy` (`any` by default or
+across tasks with a threshold of one per source and optional `policy` (`any` by default or
 `all`). Each agent's `notify`, `notifySuccess` and
 `notifyFailure` default to false. The daemon validates and publishes the graph
 as for `flow.save`.
@@ -704,7 +704,7 @@ Clients treat an absent flag as false. The daemon rechecks the launch workspace
 and requires `success`, `failure` or `error` with no queued child still needing
 the output. Deletion removes just that run, its notification, visible links and
 pending trigger contributions. It never cancels work, deletes conversations or
-other runs, reopens consumed results for resume, or repeats a same-task join.
+other runs, reopens consumed results for resume, or replays a consumed batch.
 The task remains; its status reflects the remaining runs, or `no runs` if empty.
 
 Other replies are `flow.state` with the request ID, `flowId`, `flowRevision` and
@@ -768,24 +768,34 @@ The initial launch needs no parent. Without an explicit `trigger`, subsequent la
 accepts any complete rule, `all` waits for every rule, and `minimum` waits
 for at least `minimum` rules including every `required` source. A return is a
 new run, not `flow.resume`. There is no iteration limit.
-A legacy rule has a positive `count`; collecting multiple results from
-a source with no incoming verdict links requires `flow` scope.
+A legacy rule has a positive `count`, including for a source
+started directly by an input.
 
 When `graph` is absent or false, legacy stages remain ordered arrays of
 parallel agents. First-stage agents have no rules. Other agents reference
-only the previous stage and same-task rules start at most once per agent
-and task. Tasks keep their original definition even after a graph edit.
+only the previous stage. Each matching group can start a run, even if an
+earlier sibling already triggered the receiver. Tasks keep their original
+definition even after a graph edit.
 
 Each node has `id`, `name`, optional `input` (default false),
 `icon`, `color`, `mode` (`slop` or `sane`), `instructions`, `criterion`, `onSuccess`, `onFailure`, three
 independent notification flags (`notify`, `notifySuccess`, `notifyFailure`),
-`scope` (`task` or `flow`), `policy` (`all`, `any`, `minimum`), `minimum` and
+`policy` (`all`, `any`, `minimum`), `minimum` and
 `rules`. A rule names an `agentId`, an `event` (`input`, `success`,
 `failure`, `finished` or `contains`), a positive `count`, literal `match` text
 and a `required` flag for the minimum policy. In the legacy format only complete matching groups
-are consumed, oldest completion first per receiver. Across-task
-queues never mix flow revisions or providers; the final contributing result
-supplies the downstream task. Each new agent defaults to Slop in the editor.
+are consumed, oldest completion first per receiver. The final contributing
+result supplies the downstream task.
+
+All result triggers accumulate across tasks at every threshold. Only results
+for the same launch workspace, flow, receiver, frozen version and provider
+can be combined. Direct task inputs remain independent. Node `scope` is a
+compatibility field, not a setting: the daemon accepts `"task"`, `"flow"` or
+an omitted field and emits `"flow"`. Clients send `"flow"` for older daemons.
+Changing only this field does not create a revision. The same behavior applies
+to previously saved definitions and frozen revisions without editing the flow.
+
+Each new agent defaults to Slop in the editor.
 Clients save an explicit mode per agent. Each run uses its agent's mode from the
 task's frozen definition, never the submitting conversation's mode or a parent's
 mode. Sane remains read-only and Slop follows normal permission checks. Tasks
@@ -812,7 +822,7 @@ requires its own verdict; `finished` routing allows `success`, `failure` or
 `finished` (Either) for counting. Counts are integers from 1 to 2147483647.
 Groups nest up to 32 levels including the root. Only the root may have fewer
 than two children; an empty root has no verdict trigger. The editor starts
-with a flat OR, one result per source and `scope: "task"` (Same task). It
+with a flat OR and one result per source. It
 preserves absent `trigger` and legacy policies, counts, required flags and
 text matching on ordinary edits. Replacing a policy is explicit and applies
 only to subsequent tasks. Existing tasks and queues keep their frozen rules.
@@ -832,10 +842,9 @@ Moving a leaf preserves its ID and settings. The destination group's operator
 applies; removing a leaf lifts a lone sibling out of a redundant subgroup.
 Save `children` in display order, independently of `rules` and routing order.
 
-For explicit triggers, `batches` lists nonempty queues, isolated by launch
-workspace, `flowId`, receiving `agentId`, flow definition `version`, `provider`
-and `taskId` (empty for `scope: "flow"`, Across tasks). Each entry includes
-these fields except workspace, plus frozen `agentName`, `runIds` in arrival
+For explicit triggers, `batches` lists the actual nonempty batches. Each entry
+includes `flowId`, receiving `agentId`, flow definition `version`, `provider`,
+an empty `taskId` for compatibility, frozen `agentName`, `runIds` in arrival
 order, `trigger`, `hint` and `canTrigger`. The daemon annotates every trigger
 node with `satisfied` and agent conditions with `name`, `icon`, `color` and uncapped
 `received`. An agent condition is satisfied at `received >= count`. Do not sum
@@ -874,7 +883,12 @@ does not publish consumption or enqueue a job. Schema 1 (legacy) and 2
 Schema 3 persists `arrivedMs` on pending entries alongside the frozen rules,
 so restarting cannot reset a timer and older daemons cannot ignore it.
 The daemon ignores legacy `paused` fields in stored definitions and saves.
-Queued jobs and overdue timers follow the normal dispatch rules.
+On startup the daemon groups only persisted pending entries, in arrival order.
+If previously separate task queues together satisfy a trigger, the daemon
+consumes them and queues the resulting job atomically. Legacy policies consume
+each complete matching group; timed batches use the normal deadline scheduler.
+Only queued children awaiting session binding can
+be dispatched on recovery; past runs are never routed again.
 
 A result is `unread` only when the agent requested that outcome on completion
 (`notifySuccess` for success, `notifyFailure` for failure or execution error),

@@ -448,7 +448,7 @@ private fun WaitingResults(agent: FlowAgent, index: FlowActivityIndex, open: (Fl
     if (pending.values.none { it.isNotEmpty() }) return
     Panel {
         Text("Results waiting for ${agent.name}", style = MaterialTheme.typography.titleMedium)
-        Muted((if (agent.scope == "flow") "Across tasks · " else "") + "Oldest first")
+        Muted("Oldest first")
         for (source in agent.rules.filterNot { it.event == "input" }.map { it.agentId }.toSet() + pending.keys) {
             val ids = pending[source].orEmpty()
             val name = index.agents[source]?.name ?: index.byId[ids.firstOrNull()]?.agentName ?: source
