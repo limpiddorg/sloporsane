@@ -83,13 +83,12 @@ class FlowEditorTest {
     fun keepsRulesWithTheirSourceAndDropsObsoleteEdgesWithoutChangingOriginal() {
         val review = FlowRule("Review", "contains", match = "approved", required = true)
         val join = agent("Join").copy(policy = "minimum", minimum = 2, rules = listOf(review, FlowRule("Tests")))
-        val initial = Flow(id = "delivery", name = "Delivery", paused = true,
+        val initial = Flow(id = "delivery", name = "Delivery",
             stages = listOf(listOf(agent("Build"), agent("Tests"), agent("Review")), listOf(join)))
         val draft = FlowDraft(initial)
         draft.select("Build")
         draft.remove()
         val saved = assertNotNull(draft.prepareSave())
-        assertTrue(saved.paused)
         assertEquals("delivery", saved.id)
         assertEquals(join, saved.stages.single().last())
         draft.insert(input = false)

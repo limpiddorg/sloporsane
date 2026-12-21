@@ -126,7 +126,6 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         ChatIcon.Flows.Draw(LocalContentColor.current)
                         Text(item.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        if (item.paused) Muted("Paused")
                         FlowSignals(listOf(item), grouped[item.id].orEmpty())
                         ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -135,12 +134,8 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             return@Column
         }
         val flow = index.flow
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { controller.pauseFlow(flow.id, !flow.paused) }, enabled = !busy) {
-                Text(if (flow.paused) "Resume flow" else "Pause flow")
-            }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
+        TextButton(onClick = { editing = flow }, enabled = !busy, modifier = Modifier.align(Alignment.End).padding(end = 12.dp)) {
+            Text("Edit flow")
         }
         FlowActivity(index, node, busy, { confirming = it }, { deleteId = it }, { nodeId = it }) { run ->
             if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) controller.readFlow(run.id)
@@ -237,7 +232,7 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
                 itemVerticalAlignment = Alignment.CenterVertically) {
                 Text("Jobs ${if (agent == null) index.tasks.size else runs.size}", style = MaterialTheme.typography.titleMedium)
                 val count = if (agent == null) index.tasks.count { it.status == "running" } else runs.count { it.status == "running" }
-                Muted((if (index.flow.paused) "Paused · " else "") + "$count running")
+                Muted("$count running")
             }
         }
         val pending = if (agent == null) index.previousBatches else index.batches[agent.id].orEmpty()

@@ -26,7 +26,7 @@
 
   // Keep the draft independent of live run and notification updates until the save is acknowledged.
   const draft = $state<Flow>(untrack(() => ({
-    id: flow?.id ?? '', name: flow?.name ?? '', paused: flow?.paused ?? false, graph: true,
+    id: flow?.id ?? '', name: flow?.name ?? '', graph: true,
     stages: [flow ? withInput($state.snapshot(flow.stages).flat()) : [newNode(true), newNode()]],
   })));
   const agents = $derived(draft.stages[0]);

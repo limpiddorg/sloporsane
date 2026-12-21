@@ -36,8 +36,8 @@ Settings opens native screens, and the waves extend behind the navigation area
 while the workspace path stays tappable. Device-local drafts and saved daemon
 profiles are not synchronized through the daemon.
 
-On a daemon advertising `agent_flows`, open **Flows** in the drawer to create,
-edit, pause or resume a flow and add tasks. Set each agent's mode in the editor:
+On a daemon advertising `agent_flows`, open **Flows** in the drawer to create
+or edit a flow and add tasks. Set each agent's mode in the editor:
 **Slop** (the default for new agents) can make changes subject to your permissions;
 **Sane** has read-only access. A new flow starts with **Input** and **New agent**
 disconnected. Tap **Add node**, then **Input** or **Agent** to create a disconnected
@@ -48,8 +48,8 @@ or **Failure**, then a highlighted agent input
 to toggle a connection. One output can feed several agents. Each task starts
 each agent directly connected to any input once. Keep at least one such link.
 Older flows show an input connected to their original starting agents. A loop
-starts a fresh job each time it matches, without a limit. **Pause flow** holds
-new launches. The gray buoy and running count on each agent stay visible
+starts a fresh job each time it matches, without a limit.
+The gray buoy and running count on each agent stay visible
 independently of the selected node and notification settings.
 
 With `flow_triggers`, connect an agent's verdict output, then open the receiving
@@ -72,7 +72,7 @@ Opening or switching flows selects the first **Input**. **Jobs** shows the flow'
 tasks with their associated jobs. Tap an agent to see only its jobs and waiting
 results in consumption order. The total and running counts refer to tasks on an
 input and jobs on an agent. Tap any input to return to the tasks and use **Add task**.
-Saving a flow or adding a task returns to the first input, even when paused.
+Saving a flow or adding a task returns to the first input.
 The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the
 agent's job number and `v1` is the flow version when the task was submitted.
 Editing the flow does not change it for existing jobs.
@@ -96,7 +96,7 @@ that misses the job's end stays a draft and never starts another turn.
 After a failure or technical error, open the original job and send a message
 to continue in the same session. For a technical error, **Resume** above the
 last Activity sends `Resume` for you. The message field works even without an
-Activity. Unpause the flow first; results already used or queued downstream
+Activity. Results already used or queued downstream
 cannot be resumed. Flow definitions, queues and unread results
 are shared with the web client. The TUI can attach to sessions but does not
 manage flows.

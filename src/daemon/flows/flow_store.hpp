@@ -33,7 +33,6 @@ public:
     std::string save(const std::string& workspace, const nlohmann::json& flow);
     std::string submit(const std::string& workspace, const std::string& flowId,
         const std::string& request, const ProviderSelection& selection = {}, const std::string& inputId = {});
-    void pause(const std::string& workspace, const std::string& flowId, bool paused);
     std::optional<std::int64_t> nextDeadline() const;
     void expireTimers();
     std::vector<FlowLaunch> readyTimerJobs() const;

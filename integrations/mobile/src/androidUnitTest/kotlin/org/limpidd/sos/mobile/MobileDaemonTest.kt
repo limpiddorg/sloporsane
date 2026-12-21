@@ -379,17 +379,18 @@ class MobileDaemonTest {
         val handoff = FlowAgent(id = "handoff", name = "Handoff", mode = "sane", instructions = "Summarize both results.", notifyFailure = true,
             rules = listOf(FlowRule(tests.id, "finished"), FlowRule(review.id)))
         val nodes = listOf(input, extra, tests, review, handoff, FlowAgent(id = "idle", instructions = "Stay idle."))
-        controller.saveFlow(Flow(name = "Mobile fixture", stages = listOf(nodes), paused = true, graph = true))
+        controller.saveFlow(Flow(name = "Mobile fixture", stages = listOf(nodes), graph = true))
         val flow = snapshot { it.flows.isNotEmpty() }.flows.single()
         assertEquals(nodes, flow.stages.single())
         assertEquals("sane", controller.state.value.mode)
-        controller.submitFlow(flow.id, "Exercise mobile flow")
-        val queued = snapshot { it.runs.size == 2 && it.runs.all { run -> run.status == "queued" } }
-        assertEquals(setOf(tests.id, review.id), queued.runs.map { it.agentId }.toSet())
         controller.stopWatchingSessions()
-        controller.pauseFlow(flow.id, false)
+        controller.submitFlow(flow.id, "Exercise mobile flow")
         // A Sane reviewer cannot write. Only the parallel Slop agent can request approval.
-        val running = snapshot { it.runs.any { run -> run.agentId == review.id && run.status == "success" } }
+        val running = snapshot { state ->
+            state.runs.any { it.agentId == review.id && it.status == "success" } &&
+                state.runs.any { it.agentId == tests.id && it.sessionId.isNotBlank() }
+        }
+        assertEquals(setOf(tests.id, review.id), running.runs.map { it.agentId }.toSet())
         controller.attach(running.runs.single { it.agentId == tests.id }.sessionId)
         val writer = withTimeout(12_000) { controller.state.first { it.permission.isNotEmpty() } }
         assertEquals("slop", writer.mode)
@@ -428,18 +429,19 @@ class MobileDaemonTest {
         val listed = controller.ask("session.list").items("sessions").map { it.str("id") }
         assertTrue(controller.state.value.sessionId in listed)
         assertTrue(live.runs.none { it.sessionId in listed })
-        // A dashboard on another connection sees the acknowledgement and can pause the same flow.
+        // A dashboard on another connection sees the acknowledgement.
         daemonHttpClient().use { client ->
             val other = openWire(client, url, token)
             try {
                 withTimeout(5_000) {
                     assertEquals("daemon.ready", other.receive().kind)
-                    other.send(obj("type" to "flow.pause", "flowId" to flow.id, "paused" to true, "requestId" to "pause"))
+                    other.send(obj("type" to "flow.list", "requestId" to "list"))
                     val reply = other.receive()
                     assertEquals("flow.state", reply.kind)
-                    val runs = reply.obj("state").flowState().runs
+                    val state = reply.obj("state")
+                    assertFalse("paused" in state.items("flows").single())
+                    val runs = state.flowState().runs
                     assertFalse(runs.single { it.id == result.id }.unread)
-                    snapshot { it.flows.single().paused }
                 }
             } finally { other.close(true) }
         }

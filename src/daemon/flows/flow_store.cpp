@@ -153,7 +153,6 @@ using Stage = std::vector<Agent>;
 struct Flow {
     std::string id, name;
     std::vector<Stage> stages;
-    bool paused;
     bool graph = false;
     bool operator==(const Flow&) const = default;
 
@@ -173,14 +172,13 @@ struct Flow {
     }
 };
 void to_json(json& target, const Flow& flow) {
-    target = {{"id", flow.id}, {"name", flow.name}, {"stages", flow.stages}, {"paused", flow.paused}};
+    target = {{"id", flow.id}, {"name", flow.name}, {"stages", flow.stages}};
     if (flow.graph) target["graph"] = true;
 }
 void from_json(const json& source, Flow& flow) {
     source.at("id").get_to(flow.id);
     source.at("name").get_to(flow.name);
     source.at("stages").get_to(flow.stages);
-    source.at("paused").get_to(flow.paused);
     flow.graph = source.value("graph", false);
 }
 
@@ -621,7 +619,7 @@ std::vector<Record::RunActions> Record::runActions() const {
     std::vector<RunActions> actions(runs.size());
     for (std::size_t i = 0; i < runs.size(); ++i) {
         const auto& run = runs[i];
-        actions[i].canResume = !revisions.back().paused && !run.sessionId.empty() && !run.anchor.empty() &&
+        actions[i].canResume = !run.sessionId.empty() && !run.anchor.empty() &&
             (run.status == Status::FAILURE || run.status == Status::ERROR);
         actions[i].canDelete = run.status == Status::SUCCESS || run.status == Status::FAILURE || run.status == Status::ERROR;
         // Even a deleted child consumed its parents. Only queued children still need their output.
@@ -674,7 +672,7 @@ void Record::appendTo(json& result, std::int64_t now) const {
         result["batches"].push_back({{"flowId", flow.id}, {"agentId", agent.id}, {"agentName", agent.name},
             {"version", key.version}, {"provider", key.provider}, {"taskId", key.taskId}, {"runIds", ids},
             {"trigger", std::move(progress)}, {"hint", evaluation.satisfied ? "Ready." : "Need " + evaluation.missing + "."},
-            {"canTrigger", !flow.paused && !evaluation.satisfied}});
+            {"canTrigger", !evaluation.satisfied}});
     }
     for (const auto& [key, ids] : queues)
         result["queues"].push_back({{"flowId", flow.id}, {"agentId", key.first}, {"sourceId", key.second}, {"runIds", ids}});
@@ -718,7 +716,6 @@ struct FlowStore::State {
         record.numberRun(record.runs.back());
     }
     bool drainTimers(Record& record, std::int64_t now) {
-        if (record.revisions.back().paused) return false;
         std::set<BatchKey> consumed;
         for (auto& [key, batch] : record.batches()) {
             const auto& frozen = record.revisions.at(key.version - 1);
@@ -748,7 +745,6 @@ struct FlowStore::State {
                 return existing.task == run.task && existing.agentId == agent.id;
             })) continue;
             record.pending.push_back({agent.id, index, now});
-            if (record.revisions.back().paused && agent.trigger && agent.trigger->hasTimers()) continue;
             auto parents = agent.trigger ? record.takeBatch(agent, run.task, now) : record.takeLegacyBatch(agent, run.task);
             if (parents.empty()) continue;
             enqueue(record, run.task, agent, std::move(parents));
@@ -827,7 +823,7 @@ json FlowStore::catalog(const std::string& workspace) const {
         for (const auto& node : flow.agents())
             if (node.input) inputs.push_back({{"id", node.id}, {"name", node.name}, {"connected", connected.contains(node.id)}});
         if (inputs.empty()) inputs.push_back({{"id", DEFAULT_INPUT}, {"name", "Input"}, {"connected", true}});
-        flows.push_back({{"id", flow.id}, {"name", flow.name}, {"paused", flow.paused}, {"inputs", std::move(inputs)}});
+        flows.push_back({{"id", flow.id}, {"name", flow.name}, {"inputs", std::move(inputs)}});
     }
     return {{"flows", std::move(flows)}};
 }
@@ -842,9 +838,7 @@ std::string FlowStore::save(const std::string& workspace, const json& data) {
     } else {
         auto& record = next.flow(workspace, flow.id);
         auto& current = record.revisions.back();
-        // Pausing is a separate command. Notification edits are live and do not
-        // split otherwise compatible pending batches across revisions.
-        flow.paused = current.paused;
+        // Live notification edits must not split compatible pending batches across revisions.
         for (auto& stage : current.stages) for (auto& agent : stage) {
             const auto* edited = flow.find(agent.id);
             if (!edited) continue;
@@ -880,19 +874,10 @@ std::string FlowStore::submit(const std::string& workspace, const std::string& f
     return id;
 }
 
-void FlowStore::pause(const std::string& workspace, const std::string& flowId, bool paused) {
-    auto next = *state;
-    auto& record = next.flow(workspace, flowId);
-    record.revisions.back().paused = paused;
-    if (!paused) next.drainTimers(record, now());
-    commit(std::move(next));
-}
-
 std::optional<std::int64_t> FlowStore::nextDeadline() const {
     const auto timestamp = now();
     std::optional<std::int64_t> earliest;
     for (const auto& record : state->records) {
-        if (record.revisions.back().paused) continue;
         for (const auto& [key, batch] : record.batches()) {
             const auto& frozen = record.revisions.at(key.version - 1);
             const auto& trigger = *frozen.find(key.receiver)->trigger;
@@ -917,7 +902,6 @@ std::vector<FlowLaunch> FlowStore::readyTimerJobs() const {
     // A restart can fall between durable batch consumption and session binding.
     std::vector<FlowLaunch> jobs;
     for (const auto& record : state->records) {
-        if (record.revisions.back().paused) continue;
         for (const auto& run : record.runs) {
             if (run.status != Status::QUEUED || run.parents.empty()) continue;
             const auto& trigger = record.revision(run).find(run.agentId)->trigger;
@@ -931,7 +915,6 @@ void FlowStore::trigger(const std::string& workspace, const std::string& flowId,
         const std::vector<std::string>& runIds, const std::function<void(const std::string&)>& requireAuth) {
     auto next = *state;
     auto& record = next.flow(workspace, flowId);
-    if (record.revisions.back().paused) throw std::logic_error("Unpause the flow before triggering");
     if (runIds.empty()) throw std::invalid_argument("No pending results to trigger");
     // The last arrival provides the frozen task, selection and definition, as in route().
     const auto last = std::ranges::find(record.runs, runIds.back(), &Run::id);
@@ -973,7 +956,7 @@ void FlowStore::deleteRun(const std::string& workspace, const std::string& runId
 std::vector<FlowLaunch> FlowStore::ready(const std::string& workspace) const {
     std::vector<FlowLaunch> launches;
     for (const auto& record : state->records) {
-        if (record.workspace != workspace || record.revisions.back().paused) continue;
+        if (record.workspace != workspace) continue;
         for (const auto& run : record.runs)
             if (run.status == Status::QUEUED) launches.push_back(record.launch(run));
     }
@@ -985,7 +968,7 @@ void FlowStore::start(const std::string& runId, const std::string& sessionId) {
     auto next = *state;
     auto [record, index] = next.locate(runId);
     auto& run = record.runs.at(index);
-    if (run.status != Status::QUEUED || record.revisions.back().paused) throw std::logic_error("Flow job is not ready");
+    if (run.status != Status::QUEUED) throw std::logic_error("Flow job is not ready");
     if (!next.sessionIds.insert(sessionId).second) throw std::logic_error("Flow session is already bound to another job");
     run.sessionId = sessionId;
     run.status = Status::RUNNING;

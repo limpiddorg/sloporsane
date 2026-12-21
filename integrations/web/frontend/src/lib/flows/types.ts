@@ -53,7 +53,6 @@ export interface Flow {
   version?: number;
   graph?: boolean;
   stages: Agent[][];
-  paused: boolean;
 }
 
 export interface FlowRun {

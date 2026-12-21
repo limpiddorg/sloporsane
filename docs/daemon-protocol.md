@@ -622,23 +622,22 @@ clearly identified target repository. Neither this move nor creating a worktree
 changes the flow's launch workspace or moves other agents.
 
 Ordinary Discussion agents on all clients can call `list_flows` with no arguments.
-It returns `{flows: [{id, name, paused, inputs: [{id, name, connected}]}]}` for
+It returns `{flows: [{id, name, inputs: [{id, name, connected}]}]}` for
 the sender's launch workspace, without role instructions, task text or run history.
 Slop Discussion also offers `submit_flow_task` with `flowId`, `inputId` and a
 nonblank `request`. Use it only on an explicit user request. The `flow` permission
 uses the normal policy; remembered approval covers only that flow and input. The
 daemon checks the current definition, uses the submitting turn's model selection
-and returns `{taskId, flowId, inputId}` on acceptance, not completion. Paused
-flows keep the task queued. No task is created for missing or disconnected inputs.
+and returns `{taskId, flowId, inputId}` on acceptance, not completion.
+No task is created for missing or disconnected inputs.
 Neither tool is installed in flow runs, subsessions, BTW or Implement.
 
 | Request | Fields |
 | --- | --- |
 | `flow.list` | Optional `flowPush` on remote phones with `info.flow_push` |
-| `flow.save` | `flow` with `id` (empty for creation), `name`, `paused`, `stages`, optional `graph` |
+| `flow.save` | `flow` with `id` (empty for creation), `name`, `stages`, optional `graph` |
 | `flow.submit` | `flowId`, `request` (nonempty text) |
 | `flow.trigger` | `flowId`, `agentId`, `runIds` (the exact ordered IDs of one pending batch; requires `info.flow_triggers`) |
-| `flow.pause` | `flowId`, `paused` (hold new launches, not already accepted turns) |
 | `flow.read` | `runId` (acknowledge a result notification) |
 | `flow.delete` | `runId` (remove a finished run from the flow) |
 | `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
@@ -658,8 +657,8 @@ Neither case reopens a verdict, starts a chat or sends to a downstream agent.
 
 `flow.resume` uses the ordinary turn acknowledgement (`message.accepted`) and
 execution events, not `flow.state`. Only the attached original session can
-resume, and only when the daemon reports `canResume: true`. This requires an
-unpaused flow, a `failure` verdict or technical `error`, a bound session and
+resume, and only when the daemon reports `canResume: true`. This requires a
+`failure` verdict or technical `error`, a bound session and
 work anchor, and no result consumed by a child or waiting in a trigger queue.
 Clients treat an absent flag as false. Forks and successful runs cannot resume.
 The daemon rechecks eligibility after preparation, before starting the turn.
@@ -696,7 +695,7 @@ Independent forks remain ordinary conversations in those catalogs.
 `anchor` is the recorded user message ID, also preserved in independent forks.
 
 Each flow's `version` starts at 1 and increases by one when `flow.save` changes
-its definition. Identical saves, pauses and notification-only edits do not
+its definition. Identical saves and notification-only edits do not
 advance it. Each task records that `version` at submission. Its runs expose the
 same value as `flowVersion`, including downstream jobs and resumed jobs after an
 edit. Display the current `vN` on the flow and `Flow vN` beside the job number.
@@ -741,8 +740,8 @@ component. Editors represent these starts with a single input on the next save.
 The initial launch needs no parent. Without an explicit `trigger`, subsequent launches use the legacy policy: `any`
 accepts any complete rule, `all` waits for every rule, and `minimum` waits
 for at least `minimum` rules including every `required` source. A return is a
-new run, not `flow.resume`. There is no iteration limit. `flow.pause` holds
-new launches. A legacy rule has a positive `count`; collecting multiple results from
+new run, not `flow.resume`. There is no iteration limit.
+A legacy rule has a positive `count`; collecting multiple results from
 a source with no incoming verdict links requires `flow` scope.
 
 When `graph` is absent or false, legacy stages remain ordered arrays of
@@ -763,7 +762,7 @@ supplies the downstream task. Each new agent defaults to Slop in the editor.
 Clients save an explicit mode per agent. Each run uses its agent's mode from the
 task's frozen definition, never the submitting conversation's mode or a parent's
 mode. Sane remains read-only and Slop follows normal permission checks. Tasks
-retain their model selection. Notifications and pausing are live settings.
+retain their model selection. Notification settings apply immediately.
 
 **When to trigger.** Require `info.flow_triggers: true` before creating an
 explicit `trigger` on a non-input graph agent. Its `rules` still describe
@@ -820,15 +819,14 @@ Each timer reports `deadlineMs` and `serverNowMs` (Unix milliseconds).
 Display the difference minus local elapsed time since receipt, clamped at
 zero. Only the daemon evaluates the tree. Each deadline is relative to the
 oldest still-pending routed result in this exact batch, regardless of verdict;
-later arrivals never postpone it. Elapsed time includes downtime and pause.
+later arrivals never postpone it. Elapsed time includes downtime.
 Timers are ordinary AND/OR operands, not post-trigger delays. A timer creates
 neither an output nor a parent. Without pending results there is no clock or
 automatic launch. Manual or automatic consumption ends all timers in that batch.
 
 The daemon schedules one wake for the nearest active deadline, recalculating
 after changes and on startup. A wake rechecks live queues and frozen rules on
-the same event loop as result arrival. Pause suspends timer dispatch; unpause
-rechecks overdue batches. No client, polling or periodic task is required.
+the same event loop as result arrival. No client, polling or periodic task is required.
 An edit, including removal of a timer, affects only subsequent revisions.
 
 When the expression becomes true, the daemon enqueues **one** job with every
@@ -836,11 +834,11 @@ routed result in that batch, including surplus, other branches and verdicts
 not counted. `parents` preserves arrival order. The last arrival supplies the
 task and model selection. Consumption and enqueue commit together, before
 dispatch; arrivals during execution form a fresh batch. Other receivers keep
-their results. Pausing holds dispatch, not completion of accepted jobs.
+their results.
 
 Only offer **Trigger now** for `canTrigger: true`. Confirm the incomplete
 batch, not a live selection. `flow.trigger` checks the same launch workspace,
-live pause, frozen provider authorization and exact nonempty ordered `runIds`
+frozen provider authorization and exact nonempty ordered `runIds`
 again. Subsets, changed or consumed queues and legacy policies are refused.
 It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
@@ -848,6 +846,8 @@ does not publish consumption or enqueue a job. Schema 1 (legacy) and 2
 `flows.json` stores are read and written as schema 3 on the next commit.
 Schema 3 persists `arrivedMs` on pending entries alongside the frozen rules,
 so restarting cannot reset a timer and older daemons cannot ignore it.
+The daemon ignores legacy `paused` fields in stored definitions and saves.
+Queued jobs and overdue timers follow the normal dispatch rules.
 
 A result is `unread` only when the agent requested that outcome on completion
 (`notifySuccess` for success, `notifyFailure` for failure or execution error),
@@ -1212,7 +1212,7 @@ an active session turn. The daemon saves the result or waits for user input.
 `execution.cancel` to interrupt the turn explicitly.
 When the last integration, detached turn, temporary chat expiry and active
 flow deadline have finished, the local daemon stops accepting, removes its
-socket and exits. Paused flows and batches waiting only for agent results
+socket and exits. Batches waiting only for agent results
 do not keep it alive. At startup the 30-second initial connection timeout
 does not interrupt restored deadlines or detached jobs. Health and idle
 timeouts live in `daemon/config.hpp`.

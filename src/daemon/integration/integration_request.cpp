@@ -23,10 +23,9 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("flowId").get_to(request.flowId);
         json.at("agentId").get_to(request.flowAgentId);
         json.at("runIds").get_to(request.flowRunIds);
-    } else if (request.type == "flow.submit" || request.type == "flow.pause") {
+    } else if (request.type == "flow.submit") {
         json.at("flowId").get_to(request.flowId);
-        if (request.type == "flow.submit") json.at("request").get_to(request.text);
-        else json.at("paused").get_to(request.flowPaused);
+        json.at("request").get_to(request.text);
     } else if (request.type == "changes.explain") {
         request.sessionId = json.value("sessionId", "");
         request.explanationTurn = json.value("turnId", "");

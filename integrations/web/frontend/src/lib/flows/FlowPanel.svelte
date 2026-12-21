@@ -153,7 +153,6 @@
     {#if !flowId || (flow && editing)}
       <FlowEditor flow={flow ?? null} {runs} {agentId} {triggers} {timers} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
     {:else if flow}
-      {@const pauseLabel = flow.paused ? 'Resume flow' : 'Pause flow'}
       {@const version = flowVersionLabel(flow.version)}
       <header>
         {@render menu()}
@@ -163,10 +162,6 @@
           {#if notifyRunning}{@render signal('running')}{/if}
           {#if alerts.length}<UnreadAnchor />{/if}
         </h1>
-        <Button class="icon-control" variant="ghost" title={pauseLabel} aria-label={pauseLabel} disabled={busy}
-          onclick={() => send('flow.pause', { flowId, paused: !flow.paused })}>
-          <Icon name={flow.paused ? 'play' : 'pause'} />
-        </Button>
         <Button disabled={busy} onclick={() => editing = true}><Icon name="pencil" size="sm" />Edit flow</Button>
         {#if !selected}
           <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
@@ -183,7 +178,7 @@
         {/each}
         <div class="activity-heading" role="group" aria-label="Flow activity">
           <h2 class="type-subsection">Jobs <span class="sub">{activity.length}</span></h2>
-          <span class="sub count" role="status">{#if flow.paused}Paused{running ? ' · ' : ''}{/if}{#if running || !flow.paused}{running} running{/if}</span>
+          <span class="sub count" role="status">{running} running</span>
         </div>
         {#if selectedBatches.length}
           {#each selectedBatches as batch (`${batch.agentId}:${batch.runIds[0]}`)}
