@@ -7,8 +7,9 @@
   type Item = {
     label: string; group?: string; icon?: ComponentProps<typeof Icon>['name']; checked?: boolean; disabled?: boolean; danger?: boolean; onselect: () => void;
   };
-  let { label, title, class: className, children, disabled, items, side, align }: {
+  let { label, title, class: className, children, disabled, items, itemContent, side, align }: {
     label: string; title?: string; class: string; children: Snippet; disabled: boolean; items: Item[];
+    itemContent?: Snippet<[number]>;
     side?: 'top' | 'bottom'; align?: 'start' | 'end';
   } = $props();
   let root: HTMLDivElement;
@@ -48,9 +49,10 @@
       {#each items as item, index}
         {#if item.group && item.group !== items[index - 1]?.group}<div class="group secondary" role="presentation">{item.group}</div>{/if}
         <button type="button" class="ds-menu-item" class:danger={item.danger} tabindex="-1"
-          role={item.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={item.checked}
+          role={item.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={item.checked} aria-label={itemContent ? item.label : undefined}
           disabled={disabled || item.disabled} onclick={() => { close(true); item.onselect(); }}>
-          <span>{item.label}</span>{#if item.checked || item.icon}<Icon name={item.checked ? 'check' : item.icon!} size="sm" />{/if}
+          {#if itemContent}{@render itemContent(index)}{:else}<span>{item.label}</span>{/if}
+          {#if item.checked || item.icon}<Icon name={item.checked ? 'check' : item.icon!} size="sm" />{/if}
         </button>
       {/each}
     </div>

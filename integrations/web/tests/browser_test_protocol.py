@@ -3136,7 +3136,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
         async def counts(total, running):
             await expect(activity.get_by_role('heading')).to_have_accessible_name(f'Jobs {total}')
-            await expect(activity.get_by_role('status')).to_have_text(f'{running} running')
+            await expect(activity.get_by_role('status')).to_have_accessible_name(f'{running} running')
+            await expect(activity.get_by_role('status')).to_be_empty()
             await expect(page.get_by_text('All Jobs')).to_have_count(0)
 
         async def input_tasks():
@@ -3161,7 +3162,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await counts(1, 0)
         await expect(jobs).to_have_text([re.compile('Reviewer.*#1')])
         await expect(waiting).to_contain_text('1 waiting')
-        await expect(page.get_by_role('button', name='Unread Builder')).to_have_count(0)
+        await expect(page.get_by_role('button', name='Unread Builder')).to_be_enabled()
         await expect(clear).to_have_count(0)
         await entry.click()
         await input_tasks()
@@ -3226,7 +3227,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(entry).to_have_attribute('aria-pressed', 'true')
             await expect(page.get_by_role('heading', name=f'Jobs {number}')).to_be_visible()
             activity = page.get_by_role('group', name='Flow activity')
-            await expect(activity.get_by_role('status')).to_have_text('Paused · 1 running' if flow['paused'] else '1 running')
+            await expect(activity.get_by_role('status')).to_have_text('Paused' if flow['paused'] else '')
+            await expect(page.locator('.flow-panel')).not_to_contain_text(re.compile(r'\brunning\b', re.I))
             await expect(page.get_by_text(f'#{number} Build changes', exact=True)).to_be_visible()
             await expect(page.get_by_role('button', name='Jobs Builder')).to_have_count(number)
             await expect(page.get_by_text('All Jobs')).to_have_count(0)
@@ -3242,15 +3244,20 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_unread_job_anchors_follow_the_job_through_flows_and_clear_on_read(self):
         page = self.page
-        build = dict(id='a', name='Build', rules=[], notify=True, notifyFailure=True)
+        build = dict(id='a', name='Build', rules=[], notify=True, notifyFailure=True, notifySuccess=True)
         review = dict(id='b', name='Review', rules=[])
         flow = dict(id='f', name='Delivery', stages=[[build, review]])
         task = dict(id='1', flowId='f', request='Check the release', status='failure')
         failure = dict(id='r1', flowId='f', taskId='1', agentId='a', agentName='Build', parents=[],
                        sessionId=self.session['id'], status='failure', unread=False)
         quiet = dict(failure, id='r2', agentId='b', agentName='Review', sessionId='s2', status='success')
-        running = dict(failure, id='r3', taskId='2', sessionId='s3', status='running')
-        state = dict(flows=[flow, dict(flow, id='other', name='Other')], tasks=[task], runs=[quiet, failure, running], queues=[])
+        running = dict(failure, id='r3', runNumber=3, sessionId='s3', status='running')
+        success = dict(failure, id='r4', runNumber=4, sessionId='b' * 32, status='success')
+        self.histories[success['sessionId']] = (dict(self.session, id=success['sessionId']), [])
+        queued = dict(failure, id='r5', runNumber=5, sessionId='', status='queued')
+        read = dict(success, id='r6', runNumber=6, sessionId='s6')
+        state = dict(flows=[flow, dict(flow, id='other', name='Other')], tasks=[task],
+                     runs=[quiet, failure, running, success, queued, read], queues=[])
         await self.emit(dict(type='execution.completed', info=dict(agent_flows=True)))
         await self.emit(dict(type='flow.state', flowRevision=1, state=state))
         menu = page.get_by_role('navigation', name='Flows')
@@ -3263,31 +3270,116 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(job).to_be_visible()
         await expect(page.locator(anchor)).to_have_count(0)
 
-        failure['unread'] = True
+        failure['unread'] = success['unread'] = True
         await self.emit(dict(type='flow.state', flowRevision=2, state=state))
-        await expect(page.locator('#flows-heading').locator(anchor)).to_be_visible()
-        await expect(delivery.locator(anchor)).to_be_visible()
-        await expect(delivery.locator('.loading-buoy')).to_be_visible()
-        await expect(menu.get_by_role('button', name='Other').locator(anchor)).to_have_count(0)
-        await expect(page.locator('.flow-panel header').locator(anchor)).to_have_count(0)
-        await expect(page.locator('.flow-panel header .loading-buoy')).to_be_visible()
-        await expect(node.locator(anchor)).to_be_visible()
-        await expect(node.locator('.loading-buoy')).to_be_visible()
-        await expect(page.get_by_role('button', name='Show Review jobs').locator(anchor)).to_have_count(0)
-        await expect(job.locator(anchor)).to_be_visible()
-        await expect(page.locator('.row .run').locator(anchor)).to_have_count(1)
+
+        async def aggregates(unread):
+            for scope in (page.locator('#flows-heading'), delivery, page.locator('.flow-panel h1'), node):
+                await expect(scope.locator('.loading-buoy')).to_be_visible()
+                await expect(scope.locator(anchor)).to_have_count(int(unread))
+                await expect(scope.locator('.job-flag')).to_have_count(0)
+                if unread:
+                    await self.assert_side_by_side(scope, '.loading-buoy', anchor)
+            await expect(menu.get_by_role('button', name='Other').locator('.flow-signals')).to_have_count(0)
+            await expect(page.get_by_role('button', name='Show Review jobs').locator('.flow-signals')).to_have_count(0)
+
+        await aggregates(True)
+        await expect(delivery.locator(':scope > .ds-icon')).to_be_visible()
+        await expect(node).to_have_text('Build')
+        await expect(node).to_have_attribute('title', re.compile('1 running · Unread success: 1 · Unread failure: 1'))
+        rows = page.locator('.row .run')
+        alerts = page.locator('.flow-panel .result')
+        await expect(alerts).to_have_count(2)
+        for group in (alerts, rows):
+            await expect(group.locator(anchor)).to_have_count(2)
+            for status, flag in (('Success', '.job-flag.success'), ('Failure', '.job-flag:not(.success)')):
+                result = group.filter(has=page.locator(anchor)).and_(page.get_by_role('button', name=re.compile(f'{status}$')))
+                await self.assert_side_by_side(result, flag, anchor)
+        await expect(rows.locator('.job-flag')).to_have_count(3)
+        await expect(job).to_have_accessible_description('Unread result')
+        positions = await rows.locator('.summary').evaluate_all('els => els.map(el => el.getBoundingClientRect().left)')
+        self.assertEqual(len(set(positions)), 1)
+        flag_left = (await job.locator('.job-flag').bounding_box())['x']
         await page.get_by_role('button', name='Input', exact=True).click()
-        related = page.get_by_role('button', name='Jobs Build')
-        await expect(related.locator(anchor)).to_be_visible()
+        related = page.get_by_role('button', name='Jobs Build · #1')
+        await self.assert_side_by_side(related, '.job-flag:not(.success)', anchor)
+        await self.assert_side_by_side(page.get_by_role('button', name='Jobs Build · #4'), '.job-flag.success', anchor)
         await related.click()
         request = await self.next_request('flow.read')
         self.assertEqual(request['runId'], failure['id'])
         failure['unread'] = False
         await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state))
         await page.get_by_role('button', name='Back to flow').click()
-        await expect(related).to_be_visible()
-        await expect(page.locator(anchor)).to_have_count(0)
+        await expect(related.locator('.job-flag')).to_be_visible()
+        await expect(related.locator(anchor)).to_have_count(0)
+        await node.click()
+        await aggregates(True)
+        await expect(alerts).to_have_count(1)
+        await expect(job.locator(anchor)).to_have_count(0)
+        self.assertEqual((await job.locator('.job-flag').bounding_box())['x'], flag_left)
+        self.assertEqual((await job.locator('.summary').bounding_box())['x'], positions[0])
+        await alerts.click()
+        request = await self.next_request('flow.read')
+        self.assertEqual(request['runId'], success['id'])
+        success['unread'] = False
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=4, state=state, info=dict(agent_flows=True)))
+        await page.get_by_role('button', name='Back to flow').click()
+        await aggregates(False)
+        await expect(alerts).to_have_count(0)
+        build['notify'] = False
+        await self.emit(dict(type='flow.state', flowRevision=5, state=state))
+        for scope in (menu, page.locator('#flows-heading'), page.locator('.flow-panel h1')):
+            await expect(scope.locator('.flow-signals')).to_have_count(0)
         await expect(node.locator('.loading-buoy')).to_be_visible()
+
+    async def assert_side_by_side(self, scope, first, second):
+        # Measure in one frame, including while the graph moves after a resize.
+        left, right = await scope.evaluate('''(el, selectors) => selectors.map(selector =>
+            el.querySelector(selector).getBoundingClientRect().toJSON())''', [first, second])
+        self.assertLessEqual(left['x'] + left['width'], right['x'])
+        self.assertAlmostEqual(left['y'] + left['height'] / 2, right['y'] + right['height'] / 2, delta=1)
+
+    async def test_flow_sessionless_error_and_long_names_fit_without_hiding_signals(self):
+        page = self.page
+        name = 'Integration checks for all supported release platforms'
+        agent = dict(id='a', name=name, rules=[], notify=True, notifyFailure=True)
+        flow = dict(id='f', name='Delivery of a feature with a long title', version=12, stages=[[agent]])
+        error = dict(id='err', flowId='f', taskId='1', agentId='a', agentName=name, parents=[],
+                     sessionId='', status='error', output='Missing provider', unread=True)
+        state = dict(flows=[flow], tasks=[], runs=[error], queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        delivery = page.get_by_role('navigation', name='Flows').get_by_role('button', name='Delivery')
+        await expect(delivery.locator('.loading-buoy')).to_have_count(0)
+        await expect(delivery.locator('.anchor')).to_be_visible()
+        await delivery.click()
+        state['runs'].append(dict(error, id='active', status='running', sessionId='s2', output='', unread=False))
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        node = page.get_by_role('button', name=f'Show {name} jobs')
+        await node.click()
+        job = page.locator('.run').filter(has=page.locator('.job-flag'))
+        await expect(job).to_be_enabled()
+        for width in (1280, 360):
+            await page.set_viewport_size(dict(width=width, height=800))
+            await self.assert_side_by_side(node, '.loading-buoy', '.anchor')
+            await self.assert_side_by_side(job, '.job-flag:not(.success)', '.anchor')
+            await self.assert_side_by_side(page.locator('.flow-panel h1'), '.loading-buoy', '.anchor')
+            self.assertTrue(await node.evaluate('''el => {
+                const text = el.querySelector('.name').getBoundingClientRect();
+                const pair = el.querySelector('.flow-signals').getBoundingClientRect();
+                const port = el.parentElement.querySelector('.output .dot').getBoundingClientRect();
+                return text.width > 0 && text.bottom <= pair.top && pair.bottom <= port.top;
+            }'''))
+            self.assertTrue(await page.locator('.flow-panel').evaluate('el => el.scrollWidth <= el.clientWidth'))
+        await page.locator('.flow-panel .result').click()
+        request = await self.next_request('flow.read')
+        self.assertEqual(request['runId'], error['id'])
+        error['unread'] = False
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state))
+        await expect(job.locator('.anchor')).to_have_count(0)
+        await expect(job.locator('.job-flag')).to_be_visible()
+        await expect(job).to_be_disabled()
+        await expect(page.get_by_text('Missing provider')).to_be_visible()
+        self.assertFalse(any(r['type'] == 'session.attach' for r in self.requests))
 
     async def test_clear_notifications_only_reads_the_selected_agents_snapshot(self):
         page = self.page
@@ -3367,7 +3459,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(flag).to_be_visible()
             await expect(flag).to_have_css('mask-position', '0% 0%')
         await page.get_by_role('button', name='Input', exact=True).click()
-        await expect(page.locator('.job-flag')).to_have_count(0)
+        await expect(page.locator('.related .job-flag')).to_have_count(3)
         await expect(page.get_by_role('button', name='Jobs Builder · #3')).to_contain_text('Error')
 
     async def test_flow_jobs_show_agent_numbers_and_frozen_versions(self):
@@ -3395,9 +3487,20 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='flow.state', flowRevision=8, state=state))
         await expect(self.page.get_by_role('heading', name='Reviewer #1 · Flow v1', exact=True)).to_be_visible()
         await expect(self.page.locator('.flow-input strong')).to_have_text('Builder #2 · Flow v1')
+        state['runs'].append(dict(parent, id='next', parents=['run'], status='running', runNumber=3))
+        await self.emit(dict(type='flow.state', flowRevision=9, state=state))
+        await self.page.set_viewport_size(dict(width=360, height=800))
         await self.page.get_by_role('button', name='Triggers', exact=True).click()
-        await expect(self.page.get_by_role('menuitem', name='Builder #2 · Flow v1 · success')).to_be_visible()
+        result = self.page.get_by_role('menuitem', name='Builder #2 · Flow v1 · success')
+        await expect(result.locator('.job-flag.success')).to_be_visible()
+        active = self.page.get_by_role('menuitem', name='Builder #3 · Flow v1 · running')
+        await expect(active.locator('.loading-buoy')).to_be_visible()
+        await expect(active.get_by_text('Builder #3 · Flow v1', exact=True)).to_be_visible()
+        await expect(active).not_to_contain_text('running')
         await self.page.keyboard.press('Escape')
+        await self.page.set_viewport_size(dict(width=1280, height=800))
+        state['runs'].pop()
+        await self.emit(dict(type='flow.state', flowRevision=10, state=state))
         await self.page.get_by_role('button', name='Back to flow').click()
         panel = self.page.get_by_role('region', name='Flow', exact=True)
         await expect(panel.get_by_role('heading', name='Delivery v3', exact=True)).to_be_visible()

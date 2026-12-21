@@ -49,14 +49,19 @@ to toggle a connection. One output can feed several agents. Each task starts
 each agent directly connected to any input once. Keep at least one such link.
 Older flows show an input connected to their original starting agents. A loop
 starts a fresh job each time it matches, without a limit. **Pause flow** holds
-new launches. The gray buoy and running count on each agent stay visible
-independently of the selected node and notification settings.
+new launches. Each active agent shows a gray buoy regardless of the selected
+node or notification settings. Enable **Running** to show it on the flow and
+in the drawer too. A yellow anchor beside it stays until the last unread result
+in that scope is read. Each finished job keeps its green success flag or red
+torn flag for a failure or error, even after its anchor clears.
 
 Under **Notify me**, **Running** shows activity only. **Success** and **Failure**
 mark unread jobs with a yellow anchor and notify Android phones with notifications
-enabled. **Failure** includes execution errors. The agent, flow list and **Flows**
-menu keep their anchors until their last unread job is read. Tap a job under
-**Input** or its agent to read it, even if an error left it without a session.
+enabled. **Failure** includes execution errors. The agent, flow header, flow list
+and **Flows** menu keep their anchors until their last unread job is read.
+Each unread job also appears above **Jobs** with its flag and anchor. Tap the
+alert or the job under **Input** or its agent to read it and dismiss the alert,
+even if an error left it without a session.
 Select an agent and tap **Clear all notifications** above **Jobs** to mark only
 that agent's currently unread jobs as read.
 
@@ -78,14 +83,14 @@ choose **Save flow**.
 
 Opening or switching flows selects the first **Input**. **Jobs** shows the flow's
 tasks with their associated jobs. Tap an agent to see only its jobs and waiting
-results in consumption order. The total and running counts refer to tasks on an
+results in consumption order. The **Jobs** total refers to tasks on an
 input and jobs on an agent. Tap any input to return to the tasks and use **Add task**.
 Saving a flow or adding a task returns to the first input, even when paused.
 The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the
 agent's job number and `v1` is the flow version when the task was submitted.
 Editing the flow does not change it for existing jobs.
 
-On an agent, tap **Select** beside the running count, then tap jobs to mark them
+On an agent, tap **Select** beside **Jobs**, then tap jobs to mark them
 without opening their conversations. Locked jobs cannot be deleted. **Cancel**
 clears the selection. Use the red trash icon to review and confirm removal from
 the flow. Tasks and conversation history are kept.

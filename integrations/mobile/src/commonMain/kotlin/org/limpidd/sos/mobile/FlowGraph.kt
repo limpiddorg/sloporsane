@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -57,13 +58,20 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val gap = 16.dp
         val rowGap = if (editing) 62.dp else 50.dp
-        val height = if (editing) 94.dp else 64.dp
+        // Keep the ports aligned and clear of a wrapped signal pair, even with larger text.
+        val type = MaterialTheme.typography
+        val controls = if (editing) 24.dp + with(LocalDensity.current) { type.labelMedium.lineHeight.toDp() } else 16.dp
+        val height = with(LocalDensity.current) {
+            val title = maxOf(18.dp, type.titleSmall.lineHeight.toDp())
+            val pendingLine = if (pendingCounts.isEmpty()) 0.dp else type.labelSmall.lineHeight.toDp()
+            16.dp + title + 24.dp + pendingLine + 6.dp + controls
+        }
         val top = 40.dp
         val columns = graph.rows.maxOf { it.size }
         val lanes = graph.indirect.values.maxOfOrNull { abs(it) } ?: 0
         val gutter = if (lanes == 0) 2.dp else 12.dp + 8.dp * lanes
         val width = motion(((maxWidth - gap - gutter * 2) / 2).coerceIn(132.dp, 206.dp))
-        val single = motion((maxWidth - gutter * 2).coerceAtMost(206.dp))
+        val single = motion((maxWidth - gutter * 2).coerceIn(132.dp, 206.dp))
         val canvasWidth = motion(maxOf(maxWidth, (width + gap) * columns - gap + gutter * 2))
         val canvasHeight = motion(top + (height + rowGap) * graph.rows.lastIndex + height + 42.dp)
         // Cards and lines share animated centers so a relayout never detaches a port.
@@ -98,7 +106,7 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
                     } else onSelect(agent.id)
                 }
                 AgentCard(agent, if (agent.input) emptyList() else activity[agent.id].orEmpty(), pendingCounts[agent.id] ?: 0,
-                    selected == agent.id, graph.outputs, target, editing, enabled, ::select, { pending = if (target == it) null else it },
+                    selected == agent.id, graph.outputs, target, editing, controls, enabled, ::select, { pending = if (target == it) null else it },
                     Modifier.offset(center.x - cardWidth / 2, center.y - 24.dp).size(cardWidth, height + 48.dp))
             }
         }
@@ -139,29 +147,31 @@ private fun DrawScope.connection(start: DpOffset, end: DpOffset, color: Color, l
     drawPath(path, color, style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, active: Boolean, outputs: Set<FlowOutput>, pending: FlowOutput?,
-                      editing: Boolean, enabled: Boolean, select: () -> Unit, choose: (FlowOutput) -> Unit, modifier: Modifier) {
+                      editing: Boolean, controls: Dp, enabled: Boolean, select: () -> Unit, choose: (FlowOutput) -> Unit, modifier: Modifier) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val line = muted.copy(alpha = .24f)
-    val running = runs.count { it.status == "running" }
     Box(modifier) {
         Column(Modifier.fillMaxSize().padding(vertical = 24.dp).clip(CompactShape)
             .background(if (active) SelectedSurface else Slate).border(1.dp, if (active) muted else line, CompactShape)
-            .selectable(active, enabled && (!agent.input || pending == null), role = Role.Button, onClick = select),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = if (editing) Arrangement.Top else Arrangement.Center) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(if (editing) 50.dp else if (pendingCount > 0) 22.dp else 60.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
-                FlowAgentIcon(agent)
-                Text(agent.label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (runs.any { it.unreadResult }) UnreadFlowAnchor(Modifier.size(24.dp))
-                if (running > 0) {
-                    LoadingBuoy(muted, Modifier.size(26.dp, 22.dp).semantics { contentDescription = "$running running" })
-                    Muted(running.toString())
+            .selectable(active, enabled && (!agent.input || pending == null), role = Role.Button, onClick = select)
+            .padding(top = 16.dp, bottom = controls),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center) {
+                FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowAgentIcon(agent)
+                        Text(agent.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    FlowSignals(runs)
                 }
+                if (pendingCount > 0) Text("$pendingCount pending", style = MaterialTheme.typography.labelSmall, color = muted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (pendingCount > 0) Text("$pendingCount pending", style = MaterialTheme.typography.labelSmall, color = muted)
             if (editing) HorizontalDivider(Modifier.padding(horizontal = 8.dp), color = line)
         }
         val input = pending?.color ?: muted
@@ -181,7 +191,8 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
                 val click = if (!editing) Modifier else Modifier.semantics { contentDescription = "$label from ${agent.label}" }
                     .selectable(output == pending, enabled, role = Role.Button) { choose(output) }
                 Column(Modifier.weight(1f).then(click), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (editing) Text(label, color = output.color, style = MaterialTheme.typography.labelMedium)
+                    if (editing) Text(label, color = output.color, style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                         Port(output.color, connected || output == pending, output == pending) { tint ->
                             when {

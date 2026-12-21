@@ -1,8 +1,7 @@
 <script lang="ts">
   import Icon from '../ui/Icon.svelte';
-  import LoadingBuoy from '../ui/LoadingBuoy.svelte';
   import AgentIcon from './AgentIcon.svelte';
-  import UnreadAnchor from './UnreadAnchor.svelte';
+  import FlowSignals from './FlowSignals.svelte';
   import { connects, layout, outputs, withInput, type Port } from './graph';
   import { isUnreadResult, type Flow, type FlowRun } from './types';
 
@@ -66,11 +65,13 @@
           disabled={agent.input && !!active} aria-pressed={selection === agent.id}
           onclick={() => agent.input && onInput ? onInput(agent.id) : select(agent.id)}>
           <span class="heading">
-            <AgentIcon icon={agent.icon} color={agent.color} />
-            <span class="name">{name}</span>
-            {#if success || failure}<UnreadAnchor />{/if}
-            {#if running}<span class="signals" aria-hidden="true"><LoadingBuoy />{running}</span>{/if}
-            {#if count}<span class="secondary">{count} pending</span>{/if}
+            <span class="identity"><AgentIcon icon={agent.icon} color={agent.color} /><span class="name">{name}</span></span>
+            {#if running || success || failure || count}
+              <span class="signals">
+                <FlowSignals running={running > 0} unread={!!(success || failure)} />
+                {#if count}<span class="secondary">{count} pending</span>{/if}
+              </span>
+            {/if}
           </span>
         </button>
         {#snippet input()}
@@ -114,14 +115,15 @@
     border-radius: var(--radius-md); color: inherit; font-weight: var(--font-weight-medium); padding: 0; }
   .node:hover { background: var(--color-hover); border-color: var(--border-focus); }
   .node[aria-pressed=true] { background: var(--color-selected); border-color: var(--border-focus); }
-  .heading, .signals, .port, .dot { display: flex; align-items: center; }
-  .heading { inset: 0 var(--space-4) auto; gap: var(--space-2); height: 44px; border-bottom: 1px solid var(--border-default); }
-  .heading :global(.session-signal) { width: 20px; }
-  .name { flex: 1; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .heading:has(.secondary) { flex-wrap: wrap; row-gap: 0; }
-  .heading .secondary { flex-basis: 100%; font-weight: var(--font-weight-regular); }
-  .signals { flex: none; gap: var(--space-1); color: var(--color-text-secondary); font-size: var(--text-control); font-weight: var(--font-weight-regular); }
-  .signals :global(.buoy-slot) { margin: 0; width: 28px; }
+  .heading, .identity, .signals, .port, .dot { display: flex; align-items: center; }
+  .heading { inset: 0 var(--space-4) auto; flex-wrap: wrap; justify-content: center; align-content: center; column-gap: var(--space-2);
+    height: 48px; border-bottom: 1px solid var(--border-default); }
+  .identity { flex: auto; min-width: 0; gap: var(--space-2); }
+  .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .signals { gap: var(--space-2); font-size: var(--text-description); font-weight: var(--font-weight-regular); }
+  .signals :global(.session-signal) { width: 26px; }
+  .signals :global(.buoy-slot) { margin: 0; width: 26px; }
+  .signals :global(.session-sprite) { width: 26px; height: 26px; }
   .port { gap: var(--space-3); height: 44px; font-size: var(--text-control); padding: 0; border: 0; background: none; }
   span.port { pointer-events: none; }
   .inlet { left: -22px; padding-left: 11px; top: 66px; color: var(--color-text-secondary); }
@@ -134,7 +136,7 @@
   .connecting .inlet { color: var(--accent); }
   .connecting .inlet .dot, .output[aria-pressed=true] .dot { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 23%, transparent); }
   button.port:hover .dot, .connecting .card:has(.node:hover) .inlet .dot { transform: scale(1.18); }
-  .vertical .heading { inset-inline: var(--space-3); font-size: var(--text-control); height: 50px; }
+  .vertical .heading { inset: 12px var(--space-3) auto; font-size: var(--text-control); }
   .vertical .inlet { top: -22px; left: calc(50% - 22px); width: 44px; }
   .vertical .output { top: auto; right: auto; bottom: -22px; height: 61px; width: 50%; padding: 0 0 11px; flex-direction: column; justify-content: flex-end; gap: var(--space-2); }
   .vertical .success { left: 0; }

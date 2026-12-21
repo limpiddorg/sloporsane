@@ -342,7 +342,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
                 ChatIcon.Flows.Draw(LocalContentColor.current, Modifier.size(20.dp))
                 Text("Flows", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
-                if (visible) FlowSignals(state.flowState.flows, state.flowState.runs)
+                if (visible) FlowSignals(state.flowState.runs, state.flowState.flows)
             }
         }
         if (open) Failure(state.failure, controller::clearError)
