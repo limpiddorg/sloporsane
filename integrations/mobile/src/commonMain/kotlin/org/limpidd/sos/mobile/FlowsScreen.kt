@@ -33,13 +33,13 @@ private fun JobSignal(run: FlowRun) {
 }
 
 @Composable
-internal fun FlowSignals(flows: List<Flow>, runs: List<FlowRun>) {
+internal fun FlowSignals(flows: List<Flow>, runs: List<FlowRun>, showUnread: Boolean = true) {
     val running = remember(flows, runs) {
         val enabled = flows.associate { flow -> flow.id to flow.stages.flatten().filter { !it.input && it.notify }.map { it.id }.toSet() }
         runs.any { it.status == "running" && enabled[it.flowId]?.contains(it.agentId) == true }
     }
     if (running) LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant)
-    if (runs.any { it.unreadResult }) UnreadFlowAnchor()
+    if (showUnread && runs.any { it.unreadResult }) UnreadFlowAnchor()
 }
 
 @Composable
@@ -109,7 +109,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             if (index == null) {
                 Button(onClick = { editing = Flow() }, enabled = !busy, shape = CompactShape) { Text("New flow") }
             } else {
-                FlowSignals(listOf(index.flow), index.runs)
+                FlowSignals(listOf(index.flow), index.runs, showUnread = false)
                 if (node?.input == true) {
                     Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape) { Text("Add task") }
                 }
@@ -144,7 +144,8 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
         }
-        FlowActivity(index, node, busy, { confirming = it }, { deleteId = it }, { nodeId = it }) { run ->
+        FlowActivity(index, node, busy, { confirming = it }, { deleteId = it }, { nodeId = it },
+            clearNotifications = { controller.clearFlowNotifications(flow.id, it) }) { run ->
             if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) controller.readFlow(run.id)
         }
         confirming?.let { batch ->
@@ -220,18 +221,17 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boolean,
-                         confirm: (FlowBatch) -> Unit, delete: (String) -> Unit, onSelect: (String) -> Unit, open: (FlowRun) -> Unit) {
+                         confirm: (FlowBatch) -> Unit, delete: (String) -> Unit, onSelect: (String) -> Unit,
+                         clearNotifications: (FlowAgent) -> Unit, open: (FlowRun) -> Unit) {
     val agent = node?.takeUnless { it.input }
     val runs = remember(index, agent) {
         agent?.let { index.byAgent[it.id] }.orEmpty().sortedByDescending { it.status == "running" }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
         item { FlowGraph(index.flow, index.runs, node?.id, onSelect, pendingCounts = index.pendingCounts) }
-        items(index.runs.filter { it.unreadResult }, key = { "unread:${it.id}" }) { run ->
-            TextButton(onClick = { open(run) }, modifier = Modifier.fillMaxWidth(), shape = CompactShape) {
-                UnreadFlowAnchor()
-                Text("${run.label} · ${run.status}", Modifier.weight(1f).padding(start = 8.dp))
-                ChatIcon.Right.Draw(LocalContentColor.current)
+        if (agent != null && runs.any { it.unreadResult }) item {
+            TextButton(onClick = { clearNotifications(agent) }, enabled = !busy, shape = CompactShape) {
+                Text("Clear all notifications")
             }
         }
         item {
@@ -278,7 +278,7 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, open: (Flow
     val label = run.label
     var menu by remember(run.id, enabled) { mutableStateOf<Boolean?>(null) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).clickable(enabled = run.sessionId.isNotEmpty()) { open(run) }.padding(vertical = 10.dp),
+        Row(Modifier.weight(1f).clickable(enabled = run.canOpenOrRead) { open(run) }.padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             JobSignal(run)
             Column(Modifier.weight(1f)) {
@@ -323,7 +323,7 @@ private fun TaskRuns(runs: List<FlowRun>, open: (FlowRun) -> Unit) {
         Muted("Jobs", Modifier.width(84.dp))
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             runs.forEach { run ->
-                TextButton(onClick = { open(run) }, enabled = run.sessionId.isNotEmpty()) {
+                TextButton(onClick = { open(run) }, enabled = run.canOpenOrRead) {
                     JobSignal(run)
                     Text(run.label)
                     if (run.status == "failure" || run.status == "error") Text(" · ${run.status}", color = Rose)
