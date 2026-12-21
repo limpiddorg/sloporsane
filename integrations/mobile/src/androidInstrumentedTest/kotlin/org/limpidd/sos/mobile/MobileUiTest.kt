@@ -965,7 +965,7 @@ class MobileUiTest {
     }
 
     @Test
-    fun flowListHasNoBackButtonWhileLoadingEmptyOrInError() {
+    fun flowListKeepsConversationMenuWhileLoadingEmptyOrInError() {
         val ready = MobileState(Endpoints(), connected = true, agentFlows = true)
         val state = mutableStateOf(ready.copy(flowOperation = "flow.list"))
         val activity = compose.activity
@@ -975,6 +975,7 @@ class MobileUiTest {
         }
         fun assertList() {
             compose.onNodeWithText("Flows").assertIsDisplayed().assertHasNoClickAction()
+            compose.onNodeWithContentDescription("Open conversations").assertIsDisplayed().assertIsEnabled()
             compose.onNodeWithContentDescription("Back").assertDoesNotExist()
         }
         assertList()
@@ -988,6 +989,7 @@ class MobileUiTest {
         compose.onNodeWithText("No flows yet.").assertIsDisplayed()
         compose.onNodeWithText("New flow").performClick()
         compose.onNodeWithText("Save flow").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Open conversations").assertDoesNotExist()
         compose.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
         assertList()
     }
@@ -1020,6 +1022,7 @@ class MobileUiTest {
         compose.onNodeWithContentDescription("Back").assertDoesNotExist()
         compose.onNodeWithText("Other").assert(!unread)
         compose.onNodeWithText("Delivery").assert(unread).performClick()
+        compose.onNodeWithContentDescription("Open conversations").assertDoesNotExist()
         val node = compose.onNodeWithContentDescription("1 running")
         node.assert(hasText("Build")).assert(unread)
         compose.onNodeWithText("Build #1").assert(unread)
@@ -1039,7 +1042,8 @@ class MobileUiTest {
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Delivery").assert(!unread)
         compose.onNodeWithContentDescription("Back").assertDoesNotExist()
-        compose.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithContentDescription("Open conversations").performClick()
+        compose.onNodeWithText("New chat").assertIsDisplayed()
         compose.onNodeWithText("New flow").assertDoesNotExist()
         compose.onNodeWithText("Flows").assert(!unread)
     }

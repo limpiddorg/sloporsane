@@ -43,11 +43,13 @@ internal fun FlowSignals(flows: List<Flow>, runs: List<FlowRun>) {
 }
 
 @Composable
-private fun FlowHeader(flow: Flow?, back: () -> Unit, actions: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = if (flow == null) 12.dp else 0.dp, end = 12.dp),
+private fun FlowHeader(flow: Flow?, onSessions: () -> Unit, back: () -> Unit, actions: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (flow != null) {
+        if (flow == null) {
+            ConversationMenu(onSessions)
+        } else {
             IconButton(onClick = back, modifier = Modifier.semantics { contentDescription = "Back" }) {
                 ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
             }
@@ -62,7 +64,7 @@ private fun FlowHeader(flow: Flow?, back: () -> Unit, actions: @Composable RowSc
 }
 
 @Composable
-internal fun FlowsScreen(state: MobileState, controller: MobileController, initialFlow: String, home: () -> Unit, open: (String) -> Unit) {
+internal fun FlowsScreen(state: MobileState, controller: MobileController, initialFlow: String, onSessions: () -> Unit, open: (String) -> Unit) {
     var selected by remember(initialFlow) { mutableStateOf(initialFlow) }
     var editing by remember(selected) { mutableStateOf<Flow?>(null) }
     var adding by remember(selected) { mutableStateOf(false) }
@@ -70,6 +72,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     var deleteId by remember(selected) { mutableStateOf<String?>(null) }
     var confirming by remember(selected) { mutableStateOf<FlowBatch?>(null) }
     val live = state.flowState
+    val current = live.flows.find { it.id == selected }
     val deleting = deleteId?.let { id -> live.runs.find { it.flowId == selected && it.id == id && it.canDelete } }
     if (deleteId != null && deleting == null) SideEffect { deleteId = null }
     val busy = state.flowBusy || !state.connected || !state.agentFlows
@@ -80,11 +83,11 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             deleting != null -> deleteId = null
             adding -> adding = false
             editing != null -> editing = null
-            selected.isNotEmpty() -> selected = ""
-            else -> home()
+            else -> selected = ""
         }
     }
-    PlatformBack(true, ::back)
+    // On the list, let MobileApp dismiss the drawer before leaving Flows.
+    PlatformBack(current != null || editing != null, ::back)
     editing?.let { draft ->
         // A refresh from a running agent must not dismiss the keyboard during an edit.
         FlowEditor(draft, live.runs, state.updatingFlow, !busy, state.flowError, { updated ->
@@ -96,14 +99,13 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
         }, ::back, flowTriggers = state.flowTriggers, flowTimers = state.flowTimers)
         return
     }
-    val current = live.flows.find { it.id == selected }
     val graph = remember(current) { current?.asGraph() }
     val index = remember(live, graph, state.flowTriggers) { graph?.let { FlowActivityIndex(live, it, state.flowTriggers) } }
     if (confirming != null && index == null) SideEffect { confirming = null }
     val node = index?.nodes?.get(nodeId) ?: index?.firstInput
     if (index != null && nodeId.isNotEmpty() && nodeId !in index.nodes) SideEffect { nodeId = "" }
     Column(Modifier.fillMaxSize()) {
-        FlowHeader(current, ::back) {
+        FlowHeader(current, onSessions, ::back) {
             if (index == null) {
                 Button(onClick = { editing = Flow() }, enabled = !busy, shape = CompactShape) { Text("New flow") }
             } else {
