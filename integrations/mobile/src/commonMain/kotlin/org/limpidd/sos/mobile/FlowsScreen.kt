@@ -127,7 +127,8 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
         }
     }
     // On the list, let MobileApp dismiss the drawer before leaving Flows.
-    PlatformBack(current != null || editing != null, ::back)
+    // A local function reference compares equal even when it captures a different flow's state.
+    PlatformBack(current != null || editing != null) { back() }
     editing?.let { draft ->
         // A refresh from a running agent must not dismiss the keyboard during an edit.
         FlowEditor(draft, live.runs, state.updatingFlow, !busy, state.flowError, { updated ->
