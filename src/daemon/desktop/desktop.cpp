@@ -4,6 +4,7 @@
 #include "../mcp/tool_adapter.hpp"
 #include <agent-runtime/common/path_resolution.hpp>
 #include <agent-runtime/tools/fs/common.hpp>
+#include <atomic>
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
@@ -144,9 +145,19 @@ struct Desktop::Screen {
     }
 };
 
+std::shared_ptr<Desktop::Screen> Desktop::currentScreen() {
+    std::lock_guard lock(screenMutex);
+    return screen;
+}
+
+void Desktop::setScreen(std::shared_ptr<Screen> next) {
+    std::lock_guard lock(screenMutex);
+    screen.swap(next); // Release the previous screen after unlocking.
+}
+
 Json Desktop::view(const std::shared_ptr<void>& peer, const std::string& action, const std::string& tool, const Json& args) {
     if (!peer) throw std::invalid_argument("No desktop viewer");
-    const auto active = screen.load();
+    const auto active = currentScreen();
     if (!active) return {{"active", false}};
     std::lock_guard viewing(active->viewing);
     if (active->closed) return {{"active", false}};
@@ -204,13 +215,13 @@ public:
         const auto geometry = std::to_string(args.value("width", 1440)) + "x" + std::to_string(args.value("height", 900));
         context.ask({"desktop", {action}, {}});
         if (context.checkCancelled) context.checkCancelled();
-        auto active = owner->screen.load();
+        auto active = owner->currentScreen();
         if (action == "stop") {
             if (active) {
                 std::lock_guard guard(active->viewing);
                 if (active->paused) throw std::runtime_error("Desktop paused by the user");
                 active->closed = true;
-                owner->screen.store(nullptr);
+                owner->setScreen(nullptr);
             }
             return {"Desktop", "Desktop stopped. Its MCP controls are disconnected."};
         }
@@ -220,7 +231,7 @@ public:
         }
         const auto status = checked(active->agentCall("status", Json::object(), {}));
         const auto actual = status.at("width").dump() + "x" + status.at("height").dump();
-        owner->screen.store(active);
+        owner->setScreen(active);
         return {"Desktop", "Desktop running at " + actual + (custom && geometry != actual ? "; requested mode not applied. Stop and start to change size." : ".") +
             " The terminal starts in the launch workspace. Use the desktop MCP screenshot next.", status};
     }
@@ -276,16 +287,16 @@ private:
 
 void Desktop::appendTools(std::vector<std::unique_ptr<Tool>>& tools, core::CancellationCheck cancelled) {
     tools.push_back(std::make_unique<Lifecycle>(shared_from_this()));
-    const auto active = screen.load();
+    const auto active = currentScreen();
     if (!active) return;
     std::vector<mcp::ToolDefinition> controls;
     try {
         controls = active->client->tools(cancelled);
     } catch (const core::Cancelled&) {
-        screen.store(nullptr);
+        setScreen(nullptr);
         throw;
     } catch (const std::exception&) {
-        screen.store(nullptr);
+        setScreen(nullptr);
         return;
     }
     const auto identity = mcp::fingerprint(active->runtime.string());

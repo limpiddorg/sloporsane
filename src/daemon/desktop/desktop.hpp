@@ -3,7 +3,8 @@
 
 #include <agent-runtime/tools/tool.hpp>
 #include "../mcp/client.hpp"
-#include <atomic>
+#include <memory>
+#include <mutex>
 
 // One lifetime per live Agent, independent of workspace MCP preferences.
 class Desktop : public std::enable_shared_from_this<Desktop> {
@@ -16,7 +17,10 @@ private:
     class Lifecycle;
     class Control;
     struct Screen;
-    std::atomic<std::shared_ptr<Screen>> screen;
+    std::shared_ptr<Screen> currentScreen();
+    void setScreen(std::shared_ptr<Screen> next);
+    std::mutex screenMutex;
+    std::shared_ptr<Screen> screen;
 };
 
 #endif // SOS_DESKTOP_HPP
