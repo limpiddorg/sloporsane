@@ -836,6 +836,13 @@ class MobileUiTest {
         compose.runOnIdle { assertNull(saved) }
     }
 
+    private fun assertNoTriggerScope() {
+        compose.onNodeWithText("When to trigger").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Trigger scope", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Same task").assertDoesNotExist()
+        compose.onNodeWithText("Across tasks").assertDoesNotExist()
+    }
+
     @Test
     fun flowEditorHighlightsEveryInputAndAnnouncesActivityWithoutNotifications() {
         val build = FlowAgent(id = "a", name = "Build", instructions = "Build the app.")
@@ -864,20 +871,18 @@ class MobileUiTest {
         compose.onNodeWithContentDescription("Input to Build").assertDoesNotExist()
         compose.onNodeWithText("Node settings").assertDoesNotExist()
         compose.onNodeWithText("Review").performClick()
-        compose.onNodeWithText("When to trigger").performScrollTo().assertIsDisplayed()
+        assertNoTriggerScope()
         compose.onNodeWithContentDescription("Add timer").assertDoesNotExist()
-        compose.onNodeWithText("Same task").performClick()
-        compose.onNodeWithText("Across tasks").performClick()
         compose.onNodeWithContentDescription("Verdict for Review: Failure").performScrollTo().assertIsNotEnabled()
         compose.onNodeWithContentDescription("Decrease required results for Review").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Increase required results for Review").performClick()
         compose.onNodeWithText("Done").performClick()
         compose.onNodeWithText("Save flow").performClick()
         compose.runOnIdle {
-            val edited = saved?.stages?.single()?.last()
-            assertEquals(listOf(FlowRule("b", "failure")), edited?.rules)
-            assertEquals("flow", edited?.scope)
-            assertEquals(listOf(TriggerCondition("b", "failure", 2)), edited?.trigger?.children)
+            val edited = requireNotNull(saved).stages.single().last()
+            assertEquals(listOf(FlowRule("b", "failure")), edited.rules)
+            assertEquals("flow", edited.payload().str("scope"))
+            assertEquals(listOf(TriggerCondition("b", "failure", 2)), edited.trigger?.children)
         }
     }
 
@@ -885,7 +890,7 @@ class MobileUiTest {
     fun timerDraftUsesPresetsAndValidatesCustomSecondsInNodeSettings() {
         val build = FlowAgent(id = "a", name = "Build", instructions = "Build the app.")
         val ship = FlowAgent(id = "b", name = "Ship", instructions = "Ship the app.", rules = listOf(FlowRule("a"))).replacePolicy()
-        val flow = Flow("f", "Delivery", listOf(listOf(build, ship)))
+        val flow = Flow(name = "Delivery", stages = listOf(listOf(build, ship)))
         var saved: Flow? = null
         compose.runOnIdle {
             compose.activity.setContent {
@@ -893,6 +898,7 @@ class MobileUiTest {
             }
         }
         compose.onNodeWithText("Ship").performClick()
+        assertNoTriggerScope()
         compose.onNodeWithContentDescription("Add timer").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Timer duration: 1 min").performScrollTo().performClick()
         compose.onNodeWithText("5 min").performClick()
@@ -909,6 +915,7 @@ class MobileUiTest {
         compose.onNodeWithText("Save flow").performClick()
         compose.runOnIdle {
             val edited = saved!!.stages.single().last()
+            assertEquals("flow", edited.payload().str("scope"))
             assertEquals(45, (edited.trigger!!.children.last() as TriggerTimer).durationSeconds)
             assertEquals(ship.rules, edited.rules)
         }
@@ -1336,8 +1343,8 @@ class MobileUiTest {
         val run = FlowRun("r1", "f", "1", "a", "Build", "s1", status = "success", output = "Built.", runNumber = 4)
         val trigger = TriggerGroup("and", listOf(TriggerCondition("a", "success", name = "Build", received = 2, satisfied = true),
             TriggerCondition("c", "failure", name = "Review")))
-        val batch = FlowBatch("f", "b", "Ship", 2, "codex", "1", listOf("r1", "r2"), trigger, "Need Review.", true)
-        val live = FlowState(listOf(flow), runs = listOf(run, run.copy(id = "r2", runNumber = 5)), batches = listOf(batch))
+        val batch = FlowBatch("f", "b", "Ship", 2, "codex", "", listOf("r1", "r2"), trigger, "Need Review.", true)
+        val live = FlowState(listOf(flow), runs = listOf(run, run.copy(id = "r2", taskId = "2", runNumber = 5)), batches = listOf(batch))
         val state = mutableStateOf(MobileState(Endpoints(), connected = true, agentFlows = true, flowTriggers = true, flowState = live))
         val activity = compose.activity
         var opened = ""
@@ -1347,6 +1354,7 @@ class MobileUiTest {
         }
         compose.onNodeWithText("2 pending").performClick()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(2)
+        compose.onNodeWithText("Across tasks · Version 2 · codex").assertIsDisplayed()
         compose.onNodeWithText("2/1 · Satisfied").assertIsDisplayed()
         compose.onNodeWithText("Need Review.").assertIsDisplayed()
         compose.onNodeWithText("Build #4").performScrollTo().performClick()

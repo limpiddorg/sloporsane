@@ -41,6 +41,7 @@ test('new nodes have distinct defaults and return to the same isolated state aft
   assert.notEqual(input.id, agent.id);
   assert.deepEqual([input.name, input.icon, outputs(input)], ['Input', 'list-checks', ['input']]);
   assert.deepEqual([agent.name, agent.icon, outputs(agent)], ['New agent', 'bot', ['success', 'failure']]);
+  assert.equal(agent.scope, 'flow');
   const nodes = [input, agent];
   const original = structuredClone(nodes);
   assert.deepEqual(layout(withInput(nodes), 900).lines, []);
@@ -115,6 +116,7 @@ test('nested joins survive a round trip, port changes, a loop and source removal
   disconnect(saved, 'Tests');
   assert.deepEqual(saved.trigger, { op: 'or', children: [] });
   assert.equal(saved.rules[0].event, 'input');
+  assert.equal(saved.scope, 'flow');
 });
 
 test('existing minimum and text filters change only on explicit replacement', () => {
@@ -122,7 +124,6 @@ test('existing minimum and text filters change only on explicit replacement', ()
   const legacy = { agentId: 'old', event: 'contains', count: 3, match: 'ok', required: true };
   agent.rules.push(structuredClone(legacy));
   agent.policy = 'minimum';
-  agent.scope = 'flow';
   connect(newNode(false, 'extra'), agent);
   assert.equal(agent.trigger, undefined);
   assert.deepEqual(agent.rules[0], legacy);
@@ -137,7 +138,6 @@ test('existing minimum and text filters change only on explicit replacement', ()
 test('moving an agent into a timer group changes only the expression, not routing or identities', () => {
   const ship = newNode();
   for (const id of ['Build', 'Review', 'Audit']) connect(newNode(false, id), ship);
-  ship.scope = 'flow';
   const rules = structuredClone(ship.rules);
   const timer = newTimer();
   assert.notEqual(newTimer().timerId, timer.timerId);

@@ -101,7 +101,7 @@ private:
     std::shared_ptr<FlowStore> flowStore;
     void scheduleFlowTimer(bool retry = false);
     std::shared_ptr<asio::system_timer> flowTimer;
-    std::function<void()> dispatchTimerJobs;
+    std::function<void()> dispatchTriggeredJobs;
     std::uint64_t flowsVersion = 0;
     std::string catalogId;
     std::string epoch;

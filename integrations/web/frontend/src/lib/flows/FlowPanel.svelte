@@ -291,7 +291,7 @@
         {:else}
           {#if queues.length}
             <section class="queue" aria-label="Waiting results">
-              <div class="queue-title"><strong>Results waiting for {selected.name}</strong><span class="secondary">{selected.scope === 'flow' ? 'Across tasks · ' : ''}Oldest first</span></div>
+              <div class="queue-title"><strong>Results waiting for {selected.name}</strong><span class="secondary">Oldest first</span></div>
               {#each queues as [sourceId, ids] (sourceId)}
                 {@const source = agents.get(sourceId)}
                 <div class="source">

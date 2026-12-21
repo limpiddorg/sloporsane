@@ -163,7 +163,7 @@ class MobileControllerTest {
             wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
             runCurrent()
             val source = FlowAgent(id = "a", instructions = "Implement", notify = true)
-            val review = FlowAgent(id = "b", instructions = "Review", mode = "sane", notifyFailure = true, scope = "flow", policy = "minimum",
+            val review = FlowAgent(id = "b", instructions = "Review", mode = "sane", notifyFailure = true, policy = "minimum",
                 rules = listOf(FlowRule("a", "contains", 2, "done", true)))
             val flow = Flow(name = "Develop", stages = listOf(listOf(source), listOf(review)), paused = true)
             var savedId = ""
@@ -173,7 +173,9 @@ class MobileControllerTest {
             assertFalse("workspace" in save)
             val definition = save.obj("flow")
             assertEquals("", definition.str("id"))
-            assertEquals(listOf("slop", "sane"), definition.getValue("stages").jsonArray.map { it.jsonArray.single().jsonObject.str("mode") })
+            val agents = definition.getValue("stages").jsonArray.map { it.jsonArray.single().jsonObject }
+            assertEquals(listOf("slop", "sane"), agents.map { it.str("mode") })
+            assertEquals(listOf("flow", "flow"), agents.map { it.str("scope") })
             val saved = obj("flows" to listOf(definition), "tasks" to emptyList<Record>(), "runs" to emptyList<Record>(), "queues" to emptyList<Record>())
             assertEquals("", savedId)
             wire.reply(save, "flow.state", "flowId" to "f", "flowRevision" to 2, "state" to saved)

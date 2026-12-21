@@ -14,7 +14,7 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
         nodes.push_back({{"id", input.at("id")}, {"name", input.at("name")}, {"input", true},
             {"icon", "list-checks"}, {"color", "mist"}, {"mode", "slop"}, {"instructions", ""},
             {"criterion", ""}, {"onSuccess", ""}, {"onFailure", ""}, {"notify", false},
-            {"notifySuccess", false}, {"notifyFailure", false}, {"scope", "task"}, {"policy", "any"},
+            {"notifySuccess", false}, {"notifyFailure", false}, {"scope", "flow"}, {"policy", "any"},
             {"minimum", 1}, {"rules", json::array()}});
     }
     for (const auto& agent : creation.agents) {
@@ -32,7 +32,7 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
             {"icon", "bot"}, {"color", "mist"}, {"instructions", agent.at("instructions")},
             {"criterion", agent.at("criterion")}, {"onSuccess", agent.at("onSuccess")}, {"onFailure", agent.at("onFailure")},
             {"notify", agent.value("notify", false)}, {"notifySuccess", agent.value("notifySuccess", false)},
-            {"notifyFailure", agent.value("notifyFailure", false)}, {"scope", "task"}, {"policy", policy},
+            {"notifyFailure", agent.value("notifyFailure", false)}, {"scope", "flow"}, {"policy", policy},
             {"minimum", 1}, {"rules", std::move(rules)}});
     }
     return {{"id", ""}, {"name", creation.name}, {"paused", creation.paused}, {"graph", true},
@@ -47,9 +47,9 @@ FlowStore& SessionRegistry::flows() {
 
 void SessionRegistry::startFlowTimers(asio::io_context& io, std::function<void()> dispatch) {
     expiryContext = &io;
-    dispatchTimerJobs = std::move(dispatch);
+    dispatchTriggeredJobs = std::move(dispatch);
     try {
-        dispatchTimerJobs(); // Recover jobs committed just before shutdown, without replaying running jobs.
+        dispatchTriggeredJobs(); // Recover jobs committed just before shutdown, without replaying running jobs.
         scheduleFlowTimer();
     } catch (const std::exception& error) {
         std::cerr << "[sosd] Cannot restore flow timers: " << error.what() << '\n';
@@ -58,7 +58,7 @@ void SessionRegistry::startFlowTimers(asio::io_context& io, std::function<void()
 }
 
 void SessionRegistry::scheduleFlowTimer(bool retry) {
-    if (!dispatchTimerJobs) return;
+    if (!dispatchTriggeredJobs) return;
     // A failed commit leaves the batch due. Retry without spinning on its past deadline.
     auto when = std::chrono::system_clock::now() + std::chrono::seconds(5);
     if (!retry) {
@@ -77,7 +77,7 @@ void SessionRegistry::scheduleFlowTimer(bool retry) {
         flowTimer.reset();
         try {
             flows().expireTimers();
-            dispatchTimerJobs();
+            dispatchTriggeredJobs();
             publishFlows(); // A leaf may have elapsed without satisfying the entire tree.
         } catch (const std::exception& failure) {
             std::cerr << "[sosd] Cannot process flow timer: " << failure.what() << '\n';
@@ -168,8 +168,8 @@ void Integration::dispatchFlows(const std::string& workspace) {
     dispatchJobs(registry.flows().ready(workspace));
 }
 
-void Integration::dispatchTimerJobs() {
-    dispatchJobs(registry.flows().readyTimerJobs());
+void Integration::dispatchTriggeredJobs() {
+    dispatchJobs(registry.flows().readyTriggeredJobs());
 }
 
 void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {

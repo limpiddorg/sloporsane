@@ -140,7 +140,7 @@ public:
     std::string workingSessionFamily() const;
     std::string waitingFor() const;
     void notifySessionsChanged(bool catalogChanged);
-    void dispatchTimerJobs();
+    void dispatchTriggeredJobs();
 
 private:
     struct Disconnected {};
