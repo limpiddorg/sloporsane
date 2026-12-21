@@ -26,6 +26,78 @@ class MobileControllerTest {
     }
 
     @Test
+    fun clearingNotificationsReadsOnlyTheSelectedAgentsSnapshotInSequence() = runTest {
+        val agent = FlowAgent(id = "a")
+        fun run(id: String, status: String, owner: String = "a", flow: String = "f", unread: Boolean = true) =
+            obj("id" to id, "flowId" to flow, "agentId" to owner, "status" to status, "unread" to unread)
+        fun snapshot(first: Boolean, second: Boolean, late: String) = Record(flowSnapshot + obj("runs" to listOf(
+            run("two", "error", unread = second), run("read-elsewhere", "failure", unread = first),
+            run("one", "success", unread = first), run("late", late),
+            run("read", "failure", unread = false), run("other-agent", "failure", owner = "b"),
+            run("other-flow", "success", flow = "g"))))
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot(true, true, "running"), "flowRevision" to 1)
+            runCurrent()
+            controller.clearFlowNotifications("f", agent.copy(input = true))
+            controller.clearFlowNotifications("f", agent.copy(id = "quiet"))
+            runCurrent()
+            wire.assertNoRequest()
+            controller.clearFlowNotifications("f", agent)
+            runCurrent()
+            val first = wire.take("flow.read")
+            assertEquals("one", first.str("runId"))
+            controller.clearFlowNotifications("f", agent)
+            runCurrent()
+            wire.assertNoRequest()
+            wire.reply(first, "flow.state", "state" to snapshot(false, true, "failure"), "flowRevision" to 2)
+            runCurrent()
+            assertTrue(controller.state.value.flowBusy)
+            val second = wire.take("flow.read")
+            assertEquals("two", second.str("runId"))
+            val expected = snapshot(false, false, "failure")
+            wire.reply(second, "flow.state", "state" to expected, "flowRevision" to 3)
+            runCurrent()
+            assertFalse(controller.state.value.flowBusy)
+            assertEquals(expected.flowState(), controller.state.value.flowState)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun clearingNotificationsStopsOnFailureAndNeverContinuesOnAnotherConnection() = runTest {
+        val agent = FlowAgent(id = "a")
+        val initial = Record(flowSnapshot + obj("runs" to listOf("two", "one").map {
+            obj("id" to it, "flowId" to "f", "agentId" to agent.id, "status" to "failure", "unread" to true)
+        }))
+        withController(connectionCount = 2, info = flowInfo) { controller, (wire, next) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 1)
+            runCurrent()
+            controller.clearFlowNotifications("f", agent)
+            runCurrent()
+            wire.reply(wire.take("flow.read"), "request.failed", "error" to "Could not save")
+            runCurrent()
+            assertEquals("Could not save", controller.state.value.flowError)
+            assertFalse(controller.state.value.flowBusy)
+            assertEquals(initial.flowState(), controller.state.value.flowState)
+            wire.assertNoRequest()
+
+            controller.clearFlowNotifications("f", agent)
+            runCurrent()
+            assertEquals("one", wire.take("flow.read").str("runId"))
+            controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+            runCurrent()
+            next.take("session.list")
+            next.reply(next.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 1)
+            runCurrent()
+            assertNull(controller.state.value.flowError)
+            assertFalse(controller.state.value.flowBusy)
+            next.assertNoRequest()
+        }
+    }
+
+    @Test
     fun flowPushUsesOnlySupportedProfilesAndOpensFlowsWithoutReadingAJob() = runTest {
         val storage = MemoryStorage()
         val endpoint = "wss://daemon.test/sos"

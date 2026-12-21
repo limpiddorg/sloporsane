@@ -285,6 +285,7 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean) {
         AgentCheck("Success", agent.notifySuccess, enabled) { draft.update(agent.copy(notifySuccess = it)) }
         AgentCheck("Failure", agent.notifyFailure, enabled) { draft.update(agent.copy(notifyFailure = it)) }
     }
+    Muted("Success and Failure show an anchor and notify your phone if enabled. Running only shows activity.")
 }
 
 @Composable

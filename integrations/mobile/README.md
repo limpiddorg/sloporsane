@@ -52,6 +52,14 @@ starts a fresh job each time it matches, without a limit. **Pause flow** holds
 new launches. The gray buoy and running count on each agent stay visible
 independently of the selected node and notification settings.
 
+Under **Notify me**, **Running** shows activity only. **Success** and **Failure**
+mark unread jobs with a yellow anchor and notify Android phones with notifications
+enabled. **Failure** includes execution errors. The agent, flow list and **Flows**
+menu keep their anchors until their last unread job is read. Tap a job under
+**Input** or its agent to read it, even if an error left it without a session.
+Select an agent and tap **Clear all notifications** above **Jobs** to mark only
+that agent's currently unread jobs as read.
+
 With `flow_triggers`, connect an agent's verdict output, then open the receiving
 node's **When to trigger** settings. Each connected agent contributes one
 condition, initially OR with a count of one. Connect both outputs to choose
