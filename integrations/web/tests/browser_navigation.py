@@ -276,6 +276,11 @@ async def check_flow_editor(page, command):
     for source, target in [('Implement', 'Tests'), ('Implement', 'Review'), ('Tests', 'Handoff'), ('Review', 'Handoff')]:
         await button(f'Success from {source}').click()
         await button(f'Input of {target}').click()
+    await button('Handoff').click()
+    conditions = settings.get_by_role('region', name='When to trigger')
+    await expect(conditions.get_by_role('button', name='Increase results from Tests')).to_be_visible()
+    await expect(conditions.get_by_role('button', name=re.compile('Trigger scope|Same task|Across tasks'))).to_have_count(0)
+    await done.click()
     await save.click()
     flow = page.get_by_role('navigation', name='Flows').get_by_role('button', name='Browser delivery')
     await expect(flow).to_have_attribute('aria-current', 'page')

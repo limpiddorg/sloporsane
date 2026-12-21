@@ -22,7 +22,7 @@ internal data class FlowAgent(
     val onSuccess: String = "Summarize the result and supporting evidence.",
     val onFailure: String = "Explain the blocker and what is needed next.",
     val notify: Boolean = false, val notifySuccess: Boolean = false, val notifyFailure: Boolean = false,
-    val scope: String = "task", val policy: String = "all", val minimum: Int = 1, val rules: List<FlowRule> = emptyList(),
+    val policy: String = "all", val minimum: Int = 1, val rules: List<FlowRule> = emptyList(),
     val input: Boolean = false,
     val trigger: TriggerGroup? = null,
 ) {
@@ -30,7 +30,7 @@ internal data class FlowAgent(
     val verdictRules get() = rules.filterNot { it.event == "input" }
     fun payload() = obj("id" to id, "name" to name, "icon" to icon, "color" to color, "input" to input, "mode" to mode, "instructions" to instructions,
         "criterion" to criterion, "onSuccess" to onSuccess, "onFailure" to onFailure, "notify" to notify,
-        "notifySuccess" to notifySuccess, "notifyFailure" to notifyFailure, "scope" to scope, "policy" to policy,
+        "notifySuccess" to notifySuccess, "notifyFailure" to notifyFailure, "scope" to "flow", "policy" to policy,
         "minimum" to minimum, "rules" to rules.map { it.payload() }).let { fields ->
             if (trigger == null) fields else Record(fields + ("trigger" to trigger.payload()))
         }
@@ -76,7 +76,7 @@ private fun Record.flowAgent() = FlowAgent(
     str("id"), str("name"), str("icon"), str("color"),
     str("mode").also { require(it == "slop" || it == "sane") { "Invalid flow agent mode." } },
     str("instructions"), str("criterion"), str("onSuccess"), str("onFailure"),
-    flag("notify"), flag("notifySuccess"), flag("notifyFailure"), str("scope"), str("policy"), int("minimum") ?: 1,
+    flag("notify"), flag("notifySuccess"), flag("notifyFailure"), str("policy"), int("minimum") ?: 1,
     items("rules").map { FlowRule(it.str("agentId"), it.str("event"), it.int("count") ?: 1, it.str("match"), it.flag("required")) },
     input = flag("input"),
     trigger = get("trigger")?.jsonObject?.triggerGroup(),

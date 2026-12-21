@@ -2818,6 +2818,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(saved['graph'])
         [nodes] = saved['stages']
         entry, build, fix, review = nodes
+        self.assertTrue(all(node['scope'] == 'flow' for node in nodes))
         self.assertTrue(entry['input'])
         self.assertEqual(build['rules'], [dict(rule, agentId=entry['id'], event='input')])
         self.assertEqual(review['policy'], 'all')
@@ -2861,8 +2862,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await section.get_by_role('button', name='Verdict from Build: Either').click()
         await page.get_by_role('option', name='Failure').click()
         await section.get_by_role('button', name='Increase results from Tests').click()
-        await section.get_by_role('button', name='Trigger scope: Same task').click()
-        await page.get_by_role('option', name='Across tasks').click()
+        scope = section.get_by_role('button', name=re.compile('Trigger scope|Same task|Across tasks'))
+        await expect(scope).to_have_count(0)
 
         async def change(index, action):
             await operators.nth(index).click()
@@ -2893,7 +2894,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await edit.click()
         await ship.click()
         await expect(operators).to_have_text(['AND', 'OR', 'AND'])
-        await expect(section.get_by_role('button', name='Trigger scope: Across tasks')).to_be_visible()
+        await expect(scope).to_have_count(0)
         self.assertTrue(await section.evaluate('el => el.scrollWidth <= el.clientWidth'))
         await change(1, 'Ungroup')
         await expect(operators).to_have_text(['AND', 'AND', 'AND'])

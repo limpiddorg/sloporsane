@@ -237,7 +237,7 @@ int main(int argc, char* argv[]) {
             Integration dispatcher(io, std::unique_ptr<MessageChannel>{}, registry, SessionTitleGenerator{},
                 Integration::ReasoningEffortsLoader{}, IntegrationHealthSettings{}, providers,
                 CompactionService::ProviderFactory{}, Integration::BtwProviderFactory{}, mcps);
-            dispatcher.dispatchTimerJobs();
+            dispatcher.dispatchTriggeredJobs();
         });
         asio::co_spawn(io, acceptConnections(io, server, registry, connections, initialIdle, stopping, providers, mcps,
              nextId, remoteWorkspace), listenerFinished);

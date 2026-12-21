@@ -6,7 +6,6 @@
   import Icon from '../ui/Icon.svelte';
   import IconMenu from '../ui/IconMenu.svelte';
   import PacePicker from '../ui/PacePicker.svelte';
-  import Select from '../ui/Select.svelte';
   import AgentIcon, { agentColors, agentIcons } from './AgentIcon.svelte';
   import FlowGraph from './FlowGraph.svelte';
   import TriggerTree from './TriggerTree.svelte';
@@ -22,7 +21,6 @@
     ['onSuccess', 'Output on success'], ['onFailure', 'Output on failure'],
   ] as const;
   const modes = [{ value: 'slop', label: 'Slop' }, { value: 'sane', label: 'Sane' }];
-  const scopes = [{ value: 'task', label: 'Same task' }, { value: 'flow', label: 'Across tasks' }];
 
   // Keep the draft independent of live run and notification updates until the save is acknowledged.
   const draft = $state<Flow>(untrack(() => ({
@@ -84,6 +82,7 @@
     result.name = result.name.trim();
     if (!result.name) return invalid('flowName', 'Enter a flow name.');
     for (const node of result.stages[0]) {
+      node.scope = 'flow'; // Older daemons may have supplied a task-scoped node.
       node.name = node.name.trim();
       if (!node.name) return invalid('agentName', 'Enter a node name.', node.id);
       if (node.input) continue;
@@ -154,12 +153,7 @@
           {#if draft.id}<p class="secondary">Notifications apply immediately after saving. Other changes apply to new tasks only.</p>{/if}
           {#if triggers}
             <section class="conditions" aria-label="When to trigger">
-              <div class="row mode">
-                <span class="caption">When to trigger</span>
-                {#if agent.trigger?.children.length}
-                  <Select label="Trigger scope: {agent.scope === 'flow' ? 'Across tasks' : 'Same task'}" options={scopes} bind:value={agent.scope} />
-                {/if}
-              </div>
+              <span class="caption">When to trigger</span>
               {#if !verdicts.length}
                 <p class="secondary">Connect a Success or Failure output to add a condition.</p>
               {/if}
@@ -227,7 +221,6 @@
   .field, .caption { color: var(--color-text-secondary); font-size: var(--text-control); }
   .mode { flex-wrap: wrap; }
   .conditions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
-  .conditions .row { justify-content: space-between; }
   .conditions :global(.control) { justify-self: start; }
   .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
   .field .picker { padding: var(--space-2); gap: var(--space-2); align-self: stretch; }

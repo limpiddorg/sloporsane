@@ -56,8 +56,8 @@ With `flow_triggers`, connect an agent's verdict output, then open the receiving
 node's **When to trigger** settings. Each connected agent contributes one
 condition, initially OR with a count of one. Connect both outputs to choose
 **Success**, **Failure** or **Either**.
-Choose **Same task** or **Across tasks**, adjust the counts, and tap the operator
-between two conditions to change that level, **Group both** or **Ungroup**.
+Results count across tasks at every threshold. Adjust the counts and tap the
+operator between two conditions to change that level, **Group both** or **Ungroup**.
 Existing policies stay in use unless you choose **Replace policy**.
 Drag a row by its six-dot handle to reorder conditions without changing the
 graph links. At a bracket edge, move sideways to choose whether the insertion
@@ -78,7 +78,7 @@ agent's job number and `v1` is the flow version when the task was submitted.
 Editing the flow does not change it for existing jobs.
 
 Pending batches show the saved conditions, live counts and timer countdowns,
-separately by flow version, provider and task scope. Timers start with the first
+separately by flow version and provider. Timers start with the first
 pending result. The daemon owns deadlines and launches, even when the app is
 closed. If the receiving agent has been removed, select an input to see its
 pending batches. Tap a result to open its conversation or **Output** to read

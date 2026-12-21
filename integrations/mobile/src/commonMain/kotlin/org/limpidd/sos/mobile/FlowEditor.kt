@@ -54,7 +54,7 @@ private fun FlowAgent.withoutSource(id: String): FlowAgent {
     val updated = trigger?.changePort(id, null)
     val empty = count == 0 && updated?.hasTimers != true
     return copy(rules = if (count < 2) remaining.map { it.copy(required = false) } else remaining,
-        scope = if (empty) "task" else scope, policy = if (count < 2) "any" else policy,
+        policy = if (count < 2) "any" else policy,
         minimum = minimum.coerceAtMost(count.coerceAtLeast(1)),
         trigger = updated?.let { if (empty) TriggerGroup() else it })
 }
@@ -292,13 +292,7 @@ private fun TriggerSettings(draft: FlowDraft, enabled: Boolean, flowTimers: Bool
     val agent = draft.agent
     val group = agent.trigger
     val rules = agent.verdictRules
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Muted("When to trigger", Modifier.weight(1f))
-        if (group != null && group.children.isNotEmpty()) {
-            TriggerMenu("Trigger scope", agent.scope, mapOf("task" to "Same task", "flow" to "Across tasks"), enabled,
-                select = { draft.update(agent.copy(scope = it)) })
-        }
-    }
+    Muted("When to trigger")
     if (rules.isEmpty()) {
         Muted("Connect a Success or Failure output to add a condition.")
     }
