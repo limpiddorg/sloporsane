@@ -18,7 +18,7 @@
     onOpenRun: (run: FlowRun) => void; onSelect: (flowId: string | null) => void; onMenu: () => void;
   } = $props();
 
-  let editing = $state(false), adding = $state(false);
+  let editing = $state(false), adding = $state(false), inbox = $state(false);
   let agentId = $state(''), request = $state(''), busy = $state(false);
   let selecting = $state(false), deleting = $state(false);
   let marked = $state<string[]>([]);
@@ -34,7 +34,6 @@
   const notifyRunning = $derived(runs.some(run => run.status === 'running' && agents.get(run.agentId)?.notify));
   const agentRuns = $derived(selected ? runs.filter(run => run.agentId === selected.id)
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')) : []);
-  const unreadJobs = $derived(agentRuns.filter(isUnreadResult));
   const activity = $derived(selected ? agentRuns : tasks);
   const running = $derived(activity.filter(item => item.status === 'running').length);
   const batches = $derived(live.batches?.filter(batch => batch.flowId === flowId) ?? []);
@@ -86,7 +85,7 @@
     return byTask;
   });
 
-  $effect.pre(() => { flowId; editing = adding = false; agentId = request = ''; confirming = undefined; });
+  $effect.pre(() => { flowId; editing = adding = inbox = false; agentId = request = ''; confirming = undefined; });
   $effect.pre(() => { selectedAgentId; editing; cancelSelection(); });
   $effect.pre(() => {
     if (chosen.length !== marked.length) marked = chosen.map(run => run.id);
@@ -109,8 +108,8 @@
     finally { busy = false; }
   }
   async function clearNotifications() {
-    // Keep the clicked node's snapshot even if a refresh brings in more results.
-    for (const run of unreadJobs) {
+    // Iterate the inbox snapshot, not results arriving while we clear it.
+    for (const run of alerts) {
       const current = byId.get(run.id);
       if (!current || !isUnreadResult(current)) continue;
       if (!await send('flow.read', { runId: run.id })) break;
@@ -179,6 +178,26 @@
     {#if (error || selectionError) && !adding && !deleting && !confirming}<Notice title={error || selectionError} tone="error" />{/if}
     {#if !flowId || (flow && editing)}
       <FlowEditor flow={flow ?? null} {runs} {agentId} {triggers} {timers} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
+    {:else if flow && inbox}
+      <header>
+        <button type="button" class="icon-control" aria-label="Back to flow" title="Back to flow" onclick={() => inbox = false}><Icon name="chevronLeft" /></button>
+        <h1 class="type-section">Inbox <span class="secondary clip">{flow.name}</span></h1>
+      </header>
+      <div class="activity">
+        {#if alerts.length}
+          <Button disabled={busy} onclick={clearNotifications}>Clear all notifications</Button>
+        {/if}
+        {#each alerts as run (run.id)}
+          <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} disabled={busy} onclick={() => openJob(run)}>
+            <FlowSignals {run} />
+            <span class="summary">
+              <span class="name"><span class="clip">{run.agentName}</span><strong class:failure={run.status !== 'success'}>{label(run.status)}</strong></span>
+              <span class="clip sub">{runSummary(run)}</span>
+            </span>
+            <Icon name="chevronRight" />
+          </Button>
+        {:else}<p class="empty-list" role="status">No notifications.</p>{/each}
+      </div>
     {:else if flow}
       {@const version = flowVersionLabel(flow.version)}
       <span hidden id="unread-result">Unread result</span>
@@ -187,8 +206,11 @@
         <h1 class="type-section">
           <span class="clip" title={flow.name}>{flow.name}</span>
           {#if version}<span class="secondary">{version}</span>{/if}
-          <FlowSignals running={notifyRunning} unread={alerts.length > 0} />
+          <FlowSignals running={notifyRunning} />
         </h1>
+        {#if alerts.length}
+          <Button aria-label="Inbox" onclick={() => inbox = true}><FlowSignals unread />Inbox</Button>
+        {/if}
         <Button disabled={busy} onclick={() => editing = true}><Icon name="pencil" size="sm" />Edit flow</Button>
         {#if !selected}
           <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
@@ -196,13 +218,6 @@
       </header>
       <div class="activity">
         <FlowGraph {flow} {runs} {pendingCounts} selected={agentId} onInput={selectNode} onSelect={selectNode} />
-        {#each alerts as run (run.id)}
-          <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} disabled={!canOpenJob(run)} onclick={() => openJob(run)}>
-            <FlowSignals {run} />
-            <span class="clip">{run.agentName}</span><strong class:failure={run.status !== 'success'}>{label(run.status)}</strong>
-            <span class="clip sub">{runSummary(run)}</span><Icon name="chevronRight" />
-          </Button>
-        {/each}
         <div class="activity-heading" role="group" aria-label="Flow activity">
           <div>
             <h2 class="type-subsection">Jobs <span class="sub">{activity.length}</span></h2>
@@ -217,9 +232,6 @@
             {:else}
               <Button class="select-jobs" disabled={busy || !agentRuns.some(run => run.canDelete)} onclick={() => selecting = true}>Select</Button>
             {/if}
-          {/if}
-          {#if unreadJobs.length}
-            <Button disabled={busy} onclick={clearNotifications}>Clear all notifications</Button>
           {/if}
         </div>
         {#if selectedBatches.length}
@@ -379,15 +391,14 @@
   header, .activity-heading, .related, h1, .name, .queue-title, .batch-actions, .fifo { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
   header { padding: var(--space-4) var(--space-6); }
   h1 { flex: 1; }
-  h1 .secondary { flex: none; }
+  h1 .secondary:not(.clip) { flex: none; }
   .menu { display: none; }
   .activity { max-width: 970px; margin: var(--space-4) auto var(--space-8); padding-inline: var(--space-7); }
   .clip { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
   .sub, .empty-list { color: var(--color-text-secondary); font-size: var(--text-control); font-weight: var(--font-weight-regular); }
   .empty-list { padding: var(--panel-padding); }
-  .activity :global(.result) { width: 100%; margin-top: var(--space-3); padding: var(--space-3) var(--space-4); }
+  .activity :global(.result) { width: 100%; margin-top: var(--space-3); padding: var(--space-3) var(--space-4); text-align: left; }
   .activity :global(.result strong) { color: var(--color-added); }
-  .activity :global(.result .sub) { margin-right: auto; }
   .failure, .activity :global(.result strong.failure) { color: var(--color-error); }
   .activity-heading { margin-block: var(--space-5) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
   .count { margin-left: auto; flex: none; }
