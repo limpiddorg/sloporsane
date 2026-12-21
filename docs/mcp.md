@@ -106,6 +106,28 @@ Version negotiation does not imply all optional extensions: sampling, elicitatio
 roots and experimental tasks are not advertised. Unknown server requests receive
 JSON-RPC method-not-found, never implicit permission to run an action.
 
+## Agent desktop
+
+The optional Linux build (`-DSOS_BUILD_DESKTOP_MCP=ON`) ships a separate
+`sos-desktop-mcp` executable. It uses XCB, XTEST, xkbcommon and libpng. Install
+`pkg-config libxcb-xtest0-dev libxkbcommon-dev libpng-dev` to build it and the
+[guest runtime](../deployment/k8s/README.md#agent-desktops) to use it. Keep
+`sos-desktop.sh` and `sos-desktop-mcp` beside `sosd`.
+
+`desktop` is a native lifecycle tool, not a configured workspace server. Its
+`start` and `stop` actions require permission and are unavailable in read-only
+phases. Start launches a private Xvnc display, D-Bus session, XFCE and the
+controller over stdio. Only this live agent gets the discovered tools on its
+next generation. There is no `/mcps` preference, background restore or connection
+sharing, even for agents in the same workspace. Repeated start keeps the display.
+Stop invalidates bindings immediately; the next generation drops the controls.
+Destroying the agent also closes the desktop. Replaying history never starts it.
+
+Only `screenshot` is declared read-only. `move`, `click`, `drag`, `scroll`,
+`key` and `type` use normal MCP permissions and the local snapshot hook.
+Coordinates match the 1152 × 800 PNG; `type` accepts printable ASCII and `key`
+accepts X11 names and chords. Desktop state and external effects are not undoable.
+
 ## Ownership and lifecycle contracts
 
 `Connections -> Manager -> ServerConnection -> Client -> Transport` is the

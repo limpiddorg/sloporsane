@@ -26,6 +26,15 @@ def ssh(*options):
             *options, 'sos@' + os.environ['SOS_GUEST']]
 
 
+def send_programs(stream, directory):
+    programs = [directory / name for name in ('sosd', 'sos-desktop-mcp', 'sos-desktop.sh')]
+    header = {'sizes': [path.stat().st_size for path in programs], 'epoch': os.environ.get('SOS_SESSION_RECOVERY_EPOCH', '')}
+    stream.write(json.dumps(header).encode() + b'\n')
+    for path in programs:
+        with path.open('rb') as binary:
+            shutil.copyfileobj(binary, stream)
+
+
 def serve():
     os.umask(0o077)
     READY.unlink(missing_ok=True)
@@ -41,10 +50,7 @@ def serve():
     command = [*ssh(*options), 'exec python3 -u -c ' + shlex.quote(program)]
     session = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
-        with open(DAEMON, 'rb') as binary:
-            header = {'size': os.fstat(binary.fileno()).st_size, 'epoch': os.environ.get('SOS_SESSION_RECOVERY_EPOCH', '')}
-            session.stdin.write(json.dumps(header).encode() + b'\n')
-            shutil.copyfileobj(binary, session.stdin)
+        send_programs(session.stdin, Path(DAEMON).parent)
         last = None
         sent = 0
         while session.poll() is None:

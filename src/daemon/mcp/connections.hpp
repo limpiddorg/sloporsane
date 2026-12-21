@@ -5,6 +5,8 @@
 #include <agent-runtime/agent.hpp>
 #include <future>
 
+class Desktop;
+
 namespace mcp {
 // Daemon lifetime, one manager per canonical workspace. Keeps disconnect/failure
 // state across /new and /resume. Owners drain agent workers before destruction.
@@ -12,7 +14,7 @@ class Connections {
 public:
     explicit Connections(Manager::TransportFactory factory = {});
     std::shared_ptr<Manager> forWorkspace(const std::filesystem::path& workspace);
-    void bind(Agent& agent, const std::filesystem::path& workspace);
+    void bind(Agent& agent, const std::filesystem::path& workspace, std::shared_ptr<Desktop> desktop = {});
     void cancelAll();
     void restore(core::CancellationCheck cancelled = {});
     std::shared_future<void> restoreInBackground(const std::filesystem::path& workspace,

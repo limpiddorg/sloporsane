@@ -104,6 +104,7 @@ bool PermissionManager::forbidden(const ToolPermissionRequest& request) const {
     const bool readOnly = implementationPhase == ImplementationPhase::REVIEW ||
         (currentMode == ExecutionMode::SANE && implementationPhase != ImplementationPhase::EXECUTION);
     return readOnly && (editTool(request.toolName) || request.permission == "edit" || request.permission == "flow" ||
+        request.toolName == "desktop" || request.permission == "desktop" ||
         ((request.permission == "worktree" || request.permission == "workspace") && !request.readOnly && implementationPhase == ImplementationPhase::REVIEW) ||
         (request.permission == "mcp" && !request.readOnly) ||
         ((request.permission == "bash" || (request.permission == "external_directory" &&
@@ -165,7 +166,7 @@ PermissionAnswer PermissionManager::ask(const ToolPermissionRequest& request, co
         request.permission == "grep" || request.permission == "webfetch" ||
         (request.permission == "bash" && request.readOnly)) return {};
     if (request.permission != "edit" && request.permission != "bash" && request.permission != "external_directory" &&
-        request.permission != "mcp" && request.permission != "flow")
+        request.permission != "mcp" && request.permission != "flow" && request.permission != "desktop")
         throw std::runtime_error("Unknown permission: " + request.permission);
     if (request.permission == "external_directory") {
         const auto path = std::filesystem::weakly_canonical(request.metadata.at("parentDir").get<std::string>());

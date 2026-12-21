@@ -1,0 +1,154 @@
+#include <daemon/desktop/desktop.hpp>
+#include <daemon/mcp/connections.hpp>
+#include <daemon/permissions/permission_manager.hpp>
+#include <agent-runtime/common/path_resolution.hpp>
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+
+namespace {
+using Json = nlohmann::json;
+using Tools = std::vector<std::unique_ptr<Tool>>;
+namespace fs = std::filesystem;
+
+Tools catalogue(const std::shared_ptr<Desktop>& desktop) {
+    Tools tools;
+    desktop->appendTools(tools, {});
+    return tools;
+}
+
+const Tool& control(const Tools& tools, const std::string& name) {
+    for (const auto& tool : tools)
+        if (tool->getDefinition().id.starts_with("mcp_desktop_" + name + "_")) return *tool;
+    throw std::runtime_error("Missing control: " + name);
+}
+
+class DesktopTest : public testing::Test {
+protected:
+    PermissionManager permissions{[](auto) { ADD_FAILURE() << "Unexpected prompt"; }};
+    ToolContext context;
+    std::shared_ptr<Desktop> agent;
+    fs::path home;
+    void SetUp() override {
+        agent = Desktop::available();
+        if (!agent) GTEST_SKIP() << "Requires the Linux desktop runtime";
+        auto path = (fs::current_path() / "desktop-test-XXXXXX").string();
+        ASSERT_TRUE(mkdtemp(path.data()));
+        home = path;
+        // Each test runs in its own CTest process, with no user profile or workspace.
+        setenv("HOME", home.c_str(), 1);
+        setenv("XDG_CACHE_HOME", home.c_str(), 1);
+        setenv("XDG_CONFIG_HOME", home.c_str(), 1);
+        setenv("XDG_DATA_HOME", home.c_str(), 1);
+        context.directory = context.worktree = home;
+        permissions.configure(home, ExecutionMode::SLOP);
+        permissions.setPermissionMode(PermissionMode::DANGER);
+        context.ask = [&](const auto& request) { permissions.ask(request, [] {}); };
+    }
+    void TearDown() override {
+        agent.reset();
+        if (!home.empty()) fs::remove_all(home);
+    }
+    ToolResult power(const std::string& action) {
+        return catalogue(agent).front()->execute({{"action", action}}, context);
+    }
+};
+
+TEST_F(DesktopTest, AgentDiscoversControlsAndReceivesPixelsOnlyAfterStart) {
+    class Script final : public Provider {
+    public:
+        ProviderFormat getFormat() const override { return ProviderFormat::OPENAI_RESPONSES; }
+        ModelInfo getModelInfo(const std::string& id) override { return {.id = id, .imageInput = ImageSupport::SUPPORTED}; }
+        Json generate(const Json& input, const std::string&, const std::vector<ToolDefinition>& tools, const std::string&) override {
+            const auto capture = std::ranges::find_if(tools, [](const auto& tool) {
+                return tool.id.starts_with("mcp_desktop_screenshot_");
+            });
+            EXPECT_EQ(capture != tools.end(), step == 1 || step == 2);
+            if (step == 2) EXPECT_TRUE(input.dump().contains("data:image/png;base64,"));
+            Json output = Json::array();
+            const auto id = std::to_string(++step);
+            if (step <= 3) {
+                const bool screenshot = step == 2 && capture != tools.end();
+                const Json args = screenshot ? Json::object() : Json{{"action", step == 1 ? "start" : "stop"}};
+                output.push_back({{"type", "function_call"}, {"id", "item" + id}, {"call_id", "call" + id},
+                                  {"name", screenshot ? capture->id : "desktop"}, {"arguments", args.dump()}});
+            }
+            return {{"id", "response" + id}, {"status", "completed"}, {"output", output}};
+        }
+        int step = 0;
+    };
+    mcp::Connections connections;
+    Agent worker(std::make_unique<Script>(), "vision", {}, context);
+    connections.bind(worker, home, agent);
+    worker.append(Message{"user", MessageRole::USER, {TextContent{"Inspect the virtual desktop"}}});
+    worker.run().get();
+    EXPECT_TRUE(worker.hasImages());
+    EXPECT_EQ(catalogue(agent).size(), 1);
+    EXPECT_TRUE(connections.forWorkspace(home)->list().servers.empty());
+}
+
+TEST_F(DesktopTest, PrivateControlsExistOnlyWhileActive) {
+    auto second = Desktop::available();
+    const auto root = PathResolution::cacheDirectory() / "desktops";
+    ASSERT_EQ(catalogue(agent).size(), 1);
+    EXPECT_FALSE(fs::exists(root));
+    permissions.setMode(ExecutionMode::SANE);
+    EXPECT_THROW(power("start"), std::runtime_error);
+    EXPECT_FALSE(fs::exists(root));
+    permissions.setMode(ExecutionMode::SLOP);
+    power("start");
+    auto tools = catalogue(agent);
+    const auto& screenshot = control(tools, "screenshot");
+    const auto id = screenshot.getDefinition().id;
+    power("start");
+    EXPECT_EQ(control(catalogue(agent), "screenshot").getDefinition().id, id);
+    EXPECT_EQ(catalogue(second).size(), 1);
+    catalogue(second).front()->execute({{"action", "start"}}, context);
+    EXPECT_NE(control(catalogue(second), "screenshot").getDefinition().id, id);
+    std::set<std::string> displays;
+    for (auto& dir : fs::directory_iterator(root)) {
+        std::string display;
+        ASSERT_TRUE(std::ifstream(dir.path() / "display") >> display);
+        displays.insert(display);
+    }
+    EXPECT_EQ(displays.size(), 2);
+    power("stop");
+    EXPECT_EQ(catalogue(agent).size(), 1);
+    EXPECT_THROW(screenshot.execute(Json::object(), context), std::runtime_error);
+    EXPECT_EQ(control(catalogue(second), "screenshot").execute(Json::object(), context).images.size(), 1);
+    second.reset();
+    EXPECT_TRUE(fs::is_empty(root));
+    power("start");
+    EXPECT_NE(control(catalogue(agent), "screenshot").getDefinition().id, id);
+    EXPECT_THROW(screenshot.execute(Json::object(), context), std::runtime_error);
+}
+
+TEST_F(DesktopTest, RealCaptureAndBoundedInputUseMcpPermissions) {
+    power("start");
+    auto tools = catalogue(agent);
+    const auto run = [&](const std::string& name, const Json& args) { return control(tools, name).execute(args, context); };
+    const Json click{{"x", 100}, {"y", 150}, {"button", 1}, {"count", 1}};
+    permissions.setMode(ExecutionMode::SANE);
+    EXPECT_THROW(run("click", click), std::runtime_error);
+    EXPECT_THROW(power("stop"), std::runtime_error);
+    auto result = run("screenshot", Json::object());
+    ASSERT_EQ(result.images.size(), 1);
+    EXPECT_EQ(result.images[0].width, 1152);
+    EXPECT_EQ(result.images[0].height, 800);
+    EXPECT_EQ(result.images[0].origin, "mcp");
+    EXPECT_EQ(result.metadata.at("mcp_server"), "desktop");
+    permissions.setMode(ExecutionMode::SLOP);
+    EXPECT_THROW(run("move", {{"x", 1152}, {"y", 0}}), std::runtime_error);
+    EXPECT_THROW(run("type", {{"text", "abc\n"}}), std::runtime_error);
+    EXPECT_THROW(run("screenshot", {{"display", ":0"}}), std::runtime_error);
+    EXPECT_THROW(run("key", {{"chord", "Ctrl+BadKey"}}), std::runtime_error);
+    run("move", {{"x", 1151}, {"y", 799}});
+    run("click", click);
+    run("scroll", {{"x", 100}, {"y", 150}, {"steps", -2}});
+    run("drag", {{"x", 100}, {"y", 150}, {"toX", 200}, {"toY", 150}});
+    run("type", {{"text", "Hello World!"}});
+    run("key", {{"chord", "Ctrl+u"}});
+    power("stop");
+}
+}
