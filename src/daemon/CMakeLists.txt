@@ -1,4 +1,7 @@
 include(cmake/sources.cmake)
+if(SOS_BUILD_DESKTOP_MCP)
+    set_source_files_properties(desktop/desktop.cpp PROPERTIES COMPILE_DEFINITIONS SOS_DESKTOP_ENABLED)
+endif()
 
 include(FetchContent)
 if(POLICY CMP0135)

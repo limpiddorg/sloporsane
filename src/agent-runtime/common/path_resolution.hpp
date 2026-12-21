@@ -23,6 +23,7 @@ struct PathResolution {
     static std::filesystem::path updateActivationMarker();
     static std::filesystem::path webLaunchesDirectory();
     static std::filesystem::path managedToolsDirectory();
+    static std::filesystem::path desktopController();
     static std::filesystem::path snapshotsDirectory();
     static std::filesystem::path worktreesDirectory();
     static std::filesystem::path workspacesDirectory();

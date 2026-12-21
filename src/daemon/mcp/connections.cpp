@@ -1,5 +1,6 @@
 #include "connections.hpp"
 #include "tool_adapter.hpp"
+#include "../desktop/desktop.hpp"
 
 namespace mcp {
 Connections::Connections(Manager::TransportFactory factory)
@@ -14,12 +15,15 @@ std::shared_ptr<Manager> Connections::forWorkspace(const std::filesystem::path& 
     return manager;
 }
 
-void Connections::bind(Agent& agent, const std::filesystem::path& workspace) {
-    agent.setToolSource([this, workspace, manager = forWorkspace(workspace)](core::CancellationCheck cancelled) {
+void Connections::bind(Agent& agent, const std::filesystem::path& workspace, std::shared_ptr<Desktop> desktop) {
+    // The workspace manager is shared. A screen must belong to just this agent.
+    agent.setToolSource([this, workspace, manager = forWorkspace(workspace), desktop = std::move(desktop)](core::CancellationCheck cancelled) {
         waitForRestore(workspace, cancelled);
         manager->prepare(cancelled);
         core::checkCancellation(cancelled);
-        return makeTools(manager);
+        auto tools = makeTools(manager);
+        if (desktop) desktop->appendTools(tools, cancelled);
+        return tools;
     });
 }
 

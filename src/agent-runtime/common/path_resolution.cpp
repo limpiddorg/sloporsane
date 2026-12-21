@@ -32,6 +32,14 @@ std::filesystem::path PathResolution::updatesDirectory() { return stateDirectory
 std::filesystem::path PathResolution::updateActivationMarker() { return installedAppsDirectory() / ".install.lock/activating"; }
 std::filesystem::path PathResolution::webLaunchesDirectory() { return stateDirectory() / "web"; }
 std::filesystem::path PathResolution::managedToolsDirectory() { return dataDirectory() / "bin"; }
+std::filesystem::path PathResolution::desktopController() {
+#ifdef __linux__
+    std::error_code error;
+    const auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
+    if (!error) return executable.parent_path() / "sos-desktop-mcp";
+#endif
+    return {};
+}
 std::filesystem::path PathResolution::snapshotsDirectory() { return dataDirectory() / "snapshots"; }
 std::filesystem::path PathResolution::worktreesDirectory() { return dataDirectory() / "worktrees"; }
 std::filesystem::path PathResolution::workspacesDirectory() { return dataDirectory() / "workspaces"; }
