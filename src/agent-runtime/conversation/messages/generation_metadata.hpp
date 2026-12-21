@@ -11,6 +11,7 @@ struct GenerationMetadata {
     std::string reasoning;
     std::uint64_t durationMs = 0;
     std::string explainChanges; // Display-only handle to the originating Slop turn.
+    std::optional<bool> flowSuccess; // Only a validated flow reply carries a verdict.
 };
 
 void to_json(nlohmann::json& json, const GenerationMetadata& metadata);

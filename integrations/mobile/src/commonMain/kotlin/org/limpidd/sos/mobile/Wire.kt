@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
+import kotlin.time.TimeSource
 
 internal typealias Record = JsonObject
 internal val emptyRecord = JsonObject(emptyMap())
@@ -154,7 +155,8 @@ internal class FlowTransfer {
             return event.obj("state").flowState()
         }
         require(event["parts"] == JsonPrimitive(parts) && "state" !in event) { "Incomplete flow state." }
-        fun decode() = Json.parseToJsonElement(data.toString()).jsonObject.flowState()
+        val received = TimeSource.Monotonic.markNow()
+        fun decode() = Json.parseToJsonElement(data.toString()).jsonObject.flowState(received)
         return if (data.length < LargePayload) decode() else withContext(Dispatchers.Default) { decode() }
     }
 }

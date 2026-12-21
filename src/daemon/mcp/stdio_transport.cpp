@@ -1,4 +1,5 @@
 #include "stdio_transport.hpp"
+#include <agent-runtime/core/process.hpp>
 #include <array>
 #include <cerrno>
 #include <csignal>
@@ -83,8 +84,7 @@ void StdioTransport::launch(const Local& local, const std::filesystem::path& wor
         check(posix_spawn_file_actions_addclose(&actions.value, child));
         check(posix_spawn_file_actions_addchdir_np(&actions.value, cwd.c_str()));
         SpawnAttributes attributes;
-        check(posix_spawnattr_setflags(&attributes.value, POSIX_SPAWN_SETPGROUP));
-        check(posix_spawnattr_setpgroup(&attributes.value, 0));
+        core::configureStdioOnlySpawn(actions.value, attributes.value);
         if (posix_spawnp(&pid, args.front(), &actions.value, &attributes.value, args.data(), env.data())) {
             pid = -1;
             throw std::runtime_error("Cannot start MCP executable");

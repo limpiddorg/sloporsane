@@ -188,17 +188,13 @@ viewer or human input is exposed. See [desktop MCP lifecycle](../../docs/mcp.md#
 
 ## Release publishing
 
-Pull requests to `main` and pushes to `main` build local images and run the kind
-smoke test without publishing. A `vX.Y.Z` Git tag publishes the images
+A `vX.Y.Z` Git tag publishes the images
 `sos-remote-portal` and `sos-remote-daemon` and the OCI chart `charts/sos-remote`
-under `ghcr.io/limpiddorg`, all with version `X.Y.Z`. The release workflow checks
-that the chart installs on a fresh kind cluster without registry credentials or
-preloaded SOS images before it creates the GitHub release draft.
+under `ghcr.io/limpiddorg`, all with version `X.Y.Z`. The GitHub release draft
+requires successful publication of these packages, not a kind cluster smoke test.
 
 On the first publication, mark all three packages **Public** in their GitHub
-package settings. If the anonymous installation check has already failed because
-the packages were private, rerun the failed jobs after changing visibility. No
-separate Helm repository or `helm repo add` is needed.
+package settings. No separate Helm repository or `helm repo add` is needed.
 
 ## Development images
 

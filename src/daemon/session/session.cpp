@@ -35,6 +35,47 @@ std::string skillRequest(const std::vector<Session::LoadedSkill>& skills) {
 
 }
 
+std::filesystem::path SessionInfo::worktreeFallback(const std::filesystem::path& launch) const {
+    namespace fs = std::filesystem;
+    if (frozen || !discussionId.empty() || !activeImplementationId.empty() || !executionWorkspace.empty() ||
+        !workspace.is_absolute() || fs::exists(workspace)) return {};
+    const auto& [root, primary] = linkedWorktree;
+    if (!root.empty()) {
+        // A missing subfolder isn't a removed checkout. Never redirect it to another branch.
+        if (fs::exists(root) || !AgentWorktree::containsWorkspace(root, workspace) ||
+            !primary.is_absolute() || !fs::is_directory(primary) || fs::canonical(primary) != primary) return {};
+        const auto entries = AgentWorktree(primary).list();
+        if (!entries.front().value("bare", false) && entries.front().at("path") == primary.string()) return primary;
+        return {};
+    }
+    // A job can start outside Git and visit multiple repositories. Do not guess from recency.
+    const auto tryRepository = [&](const fs::path& candidate) -> fs::path {
+        try {
+            if (candidate.is_absolute() && fs::is_directory(candidate))
+                return AgentWorktree(candidate).primaryForMissing(workspace);
+        } catch (const std::exception&) { /* A past visit may no longer be a usable repository. */ }
+        return {};
+    };
+    if (auto match = tryRepository(configurationWorkspace); !match.empty()) return match;
+    if (launch != configurationWorkspace) {
+        if (auto match = tryRepository(launch); !match.empty()) return match;
+    }
+    for (const auto& [folder, when] : workspaceVisits) {
+        if (folder == configurationWorkspace || folder == launch) continue;
+        if (auto match = tryRepository(folder); !match.empty()) return match;
+    }
+    return {};
+}
+
+void SessionInfo::moveWorkspace(const std::filesystem::path& destination, bool replacingSource, AgentWorktree::Location location) {
+    workspaceVisits[workspace.string()] = now();
+    workspaceVisits[destination.string()] = now();
+    if (replacingSource) configurationWorkspace = destination;
+    else if (configurationWorkspace.empty()) configurationWorkspace = workspace;
+    workspace = destination;
+    linkedWorktree = std::move(location);
+}
+
 void to_json(nlohmann::json& json, const TerminalOpening& opening) {
     json = {{"terminalSessionId", opening.terminalSessionId}, {"lastOpenedAt", opening.lastOpenedAt}};
 }
@@ -137,6 +178,13 @@ void Session::setExecutionWorkspace(const std::filesystem::path& workspace) {
     save();
 }
 
+void Session::setFlowTools(Agent::FlowHandler handler, ExecutionMode mode) {
+    // The run marker survives compaction and deletion of the run. Independent forks drop it.
+    const auto& history = journal->summaries();
+    if (!state.info.discussionId.empty() || (!history.empty() && history.front().id == "flow_system_" + state.info.id)) return;
+    state.discussionAgent->setFlowTools(std::move(handler), mode == ExecutionMode::SLOP);
+}
+
 void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {
     if (executing) throw std::logic_error("Cannot replace workspace handler during execution");
     workspaceHandler = std::move(handler);
@@ -150,17 +198,13 @@ asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& work
     const auto previous = state.info;
     if (!std::filesystem::is_directory(workspace)) throw std::runtime_error("Worktree destination is unavailable");
     const auto oldRoot = permissionRoot;
-    if (turnFiles) {
-        auto job = std::async(std::launch::async, [files = turnFiles, workspace, root] { files->switchWorkspace(workspace, root); });
-        co_await awaitFuture(job);
-        job.get();
-    }
-    state.info.workspaceVisits[previous.workspace.string()] = now();
-    state.info.workspaceVisits[workspace.string()] = now();
+    auto job = std::async(std::launch::async, [files = turnFiles, workspace, root] {
+        if (files) files->switchWorkspace(workspace, root);
+        return AgentWorktree::linkedLocation(workspace);
+    });
+    co_await awaitFuture(job);
+    state.info.moveWorkspace(workspace, replacingSource, job.get());
     if (!creationIdentity.empty()) state.info.createdWorktrees[workspace.string()] = std::move(creationIdentity);
-    if (replacingSource) state.info.configurationWorkspace = workspace;
-    else if (state.info.configurationWorkspace.empty()) state.info.configurationWorkspace = state.info.workspace;
-    state.info.workspace = workspace;
     permissionRoot = root;
     preparedTurn.reset();
     std::exception_ptr failure;
@@ -364,6 +408,9 @@ std::unique_ptr<Agent> Session::buildAgent(core::CancellationCheck cancelled) co
     core::checkCancellation(cancelled);
     auto agent = factory(state.info);
     if (!agent || !agent->getMessages().empty()) throw std::logic_error("Session factory must return an empty agent");
+    // A return to the configuration root still supersedes the last directory in model history.
+    if (!state.info.workspaceVisits.empty() && state.info.configurationWorkspace == state.info.workspace && state.info.executionWorkspace.empty())
+        agent->switchWorkspace(state.info.workspace, state.info.workspace);
     agent->setSessionId(state.info.id);
     agent->replaceConversation(loadConversation(cancelled));
     agent->restoreContextUsage(state.info.context);
@@ -822,7 +869,8 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
             "The UI renders the submitted plan; keep the chat response concise and do not repeat it.";
     }
     // Keep parent outputs in model context, never in the human request used by AI Check.
-    if (!flowPrompt.empty()) message.providerText = std::move(flowPrompt);
+    const bool flowTurn = !flowPrompt.empty();
+    if (flowTurn) message.providerText = std::move(flowPrompt);
     else if (saneTurn) {
         message.providerText = message.providerText.value_or(text) +
             "\n\nSane discussion maintains a live Objective Plan alongside chat. Update it only when useful and fully ready to use, "
@@ -843,7 +891,7 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
     try {
         state.discussionAgent->append(message);
         appendSkillCalls(message.id, loadedSkills);
-        runAgent(startedAt, message.id, graceUntil);
+        runAgent(startedAt, message.id, graceUntil, flowTurn);
     } catch (...) {
         cancel();
         throw;
@@ -866,7 +914,7 @@ std::vector<Message> Session::subsessionHistory(const std::string& turn, const s
 }
 
 void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId,
-        std::chrono::steady_clock::time_point graceUntil) {
+        std::chrono::steady_clock::time_point graceUntil, bool flowTurn) {
     if (state.info.discussionId.empty()) {
         input = std::make_shared<DiscussionInput>();
         state.discussionAgent->setDiscussionInput([slot = input] {
@@ -904,7 +952,7 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
     executionReasoning = state.info.reasoning;
     prepareAutomaticCompaction();
     executionStartedAt = startedAt;
-    execution = state.discussionAgent->run(startedAt);
+    execution = state.discussionAgent->run(startedAt, flowTurn);
     executing = true;
 }
 

@@ -122,7 +122,7 @@ The earlier `Buoy.svelte` relief example remains development-only in the playgro
 Pinned and recent titles start at the left when idle, slide 36px right over
 480ms to admit a signal, and return over 180ms as the signal dives away.
 Show one signal in priority order: a coral waving hand for requested input,
-the turquoise D8 buoy for work in progress, or a yellow Admiralty anchor for
+the D8 buoy in the title's color for work in progress, or a yellow Admiralty anchor for
 an unseen completion. All three use the buoy clock and its static first frame
 under reduced motion. Activity never tints the title or the row background.
 Temporary chats keep a dashed bubble next to the title. During the daemon's
@@ -178,7 +178,7 @@ The main composer's stop glyph is 14px without shrinking its control target.
 
 Manual and automatic compaction appear in the conversation, never in the composer
 notices. `Compaction` aligns with Activity and uses the same 32 × 24 px D8 buoy.
-The buoy inherits secondary text in Activity and Slop red in Compaction. Its
+The buoy uses secondary text in Activity and Subsessions, and Slop red in Compaction. Its
 200 poses loop in 2500 ms, holding frame zero for reduced motion. Only retries
 show `2 / 3` or `3 / 3`. The saved Markdown
 summary stays collapsed by default between messages and Activity drawers.

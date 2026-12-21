@@ -125,6 +125,8 @@ internal fun DiscussionScreen(
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
     val run = state.flowRun
+    val resumeRun = state.resumableFlowRun
+    val resumeActivity = if (resumeRun?.status == "error") projected.lastVisibleActivityIndex() else -1
     val flow = remember(state.flowState, state.sessionId, projected) { state.runDiscussion(projected) }
     val subsessions = rememberSubsessions(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
@@ -310,6 +312,17 @@ internal fun DiscussionScreen(
                             }
                         }
                         is ActivityRow -> {
+                            if (index == resumeActivity && resumeRun != null) {
+                                val enabled = state.sessionReady && !state.restoring && !state.sendingChange &&
+                                    !state.uncertainSend && deadlineSeconds(state.sendDeadline) == 0
+                                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterEnd) {
+                                    ConnectionAction("Resume", enabled) {
+                                        controller.resumeFlow(resumeRun, quick = true)
+                                        focus.clearFocus()
+                                        if (state.latest) forceJump++
+                                    }
+                                }
+                            }
                             ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
                                 details = controller::activity, turnStart = turnStart)
                             if (index == rows.lastIndex && generating) ShellProgress(state.liveShells, row.mode)
@@ -409,9 +422,32 @@ internal fun DiscussionScreen(
                         controller.replyQuestion(prompt.str("questionId"), values = values)
                     }
                 }
-                else if (run != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                    ReplyWatchAnchor(state, controller, animateWaves, Modifier.padding(start = 6.dp))
-                    FlowRunStatus(run, state) { showStop = true }
+                else if (run != null) {
+                    val resume = resumeRun != null
+                    val queue = state.flowQueueActive
+                    val draft = currentDraft()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ReplyWatchAnchor(state, controller, animateWaves, Modifier.padding(start = 6.dp))
+                        FlowRunStatus(run, state) { showStop = true }
+                    }
+                    if (queue) state.pending?.let { pending ->
+                        PendingBanner(pending, state.canQueue) { controller.unqueue(state.queueId) }
+                    }
+                    if (resume || queue) key(state.endpoint, run.id, resume) {
+                        FlowRunComposer(run, state, resume, draft, { controller.editDraft(it, commands = false) }) {
+                            if (resume) controller.resumeFlow(run) else controller.queueFlow(run)
+                            focus.clearFocus()
+                            if (state.latest) forceJump++
+                        }
+                    } else if (!state.busy && !draft.blank) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).heightIn(max = 144.dp).verticalScrollCompat()) {
+                                Muted("Unsent draft")
+                                SelectionContainer { Text(draft.text) }
+                            }
+                            Copy(draft.text, "Copy unsent draft")
+                        }
+                    }
                 }
                 else Composer(state, controller, lastAnswer, onPickSkills, modeModifier, currentDraft, draftFocused, onEdit = { expandDraft = true }, onStop = { showStop = true }, onSend = {
                     val draft = currentDraft()
@@ -596,6 +632,30 @@ private fun PendingBanner(draft: Draft, enabled: Boolean, recall: () -> Unit) {
         }
     }
     HorizontalDivider(Modifier.padding(horizontal = 10.dp), color = divider)
+}
+
+@Composable
+private fun FlowRunComposer(run: FlowRun, state: MobileState, resume: Boolean, draft: Draft, edit: (String) -> Unit, send: () -> Unit) {
+    val enabled = state.sessionReady && !state.restoring
+    val waitSeconds = deadlineSeconds(state.sendDeadline)
+    val label = when {
+        waitSeconds > 0 -> if (resume) "Resume in ${waitSeconds}s" else "Send in ${waitSeconds}s"
+        resume -> "Message ${run.agentName} to resume this job"
+        else -> "Message ${run.agentName}"
+    }
+    var confirm by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        TextField(draft.text, edit, Modifier.weight(1f), enabled = enabled, maxLines = 5, colors = fieldColors(),
+            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+        FilledIconButton(onClick = { if (resume && state.uncertainSend) confirm = true else send() },
+            enabled = enabled && !state.sendingChange && (resume || state.canQueue) && waitSeconds == 0 &&
+                draft.text.isNotBlank() && draft.images.isEmpty(), shape = CompactShape,
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface,
+                contentColor = MaterialTheme.colorScheme.background),
+            modifier = Modifier.semantics { contentDescription = if (resume) "Resume job" else "Queue message" }) { VerticalArrow() }
+    }
+    if (confirm) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history. Sending now resumes this job.",
+        "Resume job", { confirm = false }) { confirm = false; send() }
 }
 
 @Composable

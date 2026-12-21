@@ -12,6 +12,12 @@ Open a running discussion started on another device or in the web or terminal cl
 
 To check, start a long message on the web, open it on Android, scroll, confirm, then switch away or lock the phone. Expect one grouped notification on success. Reopening the running chat should not offer the same subscription again. Check cancellation, a later turn, and a message sent directly from this phone. No subscription transfers to the next turn.
 
+## Flow results
+
+Connect Android to a daemon with `flow_push` and allow notifications. Enable **Success** or **Failure** on a flow agent. Lock the phone and start a task from the web. A matching job result should alert the phone once. Tap **Flows** to open that profile's flow list, then follow the anchors to the job. Opening the list does not acknowledge the result. Check that the other outcome and **Running** alone produce no completion alert.
+
+The phone supplies 32 single-use routes for the next requested results, renewed on reconnection and during flow refreshes. They last up to 24 hours or until the daemon restarts. Each profile has a single Flows notification. No job IDs, names, requests or results travel through the relay. The in-app anchors remain available independently of Android delivery.
+
 ## Grouped replies
 
 The summary opens the oldest outstanding conversation when Android forwards the tap (some devices expand the stack instead). Each child opens its own conversation. Repeated replies update the title and destination without resetting the original order. Check that tapping the summary after A, B and C reply opens A, navigating to C inside SOS removes C, and the remaining entry opens B.
@@ -24,7 +30,7 @@ Registrations expire after 90 days without a phone sync. When the relay reports 
 
 For maintainers: register `org.limpidd.sos.mobile` in the relay's Firebase project. Put its client `google-services.json` in `integrations/mobile/` beside `build.gradle.kts` before [building Android](README.md#build-android). Never put the service account key in the build. Google Play services are required, not Play Store publication. Challenge verification proves receipt, not APK authenticity.
 
-Delivery is best effort. Only regular messages sent from this installation opt in automatically. The relay and Google see delivery metadata, not conversation text. Android resolves a random reference locally for up to 24 hours. If connectivity is lost before a new chat's ID arrives, choose the conversation from the drawer. Visibility is checked on this phone at delivery, not via read receipts. A daemon restart loses pending sends. Disabling or deleting a profile removes local authorization and attempts relay deletion; an offline deletion can leave a stale registration on the relay.
+Delivery is best effort. Only regular messages sent from this installation and requested flow results opt in automatically. The relay and Google see delivery metadata, not conversation text. Android resolves a random reference locally for up to 24 hours. If connectivity is lost before a new chat's ID arrives, choose the conversation from the drawer. Chat visibility is checked on this phone at delivery, not via read receipts. A daemon restart loses pending sends. Disabling or deleting a profile removes local authorization and attempts relay deletion; an offline deletion can leave a stale registration on the relay.
 
 ## Future design
 

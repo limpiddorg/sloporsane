@@ -97,7 +97,8 @@ std::vector<SessionRegistry::InterruptedTurn> SessionRegistry::takeInterruptedTu
             const auto recovery = journal.takeRecovery();
             if (!recovery || recovery->epoch != this->epoch || recovery->waiting || journal.navigationPending()) continue;
             const auto info = journal.info().value();
-            if (info.frozen || !info.activeImplementationId.empty()) continue;
+            // Never continue an interrupted turn automatically in a different checkout.
+            if (info.frozen || !info.activeImplementationId.empty() || !fs::is_directory(info.workspace)) continue;
             if (!info.discussionId.empty()) {
                 if (!validId(info.discussionId) || fs::is_symlink(directory / info.discussionId) ||
                     fs::is_symlink(directory / info.discussionId / "session.sqlite") ||
@@ -133,6 +134,7 @@ std::shared_ptr<Session> SessionRegistry::create(SessionInfo info, const std::st
     if (!info.workspace.is_absolute() || !fs::is_directory(info.workspace))
         throw std::invalid_argument("Session workspace must be an existing absolute directory");
     info.workspace = fs::canonical(info.workspace);
+    info.linkedWorktree = AgentWorktree::linkedLocation(info.workspace);
     info.createdAt = info.updatedAt = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     fs::path path;
@@ -199,6 +201,7 @@ std::shared_ptr<Session> SessionRegistry::createFork(Session& source, const std:
     SessionInfo info;
     info.title = "Fork: " + original.title;
     info.workspace = original.workspace;
+    info.linkedWorktree = original.linkedWorktree;
     info.configurationWorkspace = original.configurationWorkspace;
     info.executionWorkspace = original.executionWorkspace;
     info.provider = original.provider;
@@ -291,7 +294,7 @@ std::string SessionRegistry::resumeTarget(const Session& discussion) const {
 }
 
 std::shared_ptr<Session> SessionRegistry::readSession(const std::string& id, std::optional<ProviderSelection> selection,
-    core::CancellationCheck cancelled) const {
+    core::CancellationCheck cancelled, const fs::path& launch) const {
     const auto path = directory / id;
     if (!fs::is_directory(path)) throw std::runtime_error("Session not found");
     auto journal = std::make_shared<SessionJournal>(path, cancelled);
@@ -299,9 +302,15 @@ std::shared_ptr<Session> SessionRegistry::readSession(const std::string& id, std
     if (!storedInfo) throw std::runtime_error("Session metadata not found");
     auto info = *storedInfo;
     info.recovery.reset(); // A normal cold attach never schedules a turn.
-    if (!info.frozen && !fs::is_directory(info.workspace))
-        throw std::runtime_error("Session workspace is unavailable: " + info.workspace.string() + ". Restore the directory before resuming this session.");
     if (info.id != id) throw std::runtime_error("Session id does not match its directory");
+    if (!info.frozen && !fs::is_directory(info.workspace)) {
+        const auto primary = info.worktreeFallback(launch);
+        if (primary.empty())
+            throw std::runtime_error("Session workspace is unavailable: " + info.workspace.string() + ". Restore the directory before resuming this session.");
+        info.moveWorkspace(primary, !fs::is_directory(info.configurationDirectory()));
+    } else if (!info.frozen && info.linkedWorktree.root.empty()) {
+        info.linkedWorktree = AgentWorktree::linkedLocation(info.workspace);
+    }
     if (info.frozen) selection.reset();
     const bool changedModel = selection && (selection->model != info.model || selection->provider != info.provider);
     if (selection) {
@@ -655,6 +664,8 @@ void SessionRegistry::notifyDrained() {
 void SessionRegistry::closeExecutions() {
     expiryContext = nullptr;
     expiryTimers.clear();
+    flowTimer.reset();
+    dispatchTimerJobs = {};
     for (const auto& [key, context] : executions) context->close(true);
 }
 
@@ -746,7 +757,7 @@ std::string SessionRegistry::lastUserMessage(const std::string& id, core::Cancel
 }
 
 asio::awaitable<std::shared_ptr<Session>> SessionRegistry::loadAsync(const std::string& id,
-    std::optional<ProviderSelection> selection, core::CancellationCheck cancelled) {
+    std::optional<ProviderSelection> selection, core::CancellationCheck cancelled, fs::path launch) {
     if (!validId(id)) throw std::invalid_argument("Invalid session id");
     if (loading.contains(id) || (active.contains(id) && !active.at(id).expired()))
         throw std::logic_error("Session is already attached or loading");
@@ -755,10 +766,11 @@ asio::awaitable<std::shared_ptr<Session>> SessionRegistry::loadAsync(const std::
     if (!info.executionWorkspace.empty()) requireWorkspaceAvailable(info.executionWorkspace);
     loading.insert(id);
     try {
-        auto job = std::async(std::launch::async, [this, id, selection, cancelled] { return readSession(id, selection, cancelled); });
+        auto job = std::async(std::launch::async, [this, id, selection, cancelled, launch] { return readSession(id, selection, cancelled, launch); });
         co_await awaitFuture(job);
         auto session = job.get();
         core::checkCancellation(cancelled);
+        requireWorkspaceAvailable(session->getInfo().workspace);
         active[id] = session;
         loading.erase(id);
         co_return session;

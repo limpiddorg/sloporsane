@@ -526,7 +526,11 @@ async def smoke(packaged=False, docker_image=None):
                     await page.get_by_role('button', name='New chat', exact=True).click()
                     await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
                     await check_turn_navigation(page, project, provider, sent)
-                    await check_flow_navigation(page, project)
+                    # The fixture peer may have timed out while only the browser was active.
+                    await peer.close()
+                    await peer.connect_existing()
+                    await command('integration.configure', workspace=str(project), mode='sane')
+                    await check_flow_navigation(page, project, command)
                     await check_parity(page, project, provider, provider_port, sent)
                     await page.get_by_label('Discussion draft', exact=True).fill('Create a text fixture through Sane implementation.')
                     await page.get_by_label('Discussion draft', exact=True).press('Enter')
@@ -632,9 +636,9 @@ async def smoke(packaged=False, docker_image=None):
                     review_request = next(item for item in reversed(sent) if item['type'] == 'implementation.review')
                     assert review_request['path'] == 'feature.txt' and review_request['substep'] == 0, review_request
                     await page.get_by_label('Review draft', exact=True).fill('Keep this unsent review draft.')
+                    await expect(page.get_by_role('button', name='Cancel review response', exact=True)).to_have_count(0)
                     before_cancel = len(sent)
                     await page.get_by_label('Review draft', exact=True).press('Escape')
-                    await expect(page.get_by_role('button', name='Cancel review response', exact=True)).to_have_count(0)
                     assert not any(item['type'] == 'implementation.review.cancel' for item in sent[before_cancel:])
                     assert not any(item['type'] == 'implementation.review' for item in sent[before_cancel:]), 'The secondary composer action must not submit the draft'
                     await expect(page.get_by_label('Review draft', exact=True)).to_have_value('Keep this unsent review draft.')
@@ -664,12 +668,14 @@ async def smoke(packaged=False, docker_image=None):
                     await page.get_by_label('Review draft', exact=True).press('Enter')
                     await expect(page.get_by_text(provider.review_reply, exact=True)).to_be_visible(timeout=15000)
                     await expect(page.get_by_text('Review found no further changes necessary.', exact=True)).to_have_count(0)
+                    await expect(page.get_by_role('button', name='Accept revised plan', exact=True)).to_be_enabled()
                     provider.propose_revision = True
                     provider.review_reply = 'The updated candidate keeps its discussion history.'
                     await page.get_by_label('Review draft', exact=True).fill('Publish the clarified candidate.')
                     await page.get_by_label('Review draft', exact=True).press('Enter')
                     await expect(page.get_by_text(provider.review_reply, exact=True)).to_be_visible(timeout=15000)
                     await expect(page.get_by_text('The revised plan discussion remains visible.', exact=True)).to_be_visible()
+                    await expect(page.get_by_role('button', name='Accept revised plan', exact=True)).to_be_enabled()
                     await page.reload()
                     await page.get_by_role('button', name='Toggle review', exact=True).click()
                     await expect(page.get_by_text(provider.review_reply, exact=True)).to_be_visible(timeout=15000)

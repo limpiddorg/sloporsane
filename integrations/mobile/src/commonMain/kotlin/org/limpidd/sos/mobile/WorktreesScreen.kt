@@ -60,13 +60,6 @@ private fun Record.age(): String {
     }
 }
 
-@Composable
-private fun DeleteButton(label: String, enabled: Boolean, click: () -> Unit) {
-    IconButton(onClick = click, enabled = enabled, modifier = Modifier.size(48.dp).clip(CompactShape)
-        .background(SlopModeColor.copy(alpha = .14f)).semantics { contentDescription = label },
-        colors = IconButtonDefaults.iconButtonColors(contentColor = SlopModeColor)) { TrashIcon() }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun WorktreesScreen(state: MobileState, controller: MobileController, home: () -> Unit) {
@@ -129,10 +122,8 @@ internal fun WorktreesScreen(state: MobileState, controller: MobileController, h
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = home, modifier = Modifier.semantics { contentDescription = "Back" }) { ChatIcon.Back.Draw(LocalContentColor.current) }
             Text("Worktrees", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = { selected = emptySet(); selecting = !selecting; operation.error = ""; notice = "" },
-                enabled = writable || (selecting && !operation.busy), shape = CompactShape,
-                colors = ButtonDefaults.textButtonColors(containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f), contentColor = MaterialTheme.colorScheme.onSurface)) {
-                Text(if (selecting) "Cancel" else "Select")
+            SelectionButton(selecting, writable || (selecting && !operation.busy)) {
+                selected = emptySet(); selecting = !selecting; operation.error = ""; notice = ""
             }
         }
         if (listing.value != null) Text("${repository.orEmpty()} · ${trees.size} worktrees · ${worktreeSize(trees.map { it.str("path") }, bytes)}", style = MaterialTheme.typography.titleSmall)
@@ -153,10 +144,7 @@ internal fun WorktreesScreen(state: MobileState, controller: MobileController, h
                         if (selecting) selected = if (checked) selected - path else selected + path
                         else request("switch", "path" to path)
                     }.padding(horizontal = 14.dp, vertical = 13.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (selecting) {
-                        if (item.flag("selectable")) Checkbox(checked, null, Modifier.size(20.dp), colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.onSurface, checkmarkColor = Slate))
-                        else ChatIcon.Lock.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(20.dp))
-                    }
+                    if (selecting) SelectionMark(checked, item.flag("selectable"))
                     Column(Modifier.weight(1f)) {
                         Text(item.branchLabel(), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Row(verticalAlignment = Alignment.CenterVertically) {

@@ -39,12 +39,83 @@ profiles are not synchronized through the daemon.
 On a daemon advertising `agent_flows`, open **Flows** in the drawer to create,
 edit, pause or resume a flow and add tasks. Set each agent's mode in the editor:
 **Slop** (the default for new agents) can make changes subject to your permissions;
-**Sane** has read-only access. **Add task** lists the modes independently of the
-current chat. Parallel agents share a numbered stage in the mobile editor.
-Tap a node in the graph to filter runs and see
-waiting results in consumption order. In a run, **Triggers** opens both the
-sessions that supplied its inputs and the sessions it triggered. **Fork to chat**
-starts an independent Discussion. Flow definitions, queues and unread results
+**Sane** has read-only access. A new flow starts with **Input** and **New agent**
+disconnected. Tap **Add node**, then **Input** or **Agent** to create a disconnected
+node and open **Node settings**. Dismissing the choice creates nothing. The type
+is fixed. An input sends tasks through a single **Output** and has no incoming
+links or jobs. Tap **Output**, **Success**
+or **Failure**, then a highlighted agent input
+to toggle a connection. One output can feed several agents. Each task starts
+each agent directly connected to any input once. Keep at least one such link.
+Older flows show an input connected to their original starting agents. A loop
+starts a fresh job each time it matches, without a limit. **Pause flow** holds
+new launches. Each active agent shows a gray buoy regardless of the selected
+node or notification settings. Enable **Running** to show it on the flow and
+in the drawer too. A yellow anchor beside it stays until the last unread result
+in that scope is read. Each finished job keeps its green success flag or red
+torn flag for a failure or error, even after its anchor clears.
+
+Under **Notify me**, **Running** shows activity only. **Success** and **Failure**
+mark unread jobs with a yellow anchor and notify Android phones with notifications
+enabled. **Failure** includes execution errors. The agent, flow header, flow list
+and **Flows** menu keep their anchors until their last unread job is read.
+Each unread job also appears above **Jobs** with its flag and anchor. Tap the
+alert or the job under **Input** or its agent to read it and dismiss the alert,
+even if an error left it without a session.
+Select an agent and tap **Clear all notifications** above **Jobs** to mark only
+that agent's currently unread jobs as read.
+
+With `flow_triggers`, connect an agent's verdict output, then open the receiving
+node's **When to trigger** settings. Each connected agent contributes one
+condition, initially OR with a count of one. Connect both outputs to choose
+**Success**, **Failure** or **Either**.
+Choose **Same task** or **Across tasks**, adjust the counts, and tap the operator
+between two conditions to change that level, **Group both** or **Ungroup**.
+Existing policies stay in use unless you choose **Replace policy**.
+Drag a row by its six-dot handle to reorder conditions without changing the
+graph links. At a bracket edge, move sideways to choose whether the insertion
+line sits inside or outside the group. Swipe anywhere else to scroll.
+With `flow_timers`, tap **Add timer** (plus and clock) below the conditions.
+A timer starts at **1 min**. Choose **5 min**, **15 min**, **1 hour** or
+**Custom…** for a positive whole number of seconds. The red trash button removes
+just that timer, including inside a group. **Done** keeps the draft until you
+choose **Save flow**.
+
+Opening or switching flows selects the first **Input**. **Jobs** shows the flow's
+tasks with their associated jobs. Tap an agent to see only its jobs and waiting
+results in consumption order. The **Jobs** total refers to tasks on an
+input and jobs on an agent. Tap any input to return to the tasks and use **Add task**.
+Saving a flow or adding a task returns to the first input, even when paused.
+The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the
+agent's job number and `v1` is the flow version when the task was submitted.
+Editing the flow does not change it for existing jobs.
+
+On an agent, tap **Select** beside **Jobs**, then tap jobs to mark them
+without opening their conversations. Locked jobs cannot be deleted. **Cancel**
+clears the selection. Use the red trash icon to review and confirm removal from
+the flow. Tasks and conversation history are kept.
+
+Pending batches show the saved conditions, live counts and timer countdowns,
+separately by flow version, provider and task scope. Timers start with the first
+pending result. The daemon owns deadlines and launches, even when the app is
+closed. If the receiving agent has been removed, select an input to see its
+pending batches. Tap a result to open its conversation or **Output** to read
+its verdict. **Trigger now** asks for confirmation before
+sending every result in that batch, even when its conditions are incomplete.
+The resulting job is marked **Manual**. Both automatic and manual launches send
+even uncounted verdicts and reset the counters for that batch.
+
+Trigger links appear only in the job's session. Tap a job, then **Triggers** to open a session under
+**Triggered by** (inputs) or **Triggered** (outputs). **Fork to chat**
+starts an independent Discussion. On daemons advertising `flow_message_queue`,
+send literal text to a running agent through the shared **Pending** strip. Tap
+the return arrow to recall the message before the agent takes it. A message
+that misses the job's end stays a draft and never starts another turn.
+After a failure or technical error, open the original job and send a message
+to continue in the same session. For a technical error, **Resume** above the
+last Activity sends `Resume` for you. The message field works even without an
+Activity. Unpause the flow first; results already used or queued downstream
+cannot be resumed. Flow definitions, queues and unread results
 are shared with the web client. The TUI can attach to sessions but does not
 manage flows.
 
@@ -63,7 +134,7 @@ masked key in a draft until **Save** succeeds. **Providers** distinguishes the
 selected provider from other connected accounts.
 
 Conversation titles slide 36 dp to make room for a signal. A coral waving hand means
-the daemon needs input, a turquoise buoy means work is in progress, and a yellow
+the daemon needs input, a buoy matching the title means work is in progress, and a yellow
 Admiralty anchor marks a completion while away. With reduced motion the icons
 stay on their first frame. Temporary chats keep their dashed bubble. During
 the deletion grace period a Mist Blue sailboat counts down and sinks over the

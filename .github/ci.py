@@ -7,8 +7,7 @@ import sys
 
 
 WEB = {'web', 'live', 'docker'}
-HOST = {'native', 'macos', 'tui'} | WEB
-ALL = HOST | {'kubernetes'}
+ALL = {'native', 'macos', 'tui'} | WEB
 
 
 def checks(path):
@@ -17,13 +16,13 @@ def checks(path):
     if path == '.github/workflows/mobile-ci.yml':
         return set()
     if path == 'deployment/k8s/daemon/launch.py':
-        return {'native', 'kubernetes'}
+        return {'native'}
     if path == 'Makefile' or path.startswith(('deployment/k8s/', '.github/actions/k8s-smoke/')):
-        return {'kubernetes'}
+        return set()
     if path.startswith('tests/'):
-        return HOST if path in ('tests/session_fixture.cpp', 'tests/CMakeLists.txt') else {'native', 'macos'}
+        return ALL if path in ('tests/session_fixture.cpp', 'tests/CMakeLists.txt') else {'native', 'macos'}
     if path.startswith('src/web/'):
-        return WEB | {'macos', 'kubernetes'}
+        return WEB | {'macos'}
     if path.startswith(('integrations/web/tests/browser_test_', 'integrations/web/tests/test_')):
         return {'web'}
     if path == 'scripts/bind_web_image.py':
@@ -31,20 +30,16 @@ def checks(path):
     if path.startswith('integrations/web/tests/'):
         return WEB
     if path == 'integrations/web/frontend/src/walkthrough/viewer.js':
-        return WEB | {'tui', 'macos', 'kubernetes'}
+        return WEB | {'tui', 'macos'}
     if path.startswith(('integrations/web/frontend/', 'integrations/web/Dockerfile')):
-        return WEB | {'kubernetes'}
-    if path == 'integrations/web/src/sos_web/design_tokens.py':
-        return WEB | {'macos', 'kubernetes'}
+        return WEB
     if path.startswith('integrations/web/'):
         return WEB | {'macos'}
     if path.startswith('integrations/tui/tests/') or path == 'integrations/tui/run_tests.py':
         return {'tui'}
     if path.startswith('integrations/tui/src/sos_tui/'):
         module = os.path.basename(path)
-        if module in ('__init__.py', 'client.py', 'daemon_startup.py', 'daemon_targets.py', 'visual_tokens.py'):
-            return WEB | {'tui', 'macos', 'kubernetes'}
-        if module == 'updates.py':
+        if module in ('__init__.py', 'client.py', 'daemon_startup.py', 'daemon_targets.py', 'visual_tokens.py', 'updates.py'):
             return WEB | {'tui', 'macos'}
         if module in ('config.py', 'app.py'):
             return {'tui', 'macos', 'web'}
@@ -72,10 +67,27 @@ def select(base):
     return selected
 
 
+def integration_jobs(selected):
+    jobs = [{'suite': suite} for suite in sorted(selected & WEB)]
+    for check, suite, count in (('web', 'browser', 3), ('tui', 'tui', 3)):
+        if check in selected:
+            jobs.extend({'suite': suite, 'shard': f'{i}/{count}'} for i in range(1, count + 1))
+    return jobs
+
+
+def release_suites():
+    # Both hosts run the full suite. Only the separate Docker job needs an image.
+    return integration_jobs(ALL - {'docker'})
+
+
 if __name__ == '__main__':
+    if sys.argv[1] == '--release':
+        print(f'suites={json.dumps(release_suites())}')
+        sys.exit(0)
     selected = select(sys.argv[1])
-    suites = sorted(selected & (WEB | {'tui'}))
+    suites = integration_jobs(selected)
     print(f'linux={json.dumps(bool(suites) or "native" in selected)}')
     print(f'suites={json.dumps(suites)}')
-    for job in ('native', 'macos', 'kubernetes'):
+    print(f'design={json.dumps("live" in selected)}')
+    for job in ('native', 'macos'):
         print(f'{job}={json.dumps(job in selected)}')

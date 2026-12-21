@@ -3,7 +3,10 @@
 
 #include "../permissions/execution_mode.hpp"
 #include "../providers/provider_selection.hpp"
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -15,31 +18,46 @@ struct FlowLaunch {
     std::string instructions, request, prompt;
     ExecutionMode mode;
     ProviderSelection selection;
+    std::size_t runNumber;
 };
 
 // One owner on the daemon's io_context thread. The caller supplies the authorized workspace.
 class FlowStore {
 public:
-    explicit FlowStore(std::filesystem::path sessionsDirectory);
+    using Clock = std::function<std::int64_t()>; // Unix milliseconds, including time spent offline.
+    explicit FlowStore(std::filesystem::path sessionsDirectory, Clock clock = {});
     ~FlowStore();
     nlohmann::json list(const std::string& workspace) const;
+    nlohmann::json catalog(const std::string& workspace) const;
+    bool ownsSession(const std::string& sessionId) const;
     std::string save(const std::string& workspace, const nlohmann::json& flow);
     std::string submit(const std::string& workspace, const std::string& flowId,
-        const std::string& request, const ProviderSelection& selection = {});
+        const std::string& request, const ProviderSelection& selection = {}, const std::string& inputId = {});
     void pause(const std::string& workspace, const std::string& flowId, bool paused);
+    std::optional<std::int64_t> nextDeadline() const;
+    void expireTimers();
+    std::vector<FlowLaunch> readyTimerJobs() const;
+    void trigger(const std::string& workspace, const std::string& flowId, const std::string& agentId,
+        const std::vector<std::string>& runIds, const std::function<void(const std::string&)>& requireAuth = {});
     void read(const std::string& workspace, const std::string& runId);
+    void deleteRun(const std::string& workspace, const std::string& runId);
 
     // Persist the session binding before starting any tools. Only queued runs are dispatchable.
     std::vector<FlowLaunch> ready(const std::string& workspace) const;
     void start(const std::string& runId, const std::string& sessionId);
+    struct ResumeSettings { ExecutionMode mode; ProviderSelection selection; };
+    ResumeSettings resumeSettings(const std::string& workspace, const std::string& runId, const std::string& sessionId) const;
+    void resume(const std::string& workspace, const std::string& runId, const std::string& sessionId);
     void setAnchor(const std::string& runId, const std::string& userId);
     // nullopt denotes an execution error, not a negative verdict from the agent.
-    void finish(const std::string& runId, std::optional<bool> success, const std::string& output);
+    // Returns whether the committed result has an unread notification.
+    bool finish(const std::string& runId, std::optional<bool> success, const std::string& output);
 
 private:
     struct State;
     void commit(State&& next);
     std::filesystem::path path;
+    Clock now;
     std::unique_ptr<State> state;
 };
 

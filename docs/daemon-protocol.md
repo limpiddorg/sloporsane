@@ -609,39 +609,155 @@ turn.
 
 `info.agent_flows` advertises the flow commands. Only web and native mobile
 clients expose flow management. The TUI has no flow editor or dashboard.
+Clients label agent runs as jobs. Opening or switching flows selects the first
+**Input**. **Jobs** lists and counts the flow's tasks with their associated runs
+for an input, or only the selected agent's runs for an agent. This selection is
+local to the client and does not change task routing.
 Runs use the normal Discussion journals, live attachment, questions,
 permission requests and cancellation on all integrations. A flow belongs to
 the connection's launch workspace, never to a path supplied in a flow request.
+Each agent starts there, but may move its own session. A worktree request in
+the task or configured role authorizes using `workspace` first to enter the
+clearly identified target repository. Neither this move nor creating a worktree
+changes the flow's launch workspace or moves other agents.
+
+Ordinary Discussion agents on all clients can call `list_flows` with no arguments.
+It returns `{flows: [{id, name, paused, inputs: [{id, name, connected}]}]}` for
+the sender's launch workspace, without role instructions, task text or run history.
+Slop Discussion also offers `submit_flow_task` with `flowId`, `inputId` and a
+nonblank `request`. Use it only on an explicit user request. The `flow` permission
+uses the normal policy; remembered approval covers only that flow and input. The
+daemon checks the current definition, uses the submitting turn's model selection
+and returns `{taskId, flowId, inputId}` on acceptance, not completion. Paused
+flows keep the task queued. No task is created for missing or disconnected inputs.
+Neither tool is installed in flow runs, subsessions, BTW or Implement.
 
 | Request | Fields |
 | --- | --- |
-| `flow.list` | None |
-| `flow.save` | `flow` with `id` (empty for creation), `name`, `paused`, `stages` |
+| `flow.list` | Optional `flowPush` on remote phones with `info.flow_push` |
+| `flow.save` | `flow` with `id` (empty for creation), `name`, `paused`, `stages`, optional `graph` |
 | `flow.submit` | `flowId`, `request` (nonempty text) |
+| `flow.trigger` | `flowId`, `agentId`, `runIds` (the exact ordered IDs of one pending batch; requires `info.flow_triggers`) |
 | `flow.pause` | `flowId`, `paused` (hold new launches, not already accepted turns) |
 | `flow.read` | `runId` (acknowledge a result notification) |
+| `flow.delete` | `runId` (remove a finished run from the flow) |
+| `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
 
-Replies are `flow.state` with the request ID, `flowId`, `flowRevision` and
-`state: {flows, tasks, runs, queues}`. For large replies, `flow.chunk` frames
+With `info.flow_message_queue`, viewers attached to a `running` agent in its
+launch workspace and mode can use `message.queue` and `message.unqueue` while
+`live.executing` is true. Use the shared Pending revision and turn IDs as in
+Discussion. Input is literal text (`interpretCommands: false`), without images
+or skills. It enters the same run between tool batches, without changing its
+anchor, permissions or routing. The agent has its own permission scope, including
+on resume. Questions and permissions still need their own replies.
+
+Unlike an ordinary Discussion, a run has no automatic next turn. If the run
+ends before consuming Pending, the terminal event carries `queueError` to
+restore the draft. A late submission fails even with a matching `afterRequestId`.
+Neither case reopens a verdict, starts a chat or sends to a downstream agent.
+
+`flow.resume` uses the ordinary turn acknowledgement (`message.accepted`) and
+execution events, not `flow.state`. Only the attached original session can
+resume, and only when the daemon reports `canResume: true`. This requires an
+unpaused flow, a `failure` verdict or technical `error`, a bound session and
+work anchor, and no result consumed by a child or waiting in a trigger queue.
+Clients treat an absent flag as false. Forks and successful runs cannot resume.
+The daemon rechecks eligibility after preparation, before starting the turn.
+
+Send the user's literal nonblank follow-up as `text`. For a technical error,
+the quick action sends `text: "Resume"` instead. Both use the same `runId` and
+`sessionId`. Do not send again while awaiting acknowledgement. On refusal,
+show the error and keep the draft. An accepted run returns to `running` with
+the same task, session, work anchor, parents, history, workspace, role, mode
+and model. A new verdict replaces the previous output and routes normally.
+Another technical error can allow another explicit resume; it never triggers
+a downstream agent by itself.
+
+`flow.delete` is available only when the daemon reports `canDelete: true`.
+Clients treat an absent flag as false. The daemon rechecks the launch workspace
+and requires `success`, `failure` or `error` with no queued child still needing
+the output. Deletion removes just that run, its notification, visible links and
+pending trigger contributions. It never cancels work, deletes conversations or
+other runs, reopens consumed results for resume, or repeats a same-task join.
+The task remains; its status reflects the remaining runs, or `no runs` if empty.
+
+Other replies are `flow.state` with the request ID, `flowId`, `flowRevision` and
+`state: {flows, tasks, runs, queues, batches}` (`batches` absent on older daemons). For large replies, `flow.chunk` frames
 carry the state JSON as `data` with consecutive zero-based `partIndex` values
 and the same request ID; the final `flow.state` supplies `parts` instead of
 `state`. Assemble all parts before publishing. `sessions.changed` carries the revision
 so watching clients can refresh with `flow.list`. Run IDs are independent of
-session IDs. A run's `parents` are the IDs of exactly the runs consumed at
+session IDs. A run's `parents` are the IDs of the non-deleted runs consumed at
 launch; the inverse links give its children. The `sessionId` becomes available
-when the daemon binds the run to its own session. Use `session.attach` as usual.
+when the daemon binds the run to its own session. Open the run from its flow
+using `session.attach` as usual. Run sessions, including completed runs, are
+omitted from `session.listed` and `sessions.changed` catalogs across workspaces.
+Independent forks remain ordinary conversations in those catalogs.
 `anchor` is the recorded user message ID, also preserved in independent forks.
 
-Stages are ordered arrays of parallel agents. Each agent has `id`, `name`,
+Each flow's `version` starts at 1 and increases by one when `flow.save` changes
+its definition. Identical saves, pauses and notification-only edits do not
+advance it. Each task records that `version` at submission. Its runs expose the
+same value as `flowVersion`, including downstream jobs and resumed jobs after an
+edit. Display the current `vN` on the flow and `Flow vN` beside the job number.
+If an older daemon omits `flowVersion`, omit the job's version rather than using
+the current definition or the `flowRevision` refresh counter.
+
+Each run has a positive integer `runNumber` for display as `#N`. Numbering starts
+at 1 for each `(flowId, agentId)` and advances by one when a run is queued.
+Renaming an agent preserves its `id` and numbering across revisions. Resuming a
+run keeps its number. The daemon derives numbers from the stored enqueue order,
+including for existing runs. Use `id` for run links and commands and `taskId` for
+task membership, never `runNumber`. Clients fall back to `taskId` for display
+when connected to a daemon that omits `runNumber`.
+
+With `graph: true`, `stages` is an ordered array of node arrays for storage
+only. Editors save a single array inside `stages`. Connections come exclusively
+from the destination's `rules`, not from positions in the diagram. Each rule
+names one distinct source `agentId` anywhere in the graph, including itself.
+`success` and `failure` route only their respective verdicts. Connecting both
+outputs to the same input produces one `finished` rule. `contains` checks for
+literal `match` text in either verdict. One output can feed several agents.
+
+An `input: true` node is a task source, not an executing agent. It uses the
+same fields for storage but has no incoming rules, needs no instructions or
+verdict descriptions, and creates no run or session. Its single output can
+feed multiple agents. Each destination stores a rule with the input's `agentId`,
+`event: "input"`, `count: 1`, empty `match` and `required: false`. Only inputs
+may source this event and they cannot source verdict events. At least one
+input must be connected if the graph contains inputs.
+
+`submit_flow_task` starts only the agents linked to the selected input and
+records `inputId` on the task. Without explicit input nodes, `list_flows`
+exposes one `Input` with ID `input` that preserves legacy stage or graph starts.
+
+`flow.submit` starts every direct input destination once, even if several
+inputs point to it. Disconnected agents and cycles do not start implicitly.
+Input links do not count toward verdict policies or result queues. Graphs
+without input nodes retain their legacy starts: every agent without incoming
+links and the first agent in definition order of each source strongly connected
+component. Editors represent these starts with a single input on the next save.
+
+The initial launch needs no parent. Without an explicit `trigger`, subsequent launches use the legacy policy: `any`
+accepts any complete rule, `all` waits for every rule, and `minimum` waits
+for at least `minimum` rules including every `required` source. A return is a
+new run, not `flow.resume`. There is no iteration limit. `flow.pause` holds
+new launches. A legacy rule has a positive `count`; collecting multiple results from
+a source with no incoming verdict links requires `flow` scope.
+
+When `graph` is absent or false, legacy stages remain ordered arrays of
+parallel agents. First-stage agents have no rules. Other agents reference
+only the previous stage and same-task rules start at most once per agent
+and task. Tasks keep their original definition even after a graph edit.
+
+Each node has `id`, `name`, optional `input` (default false),
 `icon`, `color`, `mode` (`slop` or `sane`), `instructions`, `criterion`, `onSuccess`, `onFailure`, three
 independent notification flags (`notify`, `notifySuccess`, `notifyFailure`),
 `scope` (`task` or `flow`), `policy` (`all`, `any`, `minimum`), `minimum` and
-`rules`. A rule names an `agentId` in the previous stage, an `event` (`success`,
+`rules`. A rule names an `agentId`, an `event` (`input`, `success`,
 `failure`, `finished` or `contains`), a positive `count`, literal `match` text
-and a `required` flag for the minimum policy. The first stage has no rules.
-Only complete matching groups are consumed, oldest completion first per
-receiver. Same-task rules start at most once per agent and task. Collecting
-multiple results from a once-per-task source requires `flow` scope. Across-task
+and a `required` flag for the minimum policy. In the legacy format only complete matching groups
+are consumed, oldest completion first per receiver. Across-task
 queues never mix flow revisions or providers; the final contributing result
 supplies the downstream task. Each new agent defaults to Slop in the editor.
 Clients save an explicit mode per agent. Each run uses its agent's mode from the
@@ -649,11 +765,121 @@ task's frozen definition, never the submitting conversation's mode or a parent's
 mode. Sane remains read-only and Slop follows normal permission checks. Tasks
 retain their model selection. Notifications and pausing are live settings.
 
+**When to trigger.** Require `info.flow_triggers: true` before creating an
+explicit `trigger` on a non-input graph agent. Its `rules` still describe
+routing: one plain link per source (`count: 1`, `required: false`, empty
+`match`, `policy: "any"` on the agent). The separate `trigger` is a group
+with `op` (`or` or `and`) and ordered `children`, each a group or a condition:
+
+```json
+{"op":"and","children":[
+  {"agentId":"developer","event":"success","count":2},
+  {"op":"or","children":[
+    {"agentId":"reviewer","event":"success","count":1},
+    {"agentId":"tester","event":"failure","count":2}
+  ]}
+]}
+```
+
+Each direct non-input source occurs exactly once by stable ID. A single port
+requires its own verdict; `finished` routing allows `success`, `failure` or
+`finished` (Either) for counting. Counts are integers from 1 to 2147483647.
+Groups nest up to 32 levels including the root. Only the root may have fewer
+than two children; an empty root has no verdict trigger. The editor starts
+with a flat OR, one result per source and `scope: "task"` (Same task). It
+preserves absent `trigger` and legacy policies, counts, required flags and
+text matching on ordinary edits. Replacing a policy is explicit and applies
+only to subsequent tasks. Existing tasks and queues keep their frozen rules.
+
+With `info.flow_timers: true`, groups may also contain timer leaves, e.g.:
+
+```json
+{"op":"and","children":[
+  {"agentId":"build","event":"success","count":1},
+  {"timerId":"delay","durationSeconds":300}
+]}
+```
+
+`timerId` is nonblank and unique within the receiver's tree. Durations are
+whole seconds from 1 to 2147483647; multiple timers may use the same duration.
+Moving a leaf preserves its ID and settings. The destination group's operator
+applies; removing a leaf lifts a lone sibling out of a redundant subgroup.
+Save `children` in display order, independently of `rules` and routing order.
+
+For explicit triggers, `batches` lists nonempty queues, isolated by launch
+workspace, `flowId`, receiving `agentId`, flow definition `version`, `provider`
+and `taskId` (empty for `scope: "flow"`, Across tasks). Each entry includes
+these fields except workspace, plus frozen `agentName`, `runIds` in arrival
+order, `trigger`, `hint` and `canTrigger`. The daemon annotates every trigger
+node with `satisfied` and agent conditions with `name`, `icon`, `color` and uncapped
+`received`. An agent condition is satisfied at `received >= count`. Do not sum
+incompatible batches to infer readiness. `queues` remains the compatibility
+view by receiver and source, including the same run IDs and legacy queues.
+
+Each timer reports `deadlineMs` and `serverNowMs` (Unix milliseconds).
+Display the difference minus local elapsed time since receipt, clamped at
+zero. Only the daemon evaluates the tree. Each deadline is relative to the
+oldest still-pending routed result in this exact batch, regardless of verdict;
+later arrivals never postpone it. Elapsed time includes downtime and pause.
+Timers are ordinary AND/OR operands, not post-trigger delays. A timer creates
+neither an output nor a parent. Without pending results there is no clock or
+automatic launch. Manual or automatic consumption ends all timers in that batch.
+
+The daemon schedules one wake for the nearest active deadline, recalculating
+after changes and on startup. A wake rechecks live queues and frozen rules on
+the same event loop as result arrival. Pause suspends timer dispatch; unpause
+rechecks overdue batches. No client, polling or periodic task is required.
+An edit, including removal of a timer, affects only subsequent revisions.
+
+When the expression becomes true, the daemon enqueues **one** job with every
+routed result in that batch, including surplus, other branches and verdicts
+not counted. `parents` preserves arrival order. The last arrival supplies the
+task and model selection. Consumption and enqueue commit together, before
+dispatch; arrivals during execution form a fresh batch. Other receivers keep
+their results. Pausing holds dispatch, not completion of accepted jobs.
+
+Only offer **Trigger now** for `canTrigger: true`. Confirm the incomplete
+batch, not a live selection. `flow.trigger` checks the same launch workspace,
+live pause, frozen provider authorization and exact nonempty ordered `runIds`
+again. Subsets, changed or consumed queues and legacy policies are refused.
+It uses the same atomic consumption and normal launch path without changing
+the rule. The job has `manual: true` (default false). A failed store write
+does not publish consumption or enqueue a job. Schema 1 (legacy) and 2
+`flows.json` stores are read and written as schema 3 on the next commit.
+Schema 3 persists `arrivedMs` on pending entries alongside the frozen rules,
+so restarting cannot reset a timer and older daemons cannot ignore it.
+
+A result is `unread` only when the agent requested that outcome on completion
+(`notifySuccess` for success, `notifyFailure` for failure or execution error),
+that setting is still enabled and the result has not been acknowledged. Display
+the unread anchor on the job, its agent, its flow and the Flows menu. A parent
+keeps its anchor until the last such job clears. Running activity (`notify`)
+is independent. The `anchor` message ID is unrelated to these indicators.
+
+With `info.flow_push`, an authenticated remote phone can include
+`flowPush: {delivery, references}` in `flow.list` for its launch workspace.
+Use the [reply push](#send-a-message) delivery credential and 1–32 distinct,
+fresh, phone-generated random references, each 64 lowercase hex characters.
+Local and malformed subscriptions are ignored. Up to four deliveries are held
+in memory only. A new batch replaces that delivery's previous batch. Disconnecting
+does not cancel it; expiry (24 hours), exhaustion or daemon restart ends it.
+Each newly committed unread result consumes one reference per subscribed phone
+and schedules the same best-effort relay request as a chat reply. Reading,
+listing or re-enabling notifications never replays old results. Flow turns do
+not also subscribe through ordinary chat steering or `message.watch`.
+
 The system context contains the role and result contract. The initial user
 message contains the human task. Only the model input includes each actual
 parent's verdict and untrusted output; AI Check uses the human task alone.
 The last model reply must be a JSON object with boolean `success` and nonblank
-string `output`. Invalid replies, cancellations and execution errors do not
+string `output`. The first valid tool-free verdict ends the flow turn, stopping
+outstanding subsessions and local background commands before routing the result.
+Progress replies without a verdict can still wait for pending work. Live and
+historical assistant messages expose `output` as the text and the boolean
+`metadata.flow_success` immediately, independently of `flow.state` refreshes.
+The provider envelope stays intact in the journal for replay. Older messages
+without the marker retain their original format.
+Invalid replies, cancellations and execution errors do not
 match even `finished`. State and outstanding queues are stored by the daemon
 in private `flows.json` beside the session directories. On restart interrupted
 runs become errors rather than replaying tools. A `session.fork` from the
@@ -984,9 +1210,12 @@ A missed pong, EOF or `integration.close` detaches the client without cancelling
 an active session turn. The daemon saves the result or waits for user input.
 `session.attach` restores the live turn and any pending prompt. Use
 `execution.cancel` to interrupt the turn explicitly.
-When the last integration, detached turn and temporary chat expiry timer have finished, the local daemon stops accepting,
-removes its socket and exits. At startup it allows 30 seconds for a first
-connection. These durations live in `daemon/config.hpp`.
+When the last integration, detached turn, temporary chat expiry and active
+flow deadline have finished, the local daemon stops accepting, removes its
+socket and exits. Paused flows and batches waiting only for agent results
+do not keep it alive. At startup the 30-second initial connection timeout
+does not interrupt restored deadlines or detached jobs. Health and idle
+timeouts live in `daemon/config.hpp`.
 
 The next TUI launch starts a fresh daemon as needed; saved sessions remain
 available. The TUI does not initiate heartbeat checks or reconnect automatically
@@ -2274,7 +2503,10 @@ Unix `kind: "web"` clients return to the launch workspace from `integration.conf
 (including the managed portal). WebSocket clients return to the daemon's launch
 workspace. For web and remote clients, a stale `message.send.workspace` cannot
 override this directory. No worktree is created or removed. A saved session resumes
-in its own last workspace; a missing directory fails explicitly without falling back elsewhere.
+in its own last workspace. If a linked worktree was removed outside SOS, an idle
+Discussion or flow job returns to its repository's Primary on attach or the next
+direct send. Both `session.workspace` and `info.workspace` reflect the persisted
+move. An unrelated missing folder or an unidentifiable Primary still fails on load.
 
 When `info.temporary_chats` is true, `session.new` accepts `"ephemeral":true`.
 The Web sidebar and mobile drawer offer **New temporary chat** beside **New chat**.

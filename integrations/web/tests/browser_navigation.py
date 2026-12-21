@@ -185,37 +185,160 @@ async def check_turn_navigation(page, project, provider, sent):
     provider.navigation = False
 
 
-async def check_flow_navigation(page, project):
+async def check_flow_editor(page, command):
+    graph = page.get_by_role('group', name='Flow nodes')
+    links = graph.locator('.diagram > svg path')
+    add = page.get_by_role('button', name='Add node', exact=True)
+    menu = page.get_by_role('menu', name='Add node')
+    settings = page.get_by_role('dialog', name='Node settings')
+    done = settings.get_by_role('button', name='Done')
+    save = page.get_by_role('button', name='Save flow')
+
+    def button(name):
+        return graph.get_by_role('button', name=name, exact=True)
+
+    async def check_settings(name, is_input):
+        await expect(settings.get_by_label('Name', exact=True)).to_have_value(name)
+        await expect(settings.get_by_role('button', name='Choose icon and color')).to_be_visible()
+        await expect(settings.get_by_role('switch')).to_have_count(0)
+        await expect(settings.get_by_text('Input node', exact=True)).to_have_count(0)
+        await expect(settings).not_to_contain_text('Disconnect this node to change its type.')
+        await expect(settings.get_by_label('Instructions', exact=True)).to_have_count(0 if is_input else 1)
+        await expect(settings.get_by_role('group', name='Agent mode')).to_have_count(0 if is_input else 1)
+        await expect(settings.get_by_role('group', name='Notify me')).to_have_count(0 if is_input else 1)
+
+    async def check_entry_settings():
+        for name in ('Input', 'Implement'):
+            await button(name).click()
+            await check_settings(name, name == 'Input')
+            await done.click()
+
+    async def insert(kind):
+        await add.click()
+        await menu.get_by_role('menuitem', name=kind, exact=True).click()
+
     async def agent(name, mode='Slop'):
-        await page.get_by_label('Name', exact=True).fill(name)
-        picker = page.get_by_role('group', name='Agent mode')
+        await check_settings('New agent', False)
+        await settings.get_by_label('Name', exact=True).fill(name)
+        picker = settings.get_by_role('group', name='Agent mode')
         await expect(picker.get_by_role('radio', name='Slop')).to_be_checked()
         if mode != 'Slop':
             await picker.get_by_text(mode, exact=True).click()
             await expect(picker.get_by_role('radio', name=mode)).to_be_checked()
         await page.get_by_label('Instructions', exact=True).fill(f'Report the {name} verdict.')
+        await done.click()
+
+    async def toggle_entry():
+        await button('Output from Input').click()
+        await expect(button('Input of Input')).to_have_count(0)
+        await button('Input of Implement').click()
 
     # Keep the composer in Sane. Only the Tests agent should ask for permission to write.
     await expect(page.get_by_role('switch', name='Slop mode', exact=True)).not_to_be_checked()
     await page.get_by_role('button', name='New flow', exact=True).click()
     await page.get_by_label('Flow name', exact=True).fill('Browser delivery')
+    await expect(graph.locator('.node')).to_have_count(2)
+    await expect(links).to_have_count(0)
+    await add.click()
+    await expect(menu.get_by_role('menuitem')).to_have_text(['Input', 'Agent'])
+    await page.keyboard.press('Escape')
+    await expect(menu).to_have_count(0)
+    await expect(settings).to_have_count(0)
+    await expect(graph.locator('.node')).to_have_count(2)
+    await button('New agent').click()
     await agent('Implement')
-    await page.get_by_role('button', name='Add agent at position 2').click()
+    await check_entry_settings()
+    await save.click()
+    await expect(page.get_by_role('alert')).to_contain_text('Connect an input node')
+    await toggle_entry()
+    await insert('Input')
+    await check_settings('Input', True)
+    await settings.get_by_label('Name', exact=True).fill('Spare')
+    await done.click()
+    await expect(graph.locator('.node')).to_have_count(3)
+    await expect(links).to_have_count(1)
+    await insert('Agent')
     await agent('Tests')
-    await page.get_by_role('button', name='Add parallel agent').click()
-    await agent('Review', 'Sane')
-    await page.get_by_role('button', name='Add agent at position 3').click()
-    await agent('Handoff')
-    await page.get_by_role('button', name='Save flow').click()
+    await expect(graph.locator('.node')).to_have_count(4)
+    await expect(links).to_have_count(1)
+    await check_entry_settings()
+    await toggle_entry()
+    await expect(links).to_have_count(0)
+    await check_entry_settings()
+    await save.click()
+    await expect(page.get_by_role('alert')).to_contain_text('Connect an input node')
+    await button('Spare').click()
+    await settings.get_by_role('button', name='Remove node').click()
+    await toggle_entry()
+    for name, mode in [('Review', 'Sane'), ('Handoff', 'Slop')]:
+        await insert('Agent')
+        await agent(name, mode)
+    for source, target in [('Implement', 'Tests'), ('Implement', 'Review'), ('Tests', 'Handoff'), ('Review', 'Handoff')]:
+        await button(f'Success from {source}').click()
+        await button(f'Input of {target}').click()
+    await save.click()
     flow = page.get_by_role('navigation', name='Flows').get_by_role('button', name='Browser delivery')
     await expect(flow).to_have_attribute('aria-current', 'page')
     assert (await flow.bounding_box())['height'] < 48
-    await page.get_by_role('button', name='Add task', exact=True).click()
+    saved = next(item for item in (await command('flow.list'))['state']['flows'] if item['name'] == 'Browser delivery')
+    nodes = {node['name']: node for node in saved['stages'][0]}
+    assert [name for name, node in nodes.items() if node.get('input')] == ['Input']
+    assert {name: [(r['agentId'], r['event']) for r in node['rules']] for name, node in nodes.items()} == {
+        'Input': [], 'Implement': [(nodes['Input']['id'], 'input')],
+        'Tests': [(nodes['Implement']['id'], 'success')], 'Review': [(nodes['Implement']['id'], 'success')],
+        'Handoff': [(nodes['Tests']['id'], 'success'), (nodes['Review']['id'], 'success')],
+    }
+    edit = page.get_by_role('button', name='Edit flow')
+    await edit.click()
+    await expect(links).to_have_count(5)
+    await expect(button('Output from Input')).to_be_visible()
+    await expect(button('Success from Tests')).to_be_visible()
+    await page.get_by_role('button', name='Cancel', exact=True).click()
+
+    # A saved graph without explicit inputs must still start at Implement only.
+    legacy = [dict(nodes['Implement'], rules=[]), nodes['Tests']]
+    await command('flow.save', flow=dict(saved, id='', name='Legacy entry', stages=[legacy]))
+    await page.get_by_role('navigation', name='Flows').get_by_role('button', name='Legacy entry').click()
+    await edit.click()
+    await expect(links).to_have_count(2)
+    await button('Output from Input').click()
+    await expect(button('Input of Implement')).to_have_attribute('title', 'Disconnect from Implement')
+    await expect(button('Input of Tests')).to_have_attribute('title', 'Connect to Tests')
+    await page.get_by_role('button', name='Cancel', exact=True).click()
+    await flow.click()
+    return flow, nodes, saved
+
+
+async def check_flow_navigation(page, project, command):
+    flow, nodes, saved = await check_flow_editor(page, command)
+    # Wait for both verdicts before Handoff starts.
+    nodes['Handoff']['trigger']['op'] = 'and'
+    await command('flow.save', flow=saved)
+    entry = page.get_by_role('button', name='Input', exact=True)
+    add_task = page.get_by_role('button', name='Add task', exact=True)
+    activity = page.get_by_role('group', name='Flow activity')
+    jobs = activity.get_by_role('heading')
+    await expect(entry).to_have_attribute('aria-pressed', 'true')
+    await expect(jobs).to_have_accessible_name('Jobs 0')
+    await expect(page.get_by_text('No tasks yet.', exact=True)).to_be_visible()
+    await expect(page.get_by_text('All Jobs', exact=False)).to_have_count(0)
+    await expect(add_task).to_be_visible()
+    await page.get_by_role('button', name='Show Implement jobs').click()
+    await expect(entry).to_have_attribute('aria-pressed', 'false')
+    await expect(add_task).to_have_count(0)
+    await entry.click()
+    await expect(entry).to_have_attribute('aria-pressed', 'true')
+    await expect(page.get_by_text('No tasks yet.', exact=True)).to_be_visible()
+    await add_task.click()
     dialog = page.get_by_role('dialog', name='Add task')
-    await expect(dialog.locator('.agent-modes p')).to_have_text([
-        'Implement · Slop', 'Tests · Slop', 'Review · Sane', 'Handoff · Slop'])
-    await expect(dialog).to_contain_text('Slop agents can make changes, subject to your permissions.')
-    await dialog.get_by_label('What needs to be done?').fill('Deliver the browser fixture.')
+    await expect(dialog.locator('form')).to_have_text('What needs to be done?')
+    await expect(dialog.get_by_role('button')).to_have_text(['Cancel', 'Add task'])
+    request = dialog.get_by_label('What needs to be done?')
+    await request.fill('Discard this task.')
+    await dialog.get_by_role('button', name='Cancel').click()
+    await add_task.click()
+    await expect(request).to_have_value('')
+    await request.fill('Deliver the browser fixture.')
     await dialog.get_by_role('button', name='Add task').click()
 
     def run(name, status='Success'):
@@ -226,9 +349,36 @@ async def check_flow_navigation(page, project):
     # Fork the running session before approving its tool. The fork gets no pending tool or later reply.
     target = project / 'flow-test.txt'
     allow = page.get_by_role('button', name='Allow once', exact=True)
-    await expect(run('Review')).to_be_enabled(timeout=15000)
-    await expect(run('Handoff')).to_have_count(0)
-    await run('Tests', 'Running').click()
+    await expect(run('Jobs Review')).to_be_enabled(timeout=15000)
+    await expect(run('Jobs Handoff')).to_have_count(0)
+    await expect(jobs).to_have_accessible_name('Jobs 1')
+    await expect(entry).to_have_attribute('aria-pressed', 'true')
+    await expect(run('Jobs Tests', 'Running')).to_be_visible()
+    await expect(page.get_by_role('button', name=re.compile(r'^#\d+ Deliver the browser fixture\.'))).to_be_visible()
+    await expect(page.get_by_text('Triggered by', exact=True)).to_have_count(0)
+    await expect(page.get_by_text('Triggered', exact=True)).to_have_count(0)
+    await page.get_by_role('button', name='Show Handoff jobs').click()
+    await expect(jobs).to_have_accessible_name('Jobs 0')
+    await expect(page.get_by_text('No jobs yet.', exact=True)).to_be_visible()
+    review = page.get_by_role('button', name='Show Review jobs')
+    await review.click()
+    await expect(jobs).to_have_accessible_name('Jobs 1')
+    await expect(review).to_have_attribute('aria-pressed', 'true')
+    await expect(activity.get_by_role('status')).to_have_accessible_name('0 running')
+    await expect(run('Review')).to_be_visible()
+    await expect(run('Tests', 'Running')).to_have_count(0)
+    await page.get_by_role('button', name='Show Tests jobs').click()
+    await expect(jobs).to_have_accessible_name('Jobs 1')
+    await expect(activity.get_by_role('status')).to_have_accessible_name('1 running')
+    await expect(run('Tests', 'Running')).to_be_visible()
+    await expect(page.get_by_role('button', name=re.compile(r'^Triggered '))).to_have_count(0)
+    await expect(run('Review')).to_have_count(0)
+    await expect(page.get_by_text('Triggered by', exact=True)).to_have_count(0)
+    run_rows = page.locator('.recent-session-title').filter(has_text=re.compile(r'^(Implement|Tests|Review|Handoff) · #'))
+    await expect(run_rows).to_have_count(0)
+    await entry.click()
+    await expect(run('Tests', 'Running')).to_have_count(0)
+    await run('Jobs Tests', 'Running').click()
     await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
     await expect(allow).to_be_enabled(timeout=15000)
     await expect(conversation.get_by_role('img', name='Slop', exact=True)).to_have_count(2)
@@ -238,17 +388,18 @@ async def check_flow_navigation(page, project):
     await expect(allow).to_have_count(0)
     assert not target.exists()
     await flow.click()
-    await run('Tests', 'Running').click()
+    await run('Jobs Tests', 'Running').click()
     await allow.click()
     await expect(conversation.get_by_text('Tests result.', exact=True)).to_be_visible(timeout=15000)
     assert target.read_text() == 'Tests agent fixture.\n'
     await flow.click()
-    await expect(run('Handoff')).to_be_enabled(timeout=15000)
+    await expect(run('Jobs Handoff')).to_be_enabled(timeout=15000)
+    await expect(run_rows).to_have_count(0)
     await page.get_by_role('button', name=re.compile(r'^Fork: Tests · #')).click()
     await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
     await expect(conversation).not_to_contain_text('Tests result.')
     await flow.click()
-    await run('Tests').click()
+    await run('Jobs Tests').click()
     await expect(conversation.get_by_text('Tests result.', exact=True)).to_be_visible()
     await expect(draft).to_have_count(0)
     await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
@@ -283,7 +434,7 @@ async def check_flow_navigation(page, project):
     await expect(glyphs).to_have_count(2)
     assert (await glyphs.first.bounding_box())['width'] < (await glyphs.last.bounding_box())['width']
     await flow.click()
-    await run('Review').click()
+    await run('Jobs Review').click()
     await expect(conversation.get_by_text('Review result.', exact=True)).to_be_visible()
     await expect(conversation).not_to_contain_text('Continue in the fork only.')
     await expect(conversation).not_to_contain_text('Independent chat reply.')

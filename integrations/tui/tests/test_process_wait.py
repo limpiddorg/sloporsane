@@ -51,15 +51,18 @@ class ProcessWaitTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Exit code 0", view.title_text().plain)
 
     async def test_dots_cycle_in_fixed_width_and_shimmer_is_white_text_only(self):
-        await self.add_tool(status="Waiting for CI completion")
-        self.toggle.wait_timer.pause()
+        # A fractional real start can round a simulated half-second boundary down.
+        start = 10.0
         phrase = "Waiting for CI completion"
         labels = []
-        for elapsed, dots in ((0, ".  "), (.5, ".. "), (1, "..."), (1.5, ".  ")):
-            with patch("sos_tui.turn_activity.monotonic", return_value=self.toggle.wait_started + elapsed):
+        with patch("sos_tui.turn_activity.monotonic", return_value=start) as clock:
+            await self.add_tool(status=phrase)
+            self.toggle.wait_timer.pause()
+            for elapsed, dots in ((0, ".  "), (.5, ".. "), (1, "..."), (1.5, ".  ")):
+                clock.return_value = start + elapsed
                 label = self.toggle.waiting_label()
-            self.assertEqual(label.plain, phrase + dots)
-            labels.append(label)
+                self.assertEqual(label.plain, phrase + dots)
+                labels.append(label)
         self.assertEqual(len({label.cell_len for label in labels}), 1)
         self.assertNotEqual(labels[0].spans, labels[2].spans)
         highlights = [span for span in labels[2].spans if span.start < len(phrase)]

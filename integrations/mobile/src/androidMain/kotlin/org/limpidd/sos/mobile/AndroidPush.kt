@@ -81,6 +81,7 @@ internal object PushVerification {
 }
 
 internal class AndroidPush(private val context: Context, private val storage: MobileStorage) : ReplyPush {
+    var onFlowRegistration: (String) -> Unit = { ReplyMessagingService.active?.flowPushRegistered(it) }
     private val routes = context.getSharedPreferences("reply-routes", Context.MODE_PRIVATE)
     private val prompt = context.getSharedPreferences("reply-permission", Context.MODE_PRIVATE)
     private val manager = context.getSystemService(NotificationManager::class.java)
@@ -117,13 +118,25 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
         return obj("reference" to reference, "delivery" to keys.str("delivery"))
     }
 
+    override fun prepareFlows(endpoint: String): Record? {
+        if (!allowed()) return null
+        val keys = keys(endpoint) ?: return null
+        val references = List(FlowPushBatchSize) { randomKey() }
+        bindRoutes(references, ReplyTarget(endpoint, "", flows = true))
+        return obj("delivery" to keys.str("delivery"), "references" to references)
+    }
+
     // First messages get a session ID only once the daemon starts the turn.
-    override fun bind(reference: String, target: ReplyTarget) {
+    override fun bind(reference: String, target: ReplyTarget) = bindRoutes(listOf(reference), target)
+
+    private fun bindRoutes(references: List<String>, target: ReplyTarget) {
         val now = System.currentTimeMillis()
         val editor = routes.edit()
         for (old in routes.all.keys) if (route(old, now) == null) editor.remove(old)
-        val route = obj("endpoint" to target.endpoint, "session" to target.session, "expires" to now + 86_400_000L)
-        editor.putString(reference, route.toString()).apply()
+        val route = obj("endpoint" to target.endpoint, "session" to target.session, "flows" to target.flows,
+            "expires" to now + 86_400_000L).toString()
+        for (reference in references) editor.putString(reference, route)
+        editor.apply()
     }
 
     private fun route(reference: String, now: Long): Record? {
@@ -163,7 +176,7 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
         val route = route(reference, System.currentTimeMillis()) ?: return null
         val endpoint = route.str("endpoint")
         if (keys(endpoint) == null || Endpoints.load(storage).saved.none { it.id == endpoint }) return null
-        return ReplyTarget(endpoint, route.str("session"))
+        return ReplyTarget(endpoint, route.str("session"), route.flag("flows"))
     }
 
     private fun request(bearer: String, body: Record? = null): Int {
@@ -207,6 +220,7 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
             if (allowed() && Endpoints.load(storage).saved.any { it.id == endpoint }) {
                 storage.saveToken("push:$endpoint", fresh.toString())
                 registered = registered + endpoint
+                onFlowRegistration(endpoint)
             } else background.launch { runCatching { request(fresh.str("management")) } }
         }
     }
@@ -220,12 +234,15 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
             val item = route(ref, System.currentTimeMillis())
             if (item == null) editor.remove(ref)
             else if (item.str("endpoint") == endpoint) {
-                manager.cancel(ref, 1) // Legacy per-reference notification.
-                ReplyNotifications.clear(context, ReplyTarget(endpoint, item.str("session")), ref)
+                if (!item.flag("flows")) {
+                    manager.cancel(ref, 1) // Legacy per-reference notification.
+                    ReplyNotifications.clear(context, ReplyTarget(endpoint, item.str("session")), ref)
+                }
                 editor.remove(ref)
             }
         }
         editor.apply()
+        ReplyNotifications.clear(context, ReplyTarget(endpoint, "", flows = true))
         background.launch { runCatching { request(keys.str("management")) } }
     }
 
@@ -257,7 +274,7 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
         }
         SosTheme {
             SettingsDialog("Reply notifications", { finish(false) }, text = {
-                Text("Would you like to be notified when a reply to a message you sent from this phone is ready?")
+                Text("Notify you about replies to messages sent from this phone and flow results you’ve requested?")
             }, confirmButton = {
                 TextButton(onClick = { finish(true) }) { Text("Yes") }
             }, dismissButton = { TextButton(onClick = { finish(false) }) { Text("No") } })

@@ -15,13 +15,15 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+internal data class FlowResult(val status: String, val output: String)
+
 internal data class FlowRunDiscussion(
     val source: FlowRun,
     val attached: Boolean,
     val request: String?,
     val inputs: List<FlowRun>,
     val outputs: List<FlowRun>,
-    val resultKey: String?,
+    val results: Map<String, FlowResult>,
 )
 
 internal fun MobileState.runDiscussion(rows: List<TimelineRow>): FlowRunDiscussion? {
@@ -36,14 +38,33 @@ internal fun MobileState.runDiscussion(rows: List<TimelineRow>): FlowRunDiscussi
     }
     val byId = runs.associateBy { it.id }
     val request = flowState.tasks.find { it.id == source.taskId }?.request
-    // Only decorate a result actually present in this turn. A fork taken while the
-    // agent was working must never acquire its later answer or relabel a chat reply.
-    val turn = messages.indexOfFirst { it.key == source.anchor } + 1
-    val reply = messages.asSequence().drop(turn).takeWhile { it.record.str("role") != "user" }
-        .lastOrNull { it.record.str("role") == "assistant" && !it.checkpoint && !it.record.flag("recap") }
     return FlowRunDiscussion(source, attached != null, request, source.parents.mapNotNull(byId::get),
         if (attached != null) runs.filter { source.id in it.parents } else emptyList(),
-        reply?.takeIf { source.matchesResult(it.text) }?.key)
+        source.results(messages, attached != null))
+}
+
+private fun FlowRun.results(messages: List<MessageRow>, attached: Boolean) = buildMap {
+    // A fork keeps the original work turn, but later turns are ordinary chat.
+    var inRun = attached
+    var reply: MessageRow? = null
+    for (row in messages) {
+        if (row.record.str("role") == "user") {
+            inRun = attached || row.key == anchor
+            if (inRun) reply = null
+        }
+        if (!inRun || row.record.str("role") != "assistant" || row.checkpoint || row.record.flag("recap")) continue
+        reply = row
+        // A resumed run can have several verdicts, each with its own status and Markdown.
+        when (row.record.obj("metadata")["flow_success"]) {
+            JsonPrimitive(true) -> put(row.key, FlowResult("success", row.text))
+            JsonPrimitive(false) -> put(row.key, FlowResult("failure", row.text))
+            else -> Unit
+        }
+    }
+    // Older daemons only exposed the latest verdict through terminal run state.
+    if (reply != null && "flow_success" !in reply.record.obj("metadata") && matchesResult(reply.text)) {
+        put(reply.key, FlowResult(status, output))
+    }
 }
 
 private fun FlowRun.matchesResult(text: String): Boolean {
@@ -60,9 +81,9 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
         IconButton(onClick = { onFlow(run.flowId) }, modifier = Modifier.semantics { contentDescription = "Back to flow" }) {
             ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
         }
-        Text("${run.agentName} #${run.taskId}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+        JobSignal(run)
+        Text(run.label, Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (run.status == "running") LoadingBuoy(Lagoon, Modifier.size(24.dp))
         Box {
             var expanded by remember(run.id) { mutableStateOf(false) }
             TextButton(onClick = { expanded = true }, enabled = enabled && (discussion.inputs.isNotEmpty() || discussion.outputs.isNotEmpty())) {
@@ -74,7 +95,8 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
                     if (links.isEmpty()) continue
                     Muted(label, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     for (link in links) DropdownMenuItem(
-                        text = { Text("${link.agentName} #${link.taskId} · ${link.status}") },
+                        leadingIcon = { JobSignal(link) },
+                        text = { Text(link.label) },
                         enabled = enabled && link.sessionId.isNotBlank(),
                         onClick = { expanded = false; onOpen(link) },
                     )
@@ -94,7 +116,7 @@ internal fun FlowWorkMessage(discussion: FlowRunDiscussion, request: String) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(request, style = MaterialTheme.typography.bodyLarge)
             for (input in discussion.inputs) Column {
-                FlowVerdict(input, "${input.agentName} #${input.taskId}")
+                FlowVerdict(input.status, input.label)
                 Text(input.output, style = MaterialTheme.typography.bodyLarge)
             }
         }
@@ -102,12 +124,12 @@ internal fun FlowWorkMessage(discussion: FlowRunDiscussion, request: String) {
 }
 
 @Composable
-internal fun FlowVerdict(run: FlowRun, name: String) {
+internal fun FlowVerdict(status: String, name: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium)
         Muted("·")
-        Text(run.status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold, color = if (run.status == "failure") SlopModeColor else LocalContentColor.current)
+        Text(status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold, color = if (status == "failure") SlopModeColor else LocalContentColor.current)
     }
 }
 

@@ -29,6 +29,7 @@ public:
     void updateLabels(const std::string& title, const std::vector<std::string>& tags, std::optional<bool> pinned);
     void setExecutionWorkspace(const std::filesystem::path& workspace);
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
+    void setFlowTools(Agent::FlowHandler handler, ExecutionMode mode);
     asio::awaitable<void> switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root,
         bool replacingSource = false, std::string creationIdentity = {});
     void recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt = 0);
@@ -117,7 +118,7 @@ public:
 private:
     std::string configureTurnTools(ExecutionMode mode, ImplementationPhase phase);
     void runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId,
-        std::chrono::steady_clock::time_point graceUntil = {});
+        std::chrono::steady_clock::time_point graceUntil = {}, bool flowTurn = false);
     // The worker claims a revision exactly once. Until its event reaches the
     // session mailbox, neither recall nor replacement may succeed.
     struct DiscussionInput {

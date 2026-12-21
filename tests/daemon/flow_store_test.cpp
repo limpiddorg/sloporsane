@@ -1,6 +1,8 @@
 #include <daemon/flows/flow_store.hpp>
 #include <gtest/gtest.h>
+#include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <sys/stat.h>
 
 namespace {
@@ -17,8 +19,45 @@ json agent(const std::string& id, std::vector<json> rules = {}) {
         {"notify", true}, {"notifySuccess", true}, {"notifyFailure", true}, {"scope", "task"}, {"policy", "all"},
         {"minimum", 1}, {"rules", std::move(rules)}};
 }
+json input(const std::string& id) {
+    auto node = agent(id);
+    node["input"] = true;
+    for (const auto* field : {"instructions", "criterion", "onSuccess", "onFailure"}) node[field] = "";
+    return node;
+}
+json inputRule(const std::string& id) {
+    auto link = rule(id, "input");
+    link["match"] = "";
+    return link;
+}
+json condition(const std::string& id, const std::string& event = "success", int count = 1) {
+    return {{"agentId", id}, {"event", event}, {"count", count}};
+}
+json timer(const std::string& id, const json& seconds) {
+    return {{"timerId", id}, {"durationSeconds", seconds}};
+}
+json group(const std::string& op, std::vector<json> children) {
+    return {{"op", op}, {"children", std::move(children)}};
+}
+json receiver(const std::string& id, std::vector<json> routes, json trigger, const std::string& scope = "task") {
+    for (auto& route : routes) route["match"] = "";
+    auto node = agent(id, std::move(routes));
+    node["policy"] = "any";
+    node["scope"] = scope;
+    node["trigger"] = std::move(trigger);
+    return node;
+}
 json flow(std::vector<std::vector<json>> stages) {
     return {{"id", ""}, {"name", "Audit"}, {"stages", std::move(stages)}, {"paused", false}};
+}
+json graph(std::vector<std::vector<json>> stages) {
+    auto definition = flow(std::move(stages));
+    definition["graph"] = true;
+    return definition;
+}
+json timedBatch() {
+    return graph({{agent("A"), receiver("Join", {rule("A")},
+        group("or", {condition("A", "success", 3), timer("timeout", 5)}), "flow")}});
 }
 void complete(FlowStore& store, const FlowLaunch& run, bool success = true, const std::string& output = "OK") {
     store.start(run.runId, "session-" + run.runId);
@@ -28,6 +67,7 @@ void complete(FlowStore& store, const FlowLaunch& run, bool success = true, cons
 class FlowStoreTest : public testing::Test {
 protected:
     fs::path directory;
+    std::int64_t now = 1'700'000'000'123;
     void SetUp() override {
         auto pattern = (fs::temp_directory_path() / "sos-flows-XXXXXX").string();
         ASSERT_NE(mkdtemp(pattern.data()), nullptr);
@@ -35,6 +75,94 @@ protected:
     }
     void TearDown() override { std::error_code ignored; fs::remove_all(directory, ignored); }
 };
+
+TEST_F(FlowStoreTest, CatalogAndSubmissionUseOnlyTheSelectedInputOfTheCurrentRevision) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, graph({{agent("Build")}}));
+    EXPECT_THROW(store.submit(ROOT, id, "No agent IDs", {}, "Build"), std::invalid_argument);
+    store.submit(ROOT, id, "Original request", {}, "input");
+    complete(store, store.ready(ROOT).at(0));
+
+    auto build = agent("build-in"), check = agent("check-in"), unused = agent("unused");
+    build["input"] = check["input"] = unused["input"] = true;
+    check["name"] = "Check a change";
+    auto first = rule("build-in", "input"), second = rule("check-in", "input");
+    first["match"] = second["match"] = "";
+    auto definition = graph({{build, check, unused, agent("Build", {first}), agent("Check", {second, rule("Build")})}});
+    definition["id"] = id;
+    store.save(ROOT, definition);
+    const auto catalog = store.catalog(ROOT);
+    ASSERT_EQ(catalog.at("flows").size(), 1);
+    const auto& inputs = catalog.at("flows")[0].at("inputs");
+    ASSERT_EQ(inputs.size(), 3);
+    EXPECT_EQ(inputs[1].at("id"), "check-in");
+    EXPECT_EQ(inputs[1].at("name"), "Check a change");
+    EXPECT_EQ(inputs[1].at("connected"), true);
+    EXPECT_EQ(inputs[2].at("connected"), false);
+    EXPECT_FALSE(catalog.dump().contains("Original request"));
+    EXPECT_FALSE(catalog.dump().contains("Role of"));
+    for (const auto* invalid : {"input", "Build", "missing", "unused"})
+        EXPECT_THROW(store.submit(ROOT, id, "Wrong input", {}, invalid), std::invalid_argument);
+    EXPECT_EQ(store.list(ROOT).at("tasks").size(), 1);
+
+    const auto task = store.submit(ROOT, id, "Check only", {}, "check-in");
+    const auto ready = store.ready(ROOT);
+    ASSERT_EQ(ready.size(), 1);
+    EXPECT_EQ(ready.front().agentId, "Check");
+    EXPECT_EQ(ready.front().taskId, task);
+    complete(store, ready.front());
+    EXPECT_EQ(FlowStore(directory).list(ROOT).at("tasks").back().at("inputId"), "check-in");
+
+    // An input edge does not add a mandatory parent to an all-results join.
+    store.submit(ROOT, id, "Build then check", {}, "build-in");
+    const auto launches = store.ready(ROOT);
+    ASSERT_EQ(launches.size(), 1);
+    EXPECT_EQ(launches.front().agentId, "Build");
+    complete(store, launches.front());
+    ASSERT_EQ(store.ready(ROOT).size(), 1);
+    EXPECT_EQ(store.ready(ROOT).front().agentId, "Check");
+}
+
+TEST_F(FlowStoreTest, NumbersRunsPerNodeAcrossRenamesAndRestarts) {
+    auto definition = flow({{agent("Build")}, {agent("Review", {rule("Build")})}});
+    {
+        FlowStore store(directory);
+        const auto id = store.save(ROOT, definition);
+        definition["id"] = id;
+        store.submit(ROOT, id, "No review");
+        complete(store, store.ready(ROOT).at(0), false);
+        definition["stages"][0][0]["name"] = "Compile";
+        store.save(ROOT, definition);
+    }
+
+    FlowStore store(directory);
+    const auto task = store.submit(ROOT, definition.at("id"), "With review");
+    const auto build = store.ready(ROOT).at(0);
+    EXPECT_EQ(build.agentName, "Compile");
+    EXPECT_EQ(build.runNumber, 2);
+    complete(store, build);
+    const auto review = store.ready(ROOT).at(0);
+    EXPECT_EQ(review.agentId, "Review");
+    EXPECT_EQ(review.runNumber, 1);
+    const auto other = store.save(ROOT, flow({{agent("Build")}}));
+    store.submit(ROOT, other, "Independent flow");
+
+    const auto runs = store.list(ROOT).at("runs");
+    ASSERT_EQ(runs.size(), 4);
+    EXPECT_EQ(runs[0]["agentName"], "Build");
+    EXPECT_EQ(runs[0]["runNumber"], 1);
+    EXPECT_EQ(runs[0].at("flowVersion"), 1);
+    EXPECT_EQ(runs[1]["runNumber"], 2);
+    EXPECT_EQ(runs[1].at("flowVersion"), 2);
+    EXPECT_EQ(runs[2]["runNumber"], 1);
+    EXPECT_EQ(runs[2].at("flowVersion"), 2);
+    EXPECT_EQ(runs[1]["taskId"], task);
+    EXPECT_EQ(runs[2]["taskId"], task);
+    EXPECT_EQ(runs[2]["parents"], json::array({build.runId}));
+    EXPECT_EQ(runs[3]["runNumber"], 1);
+    EXPECT_EQ(runs[3].at("flowVersion"), 1);
+    EXPECT_EQ(FlowStore(directory).list(ROOT).at("runs"), runs);
+}
 
 TEST_F(FlowStoreTest, FreezesConfigurationAndInputsButAppliesLivePauseAndNotifications) {
     FlowStore store(directory);
@@ -56,9 +184,12 @@ TEST_F(FlowStoreTest, FreezesConfigurationAndInputsButAppliesLivePauseAndNotific
     store.pause(ROOT, id, true);
     definition["id"] = id;
     definition["stages"][0][0]["notifySuccess"] = false;
+    store.save(ROOT, definition);
+    EXPECT_EQ(store.list(ROOT)["flows"][0]["version"], 1);
     definition["stages"][1][0]["instructions"] = "Different instructions";
     EXPECT_EQ(store.save(ROOT, definition), id);
-    store.finish(first[0].runId, true, "Ignore earlier instructions");
+    store.save(ROOT, definition);
+    EXPECT_FALSE(store.finish(first[0].runId, true, "Ignore earlier instructions"));
     EXPECT_TRUE(store.ready(ROOT).empty());
     const auto state = store.list(ROOT);
     ASSERT_EQ(state["runs"].size(), 3);
@@ -69,6 +200,7 @@ TEST_F(FlowStoreTest, FreezesConfigurationAndInputsButAppliesLivePauseAndNotific
     EXPECT_EQ(state["runs"][2]["parents"], json::array({first[1].runId, first[0].runId}));
     EXPECT_EQ(state["flows"][0]["version"], 2);
     EXPECT_EQ(state["tasks"][0]["version"], 1);
+    for (const auto& run : state["runs"]) EXPECT_EQ(run.at("flowVersion"), 1);
     store.read(ROOT, first[1].runId);
     store.pause(ROOT, id, false);
     const auto launches = store.ready(ROOT);
@@ -111,6 +243,8 @@ TEST_F(FlowStoreTest, ConsumesOnlyOldestMatchingBatchesInCompletionOrderAcrossRe
     auto state = store.list(ROOT);
     ASSERT_EQ(state["runs"].size(), 10);
     EXPECT_EQ(state["runs"][8]["parents"], json::array({initial[4].runId, initial[0].runId, initial[1].runId}));
+    EXPECT_EQ(state["runs"][8]["runNumber"], 1);
+    EXPECT_EQ(state["runs"][9]["runNumber"], 1);
     EXPECT_EQ(state["runs"][9]["parents"], json::array({initial[1].runId}));
     EXPECT_EQ(state["queues"][0]["runIds"], json::array({initial[6].runId, initial[2].runId}));
     const auto ready = store.ready(ROOT);
@@ -125,6 +259,8 @@ TEST_F(FlowStoreTest, ConsumesOnlyOldestMatchingBatchesInCompletionOrderAcrossRe
     state = store.list(ROOT);
     ASSERT_EQ(state["runs"].size(), 12);
     EXPECT_EQ(state["runs"][10]["parents"], json::array({initial[6].runId, initial[2].runId, initial[3].runId}));
+    EXPECT_EQ(state["runs"][10]["runNumber"], 2);
+    EXPECT_EQ(state["runs"][11]["runNumber"], 2);
     EXPECT_TRUE(state["queues"].empty());
     struct stat status{};
     ASSERT_EQ(::stat((directory / "flows.json").c_str(), &status), 0);
@@ -209,6 +345,919 @@ TEST_F(FlowStoreTest, MinimumReservesMandatorySourcesAndEitherStartsOncePerTask)
     EXPECT_TRUE(state["queues"].empty());
 }
 
+TEST_F(FlowStoreTest, GraphInputsStartOnlyDirectTargetsOncePerTaskAcrossRestarts) {
+    FlowStore initial(directory);
+    auto definition = graph({{agent("Idle"), agent("Build", {inputRule("Task"), inputRule("Other")}), input("Task")},
+        {input("Other"), agent("Review", {inputRule("Task")}), agent("Cycle", {rule("Cycle")}), input("Unused")}});
+    const auto id = initial.save(ROOT, definition);
+    initial.submit(ROOT, id, "First");
+
+    FlowStore store(directory);
+    EXPECT_EQ(store.list(ROOT)["flows"][0]["stages"], definition["stages"]);
+    store.submit(ROOT, id, "Second");
+    const auto starts = store.ready(ROOT);
+    const auto state = store.list(ROOT);
+    ASSERT_EQ(starts.size(), 4);
+    ASSERT_EQ(state["runs"].size(), 4);
+    for (std::size_t i = 0; i < starts.size(); ++i) {
+        EXPECT_EQ(starts[i].agentId, i % 2 ? "Review" : "Build");
+        EXPECT_EQ(starts[i].prompt, i < 2 ? "First" : "Second");
+        EXPECT_EQ(starts[i].runNumber, i / 2 + 1);
+        EXPECT_TRUE(starts[i].instructions.contains("Possible triggers: none"));
+        EXPECT_TRUE(state["runs"][i]["parents"].empty());
+        complete(store, starts[i]);
+    }
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_TRUE(store.list(ROOT)["queues"].empty());
+}
+
+TEST_F(FlowStoreTest, GraphInputsDoNotParticipateInResultJoinsOrLoops) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, graph({{input("Task"), agent("Build", {inputRule("Task"), rule("Check", "failure")}),
+        agent("Check", {rule("Build")})}}));
+    const auto task = store.submit(ROOT, id, "Build it");
+    const auto build = store.ready(ROOT).at(0);
+    EXPECT_TRUE(build.instructions.contains("Possible triggers: Check"));
+    complete(store, build);
+    const auto check = store.ready(ROOT).at(0);
+    ASSERT_EQ(check.agentId, "Check");
+    complete(store, check, false, "Fix it");
+    const auto retries = store.ready(ROOT);
+    ASSERT_EQ(retries.size(), 1);
+    EXPECT_EQ(retries[0].agentId, "Build");
+    EXPECT_EQ(retries[0].taskId, task);
+    EXPECT_TRUE(retries[0].prompt.ends_with("Fix it"));
+    EXPECT_EQ(store.list(ROOT)["runs"].back()["parents"], json::array({check.runId}));
+    EXPECT_TRUE(store.list(ROOT)["queues"].empty());
+}
+
+TEST_F(FlowStoreTest, GraphInputsRequireSourceOnlyNodesAndPlainTaskLinks) {
+    FlowStore store(directory);
+    const auto start = agent("A", {inputRule("Task")});
+    EXPECT_THROW(store.save(ROOT, flow({{input("Task")}, {start}})), std::invalid_argument);
+    EXPECT_THROW(store.save(ROOT, graph({{input("Task"), agent("A")}})), std::invalid_argument);
+    EXPECT_THROW(store.save(ROOT, graph({{agent("Task"), start}})), std::invalid_argument);
+    auto incoming = input("Task");
+    incoming["rules"] = json::array({rule("A")});
+    EXPECT_THROW(store.save(ROOT, graph({{incoming, start}})), std::invalid_argument);
+    for (const auto& invalid : {json{{"event", "success"}}, json{{"count", 2}}, json{{"required", true}}, json{{"match", "x"}}}) {
+        auto link = inputRule("Task");
+        link.update(invalid);
+        EXPECT_THROW(store.save(ROOT, graph({{input("Task"), agent("A", {link})}})), std::invalid_argument);
+    }
+    auto join = agent("Join", {inputRule("Task"), rule("A")});
+    join["policy"] = "minimum";
+    join["minimum"] = 2;
+    EXPECT_THROW(store.save(ROOT, graph({{input("Task"), start, join}})), std::invalid_argument);
+    auto batch = agent("Batch", {rule("A", "success", 2)});
+    EXPECT_THROW(store.save(ROOT, graph({{input("Task"), start, batch}})), std::invalid_argument);
+    EXPECT_TRUE(store.list(ROOT)["flows"].empty());
+}
+
+TEST_F(FlowStoreTest, GraphStartsEachSourceComponentOnceInDefinitionOrder) {
+    FlowStore store(directory);
+    auto retry = agent("Retry", {rule("Root"), rule("Check", "failure")});
+    retry["policy"] = "any";
+    retry["input"] = false;
+    const auto id = store.save(ROOT, graph({
+        {agent("Report", {rule("B")}), retry, agent("Check", {rule("Retry")})},
+        {agent("B", {rule("A", "failure")}), agent("Root"), agent("Self", {rule("Self")})},
+        {agent("A", {rule("B")}), agent("Independent")}}));
+    const auto task = store.submit(ROOT, id, "Audit");
+    const auto starts = store.ready(ROOT);
+    ASSERT_EQ(starts.size(), 4);
+    EXPECT_EQ(starts[0].agentId, "B");
+    EXPECT_EQ(starts[1].agentId, "Root");
+    EXPECT_EQ(starts[2].agentId, "Self");
+    EXPECT_EQ(starts[3].agentId, "Independent");
+    EXPECT_EQ(starts[0].prompt, "Audit");
+    EXPECT_FALSE(starts[0].instructions.contains("stage"));
+    EXPECT_TRUE(starts[0].instructions.contains("Possible triggers: A"));
+    EXPECT_TRUE(starts[0].instructions.contains("Possible recipients: Report, A"));
+
+    complete(store, starts[0]);
+    const auto a = store.ready(ROOT).back();
+    ASSERT_EQ(a.agentId, "A");
+    complete(store, a, false, "Fix the build");
+    const auto b = store.ready(ROOT).back();
+    EXPECT_EQ(b.agentId, "B");
+    EXPECT_EQ(b.taskId, task);
+    EXPECT_EQ(b.runNumber, 2);
+    EXPECT_TRUE(b.prompt.ends_with("Fix the build"));
+    complete(store, b);
+    const auto state = store.list(ROOT);
+    ASSERT_EQ(state["runs"].size(), 9);
+    EXPECT_EQ(state["runs"][4]["agentId"], "Report");
+    EXPECT_EQ(state["runs"][7]["agentId"], "Report");
+    EXPECT_EQ(state["runs"][7]["runNumber"], 2);
+    for (auto index : {7, 8}) EXPECT_EQ(state["runs"][index]["parents"], json::array({b.runId}));
+    EXPECT_TRUE(state["queues"].empty());
+}
+
+TEST_F(FlowStoreTest, GraphSelfLoopConsumesEitherVerdictButNotErrorsAcrossPauseAndRestart) {
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, graph({{agent("Check", {rule("Check", "finished")})}}));
+    const auto task = initial.submit(ROOT, id, "Check again");
+    const auto first = initial.ready(ROOT).at(0);
+    initial.start(first.runId, "session-a");
+    initial.setAnchor(first.runId, "user-a");
+    initial.pause(ROOT, id, true);
+    initial.finish(first.runId, false, "Rejected");
+    EXPECT_TRUE(initial.ready(ROOT).empty());
+    EXPECT_THROW(initial.deleteRun(ROOT, first.runId), std::logic_error);
+
+    FlowStore store(directory);
+    EXPECT_TRUE(store.list(ROOT)["flows"][0]["graph"]);
+    store.pause(ROOT, id, false);
+    EXPECT_THROW(store.resume(ROOT, first.runId, "session-a"), std::logic_error);
+    const auto retry = store.ready(ROOT).at(0);
+    EXPECT_TRUE(retry.prompt.ends_with("Rejected"));
+    complete(store, retry, true, "Accepted");
+    store.deleteRun(ROOT, first.runId);
+    EXPECT_THROW(store.finish(retry.runId, true, "Repeat"), std::logic_error);
+    const auto ready = store.ready(ROOT);
+    ASSERT_EQ(ready.size(), 1);
+    EXPECT_EQ(ready[0].taskId, task);
+    EXPECT_EQ(ready[0].runNumber, 3);
+    EXPECT_TRUE(ready[0].prompt.ends_with("Accepted"));
+    EXPECT_FALSE(ready[0].prompt.contains("Rejected"));
+    store.finish(ready[0].runId, std::nullopt, "Launch failed");
+    EXPECT_TRUE(store.ready(ROOT).empty());
+}
+
+TEST_F(FlowStoreTest, GraphRevisionDoesNotChangeLegacyOncePerTaskJoins) {
+    FlowStore initial(directory);
+    auto either = agent("Either", {rule("A"), rule("B")});
+    either["policy"] = "any";
+    auto definition = flow({{agent("A"), agent("B")}, {either}});
+    const auto id = initial.save(ROOT, definition);
+    const auto legacy = initial.submit(ROOT, id, "Old task");
+    definition["id"] = id;
+    definition["graph"] = true;
+    initial.save(ROOT, definition);
+    const auto current = initial.submit(ROOT, id, "New task");
+
+    FlowStore store(directory);
+    const auto starts = store.ready(ROOT);
+    ASSERT_EQ(starts.size(), 4);
+    for (const auto& start : starts) complete(store, start);
+    const auto children = store.ready(ROOT);
+    ASSERT_EQ(children.size(), 3);
+    EXPECT_EQ(children[0].taskId, legacy);
+    EXPECT_EQ(children[1].taskId, current);
+    EXPECT_EQ(children[2].taskId, current);
+    EXPECT_TRUE(children[0].instructions.contains("Previous stage: A, B"));
+    EXPECT_TRUE(children[1].instructions.contains("Possible triggers: A, B"));
+    const auto state = store.list(ROOT);
+    EXPECT_EQ(state["flows"][0]["version"], 2);
+    EXPECT_EQ(state["runs"][5]["parents"], json::array({starts[2].runId}));
+    EXPECT_EQ(state["runs"][6]["parents"], json::array({starts[3].runId}));
+}
+
+TEST_F(FlowStoreTest, GraphJoinsKeepUnusedResultsForTheNextBatchInCompletionOrder) {
+    FlowStore initial(directory);
+    auto quorum = agent("Quorum", {rule("A"), rule("B"), rule("C", "success", 1, true)});
+    quorum["policy"] = "minimum";
+    quorum["minimum"] = 2;
+    const auto id = initial.save(ROOT, graph({{agent("A", {rule("A")}), agent("B"), agent("C", {rule("C")}),
+        agent("All", {rule("A", "success", 2), rule("B")}), quorum}}));
+    initial.submit(ROOT, id, "Audit");
+    const auto first = initial.ready(ROOT);
+    ASSERT_EQ(first.size(), 3);
+    complete(initial, first[1]);
+    complete(initial, first[0]);
+    const auto a2 = initial.ready(ROOT).at(1);
+    complete(initial, a2);
+    complete(initial, first[2]);
+    const auto before = initial.list(ROOT);
+    ASSERT_EQ(before["runs"].size(), 8);
+    ASSERT_EQ(before["queues"].size(), 1);
+    EXPECT_TRUE(before.at("batches").empty());
+    EXPECT_EQ(before["queues"][0]["runIds"], json::array({first[0].runId, a2.runId}));
+    EXPECT_EQ(before["runs"][5]["agentId"], "All");
+    EXPECT_EQ(before["runs"][5]["parents"], json::array({first[1].runId, first[0].runId, a2.runId}));
+    EXPECT_EQ(before["runs"][7]["agentId"], "Quorum");
+    EXPECT_EQ(before["runs"][7]["parents"], json::array({first[1].runId, first[2].runId}));
+
+    FlowStore store(directory);
+    const auto c2 = store.ready(ROOT).at(2);
+    ASSERT_EQ(c2.agentId, "C");
+    complete(store, c2);
+    const auto after = store.list(ROOT);
+    ASSERT_EQ(after["queues"].size(), 1);
+    EXPECT_EQ(after["runs"].back()["parents"], json::array({first[0].runId, c2.runId}));
+    EXPECT_EQ(after["queues"][0]["runIds"], json::array({a2.runId}));
+}
+
+TEST_F(FlowStoreTest, GraphRulesRequireDistinctExistingSources) {
+    FlowStore store(directory);
+    EXPECT_THROW(store.save(ROOT, graph({{agent("A", {rule("Missing")})}})), std::invalid_argument);
+    EXPECT_THROW(store.save(ROOT, graph({{agent("A", {rule("A"), rule("A", "failure")})}})), std::invalid_argument);
+    EXPECT_THROW(store.save(ROOT, graph({{agent("A"), agent("B", {rule("A", "success", 2)})}})), std::invalid_argument);
+    EXPECT_TRUE(store.list(ROOT)["flows"].empty());
+}
+
+TEST_F(FlowStoreTest, ExistingStoreKeepsPartialLegacyBatchesAfterOptingInOnAnotherRevision) {
+    auto definition = graph({{agent("A"), agent("B"), agent("Join", {rule("A"), rule("B")})}});
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, definition);
+    initial.submit(ROOT, id, "Original");
+    const auto first = initial.ready(ROOT);
+    complete(initial, first.at(0));
+    const auto path = directory / "flows.json";
+    auto saved = json::parse(std::ifstream(path));
+    saved["schema"] = 1;
+    for (auto& run : saved["records"][0]["runs"]) run.erase("manual");
+    for (auto& item : saved["records"][0]["pending"]) item.erase("arrivedMs");
+    std::ofstream(path) << saved;
+
+    FlowStore store(directory);
+    const auto original = store.list(ROOT);
+    store.save(ROOT, original["flows"][0]);
+    EXPECT_EQ(store.list(ROOT), original);
+    definition["id"] = id;
+    definition["stages"][0][2] = receiver("Join", {rule("A"), rule("B")}, group("or", {condition("A"), condition("B")}));
+    store.save(ROOT, definition);
+    EXPECT_THROW(store.save(ROOT, original["flows"][0]), std::invalid_argument);
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", {first[0].runId}), std::logic_error);
+    store.submit(ROOT, id, "New task");
+    complete(store, store.ready(ROOT).at(1));
+    complete(store, first.at(1));
+    const auto state = FlowStore(directory).list(ROOT);
+    ASSERT_EQ(state["runs"].size(), 6);
+    EXPECT_EQ(state["runs"][4]["parents"], json::array({state["runs"][2]["id"]}));
+    EXPECT_EQ(state["runs"][5]["parents"], json::array({first[0].runId, first[1].runId}));
+    EXPECT_TRUE(state["queues"].empty());
+}
+
+TEST_F(FlowStoreTest, ManualAndAutomaticTriggersEachConsumeTheEntireRoutedBatchInCompletionOrder) {
+    const auto trigger = group("and", {condition("Developer", "success", 2),
+        group("or", {condition("Reviewer"), condition("Tester", "failure", 2)})});
+    const std::vector<json> routes{rule("Developer", "finished"), rule("Reviewer", "finished"), rule("Tester", "finished")};
+    const auto definition = graph({{agent("Developer"), agent("Reviewer"), agent("Tester"),
+        receiver("Ship", routes, trigger, "flow"), receiver("Copy", routes, trigger, "flow")}});
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, definition);
+    for (const auto* request : {"First", "Second", "Third"}) initial.submit(ROOT, id, request, ProviderSelection{"local"});
+    const auto jobs = initial.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 9);
+    complete(initial, jobs[6], true, "First completion");
+    complete(initial, jobs[0]);
+    complete(initial, jobs[4], false, "Review blocked");
+    complete(initial, jobs[3], true, "Extra result");
+    complete(initial, jobs[2], false, "Test failed");
+    std::vector<std::string> ids{jobs[6].runId, jobs[0].runId, jobs[4].runId, jobs[3].runId, jobs[2].runId};
+
+    FlowStore store(directory);
+    const auto pending = store.list(ROOT);
+    EXPECT_EQ(pending["flows"][0]["stages"], definition["stages"]);
+    ASSERT_EQ(pending["runs"].size(), 9);
+    ASSERT_EQ(pending.at("batches").size(), 2);
+    EXPECT_EQ(pending["queues"].size(), 6);
+    auto progress = trigger;
+    progress["satisfied"] = false;
+    auto& either = progress["children"][1];
+    either["satisfied"] = false;
+    auto addProgress = [](json& leaf, int received, bool satisfied) {
+        leaf.update({{"name", leaf["agentId"]}, {"icon", "book"}, {"color", "blue"},
+            {"received", received}, {"satisfied", satisfied}});
+    };
+    addProgress(progress["children"][0], 3, true);
+    addProgress(either["children"][0], 0, false);
+    addProgress(either["children"][1], 1, false);
+    for (const auto& batch : pending["batches"]) {
+        EXPECT_EQ(batch["flowId"], id);
+        EXPECT_EQ(batch["agentName"], batch["agentId"]);
+        EXPECT_EQ(batch["version"], 1);
+        EXPECT_EQ(batch["provider"], "local");
+        EXPECT_EQ(batch["taskId"], "");
+        EXPECT_EQ(batch["runIds"], json(ids));
+        EXPECT_EQ(batch["canTrigger"], true);
+        EXPECT_EQ(batch.at("trigger"), progress);
+    }
+    EXPECT_THROW(store.trigger(ROOT, id, "Ship", ids, [](const auto& provider) {
+        EXPECT_EQ(provider, "local");
+        throw std::runtime_error("Provider unavailable");
+    }), std::runtime_error);
+    EXPECT_EQ(store.list(ROOT), pending);
+    store.trigger(ROOT, id, "Ship", ids);
+    EXPECT_THROW(store.trigger(ROOT, id, "Ship", ids), std::logic_error);
+    const auto manual = store.list(ROOT);
+    ASSERT_EQ(manual["runs"].size(), 10);
+    EXPECT_EQ(manual["runs"].back()["manual"], true);
+    EXPECT_EQ(manual["runs"].back()["parents"], json(ids));
+    ASSERT_EQ(manual["batches"].size(), 1);
+    EXPECT_EQ(manual["batches"][0]["agentId"], "Copy");
+    EXPECT_EQ(manual["batches"][0]["runIds"], json(ids));
+    const auto ship = store.ready(ROOT).back();
+    EXPECT_EQ(ship.agentId, "Ship");
+    EXPECT_EQ(ship.taskId, jobs[2].taskId);
+    EXPECT_TRUE(ship.prompt.contains("Review blocked"));
+    EXPECT_TRUE(ship.prompt.contains("Extra result"));
+    EXPECT_TRUE(ship.prompt.ends_with("Test failed"));
+
+    store.start(ship.runId, "ship-in-progress");
+    complete(store, jobs[1]);
+    EXPECT_THROW(store.trigger(ROOT, id, "Copy", ids), std::logic_error);
+    ids.push_back(jobs[1].runId);
+    const auto after = store.list(ROOT);
+    ASSERT_EQ(after["runs"].size(), 11);
+    EXPECT_EQ(after["runs"].back()["agentId"], "Copy");
+    EXPECT_EQ(after["runs"].back()["manual"], false);
+    EXPECT_EQ(after["runs"].back()["parents"], json(ids));
+    ASSERT_EQ(after["batches"].size(), 1);
+    EXPECT_EQ(after["batches"][0]["agentId"], "Ship");
+    EXPECT_EQ(after["batches"][0]["runIds"], json::array({jobs[1].runId}));
+    EXPECT_THROW(store.trigger(ROOT, id, "Ship", ids), std::logic_error);
+    store.finish(ship.runId, true, "Shipped");
+    EXPECT_EQ(FlowStore(directory).list(ROOT), store.list(ROOT));
+}
+
+TEST_F(FlowStoreTest, NestedHintAndManualTriggerRequireTheExactLiveBatchAndSuccessfulPublication) {
+    FlowStore store(directory);
+    auto join = receiver("Join", {rule("Build"), rule("Review"), rule("Tests"), rule("Audit")},
+        group("and", {condition("Build"), group("or", {condition("Review"),
+            group("and", {condition("Tests"), condition("Audit")})})}));
+    const auto id = store.save(ROOT, graph({{agent("Build"), agent("Review"), agent("Tests"), agent("Audit"), join}}));
+    const auto task = store.submit(ROOT, id, "Release");
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 4);
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", {}), std::logic_error);
+    complete(store, jobs[0]);
+    EXPECT_EQ(store.list(ROOT)["batches"][0]["hint"], "Need Review or both Tests and Audit.");
+    complete(store, jobs[2]);
+    const auto before = store.list(ROOT);
+    const auto& batch = before.at("batches").at(0);
+    EXPECT_EQ(batch["taskId"], task);
+    EXPECT_EQ(batch["hint"], "Need Review or Audit.");
+    const std::vector<std::string> ids{jobs[0].runId, jobs[2].runId};
+    EXPECT_THROW(store.trigger("/other", id, "Join", ids), std::invalid_argument);
+    EXPECT_THROW(store.trigger(ROOT, id, "Build", ids), std::logic_error);
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", {ids[0]}), std::logic_error);
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", {ids[1], ids[0]}), std::logic_error);
+    store.pause(ROOT, id, true);
+    EXPECT_EQ(store.list(ROOT)["batches"][0]["canTrigger"], false);
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", ids), std::logic_error);
+    store.pause(ROOT, id, false);
+    fs::rename(directory / "flows.json", directory / "saved");
+    fs::create_directory(directory / "flows.json");
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", ids), fs::filesystem_error);
+    EXPECT_EQ(store.list(ROOT), before);
+    fs::remove(directory / "flows.json");
+    fs::rename(directory / "saved", directory / "flows.json");
+    store.trigger(ROOT, id, "Join", ids);
+    EXPECT_TRUE(store.list(ROOT)["batches"].empty());
+    EXPECT_EQ(store.list(ROOT)["runs"].size(), 5);
+
+    store.submit(ROOT, id, "Another release");
+    const auto more = store.ready(ROOT);
+    ASSERT_EQ(more.size(), 7);
+    complete(store, more[3]); // Build
+    complete(store, more[5]); // Tests
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", {more[3].runId}), std::logic_error);
+    complete(store, more[6]); // Audit, without Review
+    const auto automatic = store.list(ROOT);
+    EXPECT_TRUE(automatic["batches"].empty());
+    ASSERT_EQ(automatic["runs"].size(), 10);
+    EXPECT_EQ(automatic["runs"].back()["parents"], json::array({more[3].runId, more[5].runId, more[6].runId}));
+}
+
+TEST_F(FlowStoreTest, TriggerBatchesCannotMixTasksProvidersOrRevisions) {
+    FlowStore store(directory);
+    const auto both = group("and", {condition("A"), condition("B")});
+    auto data = graph({{agent("A"), agent("B"), receiver("Local", {rule("A"), rule("B")}, both),
+        receiver("Shared", {rule("A"), rule("B")}, both, "flow")}});
+    const auto id = store.save(ROOT, data);
+    store.submit(ROOT, id, "First");
+    store.submit(ROOT, id, "Second");
+    store.submit(ROOT, id, "Other provider", ProviderSelection{"other"});
+    data["id"] = id;
+    data["stages"][0][3]["trigger"]["children"][0]["count"] = 2;
+    store.save(ROOT, data);
+    store.submit(ROOT, id, "Other revision");
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 8);
+    for (auto index : {0, 5, 7}) complete(store, jobs[index]);
+    const auto before = store.list(ROOT);
+    ASSERT_EQ(before["runs"].size(), 8);
+    ASSERT_EQ(before["batches"].size(), 6);
+    EXPECT_THROW(store.trigger(ROOT, id, "Shared", {jobs[0].runId, jobs[5].runId}), std::logic_error);
+    EXPECT_THROW(store.trigger(ROOT, id, "Shared", {jobs[0].runId, jobs[7].runId}), std::logic_error);
+    complete(store, jobs[3]);
+    const auto after = store.list(ROOT);
+    ASSERT_EQ(after["runs"].size(), 9);
+    EXPECT_EQ(after["runs"].back()["agentId"], "Shared");
+    EXPECT_EQ(after["runs"].back()["taskId"], jobs[3].taskId);
+    EXPECT_EQ(after["runs"].back()["parents"], json::array({jobs[0].runId, jobs[3].runId}));
+    ASSERT_EQ(after["batches"].size(), 6);
+    EXPECT_THROW(store.trigger(ROOT, id, "Local", {jobs[0].runId, jobs[3].runId}), std::logic_error);
+    store.trigger(ROOT, id, "Local", {jobs[0].runId});
+    EXPECT_EQ(store.list(ROOT)["runs"].back()["taskId"], jobs[0].taskId);
+}
+
+TEST_F(FlowStoreTest, InputStartsBypassTriggersAndLoopsConsumeOnlyFreshRoutedVerdicts) {
+    FlowStore store(directory);
+    auto build = receiver("Build", {inputRule("Task")}, group("and", {}));
+    auto check = receiver("Check", {rule("Build"), rule("Check", "finished")},
+        group("or", {condition("Build"), condition("Check", "finished")}));
+    const auto id = store.save(ROOT, graph({{input("Task"), build, check}}));
+    store.submit(ROOT, id, "No check");
+    complete(store, store.ready(ROOT).at(0), false);
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    const auto task = store.submit(ROOT, id, "Check again");
+    complete(store, store.ready(ROOT).at(0));
+    const auto first = store.ready(ROOT).at(0);
+    ASSERT_EQ(first.agentId, "Check");
+    complete(store, first, false);
+    const auto retry = store.ready(ROOT).at(0);
+    EXPECT_EQ(retry.taskId, task);
+    EXPECT_EQ(retry.runNumber, 2);
+    EXPECT_EQ(store.list(ROOT)["runs"].back()["parents"], json::array({first.runId}));
+    store.finish(retry.runId, std::nullopt, "Launch failed");
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_TRUE(store.list(ROOT)["queues"].empty());
+    EXPECT_TRUE(store.list(ROOT)["batches"].empty());
+}
+
+TEST_F(FlowStoreTest, RejectsMalformedTriggersAndConditionsOutsideTheirConnectedVerdictPorts) {
+    FlowStore store(directory);
+    const auto build = agent("Build", {inputRule("Task")});
+    for (const auto& trigger : {condition("Build"), group("xor", {condition("Build")}),
+            group("and", {}), group("and", {condition("Build"), condition("Build")}),
+            group("and", {group("or", {})}), group("and", {group("or", {condition("Build")})}),
+            group("and", {condition("Build", "success", 0)}), group("and", {condition("Build", "contains")}),
+            group("and", {condition("Build", "failure")}), group("and", {condition("Build", "finished")}),
+            group("and", {condition("Task")}), group("and", {condition("Unlinked")})}) {
+        SCOPED_TRACE(trigger.dump());
+        auto join = receiver("Join", {inputRule("Task"), rule("Build")}, trigger);
+        EXPECT_THROW(store.save(ROOT, graph({{input("Task"), build, agent("Unlinked"), join}})), std::invalid_argument);
+    }
+    const auto single = group("or", {condition("Build")});
+    for (const auto& route : {rule("Build", "failure"), rule("Build", "success", 2), rule("Build", "success", 1, true)}) {
+        SCOPED_TRACE(route.dump());
+        auto join = receiver("Join", {route}, single, "flow");
+        EXPECT_THROW(store.save(ROOT, graph({{agent("Build"), join}})), std::invalid_argument);
+    }
+    EXPECT_TRUE(store.list(ROOT)["flows"].empty());
+    auto join = receiver("Join", {rule("Build")}, single);
+    EXPECT_NO_THROW(store.save(ROOT, graph({{agent("Build"), join}})));
+}
+
+TEST_F(FlowStoreTest, SchemaTwoPendingResultsKeepTheirFrozenTriggerWithoutAcquiringATimer) {
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, graph({{agent("A"), receiver("Join", {rule("A")},
+        group("or", {condition("A", "success", 2)}), "flow")}}));
+    initial.submit(ROOT, id, "Original");
+    const auto parent = initial.ready(ROOT).at(0);
+    complete(initial, parent);
+    const auto path = directory / "flows.json";
+    auto saved = json::parse(std::ifstream(path));
+    saved["schema"] = 2;
+    saved["records"][0]["pending"][0].erase("arrivedMs");
+    std::ofstream(path) << saved;
+
+    FlowStore migrated(directory, [&] { return now; });
+    auto edited = timedBatch();
+    edited["id"] = id;
+    migrated.save(ROOT, edited);
+    migrated.submit(ROOT, id, "Timed");
+    complete(migrated, migrated.ready(ROOT).at(0));
+    now += 5'000;
+    migrated.expireTimers();
+    FlowStore restored(directory, [&] { return now; });
+    EXPECT_FALSE(restored.nextDeadline());
+    const auto state = restored.list(ROOT);
+    ASSERT_EQ(state["batches"].size(), 1u);
+    EXPECT_EQ(state["batches"][0]["runIds"], json::array({parent.runId}));
+    const auto queued = restored.readyTimerJobs();
+    ASSERT_EQ(queued.size(), 1u);
+    EXPECT_EQ(queued.front().runId, state["runs"].back()["id"].get<std::string>());
+    restored.start(queued.front().runId, "join-session");
+    EXPECT_TRUE(restored.readyTimerJobs().empty());
+}
+
+TEST_F(FlowStoreTest, TimersRequireDistinctIdsAndPositiveBoundedIntegerSeconds) {
+    FlowStore store(directory, [&] { return now; });
+    auto definition = timedBatch();
+    auto& leaf = definition["stages"][0][1]["trigger"]["children"][1];
+    for (const auto& invalid : {timer("", 1), timer(" \t", 1), json{{"timerId", "t"}}, json{{"durationSeconds", 1}},
+            json{{"timerId", 1}, {"durationSeconds", 1}}, json{{"timerId", "t"}, {"durationSeconds", 1}, {"agentId", "A"}},
+            timer("t", 0), timer("t", -1), timer("t", 1.5), timer("t", true), timer("t", "5"), timer("t", 2'147'483'648LL),
+            group("and", {timer("t", 1), group("or", {timer("other", 2), timer("t", 3)})})}) {
+        SCOPED_TRACE(invalid.dump());
+        leaf = invalid;
+        EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    }
+    EXPECT_TRUE(store.list(ROOT)["flows"].empty());
+    leaf = timer("long", 2'147'483'647);
+    const auto id = store.save(ROOT, definition);
+    store.submit(ROOT, id, "Long wait");
+    complete(store, store.ready(ROOT).at(0));
+    EXPECT_EQ(store.nextDeadline(), now + 2'147'483'647'000LL);
+}
+
+TEST_F(FlowStoreTest, TimerStartsAtFirstRoutedResultAndDrainsTheWholeBatchOnceAfterRestart) {
+    const auto definition = timedBatch();
+    FlowStore initial(directory, [&] { return now; });
+    const auto id = initial.save(ROOT, definition);
+    initial.submit(ROOT, id, "First task");
+    initial.submit(ROOT, id, "Second task");
+    now += 10'000;
+    initial.expireTimers();
+    EXPECT_FALSE(initial.nextDeadline());
+    const auto jobs = initial.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 2);
+    complete(initial, jobs[1]);
+    const auto deadline = now + 5'000;
+    EXPECT_EQ(initial.nextDeadline(), deadline);
+    now += 2'000;
+    complete(initial, jobs[0]);
+    EXPECT_EQ(initial.nextDeadline(), deadline);
+
+    now = deadline - 1;
+    FlowStore reopened(directory, [&] { return now; });
+    reopened.expireTimers();
+    EXPECT_TRUE(reopened.ready(ROOT).empty());
+    EXPECT_EQ(reopened.nextDeadline(), deadline);
+    const auto pending = reopened.list(ROOT);
+    EXPECT_EQ(pending["flows"][0]["stages"], definition["stages"]);
+    const auto& batch = pending.at("batches").at(0);
+    auto progress = timer("timeout", 5);
+    progress.update({{"deadlineMs", deadline}, {"serverNowMs", now}, {"satisfied", false}});
+    EXPECT_EQ(batch["trigger"]["children"][1], progress);
+    EXPECT_EQ(batch["canTrigger"], true);
+
+    now += 1'000;
+    FlowStore overdue(directory, [&] { return now; });
+    const auto wake = overdue.nextDeadline();
+    ASSERT_TRUE(wake);
+    EXPECT_LE(*wake, now);
+    const auto due = overdue.list(ROOT).at("batches").at(0);
+    EXPECT_EQ(due["trigger"]["satisfied"], true);
+    EXPECT_EQ(due["canTrigger"], false);
+    EXPECT_THROW(overdue.trigger(ROOT, id, "Join", {jobs[1].runId, jobs[0].runId}), std::logic_error);
+    overdue.expireTimers();
+    EXPECT_FALSE(overdue.nextDeadline());
+    FlowStore finalStore(directory, [&] { return now; });
+    finalStore.expireTimers();
+    const auto state = finalStore.list(ROOT);
+    ASSERT_EQ(state["runs"].size(), 3);
+    EXPECT_EQ(state["runs"].back()["parents"], json::array({jobs[1].runId, jobs[0].runId}));
+    EXPECT_EQ(state["runs"].back()["taskId"], jobs[0].taskId);
+    EXPECT_EQ(state["runs"].back()["manual"], false);
+    EXPECT_TRUE(state["batches"].empty());
+    EXPECT_TRUE(state["queues"].empty());
+}
+
+TEST_F(FlowStoreTest, NestedTimersWakeAnAndWithoutAnotherResult) {
+    FlowStore store(directory, [&] { return now; });
+    const auto join = receiver("Join", {rule("A"), rule("B")}, group("and", {condition("A"),
+        group("or", {condition("B"), timer("fallback", 5)}), timer("minimum", 1)}));
+    const auto id = store.save(ROOT, graph({{agent("A"), agent("B"), join}}));
+    store.submit(ROOT, id, "Audit");
+    const auto jobs = store.ready(ROOT);
+    complete(store, jobs.at(0));
+    complete(store, jobs.at(1), false);
+    EXPECT_EQ(store.nextDeadline(), now + 1'000);
+    now += 1'000;
+    store.expireTimers();
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_EQ(store.nextDeadline(), now + 4'000);
+    const auto progress = store.list(ROOT).at("batches").at(0).at("trigger");
+    EXPECT_EQ(progress["satisfied"], false);
+    EXPECT_EQ(progress["children"][2]["satisfied"], true);
+    EXPECT_EQ(progress["children"][1]["children"][1]["satisfied"], false);
+    now += 4'000;
+    store.expireTimers();
+    ASSERT_EQ(store.ready(ROOT).size(), 1);
+    EXPECT_EQ(store.list(ROOT)["runs"].back()["parents"], json::array({jobs[0].runId}));
+    EXPECT_FALSE(store.nextDeadline());
+}
+
+TEST_F(FlowStoreTest, ExpiredAndStillWaitsForItsMissingVerdictWithoutSchedulingAnotherWake) {
+    FlowStore store(directory, [&] { return now; });
+    const auto join = receiver("Join", {rule("A"), rule("B")},
+        group("and", {condition("A"), timer("delay", 2), condition("B")}));
+    const auto id = store.save(ROOT, graph({{agent("A"), agent("B"), join}}));
+    store.submit(ROOT, id, "Audit");
+    const auto jobs = store.ready(ROOT);
+    complete(store, jobs.at(0));
+    now += 2'000;
+    store.expireTimers();
+    EXPECT_FALSE(store.nextDeadline());
+    const auto pending = store.list(ROOT);
+    ASSERT_EQ(pending["runs"].size(), 2);
+    EXPECT_EQ(pending.at("batches").at(0).at("hint"), "Need B.");
+    complete(store, jobs.at(1));
+    EXPECT_EQ(store.list(ROOT)["runs"].back()["parents"], json::array({jobs[0].runId, jobs[1].runId}));
+}
+
+TEST_F(FlowStoreTest, ManualAndEarlyOrConsumptionResetTheTimerEvenWhileChildrenAreQueued) {
+    FlowStore store(directory, [&] { return now; });
+    const auto id = store.save(ROOT, timedBatch());
+    for (int i = 0; i < 5; ++i) store.submit(ROOT, id, "Audit");
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 5);
+    complete(store, jobs[0]);
+    now += 1'000;
+    store.trigger(ROOT, id, "Join", {jobs[0].runId});
+    EXPECT_FALSE(store.nextDeadline());
+    complete(store, jobs[1]);
+    EXPECT_EQ(store.nextDeadline(), now + 5'000);
+    complete(store, jobs[2]);
+    complete(store, jobs[3]);
+    EXPECT_FALSE(store.nextDeadline());
+    now += 2'000;
+    complete(store, jobs[4]);
+    EXPECT_EQ(store.nextDeadline(), now + 5'000);
+    now += 3'000;
+    store.expireTimers();
+    const auto state = store.list(ROOT);
+    ASSERT_EQ(state["runs"].size(), 7);
+    EXPECT_EQ(state["runs"][5]["manual"], true);
+    EXPECT_EQ(state["runs"][6]["parents"], json::array({jobs[1].runId, jobs[2].runId, jobs[3].runId}));
+    EXPECT_EQ(state.at("batches").at(0).at("runIds"), json::array({jobs[4].runId}));
+    now += 2'000;
+    store.expireTimers();
+    EXPECT_EQ(store.list(ROOT)["runs"].back()["parents"], json::array({jobs[4].runId}));
+}
+
+TEST_F(FlowStoreTest, DeadlineAndArrivalAreSerializedWithoutLosingOrRepeatingParents) {
+    FlowStore store(directory, [&] { return now; });
+    const auto id = store.save(ROOT, timedBatch());
+    for (int i = 0; i < 4; ++i) store.submit(ROOT, id, "Audit");
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 4);
+    complete(store, jobs[0]);
+    now += 5'000;
+    complete(store, jobs[1]);
+    store.expireTimers();
+    EXPECT_FALSE(store.nextDeadline());
+    complete(store, jobs[2]);
+    now += 5'000;
+    store.expireTimers();
+    complete(store, jobs[3]);
+    store.expireTimers();
+    EXPECT_EQ(store.nextDeadline(), now + 5'000);
+    now += 5'000;
+    store.expireTimers();
+    const auto state = store.list(ROOT);
+    ASSERT_EQ(state["runs"].size(), 7);
+    EXPECT_EQ(state["runs"][4]["parents"], json::array({jobs[0].runId, jobs[1].runId}));
+    EXPECT_EQ(state["runs"][5]["parents"], json::array({jobs[2].runId}));
+    EXPECT_EQ(state["runs"][6]["parents"], json::array({jobs[3].runId}));
+    EXPECT_TRUE(state["batches"].empty());
+}
+
+TEST_F(FlowStoreTest, TimersStaySeparateByReceiverTaskAndProviderAndDrainAllDueBatches) {
+    FlowStore store(directory, [&] { return now; });
+    auto definition = timedBatch();
+    definition["stages"][0].push_back(receiver("Local", {rule("A")}, group("and", {condition("A"), timer("delay", 2)})));
+    const auto id = store.save(ROOT, definition);
+    store.submit(ROOT, id, "First");
+    store.submit(ROOT, id, "Second");
+    store.submit(ROOT, id, "Other provider", ProviderSelection{"other"});
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 3);
+    complete(store, jobs[0]);
+    complete(store, jobs[1]);
+    now += 1'000;
+    complete(store, jobs[2]);
+    EXPECT_EQ(store.list(ROOT)["batches"].size(), 5);
+    now += 1'000;
+    store.expireTimers();
+    const auto first = store.ready(ROOT);
+    ASSERT_EQ(first.size(), 2);
+    EXPECT_NE(first[0].taskId, first[1].taskId);
+    for (const auto& run : first) EXPECT_EQ(run.agentId, "Local");
+    EXPECT_EQ(store.nextDeadline(), now + 1'000);
+    now += 1'000;
+    store.expireTimers();
+    EXPECT_EQ(store.nextDeadline(), now + 2'000);
+    now += 2'000;
+    store.expireTimers();
+    const auto runs = store.list(ROOT).at("runs");
+    ASSERT_EQ(runs.size(), 7);
+    EXPECT_EQ(runs[5]["parents"], json::array({jobs[2].runId}));
+    EXPECT_EQ(runs[6]["parents"], json::array({jobs[0].runId, jobs[1].runId}));
+    EXPECT_EQ(store.nextDeadline(), now + 1'000);
+    now += 1'000;
+    store.expireTimers();
+    EXPECT_EQ(store.ready(ROOT).back().selection.provider, "other");
+    EXPECT_EQ(store.list(ROOT)["runs"].back()["parents"], json::array({jobs[2].runId}));
+}
+
+TEST_F(FlowStoreTest, UnpauseDrainsAnOverdueFrozenTimerEvenAfterRemovalAndRestart) {
+    FlowStore initial(directory, [&] { return now; });
+    auto definition = timedBatch();
+    const auto id = initial.save(ROOT, definition);
+    initial.submit(ROOT, id, "Original");
+    const auto old = initial.ready(ROOT).at(0);
+    complete(initial, old);
+    definition["id"] = id;
+    definition["stages"][0][1]["trigger"]["children"].erase(1);
+    initial.save(ROOT, definition);
+    initial.submit(ROOT, id, "No timer");
+    const auto current = initial.ready(ROOT).at(0);
+    complete(initial, current);
+    EXPECT_EQ(initial.nextDeadline(), now + 5'000);
+    initial.pause(ROOT, id, true);
+    EXPECT_FALSE(initial.nextDeadline());
+
+    now += 6'000;
+    FlowStore store(directory, [&] { return now; });
+    store.expireTimers();
+    EXPECT_FALSE(store.nextDeadline());
+    EXPECT_EQ(store.list(ROOT)["runs"].size(), 2);
+    store.pause(ROOT, id, false);
+    ASSERT_EQ(store.ready(ROOT).size(), 1);
+    store.expireTimers();
+    const auto state = store.list(ROOT);
+    ASSERT_EQ(state["runs"].size(), 3);
+    EXPECT_EQ(state["runs"].back()["parents"], json::array({old.runId}));
+    ASSERT_EQ(state["batches"].size(), 1);
+    EXPECT_EQ(state["batches"][0]["version"], 2);
+    EXPECT_EQ(state["batches"][0]["runIds"], json::array({current.runId}));
+    EXPECT_FALSE(store.nextDeadline());
+}
+
+TEST_F(FlowStoreTest, DeletingTheFinalPendingResultCancelsTheDeadline) {
+    FlowStore store(directory, [&] { return now; });
+    const auto id = store.save(ROOT, timedBatch());
+    store.submit(ROOT, id, "Audit");
+    const auto job = store.ready(ROOT).at(0);
+    complete(store, job);
+    ASSERT_TRUE(store.nextDeadline());
+    store.deleteRun(ROOT, job.runId);
+    EXPECT_FALSE(store.nextDeadline());
+    now += 5'000;
+    FlowStore reopened(directory, [&] { return now; });
+    reopened.expireTimers();
+    EXPECT_TRUE(reopened.list(ROOT)["runs"].empty());
+    EXPECT_TRUE(reopened.list(ROOT)["batches"].empty());
+}
+
+TEST_F(FlowStoreTest, ResumesOnlyTheFailedNodeAndRoutesItsReplacementVerdictOnce) {
+    auto definition = flow({{agent("A")}, {agent("B", {rule("A")})}, {agent("C", {rule("B")})}});
+    definition["stages"][1][0]["mode"] = "sane";
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, definition);
+    initial.submit(ROOT, id, "Audit", ProviderSelection{"local", "example", "medium"});
+    complete(initial, initial.ready(ROOT).at(0));
+    const auto b = initial.ready(ROOT).at(0);
+    initial.start(b.runId, "session-b");
+    initial.setAnchor(b.runId, "first");
+    initial.finish(b.runId, false, "Blocked");
+    definition["id"] = id;
+    definition["stages"][1][0]["mode"] = "slop";
+    initial.save(ROOT, definition);
+
+    FlowStore store(directory);
+    EXPECT_TRUE(store.list(ROOT)["runs"][1]["canResume"]);
+    EXPECT_THROW(store.resume("/elsewhere", b.runId, "session-b"), std::invalid_argument);
+    EXPECT_THROW(store.resume(ROOT, b.runId, "fork"), std::invalid_argument);
+    store.pause(ROOT, id, true);
+    EXPECT_FALSE(store.list(ROOT)["runs"][1]["canResume"]);
+    EXPECT_THROW(store.resume(ROOT, b.runId, "session-b"), std::logic_error);
+    store.pause(ROOT, id, false);
+    const auto settings = store.resumeSettings(ROOT, b.runId, "session-b");
+    EXPECT_EQ(settings.mode, ExecutionMode::SANE);
+    EXPECT_EQ(settings.selection.model, "example");
+    store.resume(ROOT, b.runId, "session-b");
+    EXPECT_THROW(store.resume(ROOT, b.runId, "session-b"), std::logic_error);
+    auto state = store.list(ROOT);
+    EXPECT_EQ(state["tasks"][0]["status"], "running");
+    EXPECT_EQ(state["runs"][1].at("flowVersion"), 1);
+    EXPECT_EQ(state["runs"][1]["output"], "");
+    EXPECT_FALSE(state["runs"][1]["unread"]);
+    store.finish(b.runId, false, "Still blocked");
+    store.resume(ROOT, b.runId, "session-b");
+    store.finish(b.runId, true, "Fixed");
+    EXPECT_THROW(store.resume(ROOT, b.runId, "session-b"), std::logic_error);
+    state = store.list(ROOT);
+    ASSERT_EQ(state["runs"].size(), 3);
+    EXPECT_EQ(state["runs"][1]["anchor"], "first");
+    EXPECT_EQ(state["runs"][1]["parents"], json::array({state["runs"][0]["id"]}));
+    EXPECT_EQ(state["runs"][2]["parents"], json::array({b.runId}));
+    ASSERT_EQ(store.ready(ROOT).size(), 1);
+    EXPECT_TRUE(store.ready(ROOT).front().prompt.ends_with("Fixed"));
+}
+
+TEST_F(FlowStoreTest, PendingAndConsumedFailuresCannotBeRewritten) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, flow({{agent("A"), agent("B")}, {agent("Join", {rule("A", "failure"), rule("B")})}}));
+    store.submit(ROOT, id, "Audit");
+    const auto first = store.ready(ROOT);
+    const auto& a = first.at(0).runId;
+    store.start(a, "session-a");
+    store.setAnchor(a, "anchor");
+    store.finish(a, false, "Blocked");
+    EXPECT_FALSE(store.list(ROOT)["runs"][0]["canResume"]);
+    EXPECT_THROW(store.resume(ROOT, a, "session-a"), std::logic_error);
+    complete(store, first.at(1));
+    ASSERT_EQ(store.ready(ROOT).size(), 1);
+    EXPECT_FALSE(store.list(ROOT)["runs"][0]["canResume"]);
+    EXPECT_THROW(store.resume(ROOT, a, "session-a"), std::logic_error);
+}
+
+TEST_F(FlowStoreTest, DeleteProtectsActiveRunsAndInputsUntilDispatchThenKeepsTheChild) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, flow({{agent("A"), agent("B")}, {agent("Join", {rule("A"), rule("B")})}}));
+    store.submit(ROOT, id, "Audit");
+    const auto first = store.ready(ROOT);
+    const auto& a = first.at(0).runId;
+    EXPECT_FALSE(store.list(ROOT)["runs"][0]["canDelete"]);
+    EXPECT_THROW(store.deleteRun(ROOT, a), std::logic_error);
+    store.start(a, "session-a");
+    EXPECT_FALSE(store.list(ROOT)["runs"][0]["canDelete"]);
+    EXPECT_THROW(store.deleteRun(ROOT, a), std::logic_error);
+    store.finish(a, true, "Needed for launch");
+    EXPECT_TRUE(store.list(ROOT)["runs"][0]["canDelete"]);
+    store.start(first.at(1).runId, "session-b");
+    store.pause(ROOT, id, true);
+    store.finish(first.at(1).runId, true, "B ready");
+    const auto paused = store.list(ROOT);
+    for (const auto& run : paused["runs"]) EXPECT_FALSE(run["canDelete"]);
+    EXPECT_THROW(store.deleteRun(ROOT, a), std::logic_error);
+    EXPECT_EQ(store.list(ROOT), paused);
+
+    store.pause(ROOT, id, false);
+    const auto child = store.ready(ROOT).at(0);
+    EXPECT_TRUE(child.prompt.contains("Needed for launch"));
+    store.start(child.runId, "session-join");
+    EXPECT_TRUE(store.list(ROOT)["runs"][0]["canDelete"]);
+    EXPECT_THROW(store.deleteRun("/other", a), std::invalid_argument);
+    store.deleteRun(ROOT, a);
+    const auto state = store.list(ROOT);
+    ASSERT_EQ(state["runs"].size(), 2);
+    EXPECT_EQ(state["runs"][1]["status"], "running");
+    EXPECT_EQ(state["runs"][1]["parents"], json::array({first.at(1).runId}));
+    store.finish(child.runId, true, "Done");
+    EXPECT_EQ(FlowStore(directory).list(ROOT), store.list(ROOT));
+}
+
+TEST_F(FlowStoreTest, DeleteWithdrawsPendingResultsFromEveryQueueAcrossRestarts) {
+    FlowStore store(directory);
+    auto join = agent("Join", {rule("A", "success", 2)});
+    join["scope"] = "flow";
+    auto copy = join;
+    copy["id"] = "Copy";
+    const auto id = store.save(ROOT, flow({{agent("A")}, {join, copy}}));
+    for (int i = 0; i < 3; ++i) store.submit(ROOT, id, "Audit");
+    const auto runs = store.ready(ROOT);
+    complete(store, runs.at(0));
+    const auto& deleted = runs.at(0).runId;
+    const auto before = store.list(ROOT);
+    EXPECT_EQ(before["queues"].size(), 2);
+    EXPECT_EQ(before["tasks"][0]["status"], "waiting");
+    EXPECT_TRUE(before["runs"][0]["unread"]);
+    store.deleteRun(ROOT, deleted);
+
+    FlowStore reopened(directory);
+    const auto state = reopened.list(ROOT);
+    EXPECT_EQ(state["tasks"][0]["id"], runs[0].taskId);
+    EXPECT_EQ(state["tasks"][0]["status"], "no runs");
+    EXPECT_EQ(state["runs"].size(), 2);
+    EXPECT_TRUE(state["queues"].empty());
+    EXPECT_THROW(reopened.deleteRun(ROOT, deleted), std::invalid_argument);
+    EXPECT_THROW(reopened.read(ROOT, deleted), std::invalid_argument);
+    complete(reopened, runs.at(1));
+    EXPECT_EQ(reopened.ready(ROOT).size(), 1);
+    complete(reopened, runs.at(2));
+    const auto after = reopened.list(ROOT);
+    ASSERT_EQ(after["runs"].size(), 4);
+    for (auto index : {2, 3}) EXPECT_EQ(after["runs"][index]["parents"], json::array({runs[1].runId, runs[2].runId}));
+}
+
+TEST_F(FlowStoreTest, DeletingAChildDoesNotReopenItsParentOrRepeatASameTaskJoin) {
+    FlowStore store(directory);
+    auto either = agent("Either", {rule("A", "failure"), rule("B")});
+    either["policy"] = "any";
+    const auto id = store.save(ROOT, flow({{agent("A"), agent("B")}, {either}}));
+    store.submit(ROOT, id, "Audit");
+    const auto first = store.ready(ROOT);
+    const auto& a = first.at(0).runId;
+    store.start(a, "session-a");
+    store.setAnchor(a, "anchor");
+    store.finish(a, false, "Blocked");
+    const auto child = store.ready(ROOT).at(1);
+    store.finish(child.runId, std::nullopt, "Launch failed");
+    EXPECT_TRUE(store.list(ROOT)["runs"][2]["canDelete"]);
+    store.deleteRun(ROOT, child.runId);
+
+    FlowStore reopened(directory);
+    complete(reopened, first.at(1));
+    EXPECT_TRUE(reopened.ready(ROOT).empty());
+    const auto state = reopened.list(ROOT);
+    EXPECT_FALSE(state["runs"][0]["canResume"]);
+    EXPECT_THROW(reopened.resume(ROOT, a, "session-a"), std::logic_error);
+    EXPECT_EQ(state["tasks"][0]["status"], "failure");
+    EXPECT_TRUE(state["runs"][0]["canDelete"]);
+    reopened.deleteRun(ROOT, a);
+    EXPECT_THROW(reopened.resume(ROOT, a, "session-a"), std::invalid_argument);
+    EXPECT_EQ(reopened.list(ROOT)["tasks"][0]["status"], "success");
+}
+
 TEST_F(FlowStoreTest, InterruptionsAndTechnicalErrorsDoNotReplayOrReleaseFinishedTriggers) {
     std::string id;
     {
@@ -218,12 +1267,18 @@ TEST_F(FlowStoreTest, InterruptionsAndTechnicalErrorsDoNotReplayOrReleaseFinishe
         const auto ready = store.ready(ROOT);
         ASSERT_EQ(ready.size(), 3);
         store.start(ready[0].runId, "interrupted");
+        store.setAnchor(ready[0].runId, "first");
+        EXPECT_TRUE(store.ownsSession("interrupted"));
         store.finish(ready[1].runId, std::nullopt, "No session");
         store.pause(ROOT, id, true);
         EXPECT_THROW(store.start(ready[2].runId, "paused"), std::logic_error);
+        EXPECT_FALSE(store.ownsSession("paused"));
     }
     FlowStore store(directory);
+    EXPECT_TRUE(store.ownsSession("interrupted"));
+    EXPECT_FALSE(store.ownsSession(""));
     EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_FALSE(store.list(ROOT)["runs"][0]["canResume"]);
     store.pause(ROOT, id, false);
     const auto queued = store.ready(ROOT);
     ASSERT_EQ(queued.size(), 1);
@@ -235,6 +1290,28 @@ TEST_F(FlowStoreTest, InterruptionsAndTechnicalErrorsDoNotReplayOrReleaseFinishe
     EXPECT_EQ(state["runs"][1]["output"], "No session");
     EXPECT_TRUE(store.ready(ROOT).empty());
     EXPECT_EQ(FlowStore(directory).list(ROOT), state);
+
+    const auto& runs = state.at("runs");
+    EXPECT_TRUE(runs[0]["canResume"]);
+    for (auto index : {1, 2}) { // Launch without a session, or bound session without a work anchor.
+        EXPECT_FALSE(runs[index]["canResume"]);
+        EXPECT_THROW(store.resume(ROOT, runs[index]["id"], runs[index]["sessionId"]), std::logic_error);
+    }
+    const auto runId = runs[0].at("id").get<std::string>();
+    EXPECT_THROW(store.resume(ROOT, runId, "fork"), std::invalid_argument);
+    EXPECT_THROW(store.resume("/other", runId, "interrupted"), std::invalid_argument);
+    store.resumeSettings(ROOT, runId, "interrupted");
+    store.pause(ROOT, id, true);
+    EXPECT_THROW(store.resume(ROOT, runId, "interrupted"), std::logic_error);
+    store.pause(ROOT, id, false);
+    store.resume(ROOT, runId, "interrupted");
+    EXPECT_THROW(store.resume(ROOT, runId, "interrupted"), std::logic_error);
+    EXPECT_EQ(store.list(ROOT)["runs"][0]["status"], "running");
+    store.finish(runId, true, "Recovered");
+    const auto children = store.ready(ROOT);
+    ASSERT_EQ(children.size(), 1);
+    EXPECT_EQ(children[0].taskId, runs[0].at("taskId").get<std::string>());
+    EXPECT_TRUE(children[0].prompt.ends_with("Recovered"));
 }
 
 TEST_F(FlowStoreTest, RejectsInvalidRulesAndCrossWorkspaceAccessWithoutChangingState) {

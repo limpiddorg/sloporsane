@@ -18,7 +18,8 @@ internal interface MobileStorage {
     fun saveToken(endpoint: String, token: String?)
 }
 
-internal data class ReplyTarget(val endpoint: String, val session: String)
+internal data class ReplyTarget(val endpoint: String, val session: String, val flows: Boolean = false)
+internal const val FlowPushBatchSize = 32
 
 internal interface ReplyPush {
     fun profileAdded() {}
@@ -26,6 +27,7 @@ internal interface ReplyPush {
     fun watched(reference: String, turn: String) {}
     fun observe(target: ReplyTarget, title: String, visible: Boolean) {}
     fun prepare(target: ReplyTarget): Record?
+    fun prepareFlows(endpoint: String): Record? = null
     fun bind(reference: String, target: ReplyTarget)
     fun disable(endpoint: String)
 }
@@ -184,6 +186,8 @@ internal data class MobileState(
     val catalogRevision: Long = 0,
     val catalogUpdate: Record? = null,
     val agentFlows: Boolean = false,
+    val flowTriggers: Boolean = false,
+    val flowTimers: Boolean = false,
     val flowState: FlowState = FlowState(),
     val flowOperation: String = "",
     val flowError: String? = null,
@@ -242,8 +246,18 @@ internal data class MobileState(
     val pending get() = queueEdit?.replacement ?: queued
     val sendingChange get() = queueEdit != null || !retractable?.undoId.isNullOrEmpty()
     val needsSwitchConfirmation get() = busy && (!draft.blank || queueEdit?.addition != null || unconfirmed != null)
-    val canQueue get() = canCompose && info.flag("message_queue") && turnRequestId.isNotBlank() &&
-        work in setOf(Work.RUNNING, Work.SENDING, Work.PREPARING) && !sendingChange && !uncertainSend
+    val resumableFlowRun get() = flowRun?.takeIf {
+        it.canResume && (it.status == "failure" || it.status == "error") && !archive && !busy &&
+            question.isEmpty() && permission.isEmpty() && !answering
+    }
+    val flowQueueActive get() = flowRun?.status == "running" && work == Work.RUNNING &&
+        info.flag("flow_message_queue") && question.isEmpty() && permission.isEmpty() && !answering
+    val canQueue get() = when {
+        sendingChange || uncertainSend -> false
+        flowRun != null -> flowQueueActive && sessionReady && !restoring
+        else -> canCompose && info.flag("message_queue") && turnRequestId.isNotBlank() &&
+            work in setOf(Work.RUNNING, Work.SENDING, Work.PREPARING)
+    }
     val compacting get() = automaticCompaction || work == Work.COMPACT
     val sessionReady get() = connected && !historyBusy && unavailableSession.isEmpty()
     val codexRemainingPercent: Int? get() {

@@ -31,6 +31,7 @@
       last = now; sea!.render(elapsed, intensity); schedule();
     }
     function refresh() {
+      if (!canvas) return; // A queued observer callback can outlive the canvas.
       if (visible && !document.hidden && needsResize) {
         if (sea!.resize(canvas.clientWidth, canvas.clientHeight)) sea!.render(elapsed, intensity);
         needsResize = false;

@@ -455,6 +455,14 @@ async def check_screens(page, url, artifacts):
     await page.set_viewport_size({'width': 1440, 'height': 540})
     await review_spacing()
     box = await page.locator('.review-dock').bounding_box()
+    # Let the tab restore its reading positions before scrolling either pane.
+    panes = page.locator('.split-code')
+    await expect(panes).to_have_count(2)
+    overflow = await panes.evaluate_all('''async panes => {
+        await new Promise(requestAnimationFrame);
+        return panes.map(pane => pane.scrollHeight - pane.clientHeight);
+    }''')
+    assert min(overflow) > 0, overflow
     await page.locator('pre[aria-label="Before"]').evaluate('node => node.scrollTop = node.scrollHeight')
     await page.wait_for_function("(() => { const [a, b] = document.querySelectorAll('.split-code'); return a.scrollTop > 0 && a.scrollTop === b.scrollTop; })()")
     last_line = await page.locator('pre[aria-label="After"] .split-code-line').last.bounding_box()

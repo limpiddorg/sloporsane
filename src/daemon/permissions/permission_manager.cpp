@@ -40,6 +40,7 @@ void PermissionManager::configure(const std::filesystem::path& root, ExecutionMo
         callDirectories.clear();
         shellCommands.clear();
         mcpTools.clear();
+        flowInputs.clear();
         manualActions.clear();
         editsApproved = false;
         verifier = {};
@@ -75,6 +76,7 @@ void PermissionManager::setImplementationPhase(ImplementationPhase phase) {
     callDirectories.clear();
     shellCommands.clear();
     mcpTools.clear();
+    flowInputs.clear();
     editsApproved = false;
     ++policyVersion;
     changed.notify_all();
@@ -88,6 +90,7 @@ void PermissionManager::setPermissionMode(PermissionMode mode, Verifier check, i
         callDirectories.clear();
         shellCommands.clear();
         mcpTools.clear();
+        flowInputs.clear();
         editsApproved = false;
     }
     permissionMode = mode;
@@ -100,7 +103,7 @@ void PermissionManager::setPermissionMode(PermissionMode mode, Verifier check, i
 bool PermissionManager::forbidden(const ToolPermissionRequest& request) const {
     const bool readOnly = implementationPhase == ImplementationPhase::REVIEW ||
         (currentMode == ExecutionMode::SANE && implementationPhase != ImplementationPhase::EXECUTION);
-    return readOnly && (editTool(request.toolName) || request.permission == "edit" ||
+    return readOnly && (editTool(request.toolName) || request.permission == "edit" || request.permission == "flow" ||
         request.toolName == "desktop" || request.permission == "desktop" ||
         ((request.permission == "worktree" || request.permission == "workspace") && !request.readOnly && implementationPhase == ImplementationPhase::REVIEW) ||
         (request.permission == "mcp" && !request.readOnly) ||
@@ -124,6 +127,7 @@ bool PermissionManager::approved(const ToolPermissionRequest& request) const {
         return std::any_of(directories.begin(), directories.end(), [&](const auto& root) { return contains(root, path); });
     }
     if (request.permission == "edit") return editsApproved;
+    if (request.permission == "flow") return request.always.size() == 1 && flowInputs.contains(request.always.front());
     if (request.permission == "mcp")
         return !request.always.empty() && std::all_of(request.always.begin(), request.always.end(),
             [&](const auto& binding) { return mcpTools.contains(binding); });
@@ -137,6 +141,7 @@ void PermissionManager::remember(const ToolPermissionRequest& request) {
     if (request.permission == "external_directory")
         directories.push_back(std::filesystem::weakly_canonical(request.metadata.at("parentDir").get<std::string>()));
     else if (request.permission == "edit") editsApproved = true;
+    else if (request.permission == "flow" && request.always.size() == 1) flowInputs.insert(request.always.front());
     else if (request.permission == "bash") shellCommands.insert(request.always.begin(), request.always.end());
     else if (request.permission == "mcp") mcpTools.insert(request.always.begin(), request.always.end());
 }
@@ -161,7 +166,7 @@ PermissionAnswer PermissionManager::ask(const ToolPermissionRequest& request, co
         request.permission == "grep" || request.permission == "webfetch" ||
         (request.permission == "bash" && request.readOnly)) return {};
     if (request.permission != "edit" && request.permission != "bash" && request.permission != "external_directory" &&
-        request.permission != "mcp" && request.permission != "desktop")
+        request.permission != "mcp" && request.permission != "flow" && request.permission != "desktop")
         throw std::runtime_error("Unknown permission: " + request.permission);
     if (request.permission == "external_directory") {
         const auto path = std::filesystem::weakly_canonical(request.metadata.at("parentDir").get<std::string>());

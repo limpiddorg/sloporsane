@@ -18,10 +18,11 @@
   import { renderMarkdown, textContent } from './markdown';
   import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
   import type { Mode } from './protocol';
-  import type { FlowRun } from './flows/types';
+  import { runNumberLabel, type FlowRun } from './flows/types';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings, flowWork }: {
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings, flowWork, onresume }: {
     flowWork?: { run: FlowRun; inputs: FlowRun[]; request: string };
+    onresume?: () => void;
     child?: boolean;
     onread?: (turn: string, id: string) => void;
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
@@ -34,8 +35,8 @@
     turnActions?: boolean; turnActionsEnabled?: boolean; onundo?: (id: string) => void; onfork?: (id: string) => void;
     retract?: { messageId: string; seconds: number; disabled: boolean; run: () => void };
   } = $props();
-  function isFlowResult(record: RecordMessage, run: FlowRun) {
-    if (record.role !== 'assistant' || !['success', 'failure'].includes(run.status)) return false;
+  function matchesLegacyResult(record: RecordMessage, run: FlowRun) {
+    if (record.metadata?.flow_success !== undefined || !['success', 'failure'].includes(run.status)) return false;
     try {
       const result = JSON.parse(textContent(record));
       return result?.success === (run.status === 'success') && result.output === run.output;
@@ -72,7 +73,10 @@
     let headed = false;
     let activeId = '';
     let turnId = '', group = 0;
+    let lastActivity: RecordMessage | undefined;
     let adjacent: ActivitySource[] | undefined;
+    let reply: RecordMessage | undefined;
+    const verdicts = new Map<RecordMessage, { success: boolean; output: string }>();
     const rows = activityRows(records, bundleActivities).flatMap(row => {
       const { record } = row;
       const history = record.role === 'activity';
@@ -87,6 +91,7 @@
         info.objective_plan_turns?.some((turn: Payload) => turn.message_id === record.id);
       if (boundary) adjacent = undefined;
       if (activity && adjacent) { adjacent.push(source); return []; }
+      if (activity && !record.compaction && record.role !== 'system') lastActivity = record;
       const sources = [source];
       if (activity && !boundary) adjacent = sources;
       if (!activity && record.model_call) adjacent = undefined;
@@ -103,6 +108,16 @@
       // The persisted summary replaces raw calls with a different record ID.
       // Match the same Activity by its position within the user's turn.
       if (record.role === 'user') { turnId = record.id; group = 0; }
+      // Only an attached run can continue past its anchor. Later fork turns are ordinary chat.
+      if (flowWork && (runSession || turnId === flowWork.run.anchor)) {
+        if (record.role === 'user') reply = undefined;
+        if (record.role === 'assistant' && message && !record.compaction && !record.recap) {
+          reply = record;
+          // Each resumed turn keeps its own verdict independently of the latest run state.
+          const success = record.metadata?.flow_success;
+          if (typeof success === 'boolean') verdicts.set(record, { success, output: textContent(record) });
+        }
+      }
       const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
       const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
       return [{ ...row, turnId, mode, heading, activity, message, assistant, sources, activityKey, footer }];
@@ -116,7 +131,10 @@
         turnId, mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
-    return { rows, activeId, mode, liveFooter, drawers };
+    if (flowWork && reply && matchesLegacyResult(reply, flowWork.run)) {
+      verdicts.set(reply, { success: flowWork.run.status === 'success', output: flowWork.run.output });
+    }
+    return { rows, lastActivity, activeId, mode, liveFooter, drawers, verdicts };
   });
 </script>
 
@@ -144,7 +162,7 @@
   {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${recordKey(row.record)}`)}
     {@const record = row.record}
     {@const work = flowWork && record.id === flowWork.run.anchor}
-    {@const verdict = flowWork && isFlowResult(record, flowWork.run)}
+    {@const verdict = discussion.verdicts.get(record)}
     {@const subsessions = discussion.drawers.get(row)}
     {@const active = generating && discussion.activeId === record.id}
     {@const expansion = { open: expandedActivities.has(row.activityKey), onchange: (open: boolean) => {
@@ -154,7 +172,7 @@
     {@const plan = turn && (info.objective_plans ?? []).find((item: Payload) => item.id === turn.objective_id)}
     {@const branch = plan && (info.implementation_branches ?? []).find((item: Payload) => item.objective_id === plan.id)}
     <div class="conversation-record" class:turn-start={record.role === 'user'} class:turn-has-mode={!!row.mode}
-      class:flow-turn={row.turnId === flowWork?.run.anchor} data-message-id={row.sources.length ? record.id : undefined}
+      class:flow-turn={runSession || row.turnId === flowWork?.run.anchor} data-message-id={row.sources.length ? record.id : undefined}
       data-text-part={record.textPart ?? record.legacyPart} aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
       {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant</strong></div>{/if}
       {#if record.compaction}
@@ -187,13 +205,13 @@
                 <p class="plain-message">{flowWork.request}</p>
                 {#each flowWork.inputs as input (input.id)}
                   <div class="flow-input">
-                    <strong>{input.agentName} #{input.taskId}</strong> · <span class:failure={input.status === 'failure'}>{input.status === 'success' ? 'Success' : 'Failure'}</span>
+                    <strong>{input.agentName} {runNumberLabel(input)}</strong> · <span class:failure={input.status === 'failure'}>{input.status === 'success' ? 'Success' : 'Failure'}</span>
                     <p class="plain-message">{input.output}</p>
                   </div>
                 {/each}
-              {:else if flowWork && verdict}
-                {#if !row.assistant || row.heading} · {/if}<strong class:failure={flowWork.run.status === 'failure'}>{flowWork.run.status === 'success' ? 'Success' : 'Failure'}</strong>
-                <SafeContent html={renderMarkdown(flowWork.run.output, workspace)} />
+              {:else if verdict}
+                {#if !row.assistant || row.heading} · {/if}<strong class:failure={!verdict.success}>{verdict.success ? 'Success' : 'Failure'}</strong>
+                <SafeContent html={renderMarkdown(verdict.output, workspace)} />
               {:else if record.role === 'user'}
                 {@const text = textContent(record)}
                 {@const end = invokedPrefix(text, record.metadata?.invoked_skills)}
@@ -209,7 +227,12 @@
             {/if}
           </article>
         {/if}
-        {#if row.activity}<LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt} {...expansion} />{/if}
+        {#if row.activity}
+          {#if onresume && record === discussion.lastActivity}
+            <div class="resume-run"><Button disabled={readonly} onclick={onresume}>Resume</Button></div>
+          {/if}
+          <LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt} {...expansion} />
+        {/if}
         {#if !runSession && record.model_call && !row.bundled && record.role !== 'activity'}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}
           <Disclosure class={turn.updated ? 'live-objective updated' : 'live-objective'} title={turn.updated ? 'Objective plan · updated' : 'Objective plan'}>
@@ -266,6 +289,7 @@
 </div>
 <style>
   .flow-turn.turn-has-mode { --activity-indent: calc(.95 * var(--text-conversation)); }
+  .resume-run { display: flex; justify-content: end; padding-block: var(--space-1); }
   .flow-turn :global(.mode-glyph) { width: .6em; height: .6em; vertical-align: .025em; }
   .conversation :global([data-workspace-preview]) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
   .conversation :global([data-workspace-preview] > svg) { width: var(--icon-sm); height: var(--icon-sm); vertical-align: -0.1em; margin-right: var(--space-2); stroke-width: var(--icon-stroke-width); }

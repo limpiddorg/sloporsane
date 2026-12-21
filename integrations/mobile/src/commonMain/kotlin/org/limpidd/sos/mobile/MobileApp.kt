@@ -89,15 +89,18 @@ private fun MobileContent(controller: MobileController) {
                 "Unsent messages stay with this conversation as a draft. Switching does not cancel the current turn.", "Switch", action)
         } else action()
     }
+    fun showChat() {
+        closeDrawer()
+        if (screen == Screen.FLOWS) home()
+    }
     fun openNew(temporary: Boolean = false) {
-        if (!state.connected && state.sessionId.isEmpty() && state.unavailableSession.isEmpty()) closeDrawer()
-        else switchConversation { controller.task { controller.freshSession(temporary); closeDrawer() } }
+        if (!state.connected && state.sessionId.isEmpty() && state.unavailableSession.isEmpty()) showChat()
+        else switchConversation { controller.task { controller.freshSession(temporary); showChat() } }
     }
     fun openSession(id: String) {
         val current = controller.state.value
         if (id == current.discussionId || id == current.sessionId) {
-            closeDrawer()
-            if (screen == Screen.FLOWS) home()
+            showChat()
             return
         }
         val endpoint = current.endpoint
@@ -151,7 +154,11 @@ private fun MobileContent(controller: MobileController) {
             controller.notificationTap.collect { target ->
                 if (target != null) {
                     controller.notificationTap.value = null
-                    switchConversation { closeDrawer(); home(); controller.openReply(target) }
+                    switchConversation {
+                        closeDrawer()
+                        home()
+                        controller.openReply(target) { go(Screen.FLOWS) }
+                    }
                 }
             }
         }
@@ -187,11 +194,11 @@ private fun MobileContent(controller: MobileController) {
                     }
                 },
             drawerState = drawer,
-            gesturesEnabled = screen == Screen.HOME && drawerVisible,
+            gesturesEnabled = (screen == Screen.HOME || screen == Screen.FLOWS) && drawerVisible,
             drawerContent = {
                 ModalDrawerSheet(modifier = Modifier.graphicsLayer(), drawerContainerColor = MaterialTheme.colorScheme.background, drawerShape = SosShapes.extraSmall) {
                     ConversationsDrawer(drawerVisible, drawer.isOpen, drawerState, controller,
-                        showDaemons, { showDaemons = it }, ::closeDrawer, ::openNew, { openSession(it.str("id")) }) { page -> closeDrawer(); go(page) }
+                        showDaemons, { showDaemons = it }, ::showChat, ::openNew, { openSession(it.str("id")) }) { page -> closeDrawer(); go(page) }
                 }
             },
             scrimColor = Color.Black.copy(alpha = 0.55f),
@@ -255,7 +262,7 @@ private fun MobileContent(controller: MobileController) {
                                         modeModifier = Modifier.onGloballyPositioned { modeButton = it })
                                 }
                             }
-                            Screen.FLOWS -> key(state.endpoint) { FlowsScreen(state, controller, initialFlow, ::home, ::openSession) }
+                            Screen.FLOWS -> key(state.endpoint) { FlowsScreen(state, controller, initialFlow, ::openDrawer, ::openSession) }
                             Screen.PROVIDERS -> ProvidersScreen(state, controller, ::home)
                             Screen.MODELS -> ModelsScreen(state, controller, ::home)
                             Screen.PERMISSIONS -> PoliciesScreen(state, controller, ::home)

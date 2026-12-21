@@ -129,6 +129,10 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["permission_check_version"] = 1;
     result["session_watch"] = true;
     result["agent_flows"] = true;
+    result["flow_triggers"] = true;
+    result["flow_timers"] = true;
+    result["flow_message_queue"] = true;
+    result["flow_push"] = true;
     result["session_tags"] = true;
     result["session_pins"] = true;
     result["shared_sessions"] = true;
@@ -592,6 +596,8 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
             (!request.afterRequestId.empty() && !sameTurn) || implementationExecuting ||
             request.previousQueueId != (queuedMessage ? queuedMessage->requestId : ""))
             throw std::logic_error("The pending message or execution has changed");
+        if (!flowRunId.empty() && (peer->launchWorkspace != flowWorkspace || peer->mode != session->getInfo().mode))
+            throw std::logic_error("Open the running agent in its original workspace and mode");
         const auto& id = session->getInfo().id;
         if (request.type == "message.unqueue") {
             if (!queuedMessage) throw std::logic_error("No pending message");
@@ -605,19 +611,29 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
             throw std::invalid_argument("Expected an ordinary pending message");
         // A submission already on the wire may arrive just after the terminal
         // event. Only the exact successful predecessor permits a late send.
-        if (!session->isExecuting() && (!sameTurn || !turnCompleted))
+        if (flowResult || (!session->isExecuting() && (!sameTurn || !turnCompleted)))
             throw std::logic_error("The execution has ended");
         auto next = request;
         next.sessionId = id;
-        next.messageMode = peer->mode;
-        next.queuedRoot = configurationRoot(peer);
-        // A different sender or mode needs its own permission scope. Keep the
-        // existing next-turn dispatcher rather than inheriting live grants.
-        if (session->isExecuting() && session->getInfo().discussionId.empty() &&
-                permissionOwner.lock() == peer && peer->mode == session->getInfo().mode) {
-            if (!next.images.empty()) co_await checkImageInput(true);
-            session->setPendingInput(next.text, next.images, loadSkills(next));
-        } else session->setPendingInput();
+        if (!flowRunId.empty()) {
+            // The agent owns this turn, not the connection viewing its journal.
+            if (!next.images.empty() || !next.skills.empty())
+                throw std::invalid_argument("Flow jobs accept plain text only");
+            next.flowRunId = flowRunId;
+            next.interpretCommands = false;
+            session->setPendingInput(next.text);
+        } else {
+            next.messageMode = peer->mode;
+            next.queuedRoot = configurationRoot(peer);
+            next.queuedLaunchWorkspace = peer->launchWorkspace;
+            // A different sender or mode needs its own permission scope. Keep the
+            // existing next-turn dispatcher rather than inheriting live grants.
+            if (session->isExecuting() && session->getInfo().discussionId.empty() &&
+                    permissionOwner.lock() == peer && peer->mode == session->getInfo().mode) {
+                if (!next.images.empty()) co_await checkImageInput(true);
+                session->setPendingInput(next.text, next.images, loadSkills(next));
+            } else session->setPendingInput();
+        }
         queuedMessage = std::move(next);
         registry.recordSend(attachment->family, request.remoteSource);
         json result{{"type", "message.queued"}, {"requestId", request.requestId}, {"sessionId", id}};
@@ -732,7 +748,12 @@ asio::awaitable<void> Integration::stopExecution(bool drainBtw) {
 void Integration::saveSession() { if (session) session->save(); }
 nlohmann::json Integration::listSessions(const IntegrationPeer& destination) const {
     auto result = nlohmann::json::array();
+    // A damaged flow store must not prevent access to ordinary conversations.
+    const FlowStore* flows = nullptr;
+    try { flows = &registry.flows(); }
+    catch (const std::exception& error) { std::cerr << "[sosd] Could not identify flow sessions: " << error.what() << '\n'; }
     for (const auto& info : registry.list()) {
+        if (flows && flows->ownsSession(info.id)) continue;
         nlohmann::json item = info;
         item.erase("terminalOpenings");
         for (const auto& opening : info.terminalOpenings)
@@ -925,10 +946,10 @@ asio::awaitable<void> Integration::prepareAttachment(const std::string& sessionI
     }
     if (!session || session->getInfo().id != sessionId) {
         saveSession();
-        auto selected = co_await registry.loadAsync(sessionId, std::nullopt, cancelled);
+        auto selected = co_await registry.loadAsync(sessionId, std::nullopt, cancelled, peer ? peer->launchWorkspace : permissions->root());
         detachSession();
         session = std::move(selected);
-    }
+    } else if (!preparingCancellation) co_await recoverMissingWorktree();
     if (!session->getInfo().discussionId.empty()) {
         if (!discussion || discussion->getInfo().id != session->getInfo().discussionId)
             discussion = co_await registry.loadAsync(session->getInfo().discussionId, std::nullopt, cancelled);
@@ -976,6 +997,7 @@ nlohmann::json Integration::queuedSnapshot() const {
 asio::awaitable<void> Integration::sendAttachedHistory(const IntegrationRequest& request, bool restoreLive) {
     nlohmann::json live;
     if (restoreLive) {
+        co_await recoverMissingWorktree();
         live = {{"executing", session->isExecuting()}, {"permission", pendingPermission}, {"question", pendingQuestion}};
         if (session->isExecuting()) {
             live["turnRequestId"] = turnRequestId;
@@ -1433,7 +1455,21 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (session && !session->getInfo().discussionId.empty() &&
         (request.saneRequest || (request.messageMode && *request.messageMode != ExecutionMode::SANE)))
         throw std::logic_error("Implement accepts ordinary Sane messages only");
-    if (session) selectSender(request);
+    const bool resumingFlow = !request.flowRunId.empty();
+    if (request.queuedRoot.empty()) co_await recoverMissingWorktree();
+    if (resumingFlow) {
+        if (!peer || !session || request.sessionId != session->getInfo().id || !session->getInfo().activeImplementationId.empty())
+            throw std::logic_error("Open the original flow session before resuming");
+        const auto settings = registry.flows().resumeSettings(peer->launchWorkspace.string(), request.flowRunId, request.sessionId);
+        providerConnection.restoreSelection(settings.selection);
+        // Like an initial launch, a resumed agent can receive input from other
+        // viewers. Never carry the resuming connection's temporary grants into it.
+        const auto& launch = peer->launchWorkspace;
+        permissions->configure(std::filesystem::exists(launch) ? launch : session->getInfo().configurationDirectory(), settings.mode, true);
+        permissionOwner.reset();
+        subscribe();
+        selectedMode = settings.mode;
+    } else if (session) selectSender(request);
     auto loadedSkills = loadSkills(request);
     if (!request.model.empty()) providerConnection.setModel(request.model);
     if (request.reasoning) providerConnection.setReasoning(*request.reasoning);
@@ -1483,24 +1519,40 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (closing) { consumePreparationCancellation(); co_return nullptr; }
     if (consumePreparationCancellation()) co_return cancelledReply(request, session->getInfo(), startedAt);
     permissions->setMode(mode);
+    session->setFlowTools(flowHandler(request), mode);
     if (providers) session->setSubsessionDepth(providers->subsessionSettings().depth());
     retraction.reset();
     const bool grace = request.retractable && !request.requestId.empty() && !request.saneRequest &&
         !request.implementationRequest && session->getInfo().discussionId.empty() && request.queuedRoot.empty();
     const auto deadline = grace ? std::chrono::steady_clock::now() + std::chrono::seconds(5) : std::chrono::steady_clock::time_point{};
     const auto previous = session->getInfo();
-    const auto turn = session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
-        request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING,
-        flowRunId.empty() ? registry.recoveryEpoch() : std::string{}, deadline, std::exchange(flowPrompt, {}));
+    if (resumingFlow) {
+        // Recheck after asynchronous preparation, before any worker can run.
+        if (!peer) throw std::logic_error("Flow session disconnected");
+        flowWorkspace = peer->launchWorkspace.string();
+        registry.flows().resume(flowWorkspace, request.flowRunId, request.sessionId);
+        flowRunId = request.flowRunId;
+        flowPrompt = request.text;
+    }
+    Session::SentTurn turn;
+    try {
+        turn = session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
+            request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING,
+            flowRunId.empty() ? registry.recoveryEpoch() : std::string{}, deadline, std::exchange(flowPrompt, {}));
+    } catch (const std::exception& error) {
+        if (resumingFlow) finishFlowTurn(error.what());
+        throw;
+    }
     if (grace) retraction = Retraction{request.remoteSource, deadline, previous, turn};
     if (!flowRunId.empty()) {
-        registry.flows().setAnchor(flowRunId, turn.userId);
+        if (!resumingFlow) registry.flows().setAnchor(flowRunId, turn.userId);
         registry.publishFlows();
     }
     // A queued message already reserved its window at submission, not at automatic dispatch.
     if (request.queuedRoot.empty()) registry.recordSend((discussion ? discussion : session)->getInfo().id, request.remoteSource);
     turnRequestId = request.requestId;
-    replyWatch = request.saneRequest || request.implementationRequest ? ReplyWatch{} : ReplyWatch::start(request.replyPush);
+    replyWatch = request.saneRequest || request.implementationRequest || !flowRunId.empty()
+        ? ReplyWatch{} : ReplyWatch::start(request.replyPush);
     turnCompleted = false;
     nlohmann::json accepted{{"type", created ? "session.created" : "message.accepted"},
         {"requestId", request.requestId}, {"session", session->getInfo()}};
@@ -1635,7 +1687,9 @@ asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bo
     // never observe an idle gap, even if the attached peer goes away.
     auto& next = *queuedMessage;
     std::string error;
-    if (success && !closing) {
+    if (!next.flowRunId.empty()) {
+        error = "The job ended before the pending message could be delivered.";
+    } else if (success && !closing) {
         turnCompleted = false;
         next.type = "message.send";
         prepareRequest(next);
@@ -1662,16 +1716,11 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
     try {
         std::optional<Message> outcome;
         if (!update.journaled) outcome = session->record(event);
-        if (!flowRunId.empty() && event.type == AgentEventType::PROVIDER_MESSAGE_ARRIVED) {
-            flowText.clear();
-            for (const auto& message : event.messages) if (message.role == MessageRole::ASSISTANT)
-                for (const auto& part : message.content)
-                    if (const auto* text = std::get_if<TextContent>(&part)) flowText += text->text;
-        }
         if (queuedMessage && event.type == AgentEventType::HARNESS_MESSAGE_ARRIVED &&
                 std::ranges::any_of(event.messages, [](const auto& m) { return m.role == MessageRole::USER && m.id.starts_with("steer_"); })) {
             session->acknowledgeInput();
-            if (queuedMessage->replyPush && replyWatch.subscribers.size() < 4) replyWatch.subscribe(*queuedMessage->replyPush);
+            if (flowRunId.empty() && queuedMessage->replyPush && replyWatch.subscribers.size() < 4)
+                replyWatch.subscribe(*queuedMessage->replyPush);
             queuedMessage.reset();
             co_await sendReply({{"type", "message.queue_changed"}, {"sessionId", session->getInfo().id}});
         }
@@ -1694,6 +1743,13 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         }
         reply = {{"type", eventName(event.type)}, {"sessionId", session->getInfo().id},
             {"messages", event.messages}, {"error", event.error}};
+        if (!flowRunId.empty() && event.flowResult) {
+            // The journal retains the provider envelope for replay. Chat gets just the output.
+            flowResult = event.flowResult;
+            auto& content = reply.at("messages").at(0).at("content").get_ref<nlohmann::json::array_t&>();
+            std::erase_if(content, [](const auto& part) { return part.at("type") == "text"; });
+            content.push_back({{"type", "text"}, {"text", flowResult->output}});
+        }
         if (outcome) reply["messages"].push_back(*outcome);
         for (auto& message : reply["messages"]) for (auto& part : message["content"]) {
             if (part.value("type", "") != "tool_call") continue;
@@ -1725,7 +1781,10 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         if (event.type == AgentEventType::EXECUTION_COMPLETED)
             if (auto plan = session->latestImplementationPlan()) reply["messages"].push_back(*plan);
         co_await session->finishExecution();
-        if (!flowRunId.empty()) finishFlowTurn(turnCompleted && !closing ? "" : "Agent execution interrupted");
+        if (!flowRunId.empty()) {
+            turnRequestId.clear(); // A late queue must never start a normal chat after a flow verdict.
+            finishFlowTurn(turnCompleted && !closing ? "" : "Agent execution interrupted");
+        }
         if (retracting) co_return nullptr;
         if (turnCompleted && !closing)
             for (auto& push : watch.subscribers) notifyReply(std::move(push));

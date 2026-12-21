@@ -1,6 +1,7 @@
 #include "integration.hpp"
 #include "../flows/flow_store.hpp"
 #include <asio/co_spawn.hpp>
+#include <asio/post.hpp>
 #include <iostream>
 
 FlowStore& SessionRegistry::flows() {
@@ -8,7 +9,50 @@ FlowStore& SessionRegistry::flows() {
     return *flowStore;
 }
 
+void SessionRegistry::startFlowTimers(asio::io_context& io, std::function<void()> dispatch) {
+    expiryContext = &io;
+    dispatchTimerJobs = std::move(dispatch);
+    try {
+        dispatchTimerJobs(); // Recover jobs committed just before shutdown, without replaying running jobs.
+        scheduleFlowTimer();
+    } catch (const std::exception& error) {
+        std::cerr << "[sosd] Cannot restore flow timers: " << error.what() << '\n';
+        if (flowStore) scheduleFlowTimer(true);
+    }
+}
+
+void SessionRegistry::scheduleFlowTimer(bool retry) {
+    if (!dispatchTimerJobs) return;
+    // A failed commit leaves the batch due. Retry without spinning on its past deadline.
+    auto when = std::chrono::system_clock::now() + std::chrono::seconds(5);
+    if (!retry) {
+        const auto deadline = flows().nextDeadline();
+        if (!deadline) {
+            flowTimer.reset();
+            return;
+        }
+        when = std::chrono::system_clock::time_point(std::chrono::milliseconds(*deadline));
+    }
+    if (flowTimer && flowTimer->expiry() == when) return;
+    flowTimer = std::make_shared<asio::system_timer>(*expiryContext, when);
+    flowTimer->async_wait([this, pending = std::weak_ptr(flowTimer)](const asio::error_code& error) {
+        // Even a wake already posted to the mailbox may have been superseded by a result or pause.
+        if (error || pending.expired()) return;
+        flowTimer.reset();
+        try {
+            flows().expireTimers();
+            dispatchTimerJobs();
+            publishFlows(); // A leaf may have elapsed without satisfying the entire tree.
+        } catch (const std::exception& failure) {
+            std::cerr << "[sosd] Cannot process flow timer: " << failure.what() << '\n';
+            scheduleFlowTimer(true);
+        }
+        notifyDrained();
+    });
+}
+
 void SessionRegistry::publishFlows() {
+    scheduleFlowTimer();
     ++flowsVersion;
     for (const auto& [key, context] : executions) context->notifySessionsChanged(false);
 }
@@ -23,40 +67,88 @@ nlohmann::json Integration::handleFlow(const IntegrationRequest& request) {
         flowId = store.save(workspace, request.flowDefinition);
     } else if (request.type == "flow.read") {
         store.read(workspace, request.flowRunId);
+    } else if (request.type == "flow.delete") {
+        store.deleteRun(workspace, request.flowRunId);
     } else if (request.type == "flow.submit") {
+        submitFlowTask(workspace, {flowId, {}, request.text}, providerConnection.selection());
+    } else if (request.type == "flow.trigger") {
         registry.requireWorkspaceAvailable(workspace);
-        if (providers) providers->requireAuth(providerConnection.selection().provider);
-        store.submit(workspace, flowId, request.text, providerConnection.selection());
+        store.trigger(workspace, flowId, request.flowAgentId, request.flowRunIds, [&](const std::string& provider) {
+            if (providers) providers->requireAuth(provider);
+        });
         dispatchFlows(workspace);
     } else if (request.type == "flow.pause") {
         store.pause(workspace, flowId, request.flowPaused);
         if (!request.flowPaused) dispatchFlows(workspace);
-    } else if (request.type != "flow.list") {
+    } else if (request.type == "flow.list") {
+        if (peer->isRemote() && request.flowPush) registry.flowPushes.subscribe(workspace, *request.flowPush);
+    } else {
         throw std::invalid_argument("Unknown flow request");
     }
-    if (request.type != "flow.list") registry.publishFlows();
+    if (request.type != "flow.list" && request.type != "flow.submit") registry.publishFlows();
     return {{"type", "flow.state"}, {"requestId", request.requestId}, {"flowId", flowId},
         {"flowRevision", registry.flowRevision()}, {"state", store.list(workspace)}};
 }
 
+std::string Integration::submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection) {
+    registry.requireWorkspaceAvailable(workspace);
+    if (providers) providers->requireAuth(selection.provider);
+    auto id = registry.flows().submit(workspace, task.flowId, task.request, selection, task.inputId);
+    dispatchFlows(workspace);
+    registry.publishFlows();
+    return id;
+}
+
+Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request) {
+    // Neither the current viewer nor a workspace switch may retarget an accepted turn.
+    const auto sender = request.remoteSource.lock();
+    const auto launch = request.queuedLaunchWorkspace.empty() && sender ? sender->launchWorkspace : request.queuedLaunchWorkspace;
+    if (launch.empty()) return {};
+    return [executor = io.get_executor(), owner = weak_from_this(), workspace = launch.string(), selection = providerConnection.selection()]
+        (std::optional<Agent::FlowTask> task, const std::function<void()>& check) {
+        // The worker waits for the daemon's decision, including a committed task ID on cancellation.
+        std::packaged_task<nlohmann::json()> action([owner, workspace, selection, task = std::move(task), check]() -> nlohmann::json {
+            auto self = owner.lock();
+            if (!self || self->closing) throw core::Cancelled();
+            if (check) check();
+            if (!task) return self->registry.flows().catalog(workspace);
+            const auto id = self->submitFlowTask(workspace, *task, selection);
+            return {{"taskId", id}, {"flowId", task->flowId}, {"inputId", task->inputId}};
+        });
+        auto result = action.get_future();
+        asio::post(executor, std::move(action));
+        return result.get();
+    };
+}
+
 void Integration::dispatchFlows(const std::string& workspace) {
+    dispatchJobs(registry.flows().ready(workspace));
+}
+
+void Integration::dispatchTimerJobs() {
+    dispatchJobs(registry.flows().readyTimerJobs());
+}
+
+void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
     auto& store = registry.flows();
-    for (auto& launch : store.ready(workspace)) {
+    for (auto& launch : jobs) {
+        const auto& workspace = launch.workspace;
         try {
             // Use the ordinary detached mailbox, journal and permission checks. Each agent
             // gets a fresh permission manager, even when it consumes the same result.
             auto target = std::make_shared<Integration>(io, std::unique_ptr<MessageChannel>{}, registry,
-                titleGenerator, reasoningEffortsLoader, IntegrationHealthSettings{}, providers, summaryProvider, btwProvider, mcps);
+                titleGenerator, reasoningEffortsLoader, IntegrationHealthSettings{}, providers, summaryProvider, btwProvider, mcps,
+                std::filesystem::path{}, notifyReply);
             target->permissions->configure(workspace, launch.mode, true);
             target->providerConnection.restoreSelection(launch.selection);
             IntegrationRequest request;
             request.workspace = workspace;
             auto info = target->makeSessionInfo(request);
-            info.title = launch.agentName + " · #" + launch.taskId;
+            info.title = launch.agentName + " · #" + std::to_string(launch.runNumber);
             target->session = registry.create(std::move(info), launch.instructions);
             target->flowRunId = launch.runId;
             target->flowWorkspace = workspace;
-            target->flowText = std::move(launch.request);
+            target->flowRequest = std::move(launch.request);
             target->flowPrompt = std::move(launch.prompt);
             store.start(launch.runId, target->session->getInfo().id);
             registry.retainExecution(target);
@@ -65,7 +157,7 @@ void Integration::dispatchFlows(const std::string& workspace) {
                 target->close();
             });
         } catch (const std::exception& error) {
-            store.finish(launch.runId, std::nullopt, error.what());
+            recordFlowResult(workspace, launch.runId, std::nullopt, error.what());
         }
     }
 }
@@ -74,7 +166,7 @@ asio::awaitable<void> Integration::launchFlowTurn() {
     IntegrationRequest request;
     request.type = "message.send";
     request.requestId = "flow_" + flowRunId;
-    request.text = std::exchange(flowText, {});
+    request.text = std::exchange(flowRequest, {});
     request.model.clear();
     request.queuedRoot = flowWorkspace;
     request.interpretCommands = false;
@@ -87,21 +179,27 @@ asio::awaitable<void> Integration::launchFlowTurn() {
     }
 }
 
+void Integration::recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict,
+                                   const std::string& output) {
+    if (!registry.flows().finish(runId, verdict, output)) return;
+    for (auto& push : registry.flowPushes.take(workspace)) notifyReply(std::move(push));
+}
+
 void Integration::finishFlowTurn(std::string error) {
     const auto runId = std::exchange(flowRunId, {});
     std::optional<bool> verdict;
     if (error.empty()) {
-        const auto result = nlohmann::json::parse(flowText, nullptr, false);
-        if (result.contains("success") && result.at("success").is_boolean() && result.contains("output") &&
-                result.at("output").is_string() && result.at("output").get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
-            verdict = result.at("success").get<bool>();
-            error = result.at("output").get<std::string>();
+        if (flowResult) {
+            verdict = flowResult->success;
+            error = std::move(flowResult->output);
         } else error = "The agent did not return a boolean success and a non-empty output.";
     }
-    flowText.clear();
+    flowResult.reset();
     try {
-        registry.flows().finish(runId, verdict, error);
-        if (!closing) dispatchFlows(flowWorkspace);
+        recordFlowResult(flowWorkspace, runId, verdict, error);
+        // A synchronous launch error creates no children. Its siblings may still be
+        // in the dispatch loop, so don't try to launch them a second time.
+        if (!closing && verdict.has_value()) dispatchFlows(flowWorkspace);
         registry.publishFlows();
     } catch (const std::exception& failure) {
         std::cerr << "[sosd] Could not record flow result: " << failure.what() << '\n';

@@ -2,42 +2,56 @@
   import Icon from '../ui/Icon.svelte';
   import IconMenu from '../ui/IconMenu.svelte';
   import Button from '../Button.svelte';
-  import LoadingBuoy from '../ui/LoadingBuoy.svelte';
-  import type { FlowRun } from './types';
+  import FlowSignals from './FlowSignals.svelte';
+  import { isUnreadResult, runNumberLabel, type FlowRun } from './types';
 
   let { run, inputs, outputs, disabled, onOpen, onBack, onFork }: {
     run: FlowRun; inputs: FlowRun[]; outputs: FlowRun[]; disabled: boolean;
     onOpen: (run: FlowRun) => void; onBack: () => void; onFork?: () => void;
   } = $props();
   function items(runs: FlowRun[], group: string, icon: 'chevronLeft' | 'chevronRight') {
-    return runs.map(item => ({ group, icon, disabled: !item.sessionId, onselect: () => onOpen(item),
-      label: `${item.agentName} #${item.taskId} · ${item.status}` }));
+    return runs.map(item => {
+      const name = `${item.agentName} ${runNumberLabel(item)}${item.manual ? ' · Manual' : ''}`;
+      const label = `${name} · ${item.status}${isUnreadResult(item) ? ' · Unread' : ''}`;
+      return { item, group, icon, disabled: !item.sessionId, onselect: () => onOpen(item), name, label };
+    });
   }
   const links = $derived([...items(inputs, 'Triggered by', 'chevronLeft'), ...items(outputs, 'Triggered', 'chevronRight')]);
 </script>
 
 <header class="run-heading">
   <button class="icon-control" aria-label="Back to flow" title="Back to flow" onclick={onBack}><Icon name="chevronLeft" /></button>
-  <h1 class="session-title">{run.agentName} <span class="secondary">#{run.taskId}</span></h1>
-  {#if run.status === 'running'}<LoadingBuoy />{/if}
+  <FlowSignals {run} />
+  <h1 class="session-title"><span class="agent-name">{run.agentName}</span> <span class="secondary">{runNumberLabel(run)}{run.manual ? ' · Manual' : ''}</span></h1>
   <div class="actions">
     <IconMenu label="Triggers" class="triggers" items={links} disabled={disabled || !links.length} align="end">
+      {#snippet itemContent(index)}
+        {@const link = links[index]}
+        <span class="trigger-job" title={link.label}><FlowSignals run={link.item} /><span class="agent-name">{link.name}</span></span>
+      {/snippet}
       Triggers <Icon name="chevronDown" size="sm" />
     </IconMenu>
     <Button variant="ghost" disabled={disabled || !onFork} aria-label="Fork to chat" title="Fork to chat" onclick={onFork}>
-      <Icon name="branch" /><span>Fork to chat</span>
+      <Icon name="branch" /><span class="fork-label">Fork to chat</span>
     </Button>
   </div>
 </header>
 
 <style>
-  .run-heading, .actions { display: flex; align-items: center; gap: var(--space-2); }
+  .run-heading, .actions, .trigger-job { display: flex; align-items: center; gap: var(--space-2); }
   .run-heading { flex: none; padding: var(--space-4) 6rem var(--space-3) var(--panel-padding); }
+  .session-title { display: flex; gap: var(--space-1); min-width: 0; }
+  .agent-name { flex: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .session-title .secondary { flex: none; }
   .actions { margin-left: auto; flex: none; }
   .actions :global(.triggers) { width: auto; font-size: var(--text-control); padding-inline: var(--control-padding-x); gap: var(--space-2); }
   @container workspace (max-width: 650px) {
     .run-heading { padding: var(--space-2); gap: var(--space-1); }
-    .actions span { display: none; }
+    .fork-label { display: none; }
     .session-title { font-size: var(--text-body); }
+  }
+  @container workspace (max-width: 460px) {
+    .run-heading { flex-wrap: wrap; }
+    .session-title { flex: 1 1 55%; }
   }
 </style>

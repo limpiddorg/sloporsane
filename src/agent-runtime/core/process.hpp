@@ -9,6 +9,7 @@
 #include <chrono>
 #include <string_view>
 #include <optional>
+#include <spawn.h>
 
 namespace core {
 struct ProcessResult {
@@ -29,6 +30,9 @@ struct ProcessOptions {
     std::map<std::string, std::string> environmentOverrides;
     std::function<void(std::chrono::steady_clock::time_point)> onStarted;
 };
+
+// Call after redirecting stdin, stdout and stderr. No other descriptors cross exec.
+void configureStdioOnlySpawn(posix_spawn_file_actions_t& actions, posix_spawnattr_t& attributes);
 
 // Executes an argv directly, without a shell. A false onLine result stops the process.
 ProcessResult runProcess(const std::filesystem::path& executable, const std::vector<std::string>& arguments,

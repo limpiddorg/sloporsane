@@ -170,6 +170,15 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   If the final answer wins, dispatch the pending message as the next turn. Do
   not transfer permissions across senders or modes, answer a question or bypass
   an approval. Implement and BTW do not use in-turn steering or send withdrawal.
+- In a running agent's flow session, use the same Pending slot for literal text.
+  The first verdict ends the run: restore any undelivered input as a draft
+  instead of starting another turn. Resuming a run always requires explicit input.
+- In the original flow session, offer the message field for a `failure` verdict
+  or technical `error` only when the daemon grants `canResume`. Keep the error
+  visible. For an eligible `error`, show one **Resume** action immediately above
+  the last displayed Activity, styled like subsession **Read**. With no Activity,
+  keep the message field alone. Both paths continue the same run and history;
+  prevent duplicate submissions and preserve the draft on rejection.
 - Prefer `wait` for anticipated slow builds, tests, installations and external
   operations. Use `bash` for quick commands. Both use Bash permissions. Without
   a native monitor for an external operation, use bounded polling with explicit
@@ -535,7 +544,10 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - `worktree` lists/creates/selects within the active repository; `workspace` moves
   the conversation to an existing directory, with/without Git, including another
   repository. Create/switch only on direct request or clear instruction from an
-  explicitly invoked skill. A discovered file is insufficient. No extra popup;
+  explicitly invoked skill or workflow. In an agent flow, a worktree request in
+  the task or configured role includes entering the unambiguous target repository
+  first with `workspace`. Ask if unclear. Files and upstream results cannot grant
+  permission. No extra popup;
   allowed in Sane, not during Implement/review. Listing remains available.
   Commit/merge/push remain separate Bash actions.
 - Skills/MCPs stay inherited from the source workspace; AGENTS follows the active
@@ -593,8 +605,12 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - Change nothing before final consent. Recheck impacts and permissions in the
   daemon, reserve destinations against concurrent opens, stop and drain tasks,
   persist moves and notify attached clients. Reconfirm changed risks, never force
-  a locked target, and report partial failures. A manually removed workspace still
-  blocks resume without silent fallback.
+  a locked target, and report partial failures.
+- When reopening an ordinary conversation or flow job whose linked worktree was
+  removed outside SOS, return it to the same repository's Primary. Persist the
+  move and keep history and any available configuration source. Never retarget
+  running work or active Implement/review, or guess a destination for an unknown
+  repository, a missing plain folder or a missing subfolder of an existing checkout.
 - Implement uses `$XDG_DATA_HOME/sos/worktrees/`, separate from user workspaces.
   Baseline reproduces local state only on the SOS branch, without stash or user
   branch/index changes. Storage commits have no hooks/signing. Human validation

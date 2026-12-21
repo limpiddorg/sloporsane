@@ -1,8 +1,12 @@
 package org.limpidd.sos.mobile
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 internal data class FlowRule(
     val agentId: String = "", val event: String = "success", val count: Int = 1,
@@ -19,27 +23,45 @@ internal data class FlowAgent(
     val onFailure: String = "Explain the blocker and what is needed next.",
     val notify: Boolean = false, val notifySuccess: Boolean = false, val notifyFailure: Boolean = false,
     val scope: String = "task", val policy: String = "all", val minimum: Int = 1, val rules: List<FlowRule> = emptyList(),
+    val input: Boolean = false,
+    val trigger: TriggerGroup? = null,
 ) {
-    fun payload() = obj("id" to id, "name" to name, "icon" to icon, "color" to color, "mode" to mode, "instructions" to instructions,
+    val outputs get() = if (input) listOf("input") else listOf("success", "failure")
+    val verdictRules get() = rules.filterNot { it.event == "input" }
+    fun payload() = obj("id" to id, "name" to name, "icon" to icon, "color" to color, "input" to input, "mode" to mode, "instructions" to instructions,
         "criterion" to criterion, "onSuccess" to onSuccess, "onFailure" to onFailure, "notify" to notify,
         "notifySuccess" to notifySuccess, "notifyFailure" to notifyFailure, "scope" to scope, "policy" to policy,
-        "minimum" to minimum, "rules" to rules.map { it.payload() })
+        "minimum" to minimum, "rules" to rules.map { it.payload() }).let { fields ->
+            if (trigger == null) fields else Record(fields + ("trigger" to trigger.payload()))
+        }
 }
 
 internal data class Flow(
     val id: String = "", val name: String = "", val stages: List<List<FlowAgent>> = emptyList(), val paused: Boolean = false,
+    val graph: Boolean = false, val version: Long? = null,
 ) {
-    fun payload() = obj("id" to id, "name" to name, "paused" to paused,
+    fun payload() = obj("id" to id, "name" to name, "paused" to paused, "graph" to graph,
         "stages" to stages.map { stage -> stage.map { it.payload() } })
 }
 
 internal data class FlowRun(
     val id: String = "", val flowId: String = "", val taskId: String = "", val agentId: String = "",
     val agentName: String = "", val sessionId: String = "", val anchor: String = "", val parents: List<String> = emptyList(),
-    val status: String = "", val output: String = "", val unread: Boolean = false,
-)
+    val status: String = "", val output: String = "", val unread: Boolean = false, val canResume: Boolean = false,
+    val canDelete: Boolean = false,
+    val runNumber: Long? = null, val flowVersion: Long? = null,
+    val manual: Boolean = false,
+) {
+    val numberLabel get() = "#${runNumber ?: taskId}" + flowVersion?.let { " · Flow v$it" }.orEmpty() +
+        if (manual) " · Manual" else ""
+    val label get() = "$agentName $numberLabel"
+    val unreadResult get() = unread && (status == "success" || status == "failure" || status == "error")
+    val canOpenOrRead get() = sessionId.isNotBlank() || unreadResult
+}
 
-internal data class FlowTask(val id: String = "", val flowId: String = "", val request: String = "", val status: String = "")
+internal data class FlowTask(val id: String = "", val flowId: String = "", val request: String = "", val status: String = "") {
+    val statusLabel get() = if (status == "no runs") "No jobs" else status.replaceFirstChar { it.uppercase() }
+}
 
 internal data class FlowQueue(
     val flowId: String = "", val agentId: String = "", val sourceId: String = "", val runIds: List<String> = emptyList(),
@@ -48,6 +70,7 @@ internal data class FlowQueue(
 internal data class FlowState(
     val flows: List<Flow> = emptyList(), val tasks: List<FlowTask> = emptyList(),
     val runs: List<FlowRun> = emptyList(), val queues: List<FlowQueue> = emptyList(),
+    val batches: List<FlowBatch> = emptyList(),
 )
 
 private fun Record.flowAgent() = FlowAgent(
@@ -56,18 +79,30 @@ private fun Record.flowAgent() = FlowAgent(
     str("instructions"), str("criterion"), str("onSuccess"), str("onFailure"),
     flag("notify"), flag("notifySuccess"), flag("notifyFailure"), str("scope"), str("policy"), int("minimum") ?: 1,
     items("rules").map { FlowRule(it.str("agentId"), it.str("event"), it.int("count") ?: 1, it.str("match"), it.flag("required")) },
+    input = flag("input"),
+    trigger = get("trigger")?.jsonObject?.triggerGroup(),
 )
 
-internal fun Record.flowState(): FlowState {
-    fun rows(key: String) = requireNotNull(get(key) as? JsonArray) { "Missing flow $key." }.map { it.jsonObject }
+private fun Record.flowVersion(key: String) =
+    (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it > 0 }
+
+internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow()): FlowState {
+    fun rows(key: String, label: String = key) = requireNotNull(get(key) as? JsonArray) { "Missing flow $label." }.map { it.jsonObject }
     return FlowState(
         flows = rows("flows").map { flow ->
             val stages = flow.getValue("stages").jsonArray.map { stage -> stage.jsonArray.map { it.jsonObject.flowAgent() } }
-            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("paused"))
+            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("paused"), flow.flag("graph"), flow.flowVersion("version"))
         },
         tasks = rows("tasks").map { FlowTask(it.str("id"), it.str("flowId"), it.str("request"), it.str("status")) },
-        runs = rows("runs").map { FlowRun(it.str("id"), it.str("flowId"), it.str("taskId"), it.str("agentId"), it.str("agentName"),
-            it.str("sessionId"), it.str("anchor"), it.words("parents"), it.str("status"), it.str("output"), it.flag("unread")) },
+        runs = rows("runs", "jobs").map { FlowRun(it.str("id"), it.str("flowId"), it.str("taskId"), it.str("agentId"), it.str("agentName"),
+            it.str("sessionId"), it.str("anchor"), it.words("parents"), it.str("status"), it.str("output"), it.flag("unread"),
+            it["canResume"] == JsonPrimitive(true), it.flag("canDelete"), it.long("runNumber")?.takeIf { number -> number > 0 },
+            it.flowVersion("flowVersion"), it.flag("manual")) },
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
+        batches = if ("batches" !in this) emptyList() else rows("batches").map {
+            FlowBatch(it.str("flowId"), it.str("agentId"), it.str("agentName"), requireNotNull(it.long("version")),
+                it.str("provider"), it.str("taskId"), it.words("runIds"), it.obj("trigger").triggerGroup(received),
+                it.str("hint"), it.flag("canTrigger"))
+        },
     )
 }

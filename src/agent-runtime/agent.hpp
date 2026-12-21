@@ -27,11 +27,15 @@ public:
     void enableProjectContext(const std::filesystem::path& workspace, const std::filesystem::path& configuration = {});
     using WorkspaceHandler = std::function<nlohmann::json(const nlohmann::json&, const std::function<void()>&)>;
     void setWorkspaceHandler(WorkspaceHandler handler);
+    struct FlowTask { std::string flowId, inputId, request; };
+    using FlowHandler = std::function<nlohmann::json(std::optional<FlowTask>, const std::function<void()>&)>;
+    void setFlowTools(FlowHandler handler, bool canSubmit);
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     std::vector<Message> getMessages() const;
     bool hasImages() const;
     void replaceConversation(Conversation replacement);
-    std::shared_future<void> run(std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now());
+    std::shared_future<void> run(std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(),
+        bool flowTurn = false);
     bool isRunning() const;
     void setEventHandler(AgentEventHandler handler);
     void setContextPreparation(ContextPreparation prepare);

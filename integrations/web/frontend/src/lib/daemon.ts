@@ -277,7 +277,7 @@ export class DaemonConnection {
     const navigation = type === 'session.undo' || type === 'session.redo';
     if (navigation && (state.navigating || state.running || state.restoring || !state.session))
       return Promise.reject(new Error('Undo/redo requires an idle, attached conversation.'));
-    const sending = type === 'message.send';
+    const sending = type === 'message.send' || type === 'flow.resume';
     if ((sending || review || ['message.queue', 'btw.send', 'implementation.auto_plan'].includes(type)) && performance.now() < state.sendDeadline)
       return Promise.reject(new Error('Another integration just sent a message. Wait for the countdown.'));
     if (sending && state.outgoing) return Promise.reject(new Error('Wait for the current message to be accepted.'));
@@ -595,7 +595,7 @@ export class DaemonConnection {
       }
       this.settle(event);
     } else if (type === 'flow.state') {
-      this.state.flows = event.state;
+      this.state.flows = { ...event.state, receivedAt: performance.now() };
       this.state.flowRevision = event.flowRevision;
     } else if (type === 'session.listed' || type === 'sessions.changed') {
       if (event.flowRevision !== undefined && event.flowRevision !== this.state.flowRevision && this.state.info.agent_flows)

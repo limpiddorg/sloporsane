@@ -21,6 +21,7 @@
 #include <functional>
 #include <future>
 #include <map>
+struct FlowLaunch;
 struct IntegrationRequest {
     std::string type;
     std::string requestId;
@@ -36,6 +37,7 @@ struct IntegrationRequest {
     std::string afterRequestId;
     std::string replyWatchId;
     std::optional<ReplyPush> replyPush;
+    std::optional<FlowPush> flowPush;
     bool interpretCommands = true;
     bool retractable = false;
     bool saneRequest = false;
@@ -81,7 +83,8 @@ struct IntegrationRequest {
     std::string sizeScan;
     walkthrough::Request walkthrough;
     std::string explanationTurn;
-    std::string flowId, flowRunId;
+    std::string flowId, flowRunId, flowAgentId;
+    std::vector<std::string> flowRunIds;
     bool flowPaused = false;
     nlohmann::json flowDefinition;
     std::vector<Image> images;
@@ -109,6 +112,7 @@ struct IntegrationRequest {
     std::size_t remoteQueueCharge = 0;
     std::weak_ptr<IntegrationPeer> remoteSource;
     std::filesystem::path queuedRoot; // Captured by the daemon, never from client JSON.
+    std::filesystem::path queuedLaunchWorkspace;
     bool preparedAtIngress = false;
 };
 void from_json(const nlohmann::json& json, IntegrationRequest& request);
@@ -136,6 +140,7 @@ public:
     std::string workingSessionFamily() const;
     std::string waitingFor() const;
     void notifySessionsChanged(bool catalogChanged);
+    void dispatchTimerJobs();
 
 private:
     struct Disconnected {};
@@ -174,6 +179,7 @@ private:
     asio::awaitable<nlohmann::json> removeWorktrees(std::filesystem::path primary, nlohmann::json targets);
     asio::awaitable<void> collectImpact(nlohmann::json& plan, const std::vector<std::string>& paths) const;
     asio::awaitable<nlohmann::json> handleWorkspace(const WorkspaceRequest& request);
+    asio::awaitable<void> recoverMissingWorktree();
     asio::awaitable<nlohmann::json> workspaceFile(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> autoPlan(const IntegrationRequest& request);
     asio::awaitable<void> finishAutoPlan(const AgentEvent& event);
@@ -285,10 +291,15 @@ private:
     asio::awaitable<nlohmann::json> recapSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleWalkthrough(const IntegrationRequest& request);
     nlohmann::json handleFlow(const IntegrationRequest& request);
+    Agent::FlowHandler flowHandler(const IntegrationRequest& request);
+    std::string submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
     void dispatchFlows(const std::string& workspace);
+    void dispatchJobs(std::vector<FlowLaunch> jobs);
+    void recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict, const std::string& output);
     asio::awaitable<void> launchFlowTurn();
     void finishFlowTurn(std::string error);
-    std::string flowRunId, flowWorkspace, flowText, flowPrompt;
+    std::string flowRunId, flowWorkspace, flowRequest, flowPrompt;
+    std::optional<FlowResult> flowResult;
     asio::awaitable<nlohmann::json> explainChanges(const IntegrationRequest& request);
     asio::awaitable<std::optional<CompactionResult>> generateCompaction(const SessionInfo& info, const std::string& requestId);
     SessionInfo makeSessionInfo(const IntegrationRequest& request);

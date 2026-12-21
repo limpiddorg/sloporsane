@@ -118,6 +118,21 @@ TEST_F(PermissionTest, BashAlwaysKeepsCommandScopesAndDoesNotApproveEdits) {
     EXPECT_THROW(withoutPrompt(edit()), std::runtime_error);
 }
 
+TEST_F(PermissionTest, FlowApprovalCoversOnlyOneInputAndNeverBypassesSane) {
+    ToolPermissionRequest request{"flow", {"Build"}, {"flow-1/input-a"}, {}, "task", "submit_flow_task"};
+    auto waiting = std::async(std::launch::async, [&] { return policy->ask(request, [] {}); });
+    policy->reply(nextRequest().id, PermissionDecision::ALWAYS);
+    EXPECT_EQ(waiting.get().decision, PermissionDecision::ALWAYS);
+    EXPECT_EQ(withoutPrompt(request).decision, PermissionDecision::ALWAYS);
+    request.always = {"flow-1/input-b"};
+    EXPECT_THROW(withoutPrompt(request), std::runtime_error);
+    request.always = {"flow-1/input-a"};
+    policy->setMode(ExecutionMode::SANE);
+    EXPECT_THROW(withoutPrompt(request), std::runtime_error);
+    policy->setPermissionMode(PermissionMode::DANGER);
+    EXPECT_THROW(withoutPrompt(request), std::runtime_error);
+}
+
 TEST_F(PermissionTest, WorktreeHasNoExtraApprovalInSaneButReviewRejectsSwitches) {
     ToolPermissionRequest request{"worktree", {}, {}, {}, "worktree-call", "worktree"};
     EXPECT_EQ(withoutPrompt(request).decision, PermissionDecision::ALLOW);
