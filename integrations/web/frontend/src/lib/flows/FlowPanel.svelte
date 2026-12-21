@@ -353,8 +353,8 @@
   .heading span:first-child { padding-left: var(--space-3); }
   .row :global(.run), .row :global(.task) { padding: var(--space-2) var(--space-3); justify-content: flex-start; text-align: left; font-size: var(--text-body); line-height: var(--leading-body); min-width: 0; }
   .summary { min-width: 0; display: grid; gap: var(--space-1); margin-right: auto; }
-  .related { flex-wrap: wrap; gap: var(--space-2); }
-  .related :global(button) { font-weight: var(--font-weight-regular); padding-inline: var(--space-3); }
+  .related { overflow-x: auto; gap: var(--space-2); }
+  .related :global(button) { flex: none; font-weight: var(--font-weight-regular); padding-inline: var(--space-3); }
   .relation { display: none; }
   .queue { background: var(--color-surface); padding: var(--panel-padding); border-radius: var(--radius-sm); margin-block: var(--space-5); }
   .queue-title, .batch-actions { flex-wrap: wrap; justify-content: space-between; margin-bottom: var(--space-3); overflow-wrap: anywhere; }

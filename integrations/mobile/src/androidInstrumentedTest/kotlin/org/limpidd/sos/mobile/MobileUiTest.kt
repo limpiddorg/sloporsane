@@ -563,6 +563,31 @@ class MobileUiTest {
     }
 
     @Test
+    fun inputTasksEllipsizeLongRequestsAndKeepJobsInOneScrollableRow() {
+        val flow = Flow("f", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build"))))
+        val task = FlowTask("1", "f", "Check the release ".repeat(20) + "\nReport any errors.", "success")
+        val runs = (1L..12L).map { number ->
+            FlowRun("r$number", "f", "1", "a", "Build\nApp", "s$number", status = "success", runNumber = number)
+        }
+        val state = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow), listOf(task), runs))
+        var opened = ""
+        val activity = compose.activity
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent { SosTheme { FlowsScreen(state, controller, flow.id, {}) { opened = it } } }
+        }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("#1 ${task.request}", useUnmergedTree = true).performScrollTo()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(1, layouts.single().lineCount)
+        assertTrue(layouts.single().isLineEllipsized(0))
+        compose.onNodeWithText("Build App #1")
+            .assert(hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange)))
+            .performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals("s1", opened) }
+    }
+
+    @Test
     fun agentJobFlagsKeepTheExactResultAndStayStillWithReducedMotion() {
         val flow = Flow("f", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build"))))
         val run = FlowRun("r", "f", "1", "a", "Build", "s1", status = "running")
