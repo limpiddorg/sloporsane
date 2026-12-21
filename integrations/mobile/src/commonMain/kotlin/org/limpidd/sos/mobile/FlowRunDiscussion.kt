@@ -81,9 +81,9 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
         IconButton(onClick = { onFlow(run.flowId) }, modifier = Modifier.semantics { contentDescription = "Back to flow" }) {
             ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
         }
-        Text(run.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+        JobSignal(run)
+        Text(run.label, Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (run.status == "running") LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(24.dp))
         Box {
             var expanded by remember(run.id) { mutableStateOf(false) }
             TextButton(onClick = { expanded = true }, enabled = enabled && (discussion.inputs.isNotEmpty() || discussion.outputs.isNotEmpty())) {
@@ -95,7 +95,8 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
                     if (links.isEmpty()) continue
                     Muted(label, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     for (link in links) DropdownMenuItem(
-                        text = { Text("${link.label} · ${link.status}") },
+                        leadingIcon = { JobSignal(link) },
+                        text = { Text(link.label) },
                         enabled = enabled && link.sessionId.isNotBlank(),
                         onClick = { expanded = false; onOpen(link) },
                     )

@@ -49,8 +49,11 @@ to toggle a connection. One output can feed several agents. Each task starts
 each agent directly connected to any input once. Keep at least one such link.
 Older flows show an input connected to their original starting agents. A loop
 starts a fresh job each time it matches, without a limit. **Pause flow** holds
-new launches. The gray buoy and running count on each agent stay visible
-independently of the selected node and notification settings.
+new launches. Each active agent shows a gray buoy regardless of the selected
+node or notification settings. Enable **Running** to show it on the flow and
+in the drawer too. A yellow anchor beside it stays until the last unread result
+in that scope is read. Each finished job keeps its green success flag or red
+torn flag for a failure or error, even after its anchor clears.
 
 With `flow_triggers`, connect an agent's verdict output, then open the receiving
 node's **When to trigger** settings. Each connected agent contributes one
@@ -70,7 +73,7 @@ choose **Save flow**.
 
 Opening or switching flows selects the first **Input**. **Jobs** shows the flow's
 tasks with their associated jobs. Tap an agent to see only its jobs and waiting
-results in consumption order. The total and running counts refer to tasks on an
+results in consumption order. The **Jobs** total refers to tasks on an
 input and jobs on an agent. Tap any input to return to the tasks and use **Add task**.
 Saving a flow or adding a task returns to the first input, even when paused.
 The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the

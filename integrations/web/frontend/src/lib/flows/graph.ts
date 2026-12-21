@@ -210,11 +210,11 @@ export function layout(agents: Agent[], width: number) {
   const available = vertical ? (width - 56 - (rows - 1) * spacing) / rows
     : (width - 84 - (columns.length - 1) * gap) / columns.length;
   const cardWidth = vertical ? Math.max(140, Math.min(196, available)) : Math.max(174, Math.min(204, available));
-  const cardHeight = vertical ? 92 : 132;
+  const cardHeight = vertical ? 104 : 132;
   // Use flow-relative coordinates so both orientations share the same routing.
   const length = vertical ? cardHeight : cardWidth, size = vertical ? cardWidth : cardHeight;
   const span = rows * (size + spacing) - spacing;
-  const start = vertical ? 30 : 42, side = vertical ? 24 : 28;
+  const start = vertical ? 30 : 42, side = vertical ? Math.max(2, Math.min(24, (width - span) / 2)) : 28;
   const nodes = columns.flatMap((column, i) => column.map((agent, j) => {
     const x = start + i * (length + gap);
     const y = side + (rows - column.length) * (size + spacing) / 2 + j * (size + spacing);
