@@ -392,9 +392,35 @@ internal class MobileController(
     fun submitFlow(flowId: String, request: String, onSubmitted: () -> Unit = {}) =
         flowRequest("flow.submit", "flowId" to flowId, "request" to request.trim()) { onSubmitted() }
     fun readFlow(runId: String) = flowRequest("flow.read", "runId" to runId)
-    fun deleteFlowRun(runId: String) {
-        if (s.flowBusy || s.flowState.runs.none { it.id == runId && it.canDelete }) return
-        flowRequest("flow.delete", "runId" to runId)
+    fun clearFlowNotifications(flowId: String, agent: FlowAgent) {
+        if (s.flowBusy || agent.input) return
+        // Each read returns a fresh snapshot. Don't include jobs that finish after the tap.
+        val ids = s.flowState.runs.asReversed().mapNotNull {
+            if (it.flowId == flowId && it.agentId == agent.id && it.unreadResult) it.id else null
+        }
+        if (ids.isEmpty()) return
+        flowOperation("flow.read") { source ->
+            for (id in ids) {
+                if (s.flowState.runs.none { it.id == id && it.unreadResult }) continue
+                if (requestFlowState(source, "flow.read", "runId" to id) == null) break
+            }
+        }
+    }
+
+    fun deleteFlowRun(runId: String) = deleteFlowRuns(setOf(runId))
+
+    fun deleteFlowRuns(runIds: Set<String>, onDeleted: () -> Unit = {}) {
+        if (s.flowBusy || runIds.isEmpty()) return
+        fun eligible(id: String) = s.flowState.runs.any { it.id == id && it.canDelete }
+        if (!runIds.all(::eligible)) return
+        flowOperation("flow.delete") { source ->
+            // Each reply replaces the dashboard, including eligibility for the next job.
+            for (id in runIds) {
+                check(eligible(id)) { "The selected jobs changed. Review the remaining selection." }
+                requestFlowState(source, "flow.delete", "runId" to id) ?: return@flowOperation
+            }
+            onDeleted()
+        }
     }
 
     fun queueFlow(run: FlowRun) {
@@ -418,32 +444,22 @@ internal class MobileController(
         }
     }
 
-    private fun flowRequest(kind: String, vararg fields: Pair<String, Any?>, onSuccess: (String) -> Unit = {}) {
+    private fun flowRequest(kind: String, vararg fields: Pair<String, Any?>, onSuccess: (String) -> Unit = {}) =
+        flowOperation(kind, waitIfBusy = kind == "flow.read") { source ->
+            requestFlowState(source, kind, *fields)?.let(onSuccess)
+        }
+
+    private fun flowOperation(kind: String, waitIfBusy: Boolean = false, perform: suspend (WireConnection) -> Unit) {
         val source = connection ?: return
         if (!s.agentFlows) return
         task {
             // Opening an unread result may coincide with a background refresh. Never queue a second submission.
-            if (kind == "flow.read" && s.flowBusy) state.first { !it.flowBusy }
+            if (waitIfBusy && s.flowBusy) state.first { !it.flowBusy }
             if (source !== connection || s.flowBusy) return@task
             watchedFlowRevision = -1L
             update { it.copy(flowOperation = kind, flowError = null) }
-            val transfer = FlowTransfer()
             try {
-                val push = if (kind == "flow.list") flowPush() else null
-                val reply = if (push == null) ask(kind, *fields, flow = transfer)
-                    else ask(kind, "flowPush" to push, flow = transfer)
-                val revision = requireNotNull(reply.long("flowRevision")) { "Missing flow revision." }
-                val snapshot = transfer.finish(reply)
-                if (source !== connection) return@task
-                if (push != null) {
-                    flowPushRevision = revision
-                    flowPushRenewal = TimeSource.Monotonic.markNow() + 12.hours
-                }
-                if (revision >= flowRevision) {
-                    flowRevision = revision
-                    update { it.copy(flowState = snapshot) }
-                    onSuccess(reply.str("flowId"))
-                }
+                perform(source)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (source === connection) update { it.copy(flowError = e.message ?: "Could not load flows.") }
@@ -454,6 +470,25 @@ internal class MobileController(
                 }
             }
         }
+    }
+
+    private suspend fun requestFlowState(source: WireConnection, kind: String, vararg fields: Pair<String, Any?>): String? {
+        if (source !== connection) return null
+        val transfer = FlowTransfer()
+        val push = if (kind == "flow.list") flowPush() else null
+        val reply = if (push == null) ask(kind, *fields, flow = transfer)
+            else ask(kind, "flowPush" to push, flow = transfer)
+        val revision = requireNotNull(reply.long("flowRevision")) { "Missing flow revision." }
+        val snapshot = transfer.finish(reply)
+        if (source !== connection) return null
+        if (push != null) {
+            flowPushRevision = revision
+            flowPushRenewal = TimeSource.Monotonic.markNow() + 12.hours
+        }
+        if (revision < flowRevision) return null
+        flowRevision = revision
+        update { it.copy(flowState = snapshot) }
+        return reply.str("flowId")
     }
 
     fun cancelConnect() {

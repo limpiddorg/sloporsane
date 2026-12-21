@@ -53,8 +53,8 @@
 .session-refresh { position: absolute; top: 0; align-self: center; padding: var(--space-2) var(--space-3); background: var(--color-surface); border-radius: var(--radius-sm); font-size: var(--text-description); pointer-events: none; z-index: 1; }
 .sidebar-sessions nav { padding: 0; min-height: var(--menu-item-height); overflow-x: hidden; }
 .sidebar-sessions .pinned-sessions { flex: 0 1 auto; max-height: 33%; }
-.flow-heading { display: flex; align-items: center; justify-content: space-between; }
-.flow-heading .recents-heading { display: flex; align-items: center; }
+.flow-heading { display: flex; align-items: center; padding-top: var(--space-5); }
+.flow-heading .recents-heading { display: flex; align-items: center; justify-content: space-between; flex: 1; padding-block: var(--space-2); }
 .flow-input { margin-top: var(--space-3); padding-top: var(--space-3); border-top: var(--border-width) solid var(--border-default); overflow-wrap: anywhere; }
 .conversation-message .failure { color: var(--color-error); }
 .recent-session { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--menu-item-height); padding: var(--space-2) var(--control-padding-x); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-primary); font-size: var(--text-control); text-align: left; white-space: nowrap; }

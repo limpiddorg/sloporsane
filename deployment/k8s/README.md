@@ -165,6 +165,27 @@ terminal still works. Stop the VM, wait for the VMI to disappear, start the VM
 and verify the marker remains. Start SOS and verify a remote connection with a fresh
 integration key and rejection on a new connection after revocation propagates.
 
+### Agent desktops
+
+New guests install Xvnc and XFCE without a display manager. The worker image
+delivers `sos-desktop-mcp` and `sos-desktop.sh` alongside `sosd`. No graphical
+session, MCP connection or VNC port starts at login. For an **existing** Ubuntu
+24.04 guest, install the runtime once before starting the updated daemon:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends tigervnc-standalone-server xauth dbus-x11 \
+  xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-terminal fonts-dejavu-core \
+  libxcb-xtest0 libxkbcommon0 libpng16-16t64
+```
+
+With a vision-capable model in Slop, ask the agent to start its desktop, inspect
+the screen, test a GUI application, then stop the desktop. The terminal starts in
+the current workspace. Install any application under test separately. The desktop
+shares the VM user's home, files, network and privileges; it is **not a sandbox**.
+Keep secrets off screen: captures go to the model and session history. No live
+viewer or human input is exposed. See [desktop MCP lifecycle](../../docs/mcp.md#agent-desktop).
+
 ## Release publishing
 
 A `vX.Y.Z` Git tag publishes the images

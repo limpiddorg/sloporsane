@@ -20,10 +20,18 @@ std::string bindingId(const std::string& server, const std::string& identity, co
 }
 
 ToolAdapter::ToolAdapter(std::shared_ptr<Manager> manager, const ServerStatus& server, ToolDefinition definition)
-    : manager(std::move(manager)), serverName(server.server.name), identity(server.identity),
-      local(std::holds_alternative<Local>(server.server.connection)), definition(std::move(definition)) {
-    if (!this->manager) throw std::invalid_argument("Missing MCP manager");
-    id = bindingId(serverName, identity, this->definition);
+    : ToolAdapter(server.server.name, server.identity, std::move(definition),
+        [manager, name = server.server.name, identity = server.identity](const auto& tool, const auto& args, auto cancelled) {
+            return manager->call(name, identity, tool, args, cancelled);
+        }) {
+    if (!manager) throw std::invalid_argument("Missing MCP manager");
+    local = std::holds_alternative<Local>(server.server.connection);
+}
+
+ToolAdapter::ToolAdapter(std::string server, std::string identity, ToolDefinition definition, Invoke invoke)
+    : call(std::move(invoke)), serverName(std::move(server)), identity(std::move(identity)),
+      id(bindingId(serverName, this->identity, definition)), local(true), definition(std::move(definition)) {
+    if (!call) throw std::invalid_argument("Missing MCP call handler");
 }
 
 ::ToolDefinition ToolAdapter::getDefinition() const {
@@ -47,10 +55,8 @@ ToolResult ToolAdapter::execute(const Json& arguments, const ToolContext& contex
     core::checkCancellation(cancelled);
     ToolResult result;
     const auto invoke = [&] {
-        // Manager rechecks the binding after permission approval; a changed
-        // workspace config or revoked trust must not redirect an approved call.
-        result = renderToolResult(manager->call(serverName, identity, definition, arguments, cancelled),
-            context.worktree / ".sos/tool-output");
+        // The owner rechecks this exact binding after permission approval.
+        result = renderToolResult(call(definition, arguments, cancelled), context.worktree / ".sos/tool-output");
     };
     if (local) fs_tools::mutate(context, {}, invoke);
     else invoke();

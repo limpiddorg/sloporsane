@@ -37,7 +37,12 @@ def ssh_identity():
                      'libxml2', 'python3-venv', 'ripgrep', 'docker.io', 'docker-compose-v2'],
         'runcmd': ['set -e', ['install', '-d', '-o', 'sos', '-g', 'sos', '/data/workspace'],
                    ['usermod', '-aG', 'docker', 'sos'], ['systemctl', 'enable', '--now', 'docker'],
-                   ['docker', 'compose', 'version'], ['touch', '/var/lib/sos-guest-ready']],
+                   ['docker', 'compose', 'version'],
+                   # No display manager or graphical login at boot. Agents start private sessions on demand.
+                   ['env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', 'install', '-y', '--no-install-recommends',
+                    'tigervnc-standalone-server', 'xauth', 'dbus-x11', 'xfce4-session', 'xfwm4', 'xfce4-panel',
+                    'xfdesktop4', 'xfce4-terminal', 'fonts-dejavu-core', 'libxcb-xtest0', 'libxkbcommon0', 'libpng16-16t64'],
+                   ['touch', '/var/lib/sos-guest-ready']],
     }
     return {'userdata': '#cloud-config\n' + json.dumps(config), 'identity': client,
             'known_hosts': 'sos-guest ' + host_public + '\n'}
