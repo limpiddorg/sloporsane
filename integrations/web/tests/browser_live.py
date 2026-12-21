@@ -668,12 +668,14 @@ async def smoke(packaged=False, docker_image=None):
                     await page.get_by_label('Review draft', exact=True).press('Enter')
                     await expect(page.get_by_text(provider.review_reply, exact=True)).to_be_visible(timeout=15000)
                     await expect(page.get_by_text('Review found no further changes necessary.', exact=True)).to_have_count(0)
+                    await expect(page.get_by_role('button', name='Accept revised plan', exact=True)).to_be_enabled()
                     provider.propose_revision = True
                     provider.review_reply = 'The updated candidate keeps its discussion history.'
                     await page.get_by_label('Review draft', exact=True).fill('Publish the clarified candidate.')
                     await page.get_by_label('Review draft', exact=True).press('Enter')
                     await expect(page.get_by_text(provider.review_reply, exact=True)).to_be_visible(timeout=15000)
                     await expect(page.get_by_text('The revised plan discussion remains visible.', exact=True)).to_be_visible()
+                    await expect(page.get_by_role('button', name='Accept revised plan', exact=True)).to_be_enabled()
                     await page.reload()
                     await page.get_by_role('button', name='Toggle review', exact=True).click()
                     await expect(page.get_by_text(provider.review_reply, exact=True)).to_be_visible(timeout=15000)
