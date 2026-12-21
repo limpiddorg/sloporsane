@@ -636,9 +636,9 @@ async def smoke(packaged=False, docker_image=None):
                     review_request = next(item for item in reversed(sent) if item['type'] == 'implementation.review')
                     assert review_request['path'] == 'feature.txt' and review_request['substep'] == 0, review_request
                     await page.get_by_label('Review draft', exact=True).fill('Keep this unsent review draft.')
+                    await expect(page.get_by_role('button', name='Cancel review response', exact=True)).to_have_count(0)
                     before_cancel = len(sent)
                     await page.get_by_label('Review draft', exact=True).press('Escape')
-                    await expect(page.get_by_role('button', name='Cancel review response', exact=True)).to_have_count(0)
                     assert not any(item['type'] == 'implementation.review.cancel' for item in sent[before_cancel:])
                     assert not any(item['type'] == 'implementation.review' for item in sent[before_cancel:]), 'The secondary composer action must not submit the draft'
                     await expect(page.get_by_label('Review draft', exact=True)).to_have_value('Keep this unsent review draft.')
