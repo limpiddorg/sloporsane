@@ -624,13 +624,40 @@ changes the flow's launch workspace or moves other agents.
 Ordinary Discussion agents on all clients can call `list_flows` with no arguments.
 It returns `{flows: [{id, name, paused, inputs: [{id, name, connected}]}]}` for
 the sender's launch workspace, without role instructions, task text or run history.
-Slop Discussion also offers `submit_flow_task` with `flowId`, `inputId` and a
-nonblank `request`. Use it only on an explicit user request. The `flow` permission
-uses the normal policy; remembered approval covers only that flow and input. The
+Slop Discussion also offers `create_flow` and `submit_flow_task` only on explicit
+user request. Both use the normal `flow` permission policy. None of these three
+tools is installed in flow runs, subsessions, BTW or Implement.
+
+`create_flow` saves a new graph in the sender's launch workspace and returns
+`{flowId}`. It accepts no flow ID or workspace, never edits a flow and never
+submits a task. Creation has no remembered approval scope. Example arguments:
+
+```json
+{
+  "name": "Review changes",
+  "inputs": [{"id": "brief", "name": "Brief"}],
+  "agents": [{
+    "id": "review", "name": "Reviewer", "mode": "sane",
+    "instructions": "Review the changes described in the brief.",
+    "criterion": "No blocking defects remain.",
+    "onSuccess": "Summarize what was checked.", "onFailure": "List blocking defects.",
+    "rules": [{"agentId": "brief", "event": "input"}]
+  }]
+}
+```
+
+Each agent needs at least one incoming rule. Use `input` for an input source,
+or `success`, `failure` or `finished` for an agent source. Verdicts are counted
+once per source in the same task, with optional `policy` (`any` by default or
+`all`). The flow's `paused` and each agent's `notify`, `notifySuccess` and
+`notifyFailure` default to false. The daemon validates and publishes the graph
+as for `flow.save`.
+
+`submit_flow_task` takes `flowId`, `inputId` and a nonblank `request`.
+Remembered approval covers only that flow and input. The
 daemon checks the current definition, uses the submitting turn's model selection
 and returns `{taskId, flowId, inputId}` on acceptance, not completion. Paused
 flows keep the task queued. No task is created for missing or disconnected inputs.
-Neither tool is installed in flow runs, subsessions, BTW or Implement.
 
 | Request | Fields |
 | --- | --- |
