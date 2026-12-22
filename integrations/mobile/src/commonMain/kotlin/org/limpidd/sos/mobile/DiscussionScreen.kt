@@ -130,12 +130,6 @@ internal fun DiscussionScreen(
     val flow = remember(state.flowState, state.sessionId, projected) { state.runDiscussion(projected) }
     val subsessions = rememberSubsessions(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
-    val openFile = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
-        androidx.compose.runtime.key(state.endpoint, state.sessionId, state.info.str("workspace")) {
-            workspaceFileViewer(controller, state.sessionId)
-        }
-    } else null
-    val openScreenshot = key(state.endpoint, state.sessionId) { desktopImageViewer() }
     val waiting = subsessions[projected.lastOrNull()?.key]?.summary?.flag("running") == true
     val rows = remember(projected, generating, outgoing, state.mode, waiting) {
         if (outgoing == null && (!generating || waiting || projected.lastOrNull() is ActivityRow)) return@remember projected
@@ -240,9 +234,10 @@ internal fun DiscussionScreen(
     }
     val parentHistory = rememberSaveableStateHolder()
     reading.value?.let { selection ->
-        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, openFile) { reading.value = null }
+        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, state.canPreviewWorkspaceFiles) { reading.value = null }
         return
     }
+    val open = turnFileViewer(state, controller, rows, markdown, flow)
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f).widthIn(max = 832.dp).fillMaxWidth().clipToBounds()) {
             parentHistory.ParentTimeline(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
@@ -290,6 +285,7 @@ internal fun DiscussionScreen(
                     when (row) {
                         is MessageRow -> {
                             val parent = !state.implementationView
+                            val openFile: ((WorkspaceLink) -> Unit)? = if (state.canPreviewWorkspaceFiles) { link -> open(row.key, link.offset, null) } else null
                             if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile, flow = flow,
                                 explanation = state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
                                 val id = row.record.str("id")
@@ -330,7 +326,7 @@ internal fun DiscussionScreen(
                             screenshots.forEachIndexed { number, id ->
                                 key(state.endpoint, state.sessionId, id) {
                                     SharedScreenshot(number + 1, state.sessionReady && !state.restoring && state.sessionId.isNotBlank(),
-                                        load = { controller.desktopImage(state.sessionId, id) }, open = openScreenshot)
+                                        load = { controller.desktopImage(state.sessionId, id) }, open = { open(row.key, number, it) })
                                 }
                             }
                             if (index == rows.lastIndex && generating) ShellProgress(state.liveShells, row.mode)

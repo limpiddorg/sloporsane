@@ -8,7 +8,7 @@ class WorkspaceFileTest {
     @Test fun onlyLiveLinksOpenOnTap() {
         val source = "**[Voir le paysage](./crepuscule-sos.png)**"
         val taps = mutableListOf<String>()
-        val text = inlineText(source) { taps.add(it) }
+        val text = inlineText(source) { taps.add(it.path) }
         assertEquals("Voir le paysage", text.text)
         assertTrue(taps.isEmpty())
         val link = assertIs<LinkAnnotation.Clickable>(text.getLinkAnnotations(0, text.length).single().item)
@@ -16,7 +16,7 @@ class WorkspaceFileTest {
         assertEquals(listOf("crepuscule-sos.png"), taps)
         val history = inlineText(source)
         assertTrue(history.getLinkAnnotations(0, history.length).isEmpty())
-        val image = inlineText("![](dir/a%20b.SVG)") { taps.add(it) }
+        val image = inlineText("![](dir/a%20b.SVG)") { taps.add(it.path) }
         assertEquals("a b.SVG", image.text)
         assertEquals(1, image.getLinkAnnotations(0, image.length).size)
     }

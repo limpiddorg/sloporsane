@@ -1,5 +1,12 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -7,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -20,15 +29,16 @@ import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.math.abs
 
 @Composable
 internal expect fun rememberDownload(name: String, mime: String, bytes: ByteArray, save: LoadState<Unit>): () -> Unit
 
 @Composable
-internal expect fun NativePreview(name: String, mime: String, bytes: ByteArray)
+internal expect fun NativePreview(name: String, mime: String, bytes: ByteArray, navigation: FileNavigation?)
 
 @Composable
-internal expect fun PdfPreview(bytes: ByteArray, pages: PdfPages)
+internal expect fun PdfPreview(bytes: ByteArray, pages: PdfPages, navigation: FileNavigation?)
 
 class PdfPages internal constructor() {
     internal var index by mutableIntStateOf(0)
@@ -100,44 +110,71 @@ internal suspend fun MobileController.desktopImage(sessionId: String, id: String
     }
 }
 
-@Composable
-internal fun workspaceFileViewer(controller: MobileController, sessionId: String) =
-    fileViewer<String>({ it.substringAfterLast('/') }) { path ->
-        loadWorkspaceFile { offset ->
-            controller.ask("workspace.file", "sessionId" to sessionId, "path" to path, "offset" to offset)
+class FileNavigation internal constructor(internal val index: Int, internal val count: Int, private val select: (Int) -> Unit) {
+    fun move(step: Int) {
+        val target = index + step
+        if (target in 0 until count) select(target)
+    }
+}
+
+internal fun Modifier.fileSwipes(navigation: FileNavigation?): Modifier {
+    if (navigation == null) return this
+    return pointerInput(navigation) {
+        val threshold = 64.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            while (true) {
+                // Let nested scroll, text selection and multi-touch own their whole gesture.
+                val change = awaitPointerEvent().changes.singleOrNull() ?: return@awaitEachGesture
+                if (change.isConsumed || change.id != down.id) return@awaitEachGesture
+                val delta = change.position - down.position
+                if (abs(delta.y) > viewConfiguration.touchSlop && abs(delta.y) > abs(delta.x)) return@awaitEachGesture
+                val horizontal = abs(delta.x) >= threshold && abs(delta.x) > 1.5f * abs(delta.y)
+                if (horizontal) change.consume()
+                if (!change.pressed) {
+                    if (horizontal) navigation.move(if (delta.x < 0) 1 else -1)
+                    return@awaitEachGesture
+                }
+            }
         }
     }
+}
 
-@OptIn(ExperimentalEncodingApi::class)
-@Composable
-internal fun desktopImageViewer() = fileViewer<ImageAsset>({ it.name }) { image ->
-    withContext(Dispatchers.Default) { Base64.decode(image.base64) }
+private class ViewerItem(selection: ViewerSelection, select: (ViewerSelection) -> Unit) {
+    val index = selection.index
+    val source = selection.files[index]
+    val mime = previewTypes.getValue(source.name.substringAfterLast('.').lowercase())
+    val file = LoadState<ByteArray>()
+    val pages = PdfPages()
+    val navigation = if (selection.files.size == 1) null else FileNavigation(index, selection.files.size) {
+        select(selection.copy(index = it))
+    }
 }
 
 @Composable
-private fun <T : Any> fileViewer(filename: (T) -> String, load: suspend (T) -> ByteArray): (T) -> Unit {
-    var selected by remember { mutableStateOf<T?>(null) }
-    selected?.let { source ->
-        val name = filename(source)
-        val mime = previewTypes.getValue(name.substringAfterLast('.').lowercase())
-        val file = remember(source) { LoadState<ByteArray>() }
-        LaunchedEffect(source) { file.run { load(source) } }
+internal fun fileViewer(): (ViewerSelection) -> Unit {
+    var selected by remember { mutableStateOf<ViewerSelection?>(null) }
+    selected?.let { selection ->
+        val item = remember(selection) {
+            ViewerItem(selection) { if (selected === selection) selected = it }
+        }
+        // Cancel reads on selection, not at the end of the outgoing preview's animation.
+        LaunchedEffect(item) { item.file.run(item.source.load) }
         Dialog({ selected = null }, DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.safeDrawingPadding().padding(8.dp)) {
-                    val bytes = file.value
-                    val pages = remember(source) { PdfPages() }
-                    val save = remember(source) { LoadState<Unit>() }
-                    val download = bytes?.let { rememberDownload(name, mime, it, save) }
-                    FileToolbar(name, pages, download, save.busy) { selected = null }
+                    val save = remember(item) { LoadState<Unit>() }
+                    val download = key(item) { item.file.value?.let { rememberDownload(item.source.name, item.mime, it, save) } }
+                    FileToolbar(item.source.name, item.pages, download, save.busy, item.navigation) { selected = null }
                     Failure(save.error) { save.error = "" }
-                    when {
-                        file.error.isNotEmpty() -> Failure(file.error)
-                        bytes == null -> Progress("Loading file…")
-                        bytes.isEmpty() -> Text("Empty file")
-                        mime == "application/pdf" -> PdfPreview(bytes, pages)
-                        mime == "text/markdown" || mime == "text/plain" -> TextPreview(name, mime, bytes)
-                        else -> NativePreview(name, mime, bytes)
+                    if (item.navigation == null || LocalReducedMotion.current) {
+                        key(item) { FilePreview(item) }
+                    } else {
+                        AnimatedContent(item, Modifier.fillMaxSize().clipToBounds(), transitionSpec = {
+                            val direction = if (targetState.index > initialState.index) 1 else -1
+                            (slideInHorizontally(tween(190)) { it * direction } togetherWith
+                                slideOutHorizontally(tween(190)) { -it * direction }).using(null)
+                        }) { FilePreview(it) }
                     }
                 }
             }
@@ -147,21 +184,58 @@ private fun <T : Any> fileViewer(filename: (T) -> String, load: suspend (T) -> B
 }
 
 @Composable
-internal fun FileToolbar(name: String, pages: PdfPages, download: (() -> Unit)?, saving: Boolean, close: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (pages.count > 0) {
-            IconButton({ pages.index-- }, Modifier.semantics { contentDescription = "Previous page" }, enabled = pages.index > 0) {
-                Chevron(LocalContentColor.current, 90f)
-            }
-            Text("${pages.index + 1} / ${pages.count}", style = MaterialTheme.typography.labelLarge, maxLines = 1)
-            IconButton({ pages.index++ }, Modifier.semantics { contentDescription = "Next page" }, enabled = pages.index + 1 < pages.count) {
-                Chevron(LocalContentColor.current, -90f)
+private fun FilePreview(item: ViewerItem) {
+    val bytes = item.file.value
+    val mime = item.mime
+    val navigation = item.navigation
+    if (bytes == null || bytes.isEmpty() || mime == "text/markdown" || mime == "text/plain") {
+        Column(Modifier.fillMaxSize().fileSwipes(navigation)) {
+            when {
+                item.file.error.isNotEmpty() -> Failure(item.file.error)
+                bytes == null -> Progress("Loading file…")
+                bytes.isEmpty() -> Text("Empty file")
+                else -> TextPreview(item.source.name, mime, bytes)
             }
         }
-        Row(if (pages.count > 0) Modifier.weight(1f) else Modifier, horizontalArrangement = Arrangement.End) {
-            if (download != null) {
-                IconButton(download, Modifier.semantics { contentDescription = "Download file" }, enabled = !saving) {
+    } else if (mime == "application/pdf" && navigation != null) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.weight(1f).fillMaxWidth()) { PdfPreview(bytes, item.pages, navigation) }
+            if (item.pages.count > 0) Row(verticalAlignment = Alignment.CenterVertically) { PageControls(item.pages, "Page ") }
+        }
+    } else if (mime == "application/pdf") {
+        PdfPreview(bytes, item.pages, null)
+    } else {
+        NativePreview(item.source.name, mime, bytes, navigation)
+    }
+}
+
+@Composable
+private fun PageControls(pages: PdfPages, prefix: String = "") {
+    ViewerControls("page", pages.index, pages.count, prefix) { pages.index += it }
+}
+
+@Composable
+private fun ViewerControls(unit: String, index: Int, count: Int, prefix: String = "", move: (Int) -> Unit) {
+    IconButton({ move(-1) }, Modifier.semantics { contentDescription = "Previous $unit" }, enabled = index > 0) {
+        Chevron(LocalContentColor.current, 90f)
+    }
+    Text("$prefix${index + 1} / $count", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+    IconButton({ move(1) }, Modifier.semantics { contentDescription = "Next $unit" }, enabled = index + 1 < count) {
+        Chevron(LocalContentColor.current, -90f)
+    }
+}
+
+@Composable
+internal fun FileToolbar(name: String, pages: PdfPages, download: (() -> Unit)?, saving: Boolean,
+                         navigation: FileNavigation? = null, close: () -> Unit) {
+    Row(Modifier.fillMaxWidth().fileSwipes(navigation), verticalAlignment = Alignment.CenterVertically) {
+        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (navigation != null) {
+            ViewerControls("file", navigation.index, navigation.count, move = navigation::move)
+        } else if (pages.count > 0) PageControls(pages)
+        Row(if (navigation != null || pages.count > 0) Modifier.weight(1f) else Modifier, horizontalArrangement = Arrangement.End) {
+            if (download != null || navigation != null) {
+                IconButton({ download?.invoke() }, Modifier.semantics { contentDescription = "Download file" }, enabled = download != null && !saving) {
                     ChatIcon.Download.Draw(LocalContentColor.current)
                 }
             }

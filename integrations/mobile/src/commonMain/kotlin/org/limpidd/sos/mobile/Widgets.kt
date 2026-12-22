@@ -336,7 +336,10 @@ internal fun codeLine(line: String, diff: Boolean): AnnotatedString = buildAnnot
 internal const val LinkOrCode = "!?\\[([^\\]]*)]\\(([^\\s)]+)(?: \\\"[^\\\"]*\\\")?\\)|`([^`]+)`"
 private val inlineParser by lazy { MarkdownParser(GFMFlavourDescriptor()) }
 
-internal fun inlineText(text: String, openFile: ((String) -> Unit)? = null): AnnotatedString = buildAnnotatedString {
+internal data class WorkspaceLink(val path: String, val offset: Int)
+
+internal fun inlineText(text: String, offset: Int = 0, files: MutableList<WorkspaceLink>? = null,
+                        openFile: ((WorkspaceLink) -> Unit)? = null): AnnotatedString = buildAnnotatedString {
     fun ASTNode.raw() = text.substring(startOffset, endOffset)
     fun render(node: ASTNode, depth: Int) {
         if (depth > 32) { append(node.raw()); return }
@@ -359,8 +362,12 @@ internal fun inlineText(text: String, openFile: ((String) -> Unit)? = null): Ann
                 val path = workspacePreviewPath(target)
                 when {
                     safeLink(target) -> withLink(LinkAnnotation.Url(target, style)) { title() }
-                    path != null && openFile != null -> withLink(LinkAnnotation.Clickable(path, style) { openFile(path) }) {
-                        if (label?.raw() == "[]") append(path.substringAfterLast('/')) else title()
+                    path != null && (openFile != null || files != null) -> {
+                        val file = WorkspaceLink(path, offset + node.startOffset)
+                        files?.add(file)
+                        withLink(LinkAnnotation.Clickable(path, style) { openFile?.invoke(file) }) {
+                            if (label?.raw() == "[]") append(path.substringAfterLast('/')) else title()
+                        }
                     }
                     else -> title()
                 }
@@ -415,17 +422,54 @@ internal class MarkdownCache {
 }
 
 @Composable
-internal fun Markdown(text: String, cache: MarkdownCache? = null, openFile: ((String) -> Unit)? = null) {
+internal fun Markdown(text: String, cache: MarkdownCache? = null, openFile: ((WorkspaceLink) -> Unit)? = null) {
     val ast = remember(text, cache) { runCatching { (cache ?: MarkdownCache()).parse(text) }.getOrNull() }
     if (ast == null) SelectionContainer { Text(text) }
     else Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { ast.children.forEach { MarkdownBlock(it, text, openFile) } }
 }
 
+private val ASTNode.heading get() = type.toString().contains("ATX_") || type.toString().contains("SETEXT_")
+
+private fun ASTNode.inlineSource(text: String) = when {
+    heading -> text.trimStart('#', ' ').substringBefore('\n')
+    type == MarkdownElementTypes.BLOCK_QUOTE -> text.lines().joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }
+    else -> text
+}
+
+private const val MaxMarkdownDepth = 12
+
+// Match the rendered blocks, including lazy table cells, without composing off-screen rows.
+internal fun MarkdownCache.workspaceLinks(source: String): List<WorkspaceLink> = buildList {
+    if ('[' !in source) return@buildList
+    val root = runCatching { parse(source) }.getOrNull() ?: return@buildList
+    fun collect(text: String, offset: Int) {
+        if ('[' in text) markdownInline(text, offset, formulas(text), files = this)
+    }
+    fun visit(node: ASTNode, depth: Int) {
+        if (depth > MaxMarkdownDepth) return
+        when (node.type) {
+            MarkdownElementTypes.CODE_FENCE, MarkdownElementTypes.CODE_BLOCK, MarkdownElementTypes.LINK_DEFINITION -> Unit
+            MarkdownElementTypes.UNORDERED_LIST, MarkdownElementTypes.ORDERED_LIST ->
+                node.children.filter { it.type == MarkdownElementTypes.LIST_ITEM }.forEach { entry ->
+                    entry.children.forEach { visit(it, depth + 1) }
+                }
+            GFMElementTypes.TABLE -> {
+                val data = tableData(node, source)
+                if (!data.sourceOnly) data.rows.forEachIndexed { row, values ->
+                    values.forEachIndexed { column, text -> collect(text, data.offsets[row][column]) }
+                }
+            }
+            else -> collect(node.inlineSource(source.substring(node.startOffset, node.endOffset).trimEnd()), node.startOffset)
+        }
+    }
+    root.children.forEach { visit(it, 0) }
+}
+
 @Composable
-internal fun MarkdownBlock(node: ASTNode, source: String, openFile: ((String) -> Unit)?, depth: Int = 0) {
+internal fun MarkdownBlock(node: ASTNode, source: String, openFile: ((WorkspaceLink) -> Unit)?, depth: Int = 0) {
     val text = remember(node, source) { source.substring(node.startOffset, node.endOffset).trimEnd() }
     if (text.isBlank()) return
-    if (depth > 12) { Text(text); return }
+    if (depth > MaxMarkdownDepth) { Text(text); return }
     when (node.type) {
         GFMElementTypes.TABLE -> MarkdownTable(node, source, openFile)
         MarkdownElementTypes.UNORDERED_LIST, MarkdownElementTypes.ORDERED_LIST -> {
@@ -457,16 +501,16 @@ internal fun MarkdownBlock(node: ASTNode, source: String, openFile: ((String) ->
         }
         MarkdownElementTypes.CODE_BLOCK -> CodeBlock(text.lines().joinToString("\n") { it.removePrefix("    ") })
         else -> when {
-            node.type.toString().contains("ATX_") || node.type.toString().contains("SETEXT_") ->
-                SelectionContainer { MarkdownText(text.trimStart('#', ' ').substringBefore('\n'), openFile,
+            node.heading ->
+                SelectionContainer { MarkdownText(node.inlineSource(text), node.startOffset, openFile,
                     color = if (text.startsWith("###")) SosColors.onSurfaceVariant else SosColors.onSurface, style = MaterialTheme.typography.titleMedium) }
             node.type == MarkdownElementTypes.BLOCK_QUOTE -> Panel(color = Ink) {
-                MarkdownText(text.lines().joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }, openFile,
+                MarkdownText(node.inlineSource(text), node.startOffset, openFile,
                     color = SosColors.onSurfaceVariant)
             }
             node.type == MarkdownElementTypes.LINK_DEFINITION -> Unit
             node.type.toString().contains("HORIZONTAL_RULE") -> HorizontalDivider()
-            else -> SelectionContainer { MarkdownText(text, openFile, style = MaterialTheme.typography.bodyMedium) }
+            else -> SelectionContainer { MarkdownText(text, node.startOffset, openFile, style = MaterialTheme.typography.bodyMedium) }
         }
     }
 }
