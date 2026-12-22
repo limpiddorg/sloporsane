@@ -12,7 +12,7 @@
   import AgentIcon, { agentColors, agentIcons } from './AgentIcon.svelte';
   import FlowGraph from './FlowGraph.svelte';
   import TriggerTree from './TriggerTree.svelte';
-  import { disconnect, hasTimer, newNode, replacePolicy, toggleConnection, withInput } from './graph';
+  import { canInheritModel, disconnect, hasTimer, newNode, replacePolicy, toggleConnection, withInput } from './graph';
   import type { Flow, FlowRun } from './types';
 
   let { flow, runs, agentId, connection, modelSelection, triggers, timers, onSave, onCancel }: {
@@ -36,6 +36,7 @@
   let selected = $state(untrack(() => agentId && byId.has(agentId) ? agentId : (agents.find(node => !node.input) ?? agents[0]).id));
   const agent = $derived(byId.get(selected)!);
   const selection = $derived(agent.selection);
+  const canInherit = $derived(canInheritModel(agent, byId));
   const verdicts = $derived(agent.rules.filter(rule => rule.event !== 'input'));
   let form: HTMLFormElement;
   let nameInput = $state<HTMLInputElement>();
@@ -109,6 +110,15 @@
       error = 'Connect an input node to an agent.';
       return;
     }
+    if (modelSelection) {
+      const missing = agents.find(node => !node.input && !node.selection && !canInheritModel(node, byId));
+      if (missing) {
+        edit(missing.id);
+        await tick();
+        form.querySelector<HTMLButtonElement>('.model-choice')?.focus();
+        return;
+      }
+    }
     saving = true;
     try { await onSave(result); }
     catch (failure) { error = String(failure); }
@@ -154,12 +164,12 @@
           {#if modelSelection}
             <div class="model-settings" role="group" aria-label="Model and thinking">
               <div class="field">
-                <span class="caption">Model</span>
+                <span class="caption" id="flow-model-label">{canInherit ? 'Model' : 'Model required'}</span>
                 <div class="row">
-                  <Button class="model-choice" aria-haspopup="dialog" aria-label="Select model" onclick={() => models = true}>
-                    <span title={selection?.model}>{selection?.model ?? 'Inherit from task'}</span><Icon name="chevronDown" size="xs" />
+                  <Button class="model-choice" aria-haspopup="dialog" aria-label="Select model" aria-describedby="flow-model-label" onclick={() => models = true}>
+                    <span title={selection?.model}>{selection?.model ?? (canInherit ? 'Same as input node' : 'Select model')}</span><Icon name="chevronDown" size="xs" />
                   </Button>
-                  {#if selection}<Button variant="ghost" title="Inherit model and thinking from task" onclick={() => delete agent.selection}>Reset</Button>{/if}
+                  {#if selection && canInherit}<Button variant="ghost" title="Same as input node" onclick={() => delete agent.selection}>Reset</Button>{/if}
                 </div>
                 {#if selection}<span class="secondary">{selection.provider} · {selection.contextLimit ? `${selection.contextLimit.toLocaleString('en-US')} tokens` : 'Default context'}</span>{/if}
               </div>

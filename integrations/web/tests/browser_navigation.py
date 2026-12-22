@@ -276,7 +276,16 @@ async def check_flow_editor(page, command):
     for source, target in [('Implement', 'Tests'), ('Implement', 'Review'), ('Tests', 'Handoff'), ('Review', 'Handoff')]:
         await button(f'Success from {source}').click()
         await button(f'Input of {target}').click()
+    await save.click()
+    await check_settings('Implement', False)
+    await settings.get_by_role('button', name='Select model').click()
+    catalog = page.get_by_role('dialog', name='Model catalog')
+    await catalog.get_by_role('button', name='browser-test-model').click()
+    await catalog.get_by_label('Context limit', exact=True).fill('65536')
+    await catalog.get_by_role('button', name='Select model').click()
+    await done.click()
     await button('Handoff').click()
+    await expect(settings.get_by_role('button', name='Select model')).to_have_text('Same as input node')
     conditions = settings.get_by_role('region', name='When to trigger')
     await expect(conditions.get_by_role('button', name='Increase results from Tests')).to_be_visible()
     await expect(conditions.get_by_role('button', name=re.compile('Trigger scope|Same task|Across tasks'))).to_have_count(0)
@@ -287,6 +296,8 @@ async def check_flow_editor(page, command):
     assert (await flow.bounding_box())['height'] < 48
     saved = next(item for item in (await command('flow.list'))['state']['flows'] if item['name'] == 'Browser delivery')
     nodes = {node['name']: node for node in saved['stages'][0]}
+    assert nodes['Implement']['selection']['model'] == 'browser-test-model'
+    assert all('selection' not in nodes[name] for name in ('Input', 'Tests', 'Review', 'Handoff'))
     assert [name for name, node in nodes.items() if node.get('input')] == ['Input']
     assert {name: [(r['agentId'], r['event']) for r in node['rules']] for name, node in nodes.items()} == {
         'Input': [], 'Implement': [(nodes['Input']['id'], 'input')],

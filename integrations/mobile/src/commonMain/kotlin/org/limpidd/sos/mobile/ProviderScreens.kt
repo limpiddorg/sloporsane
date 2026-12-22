@@ -360,18 +360,23 @@ internal fun ModelSettingsSheet(state: MobileState, controller: MobileController
 }
 
 @Composable
-internal fun FlowModelSettings(controller: MobileController, selection: ModelSelection?, enabled: Boolean, change: (ModelSelection?) -> Unit) {
+internal fun FlowModelSettings(controller: MobileController, selection: ModelSelection?, canInherit: Boolean,
+                               enabled: Boolean, change: (ModelSelection?) -> Unit) {
+    val inheritLabel = "Same as input node"
     var choosing by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Muted("Model & reasoning", Modifier.weight(1f))
-        if (selection != null) TextButton(onClick = { change(null) }, enabled = enabled) { Text("Use task settings") }
+        if (!canInherit) Muted("Model required")
+        else if (selection != null) TextButton(onClick = { change(null) }, enabled = enabled) { Text(inheritLabel) }
     }
     SettingsGroup {
-        val detail = if (selection == null) "Choose a model" else {
+        val detail = if (selection == null) {
+            if (canInherit) "Choose a model" else "Choose a provider and model"
+        } else {
             val provider = providerNames[selection.provider] ?: selection.provider
             provider + selection.contextLimit?.let { " · $it tokens" }.orEmpty()
         }
-        SettingsRow(selection?.model ?: "Inherit from task", detail,
+        SettingsRow(selection?.model ?: if (canInherit) inheritLabel else "Select model", detail,
             Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClickLabel = "Change model") { choosing = true })
     }
     if (selection != null) ReasoningPicker(controller, selection, online = true, editable = enabled, forFlow = true) {

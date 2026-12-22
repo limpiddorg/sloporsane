@@ -966,7 +966,10 @@ class MobileUiTest {
             "model" to "shared", "reasoning" to "low", "reasoning_levels" to listOf("low"))
         val wire = FixtureWire(info)
         val controller = wire.controller
-        val flow = Flow(name = "Delivery", stages = listOf(listOf(FlowAgent(id = "a", name = "Build", instructions = "Build it."))))
+        val build = FlowAgent(id = "a", name = "Build", instructions = "Build it.")
+        val review = FlowAgent(id = "b", name = "Review", instructions = "Review it.", rules = listOf(FlowRule(build.id)),
+            selection = ModelSelection("openai", "other"))
+        val flow = Flow(name = "Delivery", stages = listOf(listOf(build, review)))
         var saved: Flow? = null
         try {
             compose.runOnIdle {
@@ -979,8 +982,12 @@ class MobileUiTest {
             compose.onNodeWithText("Input").performClick()
             compose.onNodeWithText("Model & reasoning").assertDoesNotExist()
             compose.onNodeWithText("Done").performClick()
-            compose.onNodeWithText("Build").performClick()
-            compose.onNodeWithText("Inherit from task").performClick()
+            compose.onNodeWithText("Save flow").performClick()
+            compose.runOnIdle { assertNull(saved) }
+            compose.onNodeWithText("Select a model for Build.").assertIsDisplayed()
+            compose.onNodeWithText("Model required").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Same as input node").assertDoesNotExist()
+            compose.onNodeWithText("Select model").performScrollTo().performClick()
             compose.runOnIdle {
                 assertEquals("model.list", wire.request.kind)
                 wire.replies.trySend(obj("type" to "model.listed", "requestId" to wire.request.str("requestId"),
@@ -996,18 +1003,42 @@ class MobileUiTest {
                 wire.replies.trySend(obj("type" to "reasoning.listed", "requestId" to wire.request.str("requestId"),
                     "provider" to "custom-fixture", "model" to "shared", "levels" to listOf("none", "high")))
             }
+            compose.onNodeWithText("Same as input node").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Thinking").assert(
+                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Inherit from task"))
             compose.onNodeWithContentDescription("Thinking").performScrollTo().performTouchInput { click(center) }
             compose.onNodeWithText("No reasoning").assertIsDisplayed()
             compose.onNodeWithText("Done").performClick()
             compose.onNodeWithText("Save flow").performClick()
             compose.runOnIdle {
-                assertEquals(ModelSelection("custom-fixture", "shared", 50_000, "none"), saved?.stages?.single()?.last()?.selection)
+                val (_, first, second) = requireNotNull(saved).stages.single()
+                assertEquals(ModelSelection("custom-fixture", "shared", 50_000, "none"), first.selection)
+                assertEquals(review.selection, second.selection)
                 assertEquals("reasoning.list", wire.request.kind)
                 assertEquals(info, controller.state.value.info)
             }
-            compose.onNodeWithText("Build").performClick()
-            compose.onNodeWithText("Use task settings").performClick()
-            compose.onNodeWithText("Inherit from task").assertIsDisplayed()
+            compose.onNodeWithText("Review").performScrollTo().performClick()
+            compose.onNodeWithText("Model required").assertDoesNotExist()
+            compose.onNodeWithText("Same as input node").performScrollTo().performClick()
+            compose.onNodeWithText("Same as input node").assertIsDisplayed()
+            compose.onNodeWithText("other").assertDoesNotExist()
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithText("Save flow").performClick()
+            compose.runOnIdle { assertNull(requireNotNull(saved).stages.single().last().selection) }
+            fun toggleInput() {
+                compose.onNodeWithContentDescription("Output from Input").performScrollTo().performClick()
+                compose.onNodeWithContentDescription("Input to Review").performScrollTo().performClick()
+            }
+            compose.runOnIdle { saved = null }
+            toggleInput()
+            compose.onNodeWithText("Save flow").performClick()
+            compose.runOnIdle { assertNull(saved) }
+            compose.onNodeWithText("Select a model for Review.").assertIsDisplayed()
+            compose.onNodeWithText("Same as input node").assertDoesNotExist()
+            compose.onNodeWithText("Done").performClick()
+            toggleInput()
+            compose.onNodeWithText("Review").performScrollTo().performClick()
+            compose.onNodeWithText("Same as input node").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Done").performClick()
             compose.onNodeWithText("Save flow").performClick()
             compose.runOnIdle { assertNull(requireNotNull(saved).stages.single().last().selection) }

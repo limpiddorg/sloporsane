@@ -97,9 +97,13 @@ class CreateFlowTool : public Tool {
         const Json rule{{"type", "object"}, {"properties", {{"agentId", text},
             {"event", {{"type", "string"}, {"enum", {"input", "success", "failure", "finished"}}}}}},
             {"required", {"agentId", "event"}}, {"additionalProperties", false}};
+        const Json selection{{"type", "object"}, {"properties", {{"provider", text}, {"model", text}, {"reasoning", text},
+            {"contextLimit", {{"type", "integer"}, {"minimum", 32768}}}}},
+            {"required", {"provider", "model"}}, {"additionalProperties", false}};
         static const Json agent{{"type", "object"}, {"properties", {
             {"id", text}, {"name", text}, {"mode", {{"type", "string"}, {"enum", {"slop", "sane"}}}},
             {"instructions", text}, {"criterion", text}, {"onSuccess", text}, {"onFailure", text},
+            {"selection", selection},
             {"notify", flag}, {"notifySuccess", flag}, {"notifyFailure", flag},
             {"policy", {{"type", "string"}, {"enum", {"any", "all"}}}},
             {"rules", {{"type", "array"}, {"minItems", 1}, {"items", rule}}}}},
@@ -117,6 +121,8 @@ public:
             "Does not edit existing flows or start tasks. Use unique IDs across inputs and agents. "
             "Each agent's rules name distinct sources by agentId: use event input for a task input, "
             "or success, failure or finished (either verdict) for another agent. Connect at least one input. "
+            "Set selection (provider and model) for every direct input destination and whenever upstream models differ. "
+            "Otherwise omit selection to use the same model as the upstream agents. Omit reasoning to use the task effort. "
             "Policy defaults to any; all waits for every verdict source across tasks. Sane agents are read-only. "
             "Give each role a success criterion and describe both outputs. Omit secrets. Returns flowId.",
             {{"type", "object"}, {"properties", {{"name", text},
