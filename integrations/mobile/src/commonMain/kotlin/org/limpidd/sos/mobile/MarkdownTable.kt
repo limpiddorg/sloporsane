@@ -20,7 +20,9 @@ import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.flavours.gfm.GFMElementTypes
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 
-internal data class TableData(val rows: List<List<String>>, val align: List<TextAlign>)
+internal data class TableData(val rows: List<List<String>>, val align: List<TextAlign>, val offsets: List<List<Int>>) {
+    val sourceOnly get() = align.size > 32
+}
 
 internal fun tableData(node: ASTNode, source: String): TableData {
     fun ASTNode.raw() = source.substring(startOffset, endOffset).trim()
@@ -32,18 +34,18 @@ internal fun tableData(node: ASTNode, source: String): TableData {
             else -> TextAlign.End
         }
     }
-    val rows = node.children.filter { it.type == GFMElementTypes.HEADER || it.type == GFMElementTypes.ROW }.map { row ->
-        val cells = row.children.filter { it.type == GFMTokenTypes.CELL }
-        cells.take(align.size).map { it.raw().replace("\\|", "|") }
+    val cells = node.children.filter { it.type == GFMElementTypes.HEADER || it.type == GFMElementTypes.ROW }.map { row ->
+        row.children.filter { it.type == GFMTokenTypes.CELL }.take(align.size)
     }
-    return TableData(rows, align)
+    return TableData(cells.map { row -> row.map { it.raw().replace("\\|", "|") } }, align,
+        cells.map { row -> row.map { it.startOffset } })
 }
 
 @Composable
-internal fun MarkdownTable(node: ASTNode, source: String, openFile: ((String) -> Unit)?) {
+internal fun MarkdownTable(node: ASTNode, source: String, openFile: ((WorkspaceLink) -> Unit)?) {
     val data = remember(node, source) { tableData(node, source) }
     // Avoid unbounded Compose layout constraints for pathological wide tables.
-    if (data.align.size > 32) {
+    if (data.sourceOnly) {
         CodeBlock(source.substring(node.startOffset, node.endOffset), "Table source")
         return
     }
@@ -63,7 +65,7 @@ internal fun MarkdownTable(node: ASTNode, source: String, openFile: ((String) ->
 }
 
 @Composable
-private fun TableGrid(data: TableData, openFile: ((String) -> Unit)?, expanded: Boolean) {
+private fun TableGrid(data: TableData, openFile: ((WorkspaceLink) -> Unit)?, expanded: Boolean) {
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
     val body = MaterialTheme.typography.bodyMedium
@@ -91,7 +93,7 @@ private fun TableGrid(data: TableData, openFile: ((String) -> Unit)?, expanded: 
                     data.rows[index].forEachIndexed { column, value ->
                         Box(Modifier.width(widths[column]).padding(horizontal = 10.dp, vertical = 7.dp),
                             propagateMinConstraints = true) {
-                            MarkdownText(value, openFile, style.copy(textAlign = data.align[column]))
+                            MarkdownText(value, data.offsets[index][column], openFile, style.copy(textAlign = data.align[column]))
                         }
                     }
                 }

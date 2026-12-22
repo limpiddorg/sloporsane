@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import type { DaemonConnection } from './daemon';
   import Icon from './ui/Icon.svelte';
   import CodeBlock from './ui/CodeBlock.svelte';
@@ -9,11 +9,18 @@
   import ResizablePanel from './ui/ResizablePanel.svelte';
   import { modal } from './ui/overlays';
 
-  let { connection, path, sessionId, fileKey, screenshot, compact, width = $bindable(), onclose }: {
+  let { connection, path, sessionId, fileKey, screenshot, compact, width = $bindable(), onclose,
+    index = 0, count = 1, onNavigate }: {
     connection: DaemonConnection; path: string; sessionId: string;
     compact: boolean; width?: number; onclose: () => void;
-    fileKey?: string; screenshot?: string;
+    fileKey?: string; screenshot?: string | (() => Promise<string>);
+    index?: number; count?: number; onNavigate?: (index: number) => void;
   } = $props();
+  const multiple = $derived(count > 1);
+  const selection = $derived(`${index}:${path}`);
+  let direction = $state(0);
+  let swipe: Touch | undefined;
+  let swipeOffset = $state(0);
   const name = $derived(path.split('/').at(-1)!);
   const image = $derived(imagePath.test(path));
   const label = $derived(image ? 'image' : 'file');
@@ -25,6 +32,7 @@
   let viewport = $state<HTMLDivElement>();
   let viewWidth = $state(0), viewHeight = $state(0);
   let naturalWidth = $state(0), naturalHeight = $state(0);
+  const ready = $derived(!!error || (image ? naturalWidth > 0 : pdf ? pageCount > 0 : !!source));
   let zoom = $state(1), x = $state(0), y = $state(0);
   let drag = $state<{ id: number; x: number; y: number }>();
   const fit = $derived(naturalWidth ? Math.min(viewWidth / naturalWidth, viewHeight / naturalHeight) : 0);
@@ -34,13 +42,26 @@
   const left = $derived(clamp(x, maxX)), top = $derived(clamp(y, maxY));
 
   function openDialog(node: HTMLDialogElement) { node.showModal(); }
-  onMount(() => {
-    viewport?.focus({ preventScroll: true });
+  $effect(() => viewport?.focus({ preventScroll: true }));
+  $effect.pre(() => {
+    // Reset the content, not the dialog or dock, before exposing a new filename.
+    selection;
+    source = mime = text = error = '';
+    pdf = undefined; page = 1; pageCount = 0;
+    naturalWidth = naturalHeight = x = y = 0; zoom = 1;
+    drag = undefined; cancelSwipe();
     // Shared screenshots are journal bytes, never relative workspace files.
-    if (screenshot !== undefined) { source = screenshot; return; }
+    let closed = false;
+    if (screenshot !== undefined) {
+      if (typeof screenshot === 'string') source = screenshot;
+      else void untrack(screenshot).then(data => { if (!closed) source = data; })
+        .catch(reason => { if (!closed) error = reason.message; });
+      return () => { closed = true; };
+    }
     if (!fileKey) { error = 'Workspace file access unavailable.'; return; }
     const type = image ? 'workspace.image' : 'workspace.preview';
     void connection.request(type, { sessionId, fileKey, path }).then(result => {
+      if (closed) return;
       const allowed = image ? /^image\/(png|jpeg|gif|webp|avif|svg\+xml)$/ : /^(application\/pdf|text\/(plain|markdown|html))$/;
       if (result.type !== type || !allowed.test(result.mime) || typeof result.data !== 'string' || /[^A-Za-z0-9+/=]/.test(result.data))
         throw new Error('Invalid preview response.');
@@ -55,7 +76,8 @@
         if (bytes.includes(0)) throw new Error('Expected a UTF-8 text file.');
         text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       }
-    }).catch(reason => error = reason.message);
+    }).catch(reason => { if (!closed) error = reason.message; });
+    return () => { closed = true; };
   });
 
   function sandbox(frame: HTMLIFrameElement) {
@@ -87,8 +109,65 @@
     node.addEventListener('wheel', wheel, { passive: false });
     return { destroy: () => node.removeEventListener('wheel', wheel) };
   }
+  function navigate(step: number) {
+    const next = index + step;
+    if (next < 0 || next >= count || !onNavigate) return;
+    direction = step;
+    onNavigate(next);
+  }
+  function changePage(step: number) {
+    page += step;
+    if (multiple && (page === 1 || page === pageCount)) viewport?.focus({ preventScroll: true });
+  }
+  function documentInteraction(target: Element) {
+    if (!viewport?.contains(target)) return false;
+    const range = window.getSelection();
+    if (range && !range.isCollapsed && viewport.contains(range.anchorNode)) return true;
+    if (target.closest('a, button, input, select, textarea, iframe, [contenteditable]')) return true;
+    // Preserve native horizontal scrolling in code blocks and tables.
+    for (let node: Element | null = target; node; node = node.parentElement) {
+      if (node.scrollWidth > node.clientWidth && /auto|scroll/.test(getComputedStyle(node).overflowX)) return true;
+      if (node === viewport) break;
+    }
+    return false;
+  }
+  function cancelSwipe() {
+    swipe = undefined;
+    swipeOffset = 0;
+  }
+  function touchStart(event: TouchEvent) {
+    cancelSwipe();
+    const target = event.target as Element;
+    if (!multiple || zoom > 1 || event.touches.length !== 1 || (window.visualViewport?.scale ?? 1) > 1 ||
+      target.closest('a, button') || documentInteraction(target)) return;
+    swipe = event.touches[0];
+  }
+  function touchMove(event: TouchEvent) {
+    if (!swipe) return;
+    const touch = event.touches[0];
+    if (event.touches.length !== 1) return cancelSwipe();
+    const dx = touch.clientX - swipe.clientX, dy = Math.abs(touch.clientY - swipe.clientY);
+    if (dy > Math.max(10, Math.abs(dx))) return cancelSwipe();
+    const canMove = dx < 0 ? index + 1 < count : index > 0;
+    swipeOffset = canMove && Math.abs(dx) > Math.max(10, 1.5 * dy) ? dx : 0;
+  }
+  function touchEnd(event: TouchEvent) {
+    const start = swipe, end = event.changedTouches[0];
+    cancelSwipe();
+    if (!start || !end || event.touches.length || start.identifier !== end.identifier || zoom > 1 || documentInteraction(event.target as Element)) return;
+    const dx = end.clientX - start.clientX, dy = end.clientY - start.clientY;
+    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.5) navigate(dx < 0 ? 1 : -1);
+  }
   function keydown(event: KeyboardEvent) {
-    if (!naturalWidth || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+    if (multiple && horizontal && zoom === 1) {
+      if (event.shiftKey || documentInteraction(event.target as Element)) return;
+      event.preventDefault();
+      navigate(event.key === 'ArrowRight' ? 1 : -1);
+      return;
+    }
+    if (!naturalWidth || (!multiple && event.target !== viewport)) return;
     switch (event.key) {
       case '+': case '=': scale(1.2); break;
       case '-': scale(1 / 1.2); break;
@@ -103,16 +182,24 @@
   }
 </script>
 
+{#snippet pagination(kind: 'file' | 'page', current: number, total: number, move: (step: number) => void)}
+  <div class="pagination" role="group" aria-label={kind === 'file' ? 'Files' : 'PDF pages'}>
+    <button class="icon-control" type="button" aria-label={`Previous ${kind}`} title={`Previous ${kind}`} disabled={current === 1} onclick={() => move(-1)}><Icon name="chevronLeft" /></button>
+    <span aria-live="polite" aria-atomic="true">{kind === 'page' && multiple ? 'Page ' : ''}{current} / {total}</span>
+    <button class="icon-control" type="button" aria-label={`Next ${kind}`} title={`Next ${kind}`} disabled={current === total} onclick={() => move(1)}><Icon name="chevronRight" /></button>
+  </div>
+{/snippet}
+
 {#snippet viewer()}
-  <div class="viewer">
-    <header class:paginated={pageCount > 0}>
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Shortcuts are scoped to focused viewer controls.) -->
+  <div class="viewer" role="group" onkeydown={keydown} ontouchstart={touchStart} ontouchmove={touchMove}
+    ontouchend={touchEnd} ontouchcancel={cancelSwipe}>
+    <header class:paginated={multiple || pageCount > 0} class:multiple>
       <h2 class="type-subsection" title={path}>{name}</h2>
-      {#if pageCount}
-        <div class="pagination" role="group" aria-label="PDF pages">
-          <button class="icon-control" type="button" aria-label="Previous page" title="Previous page" disabled={page === 1} onclick={() => page--}><Icon name="chevronLeft" /></button>
-          <span aria-live="polite" aria-atomic="true">{page} / {pageCount}</span>
-          <button class="icon-control" type="button" aria-label="Next page" title="Next page" disabled={page === pageCount} onclick={() => page++}><Icon name="chevronRight" /></button>
-        </div>
+      {#if multiple}
+        {@render pagination('file', index + 1, count, navigate)}
+      {:else if pageCount}
+        {@render pagination('page', page, pageCount, changePage)}
       {/if}
       <div class="actions">
         {#if source && (!image || naturalWidth)}
@@ -121,22 +208,38 @@
         <button class="icon-control" type="button" aria-label={`Close ${label} viewer`} title="Close (Esc)" onclick={onclose}><Icon name="close" /></button>
       </div>
     </header>
-    {#if !image}
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable document) -->
-      <div class="document" role="region" tabindex="0" aria-label="File preview" bind:this={viewport}>
-        {#if error}<p role="alert">{error}</p>
-        {:else if !source}<p role="status">Loading file…</p>
-        {:else if pdf}<PdfPreview bytes={pdf} {page} bind:pageCount />
-        {:else if !text}<p>Empty file</p>
-        {:else if mime === 'text/html'}<iframe title="HTML preview" sandbox="allow-scripts" referrerpolicy="no-referrer" use:sandbox></iframe>
-        {:else if mime === 'text/markdown'}<SafeContent html={renderMarkdown(text)} />
-        {:else}<CodeBlock code={text} {path} label={name} numbered />{/if}
+    {#key selection}
+      <div class="content" class:slide={multiple && direction !== 0 && ready} style:--direction={direction}
+        style:transform={swipeOffset ? `translateX(calc(${swipeOffset}px * var(--motion-enabled)))` : undefined}>
+        {#if image}
+          {@render imagePreview()}
+        {:else}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable document) -->
+          <div class="document" role="region" tabindex="0" aria-label="File preview" bind:this={viewport}>
+            {#if error}<p role="alert">{error}</p>
+            {:else if !source}<p role="status">Loading file…</p>
+            {:else if pdf}<PdfPreview bytes={pdf} {page} bind:pageCount />
+            {:else if !text}<p>Empty file</p>
+            {:else if mime === 'text/html'}<iframe title="HTML preview" sandbox="allow-scripts" referrerpolicy="no-referrer" use:sandbox></iframe>
+            {:else if mime === 'text/markdown'}<SafeContent html={renderMarkdown(text)} />
+            {:else}<CodeBlock code={text} {path} label={name} numbered />{/if}
+          </div>
+        {/if}
       </div>
-    {:else}
-    <span class="sr-only" id={helpId}>Zoom with the wheel or plus and minus keys. Drag or use arrow keys to pan. Press 0 to fit.</span>
+    {/key}
+    {#if multiple && pageCount}
+      {@render pagination('page', page, pageCount, changePage)}
+    {:else if multiple && naturalWidth}
+      <button type="button" class="control ghost fit" onclick={() => { scale(1 / zoom); viewport?.focus({ preventScroll: true }); }}>Fit</button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet imagePreview()}
+    <span class="sr-only" id={helpId}>Zoom with the wheel or plus and minus keys. Drag or use arrow keys to pan. Press 0 to fit.{multiple ? ' When fitted, use Left and Right to switch files.' : ''}</span>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (The image viewport supports keyboard zoom and panning.) -->
     <div class="viewport" role="region" tabindex="0" aria-label="Image preview" aria-describedby={helpId}
-      bind:this={viewport} bind:clientWidth={viewWidth} bind:clientHeight={viewHeight} use:wheelZoom onkeydown={keydown}
+      bind:this={viewport} bind:clientWidth={viewWidth} bind:clientHeight={viewHeight} use:wheelZoom
       class:zoomed={zoom > 1} class:dragging={!!drag}
       onpointerdown={event => {
         if (zoom === 1 || event.button !== 0 || !event.isPrimary) return;
@@ -150,12 +253,10 @@
       {#if error}<p role="alert">{error}</p>
       {:else if source}
         <img src={source} alt={name} draggable="false" style:transform={`translate(${left}px, ${top}px) scale(${zoom})`}
-          onload={event => { ({ naturalWidth, naturalHeight } = event.currentTarget as HTMLImageElement); }}
-          onerror={() => error = 'This file could not be displayed as an image.'} />
+          onload={event => { if (event.currentTarget.isConnected) ({ naturalWidth, naturalHeight } = event.currentTarget as HTMLImageElement); }}
+          onerror={event => { if (event.currentTarget.isConnected) error = 'This file could not be displayed as an image.'; }} />
       {:else}<p class="secondary" role="status">Loading image…</p>{/if}
     </div>
-    {/if}
-  </div>
 {/snippet}
 
 {#if compact}
@@ -170,13 +271,22 @@
 
 <style>
   dialog { width: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; background: var(--color-inspection); color: var(--color-text-primary); }
-  .viewer { display: flex; flex-direction: column; height: 100%; gap: var(--space-3); padding: var(--space-4) var(--panel-padding) var(--panel-padding); }
+  .viewer { display: flex; flex-direction: column; height: 100%; gap: var(--space-3); padding: var(--space-4) var(--panel-padding) var(--panel-padding); container: viewer / inline-size; overflow: clip; }
   header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); }
   header.paginated { grid-template-columns: minmax(0, 1fr) auto 1fr; }
   h2 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .pagination, .actions { display: flex; align-items: center; gap: var(--space-2); }
   .pagination { font-size: var(--text-control); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .actions { justify-self: end; }
+  @container viewer (width < 320px) {
+    header.multiple { margin-inline: calc(-1 * var(--space-3)); }
+    header.multiple, header.multiple .pagination, header.multiple .actions { gap: 0; }
+  }
+  .viewer > .pagination, .fit { align-self: center; }
+  .fit { color: var(--color-added); }
+  .content { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  .slide { animation: file-in calc(var(--motion-medium) * var(--effective-motion)) var(--ease-standard); }
+  @keyframes file-in { from { translate: calc(100% * var(--direction) * var(--motion-distance-multiplier)) 0; } }
   .viewport { flex: 1; min-height: 0; display: grid; place-items: center; grid-template: minmax(0, 1fr) / minmax(0, 1fr); overflow: clip; user-select: none; }
   img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
   .document { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }

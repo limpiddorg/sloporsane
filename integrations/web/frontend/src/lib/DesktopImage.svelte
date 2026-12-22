@@ -2,13 +2,23 @@
   import { onMount } from 'svelte';
   import Button from './Button.svelte';
   import FileViewer from './FileViewer.svelte';
+  import { registerScreenshot } from './turnFiles';
   import type { DaemonConnection } from './daemon';
 
-  let { connection, sessionId, id }: { connection: DaemonConnection; sessionId: string; id: string } = $props();
+  let { connection, sessionId, id, grouped = false }: { connection: DaemonConnection; sessionId: string; id: string; grouped?: boolean } = $props();
   let container: HTMLDivElement;
   let source = $state('');
   let failed = $state(false), open = $state(false);
-  async function load() {
+  let pending: Promise<void> | undefined;
+  function load() {
+    return pending ??= read().finally(() => pending = undefined);
+  }
+  async function screenshot() {
+    if (!source) await load();
+    if (failed || !source) throw new Error('Shared screenshot unavailable.');
+    return source;
+  }
+  async function read() {
     failed = false; source = '';
     try {
       const reply = await connection.request('desktop.image', { sessionId, id });
@@ -29,21 +39,21 @@
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();
-      void load();
+      if (!source && !failed) void load();
     }, { rootMargin: '240px' });
     observer.observe(container);
     return () => observer.disconnect();
   });
 </script>
 
-<div bind:this={container}>
+<div bind:this={container} data-desktop-preview={grouped && !failed ? '' : undefined} use:registerScreenshot={screenshot}>
   {#if failed}
     {#if source}
       <span role="alert">Preview unavailable.</span> <a href={source} download="desktop.png">Open PNG</a>
     {:else}<span role="alert">Shared screenshot unavailable.</span>{/if}
     <Button onclick={load}>Retry</Button>
   {:else if source}
-    <button type="button" aria-label="Open shared desktop screenshot" aria-haspopup="dialog" onclick={() => open = true}>
+    <button type="button" aria-label="Open shared desktop screenshot" aria-haspopup="dialog" data-open-screenshot={grouped ? '' : undefined} onclick={() => { if (!grouped) open = true; }}>
       <img src={source} alt="Shared desktop screenshot" onerror={() => failed = true} />
     </button>
     {#if open}

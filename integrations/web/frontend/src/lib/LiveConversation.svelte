@@ -4,6 +4,7 @@
   import SafeContent from './SafeContent.svelte';
   import ChangeExplanation from './ChangeExplanation.svelte';
   import DesktopImage from './DesktopImage.svelte';
+  import { turnPreview, type TurnPreview } from './turnFiles';
   import LiveActivity from './LiveActivity.svelte';
   import Subsessions from './Subsessions.svelte';
   import { subsessionDrawers } from './subsessionDrawers';
@@ -27,7 +28,7 @@
     child?: boolean;
     onread?: (turn: string, id: string) => void;
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
-    onpreview?: (path: string, trigger: HTMLElement) => void;
+    onpreview?: (preview: TurnPreview) => void;
     onobjective?: (id: string, branch: string) => void;
     onsettings?: () => void;
     animate?: boolean; generating?: boolean; startedAt?: number; bundleActivities?: boolean; groupAssistant?: boolean;
@@ -67,18 +68,18 @@
     return end;
   }
   function viewFile(event: MouseEvent) {
-    const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-preview]');
-    if (!trigger?.dataset.workspacePreview || !onpreview || event.defaultPrevented) return;
+    const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-preview], [data-open-screenshot]');
+    if (!trigger || !onpreview || event.defaultPrevented) return;
     if (trigger instanceof HTMLAnchorElement && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return;
     event.preventDefault();
-    onpreview(trigger.dataset.workspacePreview, trigger);
+    onpreview(turnPreview(event.currentTarget as HTMLElement, trigger));
   }
   // Activity and reply text share one assistant heading in the discussion.
   let discussion = $derived.by(() => {
     let mode: Mode | undefined;
     let headed = false;
     let activeId = '';
-    let turnId = '', group = 0;
+    let turnId = '', group = 0, previewTurn = 0;
     let lastActivity: RecordMessage | undefined;
     let adjacent: ActivitySource[] | undefined;
     let reply: RecordMessage | undefined;
@@ -114,6 +115,8 @@
       // The persisted summary replaces raw calls with a different record ID.
       // Match the same Activity by its position within the user's turn.
       if (record.role === 'user') { turnId = record.id; group = 0; }
+      // Steering splits the Activity, but does not start another execution turn.
+      if (record.role === 'user' && !record.id.startsWith('steer_')) previewTurn++;
       // Only an attached run can continue past its anchor. Later fork turns are ordinary chat.
       if (flowWork && (runSession || turnId === flowWork.run.anchor)) {
         if (record.role === 'user') reply = undefined;
@@ -126,7 +129,7 @@
       }
       const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
       const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
-      return [{ ...row, turnId, mode, heading, activity, message, assistant, sources, activityKey, footer }];
+      return [{ ...row, turnId, previewTurn, mode, heading, activity, message, assistant, sources, activityKey, footer }];
     });
     const drawers = subsessionDrawers(rows, generating);
     const liveFooter = generating && !rows.at(-1)?.footer;
@@ -134,7 +137,7 @@
     if (generating && !activeId && !drawers.get(rows[rows.length - 1])?.running) {
       activeId = 'pending:activity';
       rows.push({ record: { id: activeId, role: 'activity', content: [] }, bundled: false,
-        turnId, mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
+        turnId, previewTurn, mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
     if (flowWork && reply && matchesLegacyResult(reply, flowWork.run)) {
@@ -177,7 +180,7 @@
     {@const turn = (info.objective_plan_turns ?? []).find((item: Payload) => item.message_id === record.id)}
     {@const plan = turn && (info.objective_plans ?? []).find((item: Payload) => item.id === turn.objective_id)}
     {@const branch = plan && (info.implementation_branches ?? []).find((item: Payload) => item.objective_id === plan.id)}
-    <div class="conversation-record" class:turn-start={record.role === 'user'} class:turn-has-mode={!!row.mode}
+    <div class="conversation-record" data-preview-turn={row.previewTurn} class:turn-start={record.role === 'user'} class:turn-has-mode={!!row.mode}
       class:flow-turn={runSession || row.turnId === flowWork?.run.anchor} data-message-id={row.sources.length ? record.id : undefined}
       data-text-part={record.textPart ?? record.legacyPart} aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
       {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant</strong></div>{/if}
@@ -240,7 +243,7 @@
           <LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt} {...expansion} />
         {/if}
         {#each sharedImages(row.sources) as id (id)}
-          <DesktopImage {id} {sessionId} {connection} />
+          <DesktopImage {id} {sessionId} {connection} grouped={!!onpreview} />
         {/each}
         {#if !runSession && record.model_call && !row.bundled && record.role !== 'activity'}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}
@@ -274,7 +277,7 @@
         {:else}{@render messageFooter(record.metadata)}{/if}
       {/if}
       {#each Object.values(threads).filter(item => item.branch.anchor === record.id) as thread (thread.branch.id)}
-        <div class:btw-nested={!thread.branch.standalone} data-btw-id={thread.branch.id}>
+        <div class:btw-nested={!thread.branch.standalone} data-btw-id={thread.branch.id} data-preview-turn="">
           <Disclosure title={`${thread.branch.id} · ${thread.branch.status}`} open={expandedThreads.includes(thread.branch.id)}
             onchange={open => expandedThreads = open ? [...expandedThreads, thread.branch.id] : expandedThreads.filter(id => id !== thread.branch.id)}>
             {#each thread.records as message (recordKey(message))}<article><strong>{message.role === 'user' ? 'You' : thread.branch.id}</strong>

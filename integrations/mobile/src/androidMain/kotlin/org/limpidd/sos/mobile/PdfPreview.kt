@@ -27,7 +27,12 @@ private fun openPdf(directory: File, bytes: ByteArray): PdfRenderer {
 }
 
 @Composable
-internal actual fun PdfPreview(bytes: ByteArray, pages: PdfPages) {
+internal actual fun PdfPreview(bytes: ByteArray, pages: PdfPages, navigation: FileNavigation?) {
+    Column(Modifier.fillMaxSize().fileSwipes(navigation)) { PdfDocument(bytes, pages) }
+}
+
+@Composable
+private fun PdfDocument(bytes: ByteArray, pages: PdfPages) {
     val directory = LocalContext.current.cacheDir
     val document = remember(bytes) { LoadState<PdfRenderer>() }
     // Serialize page rendering and disposal of the renderer.

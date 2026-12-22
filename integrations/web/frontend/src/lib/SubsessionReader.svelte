@@ -1,12 +1,13 @@
 <script lang="ts">
   import LiveConversation from './LiveConversation.svelte';
+  import type { TurnPreview } from './turnFiles';
   import ReadingPane from './ReadingPane.svelte';
   import LoadingBuoy from './ui/LoadingBuoy.svelte';
   import type { DaemonConnection, Payload, RecordMessage } from './daemon';
 
   let { connection, sessionId, turn, item, info, fileKey, onpreview, attention }: {
     connection: DaemonConnection; sessionId: string; turn: string; item: Payload; info: Payload;
-    fileKey?: string; onpreview?: (path: string, trigger: HTMLElement) => void; attention: boolean;
+    fileKey?: string; onpreview?: (preview: TurnPreview) => void; attention: boolean;
   } = $props();
   const positions = new Map();
   let records = $state<RecordMessage[]>([]);

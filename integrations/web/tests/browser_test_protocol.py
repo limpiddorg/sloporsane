@@ -1346,6 +1346,141 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(previous).to_be_disabled()
         await expect(previous).to_have_css('opacity', disabled_opacity)
 
+    async def file_reply(self, path, data):
+        request = await self.next_request('workspace.file')
+        self.assertEqual(request['path'], path)
+        await self.emit(dict(type='workspace.file_chunk', requestId=request['requestId'], size=len(data),
+                             device=1, inode=2, mtime=123, data=base64.b64encode(data).decode()))
+
+    async def test_turn_files_in_dock_and_compact_viewer(self):
+        page = self.page
+        def message(key, role, text):
+            return dict(id=key, role=role, content=[dict(type='text', text=text)])
+
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            message('a', 'assistant', '[Older](older.png)'), message('b', 'user', '[Private](private.png)'),
+            message('c', 'assistant', '![Night](night.png) `[Hidden](code.md)` [Other](archive.zip)'),
+            message('steer_1', 'user', 'And the coast?'),
+            message('d', 'assistant', '[Sunset](sunset.png) [Coast](coast.pdf)'),
+            message('e', 'user', 'Next'), message('f', 'assistant', '[Alone](alone.pdf)')]))
+        sheet = await self.browser.new_page()
+        await sheet.set_content(''.join(f'<p style="break-after:page">Coast {i}</p>' for i in range(6)))
+        pdf = await sheet.pdf()
+        await sheet.close()
+        png = base64.b64decode(await page.evaluate('''() => {
+            const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#42788B'; ctx.fillRect(0, 0, 300, 150);
+            return canvas.toDataURL().split(',')[1];
+        }'''))
+        cdp = await page.context.new_cdp_session(page)
+        await cdp.send('Emulation.setTouchEmulationEnabled', dict(enabled=True))
+
+        async def swipe(dx, dy=0):
+            box = await page.locator('.viewer').bounding_box()
+            x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+            for kind, points in [('touchStart', [dict(x=x, y=y)]), ('touchMove', [dict(x=x+dx, y=y+dy)]), ('touchEnd', [])]:
+                await cdp.send('Input.dispatchTouchEvent', dict(type=kind, touchPoints=points))
+
+        files = page.get_by_role('group', name='Files', exact=True)
+        pages = page.get_by_role('group', name='PDF pages')
+        trigger = page.get_by_role('link', name='Sunset')
+        for width, selector in [(1280, '.image-dock'), (320, 'dialog[open]')]:
+            await page.set_viewport_size(dict(width=width, height=710))
+            await trigger.click()
+            await self.file_reply('sunset.png', png)
+            viewer = page.locator(selector).filter(has=files)
+            await expect(viewer.get_by_alt_text('sunset.png')).to_be_visible()
+            await expect(files).to_have_text('2 / 3')
+            await viewer.screenshot(path=str(ROOT / f'build-ai/turn-image-{width}.png'), animations='disabled')
+            await page.keyboard.press('+')
+            await page.keyboard.press('ArrowRight')
+            await swipe(-100)
+            await expect(files).to_have_text('2 / 3')
+            await expect(viewer.locator('img')).to_have_attribute('style', re.compile(r'scale\(1.2\)'))
+            await viewer.get_by_role('button', name='Fit').click()
+            await swipe(5, -90)
+            await swipe(-100)
+            await self.file_reply('coast.pdf', pdf)
+            await expect(files).to_have_text('3 / 3')
+            await expect(files.get_by_role('button', name='Next file')).to_be_disabled()
+            await expect(pages).to_have_text('Page 1 / 6')
+            await pages.get_by_role('button', name='Next page').click()
+            await expect(viewer.locator('canvas')).to_have_attribute('aria-label', 'Page 2')
+            await expect(pages).to_have_text('Page 2 / 6')
+            await expect(files).to_have_text('3 / 3')
+            await viewer.screenshot(path=str(ROOT / f'build-ai/turn-pdf-{width}.png'), animations='disabled')
+            self.assertTrue(await viewer.locator('header:has(h2)').evaluate('''node => {
+                const [name, files, actions] = [...node.children].map(c => c.getBoundingClientRect());
+                return name.right <= files.left && files.right <= actions.left && actions.right <= innerWidth;
+            }'''))
+            await swipe(100)
+            await self.file_reply('sunset.png', png)
+            await expect(files).to_have_text('2 / 3')
+            await expect(pages).to_have_count(0)
+            await files.get_by_role('button', name='Previous file').click()
+            await self.file_reply('night.png', png)
+            await expect(files).to_have_text('1 / 3')
+            await expect(files.get_by_role('button', name='Previous file')).to_be_disabled()
+            await page.keyboard.press('ArrowLeft')
+            await page.keyboard.press('ArrowRight')
+            await self.file_reply('sunset.png', png)
+            await page.keyboard.press('ArrowLeft')
+            await self.file_reply('night.png', png)
+            async with page.expect_download() as downloaded:
+                await viewer.get_by_role('link', name='Download image').click()
+            self.assertEqual((await downloaded.value).suggested_filename, 'night.png')
+            await page.keyboard.press('Escape')
+            await expect(trigger).to_be_focused()
+        await page.get_by_role('link', name='Alone').click()
+        await self.file_reply('alone.pdf', pdf)
+        await expect(files).to_have_count(0)
+        await expect(page.locator('header').get_by_role('group', name='PDF pages')).to_have_text('1 / 6')
+
+    async def test_mixed_screenshot_and_duplicate_links_ignore_stale_file(self):
+        page = self.page
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='u', role='user', content=[dict(type='text', text='Show')]),
+            dict(id='shot', role='activity', content=[], count=1, desktopImages=['one']),
+            dict(id='reply', role='assistant', content=[dict(type='text', text='[First](same.md) [Again](same.md)')])]))
+        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        request = await self.next_request('desktop.image')
+        await self.emit(dict(request, image=dict(id='one', mime='image/png', data=data, width=300, height=150)))
+        shot = page.get_by_role('button', name='Open shared desktop screenshot')
+        await expect(shot).to_be_visible()
+        await page.get_by_role('link', name='Again').click()
+        files = page.get_by_role('group', name='Files', exact=True)
+        await expect(files).to_have_text('3 / 3')
+        slow = await self.next_request('workspace.file')
+        await page.keyboard.press('ArrowLeft')
+        await self.file_reply('same.md', b'Current')
+        await self.emit(dict(type='request.failed', requestId=slow['requestId'], error='Late failure'))
+        await expect(page.get_by_role('region', name='File preview')).to_have_text('Current')
+        await files.get_by_role('button', name='Previous file').click()
+        await expect(page.get_by_alt_text('Desktop screenshot.png')).to_have_attribute('src', f'data:image/png;base64,{data}')
+        await page.keyboard.press('Escape')
+        await shot.click()
+        await expect(files).to_have_text('1 / 3')
+        await files.get_by_role('button', name='Next file').click()
+        missing = await self.next_request('workspace.file')
+        await self.emit(dict(type='request.failed', requestId=missing['requestId'], error='Missing'))
+        await expect(page.locator('.viewer [role=alert]')).to_be_visible()
+        await page.keyboard.press('ArrowRight')
+        delayed = await self.next_request('workspace.file')
+        await page.keyboard.press('ArrowLeft')
+        await self.file_reply('same.md', b'Newer')
+        await page.keyboard.press('ArrowLeft')
+        await self.emit(dict(type='workspace.file_chunk', requestId=delayed['requestId'], size=3,
+                             device=1, inode=2, mtime=123, data='T2xk'))
+        await expect(files).to_have_text('1 / 3')
+        async with page.expect_download() as downloaded:
+            await page.get_by_role('link', name='Download image').click()
+        saved = await downloaded.value
+        self.assertEqual(saved.suggested_filename, 'Desktop screenshot.png')
+        self.assertEqual((await saved.path()).read_bytes(), base64.b64decode(data))
+        await page.get_by_role('button', name='Close image viewer').click()
+        await expect(shot).to_be_focused()
+        self.assertEqual([r['path'] for r in self.requests if r['type'] == 'workspace.file'], ['same.md'] * 5)
+
     async def test_workspace_documents_use_private_reads_and_isolate_scripts(self):
         page = self.page
         await self.emit({'type': 'provider.message_arrived', 'messages': [
