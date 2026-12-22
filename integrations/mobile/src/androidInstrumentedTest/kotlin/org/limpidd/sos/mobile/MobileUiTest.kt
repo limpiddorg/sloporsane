@@ -1,6 +1,7 @@
 package org.limpidd.sos.mobile
 
 import android.graphics.Color
+import android.graphics.pdf.PdfDocument
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -60,6 +62,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -68,6 +71,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 
@@ -149,6 +153,8 @@ class MobileUiTest {
         val previous = compose.onNodeWithContentDescription("Previous page")
         val download = compose.onNodeWithContentDescription("Download file")
         val close = compose.onNodeWithContentDescription("Close file viewer")
+        compose.onNodeWithContentDescription("Next file").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Previous file").assertDoesNotExist()
         next.assertDoesNotExist()
         compose.runOnIdle { pages.update(0, 2) }
         previous.assertIsNotEnabled()
@@ -164,6 +170,96 @@ class MobileUiTest {
         download.performClick()
         close.performClick()
         compose.runOnIdle { assertTrue(downloaded && closed) }
+    }
+
+    private fun showFiles(files: List<ViewerFile>, index: Int) {
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    val open = fileViewer()
+                    LaunchedEffect(Unit) { open(ViewerSelection(files, index)) }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun groupedViewerKeepsFileAndPageNavigationIndependentAcrossFailuresAndCancelledReads() {
+        val pdf = PdfDocument()
+        val report = try {
+            for (page in 1..2) pdf.finishPage(pdf.startPage(PdfDocument.PageInfo.Builder(100, 300, page).create()))
+            ByteArrayOutputStream().also { pdf.writeTo(it) }.toByteArray()
+        } finally {
+            pdf.close()
+        }
+        var cancelled = false
+        val files = listOf(
+            ViewerFile("slow.txt") { try { awaitCancellation() } finally { cancelled = true } },
+            ViewerFile("long-survey-report.pdf") { report },
+            ViewerFile("missing.png") { error("File unavailable") },
+        )
+        showFiles(files, 1)
+        val dialog = compose.onNode(isDialog())
+        val previous = compose.onNodeWithContentDescription("Previous file")
+        val next = compose.onNodeWithContentDescription("Next file")
+        val download = compose.onNodeWithContentDescription("Download file")
+        val close = compose.onNodeWithContentDescription("Close file viewer")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Page 1 / 2").fetchSemanticsNodes().isNotEmpty() }
+        val counter = compose.onNodeWithText("2 / 3").getUnclippedBoundsInRoot()
+        for (button in listOf(previous, next, download, close)) {
+            val bounds = button.assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
+            assertTrue(bounds.top <= counter.top && bounds.bottom >= counter.bottom)
+        }
+        val page = compose.onNodeWithText("Page 1 / 2").getUnclippedBoundsInRoot()
+        assertTrue(page.top > counter.bottom)
+        assertEquals((counter.left + counter.right).value, (page.left + page.right).value, 2f)
+        compose.onNodeWithContentDescription("Previous page").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Next page").performClick().assertIsNotEnabled()
+        dialog.performTouchInput { swipeUp(height * .7f, height * .3f) }
+        compose.onNodeWithText("Page 2 / 2").assertIsDisplayed()
+        compose.onNodeWithText("2 / 3").assertIsDisplayed()
+        dialog.performTouchInput { swipeLeft(width * .8f, width * .2f) }
+        compose.onNodeWithText("3 / 3").assertIsDisplayed()
+        compose.onNodeWithText("File unavailable").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Next page").assertDoesNotExist()
+        next.assertIsNotEnabled()
+        download.assertIsNotEnabled()
+        dialog.performTouchInput { swipeLeft(width * .8f, width * .2f) }
+        compose.onNodeWithText("3 / 3").assertIsDisplayed()
+        dialog.performTouchInput { swipeRight(width * .2f, width * .8f) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Page 1 / 2").fetchSemanticsNodes().isNotEmpty() }
+        previous.performClick().assertIsNotEnabled()
+        compose.onNodeWithText("1 / 3").assertIsDisplayed()
+        download.assertIsNotEnabled()
+        next.performClick()
+        compose.onNodeWithText("2 / 3").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(cancelled) }
+        close.performClick()
+        dialog.assertDoesNotExist()
+    }
+
+    @Test
+    fun groupedImageSwipesOnlyChangeFilesWhenFitted() {
+        val pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII="
+        val files = listOf(ViewerFile("sunset.png") { android.util.Base64.decode(pixel, android.util.Base64.DEFAULT) },
+            ViewerFile("notes.md") { byteArrayOf() })
+        showFiles(files, 0)
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("sunset.png").fetchSemanticsNodes().isNotEmpty() }
+        val image = compose.onNodeWithContentDescription("sunset.png")
+        image.performTouchInput {
+            down(0, center.copy(x = width * .4f))
+            down(1, center.copy(x = width * .6f))
+            moveTo(0, center.copy(x = width * .2f))
+            moveTo(1, center.copy(x = width * .8f))
+            up(0)
+            up(1)
+        }
+        image.performTouchInput { swipeLeft(width * .8f, width * .2f) }
+        compose.onNodeWithText("1 / 2").assertIsDisplayed()
+        compose.onNodeWithText("Fit").performClick()
+        image.performTouchInput { swipeLeft(width * .8f, width * .2f) }
+        compose.onNodeWithText("2 / 2").assertIsDisplayed()
+        compose.onNodeWithText("Empty file").assertIsDisplayed()
     }
 
     @Test
@@ -438,20 +534,26 @@ class MobileUiTest {
     @Test
     fun tappingSharedScreenshotOpensTheDownloadedPngWithoutAnotherRequest() {
         val pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII="
+        val rows = project(listOf(obj("id" to "group", "role" to "activity", "count" to 1, "desktopImages" to listOf("first"))))
         var requests = 0
+        val load: suspend () -> ImageAsset = {
+            requests++
+            ImageAsset("Desktop screenshot.png", "image/png", pixel, 68)
+        }
         compose.runOnIdle {
             compose.activity.setContent {
                 SosTheme {
-                    SharedScreenshot(1, enabled = true, load = {
-                        requests++
-                        ImageAsset("Desktop screenshot.png", "image/png", pixel, 68)
-                    }, open = desktopImageViewer())
+                    val open = fileViewer()
+                    SharedScreenshot(1, enabled = true, load = load) { preview ->
+                        rows.turnSelection("group", 0, MarkdownCache(), screenshot = { load() }, preview = preview)?.let(open)
+                    }
                 }
             }
         }
         compose.onNodeWithText("Desktop screenshot.png").assertDoesNotExist()
         compose.onNodeWithText("Open screenshot 1").assertIsDisplayed().assertIsEnabled().performClick()
         compose.onNodeWithText("Desktop screenshot.png").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Next file").assertDoesNotExist()
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Download file").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("Close file viewer").performClick()
         compose.onNodeWithText("Open screenshot 1").assertIsDisplayed()
@@ -646,9 +748,8 @@ class MobileUiTest {
             compose.onNode(hasText("Build") and description).assertIsEnabled()
             val flag = compose.onNode(description, useUnmergedTree = true).assertIsDisplayed()
             val bounds = flag.getUnclippedBoundsInRoot()
-            val menu = compose.onNodeWithContentDescription("More actions: Build #1").getUnclippedBoundsInRoot()
             val summary = compose.onNodeWithText("#1 ", useUnmergedTree = true).getUnclippedBoundsInRoot()
-            assertTrue(bounds.right < summary.left && summary.right <= menu.left)
+            assertTrue(bounds.right < summary.left)
             val still = flag.captureToImage().asAndroidBitmap()
             val cloth = still.getPixel(still.width / 5, still.height / 3)
             val green = Color.green(cloth) - Color.red(cloth)
@@ -806,6 +907,62 @@ class MobileUiTest {
         compose.onNodeWithText("Results waiting for Review").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("#1 · Flow v1").performScrollTo().performClick()
         compose.runOnIdle { assertEquals("s1", opened) }
+    }
+
+    @Test
+    fun agentModelAndThinkingStayInTheDraftUntilTheFlowIsSaved() {
+        val info = obj("agent_flows" to true, "flow_model_selection" to true, "provider" to "openai",
+            "model" to "shared", "reasoning" to "low", "reasoning_levels" to listOf("low"))
+        val wire = FixtureWire(info)
+        val controller = wire.controller
+        val flow = Flow(name = "Delivery", stages = listOf(listOf(FlowAgent(id = "a", name = "Build", instructions = "Build it."))))
+        var saved: Flow? = null
+        try {
+            compose.runOnIdle {
+                controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+                compose.activity.setContent {
+                    SosTheme { FlowEditor(flow, emptyList(), false, true, null, { saved = it }, {}, flowTriggers = false,
+                        modelController = controller) }
+                }
+            }
+            compose.onNodeWithText("Input").performClick()
+            compose.onNodeWithText("Model & reasoning").assertDoesNotExist()
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithText("Build").performClick()
+            compose.onNodeWithText("Inherit from task").performClick()
+            compose.runOnIdle {
+                assertEquals("model.list", wire.request.kind)
+                wire.replies.trySend(obj("type" to "model.listed", "requestId" to wire.request.str("requestId"),
+                    "models" to listOf(obj("provider" to "custom-fixture", "model" to "shared", "max_context" to 65_536))))
+            }
+            compose.onNodeWithText("shared").performClick()
+            compose.onNodeWithText("65536").performTextReplacement("50000")
+            compose.onNodeWithText("Save").performClick()
+            compose.runOnIdle {
+                assertEquals("reasoning.list", wire.request.kind)
+                assertEquals("custom-fixture", wire.request.str("provider"))
+                assertEquals("shared", wire.request.str("model"))
+                wire.replies.trySend(obj("type" to "reasoning.listed", "requestId" to wire.request.str("requestId"),
+                    "provider" to "custom-fixture", "model" to "shared", "levels" to listOf("none", "high")))
+            }
+            compose.onNodeWithContentDescription("Thinking").performScrollTo().performTouchInput { click(center) }
+            compose.onNodeWithText("No reasoning").assertIsDisplayed()
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithText("Save flow").performClick()
+            compose.runOnIdle {
+                assertEquals(ModelSelection("custom-fixture", "shared", 50_000, "none"), saved?.stages?.single()?.last()?.selection)
+                assertEquals("reasoning.list", wire.request.kind)
+                assertEquals(info, controller.state.value.info)
+            }
+            compose.onNodeWithText("Build").performClick()
+            compose.onNodeWithText("Use task settings").performClick()
+            compose.onNodeWithText("Inherit from task").assertIsDisplayed()
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithText("Save flow").performClick()
+            compose.runOnIdle { assertNull(requireNotNull(saved).stages.single().last().selection) }
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
     }
 
     @Test
@@ -1491,26 +1648,35 @@ class MobileUiTest {
             activity.setContent { SosTheme { FlowsScreen(state.value, controller, flow.id, {}) { opened = it } } }
         }
         flowNode("Build").performClick().assertIsSelected()
-        val actions = compose.onNodeWithContentDescription("More actions: Build #1")
-        actions.performScrollTo().assertIsNotEnabled()
+        val select = compose.onNodeWithText("Select")
+        val job = compose.onNode(withStatus("Success"))
+        val trash = compose.onNodeWithContentDescription("Delete selected jobs")
+        select.performScrollTo().assertIsNotEnabled()
         compose.runOnIdle { state.value = ready }
-        actions.performClick()
-        compose.onNodeWithText("Delete job").performClick()
+        job.performScrollTo().assertIsEnabled()
+        compose.onNodeWithContentDescription("More actions: Build #1").assertDoesNotExist()
+        trash.assertDoesNotExist()
+        select.performClick()
+        job.assertIsNotSelected().performClick().assertIsSelected()
+        trash.performClick()
         compose.onNodeWithText("Delete job?").assertIsDisplayed()
         compose.onNodeWithContentDescription("Delete job").assertIsEnabled()
-        compose.onNodeWithText("Cancel").performClick()
+        compose.onNode(hasAnyAncestor(isDialog()) and hasText("Cancel")).performClick()
         compose.onNodeWithText("Delete job?").assertDoesNotExist()
         compose.runOnIdle { assertEquals("", opened) }
-        actions.performClick()
-        compose.onNodeWithText("Delete job").performClick()
+        job.assertIsSelected()
+        trash.performClick()
         compose.runOnIdle { state.value = ready.copy(flowOperation = "flow.delete") }
         compose.onNodeWithContentDescription("Delete job").assertIsNotEnabled()
         compose.runOnIdle { state.value = ready.copy(flowError = "Job is in use") }
         compose.onNodeWithText("Job is in use").assertIsDisplayed()
         compose.runOnIdle { state.value = ready.copy(flowState = ready.flowState.copy(runs = listOf(run.copy(canDelete = false)))) }
         compose.onNodeWithText("Delete job?").assertDoesNotExist()
-        actions.assertIsNotEnabled()
-        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Success")).performClick()
+        job.assertIsNotSelected().assertIsNotEnabled()
+        trash.assertIsNotEnabled()
+        compose.onNodeWithText("Cancel").performClick()
+        select.assertIsNotEnabled()
+        job.performClick()
         compose.runOnIdle {
             assertEquals("s1", opened)
             state.value = ready.copy(flowState = FlowState(listOf(flow), listOf(FlowTask("1", "f", "Check the release", "no runs"))))
@@ -1520,6 +1686,29 @@ class MobileUiTest {
         flowNode("Input").performClick()
         compose.onNodeWithText("Jobs 1").assertIsDisplayed()
         compose.onNodeWithText("No jobs").assertIsDisplayed()
+    }
+
+    @Test
+    fun jobFooterUsesOnlyTheAttachedModelAndReasoningAndHasNoAction() {
+        val run = FlowRun(id = "tests", agentName = "Tests", sessionId = "s2", status = "running")
+        val node = FlowAgent(id = "a", selection = ModelSelection("other", "edited-model", reasoning = "low"))
+        val flow = Flow(stages = listOf(listOf(node)))
+        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "s2"), agentFlows = true,
+            flowState = FlowState(flows = listOf(flow), runs = listOf(run)), work = Work.RUNNING,
+            info = obj("model" to "job-model", "reasoning" to "none"))
+        for (job in listOf(state, state.copy(work = Work.IDLE, flowState = state.flowState.copy(runs = listOf(run.copy(status = "success")))))) {
+            showDiscussion(job)
+            val model = compose.onNodeWithText("job-model").assertIsDisplayed().assertHasNoClickAction().getUnclippedBoundsInRoot()
+            val effort = compose.onNodeWithText("No reasoning").assertIsDisplayed().assertHasNoClickAction().getUnclippedBoundsInRoot()
+            val bounds = compose.onRoot().getUnclippedBoundsInRoot()
+            assertTrue(model.top > bounds.bottom / 2 && model.left > bounds.right / 2 && effort.top >= model.bottom)
+            compose.onNodeWithText("edited-model").assertDoesNotExist()
+        }
+        showDiscussion(state.copy(info = emptyRecord))
+        compose.onNodeWithText("job-model").assertDoesNotExist()
+        compose.onNodeWithText("edited-model").assertDoesNotExist()
+        compose.onNodeWithText("No model").assertDoesNotExist()
+        compose.onNodeWithText("Default").assertDoesNotExist()
     }
 
     @Test

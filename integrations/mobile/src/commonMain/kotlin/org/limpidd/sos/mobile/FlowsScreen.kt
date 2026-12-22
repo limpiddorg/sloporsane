@@ -137,7 +137,8 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                 editing = null
                 nodeId = ""
             }
-        }, ::back, flowTriggers = state.flowTriggers, flowTimers = state.flowTimers)
+        }, ::back, flowTriggers = state.flowTriggers, flowTimers = state.flowTimers,
+            modelController = controller.takeIf { state.flowModelSelection })
         return
     }
     val graph = remember(current) { current?.asGraph() }
@@ -344,10 +345,10 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
             items(runs, key = { it.id }) { run ->
                 HorizontalDivider()
                 val checked = jobs?.contains(run.id)
-                FlowRunRow(run, index.requests[run.taskId].orEmpty(), busy, checked, click = {
+                FlowRunRow(run, index.requests[run.taskId].orEmpty(), busy, checked) {
                     if (jobs == null) open(run)
                     else selectJobs(if (checked == true) jobs - run.id else jobs + run.id)
-                }, delete = { delete(setOf(run.id)) })
+                }
                 if (run.sessionId.isEmpty() && run.output.isNotBlank()) Failure(run.output)
             }
         }
@@ -355,35 +356,23 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
 }
 
 @Composable
-private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, checked: Boolean?, click: () -> Unit, delete: () -> Unit) {
-    val enabled = !busy && run.canDelete
-    val label = run.label
-    var menu by remember(run.id, enabled) { mutableStateOf<Boolean?>(null) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f)
-            .then(if (checked == true) Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = .08f)) else Modifier)
-            .semantics { if (checked != null) selected = checked }
-            .clickable(enabled = if (checked != null) enabled else run.canOpenOrRead, onClick = click)
-            .padding(vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (checked != null) SelectionMark(checked, run.canDelete)
-            JobSignal(run, reserveAnchor = true)
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(run.agentName, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium)
-                    if (run.status == "queued") Muted("Queued")
-                }
-                Text("${run.numberLabel} $request", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, checked: Boolean?, click: () -> Unit) {
+    val enabled = if (checked != null) !busy && run.canDelete else run.canOpenOrRead
+    Row(Modifier.fillMaxWidth()
+        .then(if (checked == true) Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = .08f)) else Modifier)
+        .semantics { if (checked != null) selected = checked }
+        .clickable(enabled = enabled, onClick = click)
+        .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (checked != null) SelectionMark(checked, run.canDelete)
+        JobSignal(run, reserveAnchor = true)
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(run.agentName, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium)
+                if (run.status == "queued") Muted("Queued")
             }
-        }
-        if (checked == null) Box {
-            IconButton({ menu = true }, Modifier.semantics { contentDescription = "More actions: $label" }, enabled = enabled) {
-                ConversationEllipsis()
-            }
-            menu?.let { expanded -> DropdownMenu(expanded, { menu = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
-                DropdownMenuItem({ Text("Delete job", color = Rose) }, { menu = false; delete() })
-            } }
+            Text("${run.numberLabel} $request", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

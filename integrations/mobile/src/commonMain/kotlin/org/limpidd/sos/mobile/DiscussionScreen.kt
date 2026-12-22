@@ -130,12 +130,6 @@ internal fun DiscussionScreen(
     val flow = remember(state.flowState, state.sessionId, projected) { state.runDiscussion(projected) }
     val subsessions = rememberSubsessions(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
-    val openFile = if (state.sessionReady && !state.restoring && !state.archive && !state.implementationView && state.sessionId.isNotBlank()) {
-        androidx.compose.runtime.key(state.endpoint, state.sessionId, state.info.str("workspace")) {
-            workspaceFileViewer(controller, state.sessionId)
-        }
-    } else null
-    val openScreenshot = key(state.endpoint, state.sessionId) { desktopImageViewer() }
     val waiting = subsessions[projected.lastOrNull()?.key]?.summary?.flag("running") == true
     val rows = remember(projected, generating, outgoing, state.mode, waiting) {
         if (outgoing == null && (!generating || waiting || projected.lastOrNull() is ActivityRow)) return@remember projected
@@ -240,9 +234,10 @@ internal fun DiscussionScreen(
     }
     val parentHistory = rememberSaveableStateHolder()
     reading.value?.let { selection ->
-        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, openFile) { reading.value = null }
+        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, state.canPreviewWorkspaceFiles) { reading.value = null }
         return
     }
+    val open = turnFileViewer(state, controller, rows, markdown, flow)
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f).widthIn(max = 832.dp).fillMaxWidth().clipToBounds()) {
             parentHistory.ParentTimeline(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
@@ -290,6 +285,7 @@ internal fun DiscussionScreen(
                     when (row) {
                         is MessageRow -> {
                             val parent = !state.implementationView
+                            val openFile: ((WorkspaceLink) -> Unit)? = if (state.canPreviewWorkspaceFiles) { link -> open(row.key, link.offset, null) } else null
                             if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile, flow = flow,
                                 explanation = state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
                                 val id = row.record.str("id")
@@ -330,7 +326,7 @@ internal fun DiscussionScreen(
                             screenshots.forEachIndexed { number, id ->
                                 key(state.endpoint, state.sessionId, id) {
                                     SharedScreenshot(number + 1, state.sessionReady && !state.restoring && state.sessionId.isNotBlank(),
-                                        load = { controller.desktopImage(state.sessionId, id) }, open = openScreenshot)
+                                        load = { controller.desktopImage(state.sessionId, id) }, open = { open(row.key, number, it) })
                                 }
                             }
                             if (index == rows.lastIndex && generating) ShellProgress(state.liveShells, row.mode)
@@ -470,6 +466,11 @@ internal fun DiscussionScreen(
                         }
                     }
                 })
+                if (run != null && state.info.str("model").isNotBlank()) {
+                    Box(Modifier.align(Alignment.End).padding(horizontal = 16.dp, vertical = 7.dp)) {
+                        AgentContext(state.info, showUsage = false, showReasoning = state.info.str("reasoning").isNotBlank())
+                    }
+                }
                 if (run == null && prompt == null && state.unavailableSession.isEmpty()) {
                     val workspace = state.info.str("workspace").ifEmpty { state.session.str("workspace") }
                     if (workspace.isNotEmpty()) WorkspacePath(workspace, state, controller, onFolders, onWorktrees)
@@ -885,12 +886,13 @@ private fun CodexRemaining(percent: Int) {
 }
 
 @Composable
-internal fun AgentContext(info: Record, showUsage: Boolean = true, selectable: Boolean = false, onClick: () -> Unit = {}) {
+internal fun AgentContext(info: Record, showUsage: Boolean = true, selectable: Boolean = false, showReasoning: Boolean = true,
+                          onClick: () -> Unit = {}) {
     val target = if (!selectable) Modifier else Modifier.width(IntrinsicSize.Max).heightIn(min = 48.dp)
         .clickable(role = Role.Button, onClickLabel = "Change model and reasoning", onClick = onClick).padding(horizontal = 6.dp)
     Column(target, verticalArrangement = Arrangement.Center) {
         Text(info.str("model").ifEmpty { "No model" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (showReasoning) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             val secondary = MaterialTheme.colorScheme.onSurfaceVariant
             BrainIcon(secondary)
             Text(reasoningLabel(info.str("reasoning")).ifEmpty { "Default" }, Modifier.weight(1f, fill = false),

@@ -4,6 +4,7 @@
   import WorkspaceWaves from './lib/WorkspaceWaves.svelte';
   import DesktopViewer from './lib/DesktopViewer.svelte';
   import ModelPicker from './lib/ModelPicker.svelte';
+  import ModelLabel from './lib/ModelLabel.svelte';
   import WorktreeDialog from './lib/WorktreeDialog.svelte';
   import FolderDialog from './lib/FolderDialog.svelte';
   import buoy from './assets/logo-white.png';
@@ -22,6 +23,7 @@
   import PermissionCard from './lib/PermissionCard.svelte';
   import AttachmentDialog from './lib/AttachmentDialog.svelte';
   import FileViewer from './lib/FileViewer.svelte';
+  import type { TurnPreview } from './lib/turnFiles';
   import RetryStatus from './lib/RetryStatus.svelte';
   import StatusBox from './lib/StatusBox.svelte';
   import WaitStatus from './lib/WaitStatus.svelte';
@@ -163,7 +165,7 @@
   let pace = $state(implementationDefaults().pace);
   let planWidth = $state<number | undefined>();
   let previewWidth = $state<number | undefined>();
-  let filePreview = $state.raw<{ path: string; trigger: HTMLElement; sessionId: string; workspace: string; fileKey: string }>();
+  let filePreview = $state.raw<TurnPreview & { sessionId: string; workspace: string; fileKey: string }>();
   let implementationSettings = $state(false);
   let settings = $state(false);
   let settingsSection = $state('general');
@@ -364,8 +366,11 @@
     return () => { active = false; };
   });
   const fileKey = $derived(live.connected && !live.restoring && !live.navigating && live.session && !implementing && !archived ? live.fileKey : undefined);
-  function viewFile(path: string, trigger: HTMLElement) {
-    if (fileKey && live.session) filePreview = { path, trigger, sessionId: live.session.id, workspace, fileKey };
+  function viewFile(preview: TurnPreview) {
+    if (fileKey && live.session) filePreview = { ...preview, sessionId: live.session.id, workspace, fileKey };
+  }
+  function selectFile(index: number) {
+    if (filePreview?.files[index]) filePreview = { ...filePreview, index };
   }
   function closePreview() {
     const trigger = filePreview?.trigger;
@@ -1074,7 +1079,7 @@
     }
     if (target.closest('.session-sidebar') && event.key === 'Enter') return;
     if (filePreview && event.key === 'Escape') { event.preventDefault(); closePreview(); return; }
-    if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-preview]'))) return;
+    if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-preview], [data-open-screenshot]'))) return;
     if (child) {
       if (event.key === 'Escape') { event.preventDefault(); backToParent(); }
       else if (event.key === 'PageUp' || event.key === 'PageDown') {
@@ -1441,7 +1446,8 @@
   </Sidebar>
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
     {#if flowId !== null && live.info.agent_flows}
-      <FlowPanel state={live.flows} {flowId} triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
+      <FlowPanel state={live.flows} {flowId} {connection} modelSelection={live.info.flow_model_selection === true}
+        triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
         onRequest={flowRequest} onOpenRun={openRun} onSelect={selectFlow} onMenu={() => sidebarOpen = !sidebarOpen} />
     {:else}
     <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>
@@ -1495,6 +1501,13 @@
                 onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
           </ReadingPane>{/if}
           {#if Object.keys(live.threads).length && !frozenDiscussion}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
+          {#snippet jobModel()}
+            {#if (live.info.model || live.info.reasoning) && (!live.info.discussion_id || live.info.discussion_id === run?.sessionId)}
+              <div class="composer-model" role="group" aria-label="Job model and thinking" title={live.info.model}>
+                <ModelLabel model={live.info.model} reasoning={live.info.reasoning} />
+              </div>
+            {/if}
+          {/snippet}
           {#if run && live.question?.type !== 'bash_prompt.requested'}
             <div class="composer-notices">
               {@render status()}
@@ -1516,11 +1529,15 @@
                     placeholder={canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
                     bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
                   {@render sendTimer()}
+                  {@render jobModel()}
                   <button type="submit" class="icon-control send-control" aria-label={action} title="{action} (Enter) · New line (Shift+Enter)"
                     disabled={!canSend} aria-disabled={!!sendWait || !canSend}><Icon name="arrowUp" size="lg" /></button>
                 </form>
-              {:else if !working && composer.text.trim()}
-                <StatusBox title="Unsent draft"><p class="plain-message run-draft">{composer.text}</p></StatusBox>
+              {:else}
+                {#if !working && composer.text.trim()}
+                  <StatusBox title="Unsent draft"><p class="plain-message run-draft">{composer.text}</p></StatusBox>
+                {/if}
+                {@render jobModel()}
               {/if}
             </div>
           {:else if !frozenDiscussion && !archived}
@@ -1540,6 +1557,7 @@
                 {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
                   {#key `${live.question.sessionId}/${live.question.questionId}`}
                     <BashPrompt bind:this={bashPrompt} prompt={live.question} {connection} disabled={!ready} />
+                    {#if run}{@render jobModel()}{/if}
                   {/key}
                 {:else}
                 <form class="chat-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
@@ -1618,8 +1636,11 @@
           {:else}{@render status()}<p class="secondary">{archived ? 'Historical implementation · read-only.' : 'Finish implementation before sending a Discussion message.'}</p>{/if}
         </div>
         {#if filePreview}
-          {#key filePreview}
-            <FileViewer {connection} path={filePreview.path} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId} compact={workspaceWidth <= 700}
+          {#key filePreview.files}
+            {@const file = filePreview.files[filePreview.index]}
+            <FileViewer {connection} path={file.path} screenshot={file.screenshot} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
+              compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.screenshot)}
+              index={filePreview.index} count={filePreview.files.length} onNavigate={selectFile}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}
         {:else if implementing && tab === 'implement' && live.info.implementation_plan}
@@ -1708,6 +1729,9 @@
    .composer-notices { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); margin-bottom: var(--space-2); }
   .composer-notices:not(:has(:global(*))) { display: none; }
   .run-composer { display: flex; align-items: center; gap: var(--space-2); --composer-min-height: var(--control-height); }
+  .run-composer textarea { min-width: 0; }
+  .run-composer .composer-model { flex: none; max-width: 40%; }
+  .composer-model { width: fit-content; margin-left: auto; }
   .run-draft { max-height: 20dvh; overflow: auto; }
   @media (max-width: 700px) { .composer-notices { padding-inline: var(--space-3); } }
 </style>

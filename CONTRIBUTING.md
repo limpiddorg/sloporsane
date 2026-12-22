@@ -84,6 +84,9 @@ with an editing-tool journal for ignored files or files outside the repository.
 These downloads require network access during the first configuration.
 Bash parsing uses Tree-sitter 0.25.10 and the Bash grammar 0.25.0,
 downloaded and statically compiled through `src/agent-runtime/cmake/tree_sitter.cmake`.
+The same runtime powers [source exploration](docs/outline.md). CMake verifies
+the pinned [grammar pack](docs/outline-languages.md) and collects redistribution
+notices; compiling the generated C sources needs no Tree-sitter CLI.
 
 The full build also requires `uv`. Web frontend checks and assets require
 Node 22.12+ (24 recommended) and npm, outside CMake.

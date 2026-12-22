@@ -76,7 +76,8 @@ class HistoryActivity(TurnActivity):
         self.built = False
         self.loading = False
         self.toggle.is_terminal = record.get("terminal", True)
-        self.toggle.step_count = record.get("count", len(record.get("activities", [])))
+        self.background_results.update(record.get("backgroundResults", ()))
+        self.toggle.step_count = record.get("count", len(record.get("activities", []))) - len(self.background_results)
         for kind in record["kinds"]:
             self.toggle.record_activity(kind)
         if record.get("metadata"):

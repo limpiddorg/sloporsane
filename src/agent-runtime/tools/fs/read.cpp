@@ -1,6 +1,7 @@
 #include "read.hpp"
 #include "common.hpp"
 #include "version.hpp"
+#include "outline.hpp"
 
 #include <algorithm>
 #include <array>
@@ -221,6 +222,9 @@ void from_json(const nlohmann::json& json, ReadArguments& arguments) {
         throw std::invalid_argument("filePath must be a nonempty path without null bytes");
     arguments.offset = json.contains("offset") ? std::optional(number(json.at("offset"), "offset")) : std::nullopt;
     arguments.limit = json.contains("limit") ? std::optional(number(json.at("limit"), "limit")) : std::nullopt;
+    arguments.outline = json.value("outline", false);
+    if (arguments.outline && (arguments.offset || arguments.limit || json.contains("ranges")))
+        throw std::invalid_argument("outline cannot be combined with offset, limit or ranges");
     arguments.ranges.clear();
     if (!json.contains("ranges")) return;
     if (arguments.offset || arguments.limit) throw std::invalid_argument("Use ranges instead of offset and limit");
@@ -242,10 +246,13 @@ ToolDefinition ReadTool::getDefinition() const {
         "Read a file or directory from the local filesystem. filePath should be absolute. "
         "Text starts with [path#VERSION] for the complete file, followed by absolute line numbers. "
         "Use 1-based offset and limit (default 2000) or ranges. Text is capped at 50 KB and 2000 characters per line. "
+        "Prefer outline=true for large or unfamiliar source files: signatures with inclusive source line ranges, "
+        "or a bounded text preview if unavailable. Read the actual bodies with ranges or offset and limit before editing. "
         "Directories return sorted entries with / after subdirectories. "
         "Images (JPEG, PNG, GIF, WebP) and PDFs are returned as attachments. Other binary files are rejected.",
         {{"type", "object"}, {"properties", {
             {"filePath", {{"type", "string"}, {"description", "The absolute path to the file or directory to read"}}},
+            {"outline", {{"type", "boolean"}, {"description", "Whole-file syntax map instead of code. Omit offset, limit and ranges."}}},
             {"offset", {{"type", "integer"}, {"minimum", 0}, {"description", "Starting line number (1-indexed)"}}},
             {"limit", {{"type", "integer"}, {"minimum", 0}, {"description", "Maximum lines or entries (default 2000)"}}},
             {"ranges", {{"type", "array"}, {"minItems", 1}, {"maxItems", DEFAULT_READ_LIMIT},
@@ -296,5 +303,14 @@ ToolResult ReadTool::execute(const nlohmann::json& arguments, const ToolContext&
             {{attachmentMime, "data:" + attachmentMime + ";base64," + base64(bytes)}}};
     }
     if (binary(path, sample)) throw std::runtime_error("Cannot read binary file: " + path.string());
-    return readPage(file, sample, path, title, params, context);
+    if (!params.outline) return readPage(file, sample, path, title, params, context);
+    std::string notice;
+    if (auto result = outline::read(file, path, title, context, notice)) return std::move(*result);
+    file.clear();
+    file.seekg(0);
+    if (!file) throw std::runtime_error("Cannot seek file: " + path.string());
+    auto preview = readPage(file, {}, path, title, params, context);
+    preview.output.insert(preview.output.find('\n') + 1, notice + "\n");
+    preview.metadata["display"]["notice"] = notice;
+    return preview;
 }

@@ -91,11 +91,12 @@ public:
     PermissionManager::Verifier permissionVerifier(const std::string& workspace, const std::string& context) const;
     std::unique_ptr<Provider> create(const std::string& provider) const;
     std::optional<std::vector<std::string>> cachedReasoningLevels(const ProviderSelection& selection) const;
-    std::vector<std::string> loadReasoningLevels(const ProviderSelection& selection);
+    std::vector<std::string> loadReasoningLevels(const ProviderSelection& selection, core::CancellationCheck cancelled = {});
     bool hasAuth(const std::string& provider) const;
     std::optional<AuthMethod> activeAuthMethod(const std::string& provider) const;
     void requireAuth(const std::string& provider) const;
     std::string firstCompatibleModel(const std::string& provider, core::CancellationCheck cancelled) const;
+    void validateModelSelection(const ProviderSelection& selection, bool explicitReasoning, core::CancellationCheck cancelled);
     ConnectedModels listModels(core::CancellationCheck cancelled, bool refresh = false) const;
     std::vector<ProviderDescriptor> list(const ProviderSelection& selection) const;
     std::string addCustom(const std::string& name, const std::string& baseUrl, const std::string& key,
@@ -108,6 +109,7 @@ public:
     std::unique_ptr<ProviderAuthFlow> startOAuth(const std::string& provider, const std::string& method,
         std::shared_ptr<std::atomic<bool>> cancelled) const;
 private:
+    std::vector<ModelDescriptor> connectedModels(const std::string& provider, core::CancellationCheck cancelled) const;
     std::vector<ModelDescriptor> providerModels(const ProviderDescriptor& provider, core::CancellationCheck cancelled,
         bool refresh, std::vector<ModelCatalogError>* errors) const;
     void storeModels(const std::string& id, const std::vector<ModelDescriptor>& models) const;

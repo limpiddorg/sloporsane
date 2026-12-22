@@ -28,6 +28,41 @@ private struct SOSView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIViewController, context: Context) {}
 }
 
+// UIKit owns touches inside native previews, including PDFKit's scrolling and pinch gestures.
+private final class FilePan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    private let navigation: FileNavigation
+
+    init(_ navigation: FileNavigation) {
+        self.navigation = navigation
+        super.init(target: nil, action: nil)
+        addTarget(self, action: #selector(moved))
+        maximumNumberOfTouches = 1
+        cancelsTouchesInView = false
+        delegate = self
+    }
+
+    private var fitted: Bool {
+        if let pdf = view as? PDFView { return pdf.scaleFactor <= pdf.scaleFactorForSizeToFit + 0.001 }
+        if let web = view as? WKWebView { return web.scrollView.zoomScale <= 1.001 }
+        return true
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        let speed = velocity(in: view)
+        return fitted && abs(speed.x) > 1.5 * abs(speed.y)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+
+    @objc private func moved() {
+        guard state == .ended, fitted else { return }
+        let distance = translation(in: view)
+        guard abs(distance.x) >= 64, abs(distance.x) > 1.5 * abs(distance.y) else { return }
+        navigation.move(step: distance.x < 0 ? 1 : -1)
+    }
+}
+
 private final class DocumentPreview: PDFView {
     private let pages: PdfPages
 
@@ -72,13 +107,18 @@ final class MobileHost: NSObject, IosHost, PHPickerViewControllerDelegate, UIDoc
         return true
     }
 
-    func pdfPreview(data: Data, pages: PdfPages) -> UIView {
-        guard let doc = PDFDocument(data: data), !doc.isLocked, doc.pageCount > 0 else {
+    func pdfPreview(data: Data, pages: PdfPages, navigation: FileNavigation?) -> UIView {
+        let view: UIView
+        if let doc = PDFDocument(data: data), !doc.isLocked, doc.pageCount > 0 {
+            view = DocumentPreview(document: doc, pages: pages)
+        } else {
             let error = UILabel()
             error.text = "PDF unavailable"
-            return error
+            error.isUserInteractionEnabled = true
+            view = error
         }
-        return DocumentPreview(document: doc, pages: pages)
+        if let navigation { view.addGestureRecognizer(FilePan(navigation)) }
+        return view
     }
 
     func showPage(view: UIView, index: Int32) {
@@ -86,7 +126,7 @@ final class MobileHost: NSObject, IosHost, PHPickerViewControllerDelegate, UIDoc
         pdf.go(to: page)
     }
 
-    func preview(data: Data, mime: String) -> UIView {
+    func preview(data: Data, mime: String, navigation: FileNavigation?) -> UIView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = mime == "text/html"
@@ -95,6 +135,7 @@ final class MobileHost: NSObject, IosHost, PHPickerViewControllerDelegate, UIDoc
         if mime == "text/html" {
             view.loadHTMLString(String(decoding: data, as: UTF8.self), baseURL: nil)
         } else {
+            if let navigation { view.addGestureRecognizer(FilePan(navigation)) }
             let html = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\"><meta name=viewport content=\"width=device-width, initial-scale=1\"><style>body{margin:0}img{width:100%;height:100vh;object-fit:contain}</style><img src=\"data:\(mime);base64,\(data.base64EncodedString())\">"
             view.loadHTMLString(html, baseURL: nil)
         }

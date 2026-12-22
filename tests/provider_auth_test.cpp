@@ -756,6 +756,29 @@ TEST(ProviderAuthTest, ResolvesXdgPathsAndRejectsRelativeOverrides) {
     EXPECT_EQ(PathResolution::binDirectory(), "/tmp/sos-home/.local/bin");
 }
 
+TEST(ProviderAuthTest, ValidatesFrozenModelAndEffortAgainstTheProviderWithoutChangingDefaults) {
+    TempAuth temp;
+    auto auth = std::make_shared<AuthStore>(temp.directory / "auth.json");
+    auth->set("openai", ProviderCredential{.key = "fake-openai-key"});
+    ProviderConnections providers(auth, temp.directory / "config.json");
+    const ModelDescriptor model{"openai", "gpt-5.4", AuthMethod::API_KEY, 65536};
+    writePrivateJson(temp.directory / "models" / "openai.json", {{"models", Json::array({model})}});
+    const auto original = providers.selection();
+    ProviderSelection selection{"openai", "gpt-5.4", "none", 65536};
+    providers.validateModelSelection(selection, true, {});
+    selection.contextLimit = 65537;
+    EXPECT_THROW(providers.validateModelSelection(selection, true, {}), std::invalid_argument);
+    selection.contextLimit.reset();
+    selection.reasoning = "unsupported";
+    EXPECT_THROW(providers.validateModelSelection(selection, true, {}), std::invalid_argument);
+    EXPECT_THROW(providers.validateModelSelection(selection, false, {}), std::invalid_argument);
+    const auto custom = providers.addCustom("Local", "http://localhost:1234/v1", "", CustomProviderApiType::RESPONSES, {{"A"}});
+    selection = {custom, "A", "medium"};
+    providers.validateModelSelection(selection, false, {});
+    EXPECT_THROW(providers.validateModelSelection(selection, true, {}), std::invalid_argument);
+    EXPECT_EQ(providers.selection(), original);
+}
+
 TEST(ProviderAuthTest, RestoresReasoningCapabilitiesFromDiskByModel) {
     TempAuth temp;
     Environment config("XDG_CONFIG_HOME", temp.directory.string()), cache("XDG_CACHE_HOME", temp.directory.string());

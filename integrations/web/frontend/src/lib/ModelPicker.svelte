@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Icon from './ui/Icon.svelte';
+  import ModelLabel from './ModelLabel.svelte';
   import ReasoningPicker from './ReasoningPicker.svelte';
   import RefreshModels from './RefreshModels.svelte';
   import ModelsDialog from './ModelsDialog.svelte';
@@ -91,15 +92,7 @@
     onclick={toggle} onkeydown={event => {
       if (!open && ['ArrowDown', 'ArrowUp'].includes(event.key)) { event.preventDefault(); void toggle(); }
     }}>
-    <span>{name}</span>
-    <span class="thinking">
-      <Icon name="brain" size="sm" />
-      <span class="level">
-        <span>{info.reasoning || 'Default'}</span>
-        {#each info.reasoning_levels ?? [] as level}<span aria-hidden="true">{level}</span>{/each}
-      </span>
-      <Icon name="chevronDown" size="xs" />
-    </span>
+    <ModelLabel model={info.model || 'Select model'} reasoning={info.reasoning || 'Default'} levels={info.reasoning_levels ?? []} />
   </button>
   {#if open}
     <div {id} class="ds-popover picker" class:browsing role="dialog" aria-label="Model and thinking" tabindex="-1"
@@ -161,14 +154,6 @@
 </div>
 
 <style>
-  .composer-model { flex-direction: column; align-items: stretch; text-align: left; justify-content: center; gap: 0; line-height: 1.15; padding-block: var(--space-1); color: var(--color-text-primary); }
-  .composer-model > span:first-child { max-width: 100%; }
-  .thinking, .provider { font-size: var(--text-metadata); color: var(--color-text-secondary); }
-  .thinking { display: flex; align-items: center; gap: var(--space-1); max-width: 100%; text-transform: capitalize; }
-  /* Size the label to the widest level without moving the icons on selection. */
-  .level { display: grid; min-width: 0; margin-right: auto; }
-  .level > span { grid-area: 1 / 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .level > [aria-hidden] { visibility: hidden; }
   .picker { width: 18rem; padding: 0; font-size: var(--text-description); background: transparent; border: 0; box-shadow: none; overflow: visible; pointer-events: none; }
   .picker:popover-open { display: flex; align-items: flex-end; gap: var(--popover-gap); }
   .picker.browsing { width: calc(38rem + var(--popover-gap)); }
@@ -179,7 +164,7 @@
   .catalog-search input, .picker-heading .model-menu-item { min-width: 0; flex: 1; }
   .picker-heading .model-menu-item { width: auto; flex: 0 1 auto; font-size: var(--text-subsection); font-weight: var(--font-weight-semibold); padding-inline: var(--space-1); }
   .picker-heading .icon-control { margin-left: auto; }
-  .provider { padding: 0 var(--space-1) var(--space-3); margin-bottom: var(--space-4); border-bottom: var(--border-width) solid var(--border-subtle); overflow-wrap: anywhere; }
+  .provider { padding: 0 var(--space-1) var(--space-3); margin-bottom: var(--space-4); border-bottom: var(--border-width) solid var(--border-subtle); overflow-wrap: anywhere; font-size: var(--text-metadata); color: var(--color-text-secondary); }
   [role='menu'] { overflow-y: auto; max-height: min(45dvh, 22rem); }
   @media (max-width: 680px) {
     .browsing .preferences { display: none; }

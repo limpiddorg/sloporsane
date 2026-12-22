@@ -20,6 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && install -d -m 0700 -o sos -g sos /home/sos/.local /home/sos/.local/share /home/sos/.local/share/sos
 
 COPY --from=build /src/build-ai/bin/sosd /usr/local/bin/sosd
+COPY --from=build /src/build-ai/tree-sitter-notices.txt /usr/share/doc/sos/
 ENV HOME=/home/sos
 USER sos
 WORKDIR /home/sos

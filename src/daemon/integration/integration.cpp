@@ -129,6 +129,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["permission_check_version"] = 1;
     result["session_watch"] = true;
     result["agent_flows"] = true;
+    result["flow_model_selection"] = true;
     result["flow_triggers"] = true;
     result["flow_timers"] = true;
     result["flow_message_queue"] = true;
@@ -1249,7 +1250,9 @@ std::optional<std::vector<std::string>> Integration::cachedReasoningLevels(const
 }
 
 asio::awaitable<nlohmann::json> Integration::listReasoningLevels(const IntegrationRequest& request) {
-    const auto selected = providerConnection.selection();
+    const auto selected = request.reasoningProvider.empty() ? providerConnection.selection() :
+        ProviderSelection{request.reasoningProvider, request.model};
+    if (!request.reasoningProvider.empty() && providers) providers->requireAuth(selected.provider);
     auto levels = cachedReasoningLevels(selected);
     if (!levels && !selected.model.empty() && (providers || reasoningEffortsLoader)) {
         auto loading = std::async(std::launch::async, [load = reasoningEffortsLoader, connections = providers, selected] {
@@ -1472,6 +1475,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
             throw std::logic_error("Open the original flow session before resuming");
         const auto settings = registry.flows().resumeSettings(peer->launchWorkspace.string(), request.flowRunId, request.sessionId);
         providerConnection.restoreSelection(settings.selection);
+        flowSelectionSource = settings.selectionSource;
         // Like an initial launch, a resumed agent can receive input from other
         // viewers. Never carry the resuming connection's temporary grants into it.
         const auto& launch = peer->launchWorkspace;
@@ -1484,6 +1488,18 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (!request.model.empty()) providerConnection.setModel(request.model);
     if (request.reasoning) providerConnection.setReasoning(*request.reasoning);
     co_await checkImageInput(!request.images.empty());
+    if (providers && (resumingFlow || !flowRunId.empty()) && flowSelectionSource != FlowSelectionSource::TASK) {
+        // Frozen overrides can outlive a provider connection or its model catalog.
+        if (!preparingCancellation) preparingCancellation = std::make_shared<std::atomic<bool>>(false);
+        auto checking = std::async(std::launch::async, [connections = providers, choice = providerConnection.selection(),
+                source = flowSelectionSource, cancel = preparingCancellation] {
+            connections->validateModelSelection(choice, source == FlowSelectionSource::AGENT_MODEL_AND_REASONING,
+                [cancel] { return cancel->load(); });
+        });
+        co_await awaitFuture(checking);
+        checking.get();
+        if (closing) { consumePreparationCancellation(); co_return nullptr; }
+    }
     if (providers) providers->requireAuth(providerConnection.selection().provider);
     if (session && session->getInfo().discussionId.empty() && !session->getInfo().activeImplementationId.empty()) {
         const auto branch = implementation && implementation->getInfo().id == session->getInfo().activeImplementationId ? implementation :

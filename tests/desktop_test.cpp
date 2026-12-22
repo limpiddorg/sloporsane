@@ -3,6 +3,7 @@
 #include <daemon/permissions/permission_manager.hpp>
 #include <daemon/session/session_journal.hpp>
 #include <agent-runtime/common/path_resolution.hpp>
+#include <asio/io_context.hpp>
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 #include <thread>
 
 namespace {
+using namespace std::chrono_literals;
 using Json = nlohmann::json;
 using Tools = std::vector<std::unique_ptr<Tool>>;
 namespace fs = std::filesystem;
@@ -31,10 +33,11 @@ class DesktopTest : public testing::Test {
 protected:
     PermissionManager permissions{[](auto) { ADD_FAILURE() << "Unexpected prompt"; }};
     ToolContext context;
+    asio::io_context io;
     std::shared_ptr<Desktop> agent;
     fs::path home;
     void SetUp() override {
-        agent = Desktop::available();
+        agent = Desktop::available(io);
         if (!agent) GTEST_SKIP() << "Requires the Linux desktop runtime";
         auto path = (fs::current_path() / "desktop-test-XXXXXX").string();
         ASSERT_TRUE(mkdtemp(path.data()));
@@ -59,6 +62,9 @@ protected:
 };
 
 TEST_F(DesktopTest, AgentDiscoversControlsAndReceivesPixelsOnlyAfterStart) {
+    EXPECT_TRUE(catalogue(agent).front()->getDefinition().description.contains(
+        "The desktop is temporary. It automatically closes when your current turn ends or after 10 minutes of desktop tool inactivity. "
+        "Save any needed files, screenshots and recordings before finishing your turn. Never assume desktop state persists across turns."));
     class Script final : public Provider {
     public:
         ProviderFormat getFormat() const override { return ProviderFormat::OPENAI_RESPONSES; }
@@ -92,7 +98,7 @@ TEST_F(DesktopTest, AgentDiscoversControlsAndReceivesPixelsOnlyAfterStart) {
 }
 
 TEST_F(DesktopTest, PrivateControlsExistOnlyWhileActive) {
-    auto second = Desktop::available();
+    auto second = Desktop::available(io);
     const auto root = PathResolution::cacheDirectory() / "desktops";
     ASSERT_EQ(catalogue(agent).size(), 1);
     EXPECT_FALSE(fs::exists(root));
@@ -125,6 +131,67 @@ TEST_F(DesktopTest, PrivateControlsExistOnlyWhileActive) {
     power("start");
     EXPECT_NE(control(catalogue(agent), "screenshot").getDefinition().id, id);
     EXPECT_THROW(screenshot.execute(Json::object(), context), std::runtime_error);
+}
+
+TEST_F(DesktopTest, OnlyAgentMcpUseRenewsIdleDeadline) {
+    agent = Desktop::available(io, 1s);
+    const auto root = PathResolution::cacheDirectory() / "desktops";
+    const auto viewer = std::make_shared<int>(0);
+    power("start");
+    const auto tools = catalogue(agent);
+    const auto& status = control(tools, "status");
+    io.run_for(600ms);
+    status.execute(Json::object(), context);
+    io.run_for(600ms); // Past the initial deadline, but not the renewed one.
+    ASSERT_TRUE(agent->view(viewer, "frame").at("active").get<bool>());
+    power("start"); // Includes discovery and a private status probe, not agent MCP use.
+    io.run_for(700ms);
+    EXPECT_TRUE(fs::is_empty(root)); // Cleanup does not require the next viewer or tool call.
+    EXPECT_FALSE(agent->view(viewer, "frame").at("active").get<bool>());
+    EXPECT_EQ(catalogue(agent).size(), 1);
+    power("start");
+    EXPECT_NE(control(catalogue(agent), "status").getDefinition().id, status.getDefinition().id);
+    EXPECT_THROW(status.execute(Json::object(), context), std::runtime_error);
+}
+
+TEST_F(DesktopTest, IdleTimeoutWaitsForAnInFlightCallAndStartsAgainOnReturn) {
+    agent = Desktop::available(io, 500ms);
+    power("start");
+    const auto tools = catalogue(agent);
+    auto expiry = std::async(std::launch::async, [&] { io.run_for(5s); });
+    // The requested stable interval exceeds the call timeout. Even an MCP error renews the deadline.
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_THROW(control(tools, "wait").execute({{"condition", "stable"}, {"stableMs", 2000}, {"timeoutMs", 900}}, context),
+                 std::runtime_error);
+    EXPECT_GE(std::chrono::steady_clock::now() - started, 900ms);
+    EXPECT_EQ(expiry.wait_for(150ms), std::future_status::timeout);
+    EXPECT_TRUE(agent->view(std::make_shared<int>(0), "frame").at("active").get<bool>());
+    expiry.get();
+    EXPECT_TRUE(fs::is_empty(PathResolution::cacheDirectory() / "desktops"));
+}
+
+TEST_F(DesktopTest, QueuedTimeoutCannotCloseReplacementOrAnotherAgent) {
+    auto second = Desktop::available(io);
+    catalogue(second).front()->execute({{"action", "start"}}, context);
+    auto other = catalogue(second);
+    agent = Desktop::available(io, 500ms);
+    power("start");
+    const auto expired = catalogue(agent);
+    std::this_thread::sleep_for(550ms);
+    EXPECT_EQ(catalogue(agent).size(), 1);
+    power("start"); // Restart even if Asio hasn't delivered the timeout yet.
+    const auto stale = catalogue(agent);
+    EXPECT_NE(control(expired, "status").getDefinition().id, control(stale, "status").getDefinition().id);
+    // Let the old deadline pass without dispatching handlers until after restart.
+    std::this_thread::sleep_for(550ms);
+    stale.front()->execute({{"action", "stop"}}, context);
+    power("start");
+    io.run_for(100ms);
+    EXPECT_THROW(control(stale, "status").execute(Json::object(), context), std::runtime_error);
+    control(catalogue(agent), "status").execute(Json::object(), context);
+    io.run_for(800ms);
+    EXPECT_EQ(catalogue(agent).size(), 1);
+    control(other, "status").execute(Json::object(), context);
 }
 
 TEST_F(DesktopTest, RealCaptureAndBoundedInputUseMcpPermissions) {

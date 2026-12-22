@@ -114,12 +114,14 @@
     <hr /><h3 class="history-heading">History</h3>
   {/if}
   {#each items as { id, item, inline } (id)}
-    {#if item.toolName === 'read' && !item.arguments?.ranges && !item.result?.metadata?.display?.sections}
+    {@const outline = item.toolName === 'read' && item.arguments?.outline === true}
+    {#if item.toolName === 'read' && !outline && !item.arguments?.ranges && !item.result?.metadata?.display?.sections}
       <div class="activity-read"><ToolTitle {item} /></div>
     {:else}
       {@const files = changeFiles(item.toolName, item.arguments, item.result?.metadata)}
       {#each files.length ? files : [undefined] as file}
-        <Disclosure class={item.kind === 'reasoning' ? 'activity-reasoning' : item.toolName === 'read' ? 'activity-ranges' :
+        <Disclosure class={item.kind === 'reasoning' ? 'activity-reasoning' :
+          outline ? 'activity-outline' : item.toolName === 'read' ? 'activity-ranges' :
           item.toolName === 'skill' || item.skill_script ? 'activity-skill' : 'activity-tool'}
           onchange={open => { if (open) void detail(id); }}>
           {#snippet title()}{#if item.kind === 'reasoning'}Reasoning{:else}<ToolTitle {item} {file} />{/if}{/snippet}

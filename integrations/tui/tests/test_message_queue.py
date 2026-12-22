@@ -16,6 +16,7 @@ from sos_tui.history_viewport import HistoryViewport
 from sos_tui.message_input import MessageInput
 from sos_tui.confirmation_bar import ConfirmationBar
 from sos_tui.queued_message import QueuedMessage
+from sos_tui.tool_view import ToolView
 from sos_tui.user_message import UserMessage
 
 
@@ -130,6 +131,49 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.app.busy)
         self.assertEqual(self.app.turn_request_id, "current")
         self.assertEqual(self.entry.text, "")
+        self.app.client.send.assert_awaited_once()
+
+    async def test_background_bash_result_follows_response_to_pending_without_a_new_call_or_turn(self):
+        self.app.client.info["message_queue"] = True
+        self.app.turn_request_id = "current"
+        arguments = {"command": "printf 'Début : '; date +%T; sleep 30; printf 'Fin : '; date +%T",
+                     "mainCommand": "sleep", "timeout": 40000}
+        self.assistant("call", [{"type": "tool_call", "toolName": "bash", "callId": "shell", "arguments": arguments}])
+        self.app.handle_event({"type": "execution.command_slow", "callId": "shell"})
+        await self.enqueue("Hello tu reçois ?")
+        self.app.handle_event({"type": "message.queued", "requestId": self.app.queued_message.queue_id})
+        self.app.handle_event({"type": "harness.message_arrived", "messages": [
+            {"role": "tool", "content": [{"type": "tool_result", "callId": "shell", "isError": False,
+                "output": "still running", "metadata": {"background_job": "123"}}]}]})
+        self.app.handle_event({"type": "message.queue_changed", "sessionId": "s"})
+        self.app.handle_event({"type": "harness.message_arrived", "messages": [
+            {"id": "steer_1", "role": "user", "content": [{"type": "text", "text": "Hello tu reçois ?"}]}]})
+        self.assistant("reply", [{"type": "text", "text": "Yes, the command is still running."}])
+        await self.settle()
+        previous = self.app.running_activity
+        self.assertEqual(previous.toggle.waiting_processes, {"background_123"})
+        output = "Début : 02:05:39\nFin : 02:06:09"
+        self.app.handle_event({"type": "harness.message_arrived", "messages": [
+            {"id": "background_123", "role": "system", "content": [{"type": "text", "text": output}],
+             "background_result": {"toolName": "bash", "callId": "shell", "arguments": arguments,
+                                   "metadata": {"background_result": True, "exit": 0}, "isError": False}}]})
+        await self.settle()
+        final = self.app.running_activity
+        self.assertFalse(previous.toggle.wait_status.display)
+        self.assertFalse(final.toggle.waiting_processes)
+        self.assertEqual([r["id"] for r, _ in self.viewport.rendered], [
+            "current", "current/activity/0", "steer_1", "steer_1/activity/0", "reply", "background_123/activity/0"])
+        self.assertEqual([w.text for w in self.app.query(UserMessage)], ["Current turn", "Hello tu reçois ?"])
+        original, result = self.app.query(ToolView)
+        self.assertEqual(original.title_text().plain, "bash · Moved to background • sleep")
+        self.assertIs(final.query_one(ToolView), result)
+        self.assertTrue(result.collapsed)
+        self.assertEqual(result.title_text().plain, "bash · Finished in background • sleep · Exit code 0")
+        self.assertEqual(result.result["output"], output)
+        self.assertEqual((final.toggle.step_count, final.toggle.model_call_count), (0, 0))
+        self.assertFalse(self.app.pending_tools)
+        self.assertTrue(self.app.busy)
+        self.assertEqual(self.app.turn_request_id, "current")
         self.app.client.send.assert_awaited_once()
 
     async def test_shared_turn_blocks_queue_and_send_without_losing_draft(self):

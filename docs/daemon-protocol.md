@@ -116,12 +116,14 @@ requesting peer. There is no background subscription, public endpoint or replay.
   cursor. Responses include `active` and, when true, `width`, `height`, base64
   PNG `data`, `recording`, optional recent `click` and `control` (`agent`,
   `mine`, `other`, `paused`). Web polls while the user has opened the viewer.
+  Viewer requests do not extend the [desktop lifetime](mcp.md#agent-desktop).
+  After stop, turn end or idle expiry, `frame` returns `active: false` until a new start.
 - `take` interrupts pending batches/waits and waits for in-flight input before
   granting exclusive control. Only that peer may `release` to the agent or send
   `input` with a `tool` (`move`, `click`, `drag`, `scroll`, `key`, `type`) and
   its MCP `arguments` in Slop. Coordinates refer to the unscaled root. Closing
   the viewer never implies release. A disconnected owner's desktop stays paused
-  until another explicit take and release. A new desktop starts agent-owned.
+  until another explicit take and release or automatic closure. A new desktop starts agent-owned.
 
 ### Workspace controls
 
@@ -823,8 +825,37 @@ to previously saved definitions and frozen revisions without editing the flow.
 Each new agent defaults to Slop in the editor.
 Clients save an explicit mode per agent. Each run uses its agent's mode from the
 task's frozen definition, never the submitting conversation's mode or a parent's
-mode. Sane remains read-only and Slop follows normal permission checks. Tasks
-retain their model selection. Notification settings apply immediately.
+mode. Sane remains read-only and Slop follows normal permission checks.
+Notification settings apply immediately.
+
+With `info.flow_model_selection`, an agent (never an input) may also have a
+`selection` object. For example:
+
+```json
+{"selection":{"provider":"openai","model":"gpt-5.4","reasoning":"high","contextLimit":65536}}
+```
+
+`provider` and `model` are required together. Use `model.list` and the normal
+context budget rules (`contextLimit` is optional, at least 32768 and at most
+the known catalog maximum). The agent's budget replaces the task's budget;
+omitting it uses the chosen model's own limits. `reasoning` is optional: omit
+it to use the task's effort. Use `reasoning.list` with this provider and model
+to discover selectable efforts. Never use `model.select` or `reasoning.set` to
+edit a node: those commands change the conversation and global defaults.
+
+Omit `selection` to inherit the entire task selection, including its context
+budget. Both `flow.submit` and `submit_flow_task` capture that selection at
+submission. Changing or removing an override creates a flow revision. Every
+launch and resume resolves the agent against the task's frozen revision, not
+against a parent's selection or the latest flow. Batch grouping still uses the
+task provider. Overrides are checked against the connected provider's catalog
+and reasoning capabilities at execution. Unavailable models, excessive budgets
+and unsupported efforts fail the job rather than selecting a different model.
+If the provider offers no selectable levels, leave `reasoning` absent.
+
+Show the job's model and effort read-only below its messages, using the attached
+session's `info.model` and `info.reasoning` as in Discussion. Do not infer missing
+metadata from the current flow, task defaults or a previous attachment.
 
 **When to trigger.** Require `info.flow_triggers: true` before creating an
 explicit `trigger` on a non-input graph agent. Its `rules` still describe
@@ -2003,6 +2034,28 @@ A subsequent harness system message with ID `background_<jobId>` delivers the fi
 output as untrusted data. Do not display raw system content. Clear live indicators
 on completion or terminal interruption; never animate historical results.
 
+The system message may include a display-only `background_result` object with the
+original `callId`, `toolName` (`bash` or `wait`), `arguments`, `isError` and
+`metadata`. Its single text part remains the shell output, not a second tool result
+or human input. Only the provider receives the escaped `<background_result>` wrapper
+as an API `user` message. Without structured data, dismiss the indicator and leave
+the opaque body hidden. Do not infer status from the text.
+
+`metadata.background_result: true` identifies the definitive outcome. Normal shell
+metadata includes `exit`, `timedOut`, `truncated` and optional `outputPath`. Nonzero
+exit is still normal termination. A timeout has null `exit`; actual cancellation by
+targeted stop has `stopped: true`, and technical failure has `isError: true`, both
+without `exit`. A natural exit winning the stop race retains its own outcome.
+
+History projects that message into the current Activity (or
+`background_<jobId>/activity/0` after text) as a completed `kind: "tool"` row,
+not an outstanding call. `count` still sizes the indexed row list. The optional
+`backgroundResults` list contains the system message IDs of result-only rows;
+Textual uses it to discard overlapping live events and exclude those rows from the
+step count. Only the original call has permissions. The summary keeps the command
+label and outcome, not the command body, output or file path; `session.activity_detail`
+loads them on expansion. No schema migration or history rewrite is required.
+
 If the answer finishes first or steering is ineligible, on success the daemon starts
 the next turn with normal submission checks and the submitter's mode and permission root, including
 while detached. `execution.completed.continued` contains the dispatched request ID;
@@ -2480,7 +2533,12 @@ range selection. Full details include requested pairs and `metadata.display.sect
 with `{lineStart, lineEnd, text}` for each contiguous excerpt. Historical display
 fields describe the first section only. Display text and titles omit version
 headers; clients never compute versions or parse edit commands.
-Grep and glob rows retain `pattern` so their title is available without loading details.
+Read requests with `outline: true` also retain that flag, including approved
+replays. This identifies the requested mode, not the result format.
+
+Grep and glob rows retain `pattern` so their title is available without loading details,
+including structural grep. Its full arguments include `structural` and the result
+uses the ordinary text output, with inclusive line ranges for syntax matches.
 Bash rows retain `mainCommand`, a required short display-only label on new calls,
 including approved replays. It has no effect on shell execution or permissions.
 Textual displays it in muted gray between the status and any exit code, without
@@ -2534,7 +2592,15 @@ one activity record with exactly one complete item (arguments, result, metadata,
 attachments, or reasoning text). Unknown groups/indices are rejected before the
 transfer starts. The TUI validates both identifiers, caches details in the expanded
 widget, and discards them on purge or eviction; late replies cannot restore purged
-data. Read rows are not expandable and never request a successful read's contents.
+data. Ordinary read rows remain compact and never request a successful read's
+contents. Only `read · Outline · <path>` rows expand, using the same lazy detail
+request as other tools. For an outline, `result.metadata.display` has `type: "file"`,
+`path`, `outline: true` and plain `text` containing the inclusive line ranges,
+indentation and any partial or truncation notices. It has no `lineStart` or
+`lineEnd`: render the text verbatim without syntax highlighting, extra line
+numbers or a second truncation message. Text fallback uses the ordinary file
+display with a `notice` explaining why the outline was unavailable. Render the
+notice alongside the saved preview, without reading the current file.
 This projection applies to imported history; ordinary live agent events remain unchanged.
 
 The TUI separates `HistoryWindow` (records, bounds, in-flight requests and stale-reply
@@ -2621,6 +2687,10 @@ change and never deletes workspace files, worktrees or independent forks.
 ```
 
 `reasoning.listed` returns `provider`, `model` and `levels` in increasing order.
+Without arguments `reasoning.list` queries the current selection. With
+`info.flow_model_selection`, pass both `provider` and `model` to preview a
+different model without selecting it. Read `levels` from the reply itself;
+its `info` still describes the current conversation.
 `info.reasoning_levels` is null until capabilities are cached, or an empty array
 when no selectable levels are known. The daemon loads provider capabilities on a
 cache miss and keeps them in memory and under `$XDG_CACHE_HOME/sos/` across restarts.

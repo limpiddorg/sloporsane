@@ -43,8 +43,8 @@ public:
     void setEventHandler(AgentEventHandler handler);
     void setContextPreparation(ContextPreparation prepare);
     using ToolSource = std::function<std::vector<std::unique_ptr<Tool>>(core::CancellationCheck)>;
-    // Installed while idle; invoked on the worker at each generation boundary.
-    void setToolSource(ToolSource source);
+    // Refresh on each generation, release turn resources once before any terminal event.
+    void setToolSource(ToolSource source, std::function<void()> finishTurn = {});
     struct Subsessions {
         virtual ~Subsessions() = default;
         virtual std::vector<std::unique_ptr<Tool>> tools() = 0;
@@ -108,6 +108,7 @@ private:
     std::size_t measuredMessages = 0;
     ContextPreparation prepareContext;
     ToolSource toolSource;
+    std::function<void()> finishToolTurn;
     std::shared_ptr<Subsessions> subsessions;
     std::function<bool()> discussionPending;
     std::function<std::vector<Message>()> takeDiscussionInput;

@@ -204,6 +204,13 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   space. A slow, clearly white shimmer crosses only the text left to right,
   without lighting dots or background. Stop animation at result/interruption;
   never animate completed history.
+- For a background `bash` or `wait`, keep `Moved to background` and the permission
+  trace on the original call. Show the definitive result once, collapsed in the
+  Activity at delivery, starting an ordinary Activity after assistant text. Do not
+  count another step or show a separate chat message. Use `Finished in background`
+  even for nonzero exits, with the exit code in red. Distinguish `Timed out in
+  background`, `Stopped in background` and `Failed in background` without inventing
+  an exit code. Opening the row shows the original arguments and ordinary shell output.
 - Tool titles are not bold. For bash, show `mainCommand` in gray between status
   and any exit code; this descriptive label changes neither execution nor
   permissions. Preserve labels and grep/glob patterns in lightweight summaries,

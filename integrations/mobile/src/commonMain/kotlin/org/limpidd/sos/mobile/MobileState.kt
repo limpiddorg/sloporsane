@@ -188,6 +188,7 @@ internal data class MobileState(
     val agentFlows: Boolean = false,
     val flowTriggers: Boolean = false,
     val flowTimers: Boolean = false,
+    val flowModelSelection: Boolean = false,
     val flowState: FlowState = FlowState(),
     val flowOperation: String = "",
     val flowError: String? = null,

@@ -275,7 +275,10 @@ TEST_F(CommonToolsTest, SlowBashYieldsAfterTenSecondsWithoutRestarting) {
     EXPECT_EQ(announced, std::vector<std::string>{"slow"});
     ASSERT_TRUE(job.pending());
     EXPECT_EQ(result.metadata.at("background_job"), job.id());
-    EXPECT_TRUE(job.finish().starts_with("before after"));
+    const auto final = job.finish();
+    EXPECT_TRUE(final.output.starts_with("before after"));
+    EXPECT_FALSE(final.isError);
+    EXPECT_EQ(final.metadata, (json{{"exit", 0}, {"timedOut", false}, {"truncated", false}, {"background_result", true}}));
 }
 
 TEST_F(CommonToolsTest, DiscussionWaitChecksPermissionBeforeStartingAndPreservesTimeoutAfterYielding) {
@@ -294,8 +297,51 @@ TEST_F(CommonToolsTest, DiscussionWaitChecksPermissionBeforeStartingAndPreserves
     EXPECT_EQ(permissions.front().metadata.at("timeout"), 250);
     const auto final = job.finish();
     EXPECT_FALSE(job.pending());
-    EXPECT_TRUE(final.starts_with("started"));
-    EXPECT_NE(final.find("exceeding timeout 250 ms"), std::string::npos);
+    EXPECT_TRUE(final.output.starts_with("started"));
+    EXPECT_NE(final.output.find("exceeding timeout 250 ms"), std::string::npos);
+    EXPECT_FALSE(final.isError);
+    EXPECT_EQ(final.metadata, (json{{"exit", nullptr}, {"timedOut", true}, {"truncated", false}, {"background_result", true}}));
+}
+
+TEST_F(CommonToolsTest, StopDuringCleanupPreservesCompletedExitAndTruncatedOutput) {
+    std::promise<void> exited;
+    BashJob job([] { return true; });
+    context.bashJob = &job;
+    context.mutateFiles = [&](const auto&, const auto& run, const auto&) {
+        run();
+        exited.set_value();
+        // The command has exited but requestStop still has to drain this hook.
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    };
+    WaitTool{}.execute({{"command", "printf '%060000d' 1; exit 9"}, {"mainCommand", "printf"},
+        {"status", "Writing large output"}}, context);
+    ASSERT_TRUE(job.pending());
+    ASSERT_EQ(exited.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    job.requestStop(job.id());
+    const auto final = job.finish();
+    EXPECT_FALSE(final.isError);
+    EXPECT_FALSE(final.metadata.contains("stopped"));
+    EXPECT_EQ(final.metadata.at("exit"), 9);
+    EXPECT_EQ(final.metadata.at("truncated"), true);
+    const auto path = final.metadata.at("outputPath").get<std::string>();
+    EXPECT_EQ(fs_tools::readText(path).size(), 60000);
+    EXPECT_NE(final.output.find(path), std::string::npos);
+    EXPECT_NE(final.output.find("Exit code: 9"), std::string::npos);
+}
+
+TEST_F(CommonToolsTest, BackgroundCleanupFailureIsATechnicalErrorNotAStop) {
+    BashJob job([] { return true; });
+    context.bashJob = &job;
+    context.mutateFiles = [](const auto&, const auto& run, const auto&) {
+        run();
+        throw std::runtime_error("checkpoint failed");
+    };
+    WaitTool{}.execute({{"command", "sleep .2"}, {"mainCommand", "sleep"}, {"status", "Running tests"}}, context);
+    ASSERT_TRUE(job.pending());
+    const auto final = job.finish();
+    EXPECT_TRUE(final.isError);
+    EXPECT_EQ(final.output, "Command failed: checkpoint failed");
+    EXPECT_EQ(final.metadata, (json{{"background_result", true}}));
 }
 
 TEST_F(CommonToolsTest, WaitValidatesStatusBeforeExecutionAndLabelDoesNotAffectPermissions) {

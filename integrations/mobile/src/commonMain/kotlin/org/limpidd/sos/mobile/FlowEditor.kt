@@ -175,7 +175,7 @@ internal class FlowDraft(initial: Flow) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSave: Boolean, error: String?, onSave: (Flow) -> Unit,
-                        onCancel: () -> Unit, flowTriggers: Boolean, flowTimers: Boolean = false) {
+                        onCancel: () -> Unit, flowTriggers: Boolean, flowTimers: Boolean = false, modelController: MobileController? = null) {
     // Live updates to runs and notifications must not replace an in-progress edit.
     val draft = remember(initial.id) { FlowDraft(initial) }
     var settings by remember(initial.id) { mutableStateOf(false) }
@@ -205,7 +205,7 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
             Text("Node settings", style = MaterialTheme.typography.titleMedium)
             Failure(draft.focus?.message.orEmpty())
             Column(Modifier.weight(1f, fill = false).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                NodeSettings(draft, !busy)
+                NodeSettings(draft, !busy, modelController)
                 if (initial.id.isNotEmpty() && !draft.agent.input) Muted("Notifications apply immediately after saving. Other changes apply to new tasks only.")
                 if (flowTriggers && !draft.agent.input) TriggerSettings(draft, !busy, flowTimers)
             }
@@ -251,7 +251,7 @@ internal fun Modifier.choiceBackground(active: Boolean) = semantics { selected =
     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (active) .08f else 0f))
 
 @Composable
-private fun NodeSettings(draft: FlowDraft, enabled: Boolean) {
+private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: MobileController?) {
     val agent = draft.agent
     var choosing by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -275,6 +275,9 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean) {
         }
     }
     Muted(if (agent.mode == "slop") "This agent can make changes, subject to your permissions." else "This agent has read-only access.")
+    if (modelController != null) FlowModelSettings(modelController, agent.selection, enabled) {
+        draft.update(agent.copy(selection = it))
+    }
     draft.Input("Instructions", agent.instructions, enabled, 3) { draft.update(agent.copy(instructions = it)) }
     draft.Input("What counts as success?", agent.criterion, enabled, 2) { draft.update(agent.copy(criterion = it)) }
     draft.Input("Output on success", agent.onSuccess, enabled, 2) { draft.update(agent.copy(onSuccess = it)) }

@@ -122,6 +122,13 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
                 throw std::invalid_argument("Planning requests require Sane mode");
             request.messageMode = ExecutionMode::SANE;
         }
+    } else if (request.type == "reasoning.list") {
+        if (json.contains("provider") || json.contains("model")) {
+            json.at("provider").get_to(request.reasoningProvider);
+            validateProviderId(request.reasoningProvider);
+            json.at("model").get_to(request.model);
+            validateModelId(request.model);
+        }
     } else if (request.type == "reasoning.set") {
         request.reasoningProvider = json.value("provider", "");
         request.model = json.value("model", "");
@@ -322,7 +329,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.decision = parsePermissionDecision(json.at("decision").get<std::string>());
     } else if (request.type != "session.unwatch" && request.type != "session.new" && request.type != "session.compact" && request.type != "session.recap" &&
                 request.type != "session.redo" &&
-               request.type != "execution.cancel" && request.type != "reasoning.next" && request.type != "reasoning.list" &&
+               request.type != "execution.cancel" && request.type != "reasoning.next" &&
                request.type != "integration.close") {
         throw std::invalid_argument("Unknown request type: " + request.type);
     }

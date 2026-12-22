@@ -47,10 +47,11 @@ internal actual fun rememberDownload(name: String, mime: String, bytes: ByteArra
 }
 
 @Composable
-internal actual fun NativePreview(name: String, mime: String, bytes: ByteArray) {
+internal actual fun NativePreview(name: String, mime: String, bytes: ByteArray, navigation: FileNavigation?) {
     when (mime) {
+        // HTML owns its gestures. The toolbar remains swipeable above the WebView.
         "text/html" -> HtmlPreview(bytes)
-        else -> ImageViewer(name, bytes)
+        else -> ImageViewer(name, bytes, navigation)
     }
 }
 
@@ -77,7 +78,7 @@ private fun HtmlPreview(bytes: ByteArray) {
 }
 
 @Composable
-private fun ImageViewer(name: String, data: ByteArray) {
+private fun ImageViewer(name: String, data: ByteArray, navigation: FileNavigation?) {
     val context = LocalContext.current
     var scale by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
@@ -102,7 +103,8 @@ private fun ImageViewer(name: String, data: ByteArray) {
                     .diskCachePolicy(CachePolicy.DISABLED).networkCachePolicy(CachePolicy.DISABLED).build()
             }
             SubcomposeAsyncImage(request, name, imageLoader = loader,
-                modifier = Modifier.fillMaxSize().transformable(transform).graphicsLayer {
+                modifier = Modifier.fillMaxSize().fileSwipes(navigation)
+                    .transformable(transform, canPan = { navigation == null || scale > 1f }).graphicsLayer {
                     scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y
                 },
                 loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Progress("Loading image…") } },
