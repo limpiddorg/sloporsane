@@ -53,7 +53,7 @@ Json catalogue(const Screen& screen) {
     const auto x = integer(0, screen.width() - 1), y = integer(0, screen.height() - 1);
     const auto w = integer(1, screen.width()), h = integer(1, screen.height());
     const auto region = object({{"x", x}, {"y", y}, {"width", w}, {"height", h}}, {"x", "y", "width", "height"});
-    add("screenshot", "Private PNG by default. Top-left desktop pixels. For close-ups set region and zoom (1-4). savePath implies save, new relative workspace .png only. share explicitly attaches to this SOS conversation; never share secrets.",
+    add("screenshot", "Private PNG by default. Top-left desktop pixels. For close-ups set region and zoom (1-4). savePath implies save, new relative workspace .png only. share explicitly attaches to this SOS conversation; never share secrets. Do not link a shared screenshot again. Mention the saved path as plain text if useful.",
         {{"region", region}, {"zoom", integer(1, 4)}, {"showCursor", flag}, {"save", flag}, {"savePath", text(4096)}, {"share", flag}}, none, true);
     add("status", "Inspect actual desktop size, active window, pointer, applications and recording.", Json::object(), none, true);
     add("launch", "Open one application or one HTTP(S) URL. Verify the resulting window.",

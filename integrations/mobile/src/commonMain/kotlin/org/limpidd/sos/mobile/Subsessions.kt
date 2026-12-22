@@ -214,7 +214,7 @@ internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<Strin
             itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
                 TimelineGap(rows.getOrNull(index - 1), row)
                 when (row) {
-                    is MessageRow -> MessageCard(row, markdown, open?.let { show -> { link -> show(row.key, link.offset, null) } }, child = true)
+                    is MessageRow -> MessageCard(row, markdown, open?.let { show -> WorkspaceLinks { link -> show(row.key, link.offset, null) } }, child = true)
                     is ActivityRow -> ActivityCard(row, state, controller, mutable = false,
                         active = index == rows.lastIndex && running, turnStart = started)
                 }

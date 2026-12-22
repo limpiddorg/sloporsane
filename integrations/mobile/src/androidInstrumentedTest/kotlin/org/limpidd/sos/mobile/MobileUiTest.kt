@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -609,6 +611,75 @@ class MobileUiTest {
         compose.onNodeWithContentDescription("Close file viewer").performClick()
         compose.onNodeWithText("Open screenshot 1").assertIsDisplayed()
         assertEquals(1, requests)
+    }
+
+    @Test
+    fun sharedExportsHaveThreeThumbnailTargetsAndNoExtraFilePagesLiveAndOnResume() {
+        val ids = listOf("first", "second", "third")
+        val pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        val image = ImageAsset("Desktop screenshot.png", "image/png", pixel, 68)
+        val live = obj("role" to "tool", "id" to "live", "content" to ids.map { id ->
+            obj("type" to "tool_result", "callId" to id,
+                "metadata" to obj("desktop_image" to id, "desktop_save_path" to "$id.png"))
+        })
+        val saved = obj("role" to "activity", "id" to "saved", "count" to 3, "desktopImages" to ids,
+            "desktopSavePaths" to ids.map { "$it.png" })
+        val reply = obj("role" to "assistant", "id" to "reply", "content" to listOf(obj("type" to "text",
+            "text" to "Compare [first](first.png), ![second](second.png) and [third](third.png).")))
+        val markdown = MarkdownCache()
+        val loads = mutableListOf<String>()
+        for (record in listOf(live, saved)) {
+            val rows = project(listOf(record, reply))
+            val activity = rows.first() as ActivityRow
+            compose.runOnIdle {
+                compose.activity.setContent {
+                    SosTheme {
+                        val open = fileViewer()
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            activity.desktopImages().forEachIndexed { index, _ ->
+                                SharedScreenshot(index + 1, true, { image }) { preview ->
+                                    rows.turnSelection(activity.key, index, markdown,
+                                        workspace = { error("Unexpected workspace read: $it") },
+                                        screenshot = { id -> loads.add(id); image }, preview = preview)?.let(open)
+                                }
+                            }
+                            MessageCard(rows.last() as MessageRow, markdown, WorkspaceLinks(rows.turnExports(rows.lastIndex)) {
+                                error("Unexpected link: ${it.path}")
+                            })
+                        }
+                    }
+                }
+            }
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText("Compare first, second and third.").performScrollTo()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val text = layouts.single().layoutInput.text
+            assertTrue(text.getLinkAnnotations(0, text.length).isEmpty())
+            for (number in 1..3) {
+                compose.onNodeWithText("Open screenshot $number").performScrollTo().assertIsEnabled().performClick()
+                compose.onNodeWithText("$number / 3").assertIsDisplayed()
+                if (number == 2) {
+                    fun swipe(forward: Boolean) {
+                        compose.waitUntil(5_000) {
+                            compose.onAllNodesWithContentDescription(image.name).fetchSemanticsNodes().size == 1
+                        }
+                        compose.onNodeWithContentDescription(image.name).performTouchInput {
+                            if (forward) swipeLeft(width * .8f, width * .2f) else swipeRight(width * .2f, width * .8f)
+                        }
+                    }
+                    val previous = compose.onNodeWithContentDescription("Previous file")
+                    swipe(true)
+                    compose.onNodeWithText("3 / 3").assertIsDisplayed()
+                    compose.onNodeWithContentDescription("Next file").assertIsNotEnabled()
+                    swipe(false)
+                    compose.onNodeWithText("2 / 3").assertIsDisplayed()
+                    previous.performClick().assertIsNotEnabled()
+                    compose.onNodeWithText("1 / 3").assertIsDisplayed()
+                    compose.runOnIdle { assertEquals(listOf("third", "first"), loads); loads.clear() }
+                }
+                compose.onNodeWithContentDescription("Close file viewer").performClick()
+            }
+        }
     }
 
     @Test

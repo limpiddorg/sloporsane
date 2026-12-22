@@ -548,7 +548,7 @@ Message SessionJournal::summarize(const Message& message) {
             result.content.push_back(std::move(value));
         } else if (const auto* tool = std::get_if<ToolResultContent>(&part)) {
             ToolResultContent value{tool->callId, "", tool->isError};
-            if (const auto image = SessionHistoryView::desktopImage(message, *tool)) value.metadata["desktop_image"] = *image;
+            if (const auto image = SessionHistoryView::desktopImage(message, *tool)) image->project(value.metadata);
             if (tool->metadata.contains("approved_action")) {
                 const auto& replay = tool->metadata.at("approved_action");
                 value.metadata["approved_action"] = {{"id", replay.at("id")}, {"tool", replay.at("tool")}};

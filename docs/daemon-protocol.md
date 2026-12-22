@@ -112,6 +112,14 @@ requesting peer. There is no background subscription, public endpoint or replay.
   The daemon verifies explicit sharing in the active journal before loading
   pixels. Stopping the desktop does not remove shared images. An unshared tool
   result, another session, an undone share or a fork does not grant access.
+  When the same screenshot was also successfully exported, the result includes
+  `metadata.desktop_save_path`, the raw workspace-relative PNG path. Activity
+  summaries may include `desktopSavePaths`, indexed by the original `desktopImages`
+  positions (empty or missing means unknown). In viewers with interactive
+  thumbnails, render matching assistant links in that turn as text, not additional
+  file previews. Keep the link if the thumbnail fails or the association is
+  unknown. Never infer an export from a name, requested path or attachment.
+  These paths grant no access and are not needed to load the journal image.
 - Only use `desktop.view` when `info.desktop_view` is true. `action: status`
   returns `active` and, only while open, an opaque `desktopId` for this screen
   lifetime. No pixels are sampled. This is live state, not session metadata;

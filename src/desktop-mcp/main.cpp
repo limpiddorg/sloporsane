@@ -91,7 +91,8 @@ Json capture(const Screen& screen, const Json& args, Json& result) {
     if (w * h * zoom * zoom > 1920 * 1200) throw std::invalid_argument("Zoomed region exceeds 2304000 pixels; use a smaller region");
     result["imageWidth"] = w * zoom;
     result["imageHeight"] = h * zoom;
-    result["sharing"] = args.value("share", false) ? "requested" : "private";
+    const bool share = args.value("share", false);
+    result["sharing"] = share ? "requested" : "private";
     auto encoded = screen.screenshot(x, y, w, h, zoom, args.value("showCursor", false));
     if (encoded.size() > 4 * ((5 * 1024 * 1024 + 2) / 3)) throw std::runtime_error("PNG exceeds 5 MiB. Capture a smaller region.");
     if (args.contains("savePath") || args.value("save", false)) {
@@ -101,7 +102,7 @@ Json capture(const Screen& screen, const Json& args, Json& result) {
         const int length = EVP_DecodeBlock(png.data(), reinterpret_cast<const unsigned char*>(encoded.data()), encoded.size());
         if (length < 3) throw std::runtime_error("Cannot decode PNG");
         png.resize(length - (encoded.ends_with("==") ? 2 : encoded.ends_with("=") ? 1 : 0));
-        result.update(Apps::savePng(path, png));
+        result.update(Apps::savePng(path, png, share));
     }
     return {{"type", "image"}, {"mimeType", "image/png"}, {"data", std::move(encoded)}};
 }

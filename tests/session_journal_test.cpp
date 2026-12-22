@@ -391,6 +391,7 @@ TEST_F(SessionJournalTest, OnlySharedDesktopImagesAppearInLazyActivityHistory) {
     const auto collapsed = index.record(1, false, restored.reader());
     EXPECT_EQ(collapsed, view.record(history, 1, false));
     EXPECT_EQ(collapsed.at("desktopImages"), Json::array({shared.id}));
+    EXPECT_FALSE(collapsed.contains("desktopSavePaths"));
     EXPECT_FALSE(collapsed.contains("activities"));
     EXPECT_EQ(restored.summaryRowsRead(), 0);
     const auto expanded = index.activity("user/activity/0", restored.reader());
@@ -400,6 +401,38 @@ TEST_F(SessionJournalTest, OnlySharedDesktopImagesAppearInLazyActivityHistory) {
     EXPECT_THROW(restored.readDesktopImage(hidden.id), std::invalid_argument);
     EXPECT_EQ(restored.bytesRead(), 0);
     EXPECT_EQ(restored.readDesktopImage(shared.id).data, shared.data);
+}
+
+TEST_F(SessionJournalTest, OnlyConfirmedSharedExportsKeepTheirPathsInActivitySummaries) {
+    const auto image = validateImage({"", "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"});
+    ToolResultContent share{"share", "Shared"};
+    share.metadata["desktop_image"] = image.id;
+    ToolResultContent saved{"saved", "Saved"};
+    saved.metadata["desktop_save_path"] = "private.png";
+    ToolResultContent both{"both", "Saved and shared"};
+    both.metadata = {{"desktop_image", image.id}, {"desktop_save_path", "shots/one two.png"}};
+    ToolResultContent failed{"failed", "Failed", true};
+    failed.metadata = {{"desktop_image", image.id}, {"desktop_save_path", "failed.png"}};
+    std::vector<Message> history{text("user"),
+        {"calls", MessageRole::ASSISTANT, {ToolCallContent{"share", "screenshot"}, ToolCallContent{"both", "screenshot"}}},
+        {"results", MessageRole::TOOL, {share, saved, both, failed}}};
+    history.back().images = {image};
+    SessionHistoryView view;
+    view.update(history);
+    SessionJournal(directory).append(history, 1);
+    SessionJournal restored(directory);
+    const auto& index = restored.historyIndex();
+    const auto collapsed = index.record(1, false, restored.reader());
+    EXPECT_EQ(collapsed, view.record(history, 1, false));
+    EXPECT_EQ(collapsed.at("desktopImages"), Json::array({image.id, image.id}));
+    EXPECT_EQ(collapsed.at("desktopSavePaths"), Json::array({"", "shots/one two.png"}));
+    EXPECT_EQ(restored.summaryRowsRead(), 0);
+    const auto expanded = index.activity("user/activity/0", restored.reader());
+    EXPECT_EQ(expanded, view.activities(history, "user/activity/0"));
+    EXPECT_EQ(expanded.at("activities")[1].at("result").at("metadata"), both.metadata);
+    EXPECT_EQ(expanded.dump().find("private.png"), std::string::npos);
+    EXPECT_EQ(expanded.dump().find("failed.png"), std::string::npos);
+    EXPECT_EQ(restored.bytesRead(), 0);
 }
 
 TEST_F(SessionJournalTest, WithdrawalRestoresMetadataHistoryAndRecoveryWithoutLeavingARedo) {

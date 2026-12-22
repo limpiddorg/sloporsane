@@ -28,7 +28,11 @@ class SessionHistoryView {
   static void projectEditMessage(nlohmann::json& message);
   static void projectEditStep(nlohmann::json& step);
   static BackgroundResult backgroundSummary(const BackgroundResult& result);
-  static std::optional<std::string> desktopImage(const Message& message, const ToolResultContent& result);
+  struct DesktopImage {
+    std::string id, savePath;
+    void project(nlohmann::json& metadata) const;
+  };
+  static std::optional<DesktopImage> desktopImage(const Message& message, const ToolResultContent& result);
   struct Page {
     std::vector<std::size_t> records;
     std::unordered_set<std::size_t> loadedGroups;
@@ -72,6 +76,8 @@ class SessionHistoryView {
     std::optional<ModelCallMetadata> modelCall;
     bool missingModelCall = false;
     std::vector<std::string> desktopImages;
+    std::vector<std::string> desktopSavePaths;
+    void addDesktopImage(const DesktopImage& image);
     std::vector<std::string> backgroundResults;
   };
   std::size_t ensureGroup(const Message& message, std::size_t source,

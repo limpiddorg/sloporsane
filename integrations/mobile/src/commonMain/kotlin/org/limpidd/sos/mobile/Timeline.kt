@@ -47,14 +47,23 @@ internal data class ActivityRow(override val key: String, val summary: Record = 
                                 val imported: Boolean = false, override val mode: String = "") : TimelineRow
 
 // A resumed activity can have both saved references and live results. Never infer sharing from attachments.
-internal fun ActivityRow.desktopImages() = buildSet<String> {
-    fun include(id: JsonElement?) {
-        if (id is JsonPrimitive && id.isString && id.content.isNotBlank()) add(id.content)
+internal fun ActivityRow.desktopImages(exports: MutableSet<String>? = null, unavailable: Set<String> = emptySet()) = buildSet<String> {
+    fun include(id: JsonElement?, path: JsonElement?) {
+        if (id !is JsonPrimitive || !id.isString || id.content.isBlank()) return
+        add(id.content)
+        if (exports != null && id.content !in unavailable && path is JsonPrimitive && path.isString && path.content.endsWith(".png")) {
+            workspacePath(path.content)?.let(exports::add)
+        }
     }
-    (summary["desktopImages"] as? JsonArray)?.forEach { include(it) }
+    val paths = summary["desktopSavePaths"] as? JsonArray
+    (summary["desktopImages"] as? JsonArray)?.forEachIndexed { index, id ->
+        include(id, paths?.getOrNull(index))
+    }
     for (item in items) {
         val result = item.obj("result")
-        if (!result.flag("isError")) include(result.obj("metadata")["desktop_image"])
+        if (result.flag("isError")) continue
+        val metadata = result.obj("metadata")
+        include(metadata["desktop_image"], metadata["desktop_save_path"])
     }
 }
 
@@ -276,7 +285,7 @@ internal val MessageRow.rendersWorkspaceLinks get() = record.str("role") == "ass
     !drawer && !key.startsWith("review-integrated-")
 
 @Composable
-internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openFile: ((WorkspaceLink) -> Unit)? = null,
+internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openFile: WorkspaceLinks? = null,
                          child: Boolean = false, explanation: ChangeExplanation? = null, flow: FlowRunDiscussion? = null,
                          actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
@@ -354,11 +363,15 @@ private fun MessageAuthor(name: String, mode: String) {
 }
 
 @Composable
-internal fun SharedScreenshot(number: Int, enabled: Boolean, load: suspend () -> ImageAsset, open: (ImageAsset) -> Unit) {
+internal fun SharedScreenshot(number: Int, enabled: Boolean, load: suspend () -> ImageAsset,
+                              onAvailability: (Boolean) -> Unit = {}, open: (ImageAsset) -> Unit) {
     val image = remember { LoadState<ImageAsset>() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(enabled) { if (enabled && image.value == null) image.run(load) }
     val asset = image.value
+    LaunchedEffect(asset, image.error) {
+        if (asset != null || image.error.isNotEmpty()) onAvailability(asset != null)
+    }
     when {
         asset != null -> Column(Modifier.clickable(role = Role.Button) { open(asset) }.padding(vertical = 8.dp)) {
             attachmentPreview(asset)?.let { Image(it, null, Modifier.fillMaxWidth().heightIn(max = 280.dp)) }

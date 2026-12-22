@@ -240,7 +240,8 @@ internal fun DiscussionScreen(
         SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, state.canPreviewWorkspaceFiles, desktop) { reading.value = null }
         return
     }
-    val open = turnFileViewer(state, controller, rows, markdown, flow)
+    var unavailable by remember(state.endpoint, state.sessionId) { mutableStateOf(emptySet<String>()) }
+    val open = turnFileViewer(state, controller, rows, markdown, flow, unavailable = unavailable)
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f).widthIn(max = 832.dp).fillMaxWidth().clipToBounds()) {
             parentHistory.ParentTimeline(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
@@ -288,7 +289,11 @@ internal fun DiscussionScreen(
                     when (row) {
                         is MessageRow -> {
                             val parent = !state.implementationView
-                            val openFile: ((WorkspaceLink) -> Unit)? = if (state.canPreviewWorkspaceFiles) { link -> open(row.key, link.offset, null) } else null
+                            val openFile = if (state.canPreviewWorkspaceFiles && row.rendersWorkspaceLinks) {
+                                remember(rows, index, unavailable, open) {
+                                    WorkspaceLinks(rows.turnExports(index, unavailable)) { link -> open(row.key, link.offset, null) }
+                                }
+                            } else null
                             if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile, flow = flow,
                                 explanation = state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
                                 val id = row.record.str("id")
@@ -329,7 +334,9 @@ internal fun DiscussionScreen(
                             screenshots.forEachIndexed { number, id ->
                                 key(state.endpoint, state.sessionId, id) {
                                     SharedScreenshot(number + 1, state.sessionReady && !state.restoring && state.sessionId.isNotBlank(),
-                                        load = { controller.desktopImage(state.sessionId, id) }, open = { open(row.key, number, it) })
+                                        load = { controller.desktopImage(state.sessionId, id) },
+                                        onAvailability = { ok -> unavailable = if (ok) unavailable - id else unavailable + id },
+                                        open = { open(row.key, number, it) })
                                 }
                             }
                             if (index == rows.lastIndex && generating) ShellProgress(state.liveShells, row.mode)

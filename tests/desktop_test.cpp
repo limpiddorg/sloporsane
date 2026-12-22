@@ -320,9 +320,23 @@ TEST_F(DesktopTest, SharesOnlyValidatedExportsAndOpensPngAfterStop) {
     EXPECT_EQ(image.width, 240);
     EXPECT_EQ(image.height, 180);
     EXPECT_EQ(result.metadata.at("desktop_image"), image.id);
-    EXPECT_EQ(Json::parse(result.output).at("imageId"), image.id);
-    EXPECT_EQ(Json::parse(result.output).at("sharing"), "shared");
+    EXPECT_EQ(result.metadata.at("desktop_save_path"), "shot.png");
+    const auto receipt = Json::parse(result.output);
+    EXPECT_EQ(receipt.at("imageId"), image.id);
+    EXPECT_EQ(receipt.at("sharing"), "shared");
+    EXPECT_EQ(receipt.at("savePath"), "shot.png");
+    EXPECT_FALSE(receipt.contains("link"));
     EXPECT_TRUE(fs::exists(home / "shot.png"));
+    const auto saved = shot.execute({{"region", region}, {"savePath", "save only.png"}}, context);
+    EXPECT_FALSE(saved.metadata.contains("desktop_image"));
+    EXPECT_FALSE(saved.metadata.contains("desktop_save_path"));
+    EXPECT_EQ(Json::parse(saved.output).at("link"), "[Desktop capture](save%20only.png)");
+    const auto shared = shot.execute({{"region", region}, {"share", true}}, context);
+    EXPECT_TRUE(shared.metadata.contains("desktop_image"));
+    EXPECT_FALSE(shared.metadata.contains("desktop_save_path"));
+    const auto automatic = shot.execute({{"region", region}, {"save", true}, {"share", true}}, context);
+    EXPECT_EQ(automatic.metadata.at("desktop_save_path"), Json::parse(automatic.output).at("savePath"));
+    EXPECT_FALSE(Json::parse(automatic.output).contains("link"));
     fs::create_directory_symlink(home, home / "alias");
     for (const auto* path : {"shot.png", "../escape.png", "/tmp/out.png", "alias/out.png", "wrong.txt"}) {
         args["savePath"] = path;
