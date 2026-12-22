@@ -3,7 +3,7 @@
 export type Attachment = { id: string; name: string; size: number } & (
   { kind: 'text'; text: string; pasted?: boolean } | { kind: 'image'; mime: string; data: string; origin?: string }
 );
-export const ACCEPT_ATTACHMENTS = 'image/png,image/jpeg,image/webp,text/plain,text/markdown,text/csv,application/json,.md,.txt,.csv,.json,.yaml,.yml,.log,.py,.js,.ts,.tsx,.jsx,.html,.css,.xml,.toml';
+export const ACCEPT_DOCUMENTS = 'text/plain,text/markdown,text/csv,application/json,.md,.markdown,.txt,.csv,.json,.yaml,.yml,.log,.py,.js,.ts,.tsx,.jsx,.htm,.html,.css,.xml,.toml';
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const TEXT_NAME = /\.(txt|md|markdown|csv|json|ya?ml|log|py|[jt]sx?|html?|css|xml|toml)$/i;
 const MAX_DOCUMENT_BYTES = 80000;
@@ -33,7 +33,12 @@ export function restoredDraft(record: { role: string; content: unknown[]; images
   return { text, attachments };
 }
 
-export async function readAttachments(files: Iterable<File>, current: Attachment[]): Promise<Attachment[]> {
+async function readBytes(file: File) {
+  try { return await file.arrayBuffer(); }
+  catch { throw new Error(`Could not read ${file.name}. Try selecting the file again.`); }
+}
+
+export async function readAttachments(files: Iterable<File>, current: Attachment[], from: 'image' | 'file' | 'clipboard' = 'file'): Promise<Attachment[]> {
   const selected = [...files];
   if (selected.length + current.length > 8) throw new Error('Attach at most 8 files.');
   const additions: Attachment[] = [];
@@ -41,17 +46,19 @@ export async function readAttachments(files: Iterable<File>, current: Attachment
     const base = { id: crypto.randomUUID(), name: file.name, size: file.size };
     if (IMAGE_TYPES.has(file.type)) {
       if (file.size > 5 * 1024 * 1024) throw new Error('Images must be no larger than 5 MiB.');
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      const bytes = new Uint8Array(await readBytes(file));
       let binary = '';
       for (let offset = 0; offset < bytes.length; offset += 8192)
         binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
-      additions.push({ ...base, kind: 'image', mime: file.type, data: btoa(binary) });
+      additions.push({ ...base, kind: 'image', mime: file.type, data: btoa(binary), origin: from === 'clipboard' ? 'clipboard' : 'file' });
     } else {
+      if (from === 'image') throw new Error(`${file.name}: choose a PNG, JPEG or WebP image.`);
       if (!file.type.startsWith('text/') && !TEXT_NAME.test(file.name))
         throw new Error('Use text documents or PNG, JPEG and WebP images. PDF and Office files are not supported.');
       if (file.size > MAX_DOCUMENT_BYTES) throw new Error('Text documents must be no larger than 80 kB.');
       let text: string;
-      try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); }
+      const bytes = await readBytes(file);
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
       catch { throw new Error(`${file.name}: use a UTF-8 text document.`); }
       if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) throw new Error(`${file.name}: binary documents are not supported.`);
       additions.push({ ...base, kind: 'text', text });

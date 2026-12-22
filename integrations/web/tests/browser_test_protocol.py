@@ -2561,7 +2561,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_text('Preserved conversation', exact=True)).to_be_visible()
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Send this only once')
-        await page.get_by_label('Choose attachments', exact=True).set_input_files(
+        await page.get_by_label('Choose documents', exact=True).set_input_files(
             {'name': 'notes.txt', 'mimeType': 'text/plain', 'buffer': b'Keep this attachment'})
         await page.get_by_role('button', name='Send', exact=True).click()
         await self.next_request('message.send')
@@ -2884,7 +2884,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'execution.completed'})
         await expect(page.get_by_text('Discussion history', exact=True)).to_be_visible()
         await page.get_by_label('Discussion draft', exact=True).fill('Unsent Discussion text')
-        await page.get_by_label('Choose attachments', exact=True).set_input_files(
+        await page.get_by_label('Choose documents', exact=True).set_input_files(
             {'name': 'discussion.txt', 'mimeType': 'text/plain', 'buffer': b'Discussion attachment'})
         branch = {'id': 'b' * 32, 'title': 'Planning session', 'mode': 'sane'}
         records = [{'id': 'plan-message', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Planning history'}]}]
@@ -2895,7 +2895,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(planning).to_have_value('')
         await expect(page.get_by_role('button', name='Remove discussion.txt', exact=True)).to_have_count(0)
         await planning.fill('Only the Planning text')
-        await page.get_by_label('Choose attachments', exact=True).set_input_files(
+        await page.get_by_label('Choose documents', exact=True).set_input_files(
             {'name': 'planning.txt', 'mimeType': 'text/plain', 'buffer': b'Planning attachment'})
         await self.emit({'type': 'execution.preparing'})
         await page.get_by_role('tab', name='Discussion', exact=True).click()
@@ -3059,7 +3059,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await expect(self.page.get_by_role('button', name='Send', exact=True)).to_be_disabled()
         await draft.fill('First message')
-        await self.page.get_by_label('Choose attachments', exact=True).set_input_files(
+        await self.page.get_by_label('Choose documents', exact=True).set_input_files(
             {'name': 'first.txt', 'mimeType': 'text/plain', 'buffer': b'First attachment'})
         await expect(self.page.get_by_role('button', name='Remove first.txt', exact=True)).to_be_enabled()
         await draft.press('Enter')
@@ -3147,9 +3147,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'session.reset', 'info': {'message_queue': True}})
         await expect(page).to_have_title('New session · SOS')
         draft = page.get_by_label('Discussion draft', exact=True)
-        files = page.get_by_label('Choose attachments', exact=True)
         await draft.fill('Initial request')
-        await files.set_input_files({'name': 'request.txt', 'mimeType': 'text/plain', 'buffer': b'Some context'})
+        await page.get_by_label('Choose documents', exact=True).set_input_files(
+            {'name': 'request.txt', 'mimeType': 'text/plain', 'buffer': b'Some context'})
         await expect(page.get_by_label('Remove request.txt')).to_be_enabled()
         await draft.press('Enter')
         sent = await self.next_request('message.send')
@@ -3162,7 +3162,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             {'id': 'saved', 'role': 'user', 'content': [{'type': 'text', 'text': sent['text']}]}]})
         await expect(page.locator('[data-message-id="saved"]')).to_contain_text('Undo ·')
         await draft.fill('Another instruction')
-        await files.set_input_files({'name': 'more.png', 'mimeType': 'image/png', 'buffer': b'image'})
+        await page.get_by_label('Choose images', exact=True).set_input_files(
+            {'name': 'more.png', 'mimeType': 'image/png', 'buffer': b'image'})
         await expect(page.get_by_label('Remove more.png')).to_be_enabled()
         await draft.press('Enter')
         queued = await self.next_request('message.queue')
@@ -5051,7 +5052,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(self.page.get_by_text('Last complete history', exact=True)).to_be_visible()
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Unsent recovery draft')
-        await self.page.get_by_label('Choose attachments', exact=True).set_input_files(
+        await self.page.get_by_label('Choose documents', exact=True).set_input_files(
             {'name': 'keep.txt', 'mimeType': 'text/plain', 'buffer': b'Keep this attachment'})
         for purpose in ('preview', 'page'):
             identity = 'failed-' + purpose
@@ -5079,7 +5080,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'execution.completed', 'info': {'can_redo': True}})
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await expect(draft).to_be_enabled()
-        await self.page.get_by_label('Choose attachments', exact=True).set_input_files(
+        await self.page.get_by_label('Choose documents', exact=True).set_input_files(
             {'name': 'keep.txt', 'mimeType': 'text/plain', 'buffer': b'Keep this attachment'})
         for direction in ('undo', 'redo'):
             for command in (False, True):
