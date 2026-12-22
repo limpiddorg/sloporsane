@@ -19,6 +19,7 @@
 #include <agent-runtime/core/process.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/experimental/awaitable_operators.hpp>
+#include <asio/local/connect_pair.hpp>
 #include <asio/post.hpp>
 #include <asio/use_future.hpp>
 #include <gtest/gtest.h>
@@ -1647,6 +1648,276 @@ TEST_F(SessionTest, FlowTriggerDispatchesOnlyTheConfirmedBatchThroughTheNormalSe
     EXPECT_EQ(provider->inputs.size(), 1u);
 }
 
+json draftValidationFlow() {
+    auto from = [](const char* id, const char* event) {
+        return json::array({{{"agentId", id}, {"event", event}, {"count", 1}, {"match", ""}, {"required", false}}});
+    };
+    json input{{"id", "brief"}, {"name", "Input"}, {"input", true}, {"icon", "list-checks"}, {"color", "mist"},
+        {"mode", "slop"}, {"instructions", ""}, {"criterion", ""}, {"onSuccess", ""}, {"onFailure", ""},
+        {"notify", false}, {"notifySuccess", false}, {"notifyFailure", false}, {"policy", "any"}, {"minimum", 1}, {"rules", json::array()}};
+    auto implement = buildFlow("Restore drafts").at("stages").at(0).at(0);
+    implement.update({{"id", "implement"}, {"name", "Implement"}, {"notifySuccess", false}, {"rules", from("brief", "input")}});
+    auto validation = input;
+    validation.update({{"id", "validate"}, {"name", "Human validation"}, {"input", false}, {"humanValidation", true},
+        {"notifyArrival", true}, {"rules", from("implement", "success")}});
+    auto review = implement;
+    review.update({{"id", "review"}, {"name", "Review"}, {"instructions", "Verify the change"}, {"rules", from("validate", "success")}});
+    auto revise = review;
+    revise.update({{"id", "revise"}, {"name", "Revise"}, {"rules", from("validate", "failure")}});
+    return {{"id", ""}, {"name", "Drafts"}, {"graph", true}, {"stages", json::array({json::array({input, implement, validation, review, revise})})}};
+}
+
+asio::awaitable<json> startDraftValidation(ConnectionSocket& client) {
+    co_await client.send({{"type", "session.list"}, {"watch", true}});
+    co_await discussionEvent(client, "session.listed");
+    co_await client.send({{"type", "flow.save"}, {"flow", draftValidationFlow()}});
+    const auto id = (co_await discussionEvent(client, "flow.state")).at("flowId");
+    co_await client.send({{"type", "flow.submit"}, {"flowId", id}, {"request", "Restore unsent drafts"}});
+    co_return (co_await discussionEvent(client, "flow.state")).at("state").at("runs").at(0);
+}
+
+asio::awaitable<json> listFlowRuns(ConnectionSocket& client) {
+    co_await client.send({{"type", "flow.list"}});
+    co_return (co_await discussionEvent(client, "flow.state")).at("state").at("runs");
+}
+
+TEST_F(SessionTest, FlowHumanValidationCanRejectWithoutChatOrStartingTheApprovalBranch) {
+    const std::string delivery(64, 'a'), reference(64, 'b');
+    provider->responseText = R"({"success":true,"output":"Restored drafts at startup"})";
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("flow_human_validation"));
+        co_await client.send({{"type", "flow.list"}, {"flowPush", {{"delivery", delivery},
+            {"references", json::array({std::string(64, 'c'), reference})}}}});
+        co_await discussionEvent(client, "flow.state");
+        co_await startDraftValidation(client);
+        auto runs = co_await listFlowRuns(client);
+        while (runs.at(0).at("status") == "running") {
+            co_await discussionEvent(client, "sessions.changed");
+            runs = co_await listFlowRuns(client);
+        }
+        const auto& job = runs.at(1);
+        EXPECT_FALSE(runs.at(0).at("unread"));
+        EXPECT_TRUE(job.at("unread"));
+        EXPECT_EQ(notifications.size(), 1u);
+        co_await client.send({{"type", "session.attach"}, {"sessionId", job.at("sessionId")}});
+        co_await discussionEvent(client, "session.attached");
+        co_await client.send({{"type", "flow.decide"}, {"runId", job.at("id")}, {"sessionId", job.at("sessionId")}, {"approved", false}});
+        const auto rejected = (co_await discussionEvent(client, "flow.state")).at("state").at("runs");
+        EXPECT_EQ(rejected.size(), 3u);
+        EXPECT_EQ(rejected.at(2).at("agentId"), "revise");
+        EXPECT_EQ(rejected.at(1).at("status"), "failure");
+        EXPECT_FALSE(rejected.at(1).at("awaitingDecision"));
+        EXPECT_FALSE(rejected.at(1).at("canResume"));
+        co_await client.send({{"type", "flow.chat"}, {"runId", job.at("id")}, {"sessionId", job.at("sessionId")}, {"text", "Too late"}});
+        co_await discussionEvent(client, "request.failed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(1000), {}, {}, {}, true);
+    ASSERT_EQ(notifications.size(), 1u);
+    EXPECT_EQ(notifications.front().delivery, delivery);
+    EXPECT_EQ(notifications.front().reference, reference);
+    EXPECT_EQ(provider->inputs.size(), 2u);
+}
+
+TEST_F(SessionTest, FlowHumanValidationCopiesHistoryWithoutGrantsAndRoutesUpdatedWorkOnlyOnApproval) {
+    const std::string question = "Why did sending fail?", change = "Keep drafts until sending succeeds.";
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 1 || call == 4) {
+            if (call == 4) {
+                EXPECT_TRUE(input.dump().contains("Network timeout"));
+                EXPECT_EQ(input.back().at("content"), change);
+            }
+            auto write = submitImplementation({{"filePath", call == 1 ? "restore.txt" : "retain.txt"}, {"content", "draft"}}, call);
+            write["output"][0]["name"] = "write";
+            return write;
+        }
+        if (call == 2) return reply("implemented", R"({"success":true,"output":"Restored drafts at startup"})");
+        if (call == 3) {
+            EXPECT_TRUE(input.dump().contains("Restore unsent drafts"));
+            EXPECT_TRUE(input.dump().contains("restore.txt"));
+            EXPECT_TRUE(input.dump().contains("Restored drafts at startup"));
+            EXPECT_EQ(input.back().at("content"), question);
+            return reply("explanation", "Network timeout");
+        }
+        if (call == 5) return reply("changed", R"({"success":false,"output":"Drafts retained until confirmation"})");
+        const auto prompt = input.back().at("content").get<std::string>();
+        EXPECT_TRUE(prompt.contains("Restored drafts at startup"));
+        EXPECT_TRUE(prompt.contains(change));
+        EXPECT_TRUE(prompt.contains("Drafts retained until confirmation"));
+        EXPECT_FALSE(prompt.contains("retain.txt"));
+        return reply("reviewed", R"({"success":true,"output":"Verified"})");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("flow_human_validation"));
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}, {"kind", "web"}});
+        co_await discussionEvent(client, "integration.configured");
+        const auto source = co_await startDraftValidation(client);
+        co_await client.send({{"type", "session.attach"}, {"sessionId", source.at("sessionId")}});
+        const auto original = co_await discussionEvent(client, "session.attached");
+        auto permission = original.at("live").at("permission");
+        if (permission.is_null()) permission = co_await discussionEvent(client, "permission.requested");
+        co_await client.send({{"type", "permission.reply"}, {"permissionId", permission.at("permissionId")}, {"decision", "always"}});
+        co_await discussionEvent(client, "execution.completed");
+
+        const auto runs = co_await listFlowRuns(client);
+        EXPECT_EQ(runs.size(), 2u);
+        const auto& job = runs.at(1);
+        EXPECT_TRUE(job.at("humanValidation"));
+        EXPECT_EQ(job.at("sourceName"), "Implement");
+        EXPECT_EQ(job.at("parents"), json::array({source.at("id")}));
+        EXPECT_TRUE(job.at("awaitingDecision"));
+        EXPECT_TRUE(job.at("unread"));
+        EXPECT_EQ(job.at("status"), "waiting");
+        EXPECT_NE(job.at("sessionId"), source.at("sessionId"));
+        json chat{{"type", "flow.chat"}, {"requestId", "why"}, {"runId", job.at("id")}, {"sessionId", job.at("sessionId")}, {"text", question}};
+        json decide{{"type", "flow.decide"}, {"requestId", "approve"}, {"runId", job.at("id")}, {"sessionId", job.at("sessionId")}, {"approved", true}};
+        for (const auto& request : {chat, decide}) {
+            co_await client.send(request);
+            co_await discussionEvent(client, "request.failed");
+        }
+        co_await client.send({{"type", "session.attach"}, {"sessionId", job.at("sessionId")}});
+        const auto attached = co_await discussionEvent(client, "session.attached");
+        for (auto key : {"workspace", "model", "reasoning"}) EXPECT_EQ(attached.at("info").at(key), original.at("info").at(key));
+        EXPECT_EQ(attached.at("session").at("mode"), "slop");
+        EXPECT_TRUE(attached.at("messages").dump().contains("Restore unsent drafts"));
+        EXPECT_EQ(attached.at("messages").back().at("content").front().at("text"), "Restored drafts at startup");
+        co_await client.send({{"type", "flow.resume"}, {"runId", job.at("id")}, {"sessionId", job.at("sessionId")}, {"text", question}});
+        co_await discussionEvent(client, "request.failed");
+        co_await client.send({{"type", "message.send"}, {"text", "Bypass the waiting state"}});
+        co_await discussionEvent(client, "request.failed");
+        co_await client.send({{"type", "flow.decide"}, {"runId", job.at("id")}, {"sessionId", job.at("sessionId")}});
+        co_await discussionEvent(client, "request.failed");
+        co_await client.send(chat);
+        EXPECT_EQ((co_await discussionEvent(client, "message.accepted")).at("requestId"), "why");
+        co_await discussionEvent(client, "execution.completed");
+        EXPECT_EQ((co_await listFlowRuns(client)).at(1).at("status"), "waiting");
+
+        co_await client.send({{"type", "session.attach"}, {"sessionId", source.at("sessionId")}});
+        const auto unchanged = (co_await discussionEvent(client, "session.attached")).at("messages");
+        EXPECT_FALSE(unchanged.dump().contains(question));
+        EXPECT_EQ(unchanged.back().at("id"), "implemented");
+        co_await client.send({{"type", "session.attach"}, {"sessionId", job.at("sessionId")}});
+        const auto reopened = (co_await discussionEvent(client, "session.attached")).at("messages");
+        EXPECT_TRUE(reopened.dump().contains("Restored drafts at startup"));
+        EXPECT_TRUE(reopened.dump().contains(question));
+        EXPECT_EQ(reopened.back().at("content").front().at("text"), "Network timeout");
+
+        chat.update({{"requestId", "fix"}, {"text", change}});
+        co_await client.send(chat);
+        EXPECT_EQ((co_await discussionEvent(client, "message.accepted")).at("session").at("id"), job.at("sessionId"));
+        // The source's remembered edit grant must not authorize this correction.
+        permission = co_await discussionEvent(client, "permission.requested");
+        const auto active = co_await listFlowRuns(client);
+        EXPECT_EQ(active.at(1).at("status"), "running");
+        EXPECT_TRUE(active.at(1).at("awaitingDecision"));
+        co_await client.send({{"type", "message.queue"}, {"requestId", "queued"}, {"sessionId", job.at("sessionId")}, {"text", "Skip review"}});
+        EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "queued");
+        co_await client.send(decide);
+        co_await discussionEvent(client, "request.failed");
+        co_await client.send({{"type", "permission.reply"}, {"permissionId", permission.at("permissionId")}, {"decision", "yes"}});
+        co_await discussionEvent(client, "execution.completed");
+        const auto waiting = co_await listFlowRuns(client);
+        EXPECT_EQ(waiting.size(), 2u);
+        EXPECT_EQ(waiting.at(1).at("status"), "waiting");
+        EXPECT_TRUE(waiting.at(1).at("awaitingDecision"));
+
+        co_await client.send(decide);
+        decide.update({{"requestId", "reject"}, {"approved", false}});
+        co_await client.send(decide);
+        const auto accepted = co_await discussionEvent(client, "flow.state");
+        EXPECT_EQ(accepted.at("requestId"), "approve");
+        EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "reject");
+        auto result = accepted.at("state").at("runs");
+        EXPECT_EQ(result.at(1).at("status"), "success");
+        EXPECT_FALSE(result.at(1).at("awaitingDecision"));
+        EXPECT_EQ(result.at(2).at("parents"), json::array({job.at("id")}));
+        result = co_await listFlowRuns(client);
+        while (result.at(2).at("status") == "running") {
+            co_await discussionEvent(client, "sessions.changed");
+            result = co_await listFlowRuns(client);
+        }
+        EXPECT_EQ(result.size(), 3u);
+        EXPECT_EQ(result.at(2).at("output"), "Verified");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(8), std::chrono::milliseconds(1000), {}, {}, editorFactory());
+    EXPECT_EQ(provider->inputs.size(), 6u);
+    EXPECT_EQ(fs_tools::readText(directory / "retain.txt"), "draft");
+}
+
+TEST_F(SessionTest, FlowHumanValidationSurvivesRestartAndOnlyOneViewerCanReject) {
+    json job;
+    provider->respond = [](const json&, std::size_t call) {
+        return reply("answer-" + std::to_string(call), R"({"success":true,"output":"Done"})");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await startDraftValidation(client);
+        auto runs = co_await listFlowRuns(client);
+        while (runs.size() == 1) {
+            co_await discussionEvent(client, "sessions.changed");
+            runs = co_await listFlowRuns(client);
+        }
+        job = runs.at(1);
+        co_await client.send({{"type", "session.attach"}, {"sessionId", job.at("sessionId")}});
+        co_await discussionEvent(client, "session.attached");
+        for (auto text : {"Try again", "Check the draft"}) {
+            co_await client.send({{"type", "flow.chat"}, {"runId", job.at("id")}, {"sessionId", job.at("sessionId")}, {"text", text}});
+            co_await discussionEvent(client, "execution.completed");
+        }
+        co_await client.send({{"type", "flow.read"}, {"runId", job.at("id")}});
+        co_await discussionEvent(client, "flow.state");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(8), std::chrono::milliseconds(1000), {}, {}, {}, true);
+    ASSERT_EQ(provider->inputs.size(), 3u);
+
+    SessionRegistry registry(directory / "sessions", factory());
+    asio::io_context io;
+    std::vector<std::shared_ptr<Integration>> viewers;
+    auto connect = [&] {
+        asio::local::stream_protocol::socket server(io), client(io);
+        asio::local::connect_pair(server, client);
+        auto integration = std::make_shared<Integration>(io, ConnectionSocket(std::move(server)), registry, SessionTitleGenerator{});
+        viewers.push_back(integration);
+        asio::co_spawn(io, integration->run(), [integration](std::exception_ptr error) { if (error) std::rethrow_exception(error); });
+        return ConnectionSocket(std::move(client));
+    };
+    auto first = connect(), second = connect();
+    auto interaction = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
+        for (auto* viewer : {&first, &second}) {
+            co_await receiveEvent(*viewer);
+            co_await viewer->send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}, {"kind", "web"}});
+            co_await discussionEvent(*viewer, "integration.configured");
+            const auto pending = (co_await listFlowRuns(*viewer)).at(1);
+            EXPECT_TRUE(pending.at("awaitingDecision"));
+            EXPECT_FALSE(pending.at("unread"));
+            co_await viewer->send({{"type", "session.attach"}, {"sessionId", job.at("sessionId")}});
+            const auto history = (co_await discussionEvent(*viewer, "session.attached")).at("messages").dump();
+            EXPECT_TRUE(history.contains("Try again"));
+            EXPECT_TRUE(history.contains("Check the draft"));
+        }
+        for (auto* viewer : {&first, &second})
+            co_await viewer->send({{"type", "flow.decide"}, {"requestId", "reject"}, {"runId", job.at("id")},
+                {"sessionId", job.at("sessionId")}, {"approved", false}});
+        int accepted = 0;
+        for (auto* viewer : {&first, &second}) {
+            auto result = co_await receiveWebEvent(*viewer);
+            if (result.at("type") == "flow.state") ++accepted;
+            else EXPECT_EQ(result.at("type"), "request.failed");
+            const auto runs = co_await listFlowRuns(*viewer);
+            EXPECT_EQ(runs.size(), 3u);
+            EXPECT_EQ(runs.at(1).at("status"), "failure");
+            EXPECT_EQ(runs.at(2).at("agentId"), "revise");
+            co_await viewer->send({{"type", "integration.close"}});
+        }
+        EXPECT_EQ(accepted, 1);
+    }, asio::use_future);
+    io.run_for(std::chrono::seconds(8));
+    for (const auto& viewer : viewers) viewer->close();
+    first.close(); second.close(); io.restart(); io.run_for(std::chrono::seconds(1));
+    ASSERT_EQ(interaction.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    interaction.get();
+    EXPECT_EQ(provider->inputs.size(), 4u);
+}
+
 TEST_F(SessionTest, RemoteFlowPushFollowsUnreadResultsOnlyAndNeverEntersState) {
     const std::string delivery(64, 'a'), reference(64, 'b');
     provider->respond = [](const json&, std::size_t call) {
@@ -1790,6 +2061,14 @@ TEST_F(SessionTest, FlowProgressWaitsForAReplyButFirstVerdictStopsRemainingSubse
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(6), std::chrono::milliseconds(1000), {}, {}, create);
     EXPECT_EQ(provider->inputs.size(), 3u);
+    SessionRegistry restored(directory / "sessions", factory());
+    const auto source = restored.flows().list(directory.string()).at("runs").at(0);
+    auto validation = restored.createValidation(source.at("sessionId"), "Human validation");
+    const auto anchor = source.at("anchor").get<std::string>();
+    const auto delegates = validation->subsessionSummary(anchor);
+    EXPECT_EQ(delegates.at("items").size(), 2u);
+    EXPECT_FALSE(delegates.at("running"));
+    EXPECT_TRUE(json(validation->subsessionHistory(anchor, "sub_1", 0)).dump().contains("Build verified"));
 }
 
 TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtraMessage) {

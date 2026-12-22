@@ -55,13 +55,24 @@ node or notification settings. Enable **Running** to show it on the flow and
 in the drawer too. Each finished job keeps its green success flag or red
 torn flag for a failure or error, even after its anchor clears.
 
+On a daemon advertising `flow_human_validation`, choose **Add node → Human validation**.
+Connect an agent’s **Success** or **Failure** to its input. Each matching result
+creates a separate job. Connect **Approved** and **Rejected** to downstream agents.
+**Notify me when a job arrives** is off by default. A waving hand marks pending
+decisions, independently of the unread anchor. Reading the job clears only the anchor.
+
+Select the validation node to see its jobs. Open one to read the upstream chat
+and ask follow-up questions. Only **Approve** or **Reject** routes a result.
+After the decision, use **Back to jobs** to return to the node. Reopening the job
+shows its history and decision.
+
 Under **Notify me**, **Running** shows activity only. **Success** and **Failure**
 mark unread jobs with a yellow anchor and notify Android phones with notifications
 enabled. **Failure** includes execution errors. The agent, flow list and **Flows**
 menu keep their anchors until their last unread job is read.
 
-When a flow has unread results, tap **Inbox** (the yellow anchor to the left of
-**Edit flow**) to see unread jobs from all its agents.
+When a yellow anchor appears beside the flow name, tap **Inbox** to see unread
+jobs from all its nodes.
 Opening the inbox does not mark anything as read. Tap a job here, under **Input**
 or on its agent to read it, even if an error left it without a session.
 **Clear all notifications** marks only this flow's currently unread jobs as read.

@@ -43,6 +43,7 @@
   import Notice from './lib/Notice.svelte';
   import RunHeader from './lib/flows/RunHeader.svelte';
   import FlowSignals from './lib/flows/FlowSignals.svelte';
+  import ValidationBar from './lib/flows/ValidationBar.svelte';
   import { isUnreadResult, type FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
@@ -181,11 +182,12 @@
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
   let flowId = $state<string | null>(null);
+  let initialAgentId = $state('');
   const flowMenu = $derived(live.flows.flows.map(flow => {
     const runs = live.flows.runs.filter(run => run.flowId === flow.id);
     const notifying = new Set(flow.stages.flat().filter(agent => !agent.input && agent.notify).map(agent => agent.id));
     const running = runs.some(run => run.status === 'running' && notifying.has(run.agentId));
-    return { flow, running, unread: runs.some(isUnreadResult) };
+    return { flow, running, unread: runs.some(isUnreadResult), pending: runs.some(run => run.awaitingDecision) };
   }));
   const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
   const run = $derived(live.flows.runs.find(item => item.sessionId && item.sessionId === live.session?.id));
@@ -195,11 +197,16 @@
     const anchors = new Set(live.messages.filter(message => message.role === 'user').map(message => message.id));
     return live.flows.runs.find(item => item.anchor && anchors.has(item.anchor));
   });
-  const inputs = $derived(historyRun?.parents.map(id => runsById.get(id)).filter(item => item !== undefined) ?? []);
+  function parentsOf(job?: FlowRun) {
+    return job?.parents.map(id => runsById.get(id)).filter(item => item !== undefined) ?? [];
+  }
+  const inputs = $derived(parentsOf(historyRun));
+  // Triggers belong to the validation, but the work message belongs to its source.
+  const workInputs = $derived(historyRun?.humanValidation ? parentsOf(inputs[0]) : inputs);
   const outputs = $derived(run ? live.flows.runs.filter(item => item.parents.includes(run!.id)) : []);
   const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId));
-  function selectFlow(id: string | null) {
-    error = ''; flowId = id; sidebarOpen = false;
+  function selectFlow(id: string | null, agentId = '') {
+    error = ''; flowId = id; initialAgentId = agentId; sidebarOpen = false;
   }
   async function flowRequest(type: string, fields: Payload) {
     if (!ready) return false;
@@ -211,6 +218,13 @@
     if (!canSwitch || !item.sessionId) return;
     if (live.session?.id === item.sessionId) selectFlow(null);
     else await navigate(item.sessionId);
+  }
+  function backToJobs() {
+    if (run) selectFlow(run.flowId, run.humanValidation ? run.agentId : '');
+  }
+  function decide(approved: boolean) {
+    if (!ready || !canValidate || !run) return;
+    void flowRequest('flow.decide', { runId: run.id, sessionId: run.sessionId, approved });
   }
   // This includes results arriving while their session is already on screen.
   const unreadRun = $derived(flowId === null && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
@@ -346,9 +360,11 @@
   }
   let page = $derived(frozenDiscussion ? previewPage : live.page);
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
-  const canQueueRun = $derived(run?.status === 'running' && live.running && live.info.flow_message_queue === true &&
+  const canQueueRun = $derived(!run?.humanValidation && run?.status === 'running' && live.running && live.info.flow_message_queue === true &&
     (!live.summary || live.summary.automatic) && !live.question && !live.permission);
-  const canResumeRun = $derived(run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
+  const canValidate = $derived(live.info.flow_human_validation === true && run?.humanValidation && run.awaitingDecision &&
+    run.status === 'waiting' && !working && !live.question && !live.permission);
+  const canResumeRun = $derived(!run?.humanValidation && run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
     !working && !live.question && !live.permission);
   const canQuickResume = $derived(canResumeRun && run?.status === 'error');
   let home = $derived(!live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
@@ -743,7 +759,7 @@
     error = '';
     // The daemon processes a session switch after the send, preserving the running turn.
     // Keep their locks independent so either acknowledgement releases only its own lock.
-    const message = type === 'message.send' || type === 'flow.resume';
+    const message = type === 'message.send' || type === 'flow.resume' || type === 'flow.chat';
     if (message) sending = true;
     else busy = true;
     connection.clearError();
@@ -828,11 +844,12 @@
     if (quickResume && !canQuickResume) return;
     const source = composer, text = quickResume ? 'Resume' : source.text, submitted = source.attachments;
     if (run) {
-      if ((!canQueueRun && !canResumeRun) || !text.trim() || submitted.length || source.queued?.attachments.length || blockSend()) return;
+      if ((!canQueueRun && !canResumeRun && !canValidate) || !text.trim() || submitted.length || source.queued?.attachments.length || blockSend()) return;
       if (canQueueRun) return queueDraft(source);
-      const { id: runId, sessionId } = run;
+      const { id: runId, sessionId, humanValidation } = run;
       if (live.page.hasNewer && !await request('session.history', { sessionId, direction: 'latest' })) return;
-      const result = await request('flow.resume', { runId, sessionId, text });
+      if (run?.id !== runId || (humanValidation && !canValidate)) return;
+      const result = await request(humanValidation ? 'flow.chat' : 'flow.resume', { runId, sessionId, text });
       if (!quickResume && result?.type === 'message.accepted' && source.text === text) source.text = '';
       return;
     }
@@ -1398,17 +1415,17 @@
       {#if live.info.agent_flows && !selecting && !hasSessionFilters}
         <div class="flow-heading">
           <h2 class="recents-heading" id="flows-heading">
-            Flows <FlowSignals running={flowMenu.some(item => item.running)} unread={flowMenu.some(item => item.unread)} />
+            Flows <FlowSignals running={flowMenu.some(item => item.running)} unread={flowMenu.some(item => item.unread)} pending={flowMenu.some(item => item.pending)} />
           </h2>
           <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
         </div>
         {#if live.flows.flows.length}
           <nav class="pinned-sessions" aria-labelledby="flows-heading">
-            {#each flowMenu as { flow, running, unread } (flow.id)}
+            {#each flowMenu as { flow, running, unread, pending } (flow.id)}
               <button type="button" class="recent-session" disabled={!ready} aria-current={flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
                 <Icon name="workflow" />
                 <span class="recent-session-title" title={flow.name}>{flow.name}</span>
-                <FlowSignals {running} {unread} />
+                <FlowSignals {running} {unread} {pending} />
               </button>
             {/each}
           </nav>
@@ -1464,14 +1481,15 @@
   </Sidebar>
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
     {#if flowId !== null && live.info.agent_flows}
-      <FlowPanel state={live.flows} {flowId} {connection} modelSelection={live.info.flow_model_selection === true}
+      <FlowPanel state={live.flows} {flowId} {initialAgentId} {connection} modelSelection={live.info.flow_model_selection === true}
+        humanValidation={live.info.flow_human_validation === true}
         triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
         onRequest={flowRequest} onOpenRun={openRun} onSelect={selectFlow} onMenu={() => sidebarOpen = !sidebarOpen} />
     {:else}
     <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>
     <div class="mobile-toolbar"><button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button><span>SOS</span></div>
     {#if run && !child && !implementing}
-      <RunHeader {run} {inputs} {outputs} disabled={!ready} onOpen={openRun} onBack={() => selectFlow(run!.flowId)}
+      <RunHeader {run} task={runTask?.request} {inputs} {outputs} disabled={!ready} onOpen={openRun} onBack={backToJobs}
         onFork={run.anchor ? () => forkTurn(run!.anchor) : undefined} />
     {:else if title}<div class="session-heading"><h1 class="session-title" {title}>{title}</h1>
       {#if child}<Button variant="ghost" aria-label="Back" onclick={backToParent}>← Back</Button>{/if}
@@ -1506,7 +1524,7 @@
                </div>
              {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
-               flowWork={historyRun && runTask ? { run: historyRun, inputs, request: runTask.request } : undefined}
+                flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, request: runTask.request } : undefined}
                onresume={canQuickResume ? () => send(true) : undefined}
                fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined}
                permissions={frozenDiscussion ? {} : live.activityPermissions}
@@ -1541,16 +1559,20 @@
                 </StatusBox>
               {/if}
               {#if canQueueRun}{@render pendingMessage()}{/if}
-              {#if canQueueRun || canResumeRun}
-                {@const action = canQueueRun ? 'Queue message' : 'Resume job'}
-                <form class="chat-composer run-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
-                  <textarea rows="2" aria-label={canQueueRun ? 'Job message' : 'Resume message'}
-                    placeholder={canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
+              {#if run.humanValidation}
+                <ValidationBar {run} disabled={!ready || !canValidate} onDecide={decide} onBack={backToJobs} />
+              {/if}
+              {#if canQueueRun || canResumeRun || run.awaitingDecision}
+                {@const action = run.awaitingDecision ? 'Send' : canQueueRun ? 'Queue message' : 'Resume job'}
+                {@const disabled = !canSend || (run.awaitingDecision && !canValidate)}
+                <form class="chat-composer run-composer" class:validation={run.awaitingDecision} onsubmit={event => { event.preventDefault(); void send(); }}>
+                  <textarea rows="2" aria-label={run.awaitingDecision ? `Message ${run.sourceName}` : canQueueRun ? 'Job message' : 'Resume message'}
+                    placeholder={run.awaitingDecision ? `Message ${run.sourceName}…` : canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
                     bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
                   {@render sendTimer()}
                   {@render jobModel()}
                   <button type="submit" class="icon-control send-control" aria-label={action} title="{action} (Enter) · New line (Shift+Enter)"
-                    disabled={!canSend} aria-disabled={!!sendWait || !canSend}><Icon name="arrowUp" size="lg" /></button>
+                    {disabled} aria-disabled={!!sendWait || disabled}><Icon name="arrowUp" size="lg" /></button>
                 </form>
               {:else}
                 {#if !working && composer.text.trim()}
@@ -1575,6 +1597,7 @@
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
                   {#key `${live.question.sessionId}/${live.question.questionId}`}
+                    {#if run?.humanValidation}<ValidationBar {run} disabled onDecide={decide} onBack={backToJobs} />{/if}
                     <BashPrompt bind:this={bashPrompt} prompt={live.question} {connection} disabled={!ready} />
                     {#if run}{@render jobModel()}{/if}
                   {/key}
@@ -1763,6 +1786,8 @@
   .run-composer { display: flex; align-items: center; gap: var(--space-2); --composer-min-height: var(--control-height); }
   .run-composer textarea { min-width: 0; }
   .run-composer .composer-model { flex: none; max-width: 40%; }
+  .run-composer.validation { flex-wrap: wrap; justify-content: flex-end; }
+  .run-composer.validation .composer-model { max-width: 70%; }
   .composer-model { width: fit-content; margin-left: auto; }
   .run-draft { max-height: 20dvh; overflow: auto; }
   @media (max-width: 700px) { .composer-notices { padding-inline: var(--space-3); } }

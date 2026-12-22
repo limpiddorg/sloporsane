@@ -179,6 +179,13 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   the last displayed Activity, styled like subsession **Read**. With no Activity,
   keep the message field alone. Both paths continue the same run and history;
   prevent duplicate submissions and preserve the draft on rejection.
+- A **Human validation** flow job continues the source agent's chat without
+  resuming or rerouting that agent. Keep **Awaiting your decision**, **Reject**
+  and **Approve** above the composer. Only an explicit human decision routes
+  the job. The animated intervention hand lasts through every exchange; an
+  optional arrival notification adds an independent unread anchor. Reading
+  clears only the anchor. Aggregate each signal separately, including across
+  jobs. Neither decision is a tool permission or an Implement validation.
 - Prefer `wait` for anticipated slow builds, tests, installations and external
   operations. Use `bash` for quick commands. Both use Bash permissions. Without
   a native monitor for an external operation, use bounded polling with explicit

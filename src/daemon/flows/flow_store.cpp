@@ -23,8 +23,9 @@ enum class Event { INVALID, INPUT, SUCCESS, FAILURE, FINISHED, CONTAINS };
 NLOHMANN_JSON_SERIALIZE_ENUM(Event, {{Event::INVALID, nullptr}, {Event::INPUT, "input"}, {Event::SUCCESS, "success"},
     {Event::FAILURE, "failure"}, {Event::FINISHED, "finished"}, {Event::CONTAINS, "contains"}})
 // For task summaries, active work takes precedence over terminal verdicts.
-enum class Status { INVALID, DELETED, SUCCESS, FAILURE, ERROR, QUEUED, RUNNING };
+enum class Status { INVALID, DELETED, SUCCESS, FAILURE, ERROR, WAITING, QUEUED, RUNNING };
 NLOHMANN_JSON_SERIALIZE_ENUM(Status, {{Status::INVALID, nullptr}, {Status::DELETED, "deleted"}, {Status::QUEUED, "queued"},
+    {Status::WAITING, "waiting"},
     {Status::RUNNING, "running"}, {Status::SUCCESS, "success"}, {Status::FAILURE, "failure"}, {Status::ERROR, "error"}})
 
 bool blank(const std::string& text) { return text.find_first_not_of(" \t\r\n") == std::string::npos; }
@@ -128,6 +129,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(AgentFields, id, name, icon, color, instructi
 
 struct Agent : AgentFields {
     bool input = false;
+    bool humanValidation = false, notifyArrival = false;
     std::optional<Trigger> trigger;
     std::optional<ProviderSelection> selection;
     bool operator==(const Agent&) const = default;
@@ -147,6 +149,10 @@ void to_json(json& target, const Agent& agent) {
     to_json(target, static_cast<const AgentFields&>(agent));
     target["scope"] = "flow"; // Required by older clients and schema readers.
     if (agent.input) target["input"] = true;
+    if (agent.humanValidation) {
+        target["humanValidation"] = true;
+        target["notifyArrival"] = agent.notifyArrival;
+    }
     if (agent.trigger) target["trigger"] = *agent.trigger;
     if (agent.selection) {
         const auto& choice = *agent.selection;
@@ -161,6 +167,8 @@ void from_json(const json& source, Agent& agent) {
     if (source.contains("scope") && source.at("scope") != "task" && source.at("scope") != "flow")
         throw std::invalid_argument("Unknown flow scope");
     agent.input = source.value("input", false);
+    agent.humanValidation = source.value("humanValidation", false);
+    agent.notifyArrival = agent.humanValidation && source.value("notifyArrival", false);
     if (source.contains("trigger")) agent.trigger = parseTrigger(source.at("trigger"));
     if (source.contains("selection")) {
         if (agent.input) throw std::invalid_argument("Flow inputs cannot select a model");
@@ -254,7 +262,10 @@ void validate(const Flow& flow) {
         for (const auto& agent : flow.stages[i]) {
             if (blank(agent.name) || blank(agent.id) || !sources.emplace(agent.id, Source{&agent, i}).second)
                 throw std::invalid_argument("Each agent needs a name and a unique ID");
-            if (agent.input) {
+            if (agent.humanValidation) {
+                if (!flow.graph || agent.input || agent.rules.empty() || agent.policy != Policy::ANY || agent.trigger || agent.selection)
+                    throw std::invalid_argument("Human validation needs an incoming agent result, without batching or a model");
+            } else if (agent.input) {
                 if (!flow.graph || !agent.rules.empty())
                     throw std::invalid_argument("Inputs are graph sources and cannot have incoming links");
                 hasInput = true;
@@ -280,6 +291,8 @@ void validate(const Flow& flow) {
             if (!flow.graph && source->second.stage + 1 != stage)
                 throw std::invalid_argument("Triggers must name agents in the preceding stage");
             const auto& parent = *source->second.agent;
+            if (agent.humanValidation && (parent.input || parent.humanValidation || rule.count.value != 1 || rule.event == Event::CONTAINS))
+                throw std::invalid_argument("Human validation accepts one agent verdict at a time");
             if (parent.input || rule.event == Event::INPUT) {
                 if (!parent.input || rule.event != Event::INPUT || rule.count.value != 1 || rule.required || !rule.match.empty())
                     throw std::invalid_argument("An input link must connect an input to an agent without trigger settings");
@@ -327,7 +340,7 @@ std::set<const Agent*> graphStarts(const Flow& flow, const std::string& inputId)
     // so visiting in reverse removes them without depending on storage order.
     std::vector<const Agent*> candidates;
     for (const auto& agent : flow.agents())
-        if (visit(&agent)) candidates.push_back(&agent);
+        if (!agent.humanValidation && visit(&agent)) candidates.push_back(&agent);
     reached.clear();
     for (const auto* agent : std::views::reverse(candidates))
         if (visit(agent)) starts.insert(agent);
@@ -455,6 +468,7 @@ struct Batch {
             if (progress) {
                 const auto& source = *flow.find(node.agentId);
                 progress->update({{"received", received}, {"name", source.name}, {"icon", source.icon}, {"color", source.color}});
+                if (source.humanValidation) (*progress)["humanValidation"] = true;
                 if (!result.satisfied) {
                     if (node.count.value > 1) result.missing = std::to_string(node.count.value - received) + " more from ";
                     result.missing += source.name;
@@ -504,14 +518,16 @@ struct Record {
     void numberRun(Run& run) { run.runNumber = ++runCounts[run.agentId]; }
 
     const Flow& revision(const Run& run) const { return revisions.at(tasks.at(run.task).version - 1); }
+    bool validation(const Run& run) const { return revision(run).find(run.agentId)->humanValidation; }
     bool notifies(const Run& run) const {
         const auto* agent = revisions.back().find(run.agentId);
+        if (validation(run)) return agent && agent->humanValidation && agent->notifyArrival;
         return agent && (run.status == Status::SUCCESS ? agent->notifySuccess : agent->notifyFailure);
     }
     void complete(Run& run, Status status, const std::string& output) {
         run.status = status;
         run.output = output;
-        run.unread = notifies(run);
+        run.unread = !validation(run) && notifies(run);
     }
     BatchKey keyFor(const Pending& item) const { return batchKey(item.receiver, tasks.at(runs.at(item.run).task)); }
     std::vector<std::size_t> takeLegacyBatch(const Agent& agent, const BatchKey& key);
@@ -615,6 +631,12 @@ FlowLaunch Record::launch(const Run& run) const {
     const auto& task = tasks.at(run.task);
     const auto& flow = revision(run);
     const auto& agent = *flow.find(run.agentId);
+    if (agent.humanValidation) {
+        const auto& parent = runs.at(run.parents.at(0));
+        const auto settings = flow.find(parent.agentId)->settings(task.selection);
+        return {run.id, flow.id, task.id, agent.id, agent.name, workspace, {}, {}, {}, settings.mode,
+            settings.selection, run.runNumber, settings.selectionSource, parent.sessionId};
+    }
     std::string instructions = "You are " + agent.name + " in the agent flow \"" + flow.name + "\". "
         "Perform only your role; the daemon coordinates " + connections(flow, agent) +
         "\n\nRole instructions:\n" + agent.instructions + "\n\nSuccess criterion: " + agent.criterion +
@@ -644,7 +666,7 @@ std::vector<Record::RunActions> Record::runActions() const {
     std::vector<RunActions> actions(runs.size());
     for (std::size_t i = 0; i < runs.size(); ++i) {
         const auto& run = runs[i];
-        actions[i].canResume = !run.sessionId.empty() && !run.anchor.empty() &&
+        actions[i].canResume = !validation(run) && !run.sessionId.empty() && !run.anchor.empty() &&
             (run.status == Status::FAILURE || run.status == Status::ERROR);
         actions[i].canDelete = run.status == Status::SUCCESS || run.status == Status::FAILURE || run.status == Status::ERROR;
         // Even a deleted child consumed its parents. Only queued children still need their output.
@@ -679,6 +701,12 @@ void Record::appendTo(json& result, std::int64_t now) const {
             {"agentName", run.agentName}, {"sessionId", run.sessionId}, {"anchor", run.anchor}, {"parents", parents}, {"status", run.status},
             {"output", run.output}, {"unread", run.unread && notifies(run)}, {"canResume", actions[i].canResume},
             {"canDelete", actions[i].canDelete}, {"manual", run.manual}});
+        if (validation(run)) {
+            auto& job = result["runs"].back();
+            job["humanValidation"] = true;
+            job["sourceName"] = runs.at(run.parents.at(0)).agentName;
+            job["awaitingDecision"] = run.status == Status::WAITING || run.status == Status::RUNNING;
+        }
     }
     std::map<std::pair<std::string, std::string>, std::vector<std::string>> queues;
     std::set<std::size_t> waiting;
@@ -729,11 +757,15 @@ struct FlowStore::State {
         }
         throw std::invalid_argument("Unknown flow job");
     }
-    std::pair<Record&, Run&> resumable(const std::string& workspace, const std::string& runId, const std::string& sessionId) {
+    std::pair<Record&, Run&> resumable(const std::string& workspace, const std::string& runId, const std::string& sessionId,
+            FollowUp kind) {
         auto [record, index] = locate(runId);
         auto& run = record.runs.at(index);
         if (record.workspace != workspace || run.sessionId != sessionId) throw std::invalid_argument("Unknown flow job");
-        if (!record.runActions().at(index).canResume) throw std::logic_error("This flow job cannot be resumed");
+        if (kind == FollowUp::VALIDATION_CHAT) {
+            if (!record.validation(run) || run.status != Status::WAITING || sessionId.empty())
+                throw std::logic_error("This job is not awaiting a human decision");
+        } else if (!record.runActions().at(index).canResume) throw std::logic_error("This flow job cannot be resumed");
         return {record, run};
     }
     void enqueue(Record& record, std::size_t task, const Agent& agent, std::vector<std::size_t> parents = {}) {
@@ -807,7 +839,7 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
         // Earlier revisions cannot contain timers. Do not invent a fresh arrival on restart.
         for (auto& record : data.at("records"))
             for (auto& item : record.at("pending")) item["arrivedMs"] = 0;
-    } else if (schema != 3) throw std::runtime_error("Unsupported flow store format");
+    } else if (schema != 3 && schema != 4) throw std::runtime_error("Unsupported flow store format");
     data.at("sequence").get_to(state->sequence);
     data.at("records").get_to(state->records);
     bool changed = false;
@@ -820,7 +852,8 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
             record.numberRun(run);
             if (!run.sessionId.empty()) state->sessionIds.insert(run.sessionId);
             if (run.status != Status::RUNNING) continue;
-            record.complete(run, Status::ERROR, "Execution interrupted by daemon shutdown.");
+            if (record.validation(run)) run.status = Status::WAITING;
+            else record.complete(run, Status::ERROR, "Execution interrupted by daemon shutdown.");
             changed = true;
         }
         changed |= state->restorePending(record, timestamp);
@@ -832,7 +865,7 @@ FlowStore::~FlowStore() = default;
 // A completion, all its queue consumptions and all child runs publish together.
 // A failed write leaves the previous in-memory and on-disk states usable.
 void FlowStore::commit(State&& next) {
-    writePrivateJson(path, {{"schema", 3}, {"sequence", next.sequence}, {"records", next.records}});
+    writePrivateJson(path, {{"schema", 4}, {"sequence", next.sequence}, {"records", next.records}});
     *state = std::move(next);
 }
 
@@ -879,6 +912,9 @@ std::string FlowStore::save(const std::string& workspace, const json& data) {
         for (auto& stage : current.stages) for (auto& agent : stage) {
             const auto* edited = flow.find(agent.id);
             if (!edited) continue;
+            if (agent.humanValidation != edited->humanValidation)
+                throw std::invalid_argument("Use a validation-aware editor and a new ID to change a node's type");
+            agent.notifyArrival = edited->notifyArrival;
             if (agent.trigger && !edited->trigger && edited->triggerCount())
                 throw std::invalid_argument("Use a trigger-aware editor to change this agent");
             agent.notify = edited->notify;
@@ -999,7 +1035,7 @@ std::vector<FlowLaunch> FlowStore::ready(const std::string& workspace) const {
     return launches;
 }
 
-void FlowStore::start(const std::string& runId, const std::string& sessionId) {
+bool FlowStore::start(const std::string& runId, const std::string& sessionId) {
     if (blank(sessionId)) throw std::invalid_argument("Missing flow session ID");
     auto next = *state;
     auto [record, index] = next.locate(runId);
@@ -1007,21 +1043,47 @@ void FlowStore::start(const std::string& runId, const std::string& sessionId) {
     if (run.status != Status::QUEUED) throw std::logic_error("Flow job is not ready");
     if (!next.sessionIds.insert(sessionId).second) throw std::logic_error("Flow session is already bound to another job");
     run.sessionId = sessionId;
+    if (record.validation(run)) {
+        const auto& parent = record.runs.at(run.parents.at(0));
+        run.anchor = parent.anchor;
+        run.output = parent.output;
+        run.status = Status::WAITING;
+        run.unread = record.notifies(run);
+    } else run.status = Status::RUNNING;
+    const bool notify = run.unread;
+    commit(std::move(next));
+    return notify;
+}
+
+FlowStore::ResumeSettings FlowStore::resumeSettings(const std::string& workspace, const std::string& runId,
+        const std::string& sessionId, FollowUp kind) const {
+    auto [record, run] = state->resumable(workspace, runId, sessionId, kind);
+    const auto& source = kind == FollowUp::VALIDATION_CHAT ? record.runs.at(run.parents.at(0)) : run;
+    return record.revision(run).find(source.agentId)->settings(record.tasks.at(run.task).selection);
+}
+
+void FlowStore::resume(const std::string& workspace, const std::string& runId, const std::string& sessionId, FollowUp kind) {
+    auto next = *state;
+    auto& run = next.resumable(workspace, runId, sessionId, kind).second;
     run.status = Status::RUNNING;
+    if (kind == FollowUp::RESUME) {
+        run.output.clear();
+        run.unread = false;
+    }
     commit(std::move(next));
 }
 
-FlowStore::ResumeSettings FlowStore::resumeSettings(const std::string& workspace, const std::string& runId, const std::string& sessionId) const {
-    auto [record, run] = state->resumable(workspace, runId, sessionId);
-    return record.revision(run).find(run.agentId)->settings(record.tasks.at(run.task).selection);
-}
-
-void FlowStore::resume(const std::string& workspace, const std::string& runId, const std::string& sessionId) {
+void FlowStore::decide(const std::string& workspace, const std::string& runId, const std::string& sessionId,
+        bool approved, const std::string& discussion) {
     auto next = *state;
-    auto& run = next.resumable(workspace, runId, sessionId).second;
-    run.status = Status::RUNNING;
-    run.output.clear();
-    run.unread = false;
+    auto [record, index] = next.locate(runId);
+    auto& run = record.runs.at(index);
+    if (record.workspace != workspace || run.sessionId != sessionId || sessionId.empty() ||
+            !record.validation(run) || run.status != Status::WAITING)
+        throw std::logic_error("This job is not awaiting a human decision");
+    run.status = approved ? Status::SUCCESS : Status::FAILURE;
+    run.output += discussion;
+    next.route(record, index, now());
     commit(std::move(next));
 }
 
@@ -1041,6 +1103,12 @@ bool FlowStore::finish(const std::string& runId, std::optional<bool> success, co
     auto& run = record.runs.at(index);
     if (run.status != Status::RUNNING && !(run.status == Status::QUEUED && !success))
         throw std::logic_error("Flow job is not running");
+    // A reply, a model verdict, cancellation and a failed send all leave the decision open.
+    if (run.status == Status::RUNNING && record.validation(run)) {
+        run.status = Status::WAITING;
+        commit(std::move(next));
+        return false;
+    }
     if (!success || blank(output)) {
         record.complete(run, Status::ERROR, blank(output) ? "Agent returned no output." : output);
     } else {

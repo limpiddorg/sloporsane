@@ -3,6 +3,13 @@ package org.limpidd.sos.mobile
 internal data class FlowOutput(val source: String, val event: String)
 internal data class FlowLink(val output: FlowOutput, val target: String)
 
+internal fun FlowAgent.accepts(source: FlowAgent) = !input && (!humanValidation || !source.input && !source.humanValidation)
+
+private val agentVerdicts = mapOf("success" to "Success", "failure" to "Failure", "finished" to "Either")
+private val humanVerdicts = mapOf("success" to "Approved", "failure" to "Rejected", "finished" to "Either")
+internal fun verdictLabels(humanValidation: Boolean) = if (humanValidation) humanVerdicts else agentVerdicts
+internal fun FlowAgent.outputLabel(event: String) = if (input) "Output" else verdictLabels(humanValidation)[event] ?: event
+
 internal class FlowGraphLayout(agents: List<FlowAgent>) {
     val links = agents.flatMap { target ->
         target.rules.flatMap { rule ->
@@ -20,7 +27,8 @@ internal class FlowGraphLayout(agents: List<FlowAgent>) {
     val indirect: Map<FlowLink, Int>
 
     init {
-        val ids = agents.map { it.id }
+        // A cycle must start with an agent, never with a validation waiting for its result.
+        val ids = agents.filterNot { it.humanValidation }.map { it.id }
         val next = links.groupBy({ it.output.source }, { it.target })
         val seen = mutableSetOf<String>()
         val order = mutableListOf<String>()

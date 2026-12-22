@@ -198,8 +198,28 @@ std::shared_ptr<Session> SessionRegistry::createFork(Session& source, const std:
     const auto user = live ? std::ranges::find_if(snapshot, &Message::startsTurn) : std::ranges::find(snapshot, anchor, &Message::id);
     if (live && (user == snapshot.end() || user->id != anchor))
         throw std::invalid_argument("Fork a running flow from its first user message");
+    const auto mode = user != snapshot.end() && user->userMetadata ? parseExecutionMode(user->userMetadata->mode) : original.mode;
+    return copyDiscussion(original, std::move(snapshot), "Fork: " + original.title, mode);
+}
+
+std::shared_ptr<Session> SessionRegistry::createValidation(const std::string& sourceId, const std::string& title) {
+    const auto original = inspect(sourceId);
+    SessionJournal journal(directory / sourceId, {}, true);
+    // Unlike a user-selected fork, keep every turn (including resumes), the role and the provider context.
+    auto snapshot = journal.readAll();
+    if (snapshot.empty() || snapshot.front().id != "flow_system_" + sourceId || journal.navigationPending())
+        throw std::logic_error("A completed agent conversation is required for human validation");
+    snapshot.front().content.push_back(TextContent{
+        "The agent job has finished. Continue as the same agent in a conversation with the human reviewer. "
+        "Answer normally instead of returning a JSON verdict. Only the reviewer can approve or reject the job. "
+        "The review does not grant tool permissions or authorize an Implement phase."});
+    return copyDiscussion(original, std::move(snapshot), title, original.mode, &journal);
+}
+
+std::shared_ptr<Session> SessionRegistry::copyDiscussion(const SessionInfo& original, std::vector<Message> snapshot,
+        const std::string& title, ExecutionMode mode, const SessionJournal* validationSource) {
     SessionInfo info;
-    info.title = "Fork: " + original.title;
+    info.title = title;
     info.workspace = original.workspace;
     info.linkedWorktree = original.linkedWorktree;
     info.configurationWorkspace = original.configurationWorkspace;
@@ -208,20 +228,21 @@ std::shared_ptr<Session> SessionRegistry::createFork(Session& source, const std:
     info.model = original.model;
     info.reasoning = original.reasoning;
     info.contextLimit = original.contextLimit;
-    info.mode = user != snapshot.end() && user->userMetadata ? parseExecutionMode(user->userMetadata->mode) : original.mode;
+    info.mode = mode;
 
     // Historical tool results stay visible; approval state and replay instructions do not travel.
     std::set<std::string> approvals;
     std::erase_if(snapshot, [&](const auto& message) {
         const bool remove = message.manualApproval || (message.role == MessageRole::SYSTEM &&
-            (message.id.starts_with("approval_report_") || message.id.starts_with("approved_actions_")));
+            (message.id.starts_with("approval_report_") || message.id.starts_with("approved_actions_") ||
+                message.id.starts_with("flow_validation_")));
         if (remove) approvals.insert(message.id);
         return remove;
     });
     for (auto& message : snapshot) if (message.compaction)
         std::erase_if(message.compaction->retainedMessageIds, [&](const auto& id) { return approvals.contains(id); });
     info.providerContextStart = snapshot.size();
-    auto fork = createJournal(std::move(info), std::move(snapshot));
+    auto fork = createJournal(std::move(info), std::move(snapshot), validationSource);
     publishSessionActivity(true);
     return fork;
 }
@@ -246,7 +267,8 @@ std::shared_ptr<Session> SessionRegistry::createImplementation(Session& discussi
     return branch;
 }
 
-std::shared_ptr<Session> SessionRegistry::createJournal(SessionInfo info, std::vector<Message> snapshot) {
+std::shared_ptr<Session> SessionRegistry::createJournal(SessionInfo info, std::vector<Message> snapshot,
+        const SessionJournal* validationSource) {
     requireWorkspaceAvailable(info.workspace);
     info.createdAt = info.updatedAt = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
@@ -261,11 +283,19 @@ std::shared_ptr<Session> SessionRegistry::createJournal(SessionInfo info, std::v
             for (auto& part : message.content)
                 if (auto* tool = std::get_if<ToolResultContent>(&part)) tool->metadata.erase("desktop_image");
         }
+        if (validationSource) {
+            // Keep flow-only tool restrictions after reattachment. The boundary also separates the
+            // follow-up transcript from the original output when handing off to another agent.
+            snapshot.front().id = "flow_system_" + info.id;
+            snapshot.push_back(Message{"flow_validation_" + info.id, MessageRole::SYSTEM,
+                {TextContent{"Human validation is pending. Continue the conversation without deciding the flow."}}});
+        }
         if (!info.discussionId.empty()) snapshot.push_back(Message{"implementation_context_" + info.id, MessageRole::SYSTEM, {TextContent{
             "Continue the preceding conversation in its implementation-planning phase. The Objective Plan above is accepted. "
             "Discuss how to build it; do not modify files. Sane mode is fixed. This is a continuation, not a new task. "
             "Only new exchanges appear in the Implement tab; the preceding context remains available to you."}}});
         journal->save(snapshot, info);
+        if (validationSource) journal->copySubsessions(*validationSource);
         if (info.discussionId.empty()) journal->publishInfo();
         auto implementation = std::make_shared<Session>(info, path, factory, std::move(journal));
         active[info.id] = implementation;

@@ -22,6 +22,7 @@ internal data class FlowRunDiscussion(
     val attached: Boolean,
     val request: String?,
     val inputs: List<FlowRun>,
+    val workInputs: List<FlowRun>,
     val outputs: List<FlowRun>,
     val results: Map<String, FlowResult>,
 )
@@ -38,7 +39,10 @@ internal fun MobileState.runDiscussion(rows: List<TimelineRow>): FlowRunDiscussi
     }
     val byId = runs.associateBy { it.id }
     val request = flowState.tasks.find { it.id == source.taskId }?.request
-    return FlowRunDiscussion(source, attached != null, request, source.parents.mapNotNull(byId::get),
+    val inputs = source.parents.mapNotNull(byId::get)
+    // Keep trigger navigation on this job, but render the upstream work message with its own inputs.
+    val workInputs = if (source.humanValidation) inputs.singleOrNull()?.parents.orEmpty().mapNotNull(byId::get) else inputs
+    return FlowRunDiscussion(source, attached != null, request, inputs, workInputs,
         if (attached != null) runs.filter { source.id in it.parents } else emptyList(),
         source.results(messages, attached != null))
 }
@@ -62,7 +66,7 @@ private fun FlowRun.results(messages: List<MessageRow>, attached: Boolean) = bui
         }
     }
     // Older daemons only exposed the latest verdict through terminal run state.
-    if (reply != null && "flow_success" !in reply.record.obj("metadata") && matchesResult(reply.text)) {
+    if (!humanValidation && reply != null && "flow_success" !in reply.record.obj("metadata") && matchesResult(reply.text)) {
         put(reply.key, FlowResult(status, output))
     }
 }
@@ -82,11 +86,16 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
             ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
         }
         JobSignal(run)
-        Text(run.label, Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium,
+        Text(if (run.humanValidation) "Chat from ${run.sourceName}" else run.label,
+            Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
         Box {
             var expanded by remember(run.id) { mutableStateOf(false) }
-            TextButton(onClick = { expanded = true }, enabled = enabled && (discussion.inputs.isNotEmpty() || discussion.outputs.isNotEmpty())) {
+            val hasTriggers = discussion.inputs.isNotEmpty() || discussion.outputs.isNotEmpty()
+            if (run.humanValidation) IconButton(onClick = { expanded = true }, enabled = enabled && hasTriggers,
+                modifier = Modifier.semantics { contentDescription = "Triggers" }) {
+                ChatIcon.Flows.Draw(LocalContentColor.current)
+            } else TextButton(onClick = { expanded = true }, enabled = enabled && hasTriggers) {
                 Text("Triggers")
                 Chevron(LocalContentColor.current)
             }
@@ -111,12 +120,47 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
 }
 
 @Composable
+internal fun ValidationSummary(discussion: FlowRunDiscussion) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Text(discussion.source.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(discussion.request ?: "Task #${discussion.source.taskId}", style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+internal val FlowRun.validationColor get() = when (status) {
+    "success" -> Mint
+    "failure", "error" -> Rose
+    else -> Sand
+}
+
+@Composable
+internal fun ValidationActions(run: FlowRun, enabled: Boolean, decide: (Boolean) -> Unit, back: () -> Unit) {
+    if (!run.awaitingDecision && run.status != "success" && run.status != "failure") return
+    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .25f))
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        if (run.awaitingDecision) {
+            Text("Awaiting your decision", style = MaterialTheme.typography.titleMedium, color = run.validationColor)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { decide(false) }, enabled = enabled, shape = CompactShape, modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = SlopModeColor.copy(alpha = .14f), contentColor = Rose)) { Text("Reject") }
+                Button(onClick = { decide(true) }, enabled = enabled, shape = CompactShape, modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)) { Text("Approve") }
+            }
+        } else Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(run.statusLabel, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = run.validationColor)
+            TextButton(onClick = back) { Text("Back to jobs") }
+        }
+    }
+}
+
+@Composable
 internal fun FlowWorkMessage(discussion: FlowRunDiscussion, request: String) {
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(request, style = MaterialTheme.typography.bodyLarge)
-            for (input in discussion.inputs) Column {
-                FlowVerdict(input.status, input.label)
+            for (input in discussion.workInputs) Column {
+                FlowVerdict(input.statusLabel, input.label)
                 Text(input.output, style = MaterialTheme.typography.bodyLarge)
             }
         }
@@ -129,7 +173,7 @@ internal fun FlowVerdict(status: String, name: String) {
         Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium)
         Muted("·")
         Text(status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold, color = if (status == "failure") SlopModeColor else LocalContentColor.current)
+            fontWeight = FontWeight.SemiBold, color = if (status == "failure" || status == "Rejected") SlopModeColor else LocalContentColor.current)
     }
 }
 

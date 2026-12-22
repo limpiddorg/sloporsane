@@ -21,6 +21,7 @@ internal data class TriggerCondition(
     val agentId: String, val event: String, val count: Int = 1,
     val name: String = "", val icon: String = "", val color: String = "", val received: Int = 0,
     override val satisfied: Boolean = false,
+    val humanValidation: Boolean = false,
 ) : TriggerLeaf {
     override fun payload() = obj("agentId" to agentId, "event" to event, "count" to count)
 }
@@ -173,7 +174,7 @@ internal fun Record.triggerGroup(received: TimeMark? = null, timerIds: MutableSe
             val count = node.int("count") ?: 0
             require(count > 0 && event in listOf("success", "failure", "finished")) { "Invalid trigger condition." }
             TriggerCondition(node.str("agentId"), event, count, node.str("name"), node.str("icon"), node.str("color"),
-                node.int("received") ?: 0, node.flag("satisfied"))
+                node.int("received") ?: 0, node.flag("satisfied"), node.flag("humanValidation"))
         }
     }
     return TriggerGroup(op, children, flag("satisfied"))

@@ -12,11 +12,11 @@
   import AgentIcon, { agentColors, agentIcons } from './AgentIcon.svelte';
   import FlowGraph from './FlowGraph.svelte';
   import TriggerTree from './TriggerTree.svelte';
-  import { disconnect, hasTimer, newNode, replacePolicy, toggleConnection, withInput } from './graph';
-  import type { Flow, FlowRun } from './types';
+  import { disconnect, hasTimer, newHumanValidation, newNode, outputLabel, replacePolicy, toggleConnection, withInput } from './graph';
+  import type { Agent, Flow, FlowRun } from './types';
 
-  let { flow, runs, agentId, connection, modelSelection, triggers, timers, onSave, onCancel }: {
-    connection: DaemonConnection; modelSelection: boolean;
+  let { flow, runs, agentId, connection, modelSelection, triggers, timers, humanValidation, onSave, onCancel }: {
+    connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean;
     flow: Flow | null; runs: FlowRun[]; agentId?: string; triggers: boolean; timers: boolean;
     onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
   } = $props();
@@ -52,8 +52,7 @@
     selected = id;
     settings = true;
   }
-  async function insert(input: boolean) {
-    const node = newNode(input);
+  async function insert(node: Agent) {
     agents.push(node);
     edit(node.id);
     await tick();
@@ -82,6 +81,10 @@
     if (settings) { settings = false; return; }
     error = '';
     const result = $state.snapshot(draft);
+    if (!humanValidation && result.stages[0].some(node => node.humanValidation)) {
+      error = 'This daemon does not support human validation. Reconnect to a compatible daemon before saving.';
+      return;
+    }
     if (!modelSelection && result.stages[0].some(node => node.selection)) {
       error = 'This daemon does not support agent model selection. Reconnect to a compatible daemon before saving.';
       return;
@@ -101,6 +104,14 @@
       node.name = node.name.trim();
       if (!node.name) return invalid('agentName', 'Enter a node name.', node.id);
       if (node.input) continue;
+      if (node.humanValidation) {
+        if (!node.rules.length) {
+          selected = node.id;
+          error = `Connect an agent’s Success or Failure output to ${node.name}.`;
+          return;
+        }
+        continue;
+      }
       for (const [field] of fields) {
         if (!node[field].trim()) return invalid(field, 'Required for every agent.', node.id);
       }
@@ -121,8 +132,9 @@
     <input class="title" name="flowName" aria-label="Flow name" placeholder="Flow name" bind:value={draft.name} required disabled={saving} />
     <span class="context">/ {draft.id ? 'Edit flow' : 'New flow'}</span>
     <IconMenu class="add-node" label="Add node" title="Add node" disabled={saving} items={[
-      { label: 'Input', onselect: () => insert(true) },
-      { label: 'Agent', onselect: () => insert(false) },
+      { label: 'Input', onselect: () => insert(newNode(true)) },
+      { label: 'Agent', onselect: () => insert(newNode()) },
+      ...(humanValidation ? [{ label: 'Human validation', onselect: () => insert(newHumanValidation()) }] : []),
     ]}>
       <Icon name="plus" /><span class="add-label">Add node</span>
     </IconMenu>
@@ -145,7 +157,22 @@
             <input id="flow-agent-name" name="agentName" bind:this={nameInput} bind:value={agent.name} maxlength="42" required />
           </div>
         </div>
-        {#if !agent.input}
+        {#if agent.humanValidation}
+          <section class="conditions" aria-label="When to trigger">
+            <span class="caption">When to trigger</span>
+            {#each verdicts as rule}
+              {@const source = byId.get(rule.agentId)!}
+              <div class="row upstream">
+                <AgentIcon icon={source.icon} color={source.color} />
+                <span>{source.name.trim() || 'Unnamed'} / {outputLabel(rule.event)}</span>
+              </div>
+            {:else}
+              <p class="secondary">Connect an agent’s Success or Failure output to this node.</p>
+            {/each}
+            <p class="secondary">Each matching result creates a separate job for you to approve or reject.</p>
+          </section>
+          <Choice label="Notify me when a job arrives" checked={!!agent.notifyArrival} onchange={checked => agent.notifyArrival = checked} />
+        {:else if !agent.input}
           <div class="row mode">
             <span class="caption">Mode</span>
             <PacePicker label="Agent mode" options={modes} bind:value={agent.mode} />
@@ -192,7 +219,7 @@
             <section class="conditions" aria-label="When to trigger">
               <span class="caption">When to trigger</span>
               {#if !verdicts.length}
-                <p class="secondary">Connect a Success or Failure output to add a condition.</p>
+                <p class="secondary">Connect {agents.some(node => node.humanValidation) ? 'an agent or human validation' : 'a Success or Failure'} output to add a condition.</p>
               {/if}
               {#if agent.trigger}
                 <TriggerTree bind:group={agent.trigger} agents={byId} rules={verdicts} timers={timers && !!verdicts.length} />
@@ -269,6 +296,7 @@
   .thinking :global(label) { display: flex; }
   .conditions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
   .conditions :global(.control) { justify-self: start; }
+  .upstream { overflow-wrap: anywhere; }
   .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
   .field .picker { padding: var(--space-2); gap: var(--space-2); align-self: stretch; }
   .field textarea { resize: vertical; padding: var(--space-3) var(--space-4); background: var(--color-surface); font-size: var(--text-body); line-height: var(--leading-body); }

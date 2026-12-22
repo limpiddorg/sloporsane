@@ -126,6 +126,7 @@ internal fun DiscussionScreen(
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projected = timeline.update(currentRecords())
     val run = state.flowRun
+    val validation = run?.humanValidation == true
     val resumeRun = state.resumableFlowRun
     val resumeActivity = if (resumeRun?.status == "error") projected.lastVisibleActivityIndex() else -1
     val flow = remember(state.flowState, state.sessionId, projected) { state.runDiscussion(projected) }
@@ -226,7 +227,7 @@ internal fun DiscussionScreen(
         Brush.verticalGradient(0f to background, 0.35f to background.copy(alpha = 0.96f),
             0.65f to background.copy(alpha = 0.72f), 1f to background.copy(alpha = 0f))
     }
-    val menuHeight = 72.dp
+    val menuHeight = if (validation) 0.dp else 72.dp
     val bottomFade = remember { Brush.verticalGradient(listOf(WorkspaceBottom.copy(alpha = 0f), WorkspaceBottom)) }
     var undoAnchor by remember(state.endpoint, state.sessionId) { mutableStateOf<String?>(null) }
     undoAnchor?.let { anchor ->
@@ -241,7 +242,19 @@ internal fun DiscussionScreen(
         return
     }
     val open = turnFileViewer(state, controller, rows, markdown, flow)
+    @Composable fun menu() {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ConversationMenu(onSessions)
+            if (flow != null && run != null) FlowRunHeader(flow, state.sessionReady && !state.restoring, onFlow, onOpenRun) {
+                controller.task { controller.forkFlow(run) }
+            }
+        }
+    }
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (validation && flow != null) Column(Modifier.widthIn(max = 832.dp)) {
+            Box(Modifier.padding(start = 6.dp, top = 4.dp)) { menu() }
+            ValidationSummary(flow)
+        }
         Box(Modifier.weight(1f).widthIn(max = 832.dp).fillMaxWidth().clipToBounds()) {
             parentHistory.ParentTimeline(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = menuHeight, bottom = if (state.latest) 36.dp else 56.dp)) {
@@ -373,14 +386,9 @@ internal fun DiscussionScreen(
                         .semantics { contentDescription = "Jump to latest messages" },
                 ) { VerticalArrow(Modifier.rotate(180f)) }
             }
-            Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(menuHeight).background(menuFade)
+            if (!validation) Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(menuHeight).background(menuFade)
                 .padding(start = 6.dp, top = 4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ConversationMenu(onSessions)
-                    if (flow != null && run != null) FlowRunHeader(flow, state.sessionReady && !state.restoring, onFlow, onOpenRun) {
-                        controller.task { controller.forkFlow(run) }
-                    }
-                }
+                menu()
                 if (run == null) ReplyWatchAnchor(state, controller, chatVisible, Modifier.align(Alignment.TopEnd).padding(end = 6.dp))
                 if (run == null && state.historyBusy && !state.restoring) {
                     var showBuoy by remember { mutableStateOf(false) }
@@ -441,9 +449,18 @@ internal fun DiscussionScreen(
                     if (queue) state.pending?.let { pending ->
                         PendingBanner(pending, state.canQueue) { controller.unqueue(state.queueId) }
                     }
-                    if (resume || queue) key(state.endpoint, run.id, resume) {
+                    if (validation) {
+                        state.flowError?.let { Failure(it) }
+                        ValidationActions(run, state.waitingValidation != null && !state.flowBusy,
+                            decide = { controller.decideFlow(run, it) }, back = { onFlow(run.flowId) })
+                    }
+                    if (resume || queue || run.awaitingDecision) key(state.endpoint, run.id, resume) {
                         FlowRunComposer(run, state, resume, draft, { controller.editDraft(it, commands = false) }) {
-                            if (resume) controller.resumeFlow(run) else controller.queueFlow(run)
+                            when {
+                                validation -> controller.chatFlow(run)
+                                resume -> controller.resumeFlow(run)
+                                else -> controller.queueFlow(run)
+                            }
                             focus.clearFocus()
                             if (state.latest) forceJump++
                         }
@@ -470,7 +487,7 @@ internal fun DiscussionScreen(
                         }
                     }
                 })
-                if (run != null && state.info.str("model").isNotBlank()) {
+                if (run != null && !validation && state.info.str("model").isNotBlank()) {
                     Box(Modifier.align(Alignment.End).padding(horizontal = 16.dp, vertical = 7.dp)) {
                         AgentContext(state.info, showUsage = false, showReasoning = state.info.str("reasoning").isNotBlank())
                     }
@@ -653,22 +670,30 @@ private fun FlowRunComposer(run: FlowRun, state: MobileState, resume: Boolean, d
     val waitSeconds = deadlineSeconds(state.sendDeadline)
     val label = when {
         waitSeconds > 0 -> if (resume) "Resume in ${waitSeconds}s" else "Send in ${waitSeconds}s"
+        run.humanValidation -> "Message ${run.sourceName}…"
         resume -> "Message ${run.agentName} to resume this job"
         else -> "Message ${run.agentName}"
     }
+    val action = when {
+        run.humanValidation -> "Send message"
+        resume -> "Resume job"
+        else -> "Queue message"
+    }
+    val canSend = if (run.humanValidation) state.waitingValidation != null && !state.flowBusy else resume || state.canQueue
     var confirm by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         TextField(draft.text, edit, Modifier.weight(1f), enabled = enabled, maxLines = 5, colors = fieldColors(),
             label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) })
-        FilledIconButton(onClick = { if (resume && state.uncertainSend) confirm = true else send() },
-            enabled = enabled && !state.sendingChange && (resume || state.canQueue) && waitSeconds == 0 &&
+        FilledIconButton(onClick = { if ((resume || run.humanValidation) && state.uncertainSend) confirm = true else send() },
+            enabled = enabled && !state.sendingChange && canSend && waitSeconds == 0 &&
                 draft.text.isNotBlank() && draft.images.isEmpty(), shape = CompactShape,
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface,
                 contentColor = MaterialTheme.colorScheme.background),
-            modifier = Modifier.semantics { contentDescription = if (resume) "Resume job" else "Queue message" }) { VerticalArrow() }
+            modifier = Modifier.semantics { contentDescription = action }) { VerticalArrow() }
     }
-    if (confirm) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history. Sending now resumes this job.",
-        "Resume job", { confirm = false }) { confirm = false; send() }
+    val retry = if (resume) " Sending now resumes this job." else ""
+    if (confirm) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history.$retry",
+        action, { confirm = false }) { confirm = false; send() }
 }
 
 @Composable

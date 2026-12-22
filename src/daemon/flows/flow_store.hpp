@@ -22,6 +22,8 @@ struct FlowLaunch {
     ProviderSelection selection;
     std::size_t runNumber;
     FlowSelectionSource selectionSource;
+    // Bind a continuation journal instead of launching an agent for this job.
+    std::optional<std::string> validationSource;
 };
 
 // One owner on the daemon's io_context thread. The caller supplies the authorized workspace.
@@ -46,10 +48,16 @@ public:
 
     // Persist the session binding before starting any tools. Only queued runs are dispatchable.
     std::vector<FlowLaunch> ready(const std::string& workspace) const;
-    void start(const std::string& runId, const std::string& sessionId);
+    // Returns true only for a newly committed validation arrival notification.
+    bool start(const std::string& runId, const std::string& sessionId);
     struct ResumeSettings { ExecutionMode mode; ProviderSelection selection; FlowSelectionSource selectionSource; };
-    ResumeSettings resumeSettings(const std::string& workspace, const std::string& runId, const std::string& sessionId) const;
-    void resume(const std::string& workspace, const std::string& runId, const std::string& sessionId);
+    enum class FollowUp { RESUME, VALIDATION_CHAT };
+    ResumeSettings resumeSettings(const std::string& workspace, const std::string& runId, const std::string& sessionId,
+        FollowUp kind = FollowUp::RESUME) const;
+    void resume(const std::string& workspace, const std::string& runId, const std::string& sessionId,
+        FollowUp kind = FollowUp::RESUME);
+    void decide(const std::string& workspace, const std::string& runId, const std::string& sessionId,
+        bool approved, const std::string& discussion);
     void setAnchor(const std::string& runId, const std::string& userId);
     // nullopt denotes an execution error, not a negative verdict from the agent.
     // Returns whether the committed result has an unread notification.

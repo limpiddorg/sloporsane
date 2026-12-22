@@ -1,10 +1,17 @@
 import type { Agent, Rule, TriggerCondition, TriggerGroup, TriggerLeaf, TriggerTimer } from './types';
 
 export type Output = 'input' | 'success' | 'failure';
-export type Port = { source: string; event: Output };
+export type Port = { source: Agent; event: Output };
 
 export function outputs(agent: Agent): Output[] {
   return agent.input ? ['input'] : ['success', 'failure'];
+}
+
+export function outputLabel(event: Rule['event'], humanValidation = false) {
+  if (event === 'input') return 'Output';
+  if (event === 'success') return humanValidation ? 'Approved' : 'Success';
+  if (event === 'failure') return humanValidation ? 'Rejected' : 'Failure';
+  return 'Either';
 }
 
 export function newNode(input = false, id: string = crypto.randomUUID()): Agent {
@@ -19,6 +26,13 @@ export function newNode(input = false, id: string = crypto.randomUUID()): Agent 
   };
 }
 
+export function newHumanValidation(): Agent {
+  return {
+    ...newNode(), humanValidation: true, name: 'Human validation', icon: 'user-round-check',
+    notifyArrival: false, criterion: '', onSuccess: '', onFailure: '',
+  };
+}
+
 // Materialize the old implicit entry without changing the saved flow or its joins.
 export function withInput(agents: Agent[]) {
   if (agents.some(node => node.input)) return agents;
@@ -27,7 +41,7 @@ export function withInput(agents: Agent[]) {
   return [input, ...agents.map(node => {
     if (!starts.has(node)) return node;
     const target = { ...node, rules: [...node.rules] };
-    toggleConnection(target, { source: input.id, event: 'input' });
+    toggleConnection(target, { source: input, event: 'input' });
     return target;
   })];
 }
@@ -133,11 +147,19 @@ export function disconnect(agent: Agent, source: string) {
   agent.minimum = Math.min(agent.minimum, triggers.length || 1);
 }
 
-export function toggleConnection(agent: Agent, { source, event }: Port, triggers = true) {
-  if (agent.input) return;
+export function canConnect(agent: Agent, { source, event }: Port) {
+  return !agent.input && outputs(source).includes(event) &&
+    (!agent.humanValidation || (!source.input && !source.humanValidation));
+}
+
+export function toggleConnection(agent: Agent, port: Port, triggers = true) {
+  if (!canConnect(agent, port)) return;
+  const { event } = port;
+  const source = port.source.id;
   const rule = agent.rules.find(item => item.agentId === source);
   if (!rule) {
-    if (event !== 'input') {
+    // Each matching result creates a separate validation job, never a batch.
+    if (event !== 'input' && !agent.humanValidation) {
       if (!agent.rules.some(item => item.event !== 'input')) {
         agent.policy = 'any';
         if (triggers && !agent.trigger) replacePolicy(agent);
@@ -169,8 +191,9 @@ function ranks(agents: Agent[]) {
     order.push(agent);
     return true;
   }
-  // Match graphStarts even when a cycle is stored after its downstream agents.
-  const candidates = agents.filter(visit);
+  // Match graphStarts: a cycle starts with an agent, never a validation.
+  // Disconnected draft nodes still need a position before they can be linked.
+  const candidates = agents.filter(node => (!node.humanValidation || !node.rules.length) && visit(node));
   seen.clear();
   const entries = candidates.reverse().filter(visit).reverse();
   seen.clear();

@@ -75,6 +75,134 @@ protected:
     void TearDown() override { std::error_code ignored; fs::remove_all(directory, ignored); }
 };
 
+json validationGraph(bool notify) {
+    auto human = agent("Human validation", {rule("Implement")});
+    human.update({{"humanValidation", true}, {"policy", "any"}, {"notifyArrival", notify}, {"notify", false},
+        {"notifySuccess", false}, {"notifyFailure", false}, {"instructions", ""}, {"criterion", ""},
+        {"onSuccess", ""}, {"onFailure", ""}});
+    auto source = agent("Implement", {inputRule("New task")});
+    source.update({{"mode", "sane"}, {"selection", {{"provider", "openai"}, {"model", "gpt-5"}}}});
+    return graph({{input("New task"), source, human, agent("Ship", {rule("Human validation")}),
+        agent("Revise", {rule("Human validation", "failure")})}});
+}
+
+TEST_F(FlowStoreTest, ValidationWaitsThroughRepeatedChatAndRoutesOnceInItsFrozenRevision) {
+    FlowStore store(directory);
+    auto definition = validationGraph(false);
+    definition["id"] = store.save(ROOT, definition);
+    const auto id = definition.at("id").get<std::string>();
+    const auto saved = FlowStore(directory).list(ROOT).at("flows").front();
+    EXPECT_EQ(saved.at("stages")[0][2].at("notifyArrival"), false);
+    EXPECT_EQ(saved.at("version"), 1);
+    store.submit(ROOT, id, "Restore unsent drafts");
+    const auto source = store.ready(ROOT).at(0);
+    store.start(source.runId, "source");
+    store.setAnchor(source.runId, "initial-request");
+    store.finish(source.runId, true, "First fix");
+    const auto job = store.ready(ROOT).at(0);
+    ASSERT_EQ(job.validationSource, "source");
+    EXPECT_FALSE(store.start(job.runId, "validation"));
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_THROW(store.resume(ROOT, source.runId, "source"), std::logic_error);
+    EXPECT_THROW(store.resume(ROOT, job.runId, "validation"), std::logic_error);
+    EXPECT_THROW(store.deleteRun(ROOT, job.runId), std::logic_error);
+    EXPECT_THROW(store.decide(ROOT, job.runId, "source", true, ""), std::logic_error);
+    EXPECT_THROW(store.decide("/other", job.runId, "validation", false, ""), std::logic_error);
+    definition["stages"][0][3]["name"] = "Changed after submission";
+    store.save(ROOT, definition);
+    constexpr auto chat = FlowStore::FollowUp::VALIDATION_CHAT;
+    EXPECT_THROW(store.resume(ROOT, source.runId, "source", chat), std::logic_error);
+    const auto settings = store.resumeSettings(ROOT, job.runId, "validation", chat);
+    EXPECT_EQ(settings.mode, ExecutionMode::SANE);
+    EXPECT_EQ(settings.selection.model, "gpt-5");
+    for (bool verdict : {true, false}) {
+        store.resume(ROOT, job.runId, "validation", chat);
+        EXPECT_THROW(store.decide(ROOT, job.runId, "validation", true, ""), std::logic_error);
+        EXPECT_FALSE(store.finish(job.runId, verdict, "Model verdict"));
+        const auto pending = store.list(ROOT).at("runs").at(1);
+        EXPECT_EQ(pending.at("status"), "waiting");
+        EXPECT_EQ(pending.at("anchor"), "initial-request");
+        EXPECT_EQ(pending.at("awaitingDecision"), true);
+        EXPECT_EQ(pending.at("unread"), false);
+        EXPECT_TRUE(store.ready(ROOT).empty());
+    }
+    FlowStore reopened(directory);
+    reopened.decide(ROOT, job.runId, "validation", true, "\n\nAgent: Kept the draft");
+    EXPECT_THROW(reopened.decide(ROOT, job.runId, "validation", false, ""), std::logic_error);
+    EXPECT_THROW(reopened.resume(ROOT, job.runId, "validation", chat), std::logic_error);
+    const auto jobs = FlowStore(directory).readyTriggeredJobs();
+    ASSERT_EQ(jobs.size(), 1);
+    EXPECT_EQ(jobs.front().agentName, "Ship");
+    EXPECT_TRUE(jobs.front().prompt.contains("First fix\n\nAgent: Kept the draft"));
+    const auto runs = reopened.list(ROOT).at("runs");
+    EXPECT_EQ(runs[0].at("output"), "First fix");
+    EXPECT_EQ(runs[1].at("awaitingDecision"), false);
+    EXPECT_EQ(runs[2].at("flowVersion"), 1);
+    EXPECT_EQ(runs[2].at("parents"), json::array({job.runId}));
+}
+
+TEST_F(FlowStoreTest, ValidationArrivalsAreIndependentFromReadingChatRecoveryAndRejection) {
+    FlowStore store(directory);
+    auto definition = validationGraph(false);
+    const auto id = store.save(ROOT, definition);
+    definition["id"] = id;
+    definition["stages"][0][2]["notifyArrival"] = true;
+    store.save(ROOT, definition);
+    EXPECT_EQ(store.list(ROOT).at("flows")[0].at("version"), 1);
+    for (auto task : {"One", "Two"}) store.submit(ROOT, id, task);
+    for (const auto& source : store.ready(ROOT)) complete(store, source);
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 2);
+    const auto& first = jobs[0].runId;
+    const auto& second = jobs[1].runId;
+    EXPECT_TRUE(store.start(first, "a"));
+    EXPECT_TRUE(store.start(second, "b"));
+    store.read(ROOT, first);
+    constexpr auto chat = FlowStore::FollowUp::VALIDATION_CHAT;
+    store.resume(ROOT, first, "a", chat);
+    EXPECT_FALSE(store.finish(first, std::nullopt, "Interrupted"));
+    store.resume(ROOT, first, "a", chat);
+    FlowStore restarted(directory);
+    EXPECT_TRUE(restarted.readyTriggeredJobs().empty());
+    const auto pending = restarted.list(ROOT).at("runs");
+    EXPECT_EQ(pending[2].at("status"), "waiting");
+    EXPECT_EQ(pending[2].at("unread"), false);
+    EXPECT_EQ(pending[3].at("unread"), true);
+    EXPECT_EQ(pending[3].at("awaitingDecision"), true);
+    restarted.decide(ROOT, second, "b", false, "");
+    const auto mixed = restarted.list(ROOT).at("runs");
+    EXPECT_EQ(mixed[2].at("awaitingDecision"), true);
+    EXPECT_EQ(mixed[3].at("awaitingDecision"), false);
+    EXPECT_EQ(mixed[3].at("unread"), true);
+    EXPECT_EQ(mixed[3].at("canResume"), false);
+    restarted.read(ROOT, second);
+    restarted.decide(ROOT, first, "a", false, "\n\nReviewer: Not yet");
+    const auto rejected = restarted.ready(ROOT);
+    ASSERT_EQ(rejected.size(), 2);
+    for (const auto& job : rejected) EXPECT_EQ(job.agentId, "Revise");
+    EXPECT_EQ(FlowStore(directory).list(ROOT).at("runs")[3].at("unread"), false);
+}
+
+TEST_F(FlowStoreTest, HumanValidationRequiresAnAgentVerdictAndNeverReceivesTechnicalErrors) {
+    FlowStore store(directory);
+    auto definition = validationGraph(true);
+    for (const auto& invalid : {inputRule("New task"), rule("Human validation"), rule("Implement", "success", 2)}) {
+        definition["stages"][0][2]["rules"][0] = invalid;
+        EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    }
+    definition["stages"][0][2]["rules"][0] = rule("Implement", "finished");
+    store.submit(ROOT, store.save(ROOT, definition), "Task");
+    const auto source = store.ready(ROOT).front();
+    store.start(source.runId, "source");
+    store.setAnchor(source.runId, "request");
+    store.finish(source.runId, std::nullopt, "Provider failure");
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    store.resume(ROOT, source.runId, "source");
+    store.finish(source.runId, false, "Needs confirmation");
+    ASSERT_EQ(store.ready(ROOT).size(), 1);
+    EXPECT_THROW(store.resume(ROOT, source.runId, "source"), std::logic_error);
+}
+
 TEST_F(FlowStoreTest, CatalogAndSubmissionUseOnlyTheSelectedInputOfTheCurrentRevision) {
     FlowStore store(directory);
     const auto id = store.save(ROOT, graph({{agent("Build")}}));

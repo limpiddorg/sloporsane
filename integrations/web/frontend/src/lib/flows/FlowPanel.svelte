@@ -10,10 +10,10 @@
   import FlowGraph from './FlowGraph.svelte';
   import TriggerTree from './TriggerTree.svelte';
   import FlowSignals from './FlowSignals.svelte';
-  import { flowVersionLabel, isUnreadResult, runNumberLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
+  import { flowVersionLabel, isUnreadResult, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
-  let { state: live, flowId, connection, modelSelection, triggers, timers, onRequest, onOpenRun, onSelect, onMenu, error }: {
-    connection: DaemonConnection; modelSelection: boolean;
+  let { state: live, flowId, initialAgentId, connection, modelSelection, triggers, timers, humanValidation, onRequest, onOpenRun, onSelect, onMenu, error }: {
+    connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
     state: FlowState; flowId: string; triggers: boolean; timers: boolean; error: string;
     onRequest: (type: string, fields: Record<string, unknown>) => Promise<boolean>;
     onOpenRun: (run: FlowRun) => void; onSelect: (flowId: string | null) => void; onMenu: () => void;
@@ -32,6 +32,7 @@
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
   const runs = $derived(live.runs.filter(run => run.flowId === flowId).reverse());
   const alerts = $derived(runs.filter(isUnreadResult));
+  const pendingDecision = $derived(runs.some(run => run.awaitingDecision));
   const notifyRunning = $derived(runs.some(run => run.status === 'running' && agents.get(run.agentId)?.notify));
   const agentRuns = $derived(selected ? runs.filter(run => run.agentId === selected.id)
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')) : []);
@@ -86,7 +87,7 @@
     return byTask;
   });
 
-  $effect.pre(() => { flowId; editing = adding = inbox = false; agentId = request = ''; confirming = undefined; });
+  $effect.pre(() => { flowId; editing = adding = inbox = false; agentId = initialAgentId; request = ''; confirming = undefined; });
   $effect.pre(() => { selectedAgentId; editing; cancelSelection(); });
   $effect.pre(() => {
     if (chosen.length !== marked.length) marked = chosen.map(run => run.id);
@@ -96,8 +97,11 @@
   function selectNode(id: string) { agentId = id; }
   function label(value: string) { return value.charAt(0).toUpperCase() + value.slice(1); }
   function taskLabel(id: string) { return `#${id} ${requests.get(id) ?? ''}`; }
-  function runSummary(run: FlowRun) { return `${runNumberLabel(run)}${run.manual ? ' · Manual ·' : ''} ${requests.get(run.taskId) ?? ''}`; }
-  function runLabel(run: FlowRun) { return `${run.agentName} · ${runSummary(run)} · ${label(run.status)}`; }
+  function runSummary(run: FlowRun) {
+    const source = run.humanValidation ? ` · ${run.sourceName} ·` : '';
+    return `${runNumberLabel(run)}${run.manual ? ' · Manual ·' : ''}${source} ${requests.get(run.taskId) ?? ''}`;
+  }
+  function runLabel(run: FlowRun) { return `${run.agentName} · ${runSummary(run)} · ${runStatusLabel(run)}`; }
   function batchLabel(batch: FlowBatch) {
     return `${batch.taskId ? `Task #${batch.taskId}` : 'Across tasks'} · Version ${batch.version} · ${batch.provider}`;
   }
@@ -168,7 +172,9 @@
         <FlowSignals run={item} />
         <span class="clip">{item.agentName}</span>
         <span class="secondary clip">{runNumberLabel(item)}{item.manual ? ' · Manual' : ''}</span>
-        {#if item.status === 'failure' || item.status === 'error'}<span class="failure">{label(item.status)}</span>{/if}
+        {#if item.humanValidation || item.status === 'failure' || item.status === 'error'}
+          <span class:failure={item.status === 'failure' || item.status === 'error'}>{runStatusLabel(item)}</span>
+        {/if}
       </Button>
     {:else}<span class="secondary">–</span>{/each}
   </div>
@@ -178,7 +184,7 @@
   <section class="flow-panel" aria-label="Flow">
     {#if (error || selectionError) && !adding && !deleting && !confirming}<Notice title={error || selectionError} tone="error" />{/if}
     {#if !flowId || (flow && editing)}
-      <FlowEditor flow={flow ?? null} {runs} {agentId} {connection} {modelSelection} {triggers} {timers}
+      <FlowEditor flow={flow ?? null} {runs} {agentId} {connection} {modelSelection} {triggers} {timers} {humanValidation}
         onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
     {:else if flow && inbox}
       <header>
@@ -193,7 +199,7 @@
           <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} disabled={busy} onclick={() => openJob(run)}>
             <FlowSignals {run} />
             <span class="summary">
-              <span class="name"><span class="clip">{run.agentName}</span><strong class:failure={run.status !== 'success'}>{label(run.status)}</strong></span>
+              <span class="name"><span class="clip">{run.agentName}</span><strong class:pending={run.awaitingDecision} class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</strong></span>
               <span class="clip sub">{runSummary(run)}</span>
             </span>
             <Icon name="chevronRight" />
@@ -208,10 +214,10 @@
         <h1 class="type-section">
           <span class="clip" title={flow.name}>{flow.name}</span>
           {#if version}<span class="secondary">{version}</span>{/if}
-          <FlowSignals running={notifyRunning} />
+          <FlowSignals running={notifyRunning} pending={pendingDecision} unread={pendingDecision && alerts.length > 0} />
         </h1>
         {#if alerts.length}
-          <Button aria-label="Inbox" onclick={() => inbox = true}><FlowSignals unread />Inbox</Button>
+          <Button aria-label="Inbox" onclick={() => inbox = true}>{#if !pendingDecision}<FlowSignals unread />{/if}Inbox</Button>
         {/if}
         <Button disabled={busy} onclick={() => editing = true}><Icon name="pencil" size="sm" />Edit flow</Button>
         {#if !selected}
@@ -259,7 +265,7 @@
                   <Disclosure class="pending-job">
                     {#snippet title()}
                       <FlowSignals {run} />
-                      <strong>{run.agentName} {runNumberLabel(run)}</strong>{run.manual ? ' · Manual' : ''} · <span class:failure={run.status === 'failure'}>{label(run.status)}</span> · Output
+                      <strong>{run.agentName} {runNumberLabel(run)}</strong>{run.manual ? ' · Manual' : ''} · <span class:failure={run.status === 'failure'}>{runStatusLabel(run)}</span> · Output
                     {/snippet}
                     {#snippet actions()}
                       <Button variant="ghost" title={runLabel(run)} aria-label="Open conversation: {runLabel(run)}"
@@ -310,17 +316,25 @@
               {/each}
             </section>
           {/if}
-          <div class="row heading secondary"><span>Agent / Task</span></div>
+          <div class="row heading secondary"><span>{selected.humanValidation ? `${selected.name} / Task` : 'Agent / Task'}</span></div>
           {#each agentRuns as run (run.id)}
             <div class="row">
               {#snippet content()}
                 <FlowSignals {run} reserve />
-                <span class="summary">
-                  <span class="name"><span class="clip">{run.agentName}</span>
-                    {#if run.status === 'queued'}<span class="sub">Queued</span>{/if}
+                {#if run.humanValidation}
+                  <span class="summary">
+                    <span class="clip">{requests.get(run.taskId) || `Task #${run.taskId}`}</span>
+                    <span class="clip sub">{runNumberLabel(run)} · {run.sourceName}</span>
                   </span>
-                  <span class="clip sub">{runSummary(run)}</span>
-                </span>
+                  <span class="decision" class:pending={run.awaitingDecision} class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</span>
+                {:else}
+                  <span class="summary">
+                    <span class="name"><span class="clip">{run.agentName}</span>
+                      {#if run.status === 'queued'}<span class="sub">Queued</span>{/if}
+                    </span>
+                    <span class="clip sub">{runSummary(run)}</span>
+                  </span>
+                {/if}
               {/snippet}
               {#if selecting}
                 <label class="control ghost run" title={runLabel(run)}>
@@ -396,7 +410,9 @@
   .sub, .empty-list { color: var(--color-text-secondary); font-size: var(--text-control); font-weight: var(--font-weight-regular); }
   .empty-list { padding: var(--panel-padding); }
   .activity :global(.result) { width: 100%; margin-top: var(--space-3); padding: var(--space-3) var(--space-4); text-align: left; }
-  .activity :global(.result strong) { color: var(--color-added); }
+  .decision { font-size: var(--text-control); max-width: 35%; text-align: right; white-space: normal; }
+  .decision, .activity :global(.result strong) { color: var(--color-added); }
+  .decision.pending, .activity :global(.result strong.pending) { color: var(--color-tool); }
   .failure, .activity :global(.result strong.failure) { color: var(--color-error); }
   .activity-heading { margin-block: var(--space-5) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
   .count { margin-left: auto; flex: none; }
@@ -443,6 +459,10 @@
   @container workspace (max-width: 520px) {
     header { flex-wrap: wrap; justify-content: flex-end; }
     h1 { flex-basis: calc(100% - var(--control-height) - var(--space-2)); }
+    .row :global(.run:has(.decision)) { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2); padding-inline: var(--space-1); }
+    .row label.run:has(.decision) { grid-template-columns: auto auto minmax(0, 1fr); }
+    .row .summary:has(+ .decision) { width: 100%; }
+    .decision { grid-column: -2; text-align: left; max-width: none; }
     .activity :global(.result) { gap: var(--space-2); padding-inline: var(--space-2); }
   }
 </style>

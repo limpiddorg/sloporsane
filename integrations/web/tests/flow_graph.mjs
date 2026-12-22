@@ -9,11 +9,11 @@ const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'
 const outfile = resolve(root, 'build-ai/web-unit/flow_graph.mjs');
 require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/flows/graph.ts')],
   outfile, platform: 'node', format: 'esm', bundle: true });
-const { canGroup, disconnect, groupBoth, hasTimer, layout, newNode, newTimer, outputs, placeCondition, replacePolicy, toggleConnection, ungroup, withInput } =
-  await import(pathToFileURL(outfile));
+const { canGroup, disconnect, groupBoth, hasTimer, layout, newHumanValidation, newNode, newTimer, outputLabel,
+  outputs, placeCondition, replacePolicy, toggleConnection, ungroup, withInput } = await import(pathToFileURL(outfile));
 
 function connect(source, target, event = 'success') {
-  toggleConnection(target, { source: source.id, event });
+  toggleConnection(target, { source, event });
 }
 
 test('one input output can start several agents, with no incoming or implicit links', () => {
@@ -51,12 +51,65 @@ test('new nodes have distinct defaults and return to the same isolated state aft
   assert.deepEqual(nodes, original);
 });
 
+test('human validation accepts individual agent verdicts only, even when flow triggers are available', () => {
+  const validation = newHumanValidation(), implement = newNode(), review = newNode();
+  assert.equal(validation.humanValidation, true);
+  assert.equal(validation.name, 'Human validation');
+  assert.equal(validation.icon, 'user-round-check');
+  assert.equal(validation.notifyArrival, false);
+  assert.equal(validation.selection, undefined);
+  const original = structuredClone(validation);
+  connect(newNode(true), validation, 'input');
+  connect(newHumanValidation(), validation);
+  connect(validation, validation, 'failure');
+  assert.deepEqual(validation, original);
+
+  connect(implement, validation);
+  connect(review, validation, 'failure');
+  const rule = (agentId, event) => ({ agentId, event, count: 1, match: '', required: false });
+  assert.deepEqual(validation.rules, [rule(implement.id, 'success'), rule(review.id, 'failure')]);
+  connect(implement, validation, 'failure');
+  assert.deepEqual(validation.rules, [rule(implement.id, 'finished'), rule(review.id, 'failure')]);
+  assert.equal(validation.trigger, undefined);
+  assert.equal(validation.policy, 'any');
+  connect(implement, validation);
+  assert.deepEqual(validation.rules[0], rule(implement.id, 'failure'));
+  disconnect(validation, implement.id);
+  disconnect(validation, review.id);
+  assert.deepEqual(validation, original);
+});
+
+test('approved and rejected outputs feed ordinary downstream triggers in both graph orientations', () => {
+  const implement = newNode(), validation = newHumanValidation(), ship = newNode(), fix = newNode();
+  assert.deepEqual(outputs(validation).map(event => outputLabel(event, validation.humanValidation)), ['Approved', 'Rejected']);
+  connect(implement, validation);
+  connect(validation, ship);
+  connect(validation, fix, 'failure');
+  assert.deepEqual(ship.trigger.children, [{ agentId: validation.id, event: 'success', count: 1 }]);
+  assert.deepEqual(fix.trigger.children, [{ agentId: validation.id, event: 'failure', count: 1 }]);
+  for (const width of [320, 900]) {
+    const graph = layout([implement, validation, fix, ship], width);
+    assert.deepEqual(graph.lines.map(line => line.event), ['success', 'success', 'failure']);
+    assert.deepEqual([...graph.nodes.find(node => node.agent === validation).used], ['success', 'failure']);
+  }
+});
+
+test('a cycle with no explicit input starts at the agent even if validation was saved first', () => {
+  const validation = newHumanValidation(), implement = newNode();
+  connect(implement, validation);
+  connect(validation, implement, 'failure');
+  const [input, check, start] = withInput([validation, implement]);
+  assert.deepEqual(check.rules, validation.rules);
+  assert.equal(start.rules.at(-1).agentId, input.id);
+  assert.equal(start.rules.at(-1).event, 'input');
+});
+
 test('legacy cycles and roots keep their starts and saved result policies', () => {
   const end = newNode(), first = newNode(), second = newNode(), root = newNode();
-  toggleConnection(second, { source: first.id, event: 'success' }, false);
-  toggleConnection(first, { source: second.id, event: 'failure' }, false);
-  toggleConnection(end, { source: first.id, event: 'success' }, false);
-  toggleConnection(end, { source: root.id, event: 'success' }, false);
+  toggleConnection(second, { source: first, event: 'success' }, false);
+  toggleConnection(first, { source: second, event: 'failure' }, false);
+  toggleConnection(end, { source: first, event: 'success' }, false);
+  toggleConnection(end, { source: root, event: 'success' }, false);
   end.policy = 'all';
   const legacy = [end, first, second, root];
   const original = structuredClone(legacy);

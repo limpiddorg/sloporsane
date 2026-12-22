@@ -2,7 +2,7 @@
   import Icon from '../ui/Icon.svelte';
   import AgentIcon from './AgentIcon.svelte';
   import FlowSignals from './FlowSignals.svelte';
-  import { connects, layout, outputs, withInput, type Port } from './graph';
+  import { canConnect, connects, layout, outputLabel, outputs, withInput, type Port } from './graph';
   import { isUnreadResult, type Flow, type FlowRun } from './types';
 
   let { flow, selected, onSelect, onInput, onConnect, runs = [], pendingCounts }: {
@@ -12,18 +12,21 @@
   } = $props();
   let diagram: HTMLDivElement;
   let width = $state(0);
-  let pending = $state<Port>();
+  let pending = $state.raw<Port>();
   const agents = $derived(onInput ? withInput(flow.stages.flat()) : flow.stages.flat());
   const graph = $derived(layout(agents, width));
-  const active = $derived(agents.some(agent => agent.id === pending?.source && outputs(agent).includes(pending.event)) ? pending : undefined);
+  const active = $derived(pending && agents.includes(pending.source) ? pending : undefined);
   const selection = $derived(agents.some(node => node.id === selected) ? selected : agents.find(node => node.input)?.id);
 
   const activity = $derived.by(() => {
-    const counts = new Map<string, { running: number; success: number; failure: number }>();
+    const counts = new Map<string, { running: number; success: number; failure: number; awaiting: number; unread: boolean }>();
     for (const run of runs) {
-      if (run.flowId !== flow.id || (run.status !== 'running' && !isUnreadResult(run))) continue;
-      const count = counts.get(run.agentId) ?? { running: 0, success: 0, failure: 0 };
-      if (run.status === 'running') count.running++;
+      const unread = isUnreadResult(run);
+      if (run.flowId !== flow.id || (!run.awaitingDecision && run.status !== 'running' && !unread)) continue;
+      const count = counts.get(run.agentId) ?? { running: 0, success: 0, failure: 0, awaiting: 0, unread: false };
+      count.unread ||= unread;
+      if (run.awaitingDecision) count.awaiting++;
+      else if (run.status === 'running') count.running++;
       else if (run.status === 'success') count.success++;
       else if (run.status === 'failure' || run.status === 'error') count.failure++;
       counts.set(run.agentId, count);
@@ -53,22 +56,26 @@
     {#each graph.nodes as { agent, left, top, used } (agent.id)}
       {@const tally = agent.input ? undefined : activity.get(agent.id)}
       {@const running = tally?.running ?? 0}
+      {@const awaiting = tally?.awaiting ?? 0}
+      {@const decisionLabel = awaiting ? `${awaiting} awaiting decision${tally?.unread ? ' · Unread arrival' : ''}` : undefined}
       {@const count = !agent.input && pendingCounts?.get(agent.id)}
       {@const success = tally?.success}
       {@const failure = tally?.failure}
       {@const name = agent.name.trim() || 'Unnamed'}
-      {@const linked = active && agent.rules.some(rule => rule.agentId === active.source && connects(rule, active.event))}
-      {@const title = onConnect || agent.input ? name : [`Show ${name} jobs`, `${running} running`, count && `${count} pending`,
-        success && `Unread success: ${success}`, failure && `Unread failure: ${failure}`].filter(Boolean).join(' · ')}
+      {@const available = active && canConnect(agent, active)}
+      {@const linked = active && agent.rules.some(rule => rule.agentId === active.source.id && connects(rule, active.event))}
+      {@const title = onConnect || agent.input ? [name, decisionLabel].filter(Boolean).join(' · ') :
+        [`Show ${name} jobs`, agent.humanValidation ? decisionLabel : `${running} running`, count && `${count} pending`,
+          success && `Unread success: ${success}`, failure && `Unread failure: ${failure}`].filter(Boolean).join(' · ')}
       <div class="card" style:left="{left}px" style:top="{top}px" style:width="{graph.cardWidth}px" style:height="{graph.cardHeight}px">
         <button type="button" class="node" title={agent.input && onInput ? 'Show tasks' : title} aria-label={title}
-          disabled={agent.input && !!active} aria-pressed={selection === agent.id}
+          disabled={!!active && !available} aria-pressed={selection === agent.id}
           onclick={() => agent.input && onInput ? onInput(agent.id) : select(agent.id)}>
           <span class="heading">
             <span class="identity"><AgentIcon icon={agent.icon} color={agent.color} /><span class="name">{name}</span></span>
-            {#if running || success || failure || count}
+            {#if running || awaiting || tally?.unread || count}
               <span class="signals">
-                <FlowSignals running={running > 0} unread={!!(success || failure)} />
+                <FlowSignals running={running > 0} pending={awaiting > 0} unread={tally?.unread} />
                 {#if count}<span class="secondary">{count} pending</span>{/if}
               </span>
             {/if}
@@ -78,13 +85,13 @@
           <span class="dot"><Icon name={linked ? 'close' : graph.vertical ? 'chevronDown' : 'chevronRight'} size="xs" /></span>
           {#if !graph.vertical}{linked ? 'Remove' : 'Input'}{/if}
         {/snippet}
-        {#if !agent.input && active}
+        {#if available}
           <button type="button" class="inlet port" aria-label="Input of {name}" title={linked ? `Disconnect from ${name}` : `Connect to ${name}`}
             onclick={() => select(agent.id)}>{@render input()}</button>
         {:else if !agent.input}<span class="inlet port" aria-hidden="true">{@render input()}</span>{/if}
         {#each outputs(agent) as event}
-          {@const pressed = active?.source === agent.id && active.event === event}
-          {@const label = event === 'input' ? 'Output' : event === 'success' ? 'Success' : 'Failure'}
+          {@const pressed = active?.source === agent && active.event === event}
+          {@const label = outputLabel(event, agent.humanValidation)}
           {@const glyph = event === 'input' ? (graph.vertical ? 'chevronDown' : 'chevronRight') : event === 'success' ? 'check' : 'close'}
           {#snippet output()}
             {label}<span class="dot" class:filled={used.has(event) || pressed}>
@@ -93,7 +100,7 @@
           {/snippet}
           {#if onConnect}
             <button type="button" class="port output {event}" aria-label="{label} from {name}" aria-pressed={pressed}
-              onclick={() => pending = pressed ? undefined : { source: agent.id, event }}>{@render output()}</button>
+              onclick={() => pending = pressed ? undefined : { source: agent, event }}>{@render output()}</button>
           {:else}<span class="port output {event}" aria-hidden="true">{@render output()}</span>{/if}
         {/each}
       </div>
@@ -132,10 +139,10 @@
   .output.failure { top: 88px; }
   .output.input { top: 66px; --accent: var(--color-text-secondary); }
   .dot { border-radius: 50%; width: 22px; height: 22px; justify-content: center; border: 1px solid currentColor; background: var(--color-surface); }
-  .filled, .connecting .inlet .dot { background: var(--accent); color: var(--color-on-accent); border-color: var(--accent); }
-  .connecting .inlet { color: var(--accent); }
-  .connecting .inlet .dot, .output[aria-pressed=true] .dot { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 23%, transparent); }
-  button.port:hover .dot, .connecting .card:has(.node:hover) .inlet .dot { transform: scale(1.18); }
+  .filled, .connecting button.inlet .dot { background: var(--accent); color: var(--color-on-accent); border-color: var(--accent); }
+  .connecting button.inlet { color: var(--accent); }
+  .connecting button.inlet .dot, .output[aria-pressed=true] .dot { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 23%, transparent); }
+  button.port:hover .dot, .connecting .card:has(.node:hover) button.inlet .dot { transform: scale(1.18); }
   .vertical .heading { inset: 12px var(--space-3) auto; font-size: var(--text-control); }
   .vertical .inlet { top: -22px; left: calc(50% - 22px); width: 44px; }
   .vertical .output { top: auto; right: auto; bottom: -22px; height: 61px; width: 50%; padding: 0 0 11px; flex-direction: column; justify-content: flex-end; gap: var(--space-2); }

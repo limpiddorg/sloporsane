@@ -1,4 +1,5 @@
 #include "session_journal.hpp"
+#include <agent-runtime/conversation/messages/flow_result.hpp>
 #include <agent-runtime/conversation/messages/message_json.hpp>
 #include <algorithm>
 #include <fstream>
@@ -486,6 +487,36 @@ std::string SessionJournal::lastUserMessage() const {
     for (const auto& part : message.content) if (const auto* text = std::get_if<TextContent>(&part)) {
         if (!result.empty()) result += '\n';
         result += text->text;
+    }
+    return result;
+}
+std::optional<std::int64_t> SessionJournal::validationBoundary(const std::string& sessionId) const {
+    Statement boundary(db, "SELECT position FROM messages WHERE id=? AND role=?");
+    boundary.bind(1, "flow_validation_" + sessionId);
+    boundary.bind(2, static_cast<std::int64_t>(MessageRole::SYSTEM));
+    if (!boundary.step()) return std::nullopt;
+    return boundary.integer(0);
+}
+std::string SessionJournal::validationDiscussion(const std::string& sessionId) const {
+    const auto boundary = validationBoundary(sessionId);
+    if (!boundary) throw std::logic_error("Not a human validation session");
+    // Hand off only the visible discussion, never tool payloads, reasoning or permission events.
+    Statement rows(db, "SELECT position FROM messages WHERE position>? AND role IN (?,?) ORDER BY position");
+    rows.bind(1, *boundary);
+    rows.bind(2, static_cast<std::int64_t>(MessageRole::USER));
+    rows.bind(3, static_cast<std::int64_t>(MessageRole::ASSISTANT));
+    auto read = reader({}, false);
+    std::string result;
+    while (rows.step()) {
+        const auto message = read(rows.integer(0));
+        if (message.displayOnly() || message.compaction) continue;
+        std::string text;
+        if (const auto verdict = FlowResult::parse(message)) text = verdict->output;
+        else for (const auto& part : message.content)
+            if (const auto* content = std::get_if<TextContent>(&part)) text += content->text;
+        if (text.empty()) continue;
+        result += message.role == MessageRole::USER ? "\n\nReviewer: " : "\n\nAgent: ";
+        result += text;
     }
     return result;
 }

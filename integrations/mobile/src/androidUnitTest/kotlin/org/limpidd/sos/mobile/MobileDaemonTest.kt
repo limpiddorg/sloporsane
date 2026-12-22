@@ -471,5 +471,41 @@ class MobileDaemonTest {
         controller.attach(result.sessionId)
         assertNull(controller.state.value.flowRun)
         assertTrue(controller.state.value.records.any { it.str("id") == result.anchor })
+
+        assertTrue(controller.state.value.flowHumanValidation)
+        val implement = FlowAgent(id = "implement", name = "Implement", instructions = "Restore the draft.",
+            rules = listOf(FlowRule(input.id, "input")))
+        val validate = FlowAgent(id = "validate", name = "Human validation", icon = "user-round-check", policy = "any",
+            humanValidation = true, notifyArrival = true, criterion = "", onSuccess = "", onFailure = "",
+            rules = listOf(FlowRule(implement.id)))
+        val ship = FlowAgent(id = "ship", name = "Ship", instructions = "Check the latest result.", rules = listOf(FlowRule(validate.id)))
+        val validationNodes = listOf(input, implement, validate, ship)
+        controller.saveFlow(Flow(name = "Drafts", stages = listOf(validationNodes), graph = true))
+        val drafts = snapshot { it.flows.size == 2 }.flows.single { it.name == "Drafts" }
+        assertEquals(validationNodes, drafts.stages.single())
+        controller.submitFlow(drafts.id, "Restore unsent drafts")
+        val arrival = snapshot { it.runs.any { run -> run.awaitingDecision } }.runs.single { it.humanValidation }
+        assertTrue(arrival.unread)
+        controller.attach(arrival.sessionId)
+        snapshot { it.runs.none { run -> run.unread } }
+        assertTrue(controller.state.value.records.any { it.text() == "Restore unsent drafts" })
+        assertTrue(controller.state.value.records.any { it.text() == "Restored drafts." })
+        for ((prompt, answer) in listOf("Why did sending fail?" to "Network timeout.",
+            "Keep the draft until success." to "Draft retained.")) {
+            controller.editDraft(prompt, commands = false)
+            controller.chatFlow(assertNotNull(controller.state.value.waitingValidation))
+            withTimeout(12_000) {
+                controller.state.first { state ->
+                    !state.flowBusy && state.waitingValidation != null && state.records.any { it.text() == answer }
+                }
+            }
+            assertTrue(controller.state.value.draft.blank)
+            assertFalse(controller.state.value.flowState.runs.any { it.agentId == ship.id })
+        }
+        controller.decideFlow(assertNotNull(controller.state.value.waitingValidation), true)
+        val approved = snapshot { it.runs.any { run -> run.agentId == ship.id && run.status !in listOf("running", "queued") } }
+        assertEquals("success", approved.runs.single { it.agentId == ship.id }.status)
+        assertEquals("Approved", approved.runs.single { it.humanValidation }.statusLabel)
+        assertEquals(listOf(arrival.id), approved.runs.single { it.agentId == ship.id }.parents)
     }
 }

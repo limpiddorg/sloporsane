@@ -34,6 +34,28 @@ class FlowIndicatorsTest {
     }
 
     @Test
+    fun validationKeepsItsHandThroughReadingChatAndOtherDecisions() {
+        val validation = FlowAgent(id = "validation", humanValidation = true)
+        val delivery = flow.copy(stages = listOf(listOf(agent, validation)))
+        val waiting = running.copy(id = "first", agentId = validation.id, humanValidation = true,
+            status = "waiting", awaitingDecision = true, unread = true)
+        val read = waiting.copy(unread = false)
+        val chat = read.copy(id = "second", status = "running")
+        val decided = read.copy(status = "success", awaitingDecision = false)
+        val jobs = listOf(waiting, chat, running, failure)
+        val index = FlowActivityIndex(FlowState(runs = jobs), delivery)
+        assertEquals(listOf(chat, waiting), index.byAgent[validation.id])
+        assertEquals(listOf(failure, waiting), index.unread)
+        assertEquals(FlowIndicators(0, true, true), flowIndicators(index.byAgent.getValue(validation.id)))
+        assertEquals(FlowIndicators(0, true, true), flowIndicators(listOf(waiting.copy(awaitingDecision = false)), listOf(delivery)))
+        assertEquals(FlowIndicators(1, true, true), flowIndicators(jobs, listOf(delivery)))
+        assertEquals(FlowIndicators(0, false, true), flowIndicators(listOf(read), listOf(delivery)))
+        assertEquals(FlowIndicators(0, false, true), flowIndicators(listOf(decided, chat), listOf(delivery)))
+        assertEquals(FlowIndicators(0, true, false), flowIndicators(listOf(decided, failure), listOf(delivery)))
+        assertEquals(FlowIndicators(0, false, false), flowIndicators(jobs, listOf(flow.copy(id = "other"))))
+    }
+
+    @Test
     fun onlyMatchingNotifiedAgentsPropagateActivity() {
         val quiet = flow.copy(id = "other", stages = listOf(listOf(agent.copy(notify = false))))
         val quietJobs = listOf(running.copy(flowId = quiet.id), failure.copy(flowId = quiet.id))

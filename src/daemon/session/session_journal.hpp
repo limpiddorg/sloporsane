@@ -39,12 +39,15 @@ public:
     void saveAcceptedReview(const Message& message, const SessionInfo& info, const BtwConversation& branch);
     BtwConversation readBtw(const std::string& id) const;
     std::vector<BtwConversation> listBtw() const;
+    void copySubsessions(const SessionJournal& source);
     nlohmann::json subsessionSummary(const std::string& turn) const;
     std::string subsessionTurn(const std::string& message, std::size_t minimumSource) const;
     std::vector<Message> subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const;
     std::vector<Message> readAll(core::CancellationCheck cancelled = {}) const;
     std::vector<Message> readFrom(std::size_t start) const;
     std::string lastUserMessage() const;
+    std::optional<std::int64_t> validationBoundary(const std::string& sessionId) const;
+    std::string validationDiscussion(const std::string& sessionId) const;
     bool objectivePlanReady() const;
     bool implementationPlanReady() const;
     const SessionRecoveryIndex& recovery() const { return recoveryIndex; }

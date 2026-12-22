@@ -20,7 +20,7 @@
   import { renderMarkdown, textContent } from './markdown';
   import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
   import type { Mode } from './protocol';
-  import { runNumberLabel, type FlowRun } from './flows/types';
+  import { runNumberLabel, runStatusLabel, type FlowRun } from './flows/types';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
     compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings, flowWork, onresume }: {
     flowWork?: { run: FlowRun; inputs: FlowRun[]; request: string };
@@ -140,7 +140,7 @@
         turnId, previewTurn, mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
-    if (flowWork && reply && matchesLegacyResult(reply, flowWork.run)) {
+    if (flowWork && !flowWork.run.humanValidation && reply && matchesLegacyResult(reply, flowWork.run)) {
       verdicts.set(reply, { success: flowWork.run.status === 'success', output: flowWork.run.output });
     }
     return { rows, lastActivity, activeId, mode, liveFooter, drawers, verdicts };
@@ -196,7 +196,7 @@
             {#if !row.assistant || row.heading}<strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}{child ? 'Parent' : work ? 'SOS · New work' : 'You'}
               {:else if record.recap}Conversation Recap
-              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{verdict ? flowWork?.run.agentName : 'Assistant'}{/if}
+              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{flowWork?.run.sourceName || (verdict ? flowWork?.run.agentName : 'Assistant')}{/if}
             </strong>{/if}
             {#if showActions || undo}
               <div class="message-turn-actions" role="group" aria-label="Turn actions">
@@ -211,10 +211,10 @@
             {/if}
             {#if textContent(record)}
               {#if flowWork && work}
-                <p class="plain-message">{flowWork.request}</p>
+                <p class="plain-message">{flowWork.run.humanValidation ? textContent(record) : flowWork.request}</p>
                 {#each flowWork.inputs as input (input.id)}
                   <div class="flow-input">
-                    <strong>{input.agentName} {runNumberLabel(input)}</strong> · <span class:failure={input.status === 'failure'}>{input.status === 'success' ? 'Success' : 'Failure'}</span>
+                    <strong>{input.agentName} {runNumberLabel(input)}</strong> · <span class:failure={input.status === 'failure'}>{runStatusLabel(input)}</span>
                     <p class="plain-message">{input.output}</p>
                   </div>
                 {/each}
