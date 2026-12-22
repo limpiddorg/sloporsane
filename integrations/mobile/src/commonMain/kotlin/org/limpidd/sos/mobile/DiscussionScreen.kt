@@ -138,7 +138,7 @@ internal fun DiscussionScreen(
         if (outgoing == null && (!generating || waiting || projected.lastOrNull() is ActivityRow)) return@remember projected
         buildList(projected.size + 2) {
             addAll(projected)
-            if (outgoing != null) add(MessageRow("outgoing:local", outgoing.text,
+            if (outgoing != null) add(MessageRow("outgoing:local", outgoing.messageText(),
                 obj("role" to "user", "images" to outgoing.images.map { obj("name" to it.name, "mime" to it.mime) }), mode = state.mode))
             if (generating) add(ActivityRow("pending:activity", mode = lastOrNull()?.mode.orEmpty()))
         }
@@ -654,8 +654,8 @@ private fun PendingBanner(draft: Draft, enabled: Boolean, recall: () -> Unit) {
             VerticalDivider(Modifier.height(16.dp), color = divider)
             if (expanded) Column(Modifier.weight(1f).heightIn(max = 144.dp).verticalScrollCompat().padding(vertical = 8.dp)) {
                 if (draft.text.isNotBlank()) Text(draft.text, style = MaterialTheme.typography.bodyMedium)
-                draft.images.forEach { Muted(it.name) }
-            } else Text(draft.text.ifBlank { draft.images.firstOrNull()?.name.orEmpty() }, Modifier.weight(1f),
+                draft.attachments.forEach { Muted(it.name) }
+            } else Text(draft.text.ifBlank { draft.attachments.firstOrNull()?.name.orEmpty() }, Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         IconButton(onClick = recall, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Move pending message back to draft" }) {
@@ -680,7 +680,7 @@ private fun FlowRunComposer(run: FlowRun, state: MobileState, resume: Boolean, d
             label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) })
         FilledIconButton(onClick = { if (resume && state.uncertainSend) confirm = true else send() },
             enabled = enabled && !state.sendingChange && (resume || state.canQueue) && waitSeconds == 0 &&
-                draft.text.isNotBlank() && draft.images.isEmpty(), shape = CompactShape,
+                draft.text.isNotBlank() && draft.attachments.isEmpty(), shape = CompactShape,
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface,
                 contentColor = MaterialTheme.colorScheme.background),
             modifier = Modifier.semantics { contentDescription = if (resume) "Resume job" else "Queue message" }) { VerticalArrow() }
@@ -694,6 +694,7 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                      currentDraft: () -> Draft, draftFocused: MutableState<Boolean>, onEdit: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
     val draft = currentDraft()
     var input by remember(state.sessionId) { mutableStateOf(TextFieldValue(draft.text, TextRange(draft.text.length))) }
+    var attaching by remember { mutableStateOf(false) }
     var tools by remember { mutableStateOf(false) }
     var quote by remember { mutableStateOf(false) }
     val draftFocus = remember { FocusRequester() }
@@ -705,7 +706,9 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
     }
     fun openPanel(panel: ModelPanel) { focus.clearFocus(); modelPanel = panel }
     var editPreview by remember(draft.text) { mutableStateOf(false) }
-    val attachment = rememberAttachments { result -> result.onSuccess(controller::addImage).onFailure { controller.error(it.message ?: "Could not read the image.") } }
+    val attachment = rememberAttachments { result ->
+        result.onSuccess(controller::addAttachment).onFailure { controller.error(it.message ?: "Could not read the attachment.") }
+    }
     val enabled = state.canCompose
     val dictation = if (enabled) rememberDictation(state, controller, draft, input) { value, commands ->
         input = value
@@ -726,20 +729,23 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
     val resize = if (LocalReducedMotion.current) Modifier else Modifier.animateContentSize(tween(240, easing = CubicBezierEasing(.22f, 1f, .36f, 1f)))
     Box(Modifier.fillMaxWidth().then(resize)) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (!recording && draft.images.isNotEmpty()) FlowActions {
-                draft.images.forEachIndexed { index, asset ->
+            if (!recording && draft.attachments.isNotEmpty()) FlowActions {
+                draft.attachments.forEachIndexed { index, asset ->
                     var inspect by remember(asset) { mutableStateOf(false) }
                     AssistChip(onClick = { inspect = true }, label = { Text(asset.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }, modifier = Modifier.widthIn(max = 200.dp))
                     if (inspect) AlertDialog(onDismissRequest = { inspect = false }, title = { Text(asset.name) },
                         text = {
-                            val preview = attachmentPreview(asset)
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (preview != null) Image(preview, contentDescription = "Attached image preview", modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp))
-                                Muted("${asset.mime} · ${asset.size / 1024} KiB")
+                            when (asset) {
+                                is ImageAsset -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val preview = attachmentPreview(asset)
+                                    if (preview != null) Image(preview, contentDescription = "Attached image preview", modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp))
+                                    Muted("${asset.mime} · ${asset.size / 1024} KiB")
+                                }
+                                is DocumentAsset -> Text(asset.text, Modifier.heightIn(max = 280.dp).verticalScrollCompat())
                             }
                         },
                         confirmButton = { TextButton(onClick = { inspect = false }) { Text("Done") } },
-                        dismissButton = { TextButton(onClick = { inspect = false; controller.removeImage(index) }) { Text("Remove", color = Rose) } })
+                        dismissButton = { TextButton(onClick = { inspect = false; controller.removeAttachment(index) }) { Text("Remove", color = Rose) } })
                 }
             }
             val pasted = draft.text.length >= 200 || draft.text.count { it == '\n' } >= 2
@@ -751,7 +757,7 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = if (draftFocused.value) 0.18f else 0.10f)),
             ) {
-                if (catalog != null && enabled && draftFocused.value && !recording && !tools) {
+                if (catalog != null && enabled && draftFocused.value && !recording && !tools && !attaching) {
                     CommandSuggestions(input, catalog) {
                         input = it
                         controller.editDraft(it.text, draft.commands)
@@ -768,8 +774,20 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                     state.pending?.let { pending ->
                         PendingBanner(pending, state.sessionReady && !state.sendingChange) { controller.unqueue(state.queueId) }
                     }
-                    ComposerContext(state, waitSeconds, draft.blank, onContext = { openPanel(ModelPanel.CONTEXT) }) {
-                        controller.task { controller.navigateTurn(true) }
+                    ComposerContext(state, waitSeconds, draft.blank, onContext = { openPanel(ModelPanel.CONTEXT) },
+                        redo = { controller.task { controller.navigateTurn(true) } }) {
+                        IconButton({ tools = true }, Modifier.size(TurnButtonSize).semantics { contentDescription = "Draft actions" }, enabled = enabled) {
+                            ConversationEllipsis()
+                        }
+                        DropdownMenu(expanded = tools && enabled, onDismissRequest = { tools = false }, shape = CompactShape, containerColor = WorkspaceBottom) {
+                            DropdownMenuItem(text = { Text("Paste image") }, onClick = { tools = false; attachment.paste() })
+                            DropdownMenuItem(text = { Text("Quote last answer") }, enabled = answer.isNotBlank(), onClick = { tools = false; quote = true })
+                            DropdownMenuItem(text = { Text("Edit full draft") }, onClick = { tools = false; onEdit() })
+                            DropdownMenuItem(text = { Text("Browse skills") }, onClick = { tools = false; skillsScreen() })
+                            DropdownMenuItem(text = { Text(if (draft.commands) "Use literal text" else "Interpret slash commands") }, onClick = {
+                                tools = false; controller.editDraft(draft.text, !draft.commands)
+                            })
+                        }
                     }
                     val textStyle = MaterialTheme.typography.bodyLarge
                     BasicTextField(input, {
@@ -796,7 +814,7 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Box {
                             IconButton(
-                                onClick = { tools = true }, enabled = enabled,
+                                onClick = { attaching = true }, enabled = enabled,
                                 modifier = Modifier.semantics { contentDescription = "Composer tools" },
                             ) {
                                 val color = LocalContentColor.current
@@ -807,15 +825,9 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
                                     drawLine(color, center - Offset(0f, arm), center + Offset(0f, arm), weight, StrokeCap.Round)
                                 }
                             }
-                            DropdownMenu(expanded = tools, onDismissRequest = { tools = false }, shape = CompactShape, containerColor = WorkspaceBottom) {
-                                DropdownMenuItem(text = { Text("Attach image") }, onClick = { tools = false; attachment.pick() })
-                                DropdownMenuItem(text = { Text("Paste image") }, onClick = { tools = false; attachment.paste() })
-                                DropdownMenuItem(text = { Text("Quote last answer") }, enabled = answer.isNotBlank(), onClick = { tools = false; quote = true })
-                                DropdownMenuItem(text = { Text("Edit full draft") }, onClick = { tools = false; onEdit() })
-                                DropdownMenuItem(text = { Text("Browse skills") }, onClick = { tools = false; skillsScreen() })
-                                DropdownMenuItem(text = { Text(if (draft.commands) "Use literal text" else "Interpret slash commands") }, onClick = {
-                                    tools = false; controller.editDraft(draft.text, !draft.commands)
-                                })
+                            DropdownMenu(expanded = attaching && enabled, onDismissRequest = { attaching = false }, shape = CompactShape, containerColor = WorkspaceBottom) {
+                                DropdownMenuItem(text = { Text("Attach image") }, onClick = { attaching = false; attachment.pickImage() })
+                                DropdownMenuItem(text = { Text("Attach file") }, onClick = { attaching = false; attachment.pickFile() })
                             }
                         }
                         val slop = state.mode == "slop"
@@ -940,7 +952,8 @@ private fun deadlineSeconds(deadline: kotlin.time.TimeMark?): Int {
 }
 
 @Composable
-private fun ComposerContext(state: MobileState, waitSeconds: Int, draftBlank: Boolean, onContext: () -> Unit, redo: () -> Unit) {
+private fun ComposerContext(state: MobileState, waitSeconds: Int, draftBlank: Boolean, onContext: () -> Unit, redo: () -> Unit,
+                            draftActions: @Composable () -> Unit) {
     val usage = remember(state.info) { contextUsage(state.info) }
     val editable = state.sessionReady && !state.archive && state.info.str("provider").isNotEmpty() && state.info.str("model").isNotEmpty()
     val showRedo = !state.implementationView && state.sessionId.isNotBlank() && state.info.flag("can_redo")
@@ -953,17 +966,18 @@ private fun ComposerContext(state: MobileState, waitSeconds: Int, draftBlank: Bo
                 append(" [${usage.percentage}]")
                 pop()
             }
-        }, Modifier.padding(horizontal = if (showRedo || waitSeconds > 0) 36.dp else 0.dp)
+        }, Modifier.padding(start = if (waitSeconds > 0) 72.dp else TurnButtonSize, end = TurnButtonSize)
             .then(if (editable) Modifier.clickable(role = Role.Button, onClickLabel = "Set context limit", onClick = onContext) else Modifier)
             .padding(horizontal = 4.dp, vertical = 2.dp)
             .semantics { contentDescription = if (usage.counts == "-") "Context usage unavailable" else "Context usage: $usage" },
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center, fontFamily = FontFamily.Monospace, maxLines = 1)
         if (waitSeconds > 0) {
-            Text("${waitSeconds}s", Modifier.align(Alignment.CenterStart).padding(start = 4.dp)
+            Text("${waitSeconds}s", Modifier.align(Alignment.CenterStart).padding(start = TurnButtonSize + 4.dp)
                 .semantics { contentDescription = "Send available in $waitSeconds seconds" },
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
         }
+        Box(Modifier.align(Alignment.CenterStart)) { draftActions() }
         if (showRedo) {
             var confirmRedo by remember(state.endpoint, state.sessionId) { mutableStateOf(false) }
             Box(Modifier.align(Alignment.CenterEnd)) {

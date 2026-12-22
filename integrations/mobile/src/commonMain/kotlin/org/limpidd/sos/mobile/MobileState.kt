@@ -37,7 +37,7 @@ internal interface ReplyPush {
 
 internal expect fun daemonHttpClient(): HttpClient
 @Composable internal expect fun PlatformBack(enabled: Boolean, action: () -> Unit)
-@Composable internal expect fun rememberAttachments(result: (Result<ImageAsset>) -> Unit): AttachmentActions
+@Composable internal expect fun rememberAttachments(result: (Result<DraftAttachment>) -> Unit): AttachmentActions
 @Composable internal expect fun thumbnailDecoder(): (ByteArray, Int) -> ImageBitmap?
 
 @OptIn(ExperimentalEncodingApi::class)
@@ -49,7 +49,7 @@ internal fun attachmentPreview(asset: ImageAsset, limit: Int = PreviewPixels): I
     }.value
 }
 
-internal data class AttachmentActions(val pick: () -> Unit, val paste: () -> Unit)
+internal data class AttachmentActions(val pickImage: () -> Unit, val pickFile: () -> Unit, val paste: () -> Unit)
 internal data class PortalAccount(val origin: String, val username: String) {
     val address = origin.removePrefix("https://")
 }
@@ -99,7 +99,14 @@ internal data class Endpoints(val selected: String = "", val saved: List<Endpoin
 
 internal const val ImageLimit = 5 * 1024 * 1024
 internal const val PreviewPixels = 1024
-internal data class ImageAsset(val name: String, val mime: String, val base64: String, val size: Int) {
+internal const val DocumentLimit = 80_000
+
+internal sealed interface DraftAttachment {
+    val name: String
+    val size: Int
+}
+
+internal data class ImageAsset(override val name: String, val mime: String, val base64: String, override val size: Int) : DraftAttachment {
     fun payload() = obj("name" to name, "origin" to name, "mime" to mime, "data" to base64)
 }
 
@@ -116,11 +123,53 @@ internal fun imageAsset(name: String, bytes: ByteArray, width: Int, height: Int)
     return ImageAsset(name.take(250), mime, Base64.encode(bytes), bytes.size)
 }
 
-internal data class Draft(val text: String = "", val images: List<ImageAsset> = emptyList(), val commands: Boolean = true) {
-    val blank get() = text.isBlank() && images.isEmpty()
-    fun followedBy(next: Draft) = Draft(listOf(text, next.text).filter(String::isNotEmpty).joinToString("\n\n"), images + next.images, commands && next.commands)
-    fun checkBudget() {
-        require(images.size <= 8 && images.sumOf { it.size } <= 10 * 1024 * 1024) { "Use at most 8 images and 10 MiB per message." }
+internal data class DocumentAsset(override val name: String, val text: String, override val size: Int) : DraftAttachment
+
+// Match the web client's readAttachments, including files with a generic provider MIME type.
+private val documentName = Regex("""\.(txt|md|markdown|csv|json|ya?ml|log|py|[jt]sx?|html?|css|xml|toml)$""", RegexOption.IGNORE_CASE)
+
+internal fun documentAsset(name: String, mime: String, bytes: ByteArray): DocumentAsset {
+    require(mime.startsWith("text/") || documentName.containsMatchIn(name)) {
+        "Use text documents or PNG, JPEG and WebP images. PDF and Office files are not supported."
+    }
+    require(bytes.size <= DocumentLimit) { "Text documents must be no larger than 80 kB." }
+    val text = try {
+        bytes.decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF")
+    } catch (_: CharacterCodingException) {
+        throw IllegalArgumentException("$name: use a UTF-8 text document.")
+    }
+    require(text.none { it < ' ' && it != '\t' && it != '\n' && it != '\r' }) { "$name: binary documents are not supported." }
+    return DocumentAsset(name, text, bytes.size)
+}
+
+internal data class Draft(val text: String = "", val attachments: List<DraftAttachment> = emptyList(), val commands: Boolean = true) {
+    val blank get() = text.isBlank() && attachments.isEmpty()
+    val images get() = attachments.filterIsInstance<ImageAsset>()
+    fun followedBy(next: Draft) = Draft(listOf(text, next.text).filter(String::isNotEmpty).joinToString("\n\n"),
+        attachments + next.attachments, commands && next.commands)
+
+    // Keep documents removable until send, including after a rejected or withdrawn message.
+    fun messageText(): String = buildString {
+        append(text)
+        for (asset in attachments) if (asset is DocumentAsset) {
+            if (isNotEmpty()) append("\n\n")
+            append("Attached document ${JsonPrimitive(asset.name)}:\n${asset.text}")
+        }
+    }
+
+    fun checkedMessageText(): String {
+        require(attachments.size <= 8) { "Attach at most 8 files." }
+        val photos = images
+        require(photos.all { it.size <= ImageLimit }) { "Images must be no larger than 5 MiB." }
+        require(photos.sumOf { it.size } <= 10 * 1024 * 1024) { "Images must total no more than 10 MiB." }
+        require(attachments.filterIsInstance<DocumentAsset>().sumOf { it.size } <= DocumentLimit) {
+            "Text documents must total no more than 80 kB."
+        }
+        val message = messageText()
+        require(message.encodeToByteArray().size <= 100_000) {
+            "The message and documents exceed 100 kB. Shorten the message or remove a document."
+        }
+        return message
     }
 }
 

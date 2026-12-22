@@ -332,6 +332,13 @@ blank for the provider default. **Save** applies the selection without sending t
 draft. The daemon remembers it for this conversation and as the default for new chats.
 Resuming another conversation restores its own choice without changing that default.
 
+Tap **+** and choose **Attach image** for the system photo library or **Attach file**
+for the document picker. Tap an attachment to preview or remove it. Up to eight
+files can be sent together. PNG, JPEG and WebP images are limited to 5 MiB each
+and 10 MiB total. UTF-8 documents are limited to 80 kB total and included in the
+message text (100 kB including document labels). The separate **Draft actions**
+ellipsis keeps image paste, quoting, full editing, skills and literal text available.
+
 An unsent draft and its attachments stay in memory for their original session.
 For up to five seconds after sending in Discussion, tap **Undo** beside your
 message to return it and its attachments to the draft, even after a quick reply.

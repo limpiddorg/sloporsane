@@ -73,7 +73,7 @@
   import { DaemonConnection, emptyState } from './lib/daemon';
   import type { LiveState, Payload, RecordMessage, WorktreeCleanup } from './lib/daemon';
   import { renderMarkdown, textContent } from './lib/markdown';
-  import { ACCEPT_ATTACHMENTS, messageWithAttachments, readAttachments, restoredDraft } from './lib/attachments';
+  import { ACCEPT_DOCUMENTS, messageWithAttachments, readAttachments, restoredDraft } from './lib/attachments';
   import type { Attachment } from './lib/attachments';
   import './live.css';
 
@@ -299,6 +299,7 @@
   }
   let settingsDialog: HTMLDialogElement;
   let readingFiles = $state(false);
+  let imageInput = $state<HTMLInputElement>();
   let fileInput = $state<HTMLInputElement>();
   let inspection = $state<LiveImplementation>();
   let implementationHelp = $state<KeyHint[]>([]);
@@ -940,21 +941,25 @@
     if (result && frozenDiscussion) { preview = result.records; previewPage = result.header.page; }
     return !!result;
   }
-  async function attachFiles(list: Iterable<File> | null, clipboard = false) {
-    if (!list || readingFiles) return;
+  function chooseAttachments(input: HTMLInputElement, kind: 'image' | 'file') {
+    if (input.files?.length) void attachFiles(input.files, kind);
+    input.value = '';
+  }
+  async function attachFiles(list: FileList, from: 'image' | 'file' | 'clipboard' = 'file') {
+    if (readingFiles) return;
     const source = composer;
     readingFiles = true;
     error = '';
     try {
-      const additions = await readAttachments(list, []);
-      const next = [...source.attachments, ...additions.map(item => clipboard && item.kind === 'image' ? { ...item, origin: 'clipboard' } : item)];
+      const additions = await readAttachments(list, [], from);
+      const next = [...source.attachments, ...additions];
       messageWithAttachments(source.text, next); source.attachments = next;
     } catch (failure) { error = String(failure); }
     finally { readingFiles = false; }
   }
   function paste(event: ClipboardEvent) {
     const files = event.clipboardData?.files;
-    if (files?.length) { event.preventDefault(); void attachFiles(files, true); return; }
+    if (files?.length) { event.preventDefault(); void attachFiles(files, 'clipboard'); return; }
     const text = event.clipboardData?.getData('text/plain') ?? '';
     if (text.length > 1000 || text.split('\n').length > 8) {
       event.preventDefault();
@@ -1622,11 +1627,13 @@
                    onkeydown={composerKey} />
                 <div class="chat-composer-toolbar">
                   <div class="composer-toolbar-start">
-                  <input bind:this={fileInput} type="file" accept={ACCEPT_ATTACHMENTS} multiple hidden aria-label="Choose attachments"
-                    onchange={event => { void attachFiles(event.currentTarget.files); event.currentTarget.value = ''; }} />
+                  <input bind:this={imageInput} type="file" accept="image/*" multiple hidden aria-label="Choose images"
+                    onchange={event => chooseAttachments(event.currentTarget, 'image')} />
+                  <input bind:this={fileInput} type="file" accept={ACCEPT_DOCUMENTS} multiple hidden aria-label="Choose documents"
+                    onchange={event => chooseAttachments(event.currentTarget, 'file')} />
                   <IconMenu class="attach-control" label="Add to conversation" side="top" disabled={!ready} items={[
-                    { label: 'Add files', disabled: readingFiles, onselect: () => fileInput?.click() },
-                    { label: 'MCP servers', onselect: () => feature = 'mcps' },
+                    { label: 'Attach image', disabled: readingFiles, onselect: () => imageInput?.click() },
+                    { label: 'Attach file', disabled: readingFiles, onselect: () => fileInput?.click() },
                   ]}><Icon name="plus" size="lg" /></IconMenu>
                   <ModePicker mode={implementing ? 'sane' : mode} disabled={!ready || live.running || implementing} selecting={!!modeChange} onselect={changeMode} />
                   </div>

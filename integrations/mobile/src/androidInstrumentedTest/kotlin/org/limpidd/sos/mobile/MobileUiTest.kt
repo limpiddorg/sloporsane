@@ -1,8 +1,17 @@
 package org.limpidd.sos.mobile
 
+import android.app.Activity
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.pdf.PdfDocument
+import android.net.Uri
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.setContent
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.requiredWidth
@@ -42,6 +51,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -62,6 +72,7 @@ import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.awaitCancellation
@@ -74,6 +85,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 
@@ -497,14 +509,17 @@ class MobileUiTest {
         compose.onNodeWithText("Disconnect").assertIsDisplayed()
     }
 
-    private fun showDiscussion(state: MobileState, modifier: Modifier = Modifier, microphone: Microphone? = null, onFolders: () -> Unit = {}) {
+    private fun showDiscussion(
+        state: MobileState, modifier: Modifier = Modifier, microphone: Microphone? = null,
+        registryOwner: ActivityResultRegistryOwner = compose.activity, onFolders: () -> Unit = {},
+    ): MobileController {
         val activity = compose.activity
-        compose.runOnIdle {
+        return compose.runOnIdle {
             val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
             activity.setContent {
                 val live = controller.state.collectAsState()
                 MaterialTheme(colorScheme = SosColors) {
-                    CompositionLocalProvider(LocalMicrophone provides microphone) {
+                    CompositionLocalProvider(LocalMicrophone provides microphone, LocalActivityResultRegistryOwner provides registryOwner) {
                         Box(modifier) {
                             DiscussionScreen(state, controller, command = { false }, onParent = {}, onSide = {}, onPickSkills = {},
                                 onConnect = {}, onSessions = {}, incomingSkill = "", consumeSkill = {}, locate = null, consumeLocate = {},
@@ -513,7 +528,97 @@ class MobileUiTest {
                     }
                 }
             }
+            controller
         }
+    }
+
+    @Test
+    fun composerOffersOnlyImageAndFilePickersAndCanRetryAfterCancellation() {
+        val activity = compose.activity
+        val launches = mutableListOf<Intent>()
+        val registry = object : ActivityResultRegistry(), ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry get() = this
+            override fun <I, O> onLaunch(
+                requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?,
+            ) {
+                launches += contract.createIntent(activity, input)
+                assertTrue(dispatchResult(requestCode, Activity.RESULT_CANCELED, null))
+            }
+        }
+        val controller = showDiscussion(MobileState(Endpoints(), connected = true), registryOwner = registry)
+        val file = documentAsset("notes.txt", "text/plain", "Notes".encodeToByteArray())
+        val draft = Draft("Keep this", listOf(file))
+        compose.runOnIdle {
+            controller.editDraft(draft.text)
+            controller.addAttachment(file)
+        }
+        val tools = compose.onNodeWithContentDescription("Composer tools")
+        val actions = compose.onAllNodes(hasAnyAncestor(isPopup()) and hasClickAction())
+        fun pick(index: Int): Intent {
+            tools.assertIsEnabled().performClick()
+            actions.assertCountEquals(2)
+            actions[0].assertTextEquals("Attach image")
+            actions[1].assertTextEquals("Attach file")
+            actions[index].assertIsDisplayed().performClick()
+            actions.assertCountEquals(0)
+            return compose.runOnIdle {
+                assertEquals(draft, controller.state.value.draft)
+                assertEquals("", controller.state.value.failure)
+                launches.single().also { launches.clear() }
+            }
+        }
+        val photoAction = if (PickVisualMedia.isPhotoPickerAvailable(activity)) {
+            PickVisualMedia().createIntent(activity, PickVisualMediaRequest(PickVisualMedia.ImageOnly)).action
+        } else Intent.ACTION_PICK
+        repeat(2) {
+            val image = pick(0)
+            assertEquals(photoAction, image.action)
+            assertEquals("image/*", image.type)
+            val document = pick(1)
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT, document.action)
+            assertEquals("*/*", document.type)
+            assertEquals(listOf("*/*"), document.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList())
+        }
+    }
+
+    @Test
+    fun removingAnAttachmentFromItsChipKeepsTheRestOfTheDraft() {
+        val activity = compose.activity
+        val image = File(activity.cacheDir, "layout.png")
+        val file = File(activity.cacheDir, "notes.txt")
+        val registry = object : ActivityResultRegistry(), ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry get() = this
+            override fun <I, O> onLaunch(
+                requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?,
+            ) {
+                val selection = if (contract is PickVisualMedia) image else file
+                dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(Uri.fromFile(selection)))
+            }
+        }
+        val controller = showDiscussion(MobileState(Endpoints(), connected = true), registryOwner = registry)
+        compose.runOnIdle { controller.editDraft("Keep this") }
+        try {
+            image.writeBytes(android.util.Base64.decode("iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR4nGN4eSSLJMQwqmFQaAAAjQ4tAP4pe/sAAAAASUVORK5CYII=", 0))
+            file.writeText("Notes")
+            for ((index, label) in listOf("Attach image", "Attach file").withIndex()) {
+                compose.onNodeWithContentDescription("Composer tools").performClick()
+                compose.onNodeWithText(label).performClick()
+                compose.waitUntil(5_000) { controller.state.value.draft.attachments.size == index + 1 }
+            }
+        } finally {
+            image.delete()
+            file.delete()
+        }
+        compose.onNodeWithText(file.name).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Notes").assertIsDisplayed()
+        compose.onNodeWithText("Remove").performClick()
+        compose.onNodeWithText(file.name).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(image.name, controller.state.value.draft.images.single().name) }
+        compose.onNodeWithText(image.name).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Remove").performClick()
+        compose.onNodeWithText(image.name).assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).assertTextEquals("Keep this")
+        compose.runOnIdle { assertEquals(Draft("Keep this"), controller.state.value.draft) }
     }
 
     @Test

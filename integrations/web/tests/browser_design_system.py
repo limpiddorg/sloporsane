@@ -14,6 +14,52 @@ ROOT = Path(__file__).resolve().parents[3]
 ARTIFACTS = ROOT / 'build-ai/design-system-smoke'
 
 
+async def check_touch_attachments(page, url):
+    await page.emulate_media(reduced_motion='reduce')
+    await page.goto(url + '/__screens?screen=home')
+    draft = page.get_by_label('Discussion draft', exact=True)
+    await draft.fill('Keep this draft')
+
+    async def choose(label):
+        await page.get_by_role('button', name='Add to conversation').tap()
+        menu = page.get_by_role('menu', name='Add to conversation')
+        await expect(menu.get_by_role('menuitem')).to_have_text(['Attach image', 'Attach file'])
+        async with page.expect_file_chooser() as picker:
+            await menu.get_by_role('menuitem', name=label).tap()
+        await expect(menu).to_have_count(0)
+        return await picker.value
+
+    document = await choose('Attach file')
+    accept = await document.element.get_attribute('accept')
+    assert '.md' in accept and 'image' not in accept
+    await document.set_files({'name': 'notes.md', 'mimeType': 'text/markdown', 'buffer': b'Some notes'})
+    await expect(page.get_by_label('Remove notes.md')).to_be_enabled()
+    image = await choose('Attach image')
+    assert await image.element.get_attribute('accept') == 'image/*'
+    assert await image.element.get_attribute('capture') is None
+    await image.set_files([])
+    await expect(page.get_by_role('alert')).to_have_count(0)
+    await (await choose('Attach image')).set_files({'name': 'photo.heic', 'mimeType': 'image/heic', 'buffer': b'unsupported'})
+    await expect(page.get_by_role('alert')).to_contain_text('PNG, JPEG or WebP')
+    photo = {'name': 'photo.png', 'mimeType': 'image/png', 'buffer': b'pixels'}
+    await (await choose('Attach image')).set_files(photo)
+    await expect(page.get_by_role('alert')).to_have_count(0)
+    await page.get_by_label('Remove photo.png').tap()
+    await (await choose('Attach image')).set_files(photo)
+    await expect(page.get_by_label('Remove photo.png')).to_be_enabled()
+    await expect(page.get_by_label('Remove notes.md')).to_be_enabled()
+    await expect(draft).to_have_value('Keep this draft')
+    await page.get_by_role('button', name='Send', exact=True).tap()
+    await expect(page.get_by_role('alert')).to_contain_text('Preview only')
+    await expect(draft).to_have_value('Keep this draft')
+    await expect(page.get_by_label('Remove photo.png')).to_be_enabled()
+    await expect(page.get_by_label('Remove notes.md')).to_be_enabled()
+    await page.get_by_label('Remove notes.md').tap()
+    await expect(page.get_by_label('Remove notes.md')).to_have_count(0)
+    await expect(page.get_by_label('Remove photo.png')).to_be_enabled()
+    await page.emulate_media(reduced_motion='no-preference')
+
+
 async def smoke():
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     with socket.socket() as reservation:
@@ -174,6 +220,7 @@ async def smoke():
                 assert not errors, errors
                 touch = await browser.new_page(viewport={'width': 390, 'height': 800}, has_touch=True)
                 touch.on('pageerror', lambda error: errors.append(str(error)))
+                await check_touch_attachments(touch, url)
                 await touch.goto(url + '/__screens?screen=sane-planning')
                 implement = touch.locator('.planning-actions > button')
                 await expect(implement).to_be_enabled(timeout=20000)
