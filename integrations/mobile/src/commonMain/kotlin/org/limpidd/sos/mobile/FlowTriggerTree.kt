@@ -124,9 +124,10 @@ private fun TriggerRow(leaf: TriggerLeaf, name: String, source: FlowAgent?, rule
             Text(name, Modifier.padding(start = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
         }
         if (change == null) {
+            val progressColumn = Modifier.width(180.dp)
             when (leaf) {
-                is TriggerTimer -> TimerProgress(leaf)
-                is TriggerCondition -> Row(Modifier.width(180.dp), verticalAlignment = Alignment.CenterVertically) {
+                is TriggerTimer -> TimerProgress(leaf, progressColumn)
+                is TriggerCondition -> Row(progressColumn, verticalAlignment = Alignment.CenterVertically) {
                     Muted(verdicts[leaf.event] ?: leaf.event, Modifier.width(72.dp))
                     Text("${leaf.received}/${leaf.count} · ${leaf.status}", Modifier.weight(1f), textAlign = TextAlign.End,
                         style = MaterialTheme.typography.bodySmall, color = if (leaf.satisfied) Mint else SosColors.onSurfaceVariant)

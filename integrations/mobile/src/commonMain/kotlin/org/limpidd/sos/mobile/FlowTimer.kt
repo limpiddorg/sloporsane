@@ -44,7 +44,7 @@ internal fun TimerMenu(timer: TriggerTimer, enabled: Boolean, change: (TriggerTi
 }
 
 @Composable
-internal fun TimerProgress(timer: TriggerTimer) {
+internal fun TimerProgress(timer: TriggerTimer, modifier: Modifier) {
     var remaining by remember(timer) { mutableLongStateOf(timer.remainingMs()) }
     LaunchedEffect(timer) {
         while (remaining > 0) {
@@ -53,7 +53,7 @@ internal fun TimerProgress(timer: TriggerTimer) {
         }
     }
     val color = if (timer.satisfied) Mint else SosColors.onSurfaceVariant
-    Row(Modifier.width(172.dp).semantics { stateDescription = if (timer.satisfied) "Satisfied" else "Waiting" }
+    Row(modifier.semantics { stateDescription = if (timer.satisfied) "Satisfied" else "Waiting" }
         .drawBehind {
             val start = Offset(0f, size.height)
             val progress = 1f - remaining / (timer.durationSeconds * 1000f)
