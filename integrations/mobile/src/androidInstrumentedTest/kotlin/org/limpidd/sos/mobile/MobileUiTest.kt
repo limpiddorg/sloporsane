@@ -1595,7 +1595,8 @@ class MobileUiTest {
         compose.onNodeWithContentDescription("Failure from Route").assertDoesNotExist()
         fun toggle(name: String) {
             val port = compose.onNodeWithContentDescription("$name from Route").performScrollTo().assertIsDisplayed()
-            assertTrue(port.getUnclippedBoundsInRoot().width >= 48.dp)
+            val bounds = port.getUnclippedBoundsInRoot()
+            assertTrue(bounds.right - bounds.left >= 48.dp)
             port.performClick().assertIsSelected()
             compose.onNodeWithContentDescription("Input to Build").performScrollTo().performClick()
         }
