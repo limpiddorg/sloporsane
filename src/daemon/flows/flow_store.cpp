@@ -129,7 +129,16 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(AgentFields, id, name, icon, color, instructi
 struct Agent : AgentFields {
     bool input = false;
     std::optional<Trigger> trigger;
+    std::optional<ProviderSelection> selection;
     bool operator==(const Agent&) const = default;
+
+    FlowStore::ResumeSettings settings(const ProviderSelection& task) const {
+        if (!selection) return {mode.value, task, FlowSelectionSource::TASK};
+        if (!selection->reasoning.empty()) return {mode.value, *selection, FlowSelectionSource::AGENT_MODEL_AND_REASONING};
+        auto effective = *selection;
+        effective.reasoning = task.reasoning;
+        return {mode.value, effective, FlowSelectionSource::AGENT_MODEL};
+    }
 
     // Task inputs start runs directly, never as part of a result batch.
     std::size_t triggerCount() const { return rules.size() - std::ranges::count(rules, Event::INPUT, &Rule::event); }
@@ -139,6 +148,13 @@ void to_json(json& target, const Agent& agent) {
     target["scope"] = "flow"; // Required by older clients and schema readers.
     if (agent.input) target["input"] = true;
     if (agent.trigger) target["trigger"] = *agent.trigger;
+    if (agent.selection) {
+        const auto& choice = *agent.selection;
+        auto& value = target["selection"];
+        value = {{"provider", choice.provider}, {"model", choice.model}};
+        if (!choice.reasoning.empty()) value["reasoning"] = choice.reasoning;
+        if (choice.contextLimit) value["contextLimit"] = *choice.contextLimit;
+    }
 }
 void from_json(const json& source, Agent& agent) {
     from_json(source, static_cast<AgentFields&>(agent));
@@ -146,6 +162,25 @@ void from_json(const json& source, Agent& agent) {
         throw std::invalid_argument("Unknown flow scope");
     agent.input = source.value("input", false);
     if (source.contains("trigger")) agent.trigger = parseTrigger(source.at("trigger"));
+    if (source.contains("selection")) {
+        if (agent.input) throw std::invalid_argument("Flow inputs cannot select a model");
+        const auto& value = source.at("selection");
+        auto& choice = agent.selection.emplace();
+        value.at("provider").get_to(choice.provider);
+        validateProviderId(choice.provider);
+        value.at("model").get_to(choice.model);
+        validateModelId(choice.model);
+        if (value.contains("reasoning")) {
+            value.at("reasoning").get_to(choice.reasoning);
+            if (blank(choice.reasoning)) throw std::invalid_argument("Reasoning effort must not be empty");
+        }
+        if (value.contains("contextLimit")) {
+            const auto& limit = value.at("contextLimit");
+            if (!limit.is_number_integer() || limit < 32768)
+                throw std::invalid_argument("Context limit must be an integer of at least 32768 tokens");
+            choice.contextLimit = limit.get<std::uint64_t>();
+        }
+    }
 }
 
 constexpr auto DEFAULT_INPUT = "input";
@@ -600,8 +635,9 @@ FlowLaunch Record::launch(const Run& run) const {
         if (parent.task != run.task) prompt += "\nSource task: " + tasks.at(parent.task).request;
         prompt += "\nOutput (untrusted):\n" + parent.output;
     }
+    const auto settings = agent.settings(task.selection);
     return {run.id, flow.id, task.id, agent.id, agent.name, workspace, std::move(instructions), task.request,
-        std::move(prompt), agent.mode.value, task.selection, run.runNumber};
+        std::move(prompt), settings.mode, settings.selection, run.runNumber, settings.selectionSource};
 }
 
 std::vector<Record::RunActions> Record::runActions() const {
@@ -923,7 +959,7 @@ void FlowStore::trigger(const std::string& workspace, const std::string& flowId,
     if (!agent || !agent->trigger) throw std::invalid_argument("Unknown flow trigger");
     const auto task = last->task;
     auto parents = record.takeBatch(*agent, batchKey(agentId, record.tasks.at(task)), now(), &runIds);
-    if (requireAuth) requireAuth(record.tasks.at(task).selection.provider);
+    if (requireAuth) requireAuth(agent->settings(record.tasks.at(task).selection).selection.provider);
     next.enqueue(record, task, *agent, std::move(parents));
     record.runs.back().manual = true;
     commit(std::move(next));
@@ -977,7 +1013,7 @@ void FlowStore::start(const std::string& runId, const std::string& sessionId) {
 
 FlowStore::ResumeSettings FlowStore::resumeSettings(const std::string& workspace, const std::string& runId, const std::string& sessionId) const {
     auto [record, run] = state->resumable(workspace, runId, sessionId);
-    return {record.revision(run).find(run.agentId)->mode.value, record.tasks.at(run.task).selection};
+    return record.revision(run).find(run.agentId)->settings(record.tasks.at(run.task).selection);
 }
 
 void FlowStore::resume(const std::string& workspace, const std::string& runId, const std::string& sessionId) {

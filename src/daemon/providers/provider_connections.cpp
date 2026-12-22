@@ -5,6 +5,7 @@
 #include <agent-runtime/providers/openrouter_provider.hpp>
 #include <agent-runtime/providers/openai_oauth.hpp>
 #include <agent-runtime/providers/provider_http.hpp>
+#include <algorithm>
 #include <cmath>
 #include <openssl/rand.h>
 
@@ -109,13 +110,15 @@ std::optional<std::vector<std::string>> ProviderConnections::cachedReasoningLeve
     return entry->second;
 }
 
-std::vector<std::string> ProviderConnections::loadReasoningLevels(const ProviderSelection& selection) {
+std::vector<std::string> ProviderConnections::loadReasoningLevels(const ProviderSelection& selection, core::CancellationCheck cancelled) {
     const auto key = reasoningCacheKey(selection, activeAuthMethod(selection.provider));
     {
         std::lock_guard lock(reasoningMutex);
         if (const auto entry = reasoningLevels.find(key); entry != reasoningLevels.end()) return entry->second;
     }
-    auto levels = create(selection.provider)->getReasoningEfforts(selection.model);
+    auto provider = create(selection.provider);
+    provider->setCancellationCheck(std::move(cancelled));
+    auto levels = provider->getReasoningEfforts(selection.model);
     {
         std::lock_guard lock(reasoningMutex);
         reasoningLevels[key] = levels;
@@ -253,8 +256,7 @@ PermissionManager::Verifier ProviderConnections::permissionVerifier(const std::s
 
 void ProviderConnections::select(const ProviderSelection& selection) {
     validateProviderId(selection.provider);
-    if (selection.model.empty() || selection.model.size() > 256 || selection.model.find_first_of(" \t\r\n") != std::string::npos)
-        throw std::invalid_argument("Invalid model ID");
+    validateModelId(selection.model);
     requireAuth(selection.provider);
     if (selection.contextLimit && *selection.contextLimit < 32768)
         throw std::invalid_argument("Context limit must be at least 32768 tokens");
@@ -314,7 +316,7 @@ void ProviderConnections::requireAuth(const std::string& provider) const {
     else auth->get(provider);
 }
 
-std::string ProviderConnections::firstCompatibleModel(const std::string& provider, core::CancellationCheck cancelled) const {
+std::vector<ModelDescriptor> ProviderConnections::connectedModels(const std::string& provider, core::CancellationCheck cancelled) const {
     core::checkCancellation(cancelled);
     requireAuth(provider);
     ProviderDescriptor source{provider, true, {}, activeAuthMethod(provider)};
@@ -324,9 +326,27 @@ std::string ProviderConnections::firstCompatibleModel(const std::string& provide
         source.name = definition.name;
         source.baseUrl = definition.baseUrl;
     }
-    const auto models = providerModels(source, cancelled, false, nullptr);
+    return providerModels(source, cancelled, false, nullptr);
+}
+
+std::string ProviderConnections::firstCompatibleModel(const std::string& provider, core::CancellationCheck cancelled) const {
+    const auto models = connectedModels(provider, cancelled);
     if (models.empty()) throw std::runtime_error("No compatible conversation model with tools found");
     return models.front().model;
+}
+
+void ProviderConnections::validateModelSelection(const ProviderSelection& selection, bool explicitReasoning,
+        core::CancellationCheck cancelled) {
+    const auto models = connectedModels(selection.provider, cancelled);
+    const auto model = std::ranges::find(models, selection.model, &ModelDescriptor::model);
+    if (model == models.end()) throw std::invalid_argument("Model is unavailable: " + selection.model);
+    if (model->maxContext && selection.contextLimit > model->maxContext)
+        throw std::invalid_argument("Context limit exceeds the provider maximum");
+    core::checkCancellation(cancelled);
+    const auto levels = loadReasoningLevels(selection, cancelled);
+    // Providers without selectable efforts still accept the ordinary session setting.
+    if ((explicitReasoning || !levels.empty()) && std::ranges::find(levels, selection.reasoning) == levels.end())
+        throw std::invalid_argument("Reasoning level is unavailable for this model");
 }
 
 ProviderAuthorization ProviderConnections::authorize(const std::string& provider, core::CancellationCheck cancelled) const {

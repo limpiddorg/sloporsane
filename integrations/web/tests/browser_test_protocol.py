@@ -2917,6 +2917,124 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(label).to_have_count(0)
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
+    async def test_flow_model_draft_inherits_resets_and_never_selects_for_chat(self):
+        page = self.page
+        agent = dict(id='build', name='Build', mode='sane', icon='bot', color='mist', rules=[], instructions='Build',
+                     criterion='Done', onSuccess='Ready', onFailure='Blocked', policy='any', minimum=1,
+                     notify=False, notifySuccess=False, notifyFailure=False)
+        other = dict(agent, id='review', name='Review', selection=dict(provider='openai', model='first', reasoning='high'))
+        state = dict(flows=[dict(id='f', name='Delivery', stages=[[agent, other]])], runs=[], tasks=[], queues=[])
+        info = dict(agent_flows=True, provider='openai', model='chat', reasoning='low', reasoning_levels=['low'])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
+        await page.get_by_role('button', name='Delivery').click()
+        edit = page.get_by_role('button', name='Edit flow')
+        graph = page.get_by_role('group', name='Flow nodes')
+        settings = page.get_by_role('dialog', name='Node settings')
+        choice = settings.get_by_role('button', name='Select model')
+        done = settings.get_by_role('button', name='Done', exact=True)
+        await edit.click()
+        await graph.get_by_role('button', name='Build', exact=True).click()
+        await expect(choice).to_have_count(0)
+        info['flow_model_selection'] = True
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state, info=info))
+        await expect(choice).to_have_text('Inherit from task')
+        await done.click()
+        await graph.get_by_role('button', name='Input', exact=True).click()
+        await expect(choice).to_have_count(0)
+        await done.click()
+
+        async def choose(provider, budget, levels):
+            await choice.click()
+            request = await self.next_request('model.list')
+            models = [dict(provider=p, model='first', max_context=65536) for p in ('openai', 'openrouter')]
+            await self.emit(dict(type='model.listed', requestId=request['requestId'], models=models))
+            catalog = page.get_by_role('dialog', name='Model catalog')
+            await catalog.get_by_role('searchbox').fill(provider)
+            await catalog.get_by_role('button', name='first').click()
+            await catalog.get_by_role('spinbutton').fill(budget)
+            await catalog.get_by_role('button', name='Select model').click()
+            await respond(provider, levels)
+
+        async def respond(provider, levels):
+            request = await self.next_request('reasoning.list')
+            self.assertEqual((request['provider'], request['model']), (provider, 'first'))
+            await self.emit(dict(type='reasoning.listed', requestId=request['requestId'], provider=provider,
+                                 model='first', levels=levels))
+
+        await graph.get_by_role('button', name='Build', exact=True).click()
+        await choose('openai', '48000', ['none', 'high'])
+        slider = settings.get_by_role('slider', name='Thinking')
+        await expect(slider).to_have_attribute('aria-valuetext', 'Inherit from task')
+        await slider.press('End')
+        await expect(slider).to_have_attribute('aria-valuetext', 'high')
+        await done.click()
+        await graph.get_by_role('button', name='Review', exact=True).click()
+        await respond('openai', ['none', 'high'])
+        await choose('openrouter', '', [])
+        await expect(settings.get_by_text('No reasoning levels available.')).to_be_visible()
+        await done.click()
+        save = page.get_by_role('button', name='Save flow')
+        await save.click()
+        request = await self.next_request('flow.save')
+        entry, build, review = request['flow']['stages'][0]
+        self.assertNotIn('selection', entry)
+        self.assertEqual(build['mode'], 'sane')
+        self.assertEqual(build['selection'], dict(provider='openai', model='first', contextLimit=48000, reasoning='high'))
+        self.assertEqual(review['selection'], dict(provider='openrouter', model='first'))
+        state['flows'] = [request['flow']]
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state))
+        await edit.click()
+        await graph.get_by_role('button', name='Build', exact=True).click()
+        await respond('openai', ['none', 'high'])
+        await expect(slider).to_have_attribute('aria-valuetext', 'high')
+        await settings.get_by_role('button', name='Reset').click()
+        await expect(choice).to_have_text('Inherit from task')
+        await expect(slider).to_have_count(0)
+        await done.click()
+        await save.click()
+        request = await self.next_request('flow.save')
+        self.assertNotIn('selection', request['flow']['stages'][0][1])
+        self.assertFalse(any(r['type'] in ('model.select', 'reasoning.set', 'mode.set') for r in self.requests))
+
+    async def test_flow_job_model_uses_attached_info_live_and_after_flow_changes(self):
+        page = self.page
+        info = dict(agent_flows=True, provider='openai', model='org/original', reasoning='high')
+        await self.emit(dict(type='message.accepted', sessionId=self.session['id'], info=info))
+        ordinary = page.get_by_role('button', name='Select model')
+        await expect(ordinary).to_contain_text('original')
+        styles = '''node => [node.querySelector('.name'), node.querySelector('.thinking')].map(item => {
+          const s = getComputedStyle(item); return [s.fontFamily, s.fontSize, s.fontWeight, s.color, s.lineHeight];
+        })'''
+        expected = await ordinary.evaluate(styles)
+        agent = dict(id='a', name='Build', rules=[])
+        run = dict(id='r', flowId='f', taskId='1', agentId='a', agentName='Build', sessionId=self.session['id'],
+                   anchor='work', parents=[], status='running')
+        state = dict(flows=[dict(id='f', name='Delivery', stages=[[agent]])], runs=[run], tasks=[], queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state))
+        label = page.get_by_role('group', name='Job model and thinking')
+        await expect(label).to_contain_text('original')
+        await expect(label.locator('.level')).to_have_text('high')
+        await expect(ordinary).to_have_count(0)
+        self.assertEqual(await label.evaluate(styles), expected)
+        run['status'] = 'success'
+        agent['selection'] = dict(provider='openrouter', model='new-model', reasoning='low')
+        self.history_records = [dict(id='work', role='user', content=[dict(type='text', text='Build this')])]
+        await self.emit(dict(type='execution.completed', info=info))
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await expect(page.get_by_text('Build this', exact=True)).to_be_visible()
+        await self.send_history('chat', dict(self.session, id='b' * 32), [], info=dict(info, model='chat'))
+        await expect(ordinary).to_contain_text('chat')
+        await self.send_history('job', self.session, self.history_records, info=info)
+        await expect(label).to_contain_text('original')
+        await expect(label.locator('.level')).to_have_text('high')
+        await expect(ordinary).to_have_count(0)
+        bounds = await label.bounding_box()
+        pane = await page.locator('.reading-pane').bounding_box()
+        self.assertGreaterEqual(bounds['y'], pane['y'] + pane['height'] - 1)
+        self.assertGreater(bounds['x'], pane['x'] + pane['width'] / 2)
+        await self.send_history('legacy', self.session, self.history_records, info=dict(agent_flows=True))
+        await expect(label).to_have_count(0)
+
     async def test_flow_editor_connects_inputs_without_moving_targets_until_the_second_click(self):
         page = self.page
         def agent(name, rules):

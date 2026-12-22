@@ -2,6 +2,7 @@
   import Button from '../Button.svelte';
   import FeatureDialog from '../FeatureDialog.svelte';
   import Notice from '../Notice.svelte';
+  import type { DaemonConnection } from '../daemon';
   import Disclosure from '../ui/Disclosure.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconMenu from '../ui/IconMenu.svelte';
@@ -12,7 +13,8 @@
   import FlowSignals from './FlowSignals.svelte';
   import { flowVersionLabel, isUnreadResult, runNumberLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
-  let { state: live, flowId, triggers, timers, onRequest, onOpenRun, onSelect, onMenu, error }: {
+  let { state: live, flowId, connection, modelSelection, triggers, timers, onRequest, onOpenRun, onSelect, onMenu, error }: {
+    connection: DaemonConnection; modelSelection: boolean;
     state: FlowState; flowId: string; triggers: boolean; timers: boolean; error: string;
     onRequest: (type: string, fields: Record<string, unknown>) => Promise<boolean>;
     onOpenRun: (run: FlowRun) => void; onSelect: (flowId: string | null) => void; onMenu: () => void;
@@ -177,7 +179,8 @@
   <section class="flow-panel" aria-label="Flow">
     {#if (error || selectionError) && !adding && !deleting && !confirming}<Notice title={error || selectionError} tone="error" />{/if}
     {#if !flowId || (flow && editing)}
-      <FlowEditor flow={flow ?? null} {runs} {agentId} {triggers} {timers} onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
+      <FlowEditor flow={flow ?? null} {runs} {agentId} {connection} {modelSelection} {triggers} {timers}
+        onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
     {:else if flow && inbox}
       <header>
         <button type="button" class="icon-control" aria-label="Back to flow" title="Back to flow" onclick={() => inbox = false}><Icon name="chevronLeft" /></button>

@@ -122,6 +122,76 @@ TEST_F(FlowStoreTest, CatalogAndSubmissionUseOnlyTheSelectedInputOfTheCurrentRev
     EXPECT_EQ(store.ready(ROOT).front().agentId, "Check");
 }
 
+TEST_F(FlowStoreTest, FreezesAgentSelectionsIndependentlyOfTaskAndParentAcrossRestarts) {
+    auto definition = graph({{input("start"), agent("Build", {inputRule("start")}),
+        agent("Parallel", {inputRule("start")}), agent("Review", {rule("Build")})}});
+    const ProviderSelection task{"openrouter", "A", "medium", 131072};
+    const ProviderSelection build{"openai", "B", "high", 65536};
+    auto& nodes = definition["stages"][0];
+    {
+        FlowStore store(directory);
+        const auto id = store.save(ROOT, definition);
+        definition["id"] = id;
+        store.submit(ROOT, id, "Legacy flow", task);
+        for (const auto& job : store.ready(ROOT)) {
+            EXPECT_EQ(job.selection, task);
+            complete(store, job, false);
+        }
+        nodes[1]["selection"] = {{"provider", "openai"}, {"model", "B"}, {"reasoning", "high"}, {"contextLimit", 65536}};
+        nodes[2]["selection"] = {{"provider", "custom-test"}, {"model", "C"}};
+        store.save(ROOT, definition);
+        store.submit(ROOT, id, "Selected input", task, "start");
+    }
+    FlowStore store(directory);
+    const auto saved = store.list(ROOT).at("flows").front();
+    EXPECT_EQ(saved.at("version"), 2);
+    EXPECT_EQ(saved.at("stages")[0], nodes);
+    store.save(ROOT, saved);
+    nodes[1].erase("selection");
+    nodes[2].erase("selection");
+    nodes[3]["selection"] = {{"provider", "openai"}, {"model", "D"}, {"reasoning", "none"}};
+    store.save(ROOT, definition);
+    EXPECT_EQ(store.list(ROOT).at("flows")[0].at("version"), 3);
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 2);
+    EXPECT_EQ(jobs[0].selection, build);
+    EXPECT_EQ(jobs[1].selection, (ProviderSelection{"custom-test", "C", "medium"}));
+    complete(store, jobs[1]);
+    store.start(jobs[0].runId, "build");
+    store.setAnchor(jobs[0].runId, "work");
+    store.finish(jobs[0].runId, false, "Blocked");
+    EXPECT_EQ(store.resumeSettings(ROOT, jobs[0].runId, "build").selection, build);
+    store.resume(ROOT, jobs[0].runId, "build");
+    store.finish(jobs[0].runId, true, "Fixed");
+    const auto review = store.readyTriggeredJobs().at(0);
+    EXPECT_EQ(review.agentId, "Review");
+    EXPECT_EQ(review.selection, task);
+    complete(store, review);
+
+    FlowStore reopened(directory);
+    EXPECT_FALSE(reopened.list(ROOT).at("flows")[0].at("stages")[0][1].contains("selection"));
+    const ProviderSelection changed{"openai", "D", "low", 32768};
+    reopened.submit(ROOT, definition.at("id"), "Reset to inheritance", changed);
+    EXPECT_EQ(reopened.ready(ROOT).at(0).selection, changed);
+}
+
+TEST_F(FlowStoreTest, RejectsInvalidOverridesAndSelectionsOnInputs) {
+    FlowStore store(directory);
+    auto definition = graph({{input("start"), agent("Build", {inputRule("start")})}});
+    auto& nodes = definition["stages"][0];
+    const json selection{{"provider", "openai"}, {"model", "B"}};
+    nodes[0]["selection"] = selection;
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    nodes[0].erase("selection");
+    for (const auto& bad : json::array({{{"provider", "unknown"}}, {{"model", "bad model"}}, {{"reasoning", " "}},
+             {{"contextLimit", -1}}, {{"contextLimit", 32767}}, {{"contextLimit", 50000.5}}})) {
+        auto& choice = nodes[1]["selection"] = selection;
+        choice.update(bad);
+        EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    }
+    EXPECT_TRUE(store.list(ROOT).at("flows").empty());
+}
+
 TEST_F(FlowStoreTest, NumbersRunsPerNodeAcrossRenamesAndRestarts) {
     auto definition = flow({{agent("Build")}, {agent("Review", {rule("Build")})}});
     {
@@ -613,8 +683,9 @@ TEST_F(FlowStoreTest, ManualAndAutomaticTriggersEachConsumeTheEntireRoutedBatchI
     const auto trigger = group("and", {condition("Developer", "success", 2),
         group("or", {condition("Reviewer"), condition("Tester", "failure", 2)})});
     const std::vector<json> routes{rule("Developer", "finished"), rule("Reviewer", "finished"), rule("Tester", "finished")};
-    const auto definition = graph({{agent("Developer"), agent("Reviewer"), agent("Tester"),
+    auto definition = graph({{agent("Developer"), agent("Reviewer"), agent("Tester"),
         receiver("Ship", routes, trigger), receiver("Copy", routes, trigger)}});
+    definition["stages"][0][3]["selection"] = {{"provider", "openai"}, {"model", "B"}, {"reasoning", "low"}};
     FlowStore initial(directory);
     const auto id = initial.save(ROOT, definition);
     for (const auto* request : {"First", "Second", "Third"}) initial.submit(ROOT, id, request, ProviderSelection{"local"});
@@ -655,7 +726,7 @@ TEST_F(FlowStoreTest, ManualAndAutomaticTriggersEachConsumeTheEntireRoutedBatchI
         EXPECT_EQ(batch.at("trigger"), progress);
     }
     EXPECT_THROW(store.trigger(ROOT, id, "Ship", ids, [](const auto& provider) {
-        EXPECT_EQ(provider, "local");
+        EXPECT_EQ(provider, "openai");
         throw std::runtime_error("Provider unavailable");
     }), std::runtime_error);
     EXPECT_EQ(store.list(ROOT), pending);
@@ -670,6 +741,7 @@ TEST_F(FlowStoreTest, ManualAndAutomaticTriggersEachConsumeTheEntireRoutedBatchI
     EXPECT_EQ(manual["batches"][0]["runIds"], json(ids));
     const auto ship = store.ready(ROOT).back();
     EXPECT_EQ(ship.agentId, "Ship");
+    EXPECT_EQ(ship.selection, (ProviderSelection{"openai", "B", "low"}));
     EXPECT_EQ(ship.taskId, jobs[2].taskId);
     EXPECT_TRUE(ship.prompt.contains("Review blocked"));
     EXPECT_TRUE(ship.prompt.contains("Extra result"));

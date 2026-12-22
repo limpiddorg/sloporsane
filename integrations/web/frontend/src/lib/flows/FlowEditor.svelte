@@ -2,6 +2,9 @@
   import { tick, untrack } from 'svelte';
   import Button from '../Button.svelte';
   import FeatureDialog from '../FeatureDialog.svelte';
+  import ModelsDialog from '../ModelsDialog.svelte';
+  import ReasoningPicker from '../ReasoningPicker.svelte';
+  import type { DaemonConnection } from '../daemon';
   import Choice from '../ui/Choice.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconMenu from '../ui/IconMenu.svelte';
@@ -12,7 +15,8 @@
   import { disconnect, hasTimer, newNode, replacePolicy, toggleConnection, withInput } from './graph';
   import type { Flow, FlowRun } from './types';
 
-  let { flow, runs, agentId, triggers, timers, onSave, onCancel }: {
+  let { flow, runs, agentId, connection, modelSelection, triggers, timers, onSave, onCancel }: {
+    connection: DaemonConnection; modelSelection: boolean;
     flow: Flow | null; runs: FlowRun[]; agentId?: string; triggers: boolean; timers: boolean;
     onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
   } = $props();
@@ -31,11 +35,18 @@
   const byId = $derived(new Map(agents.map(node => [node.id, node])));
   let selected = $state(untrack(() => agentId && byId.has(agentId) ? agentId : (agents.find(node => !node.input) ?? agents[0]).id));
   const agent = $derived(byId.get(selected)!);
+  const selection = $derived(agent.selection);
   const verdicts = $derived(agent.rules.filter(rule => rule.event !== 'input'));
   let form: HTMLFormElement;
   let nameInput = $state<HTMLInputElement>();
   let settings = $state(false), saving = $state(false), error = $state('');
   let choosing = $state(false), icon = $state(''), color = $state('');
+  let models = $state(false);
+
+  function chooseModel(provider: string, model: string, contextLimit?: number) {
+    const reasoning = provider === selection?.provider && model === selection.model ? selection.reasoning : undefined;
+    agent.selection = { provider, model, contextLimit, reasoning };
+  }
 
   function edit(id: string) {
     selected = id;
@@ -71,6 +82,10 @@
     if (settings) { settings = false; return; }
     error = '';
     const result = $state.snapshot(draft);
+    if (!modelSelection && result.stages[0].some(node => node.selection)) {
+      error = 'This daemon does not support agent model selection. Reconnect to a compatible daemon before saving.';
+      return;
+    }
     if (!triggers && result.stages[0].some(node => node.trigger)) {
       error = 'This daemon does not support flow triggers. Reconnect to a compatible daemon before saving.';
       return;
@@ -136,6 +151,27 @@
             <PacePicker label="Agent mode" options={modes} bind:value={agent.mode} />
             <span class="secondary">{agent.mode === 'slop' ? 'This agent can make changes, subject to your permissions.' : 'This agent has read-only access.'}</span>
           </div>
+          {#if modelSelection}
+            <div class="model-settings" role="group" aria-label="Model and thinking">
+              <div class="field">
+                <span class="caption">Model</span>
+                <div class="row">
+                  <Button class="model-choice" aria-haspopup="dialog" aria-label="Select model" onclick={() => models = true}>
+                    <span title={selection?.model}>{selection?.model ?? 'Inherit from task'}</span><Icon name="chevronDown" size="xs" />
+                  </Button>
+                  {#if selection}<Button variant="ghost" title="Inherit model and thinking from task" onclick={() => delete agent.selection}>Reset</Button>{/if}
+                </div>
+                {#if selection}<span class="secondary">{selection.provider} · {selection.contextLimit ? `${selection.contextLimit.toLocaleString('en-US')} tokens` : 'Default context'}</span>{/if}
+              </div>
+              {#if selection}
+                {#key JSON.stringify([selection.provider, selection.model])}
+                  <div class="thinking">
+                    <ReasoningPicker {connection} info={selection} ready ondraft={reasoning => selection!.reasoning = reasoning} />
+                  </div>
+                {/key}
+              {/if}
+            </div>
+          {/if}
           {#each fields as [field, label]}
             <label class="field">{label}
               <textarea name={field} rows={field === 'instructions' ? 3 : 2} required bind:value={agent[field]}
@@ -183,6 +219,10 @@
   </div>
 </form>
 
+{#if models && modelSelection}
+  <ModelsDialog {connection} info={{ ...selection, context_limit: selection?.contextLimit }} ondraft={chooseModel} onclose={() => models = false} />
+{/if}
+
 {#if choosing}
   <FeatureDialog title="Node icon" onclose={() => choosing = false}>
     <div class="icons">
@@ -221,6 +261,12 @@
   .trash:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
   .field, .caption { color: var(--color-text-secondary); font-size: var(--text-control); }
   .mode { flex-wrap: wrap; }
+  .model-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--space-4); align-items: start; }
+  .model-settings :global(.model-choice) { min-width: 0; flex-shrink: 1; }
+  .model-settings :global(.model-choice span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .model-settings .secondary { overflow-wrap: anywhere; }
+  .thinking { font-size: var(--text-control); }
+  .thinking :global(label) { display: flex; }
   .conditions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
   .conditions :global(.control) { justify-self: start; }
   .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }

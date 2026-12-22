@@ -383,6 +383,10 @@ internal class MobileController(
             update { it.copy(flowError = "Update the daemon to save trigger timers.") }
             return
         }
+        if (!s.flowModelSelection && flow.stages.any { stage -> stage.any { it.selection != null } }) {
+            update { it.copy(flowError = "Update the daemon to save agent model settings.") }
+            return
+        }
         flowRequest("flow.save", "flow" to flow.payload(), onSuccess = onSaved)
     }
     fun triggerFlow(batch: FlowBatch) {
@@ -608,6 +612,7 @@ internal class MobileController(
             update { it.copy(connected = true, connecting = false, connectionLabel = "Connected", info = if (resume.isEmpty()) info else it.info,
                 agentFlows = info.flag("agent_flows"), flowTriggers = info.flag("agent_flows") && info.flag("flow_triggers"),
                 flowTimers = info.flag("agent_flows") && info.flag("flow_triggers") && info.flag("flow_timers"),
+                flowModelSelection = info.flag("agent_flows") && info["flow_model_selection"] == JsonPrimitive(true),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
             if (s.agentFlows) {
                 if (info.flag("session_watch")) {
@@ -702,7 +707,7 @@ internal class MobileController(
         watchedFlowRevision = -1L
         flowPushEnabled = false
         flowPushRenewal = null
-        if (s.agentFlows) update { it.copy(agentFlows = false, flowTriggers = false, flowTimers = false,
+        if (s.agentFlows) update { it.copy(agentFlows = false, flowTriggers = false, flowTimers = false, flowModelSelection = false,
             flowState = FlowState(), flowOperation = "", flowError = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -762,6 +767,15 @@ internal class MobileController(
         require(s.sessionReady && !s.archive && s.endpoint == target.endpoint && s.sessionId == target.sessionId) {
             "This conversation is no longer available for model changes."
         }
+    }
+
+    suspend fun reasoningLevels(selection: ModelSelection, forFlow: Boolean): List<String> {
+        val result = if (forFlow) {
+            check(s.flowModelSelection) { "Update the daemon to load agent reasoning levels." }
+            ask("reasoning.list", "provider" to selection.provider, "model" to selection.model)
+        } else ask("reasoning.list")
+        check(result.kind == "reasoning.listed" && selection.matches(result)) { "Could not load reasoning levels for this model." }
+        return result.words("levels")
     }
 
     suspend fun selectReasoning(target: MobileState, level: String): Record {
@@ -1353,7 +1367,7 @@ internal class MobileController(
         preparingSession = ""
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
-            agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers,
+            agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
             flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError,
             draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
             uncertainSend = input.uncertain, unavailableSession = unavailable) }
