@@ -5,11 +5,17 @@
   import { registerScreenshot } from './turnFiles';
   import type { DaemonConnection } from './daemon';
 
-  let { connection, sessionId, id, grouped = false }: { connection: DaemonConnection; sessionId: string; id: string; grouped?: boolean } = $props();
+  let { connection, sessionId, id, grouped = false, onunavailable }: {
+    connection: DaemonConnection; sessionId: string; id: string; grouped?: boolean;
+    onunavailable: (id: string) => () => void;
+  } = $props();
   let container: HTMLDivElement;
   let source = $state('');
   let failed = $state(false), open = $state(false);
   let pending: Promise<void> | undefined;
+  $effect(() => {
+    if (failed) return onunavailable(id);
+  });
   function load() {
     return pending ??= read().finally(() => pending = undefined);
   }
@@ -57,7 +63,7 @@
       <img src={source} alt="Shared desktop screenshot" onerror={() => failed = true} />
     </button>
     {#if open}
-      <FileViewer {connection} {sessionId} compact path="Desktop screenshot.png" screenshot={source} onclose={() => open = false} />
+      <FileViewer {connection} {sessionId} compact path="Desktop screenshot.png" imageSource={source} onclose={() => open = false} />
     {/if}
   {:else}<span class="secondary" role="status">Loading shared screenshot…</span>{/if}
 </div>

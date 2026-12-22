@@ -151,10 +151,25 @@ test('mixed turn navigation matches controls, including repeated videos and shar
   const preview = turnPreview(conversation, last);
   assert.equal(preview.index, 3);
   assert.deepEqual(preview.files.map(file => file.path), ['movie.mp4', 'Desktop screenshot.png', 'photo.png', 'movie.mp4', 'note.md']);
-  assert.equal(preview.files[1].screenshot, load);
+  assert.equal(preview.files[1].imageSource, load);
+  assert.equal(preview.files[1].desktop, true);
   const button = { closest: selector => selector === '[data-desktop-preview]' ? shot : shot.closest(selector) };
   assert.equal(turnPreview(conversation, button).index, 1);
   screenshot.destroy();
+});
+
+test('only authorized image controls become conversation thumbnails', () => {
+  const source = 'Before [**Photo**](<a b.jpeg>) ![Map](map.svg) after\n\n' +
+    '- [GIF](c.gif) [WebP](d.webp) [AVIF](e.AVIF) [![Alt](f.png)](f.png) [PDF](file.pdf)\n\n' +
+    'plain.png `[Code](code.png)` [Up](%2e%2e/file.png) ![URL](https://example.org/a.png)\n\n```\n![Example](example.png)\n```';
+  assert.doesNotMatch(renderMarkdown(source), /conversation-image|<img/);
+  for (const workspace of [{}, { files: '/files/' }]) {
+    const html = renderMarkdown(source, workspace);
+    assert.equal(html.match(/class="conversation-image"/g)?.length, 6);
+    assert.equal(html.match(/data-workspace-preview=/g)?.length, 7);
+    assert.match(html, /data-workspace-preview="a b.jpeg"/);
+    assert.doesNotMatch(html, /<img|data-workspace-preview="(?:plain|code|example|https|\.\.)/);
+  }
 });
 
 test('math respects code, currency, escapes and untrusted input', () => {

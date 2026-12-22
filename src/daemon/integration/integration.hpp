@@ -28,6 +28,7 @@ struct IntegrationRequest {
     std::string type;
     std::string requestId;
     std::string sessionId;
+    std::string messageId, imageId;
     std::string direction = "latest";
     std::string anchor;
     std::string groupId;
@@ -288,6 +289,8 @@ private:
         std::shared_ptr<Session> source = {}, nlohmann::json live = nullptr, const std::string& navigationWarning = {});
     asio::awaitable<nlohmann::json> navigateSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> forkSession(const IntegrationRequest& request);
+    std::optional<std::size_t> historyEnd(const std::string& sessionId) const;
+    asio::awaitable<nlohmann::json> messageImage(const IntegrationRequest& request);
     asio::awaitable<void> sendHistoryFrame(nlohmann::json frame, std::shared_ptr<IntegrationPeer> destination = {});
     asio::awaitable<nlohmann::json> nextReasoningEffort(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> listReasoningLevels(const IntegrationRequest& request);

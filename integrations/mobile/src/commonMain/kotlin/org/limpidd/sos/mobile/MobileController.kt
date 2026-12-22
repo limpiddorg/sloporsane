@@ -741,18 +741,22 @@ internal class MobileController(
         } finally { replies.remove(id) }
     }
 
-    fun workspaceFiles(target: WorkspaceTarget): ConversationWorkspace {
+    fun workspaceFiles(target: WorkspaceTarget): ConversationFiles {
         val source = connection
-        return ConversationWorkspace { path, offset ->
+        fun checkTarget() = check(source != null && source === connection && s.workspaceTarget == target) {
+            "The workspace changed."
+        }
+        return ConversationFiles(workspace = { path, offset ->
             // Native video reads come from decoder threads. Keep request IDs and replies on our dispatcher.
             withContext(dispatcher) {
-                fun checkTarget() = check(source != null && source === connection && s.workspaceTarget == target) {
-                    "The workspace changed."
-                }
                 checkTarget()
                 ask("workspace.file", "sessionId" to target.session, "path" to path, "offset" to offset).also { checkTarget() }
             }
-        }
+        }, attachment = { reference ->
+            checkTarget()
+            val reply = ask("message.image", "sessionId" to target.session, "messageId" to reference.message, "id" to reference.id)
+            withContext(Dispatchers.Default) { reference.bytes(target.session, reply) }.also { checkTarget() }
+        })
     }
 
     suspend fun dictate(target: MobileState, draft: Draft, review: ReviewDraftTarget?, localTranscription: suspend () -> String): String = coroutineScope {

@@ -61,13 +61,13 @@ mark unread jobs with a yellow anchor and notify Android phones with notificatio
 enabled. **Failure** includes execution errors. The agent, flow list and **Flows**
 menu keep their anchors until their last unread job is read.
 
-When a flow has unread results, tap **Inbox** (the yellow anchor to the left of
-**Edit flow**) to see unread jobs from all its agents.
+When any flow has unread results, **Inbox** appears above **New chat** in the
+drawer. Tap it to see unread jobs grouped by flow, newest first in each group.
 Opening the inbox does not mark anything as read. Tap a job here, under **Input**
 or on its agent to read it, even if an error left it without a session.
-**Clear all notifications** marks only this flow's currently unread jobs as read.
-Results that arrive later stay in the inbox. Tap **Back** to return to the
-selected node.
+**Clear all notifications** marks only the currently unread jobs in that flow
+as read. Other flows and later results stay in the inbox. Tap **Back** to return
+to the previous screen.
 
 With `flow_triggers`, connect an agent's verdict output, then open the receiving
 node's **When to trigger** settings. Each connected agent contributes one

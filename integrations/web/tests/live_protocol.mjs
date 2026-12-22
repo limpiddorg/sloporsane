@@ -416,6 +416,14 @@ test('image bytes and preview failures reach only the matching viewer', async t 
   connection.receive({ type: 'request.failed', requestId: sent[0].requestId, error: 'Image unavailable' });
   await assert.rejects(first, /Image unavailable/);
   connection.receive(image);
+  const attachment = connection.request('message.image', { sessionId: 's', messageId: 'm', id: 'pixels' });
+  const reply = { ...sent[2], image: { data: 'YWJj' } };
+  connection.receive(reply);
+  assert.deepEqual(await attachment, reply);
+  connection.receive(reply);
+  const missing = connection.request('message.image', { sessionId: 's', messageId: 'm', id: 'gone' });
+  connection.receive({ type: 'request.failed', requestId: sent[3].requestId, error: 'Unavailable' });
+  await assert.rejects(missing, /Unavailable/);
   assert.deepEqual(events, []);
   assert.equal(connection.state.error, '');
 });

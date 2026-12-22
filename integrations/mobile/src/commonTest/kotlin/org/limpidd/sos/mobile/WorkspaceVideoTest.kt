@@ -1,6 +1,5 @@
 package org.limpidd.sos.mobile
 
-import androidx.compose.ui.text.LinkAnnotation
 import kotlinx.coroutines.test.runTest
 import kotlin.io.encoding.Base64
 import kotlin.test.*
@@ -12,16 +11,17 @@ class WorkspaceVideoTest {
     @Test fun onlyOrdinaryLiveWorkspaceVideoLinksBecomePosters() {
         val text = "Before **[Play *demo*](./out/demo%201.MP4)** after [](d/b.webm) [pdf](doc.pdf)"
         val rendered = inlineText(text) {}
-        assertEquals(listOf("Play demo", "b.webm"), rendered.videoLinks().map { rendered.text.substring(it.start, it.end) })
-        assertEquals(listOf("out/demo 1.MP4", "d/b.webm"), rendered.videoLinks().map { (it.item as LinkAnnotation.Clickable).tag })
-        assertTrue(inlineText(text).videoLinks().isEmpty())
+        val videos = rendered.mediaRuns().map { assertNotNull(it.video) }
+        assertEquals(listOf("Play demo", "b.webm"), videos.map { it.label })
+        assertEquals(listOf("out/demo 1.MP4", "d/b.webm"), videos.map { it.link.tag })
+        assertTrue(inlineText(text).mediaRuns().isEmpty())
         val invalid = "[external](https://site.test/a.mp4) [file](file:///a.mp4) [absolute](/a.webm) [encoded](%2e%2e/a.mp4) " +
             "[fragment](a.mp4#x) [query](a.webm?x) [unsupported](a.mov) ![image](a.mp4) `[code](x.webm)`"
-        assertTrue(inlineText(invalid) {}.videoLinks().isEmpty())
+        assertTrue(inlineText(invalid) {}.mediaRuns().isEmpty())
         assertTrue(MarkdownCache().workspaceLinks(invalid).isEmpty())
         val nested = "[![Demo](cover.png)](video.mp4) [![label](private.webm)](https://example.com)"
         assertEquals(listOf("video.mp4"), MarkdownCache().workspaceLinks(nested).map { it.path })
-        assertEquals(1, inlineText(nested) {}.videoLinks().size)
+        assertNotNull(inlineText(nested) {}.mediaRuns().single().video)
         assertEquals("0:09", videoDuration(9_200))
         assertEquals("0:01", videoDuration(300))
         assertEquals("1:00", videoDuration(59_600))
@@ -34,10 +34,12 @@ class WorkspaceVideoTest {
             textRecord("reply", "assistant", text), textRecord("other", "user", "next"),
             textRecord("later", "assistant", "[later](later.mp4)")))
         var tapped: WorkspaceLink? = null
-        val link = inlineText(text) { tapped = it }.videoLinks()[1].item as LinkAnnotation.Clickable
+        val runs = inlineText(text) { tapped = it }.mediaRuns()
+        assertEquals(listOf("a", "photo", "again", "last"), runs.map { it.links.single().label })
+        val link = assertNotNull(runs[2].video).link
         link.linkInteractionListener!!.onClick(link)
         val reads = mutableListOf<Pair<String, Int>>()
-        val files = ConversationWorkspace { path, offset -> reads.add(path to offset); chunk("abcd") }
+        val files = ConversationFiles({ path, offset -> reads.add(path to offset); chunk("abcd") }, { error("Attachment read") })
         val selection = assertNotNull(rows.turnSelection("reply:0", assertNotNull(tapped).offset, MarkdownCache(),
             workspace = { error("Full file read") }, screenshot = { error("Screenshot read") }, video = { files.video(it) }))
         assertEquals(3, selection.index)

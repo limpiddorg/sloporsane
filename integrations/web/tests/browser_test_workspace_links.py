@@ -60,7 +60,9 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
         config.chmod(0o600)
         env = dict(os.environ, HOME=str(work), XDG_STATE_HOME=str(work / 'state'), XDG_DATA_HOME=str(work / 'data'),
                    XDG_CONFIG_HOME=str(work / 'config'), XDG_CACHE_HOME=str(work / 'cache'))
-        server = NativeWebServer(work / 'web', work / 's.sock', project, daemon=ROOT / 'build-ai/bin/sosd', env=env)
+        # A linked worktree path can exceed the platform's Unix socket limit.
+        socket_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        server = NativeWebServer(work / 'web', socket_dir / 's.sock', project, daemon=ROOT / 'build-ai/bin/sosd', env=env)
         self.addAsyncCleanup(server.cleanup)
         await server.start()
         playwright = await async_playwright().start()
@@ -77,14 +79,19 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
         await expect(draft).to_be_enabled()
         await draft.fill('Show me the files')
         await draft.press('Enter')
+        # Wait for the final reply before scrolling: its controls replace the live ones.
+        await expect(page).to_have_title('Link test · SOS', timeout=10000)
         links = page.locator('.conversation .rich-content a')
         await expect(links).to_have_count(13, timeout=10000)
         external = page.get_by_role('link', name='External', exact=True)
         await expect(external).to_have_attribute('href', 'https://example.org/doc')
         await expect(external).to_have_attribute('rel', 'noopener noreferrer')
         self.assertEqual(requests, [])
-        self.assertEqual(previews, [])
-        self.assertEqual(await page.locator('.conversation img').count(), 0)
+        await page.get_by_role('link', name='Diagram', exact=True).scroll_into_view_if_needed()
+        await expect(page.get_by_alt_text('Diagram')).to_have_js_property('naturalWidth', 40)
+        self.assertFalse(await page.evaluate('window.previewRan'))
+        self.assertTrue(all(json.loads(event)['path'] in {'diagram.svg', 'linked.gif', 'test é.GIF',
+                            'broken.png', 'large.png', 'build-ai/wake.gif'} for event in previews))
 
         async def open_link(label, modifiers=None):
             async with page.context.expect_page(timeout=5000) as popup:
@@ -97,10 +104,12 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
 
         await draft.fill('Keep this draft')
         trigger = page.get_by_role('link', name='Voir le sillage')
+        await trigger.scroll_into_view_if_needed()
+        await expect(trigger.locator('img')).to_have_js_property('naturalWidth', 1)
         await trigger.click()
         viewer = page.get_by_role('region', name='Image preview')
         await expect(viewer.get_by_alt_text('wake.gif')).to_be_visible()
-        self.assertEqual(len(previews), 1)
+        self.assertEqual(sum(json.loads(event)['path'] == 'build-ai/wake.gif' for event in previews), 1)
         self.assertEqual(requests, [])
         self.assertEqual(len(page.context.pages), 1)
         self.assertLess((await draft.bounding_box())['x'], (await viewer.bounding_box())['x'])
@@ -119,10 +128,12 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
         await page.mouse.up()
         self.assertNotEqual(await image.bounding_box(), initial)
 
-        # A new click reads the current contents; downloading keeps the displayed bytes.
+        # A missing thumbnail can be retried on click; downloading keeps the displayed bytes.
+        another = page.get_by_role('link', name='Another')
+        await another.scroll_into_view_if_needed()
+        await expect(another).to_have_attribute('data-status', 'Preview unavailable')
         second = gif_bytes + bytes(524288)
         (project / 'test é.GIF').write_bytes(second)
-        another = page.get_by_role('link', name='Another')
         await another.press('Enter')
         await expect(viewer.get_by_alt_text('test é.GIF')).to_be_visible()
         await expect(page.get_by_role('link', name='Download image')).to_be_visible()
@@ -138,7 +149,7 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
         await expect(viewer).to_have_count(0)
         await expect(another).to_be_focused()
         await expect(draft).to_have_value('Keep this draft')
-        for label in ('Another', 'Broken', 'Symlink', 'Large'):
+        for label in ('Broken', 'Symlink', 'Large'):
             await page.get_by_role('link', name=label, exact=True).click()
             await expect(viewer.get_by_role('alert')).to_be_visible()
             await expect(page.get_by_role('link', name='Download image')).to_have_count(0)

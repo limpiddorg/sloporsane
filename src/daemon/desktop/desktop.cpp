@@ -17,22 +17,28 @@
 namespace {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
-constexpr int START_TIMEOUT_MS = 10000;
+constexpr int START_TIMEOUT_MS = 60000;
+constexpr int VIEWER_TIMEOUT_MS = 10000;
 constexpr int REQUEST_TIMEOUT_MS = 45000;
 constexpr std::size_t FRAME_LIMIT = 8 * 1024 * 1024; // 5 MiB PNG plus base64 and metadata.
 fs::path launcher() {
     return PathResolution::desktopController().parent_path() / "sos-desktop.sh";
 }
-std::unique_ptr<mcp::Client> connect(const mcp::Local& local, const fs::path& cwd, core::CancellationCheck cancelled) {
-    auto transport = std::make_unique<mcp::StdioTransport>(local, cwd, mcp::Credentials{}, FRAME_LIMIT);
-    auto client = std::make_unique<mcp::Client>(std::move(transport), REQUEST_TIMEOUT_MS);
-    client->initialize(START_TIMEOUT_MS, cancelled);
-    return client;
+std::unique_ptr<mcp::Transport> stdio(const mcp::Local& local, const fs::path& cwd) {
+    return std::make_unique<mcp::StdioTransport>(local, cwd, mcp::Credentials{}, FRAME_LIMIT);
 }
 const Json& checked(const Json& response) {
     if (response.value("isError", false)) throw std::runtime_error(response.at("content").back().at("text").get<std::string>());
     return response.at("structuredContent");
 }
+}
+
+std::unique_ptr<mcp::Client> Desktop::connect(Channel channel, std::unique_ptr<mcp::Transport> transport,
+                                              core::CancellationCheck cancelled) {
+    auto client = std::make_unique<mcp::Client>(std::move(transport), REQUEST_TIMEOUT_MS);
+    // Only the first controller waits for Xvnc and XFCE to start.
+    client->initialize(channel == Channel::CONTROLLER ? START_TIMEOUT_MS : VIEWER_TIMEOUT_MS, cancelled);
+    return client;
 }
 
 std::shared_ptr<Desktop> Desktop::available(asio::io_context& io, std::chrono::milliseconds idleTimeout) {
@@ -73,7 +79,7 @@ struct Desktop::Screen {
         workspace = context.directory;
         mcp::Local local{{"/usr/bin/dbus-run-session", "--", "/bin/bash", launcher().string(),
                           runtime.string(), PathResolution::desktopController().string(), geometry}};
-        client = connect(local, workspace, [&] {
+        client = connect(Channel::CONTROLLER, stdio(local, workspace), [&] {
             if (context.checkCancelled) context.checkCancelled();
             return false;
         });
@@ -125,7 +131,7 @@ struct Desktop::Screen {
         mcp::Local local{{PathResolution::desktopController().string()}, {},
             {{"DISPLAY", ":" + std::to_string(display)}, {"XAUTHORITY", (runtime / "Xauthority").string()},
              {"XDG_RUNTIME_DIR", runtime.string()}}};
-        auto observer = connect(local, workspace, {});
+        auto observer = connect(Channel::VIEWER, stdio(local, workspace), {});
         auto response = observer->call("screenshot", {{"showCursor", true}}, {});
         const auto& info = checked(response);
         Json result{{"active", true}, {"desktopId", id}, {"width", info.at("width")}, {"height", info.at("height")}};
@@ -294,6 +300,7 @@ public:
             const auto& id = result.images.front().id;
             result.metadata["desktop_image"] = id;
             auto receipt = Json::parse(result.output);
+            if (save) result.metadata["desktop_save_path"] = receipt.at("savePath");
             receipt.update({{"sharing", "shared"}, {"scope", "this conversation"}, {"imageId", id}});
             result.output = receipt.dump();
         }

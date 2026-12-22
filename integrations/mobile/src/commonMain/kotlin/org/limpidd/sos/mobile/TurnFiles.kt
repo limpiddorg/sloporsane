@@ -2,7 +2,6 @@ package org.limpidd.sos.mobile
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -18,19 +17,25 @@ internal data class WorkspaceTarget(val endpoint: String, val session: String, v
 internal val MobileState.workspaceTarget get() = if (canPreviewWorkspaceFiles)
     WorkspaceTarget(endpoint, sessionId, info.str("workspace"), session.str("workspace"), detailsEpoch) else null
 
-internal class ConversationWorkspace(private val read: suspend (String, Int) -> Record) {
-    val slots = Semaphore(2)
-    suspend fun file(path: String) = loadWorkspaceFile { read(path, it) }
-    suspend fun video(path: String, thumbnail: Boolean = false) = WorkspaceVideo.open(path, thumbnail) { read(path, it) }
-}
-
 @Composable
-internal fun rememberConversationWorkspace(state: MobileState, controller: MobileController): ConversationWorkspace? {
+internal fun rememberConversationFiles(state: MobileState, controller: MobileController): ConversationFiles? {
     val target = state.workspaceTarget ?: return null
     return remember(controller, target) { controller.workspaceFiles(target) }
 }
 
 private val TimelineRow.startsTurn get() = this is MessageRow && record.str("role") == "user" && !key.startsWith("steer_")
+
+private fun List<TimelineRow>.turnRange(at: Int): IntRange {
+    var first = at
+    while (first > 0 && !this[first].startsTurn) first--
+    var last = at
+    while (last < lastIndex && !this[last + 1].startsTurn) last++
+    return first..last
+}
+
+internal fun List<TimelineRow>.turnExports(at: Int, unavailable: Set<String> = emptySet()): Set<String> = buildSet {
+    for (index in turnRange(at)) (this@turnExports[index] as? ActivityRow)?.desktopImages(this, unavailable)
+}
 
 // Snapshot the projected turn on tap. Position is a Markdown offset or an Activity's screenshot ordinal,
 // not a path or image ID: the same resource may appear more than once.
@@ -38,22 +43,25 @@ private val TimelineRow.startsTurn get() = this is MessageRow && record.str("rol
 internal fun List<TimelineRow>.turnSelection(
     rowKey: String, position: Int, markdown: MarkdownCache, flow: FlowRunDiscussion? = null,
     workspace: (suspend (String) -> ByteArray)? = null, screenshot: (suspend (String) -> ImageAsset)? = null,
-    preview: ImageAsset? = null, video: (suspend (String) -> WorkspaceVideo)? = null,
+    preview: ImageAsset? = null, unavailable: Set<String> = emptySet(), attachment: (suspend (UserImage) -> ByteArray)? = null,
+    video: (suspend (String) -> WorkspaceVideo)? = null,
 ): ViewerSelection? {
     val rowIndex = indexOfFirst { it.key == rowKey }
     if (rowIndex < 0) return null
-    var first = rowIndex
-    while (first > 0 && !this[first].startsTurn) first--
+    val exports = if (workspace != null && screenshot != null) turnExports(rowIndex, unavailable) else emptySet()
     val files = mutableListOf<ViewerFile>()
     var selected = -1
-    for (index in first..lastIndex) {
+    for (index in turnRange(rowIndex)) {
         val row = this[index]
-        if (index > first && row.startsTurn) break
         when (row) {
             is MessageRow -> {
+                if (attachment != null) row.userImages().forEachIndexed { number, reference ->
+                    if (index == rowIndex && position == number) selected = files.size
+                    files += ViewerFile(reference.name) { attachment(reference) }
+                }
                 if (workspace == null || !row.rendersWorkspaceLinks) continue
                 val text = flow?.results?.get(row.key)?.output ?: row.text
-                for (link in markdown.workspaceLinks(text)) {
+                for (link in markdown.workspaceLinks(text, exports)) {
                     if (index == rowIndex && position == link.offset) selected = files.size
                     val play: (suspend () -> WorkspaceVideo)? = if (video != null && link.path.isVideoPath()) {
                         { video(link.path) }
@@ -62,6 +70,7 @@ internal fun List<TimelineRow>.turnSelection(
                 }
             }
             is ActivityRow -> if (screenshot != null) row.desktopImages().forEachIndexed { number, id ->
+                if (id in unavailable) return@forEachIndexed
                 val tapped = index == rowIndex && number == position
                 if (tapped) selected = files.size
                 files += ViewerFile("Desktop screenshot.png") {
@@ -77,15 +86,17 @@ internal fun List<TimelineRow>.turnSelection(
 @Composable
 internal fun turnFileViewer(state: MobileState, controller: MobileController, rows: List<TimelineRow>,
                             markdown: MarkdownCache, flow: FlowRunDiscussion? = null, child: Boolean = false,
-                            files: ConversationWorkspace?): (String, Int, ImageAsset?) -> Unit {
+                            unavailable: Set<String> = emptySet(), files: ConversationFiles?): (String, Int, ImageAsset?) -> Unit {
     val endpoint = state.endpoint
     val session = state.sessionId
     val open = key(endpoint, session, state.sessionReady, state.restoring, files, markdown) { fileViewer() }
     val currentRows by rememberUpdatedState(rows)
     val currentFlow by rememberUpdatedState(flow)
+    val failed by rememberUpdatedState(unavailable)
     return remember(open, controller, markdown, child) {
         val loadFile: (suspend (String) -> ByteArray)? = files?.let { it::file }
         val video: (suspend (String) -> WorkspaceVideo)? = files?.let { { path -> it.video(path) } }
+        val attachment: (suspend (UserImage) -> ByteArray)? = if (files == null || child) null else files::image
         // The child reader displays assistant links, but does not render screenshot previews.
         val loadImage: (suspend (String) -> ImageAsset)? = if (child) null else { id ->
             val current = controller.state.value
@@ -95,7 +106,7 @@ internal fun turnFileViewer(state: MobileState, controller: MobileController, ro
             controller.desktopImage(session, id)
         }
         return@remember { row: String, position: Int, image: ImageAsset? ->
-            currentRows.turnSelection(row, position, markdown, currentFlow, loadFile, loadImage, image, video)?.let(open)
+            currentRows.turnSelection(row, position, markdown, currentFlow, loadFile, loadImage, image, failed, attachment, video)?.let(open)
         }
     }
 }

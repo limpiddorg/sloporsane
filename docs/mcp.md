@@ -161,7 +161,9 @@ files, without parent traversal or symlinks. `share: true` attaches this image
 to the conversation, independent of saving it. The controller merely requests
 sharing; only the trusted daemon binding can mark a valid result for publication.
 The next generation waits for journal persistence. A shared image is not a
-public URL. See [viewer protocol](daemon-protocol.md#desktop-viewer).
+public URL. If also saved, its receipt includes `savePath` without a Markdown
+link: use the attachment to open it and mention the path as plain text if useful.
+Save-only PNGs keep their workspace link. See [viewer protocol](daemon-protocol.md#desktop-viewer).
 
 `move`, `click`, `drag`, `scroll`, `key` and `type` retain their existing fields.
 `type` accepts up to 65,536 UTF-8 bytes. Complex input uses a temporary native

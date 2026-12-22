@@ -17,7 +17,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -28,20 +27,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.io.encoding.Base64
 import kotlin.math.roundToLong
 
-internal val LocalConversationVideos = staticCompositionLocalOf<ConversationWorkspace?> { null }
-
-// Only use the live workspace controls produced by the Markdown renderer, never raw URLs.
-internal fun AnnotatedString.videoLinks() = getLinkAnnotations(0, length).filter {
-    (it.item as? LinkAnnotation.Clickable)?.tag?.isVideoPath() == true
-}.sortedBy { it.start }
-
 internal fun videoDuration(durationMs: Long): String {
     val seconds = (durationMs / 1000.0).roundToLong().coerceAtLeast(1)
     return "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
 }
 
 @Composable
-internal fun ConversationVideo(files: ConversationWorkspace, link: LinkAnnotation.Clickable, label: String) {
+internal fun ConversationVideo(files: ConversationFiles, link: LinkAnnotation.Clickable, label: String) {
     val path = link.tag
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     var visible by remember { mutableStateOf(false) }

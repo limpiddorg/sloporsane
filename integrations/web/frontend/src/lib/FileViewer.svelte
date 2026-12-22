@@ -11,11 +11,11 @@
   import ResizablePanel from './ui/ResizablePanel.svelte';
   import { modal } from './ui/overlays';
 
-  let { connection, path, sessionId, fileKey, screenshot, compact, width = $bindable(), onclose,
+  let { connection, path, sessionId, fileKey, imageSource, compact, width = $bindable(), onclose,
     index = 0, count = 1, onNavigate }: {
     connection: DaemonConnection; path: string; sessionId: string;
     compact: boolean; width?: number; onclose: () => void;
-    fileKey?: string; screenshot?: string | (() => Promise<string>);
+    fileKey?: string; imageSource?: string | (() => Promise<string>);
     index?: number; count?: number; onNavigate?: (index: number) => void;
   } = $props();
   const multiple = $derived(count > 1);
@@ -25,7 +25,7 @@
   let swipeOffset = $state(0);
   const name = $derived(path.split('/').at(-1)!);
   const image = $derived(imagePath.test(path));
-  const video = $derived(screenshot === undefined && videoPath.test(path));
+  const video = $derived(imageSource === undefined && videoPath.test(path));
   const label = $derived(image ? 'image' : video ? 'video' : 'file');
   let stream = $state.raw<WorkspaceVideo>();
   let downloading = $state(false), downloadError = $state('');
@@ -56,11 +56,12 @@
     pdf = undefined; page = 1; pageCount = 0;
     naturalWidth = naturalHeight = x = y = 0; zoom = 1;
     drag = undefined; cancelSwipe();
-    // Shared screenshots are journal bytes, never relative workspace files.
+    // Reuse the thumbnail's authorized bytes or in-flight read. Never resolve a journal label as a path.
     let closed = false;
-    if (screenshot !== undefined) {
-      if (typeof screenshot === 'string') source = screenshot;
-      else void untrack(screenshot).then(data => { if (!closed) source = data; })
+    if (image) {
+      if (!imageSource) error = 'Image unavailable.';
+      else if (typeof imageSource === 'string') source = imageSource;
+      else void untrack(imageSource).then(data => { if (!closed) source = data; })
         .catch(reason => { if (!closed) error = reason.message; });
       return () => { closed = true; };
     }
@@ -72,16 +73,15 @@
         .catch(reason => { if (!controller.signal.aborted) error = reason.message; });
       return () => controller.abort();
     }
-    const type = image ? 'workspace.image' : 'workspace.preview';
+    const type = 'workspace.preview';
     void connection.request(type, { sessionId, fileKey, path }).then(result => {
       if (closed) return;
-      const allowed = image ? /^image\/(png|jpeg|gif|webp|avif|svg\+xml)$/ : /^(application\/pdf|text\/(plain|markdown|html))$/;
+      const allowed = /^(application\/pdf|text\/(plain|markdown|html))$/;
       if (result.type !== type || !allowed.test(result.mime) || typeof result.data !== 'string' || /[^A-Za-z0-9+/=]/.test(result.data))
         throw new Error('Invalid preview response.');
       mime = result.mime;
-      // Never create a same-origin HTML or SVG document, including the download URL.
-      source = `data:${image ? mime : 'application/octet-stream'};base64,${result.data}`;
-      if (image) return;
+      // Never create a same-origin HTML document, including the download URL.
+      source = `data:application/octet-stream;base64,${result.data}`;
       const bytes = Uint8Array.from(atob(result.data), c => c.charCodeAt(0));
       if (mime === 'application/pdf') pdf = bytes;
       else {

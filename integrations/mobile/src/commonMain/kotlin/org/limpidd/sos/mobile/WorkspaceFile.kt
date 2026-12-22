@@ -69,8 +69,11 @@ private val previewTypes = imageTypes + videoTypes + mapOf("pdf" to "application
     "md" to "text/markdown", "markdown" to "text/markdown") +
     "txt log json xml yml yaml toml ini css js jsx ts tsx svelte py java kt kts swift c h cpp hpp rs go rb sh bash sql diff patch".split(' ').associateWith { "text/plain" }
 
-internal fun workspacePreviewPath(target: String): String? {
-    val path = runCatching { target.decodeURLPart() }.getOrNull()?.replaceFirst(Regex("^(?:\\./)+"), "") ?: return null
+internal fun workspacePreviewPath(target: String) = runCatching { target.decodeURLPart() }.getOrNull()?.let(::workspacePath)
+
+// Daemon save paths are already decoded. A literal %20 in a filename is not a space.
+internal fun workspacePath(raw: String): String? {
+    val path = raw.replaceFirst(Regex("^(?:\\./)+"), "")
     if (path.any { it.isISOControl() || it in "\\:?#" } || path.split('/').any { it.isEmpty() || it == "." || it == ".." }) return null
     return path.takeIf { it.length <= 4096 && it.substringAfterLast('.', "").lowercase() in previewTypes }
 }

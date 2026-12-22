@@ -138,7 +138,7 @@ state. Never enter real credentials in a fixture.
 - With `flow_model_selection`, each agent inherits the task's model and thinking level unless you choose a model in **Node settings**. Set its context limit and optionally choose a thinking level. **Reset** restores inheritance. These choices do not change your chat or defaults. **Save flow** applies them to new tasks only. A job shows its own session's model and thinking level below the messages, even after the flow is edited.
 - Choose **Output**, **Success** or **Failure**, then a highlighted agent input to connect it. Repeat to disconnect. One output can feed several agents. Each task starts each agent directly connected to any input once. Keep at least one such link. Older flows show an input connected to their original starting agents. A loop starts a fresh job each time it matches, without a limit.
 - A gray buoy shows activity on an agent even when its running notification is off. With that notification enabled, the buoy also appears on the flow and in navigation. A yellow anchor means at least one result is unread. Open each unread job to clear its anchor; its green success flag or torn red failure flag stays visible.
-- **Success** and **Failure** under **Notify me** mark matching results with an anchor and send a [phone notification](../mobile/PUSH_NOTIFICATIONS.md#flow-results) when enabled. **Inbox** appears next to **Edit flow** when any agent has unread results. Opening it lists those jobs without marking them read. **Clear all notifications** marks the current inbox read, leaving other flows and later results untouched.
+- **Success** and **Failure** under **Notify me** mark matching results with an anchor and send a [phone notification](../mobile/PUSH_NOTIFICATIONS.md#flow-results) when enabled. **Inbox** appears above **New chat** in the sidebar while any flow has unread results. Opening it lists unread jobs by flow without marking them read. **Clear all notifications** marks only that flow's current results read, leaving other flows and later results untouched.
 - In **Node settings**, **When to trigger** starts with OR and one result from any connected agent. Results always accumulate across tasks for the same receiving agent, flow version and provider. Use the operator between neighbors to change the whole level or **Group both** to give a pair its own operator. Connecting both ports lets you count **Success**, **Failure** or **Either**. Existing policies are kept unless you explicitly replace them.
 - Drag a condition by the six dots to reorder it. At a bracket boundary, move sideways to choose whether the insertion line is inside or outside the group. Escape cancels the move. Ordering conditions does not reorder graph connections.
 - With `flow_timers`, use **Add timer** below the conditions. Select **1 min**, **5 min**, **15 min**, **1 hour** or **Custom…** for a positive whole number of seconds. Each timer starts with the first result in its batch. For example, OR with a timer limits how long to wait for other results; AND with a timer sets a minimum delay. The trash button removes that timer only. **Jobs** shows the time remaining, target duration and daemon-reported status.
@@ -154,7 +154,7 @@ state. Never enter real credentials in a fixture.
 - Pin a conversation to move it from Conversations to Pinned above it. Click its filled pin to move it back. Search filters both lists, each ordered by the most recent user message. Pinned is hidden when empty. Pins and tags are shared across clients of the same daemon. Existing browser pins are imported unless the daemon already has a pin or unpin saved. The three-dot menu offers Rename, Tags and Delete, with confirmation before deletion.
 - Resume real sessions from single-line Recents, Resume session or `/resume`, with workspace grouping, last-activity dates, search and a read-only last-request preview. The collapsed sidebar keeps only icons; the active session title appears in a padded pill above the workspace. History windows load at scroll boundaries, preserving the visible message across overlapping pages. Create a session on the first accepted message and select Sane/Slop.
 - Start from a quiet mode-specific home line and bottom composer over a restrained animated ASCII sea. Enter sends; Shift+Enter inserts a newline. During execution, the send control becomes Cancel. The colored text-only Sane/Slop button is the toggle, with Click/Enter/Space support; it waits for daemon acknowledgement before updating. Mode changes stay disabled during execution and Implement.
-- Add UTF-8 text documents and PNG/JPEG/WebP images through the `+` control, file drop or clipboard image paste. Large pasted text folds into an inspectable attachment without interpreting its leading slash as a command. Attachment details show local text or image bytes before sending. Saved images remain filename/type labels in history, without fetching remote images or checkout files. Rejected drafts and files remain editable; acknowledgement never clears subsequent typing.
+- Add UTF-8 text documents and PNG/JPEG/WebP images through the `+` control, file drop or clipboard image paste. Large pasted text folds into an inspectable attachment without interpreting its leading slash as a command. Attachment details show local text or image bytes before sending. In the attached Discussion, user images load from the saved message, not a local filename or remote URL. Rejected drafts and files remain editable; acknowledgement never clears subsequent typing.
 - After sending an idle Discussion message, the sender can select **Undo** beside it for up to five seconds, even after a quick reply. Confirmation restores the original text and attachments ahead of pending input and any newer draft. This is separate from navigating saved turns.
 - During generation, Enter queues one follow-up with the daemon. Further submissions merge text and attachments within the usual limits. Switching chats or reconnecting leaves it with the original session. The follow-up appears in chat when integrated into the running turn. While pending it can be recalled with **Restore pending draft**, and failure or cancellation restores it. Unsubmitted drafts remain local. Older daemons and manual summaries use a local queue.
 - Live waits show the requested status immediately. After ten seconds a running Bash command shows the same animation with its short command name. If a follow-up moves a command into the background, its status continues until completion.
@@ -321,14 +321,20 @@ shutdown, with a limit of 32 retained integrations.
 
 Origin and Host are checked before WebSocket upgrade or daemon connection. CSP
 disallows model HTML scripts, external scripts, framing and evaluation. External
-links are HTTP(S)-only. Markdown never loads images automatically.
+links are HTTP(S)-only. Remote images, code samples and bare filenames do not
+trigger file or network reads.
 
 In both `sos web` and the managed portal, `[Preview](build-ai/wake.gif)` and
-`![Preview](build-ai/wake.gif)` in assistant replies open the **current** workspace
-image only when clicked. The resizable viewer opens beside the conversation or
+`![Preview](build-ai/wake.gif)` in live assistant replies show the **current**
+workspace image near the viewport. Use `%20` or angle brackets for spaces.
+Consecutive images form a stack with the first on top; each exposed card
+opens its own position in the turn. Click, tap or press Enter to reuse the
+preview bytes in the viewer. A failed preview keeps its caption and can be
+retried by opening it. The resizable viewer opens beside the conversation or
 fills the screen on narrow layouts. Scroll over the image to zoom, drag to pan,
 or click another image to replace it. Download saves the displayed bytes. The
-viewer supports PNG, JPEG, GIF, WebP, AVIF and SVG up to 10 MiB each.
+viewer supports PNG, JPEG, GIF, WebP, AVIF and SVG up to 10 MiB each. SVG
+is shown only as an image. Document links still load only on selection.
 
 Relative MP4 and WebM links such as `[Recording](demo-bureau-sos.mp4)` show a
 Play control, frame and duration when available. Only visible posters request

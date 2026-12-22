@@ -181,12 +181,15 @@
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
   let flowId = $state<string | null>(null);
+  let inboxOpen = $state(false);
+  const inChat = $derived(flowId === null && !inboxOpen);
   const flowMenu = $derived(live.flows.flows.map(flow => {
     const runs = live.flows.runs.filter(run => run.flowId === flow.id);
     const notifying = new Set(flow.stages.flat().filter(agent => !agent.input && agent.notify).map(agent => agent.id));
     const running = runs.some(run => run.status === 'running' && notifying.has(run.agentId));
-    return { flow, running, unread: runs.some(isUnreadResult) };
+    return { flow, running, alerts: runs.filter(isUnreadResult).reverse() };
   }));
+  const inbox = $derived(flowMenu.filter(item => item.alerts.length));
   const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
   const run = $derived(live.flows.runs.find(item => item.sessionId && item.sessionId === live.session?.id));
   // Forks keep the original message IDs, but never inherit run navigation or execution.
@@ -199,7 +202,7 @@
   const outputs = $derived(run ? live.flows.runs.filter(item => item.parents.includes(run!.id)) : []);
   const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId));
   function selectFlow(id: string | null) {
-    error = ''; flowId = id; sidebarOpen = false;
+    error = ''; flowId = id; inboxOpen = false; sidebarOpen = false;
   }
   async function flowRequest(type: string, fields: Payload) {
     if (!ready) return false;
@@ -213,7 +216,7 @@
     else await navigate(item.sessionId);
   }
   // This includes results arriving while their session is already on screen.
-  const unreadRun = $derived(flowId === null && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
+  const unreadRun = $derived(inChat && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
   $effect(() => {
     if (unreadRun) void connection.request('flow.read', { runId: unreadRun }).catch(failure => error = failure.message);
   });
@@ -368,7 +371,7 @@
     return () => { active = false; };
   });
   const fileKey = $derived(live.connected && !live.restoring && !live.navigating && !switchingSession && live.session &&
-    !live.session.frozen && !live.info.active_implementation_id && !implementing && !archived ? live.fileKey : undefined);
+    !live.session.frozen && !implementing && !archived && !live.info.active_implementation_id ? live.fileKey : undefined);
   const desktopPanelId = 'agent-desktop';
   let desktopTrigger = $state<HTMLButtonElement>();
   let visible = $state(!document.hidden);
@@ -376,7 +379,7 @@
   const latestTurn = $derived(live.messages.filter(record => record.role === 'user' && !record.id.startsWith('steer_')).at(-1)?.id
     ?? live.messages[0]?.subsessions?.turn);
   const desktopSession = $derived(visible && live.connected && !live.restoring && !live.recovery && !live.navigating &&
-    !switchingSession && flowId === null && !implementing && !archived && !page.hasNewer && live.info.desktop_view === true &&
+    !switchingSession && inChat && !implementing && !archived && !page.hasNewer && live.info.desktop_view === true &&
     (!reading || (child && reading.turn === latestTurn)) ? discussionId : '');
   const desktop = watchDesktop(connection, () => desktopSession ? {
     sessionId: desktopSession, ...(reading && { anchor: reading.turn, groupId: reading.id }),
@@ -778,6 +781,7 @@
     enabled.forEach(control => control.classList.remove('session-lock'));
     if (result) {
       flowId = null;
+      inboxOpen = false;
       if (source.text === previousDraft) { source.text = ''; source.literal = false; }
       if (source.attachments === previousAttachments) source.attachments = [];
       mode = live.session?.mode ?? 'sane'; tab = live.info.implementation_view ? 'implement' : 'discussion';
@@ -1093,7 +1097,7 @@
       return;
     }
     if (event.ctrlKey && event.key === 'q') { event.preventDefault(); if (!event.repeat) void disconnect(); return; }
-    if (flowId !== null) return;
+    if (!inChat) return;
     if (event.key === 'Escape' && (selecting || filtering)) {
       event.preventDefault();
       if (!busy) selectMode(false);
@@ -1315,6 +1319,13 @@
       </div>
       {#if batchError}<p class="selection-error" role="alert">{batchError}</p>{/if}
     {:else}
+      {#if live.info.agent_flows && inbox.length}
+        <Button class="sidebar-action" aria-label="Inbox" title="Inbox" aria-current={inboxOpen ? 'page' : undefined}
+          disabled={!ready} onclick={() => { error = ''; inboxOpen = true; sidebarOpen = false; }}>
+          <FlowSignals unread />
+          <span class="sidebar-label">Inbox</span>
+        </Button>
+      {/if}
       <div class="new-chat-actions">
         <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canChooseSession} onclick={() => navigate(null)}>
           <Icon name="newChat" />
@@ -1332,7 +1343,7 @@
     <div class="sidebar-sessions" use:pullSessions>
       {#if pullHint}<span class="session-refresh" role="status">{pullHint}</span>{/if}
       {#snippet sessionRow(session: Payload, pinned: boolean)}
-        {@const current = flowId === null && session.id === (live.info.discussion_id || live.session?.id)}
+        {@const current = inChat && session.id === (live.info.discussion_id || live.session?.id)}
         {@const activity = live.sessionActivity[session.id]}
         {@const openElsewhere = !current && !!activity?.openedBy}
         {@const exclusive = openElsewhere && !live.info.shared_sessions}
@@ -1400,17 +1411,17 @@
       {#if live.info.agent_flows && !selecting && !hasSessionFilters}
         <div class="flow-heading">
           <h2 class="recents-heading" id="flows-heading">
-            Flows <FlowSignals running={flowMenu.some(item => item.running)} unread={flowMenu.some(item => item.unread)} />
+            Flows <FlowSignals running={flowMenu.some(item => item.running)} unread={inbox.length > 0} />
           </h2>
           <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
         </div>
         {#if live.flows.flows.length}
           <nav class="pinned-sessions" aria-labelledby="flows-heading">
-            {#each flowMenu as { flow, running, unread } (flow.id)}
-              <button type="button" class="recent-session" disabled={!ready} aria-current={flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
+            {#each flowMenu as { flow, running, alerts } (flow.id)}
+              <button type="button" class="recent-session" disabled={!ready} aria-current={!inboxOpen && flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
                 <Icon name="workflow" />
                 <span class="recent-session-title" title={flow.name}>{flow.name}</span>
-                <FlowSignals {running} {unread} />
+                <FlowSignals {running} unread={alerts.length > 0} />
               </button>
             {/each}
           </nav>
@@ -1465,8 +1476,8 @@
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => openSettings()}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>
   </Sidebar>
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
-    {#if flowId !== null && live.info.agent_flows}
-      <FlowPanel state={live.flows} {flowId} {connection} modelSelection={live.info.flow_model_selection === true}
+    {#if !inChat && live.info.agent_flows}
+      <FlowPanel state={live.flows} {flowId} inbox={inboxOpen ? inbox : undefined} {connection} modelSelection={live.info.flow_model_selection === true}
         triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
         onRequest={flowRequest} onOpenRun={openRun} onSelect={selectFlow} onMenu={() => sidebarOpen = !sidebarOpen} />
     {:else}
@@ -1660,8 +1671,8 @@
         {:else if filePreview}
           {#key filePreview.files}
             {@const file = filePreview.files[filePreview.index]}
-            <FileViewer {connection} path={file.path} screenshot={file.screenshot} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
-              compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.screenshot)}
+            <FileViewer {connection} path={file.path} imageSource={file.imageSource} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
+              compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.desktop)}
               index={filePreview.index} count={filePreview.files.length} onNavigate={selectFile}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}

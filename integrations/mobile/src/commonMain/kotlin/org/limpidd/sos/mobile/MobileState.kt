@@ -1,8 +1,11 @@
 package org.limpidd.sos.mobile
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -35,7 +38,16 @@ internal interface ReplyPush {
 internal expect fun daemonHttpClient(): HttpClient
 @Composable internal expect fun PlatformBack(enabled: Boolean, action: () -> Unit)
 @Composable internal expect fun rememberAttachments(result: (Result<ImageAsset>) -> Unit): AttachmentActions
-@Composable internal expect fun attachmentPreview(asset: ImageAsset): ImageBitmap?
+@Composable internal expect fun thumbnailDecoder(): (ByteArray, Int) -> ImageBitmap?
+
+@OptIn(ExperimentalEncodingApi::class)
+@Composable
+internal fun attachmentPreview(asset: ImageAsset, limit: Int = PreviewPixels): ImageBitmap? {
+    val decode = thumbnailDecoder()
+    return produceState<ImageBitmap?>(null, asset, limit) {
+        value = withContext(Dispatchers.Default) { runCatching { decode(Base64.decode(asset.base64), limit) }.getOrNull() }
+    }.value
+}
 
 internal data class AttachmentActions(val pick: () -> Unit, val paste: () -> Unit)
 internal data class PortalAccount(val origin: String, val username: String) {
