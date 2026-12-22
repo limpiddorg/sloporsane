@@ -240,7 +240,7 @@ class MobileUiTest {
 
     @Test
     fun groupedImageSwipesOnlyChangeFilesWhenFitted() {
-        val pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII="
+        val pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
         val files = listOf(ViewerFile("sunset.png") { android.util.Base64.decode(pixel, android.util.Base64.DEFAULT) },
             ViewerFile("notes.md") { byteArrayOf() })
         showFiles(files, 0)
