@@ -23,6 +23,7 @@
 #include <map>
 struct FlowLaunch;
 class Desktop;
+enum class FlowSelectionSource;
 struct IntegrationRequest {
     std::string type;
     std::string requestId;
@@ -308,6 +309,7 @@ private:
     asio::awaitable<void> launchFlowTurn();
     void finishFlowTurn(std::string error);
     std::string flowRunId, flowWorkspace, flowRequest, flowPrompt;
+    FlowSelectionSource flowSelectionSource{};
     std::optional<FlowResult> flowResult;
     asio::awaitable<nlohmann::json> explainChanges(const IntegrationRequest& request);
     asio::awaitable<std::optional<CompactionResult>> generateCompaction(const SessionInfo& info, const std::string& requestId);

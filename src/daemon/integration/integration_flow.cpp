@@ -181,6 +181,7 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
                 std::filesystem::path{}, notifyReply);
             target->permissions->configure(workspace, launch.mode, true);
             target->providerConnection.restoreSelection(launch.selection);
+            target->flowSelectionSource = launch.selectionSource;
             IntegrationRequest request;
             request.workspace = workspace;
             auto info = target->makeSessionInfo(request);

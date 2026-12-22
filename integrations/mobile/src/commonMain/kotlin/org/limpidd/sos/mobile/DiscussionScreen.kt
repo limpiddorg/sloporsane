@@ -470,6 +470,11 @@ internal fun DiscussionScreen(
                         }
                     }
                 })
+                if (run != null && state.info.str("model").isNotBlank()) {
+                    Box(Modifier.align(Alignment.End).padding(horizontal = 16.dp, vertical = 7.dp)) {
+                        AgentContext(state.info, showUsage = false, showReasoning = state.info.str("reasoning").isNotBlank())
+                    }
+                }
                 if (run == null && prompt == null && state.unavailableSession.isEmpty()) {
                     val workspace = state.info.str("workspace").ifEmpty { state.session.str("workspace") }
                     if (workspace.isNotEmpty()) WorkspacePath(workspace, state, controller, onFolders, onWorktrees)
@@ -885,12 +890,13 @@ private fun CodexRemaining(percent: Int) {
 }
 
 @Composable
-internal fun AgentContext(info: Record, showUsage: Boolean = true, selectable: Boolean = false, onClick: () -> Unit = {}) {
+internal fun AgentContext(info: Record, showUsage: Boolean = true, selectable: Boolean = false, showReasoning: Boolean = true,
+                          onClick: () -> Unit = {}) {
     val target = if (!selectable) Modifier else Modifier.width(IntrinsicSize.Max).heightIn(min = 48.dp)
         .clickable(role = Role.Button, onClickLabel = "Change model and reasoning", onClick = onClick).padding(horizontal = 6.dp)
     Column(target, verticalArrangement = Arrangement.Center) {
         Text(info.str("model").ifEmpty { "No model" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (showReasoning) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             val secondary = MaterialTheme.colorScheme.onSurfaceVariant
             BrainIcon(secondary)
             Text(reasoningLabel(info.str("reasoning")).ifEmpty { "Default" }, Modifier.weight(1f, fill = false),

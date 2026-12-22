@@ -12,6 +12,34 @@ class FlowEditorTest {
     private fun agent(name: String) = FlowAgent(id = name, name = name, instructions = "Report the $name verdict.")
 
     @Test
+    fun agentSelectionRoundTripsIndependentlyOfModeAndResetsToTaskInheritance() {
+        val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Build"), agent("Review")))))
+        val input = draft.agent
+        val selection = ModelSelection("custom-provider", "same", 65_536, "none")
+        assertFalse("selection" in input.copy(selection = selection).payload())
+        draft.select("Review")
+        assertFalse("selection" in draft.agent.payload())
+        draft.update(draft.agent.copy(selection = selection))
+        draft.update(draft.agent.copy(mode = "sane"))
+        val flow = assertNotNull(draft.prepareSave())
+        assertEquals(obj("provider" to "custom-provider", "model" to "same", "contextLimit" to 65_536, "reasoning" to "none"),
+            draft.agent.payload().obj("selection"))
+        val snapshot = obj("flows" to listOf(flow.payload()), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>())
+        val reopened = FlowDraft(snapshot.flowState().flows.single())
+        assertEquals(flow, reopened.prepareSave())
+        reopened.select("Build")
+        assertNull(reopened.agent.selection)
+        reopened.select("Review")
+        reopened.update(reopened.agent.copy(selection = ModelSelection("openai", "same")))
+        assertEquals(obj("provider" to "openai", "model" to "same"), reopened.agent.payload().obj("selection"))
+        reopened.update(reopened.agent.copy(selection = null))
+        assertEquals("sane", reopened.agent.mode)
+        assertFalse("selection" in reopened.agent.payload())
+        assertEquals(selection, draft.agent.selection)
+    }
+
+    @Test
     fun groupingKeepsBothNeighborsWithinTheDaemonDepthLimit() {
         var root = TriggerGroup(children = List(33) { TriggerCondition("agent$it", "success") })
         repeat(31) {

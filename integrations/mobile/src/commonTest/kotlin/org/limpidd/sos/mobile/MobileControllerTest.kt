@@ -211,6 +211,50 @@ class MobileControllerTest {
     }
 
     @Test
+    fun agentReasoningUsesTheExplicitModelWithoutChangingTheConversation() = runTest {
+        val selection = ModelSelection("custom-provider", "shared")
+        val agent = FlowAgent(id = "a", selection = selection)
+        val flow = Flow(name = "Delivery", stages = listOf(listOf(agent)))
+        val info = Record(flowInfo + obj("flow_model_selection" to true, "provider" to "openai", "model" to "shared",
+            "context_limit" to 80_000, "reasoning" to "high", "reasoning_levels" to listOf("low", "high")))
+        withController(info = info) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            assertTrue(controller.state.value.flowModelSelection)
+            for (provider in listOf("openai", selection.provider)) {
+                val levels = async { runCatching { controller.reasoningLevels(selection, forFlow = true) } }
+                runCurrent()
+                val request = wire.take("reasoning.list")
+                assertEquals(selection.provider, request.str("provider"))
+                assertEquals(selection.model, request.str("model"))
+                wire.reply(request, "reasoning.listed", "provider" to provider, "model" to "shared", "levels" to emptyList<String>())
+                if (provider == selection.provider) assertEquals(emptyList(), levels.await().getOrThrow())
+                else assertTrue(levels.await().isFailure)
+            }
+            controller.saveFlow(flow)
+            runCurrent()
+            val save = wire.take("flow.save")
+            assertEquals(flow.payload(), save.obj("flow"))
+            wire.reply(save, "flow.state", "state" to flowSnapshot, "flowRevision" to 2)
+            runCurrent()
+            assertEquals(info, controller.state.value.info)
+            wire.assertNoRequest()
+        }
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            assertFalse(controller.state.value.flowModelSelection)
+            assertFailsWith<IllegalStateException> { controller.reasoningLevels(selection, forFlow = true) }
+            controller.saveFlow(flow)
+            runCurrent()
+            assertNotNull(controller.state.value.flowError)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun timerSavesRequireTheSeparateTimerCapability() = runTest {
         val group = TriggerGroup(children = listOf(TriggerCondition("source", "success"))).addTimer().group(0)
         val flow = Flow(id = "f", graph = true, stages = listOf(listOf(FlowAgent(id = "agent", trigger = group))))

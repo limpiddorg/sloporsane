@@ -13,12 +13,15 @@
 #include <string>
 #include <vector>
 
+enum class FlowSelectionSource { TASK, AGENT_MODEL, AGENT_MODEL_AND_REASONING };
+
 struct FlowLaunch {
     std::string runId, flowId, taskId, agentId, agentName, workspace;
     std::string instructions, request, prompt;
     ExecutionMode mode;
     ProviderSelection selection;
     std::size_t runNumber;
+    FlowSelectionSource selectionSource;
 };
 
 // One owner on the daemon's io_context thread. The caller supplies the authorized workspace.
@@ -44,7 +47,7 @@ public:
     // Persist the session binding before starting any tools. Only queued runs are dispatchable.
     std::vector<FlowLaunch> ready(const std::string& workspace) const;
     void start(const std::string& runId, const std::string& sessionId);
-    struct ResumeSettings { ExecutionMode mode; ProviderSelection selection; };
+    struct ResumeSettings { ExecutionMode mode; ProviderSelection selection; FlowSelectionSource selectionSource; };
     ResumeSettings resumeSettings(const std::string& workspace, const std::string& runId, const std::string& sessionId) const;
     void resume(const std::string& workspace, const std::string& runId, const std::string& sessionId);
     void setAnchor(const std::string& runId, const std::string& userId);

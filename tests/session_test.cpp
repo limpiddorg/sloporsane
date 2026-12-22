@@ -1293,6 +1293,118 @@ asio::awaitable<json> runBuildFlow(ConnectionSocket& client, std::string launch,
     co_return run;
 }
 
+TEST_F(SessionTest, FlowRunsUseFrozenModelsWithoutSelectingThemInTheSubmittingDiscussion) {
+    auto auth = std::make_shared<AuthStore>(directory / "auth.json");
+    auth->set("openrouter", ProviderCredential{.key = "fake-router-key"});
+    auth->set("openai", ProviderCredential{.key = "fake-openai-key"});
+    auto preferences = std::make_shared<ProviderConnections>(auth, directory / "config.json");
+    const ProviderSelection task{"openrouter", "A", "medium", 131072};
+    preferences->select(task);
+    provider->contextLimit = 131072;
+    const ModelDescriptor model{"openai", "gpt-5.4", AuthMethod::API_KEY, 65536};
+    writePrivateJson(directory / "models" / "openai.json", {{"models", json::array({model})}});
+    std::promise<void> release;
+    provider->respond = [&, ready = release.get_future().share()](const json&, std::size_t call) {
+        if (call == 1) return reply("ordinary", "Hello");
+        if (call == 2) {
+            EXPECT_EQ(provider->model, "gpt-5.4");
+            EXPECT_EQ(provider->reasoning, "high");
+            EXPECT_EQ(ready.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        } else {
+            EXPECT_EQ(provider->model, "A");
+            EXPECT_EQ(provider->reasoning, "medium");
+        }
+        return reply("verdict", R"({"success":true,"output":"Done"})");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("flow_model_selection"));
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}, {"kind", "web"}});
+        co_await discussionEvent(client, "integration.configured");
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Hello"}});
+        const auto original = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "reasoning.list"}, {"provider", "openai"}, {"model", "gpt-5.4"}});
+        const auto preview = co_await discussionEvent(client, "reasoning.listed");
+        EXPECT_EQ(preview.at("model"), "gpt-5.4");
+        EXPECT_EQ(preview.at("levels"), json::array({"none", "low", "medium", "high", "xhigh"}));
+        EXPECT_EQ(preview.at("info").at("model"), "A");
+        auto flow = buildFlow("Build");
+        auto review = flow["stages"][0][0];
+        review.update({{"id", "review"}, {"name", "Review"}});
+        review["rules"] = json::array({{{"agentId", "build"}, {"event", "success"}, {"count", 1}, {"match", ""}, {"required", false}}});
+        flow["stages"].push_back(json::array({review}));
+        const json choice{{"provider", "openai"}, {"model", "gpt-5.4"}, {"reasoning", "high"}, {"contextLimit", 65536}};
+        flow["stages"][0][0]["selection"] = choice;
+        co_await client.send({{"type", "flow.save"}, {"flow", flow}});
+        flow["id"] = (co_await discussionEvent(client, "flow.state")).at("flowId");
+        co_await client.send({{"type", "flow.submit"}, {"flowId", flow.at("id")}, {"request", "Build and review"}});
+        const auto submitted = co_await discussionEvent(client, "flow.state");
+        const auto buildId = submitted.at("state").at("runs").at(0).at("sessionId");
+        EXPECT_EQ(submitted.at("info").at("model"), "A");
+        EXPECT_EQ(preferences->selection(), task);
+
+        co_await client.send({{"type", "model.select"}, {"provider", "openrouter"}, {"model", "C"}});
+        co_await discussionEvent(client, "model.selected");
+        flow["stages"][0][0].erase("selection");
+        flow["stages"][1][0]["selection"] = choice;
+        co_await client.send({{"type", "flow.save"}, {"flow", flow}});
+        co_await discussionEvent(client, "flow.state");
+        co_await client.send({{"type", "session.attach"}, {"sessionId", buildId}});
+        const auto live = co_await discussionEvent(client, "session.attached");
+        EXPECT_EQ(live.at("info").at("model"), "gpt-5.4");
+        EXPECT_EQ(live.at("info").at("reasoning"), "high");
+        release.set_value();
+        co_await discussionEvent(client, "execution.completed");
+        json runs;
+        for (;;) {
+            co_await client.send({{"type", "flow.list"}});
+            runs = (co_await discussionEvent(client, "flow.state")).at("state").at("runs");
+            if (runs.back().at("status") != "running") break;
+            co_await discussionEvent(client, "sessions.changed");
+        }
+        EXPECT_EQ(runs.size(), 2u);
+        EXPECT_EQ(runs.at(1).at("flowVersion"), 1);
+        EXPECT_EQ(runs.at(1).at("status"), "success");
+        for (const auto& id : {original, runs.at(1).at("sessionId"), buildId}) {
+            co_await client.send({{"type", "session.attach"}, {"sessionId", id}});
+            const auto info = (co_await discussionEvent(client, "session.attached")).at("info");
+            EXPECT_EQ(info.at("model"), id == original ? "C" : id == buildId ? "gpt-5.4" : "A");
+            EXPECT_EQ(info.at("reasoning"), id == buildId ? "high" : "medium");
+            if (id != original) EXPECT_EQ(info.at("context_limit"), id == buildId ? 65536 : 131072);
+        }
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(6), std::chrono::milliseconds(1000), preferences);
+    EXPECT_EQ(preferences->selection(), (ProviderSelection{"openrouter", "C", "medium"}));
+    EXPECT_EQ(provider->inputs.size(), 3u);
+}
+
+TEST_F(SessionTest, UnavailableFlowModelFailsTheJobWithoutFallingBackToTheTask) {
+    auto preferences = std::make_shared<ProviderConnections>(std::make_shared<AuthStore>(directory / "auth.json"), directory / "config.json");
+    const auto id = preferences->addCustom("Local", "http://localhost:1234/v1", "", CustomProviderApiType::RESPONSES, {{"A"}});
+    preferences->select({id, "A", "medium"});
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}, {"kind", "web"}});
+        co_await discussionEvent(client, "integration.configured");
+        auto flow = buildFlow("Build");
+        flow["stages"][0][0]["selection"] = {{"provider", id}, {"model", "missing"}};
+        co_await client.send({{"type", "flow.save"}, {"flow", flow}});
+        const auto saved = co_await discussionEvent(client, "flow.state");
+        co_await client.send({{"type", "flow.submit"}, {"flowId", saved.at("flowId")}, {"request", "Build"}});
+        auto run = (co_await discussionEvent(client, "flow.state")).at("state").at("runs").at(0);
+        while (run.at("status") == "running") {
+            co_await discussionEvent(client, "sessions.changed");
+            co_await client.send({{"type", "flow.list"}});
+            run = (co_await discussionEvent(client, "flow.state")).at("state").at("runs").at(0);
+        }
+        EXPECT_EQ(run.at("status"), "error");
+        EXPECT_EQ(run.at("output"), "Model is unavailable: missing");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), preferences);
+    EXPECT_TRUE(provider->inputs.empty());
+    EXPECT_EQ(preferences->selection().model, "A");
+}
+
 json timedBuildFlow() {
     auto definition = buildFlow("Check the build");
     definition["graph"] = true;

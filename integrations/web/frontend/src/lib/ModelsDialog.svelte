@@ -4,12 +4,13 @@
   import Button from './Button.svelte';
   import RefreshModels from './RefreshModels.svelte';
   import type { DaemonConnection, Payload } from './daemon';
-  let { connection, info, onclose, initialModel, editContext = false }: {
+  let { connection, info, onclose, initialModel, editContext = false, ondraft }: {
     connection: DaemonConnection; info: Payload; onclose: (saved: boolean) => void; initialModel?: Payload; editContext?: boolean;
+    ondraft?: (provider: string, model: string, contextLimit?: number) => void;
   } = $props();
   const contextOnly = $derived(editContext || !!initialModel);
   let models = $state<Payload[]>([]), query = $state(''), error = $state(''), loading = $state(false), saving = $state(false);
-  let selected = $state<Payload | null>(null), budget = $state<number | undefined>();
+  let selected = $state<Payload | null>(null), budget = $state<number | null>();
   let disposed = false;
   let search = $state<HTMLInputElement>()!, field = $state<HTMLInputElement>(), catalog = $state<HTMLDivElement>()!;
   let catalogError = $state('');
@@ -82,11 +83,13 @@
   }
   async function save() {
     if (!selected || saving) return;
-    if (budget !== undefined && (!Number.isSafeInteger(budget) || budget < 32768 || (selected.max_context != null && budget > selected.max_context))) {
+    if (budget != null && (!Number.isSafeInteger(budget) || budget < 32768 || (selected.max_context != null && budget > selected.max_context))) {
       error = 'Context limit must be a whole number, at least 32,768 and no greater than the advertised maximum.'; return;
     }
+    const { provider, model } = selected;
+    if (ondraft) { ondraft(provider, model, budget ?? undefined); onclose(true); return; }
     saving = true; error = '';
-    try { await connection.request('model.select', { provider: selected.provider, model: selected.model, ...(budget === undefined ? {} : { context_limit: budget }) }); onclose(true); }
+    try { await connection.request('model.select', { provider, model, ...(budget == null ? {} : { context_limit: budget }) }); onclose(true); }
     catch (failure) { error = String(failure); }
     finally { saving = false; }
   }
