@@ -56,6 +56,12 @@ node or notification settings. Enable **Running** to show it on the flow and
 in the drawer too. Each finished job keeps its green success flag or red
 torn flag for a failure or error, even after its anchor clears.
 
+With `flow_model_selection`, choose a model in **Node settings** for every agent
+linked directly to an **Input**, even if it also has other sources. Choose one
+when upstream providers or models differ, too. Otherwise **Same as input node**
+follows the upstream model unless you override it. Reasoning still defaults to
+**Inherit from task**. Editing an agent does not change chat or global defaults.
+
 Under **Notify me**, **Running** shows activity only. **Success** and **Failure**
 mark unread jobs with a yellow anchor and notify Android phones with notifications
 enabled. **Failure** includes execution errors. The agent, flow list and **Flows**
