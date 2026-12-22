@@ -2,11 +2,37 @@
 #include <agent-runtime/conversation/messages/flow_result.hpp>
 #include <agent-runtime/conversation/messages/message_json.hpp>
 #include <agent-runtime/common/path_resolution.hpp>
+#include <agent-runtime/tools/fs/hashline.hpp>
 #include <algorithm>
 #include <stdexcept>
 #include <sstream>
 
 namespace {
+bool nativeEdit(const std::string& tool, const nlohmann::json& arguments) {
+    return tool == "edit" && (arguments.contains("edits") || arguments.contains("filePaths"));
+}
+
+void projectEditActions(nlohmann::json& metadata) {
+    for (const auto* key : {"approved_action", "refused_action"}) {
+        auto action = metadata.find(key);
+        if (action != metadata.end() && action->contains("tool") && action->at("tool").is_string())
+            SessionHistoryView::projectEditArguments(action->at("tool"), *action);
+    }
+}
+
+void projectResult(nlohmann::json& result) {
+    auto& metadata = result.at("metadata");
+    projectEditActions(metadata);
+    if (const auto display = metadata.find("displayOutput"); display != metadata.end() && display->is_string()) {
+        result["output"] = std::move(*display);
+        metadata.erase(display);
+    } else if (metadata.contains("version") && metadata.contains("display") && result.contains("output") && result.at("output").is_string()) {
+        // Text reads keep absolute numbering even on clients using the plain output.
+        auto& text = result.at("output").get_ref<std::string&>();
+        if (text.starts_with('[')) text.erase(0, text.find('\n') + 1);
+    }
+}
+
 nlohmann::json textMessage(const Message& message) {
     if (message.turnOutcome) return nlohmann::json(message);
     nlohmann::json result{{"id", message.id}, {"role", message.role == MessageRole::USER ? "user" : "assistant"},
@@ -186,13 +212,17 @@ SessionHistoryView::Page SessionHistoryView::page(const std::string& direction, 
 nlohmann::json SessionHistoryView::fileArguments(const std::string& tool, const nlohmann::json& arguments) {
     auto result = nlohmann::json::object();
     if (!arguments.is_object()) return result;
+    if (nativeEdit(tool, arguments)) return fs_tools::editFileArguments(arguments);
+    // The presence of ranges makes a read expandable. The full selection and
+    // all displayed sections belong to the on-demand detail only.
+    if (tool == "read" && arguments.contains("ranges")) result["ranges"] = nlohmann::json::array();
     if ((tool == "grep" || tool == "glob") && arguments.contains("pattern") && arguments.at("pattern").is_string())
         result["pattern"] = arguments.at("pattern");
     if ((tool == "bash" || tool == "wait" || tool == "bash_prompt") && arguments.contains("mainCommand") && arguments.at("mainCommand").is_string())
         result["mainCommand"] = arguments.at("mainCommand");
     if (tool == "wait" && arguments.contains("status") && arguments.at("status").is_string())
         result["status"] = arguments.at("status");
-    if ((tool == "write" || tool == "edit") && arguments.contains("filePath") && arguments.at("filePath").is_string())
+    if ((tool == "read" || tool == "write" || tool == "edit") && arguments.contains("filePath") && arguments.at("filePath").is_string())
         result["filePath"] = arguments.at("filePath");
     if (tool != "apply_patch") return result;
     auto paths = nlohmann::json::array();
@@ -211,6 +241,35 @@ nlohmann::json SessionHistoryView::fileArguments(const std::string& tool, const 
     }
     if (!paths.empty()) result["filePaths"] = std::move(paths);
     return result;
+}
+
+void SessionHistoryView::projectEditArguments(const std::string& tool, nlohmann::json& record) {
+    auto arguments = record.find("arguments");
+    if (arguments == record.end() || !nativeEdit(tool, *arguments)) return;
+    auto projection = fs_tools::editFileArguments(*arguments);
+    if (arguments->contains("explanation") && arguments->at("explanation").is_string())
+        projection["explanation"] = arguments->at("explanation");
+    *arguments = std::move(projection);
+}
+
+void SessionHistoryView::projectEditMessage(nlohmann::json& message) {
+    for (auto& part : message.at("content")) {
+        if (part.at("type") == "tool_call") projectEditArguments(part.at("toolName"), part);
+        else if (part.at("type") == "tool_result") projectResult(part);
+    }
+}
+
+void SessionHistoryView::projectEditStep(nlohmann::json& step) {
+    const auto project = [](nlohmann::json& messages) {
+        for (auto& message : messages) projectEditMessage(message);
+    };
+    for (auto& part : step.at("substeps")) project(part.at("activity"));
+    project(step.at("whole").at("activity"));
+    project(step.at("validation").at("activity"));
+    if (step.contains("construction_history")) for (auto& prior : step.at("construction_history")) {
+        for (auto& part : prior.at("substeps")) project(part.at("activity"));
+        project(prior.at("validation_activity"));
+    }
 }
 
 nlohmann::json SessionHistoryView::fileMetadata(const nlohmann::json& metadata) {
@@ -329,10 +388,9 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
         if (const auto script = skillScript(call->toolName, call->arguments))
             item.update({{"skill_script", script->name}, {"skill_script_path", script->path}});
         read = call->toolName == "read";
-        if (detail) item["arguments"] = call->arguments;
+        if (detail && !nativeEdit(call->toolName, call->arguments)) item["arguments"] = call->arguments;
         else item["arguments"].update(fileArguments(call->toolName, call->arguments));
-        if (!detail && read && call->arguments.contains("filePath")) item["arguments"]["filePath"] = call->arguments["filePath"];
-        else if (!detail && call->toolName == "skill") {
+        if (!detail && call->toolName == "skill") {
             if (call->arguments.contains("name")) item["arguments"]["name"] = call->arguments["name"];
         }
     }
@@ -347,8 +405,13 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
         result = &std::get<ToolResultContent>(resultMessage->content.at(ref.part));
     }
     if (!result) return item;
+    auto metadata = nlohmann::json::object();
+    if (detail) {
+        metadata = result->metadata;
+        projectEditActions(metadata);
+    }
     if (result->metadata.contains("approved_action")) {
-        const auto& replay = result->metadata.at("approved_action");
+        const auto& replay = (detail ? metadata : result->metadata).at("approved_action");
         auto arguments = replay.value("arguments", nlohmann::json::object());
         item["toolName"] = replay.at("tool");
         if (const auto script = skillScript(replay.at("tool"), arguments))
@@ -357,9 +420,7 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
         else item["arguments"].update(fileArguments(replay.at("tool"), arguments));
     }
     item["callId"] = result->callId;
-    auto metadata = nlohmann::json::object();
-    if (detail) metadata = result->metadata;
-    else {
+    if (!detail) {
         metadata.update(fileMetadata(result->metadata));
         if (const auto image = desktopImage(resultMessage ? *resultMessage : sourceMessage, *result)) metadata["desktop_image"] = *image;
         for (const auto* key : {"exit", "timedOut", "background_job", "cancelled", "started", "refused_message_id", "mcp_server", "mcp_tool"})
@@ -378,6 +439,7 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
     item["result"] = {{"isError", result->isError}, {"metadata", std::move(metadata)}};
     if (detail || (read && result->isError)) item["result"]["output"] = result->output;
     if (detail) {
+        projectResult(item["result"]);
         item["result"]["attachments"] = nlohmann::json::array();
         for (const auto& attachment : result->attachments)
             item["result"]["attachments"].push_back({{"mime", attachment.mime}, {"url", attachment.url}});

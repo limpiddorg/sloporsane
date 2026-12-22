@@ -224,7 +224,8 @@ TEST_F(BtwTest, IdleBranchInheritsContextWithoutClaimingPrincipalExecution) {
 TEST_F(BtwTest, AgentExposesOnlyReadToolsAndRefusesWritesAndCommandsAtRuntime) {
     std::ofstream(directory / "readable.txt") << "Workspace contents";
     BtwConversation branch;
-    branch.snapshot = {{"principal", MessageRole::USER, {TextContent{"Original task"}}}};
+    branch.snapshot = {{"system", MessageRole::SYSTEM, {TextContent{"Prefer edit or apply_patch."}}},
+        {"principal", MessageRole::USER, {TextContent{"Original task"}}}};
     branch.messages = {{"question", MessageRole::USER, {TextContent{"Explain"}}}};
     auto provider = std::make_unique<BtwProvider>();
     auto* fake = provider.get();
@@ -232,6 +233,7 @@ TEST_F(BtwTest, AgentExposesOnlyReadToolsAndRefusesWritesAndCommandsAtRuntime) {
         {"read", {{"filePath", (directory / "readable.txt").string()}}},
         {"bash", {{"command", "touch forbidden"}}},
         {"write", {{"filePath", (directory / "forbidden").string()}, {"content", "bad"}}},
+        {"edit", {{"edits", "[forbidden]\nADD\n+bad"}}},
         {"apply_patch", {{"patchText", "*** Begin Patch\n*** Add File: forbidden\n+bad\n*** End Patch"}}}}) {
         fake->calls.push_back({{"type", "function_call"}, {"id", name}, {"call_id", name}, {"name", name}, {"arguments", args.dump()}});
     }
@@ -245,6 +247,8 @@ TEST_F(BtwTest, AgentExposesOnlyReadToolsAndRefusesWritesAndCommandsAtRuntime) {
     EXPECT_EQ(fake->effort, "high");
     ASSERT_EQ(fake->inputs.size(), 2);
     EXPECT_NE(fake->inputs[0].dump().find("Original task"), std::string::npos);
+    EXPECT_EQ(fake->inputs[0].dump().find("apply_patch"), std::string::npos);
+    EXPECT_EQ(std::get<TextContent>(branch.snapshot.front().content.front()).text, "Prefer edit or apply_patch.");
     EXPECT_NE(fake->inputs[0].dump().find("frozen snapshot"), std::string::npos);
     EXPECT_NE(fake->inputs[1].dump().find("Workspace contents"), std::string::npos);
     EXPECT_NE(fake->inputs[1].dump().find("This tool is not allowed"), std::string::npos);

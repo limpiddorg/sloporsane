@@ -1,4 +1,4 @@
-"""Side-by-side views of the actual unified diffs returned by apply_patch."""
+"""Side-by-side views of the recorded unified diffs from file tools."""
 
 import re
 from itertools import zip_longest
@@ -11,6 +11,7 @@ from textual.widgets import Static
 
 from .config import ALGAE_MD, DEPTH_MD, MUTED_COLOR, SLOP_COLOR
 from .code_colors import highlighted_lines, ADDED_BACKGROUND, REMOVED_BACKGROUND
+from .tool_file_paths import file_operation, file_path
 from .workspace_path import WorkspacePath
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -110,12 +111,16 @@ def diff_table(patch, path="file.txt"):
 def patch_widgets(metadata):
     widgets = []
     for file in metadata.get("files", []):
-        path = file.get("relativePath") or file.get("filePath", "Unknown file")
-        title = Text(path, style=f"bold {DEPTH_MD}")
+        path = file_path(file) or "Unknown file"
+        operation = file.get("type")
+        label = file_operation(file) if operation == "move" and file.get("movePath") else path
+        title = Text(label, style=f"bold {DEPTH_MD}")
         widgets.append(WorkspacePath(title))
         patch = file.get("patch", "")
         if diff_rows(patch):
             widgets.append(Static(diff_table(patch, path), classes="tool-patch-diff"))
+        elif operation in ("add", "delete"):
+            widgets.append(Static(Text("File added" if operation == "add" else "File deleted", style="dim")))
         else:
             widgets.append(Static(Text(patch or "No textual changes", style="dim")))
     return widgets

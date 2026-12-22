@@ -34,6 +34,32 @@ export function toolName(tool: string, metadata: Payload = {}) {
     `mcp • ${metadata.mcp_server} • ${metadata.mcp_tool}` : tool.startsWith('mcp_') ? 'mcp' : tool;
 }
 
+export interface ChangeFile {
+  filePath: string;
+  relativePath?: string;
+  movePath?: string;
+  type?: string;
+  patch?: string;
+}
+
+export function projectedEdit(tool: string, args: Payload) {
+  return tool === 'edit' && ('edits' in args || !('oldString' in args));
+}
+
+// Only the daemon interprets edits. A file drawer shares the call's status,
+// approval target and lazy detail index with the other files in the batch.
+export function changeFiles(tool: string, args: Payload = {}, metadata: Payload = {}): ChangeFile[] {
+  if (tool !== 'edit' && tool !== 'apply_patch') return [];
+  for (const files of [metadata.files, args.files]) {
+    if (Array.isArray(files) && files.length) return files;
+  }
+  return Array.isArray(args.filePaths) ? args.filePaths.map(filePath => ({ filePath })) : [];
+}
+
+export function changePath(file: ChangeFile) {
+  return file.relativePath || file.movePath || file.filePath;
+}
+
 export function toolStatus(tool: string, result?: Payload) {
   const metadata = result?.metadata ?? {};
   const shell = shellTools.includes(tool);

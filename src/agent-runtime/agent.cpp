@@ -3,8 +3,8 @@
 #include "tools/common/bash.hpp"
 #include "tools/common/rerun_approved_action.hpp"
 #include "tools/fs/edit.hpp"
+#include "tools/fs/batch_mutation.hpp"
 #include "tools/fs/write.hpp"
-#include "tools/fs/apply_patch.hpp"
 #include "tools/fs/read.hpp"
 #include "tools/fs/glob.hpp"
 #include "tools/fs/grep.hpp"
@@ -462,7 +462,7 @@ void Agent::setApprovedActionResolver(std::function<ApprovedToolAction(const std
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Cannot replace approval resolver while running");
     if (!resolver) throw std::invalid_argument("Approval resolver must not be empty");
-    if (!toolContext.approvedAction) tools.add(std::make_unique<RerunApprovedActionTool>(tools));
+    if (!toolContext.approvedAction) tools.add(std::make_unique<RerunApprovedActionTool>(tools, implementationExecution));
     toolContext.approvedAction = std::move(resolver);
 }
 
@@ -504,13 +504,20 @@ void Agent::setBashPromptAvailable(bool enabled) {
     if (enabled && toolContext.askBashPrompt) tools.add(std::make_unique<BashPromptTool>());
 }
 
+void Agent::setFileEditingAvailable(bool enabled) {
+    std::lock_guard lock(mutex);
+    if (running) throw std::logic_error("Cannot change editing tools while running");
+    fileEditingAvailable = enabled;
+}
+
 void Agent::setImplementationExecution(bool enabled, std::function<nlohmann::json()> inspect, ImplementationProgressHandler progress) {
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Cannot change execution tools while running");
-    for (const auto& definition : tools.getDefinitions()) {
-        if (definition.id == "edit") { tools.remove("edit"); tools.add(std::make_unique<EditTool>(enabled)); }
-        if (definition.id == "write") { tools.remove("write"); tools.add(std::make_unique<WriteTool>(enabled)); }
-        if (definition.id == "apply_patch") { tools.remove("apply_patch"); tools.add(std::make_unique<ApplyPatchTool>(enabled)); }
+    if (tools.isBuiltin("edit")) { tools.remove("edit"); tools.add(std::make_unique<EditTool>(enabled)); }
+    if (tools.isBuiltin("write")) { tools.remove("write"); tools.add(std::make_unique<WriteTool>(enabled)); }
+    if (tools.isBuiltin("rerun_approved_action")) {
+        tools.remove("rerun_approved_action");
+        tools.add(std::make_unique<RerunApprovedActionTool>(tools, enabled));
     }
     tools.remove("inspect_implementation_changes");
     tools.remove("complete_implementation_step");
@@ -805,7 +812,12 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         tools.replaceDynamic(std::move(replacement));
                     }
                     // Freeze definitions through retries, compaction and this response's tools.
-                    const auto definitions = tools.getDefinitions();
+                    auto definitions = tools.getDefinitions();
+                    // This is the advertised catalogue, not an authorization. A
+                    // fabricated call or approved replay still goes through preflight.
+                    if (!fileEditingAvailable) std::erase_if(definitions, [](const auto& tool) {
+                        return tool.id == "edit" || tool.id == "write";
+                    });
                     bool changed;
                     {
                         std::lock_guard settingsLock(mutex);
@@ -960,6 +972,10 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                         throw Cancelled();
                                     }
                                     if (answer.decision == PermissionDecision::AI_REFUSED) {
+                                        // Keep the proposed diff available to the human without
+                                        // treating it as an applied change or part of the grant.
+                                        if (call.toolName == "edit" && request.permission == "edit" && request.metadata.contains("files"))
+                                            result.metadata["proposedFiles"] = request.metadata.at("files");
                                         result.metadata["refused_action"] = {{"tool", call.toolName}, {"arguments", call.arguments},
                                             {"working_directory", context.directory.string()},
                                             {"workspace", context.permissionRoot.value_or(context.worktree).string()}};
@@ -992,9 +1008,10 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             result.output = error.what();
                             result.isError = true;
                             if (cancellationRequested) {
-                                result.output = started
-                                    ? "Tool interrupted. Its effects may be partial; inspect the current state before retrying."
-                                    : "Tool was not executed because the run was cancelled.";
+                                if (!dynamic_cast<const fs_tools::IncompleteMutation*>(&error))
+                                    result.output = started
+                                        ? "Tool interrupted. Its effects may be partial; inspect the current state before retrying."
+                                        : "Tool was not executed because the run was cancelled.";
                                 result.metadata = {{"cancelled", true}, {"started", started}};
                             }
                         }

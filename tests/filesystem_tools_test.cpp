@@ -5,6 +5,9 @@
 #include <agent-runtime/tools/fs/grep.hpp>
 #include <agent-runtime/tools/fs/write.hpp>
 #include <agent-runtime/tools/fs/edit.hpp>
+#include <agent-runtime/tools/fs/legacy_edit.hpp>
+#include <agent-runtime/tools/fs/version.hpp>
+#include <agent-runtime/tools/fs/read.hpp>
 #include <agent-runtime/tools/fs/apply_patch.hpp>
 
 #include <gtest/gtest.h>
@@ -16,6 +19,10 @@
 namespace {
 namespace fs = std::filesystem;
 using nlohmann::json;
+
+std::string header(std::string path, std::string_view bytes) {
+    return "[" + path + "#" + fs_tools::contentVersion(bytes) + "]\n";
+}
 
 struct Environment {
     std::string name;
@@ -74,7 +81,7 @@ TEST_F(FilesystemToolsTest, ExplainedEditingToolsRequireTextBeforePermissionsAnd
         explanations.push_back(explanation); action();
     };
     write.execute({{"filePath", "file"}, {"content", "first\n"}, {"explanation", "Create the model"}}, context);
-    edit.execute({{"filePath", "file"}, {"oldString", "first"}, {"newString", "second"}, {"explanation", "Complete corrected model"}}, context);
+    edit.execute({{"edits", header("file", "first\n") + "PUT 1\n+second"}, {"explanation", "Complete corrected model"}}, context);
     patch.execute({{"patchText", "*** Begin Patch\n*** Update File: file\n@@\n-second\n+third\n*** End Patch"},
         {"explanation", "Complete final model"}}, context);
     EXPECT_EQ(explanations, (std::vector<std::string>{"Create the model", "Complete corrected model", "Complete final model"}));
@@ -82,9 +89,9 @@ TEST_F(FilesystemToolsTest, ExplainedEditingToolsRequireTextBeforePermissionsAnd
     EXPECT_FALSE(WriteTool{}.getDefinition().parameters["properties"].contains("explanation"));
 }
 
-TEST_F(FilesystemToolsTest, EditRejectsAmbiguityAndSupportsReplaceAll) {
+TEST_F(FilesystemToolsTest, LegacyEditRejectsAmbiguityAndSupportsReplaceAll) {
     put("file", "hello\nhello\n");
-    EditTool tool;
+    LegacyEditTool tool;
     json args{{"filePath", "file"}, {"oldString", "hello"}, {"newString", "bye"}};
     EXPECT_THROW(tool.execute(args, context), std::runtime_error);
     EXPECT_TRUE(permissions.empty());
@@ -101,8 +108,136 @@ TEST_F(FilesystemToolsTest, EditRejectsAmbiguityAndSupportsReplaceAll) {
 
 TEST_F(FilesystemToolsTest, EditKeepsCrLfBomAndHandlesLineWhitespace) {
     put("file", "\xef\xbb\xbf  first\r\n  second\r\n");
-    EditTool{}.execute({{"filePath", "file"}, {"oldString", "first\nsecond"}, {"newString", "changed"}}, context);
+    EditTool{}.execute({{"edits", header("file", get("file")) + "PUT 1:2\n+changed"}}, context);
     EXPECT_EQ(get("file"), "\xef\xbb\xbf" "changed\r\n");
+}
+
+TEST_F(FilesystemToolsTest, GrepAndReadSupplyTheSameVersionAndNeverTagStaleMatches) {
+    const std::string source = "\xef\xbb\xbf" "α needle\r\ntwo\r\nneedle";
+    put("file", source);
+    const auto tag = fs_tools::contentVersion(source);
+    const auto result = GrepTool(rg()).execute({{"pattern", "needle"}}, context);
+    EXPECT_TRUE(result.output.contains("#" + tag + "]")) << result.output;
+    EXPECT_EQ(result.output.find(tag), result.output.rfind(tag));
+    EXPECT_EQ(ReadTool{}.execute({{"filePath", "file"}, {"ranges", {{1, 1}, {3, 3}}}}, context).metadata["version"], tag);
+    put("fake-rg", R"(#!/bin/sh
+echo '{"type":"match","data":{"path":{"text":"file"},"line_number":3,"lines":{"text":"needle"}}}'
+echo '{"type":"match","data":{"path":{"text":"file"},"line_number":1,"lines":{"text":"obsolete needle"}}}'
+)");
+    fs::permissions(context.directory / "fake-rg", fs::perms::owner_all);
+    const auto stale = GrepTool(context.directory / "fake-rg").execute({{"pattern", "needle"}}, context);
+    EXPECT_FALSE(stale.output.contains(tag));
+    EXPECT_TRUE(stale.output.contains("fresh version"));
+}
+
+TEST_F(FilesystemToolsTest, OneBatchUsesOriginalCoordinatesAndReturnsReusableVersions) {
+    const std::string name = "a [file] #.txt";
+    const std::string before = "\xef\xbb\xbf" "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix";
+    put(name, before);
+    fs::permissions(context.directory / name, fs::perms::owner_all);
+    put("remove", "");
+    put("rename", "exact");
+    put("tokens", "abc abc");
+    std::vector<fs::path> affected;
+    context.mutateFiles = [&](const auto& paths, const auto& action, const auto& reason) {
+        EXPECT_EQ(reason, "Update all related files");
+        EXPECT_TRUE(affected.empty());
+        affected = paths;
+        action();
+    };
+    const auto edits = header(name, before) + "CUT 4:5\nAFTER 6\n++literal\nPUT 2:3\n+α\nBEFORE 1\n+\n+[not a header]\n+DELETE\nMOVE dest with spaces\n"
+        "[sub/new]\nADD\n+line\n+\n[empty]\nADD\n" + header("remove", "") + "DELETE\n" +
+        header("rename", "exact") + "MOVE unchanged\n" + header("tokens", "abc abc") + "REPLACE_ALL [\"abc\",\"x\"]";
+    const auto result = EditTool(true).execute({{"edits", edits}, {"explanation", "Update all related files"}}, context);
+    ASSERT_EQ(permissions.size(), 1u);
+    ASSERT_EQ(affected.size(), 8u);
+    EXPECT_EQ(permissions.front().patterns.size(), affected.size());
+    EXPECT_EQ(permissions.front().metadata, result.metadata);
+    ASSERT_EQ(result.metadata["files"].size(), 6u);
+    EXPECT_EQ(result.metadata["files"][0]["type"], "move");
+    EXPECT_EQ(result.metadata["files"][4]["patch"], "");
+    EXPECT_EQ(result.metadata["files"][3]["type"], "delete");
+    EXPECT_FALSE(fs::exists(context.directory / name));
+    EXPECT_FALSE(fs::exists(context.directory / "remove"));
+    const auto dest = get("dest with spaces");
+    EXPECT_EQ(dest, "\xef\xbb\xbf\r\n[not a header]\r\nDELETE\r\none\r\nα\r\nsix\r\n+literal");
+    EXPECT_EQ(fs::status(context.directory / "dest with spaces").permissions(), fs::perms::owner_all);
+    EXPECT_EQ(get("unchanged"), "exact");
+    EXPECT_EQ(get("sub/new"), "line\n\n");
+    EXPECT_EQ(get("tokens"), "x x");
+    EXPECT_TRUE(result.output.contains("Deleted remove"));
+    EXPECT_TRUE(result.output.contains("[dest with spaces#" + fs_tools::contentVersion(dest) + "]"));
+    const auto start = result.output.find("[empty#");
+    ASSERT_NE(start, std::string::npos);
+    const auto tag = result.output.substr(start, result.output.find(']', start) - start + 1);
+    context.mutateFiles = {};
+    EditTool{}.execute({{"edits", tag + "\nBEFORE 1\n+hello"}}, context);
+    EXPECT_EQ(get("empty"), "hello\n");
+}
+
+TEST_F(FilesystemToolsTest, InvalidOrAmbiguousBatchNeverReachesApproval) {
+    put("file", "one\ntwo\n");
+    const auto first = header("file", get("file"));
+    fs::create_hard_link(context.directory / "file", context.directory / "alias");
+    fs::create_symlink(context.directory / "file", context.directory / "link");
+    const std::vector<std::string> bad = {"CUT 0", "PUT 3\n+line", "PUT 1", "PUT 2:1\n+x", "CUT 1:3", "AFTER 3\n+x",
+        "BEFORE 3\n+x", "CUT 1\n+extra", "CUT 1:2\nPUT 2\n+conflict", "AFTER 1\n+x\nBEFORE 2\n+y", "CUT 1\nBAD",
+        "CUT 1\n\nCUT 2", "MOVE alias", "DELETE\nMOVE target", "PUT 1\n+one", "ADD", "REPLACE_ALL [\"\",\"x\"]",
+        "REPLACE_ALL [\"not present\",\"x\"]", "REPLACE_ALL [\"one\",\"x\"]\nCUT 2", "DELETE\n" + header("alias", get("file")) + "DELETE",
+        "DELETE\n" + header("link", get("file")) + "DELETE", "MOVE new\n[./new]\nADD", "DELETE\n[file]\nDELETE"};
+    for (const auto& command : bad) {
+        SCOPED_TRACE(command);
+        EXPECT_THROW(EditTool{}.execute({{"edits", "[added]\nADD\n" + first + command}}, context), std::exception);
+        EXPECT_FALSE(fs::exists(context.directory / "added"));
+    }
+    EXPECT_THROW(EditTool{}.execute({{"filePath", "file"}, {"oldString", "one"}, {"newString", "two"}}, context), std::invalid_argument);
+    EXPECT_EQ(get("file"), "one\ntwo\n");
+    EXPECT_TRUE(permissions.empty());
+}
+
+TEST_F(FilesystemToolsTest, StaleOutsideExcerptOrConcurrentApprovalInvalidatesEntireBatch) {
+    put("file", "one\ntwo");
+    const auto read = ReadTool{}.execute({{"filePath", "file"}, {"limit", 1}}, context);
+    const auto edits = "[new]\nADD\n" + read.output.substr(0, read.output.find('\n')) + "\nPUT 1\n+changed";
+    put("file", "one\nthree");
+    try { EditTool{}.execute({{"edits", edits}}, context); FAIL(); }
+    catch (const std::runtime_error& error) {
+        EXPECT_TRUE(std::string(error.what()).contains(fs_tools::contentVersion("one\ntwo")));
+        EXPECT_TRUE(std::string(error.what()).contains(fs_tools::contentVersion("one\nthree")));
+    }
+    put("file", "one\ntwo");
+    auto other = context;
+    context.ask = [&](const auto&) {
+        EditTool{}.execute({{"edits", header("file", "one\ntwo") + "CUT 2"}}, other);
+    };
+    EXPECT_THROW(EditTool{}.execute({{"edits", edits}}, context), std::runtime_error);
+    EXPECT_EQ(get("file"), "one");
+    EXPECT_FALSE(fs::exists(context.directory / "new"));
+    context.ask = [&](const auto&) { put("destination", "human"); };
+    EXPECT_THROW(EditTool{}.execute({{"edits", "[new]\nADD\n" + header("file", "one") + "MOVE destination"}}, context), std::runtime_error);
+    EXPECT_EQ(get("destination"), "human");
+    EXPECT_EQ(get("file"), "one");
+    EXPECT_FALSE(fs::exists(context.directory / "new"));
+}
+
+TEST_F(FilesystemToolsTest, RechecksBeforePublishingAndRollsBackOnCancellationOrCollision) {
+    put("file", "old");
+    const auto edits = header("file", "old") + "PUT 1\n+new\n[second]\nADD\n+data";
+    for (bool cancel : {true, false}) {
+        bool intervened = false;
+        context.checkCancelled = [&] {
+            if (!intervened && get("file") == "new") {
+                intervened = true;
+                if (cancel) throw std::runtime_error("Cancelled");
+                put("second", "human");
+            }
+        };
+        EXPECT_THROW(EditTool{}.execute({{"edits", edits}}, context), std::runtime_error);
+        EXPECT_TRUE(intervened);
+        EXPECT_EQ(get("file"), "old");
+        if (cancel) EXPECT_FALSE(fs::exists(context.directory / "second"));
+        else EXPECT_EQ(get("second"), "human");
+    }
 }
 
 TEST_F(FilesystemToolsTest, EditingToolsShareTargetedPermissionAndResultDiffs) {
@@ -118,7 +253,7 @@ TEST_F(FilesystemToolsTest, EditingToolsShareTargetedPermissionAndResultDiffs) {
     ApplyPatchTool patch;
     const std::vector<std::pair<const Tool*, json>> operations{
         {&write, {{"filePath", "file"}, {"content", after}}},
-        {&edit, {{"filePath", "file"}, {"oldString", "line 15"}, {"newString", "changed"}}},
+        {&edit, {{"edits", header("file", before) + "PUT 15\n+changed"}}},
         {&patch, {{"patchText", "*** Begin Patch\n*** Update File: file\n@@\n-line 15\n+changed\n*** End Patch"}}},
     };
     context.ask = [&](const ToolPermissionRequest& request) {
@@ -143,7 +278,7 @@ TEST_F(FilesystemToolsTest, PermissionsPreventWritesAndDetectChangesWhileWaiting
     context.ask = [](const auto&) { throw std::runtime_error("Denied"); };
     EXPECT_THROW(WriteTool{}.execute({{"filePath", "new"}, {"content", "x"}}, context), std::runtime_error);
     EXPECT_FALSE(fs::exists(context.directory / "new"));
-    EXPECT_THROW(EditTool{}.execute({{"filePath", "file"}, {"oldString", "original"}, {"newString", "x"}}, context), std::runtime_error);
+    EXPECT_THROW(EditTool{}.execute({{"edits", header("file", "original") + "PUT 1\n+x"}}, context), std::runtime_error);
     EXPECT_EQ(get("file"), "original");
     context.ask = [this](const auto&) { put("file", "human update"); };
     EXPECT_THROW(WriteTool{}.execute({{"filePath", "file"}, {"content", "agent update"}}, context), std::runtime_error);
@@ -156,7 +291,7 @@ TEST_F(FilesystemToolsTest, ApprovalWaitDoesNotHoldTheMutationLockAndConcurrentC
     ApplyPatchTool patch;
     const std::vector<std::pair<const Tool*, json>> operations{
         {&write, {{"filePath", "file"}, {"content", "new\n"}}},
-        {&edit, {{"filePath", "file"}, {"oldString", "old"}, {"newString", "new"}}},
+        {&edit, {{"edits", header("file", "old\n") + "PUT 1\n+new"}}},
         {&patch, {{"patchText", "*** Begin Patch\n*** Update File: file\n@@\n-old\n+new\n*** End Patch"}}},
     };
     for (const auto& [tool, arguments] : operations) {
@@ -224,7 +359,20 @@ TEST_F(FilesystemToolsTest, ExternalAndSymlinkTargetsRequestPermission) {
         if (request.permission == "external_directory") throw std::runtime_error("Outside denied");
     };
     EXPECT_THROW(WriteTool{}.execute({{"filePath", "link"}, {"content", "changed"}}, context), std::runtime_error);
+    EXPECT_THROW(EditTool{}.execute({{"edits", header("link", "x") + "DELETE"}}, context), std::runtime_error);
+    put("inside", "keep");
+    EXPECT_THROW(EditTool{}.execute({{"edits", header("inside", "keep") + "MOVE ../destination"}}, context), std::runtime_error);
+    EXPECT_EQ(get("inside"), "keep");
     EXPECT_EQ(fs_tools::readText(root / "outside"), "x");
+}
+
+TEST_F(FilesystemToolsTest, RejectsBinarySourcesBeforeShowingAnEditPreview) {
+    for (const auto& source : {std::string("hello\0world", 11), std::string("%PDF-1.6"), std::string("bad\xff")}) {
+        put("file", source);
+        EXPECT_THROW(EditTool{}.execute({{"edits", header("file", source) + "DELETE"}}, context), std::runtime_error);
+        EXPECT_TRUE(fs::exists(context.directory / "file"));
+    }
+    EXPECT_TRUE(permissions.empty());
 }
 
 TEST_F(FilesystemToolsTest, GlobAndGrepSearchWithFiltersAndLiteralArguments) {

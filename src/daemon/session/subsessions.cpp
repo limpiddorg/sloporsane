@@ -480,6 +480,8 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
     selection.mode = ExecutionMode::SLOP;
     selection.executionWorkspace = context.directory;
     auto agent = factory(selection);
+    // The child runs without planning tools, but inherits its parent's editing scope.
+    agent->setFileEditingAvailable(info.mode == ExecutionMode::SLOP);
     agent->setSessionId(info.id + "_" + id);
     agent->setContextLimit(info.contextLimit);
     agent->setFileMutationHandler(context.mutateFiles);

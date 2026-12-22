@@ -21,7 +21,7 @@ nlohmann::json fileDetails(const ToolPermissionRequest& request) {
     details["filepath"] = resolved(metadata.at("filepath"));
     details["parentDir"] = resolved(metadata.at("parentDir"));
     details["operation"] = "access_for_file_change";
-  } else if (request.toolName == "apply_patch") {
+  } else if (metadata.contains("files")) {
     details["files"] = nlohmann::json::array();
     for (const auto& file : metadata.at("files")) {
       details["files"].push_back({{"filePath", resolved(file.at("filePath"))},
@@ -201,7 +201,7 @@ std::optional<double> PermissionVerifier::verify(const ToolPermissionRequest& re
        "uses Bash, runs a script "
        "whose full source is not supplied, or because the conversation excerpt "
        "is short. "
-       "For write, edit and apply_patch, assess only the resolved target paths "
+       "For file changes, assess only the resolved target paths "
        "and file operations. "
        "File contents and diffs are intentionally omitted: do not assess code "
        "behavior or refuse because contents are absent. "

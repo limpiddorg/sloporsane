@@ -148,7 +148,12 @@ std::unique_ptr<Agent> makeBtwAgent(const BtwConversation& branch, std::unique_p
         return PermissionAnswer{};
     }, authorizedRoot);
     Conversation conversation(ProviderFormat::OPENAI_RESPONSES);
-    for (const auto& message : branch.snapshot) conversation.append(message);
+    const auto appendContext = [&](const std::vector<Message>& messages) {
+        if (messages.empty()) return;
+        conversation.append(prompts::activeInstructions(messages.front()));
+        for (std::size_t i = 1; i < messages.size(); ++i) conversation.append(messages[i]);
+    };
+    appendContext(branch.snapshot);
     const std::string executionContext = branch.standalone ? "" :
         "Its latest user request was being processed at snapshot time; any unfinished work belongs to the principal agent, not you. ";
     conversation.append(Message{"btw-instructions", MessageRole::SYSTEM, {TextContent{branch.review ?
@@ -160,7 +165,7 @@ std::unique_ptr<Agent> makeBtwAgent(const BtwConversation& branch, std::unique_p
         "Your replies are not injected into the principal conversation. The snapshot will not be refreshed on subsequent BTW turns."}}});
     if (!branch.activeContext.empty()) {
         conversation = Conversation(ProviderFormat::OPENAI_RESPONSES);
-        for (const auto& message : branch.activeContext) conversation.append(message);
+        appendContext(branch.activeContext);
     }
     for (std::size_t i = branch.activeContext.empty() ? branch.reviewSegmentStart : branch.contextMessageCount; i < branch.messages.size(); ++i)
         if (!branch.messages[i].id.starts_with("compaction-status-") && !branch.messages[i].compaction &&

@@ -78,9 +78,13 @@ class LocalProvider:
                 content = 'Navigation fixture is ready.'
         elif 'complete_implementation_step' in tools:
             self.construction += 1
-            if self.construction == 1:
+            if self.large_diff and self.construction == 1:
+                tool('read', {'filePath': 'large-diff.txt', 'limit': 1})
+            elif self.construction == (2 if self.large_diff else 1):
                 if self.large_diff:
-                    tool('edit', {'filePath': 'large-diff.txt', 'oldString': 'Before marker', 'newString': 'After marker',
+                    anchor = re.search(r'\[.*large-diff\.txt#[A-F0-9]{32}\]', messages[-1]['content'])
+                    assert anchor and '1: Before marker' in messages[-1]['content']
+                    tool('edit', {'edits': f'{anchor[0]}\nPUT 1\n+After marker',
                                   'explanation': 'Change one short line next to a large line of historical context.'})
                 else:
                     tool('write', {'filePath': 'feature.txt', 'content': 'Created in an isolated implementation.\n',

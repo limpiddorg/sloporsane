@@ -16,8 +16,8 @@ with Git snapshots still use those records. Old turns without undo records are
 refused, rather than removing messages without restoring files.
 
 Sane Discussion and read-only Implement planning record history without file
-checkpoints. Slop Discussion journals observed file changes from `write`, `edit`,
-and `apply_patch`, including allowed approved replays and partial tool outcomes.
+checkpoints. Slop Discussion journals observed file changes from `write` and
+`edit`, including allowed approved replays and partial tool outcomes.
 It captures only the tools' affected paths before and after each edit. Bash file
 effects are not restored. If Bash or another writer breaks edit continuity or
 changes an expected file state, navigation refuses the conflict without publishing
@@ -34,7 +34,7 @@ operation, its new snapshot is saved before returning the tool result, including
 on failure, timeout and cancellation. Failed captures leave the state unverified.
 
 The runtime has no snapshot implementation: an optional
-`FileMutationHandler` hook wraps `write`, `edit`, and `apply_patch`, after permission
+`FileMutationHandler` hook wraps `write` and `edit`, after permission
 and revalidation, under the existing mutation mutex. In Implement the daemon uses it to save
 before/after file states for ignored files, files outside Git and non-Git workspaces.
 Partial tool failures are recorded with their observed outcome. In Implement, Bash captures
@@ -45,6 +45,21 @@ Bash uses the same owner hook with no explicit paths, after permission checks.
 It does not hold the editing mutex while running. Its process has terminated
 before the current snapshot is captured.
 Approved tool replays use these same tool implementations and hooks.
+
+A Hashline `edit` is one mutation boundary covering every source and destination,
+including both ends of moves. The daemon receives the same explanation for those
+paths during Implement. Validation and approval precede staging. After the wait,
+the runtime rechecks the entire batch under the mutation mutex before opening
+the journal. It stages on the affected filesystems, verifies again and publishes
+with exclusive destination creation or an exchange for updates. Ordinary mode
+bits including executable flags are retained; replacing an inode does not copy
+ACLs or extended attributes or modify other hard links. On failure it attempts
+rollback in reverse order. A conflicting external write can prevent restoration;
+the error identifies the affected paths and retained backups. The journal records
+observed changes, not planned ones. This is not a crash-atomic transaction.
+Previously saved string edits and `apply_patch` actions retain their original
+semantics only for exact, still-authorized replays. Browsing history and turn
+navigation never invoke them. A replay of a versioned edit checks its tag again.
 
 SQLite session schema 6 stores turn boundaries, snapshots, mutation records,
 archived message tails and pending navigation intent in `undo_turns`. Fallback

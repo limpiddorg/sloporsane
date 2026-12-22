@@ -25,7 +25,7 @@ std::string detail(const std::string& name, const Json& args, const std::filesys
         return path.generic_string();
     };
     std::string label;
-    if (name == "read" || name == "write" || name == "edit") {
+    if (name == "read") {
         if (auto file = args.find("filePath"); file != args.end() && file->is_string()) label = relative(*file);
     } else if (name == "skill") {
         if (auto skill = args.find("name"); skill != args.end() && skill->is_string()) label = *skill;
@@ -33,6 +33,7 @@ std::string detail(const std::string& name, const Json& args, const std::filesys
         const auto brief = SessionHistoryView::fileArguments(name, args);
         if (brief.contains("pattern")) label = brief.at("pattern");
         if (brief.contains("mainCommand")) label = brief.at("mainCommand");
+        if (brief.contains("filePath") && !brief.contains("filePaths")) label = relative(brief.at("filePath"));
         if (brief.contains("filePaths")) for (const auto& file : brief.at("filePaths")) {
             if (!label.empty()) label += ", ";
             label += relative(file);

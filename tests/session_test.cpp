@@ -13,6 +13,7 @@
 #include <daemon/transport/await_future.hpp>
 #include <agent-runtime/conversation/messages/message_json.hpp>
 #include <agent-runtime/tools/fs/write.hpp>
+#include <agent-runtime/tools/fs/edit.hpp>
 #include <agent-runtime/tools/fs/read.hpp>
 #include <agent-runtime/tools/common/bash.hpp>
 #include <agent-runtime/core/process.hpp>
@@ -227,6 +228,20 @@ protected:
                 ToolRegistry{}, ToolContext{}, info.reasoning);
         };
     }
+    SessionAgentFactory editorFactory() {
+        return [this](const SessionInfo& selection) {
+            ToolRegistry tools;
+            tools.add(std::make_unique<EditTool>());
+            tools.add(std::make_unique<WriteTool>());
+            return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), selection.model,
+                std::move(tools), ToolContext{directory, directory});
+        };
+    }
+    void expectEditors(bool available) const {
+        for (const auto* name : {"edit", "write"})
+            EXPECT_EQ(std::ranges::count(provider->toolNames, name), available ? 1 : 0);
+        EXPECT_EQ(std::ranges::count(provider->toolNames, "apply_patch"), 0);
+    }
     SessionInfo info() { SessionInfo info; info.workspace = directory; info.title = "Test session"; return info; }
 
     void recoverOneTurn(SessionRegistry& registry) {
@@ -316,6 +331,26 @@ protected:
         run.get();
     }
 };
+
+TEST_F(SessionTest, FlowAndSubsessionEditorCatalogueFollowsTheParentTurnMode) {
+    SessionRegistry registry(directory / "sessions", editorFactory());
+    provider->contextLimit = 100000;
+    for (const auto mode : {ExecutionMode::SANE, ExecutionMode::SLOP}) {
+        auto selection = info();
+        selection.mode = mode;
+        auto flow = registry.create(selection, "Inspect this workspace");
+        std::vector<AgentEventType> events;
+        turn(*flow, "Inspect", events, mode, {}, false, false, ImplementationPhase::PLANNING, {}, "Inspect");
+        expectEditors(mode == ExecutionMode::SLOP);
+        auto parent = editorFactory()(selection);
+        TurnSubsessions work(flow->storageDirectory(), selection, "turn", editorFactory(), {}, {}, *parent);
+        ToolRegistry tools;
+        tools.replaceDynamic(work.tools());
+        tools.get("create_subsession").execute({{"name", "Audit"}, {"message", "Inspect"}}, ToolContext{directory, directory});
+        ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+        expectEditors(mode == ExecutionMode::SLOP);
+    }
+}
 
 TEST_F(SessionTest, SubsessionReportsArePublishedOnlyAfterSuccessfulCompletion) {
     SessionJournal journal(directory);
@@ -619,7 +654,8 @@ TEST_F(SessionTest, SubsessionActivityReadsAreScopedPagedAndExcludeToolPayloads)
         // second is refused, in execution order.
         output.back()["call_id"] = output[1]["call_id"];
         call("grep", {{"pattern", "refreshToken"}});
-        for (int i = 0; i < 48; ++i) call("read", {{"filePath", (directory / std::to_string(i)).string()}});
+        call("edit", {{"edits", "[old#0123456789ABCDEF0123456789ABCDEF]\nMOVE new\n[extra]\nADD\n+secret"}});
+        for (int i = 0; i < 47; ++i) call("read", {{"filePath", (directory / std::to_string(i)).string()}});
         return response;
     };
     const ToolContext context{directory, directory};
@@ -630,7 +666,7 @@ TEST_F(SessionTest, SubsessionActivityReadsAreScopedPagedAndExcludeToolPayloads)
         return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), selection.model, std::move(tools), context);
     };
     auto allow = [](const ToolPermissionRequest& request, const auto&) {
-        if (request.toolName == "apply_patch") throw std::runtime_error("Permission refused");
+        if (request.toolName == "apply_patch" || request.toolName == "edit") throw std::runtime_error("Permission refused");
         return PermissionAnswer{};
     };
     TurnSubsessions work(directory, info(), "turn", create, allow, {}, *parent);
@@ -640,7 +676,7 @@ TEST_F(SessionTest, SubsessionActivityReadsAreScopedPagedAndExcludeToolPayloads)
     const auto reports = work.receive(true, [] {});
     ASSERT_EQ(reports.size(), 1u);
     EXPECT_EQ(work.summary().at("messages"), 2);
-    const std::string report = "Looking\n\n[activity_id: activity_1] 1 bash, 1 apply_patch, 1 grep, 48 reads\nChecked";
+    const std::string report = "Looking\n\n[activity_id: activity_1] 1 bash, 1 apply_patch, 1 grep, 1 edit, 47 reads\nChecked";
     EXPECT_TRUE(std::get<TextContent>(reports[0].content[0]).text.ends_with(report));
     EXPECT_EQ(tools.get("read_subsession").execute({{"id", "sub_1"}, {"last_messages", 1}}, context).output,
         "Assistant:\n" + report);
@@ -648,14 +684,15 @@ TEST_F(SessionTest, SubsessionActivityReadsAreScopedPagedAndExcludeToolPayloads)
     json args{{"id", "sub_1"}, {"activity_id", "activity_1"}};
     const auto& read = tools.get("read_activity");
     auto first = read.execute(args, context).output;
-    EXPECT_TRUE(first.starts_with("bash printf [failed]\napply_patch a.cpp, b.cpp [refused]\ngrep refreshToken [failed]\nread 0 [failed]\n")) << first;
-    EXPECT_TRUE(first.ends_with("read 46 [failed]\n[more calls: offset 50]"));
+    EXPECT_TRUE(first.starts_with("bash printf [failed]\napply_patch a.cpp, b.cpp [refused]\ngrep refreshToken [failed]\n"
+        "edit new, extra [refused]\nread 0 [failed]\n")) << first;
+    EXPECT_TRUE(first.ends_with("read 45 [failed]\n[more calls: offset 50]"));
     EXPECT_EQ(first.find("private"), std::string::npos);
     EXPECT_EQ(first.find("secret"), std::string::npos);
     args["offset"] = -1;
     EXPECT_THROW(read.execute(args, context), std::invalid_argument);
     args["offset"] = 50;
-    EXPECT_EQ(read.execute(args, context).output, "read 47 [failed]");
+    EXPECT_EQ(read.execute(args, context).output, "read 46 [failed]");
     TurnSubsessions earlier(directory, info(), "before", create, allow, {}, *parent);
     ToolRegistry previous;
     previous.replaceDynamic(earlier.tools());
@@ -1005,6 +1042,44 @@ asio::awaitable<json> discussionEvent(ConnectionSocket& client, std::string type
             event.at("type") == "execution.cancelled" || event.at("type") == "permission.requested")
             throw std::runtime_error("Unexpected event waiting for " + type + ": " + event.dump());
     }
+}
+
+TEST_F(SessionTest, NativeEditDisplayUsesFileTargetsWithoutChangingProviderInput) {
+    const json arguments{{"edits", "[first.txt]\nADD\n+one\n[second.txt]\nADD\n+two"}};
+    const json projected{{"filePaths", {"first.txt", "second.txt"}}, {"files", json::array({
+        {{"filePath", "first.txt"}, {"type", "add"}}, {{"filePath", "second.txt"}, {"type", "add"}}})}};
+    provider->respond = [&](const json&, std::size_t n) {
+        if (n > 1) return reply("done", "Added");
+        auto call = submitImplementation(arguments, n);
+        call["output"][0]["name"] = "edit";
+        return call;
+    };
+    const auto editor = [this](const SessionInfo& info) {
+        ToolRegistry tools;
+        tools.add(std::make_unique<EditTool>());
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(provider), info.model, std::move(tools),
+            ToolContext{info.workspace, info.workspace}, info.reasoning);
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "slop"}});
+        co_await discussionEvent(client, "integration.configured");
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Add files"}});
+        const auto call = co_await discussionEvent(client, "provider.message_arrived");
+        EXPECT_EQ(call.at("messages")[0].at("content")[0].at("arguments"), projected);
+        const auto request = co_await discussionEvent(client, "permission.requested");
+        EXPECT_EQ(request.at("details").at("arguments"), projected);
+        EXPECT_EQ(request.at("details").at("files").size(), 2);
+        co_await client.send({{"type", "permission.reply"}, {"permissionId", request.at("permissionId")}, {"decision", "yes"}});
+        const auto decision = co_await discussionEvent(client, "permission.resolved");
+        EXPECT_EQ(decision.at("details").at("arguments"), projected);
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, {}, editor);
+    ASSERT_EQ(provider->inputs.size(), 2);
+    const auto& input = provider->inputs.back();
+    EXPECT_EQ(input.at(input.size() - 2).at("arguments"), arguments.dump());
+    EXPECT_EQ(fs_tools::readText(directory / "second.txt"), "two\n");
 }
 
 TEST_F(SessionTest, RetractCompletedDiscussionRestoresThePrecedingConversationWithoutRedo) {
@@ -3681,7 +3756,7 @@ TEST_F(SessionTest, OrdinaryPlanningExchangePublishesStructuredImplementationPla
 }
 
 TEST_F(SessionTest, ImplementationPhaseAnnouncementsArePersistedAndResetAfterReview) {
-    SessionRegistry registry(directory / "sessions", factory());
+    SessionRegistry registry(directory / "sessions", editorFactory());
     auto discussion = registry.create(info());
     Message request{"request", MessageRole::USER, {TextContent{"Sane Implementation request"}}};
     request.userMetadata = UserMessageMetadata{"sane", true};
@@ -3692,13 +3767,16 @@ TEST_F(SessionTest, ImplementationPhaseAnnouncementsArePersistedAndResetAfterRev
     const auto id = branch->getInfo().id;
     std::vector<AgentEventType> events;
     turn(*branch, "Build the assigned step", events, ExecutionMode::SANE, {}, false, false, ImplementationPhase::EXECUTION);
+    expectEditors(true);
     EXPECT_NE(provider->inputs.back().dump().find("Current implementation phase: execution"), std::string::npos);
     EXPECT_EQ(branch->getInfo().mode, ExecutionMode::SANE);
     branch.reset();
     branch = registry.load(id);
     turn(*branch, "Explain the selected diff", events, ExecutionMode::SANE, {}, false, false, ImplementationPhase::REVIEW);
+    expectEditors(false);
     EXPECT_NE(provider->inputs.back().dump().find("Current implementation phase: read-only review"), std::string::npos);
     turn(*branch, "Discuss the plan", events);
+    expectEditors(false);
     const auto messages = branch->getMessages();
     std::vector<std::string> announcements;
     for (const auto& message : messages) if (message.id.starts_with("implementation_phase_"))

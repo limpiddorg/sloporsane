@@ -1838,6 +1838,114 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='write • AI 12.5% • Failed · draft.txt', exact=True)).to_be_visible()
         self.assertFalse(any(item['type'] == 'session.activity_detail' for item in self.requests))
 
+    async def test_hashline_files_share_one_live_permission_and_one_lazy_detail_after_reload(self):
+        files = [{'type': 'update', 'filePath': 'a.txt'},
+                 {'type': 'move', 'filePath': 'old.txt', 'movePath': 'new.txt'},
+                 {'type': 'add', 'filePath': 'empty.txt'}]
+        args = {'files': files, 'filePaths': ['a.txt', 'new.txt', 'empty.txt']}
+        call = {'type': 'tool_call', 'toolName': 'edit', 'callId': 'batch', 'arguments': args}
+        await self.emit({'type': 'provider.message_arrived', 'messages': [dict(id='live', role='assistant', content=[call])]})
+        drawer = self.page.locator('.live-activity').first
+        await drawer.get_by_role('button', name='Activity · 1 step').click()
+        titles = drawer.locator('.tool-title')
+        await expect(titles).to_have_text([f'edit · Pending · {path}' for path in args['filePaths']])
+        patch = '--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-previous\n+recorded'
+        metadata = {'files': [dict(files[0], patch=patch), *files[1:]], 'diff': patch}
+        await self.emit(dict(type='permission.requested', tool='edit', permission='edit', permissionId='ask',
+                             callId='batch', always=['*'], details=dict(metadata, arguments=dict(args, edits='PRIVATE INPUT'))))
+        card = self.page.get_by_role('region', name='Permission requested')
+        await expect(card.locator('pre')).to_have_count(1)
+        await expect(card.locator('.added')).to_have_text('+recorded')
+        await expect(card).to_contain_text('Move · old.txt → new.txt')
+        await expect(card).to_contain_text('Add · empty.txt')
+        await expect(card).not_to_contain_text('PRIVATE INPUT')
+        await expect(card.get_by_role('button', name='Technical details')).to_have_count(0)
+        await card.get_by_role('button', name='Allow once').click()
+        self.assertEqual((await self.next_request('permission.reply'))['permissionId'], 'ask')
+        metadata['permissions'] = [{'decision': 'yes'}]
+        result = dict(type='tool_result', callId='batch', isError=False, metadata=metadata, output='MODEL ONLY')
+        await self.emit(dict(type='harness.message_arrived', messages=[dict(id='result', role='tool', content=[result])]))
+        completed = [f'edit • Human • Completed · {path}' for path in args['filePaths']]
+        await expect(titles).to_have_text(completed)
+        await titles.first.click()
+        await expect(drawer.locator('.removed')).to_have_text('-previous')
+        await expect(drawer).not_to_contain_text('MODEL ONLY')
+
+        row = dict(kind='tool', activityIndex=0, toolName='edit', callId='batch', arguments=args,
+                   result=dict(isError=False, metadata=dict(files=files, permissions=metadata['permissions'])))
+        group = dict(id='saved', role='activity', content=[], count=1, kinds=['tools'], activities=[row])
+        self.history_records = [group]
+        await self.page.reload()
+        await drawer.get_by_role('button', name='Activity · 1 step').click()
+        await expect(titles).to_have_text(completed)
+        self.assertFalse(any(item['type'] == 'session.activity_detail' for item in self.requests))
+        await titles.nth(1).click()
+        request = await self.next_request('session.activity_detail')
+        self.assertEqual((request['groupId'], request['activityIndex']), ('saved', 0))
+        await self.send_history(request['requestId'], self.session, [dict(group, activities=[dict(row, result=result)])], purpose='detail')
+        await expect(drawer).to_contain_text('Move · old.txt → new.txt')
+        await expect(drawer.locator('pre')).to_have_count(0)
+        await titles.first.click()
+        await expect(drawer.locator('.added')).to_have_text('+recorded')
+        self.assertEqual(sum(r['type'] == 'session.activity_detail' for r in self.requests), 1)
+        self.assertEqual(sum(r['type'] == 'permission.reply' for r in self.requests), 1)
+
+    async def test_hashline_refusal_approves_the_batch_not_each_file_and_keeps_legacy_diffs(self):
+        args = dict(filePaths=['a.txt', 'b.txt'], edits='PRIVATE INPUT')
+        calls = [dict(type='tool_call', callId='failed', toolName='edit', arguments=args),
+                 dict(type='tool_call', callId='legacy', toolName='edit', arguments=dict(filePath='old', oldString='a', newString='b')),
+                 dict(type='tool_call', callId='patch', toolName='apply_patch', arguments=dict(patchText='historic patch'))]
+        denied = dict(refused_message_id='denied', permissions=[dict(decision='ai_refused', confidence=0.1)],
+                      proposedFiles=[dict(type='update', filePath='a.txt', patch='-old\n+proposed'),
+                                     dict(type='delete', filePath='b.txt')])
+        results = [dict(type='tool_result', callId='failed', isError=True, metadata=denied),
+                   dict(type='tool_result', callId='legacy', metadata=dict(diff='-a\n+b')),
+                   dict(type='tool_result', callId='patch', metadata=dict(files=[dict(type='delete', filePath='gone', patch='-gone')]))]
+        self.history_records = [dict(id='call', role='assistant', content=calls), dict(id='results', role='tool', content=results)]
+        await self.emit(dict(type='provider.message_arrived', messages=self.history_records))
+        drawer = self.page.locator('.live-activity').first
+        await drawer.get_by_role('button', name='Activity · 3 steps').click()
+        await drawer.get_by_role('button', name='edit • Confidence 10%', exact=True).click()
+        refused = drawer.locator('.activity-error')
+        await expect(refused).to_contain_text('a.txt')
+        await expect(refused).to_contain_text('b.txt')
+        await expect(refused.locator('.added')).to_have_text('+proposed')
+        await expect(refused).not_to_contain_text('PRIVATE INPUT')
+        await expect(refused.get_by_role('button', name='Approve')).to_have_count(0)
+        await self.emit(dict(type='execution.completed'))
+        await refused.get_by_role('button', name='Approve').click()
+        request = await self.next_request('permission.manual')
+        self.assertEqual(request['refusedMessageId'], 'denied')
+        self.assertNotIn('arguments', request)
+        await self.emit(dict(type='permission.manual_updated', requestId=request['requestId']))
+        await expect(drawer).to_contain_text('Manually approved')
+        await drawer.get_by_role('button', name='edit • AI 10% • Failed · b.txt').click()
+        await expect(drawer).to_contain_text('Action not executed: refused by AI verification.')
+        await drawer.get_by_role('button', name='edit · Completed · old').click()
+        await drawer.get_by_role('button', name='apply_patch · Completed · gone').click()
+        await expect(drawer.locator('.activity-tool .removed')).to_have_text(['-a', '-gone'])
+
+    async def test_range_read_uses_saved_sections_with_original_line_numbers_only_on_demand(self):
+        normal = dict(kind='tool', toolName='read', arguments=dict(filePath='ordinary.txt'), result=dict(isError=False))
+        ranged = dict(normal, arguments=dict(filePath='part.txt', ranges=[]), activityIndex=1)
+        group = dict(id='history', role='activity', content=[], count=2, kinds=['read'], activities=[normal, ranged])
+        await self.send_history('ranges', self.session, [group])
+        drawer = self.page.locator('.live-activity').first
+        await drawer.get_by_role('button', name='Activity · 2 steps').click()
+        await expect(drawer.locator('.activity-read')).to_have_text('read · ordinary.txt')
+        self.assertFalse(any(r['type'] == 'session.activity_detail' for r in self.requests))
+        await drawer.get_by_role('button', name='read · part.txt').click()
+        request = await self.next_request('session.activity_detail')
+        self.assertEqual(request['activityIndex'], 1)
+        display = dict(type='file', path='part.txt', totalLines=90, text='Not a contiguous page', sections=[
+            dict(lineStart=2, lineEnd=3, text='two\nthree'), dict(lineStart=81, lineEnd=81, text='end')])
+        detail = dict(ranged, result=dict(output='MODEL ONLY', metadata=dict(display=display)))
+        await self.send_history(request['requestId'], self.session, [dict(group, activities=[detail])], purpose='detail')
+        await expect(drawer.locator('.ds-code-line')).to_have_text(['two', 'three', 'end'])
+        for label in ('Lines 2–3 · 90 total', 'Lines 81–81 · 90 total'):
+            await expect(drawer).to_contain_text(label)
+        await expect(drawer).not_to_contain_text('MODEL ONLY')
+
     async def test_objective_launches_displayed_version_with_defaults_and_reopens_existing_branch(self):
         page = self.page
         self.history_records = [dict(id=name, role='assistant', content=[dict(type='text', text=name)])

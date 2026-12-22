@@ -1,4 +1,4 @@
-"""File-only projections of mutation calls, without executing or validating patches."""
+"""File projections for tool titles and previews, independent of the checkout."""
 import re
 
 from rich.text import Text
@@ -8,7 +8,8 @@ from .config import MUTED_COLOR
 from .workspace_path import compact_path
 
 
-FILE_TOOLS = {"apply_patch", "edit", "write"}
+PATCH_TOOLS = {"apply_patch", "edit"}
+FILE_TOOLS = PATCH_TOOLS | {"write", "read"}
 PATCH_HEADER = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$")
 
 
@@ -34,11 +35,15 @@ def append_title_path(text, path, width=None, separator=" • "):
 
 def tool_files(tool, arguments, result=None):
     metadata = (result or {}).get("metadata") or {}
-    if tool == "apply_patch":
+    if tool in PATCH_TOOLS:
         if metadata.get("files"):
             return metadata["files"]
-        if "patchText" not in arguments and isinstance(arguments.get("filePaths"), list):
+        # Hashline targets are projected by the daemon, never inferred from edits.
+        if isinstance(arguments.get("files"), list) and arguments["files"]:
+            return arguments["files"]
+        if isinstance(arguments.get("filePaths"), list) and arguments["filePaths"]:
             return [{"filePath": path} for path in arguments["filePaths"] if isinstance(path, str)]
+    if tool == "apply_patch":
         files = []
         patch = arguments.get("patchText", "")
         if not isinstance(patch, str):
@@ -49,7 +54,7 @@ def tool_files(tool, arguments, result=None):
             elif line.startswith("*** Move to: ") and files:
                 files[-1]["movePath"] = line[13:]
         return files
-    if tool in ("edit", "write"):
+    if tool in FILE_TOOLS:
         path = metadata.get("filepath") or arguments.get("filePath")
         return [{"filePath": path}] if isinstance(path, str) and path else []
     return []
@@ -57,6 +62,14 @@ def tool_files(tool, arguments, result=None):
 
 def file_path(file):
     return file.get("relativePath") or file.get("movePath") or file.get("filePath", "")
+
+
+def file_operation(file):
+    path = file_path(file)
+    if file.get("type") == "move" and file.get("filePath"):
+        return f"Move {file['filePath']} → {path}"
+    operation = file.get("type", "").capitalize()
+    return f"{operation} {path}" if operation else path
 
 
 def file_result(result, index):

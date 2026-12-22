@@ -14,7 +14,8 @@ async function load(name) {
 const { highlightLines, highlightPatch } = await load('syntax');
 const { authorizationUrl } = await load('authorization');
 const { statistics, aggregateModelCalls } = await load('statistics');
-const { activityRows, visibleActivity, activityKinds, toolStatus, permissionSegments } = await load('activity');
+const { activityRows, activityEntries, visibleActivity, activityKinds, toolStatus, permissionSegments,
+  changeFiles, changePath, projectedEdit } = await load('activity');
 const { RecapIdle } = await load('recap-idle');
 
 test('recap requires five continuous idle minutes and never retries a consumed period', () => {
@@ -63,6 +64,28 @@ test('activity distinguishes process exits from failures and missing scores from
   }
   assert.deepEqual(permissionSegments([{ decision: 'ai_refused' }, { decision: 'ai_refused' }, { decision: 'ai_refused', confidence: 0 }, { decision: 'no' }]),
     [{ label: 'AI', tone: 'refused' }, { label: 'AI 0%', tone: 'refused' }, { label: 'Human Refused', tone: 'refused' }]);
+});
+
+test('approved edit replays use daemon projections, including move destinations, without splitting the call', () => {
+  const replay = [{ type: 'tool_call', toolName: 'rerun_approved_action', callId: 'approved', arguments: { id: 'opaque' } }];
+  const args = { filePaths: ['after', 'removed'], files: [
+    { type: 'move', filePath: 'before', movePath: 'after' }, { type: 'delete', filePath: 'removed' }] };
+  const permissions = { approved: [{ decision: 'manually_approved', tool: 'edit', details: { arguments: args } }] };
+  const files = [{ type: 'move', filePath: '/work/before', movePath: '/work/after', relativePath: 'after', patch: '' },
+    { type: 'delete', filePath: '/work/removed', relativePath: 'removed', patch: '-old' }];
+  const result = { metadata: { approved_action: { tool: 'edit', arguments: args }, files } };
+  for (const results of [new Map(), new Map([['approved', result]])]) {
+    const items = activityEntries(replay, results, permissions);
+    assert.equal(items.length, 1);
+    const [item] = items;
+    assert.equal(item.toolName, 'edit');
+    const changes = changeFiles(item.toolName, item.arguments, item.result?.metadata);
+    assert.deepEqual(changes, results.size ? files : args.files);
+    assert.deepEqual(changes.map(changePath), args.filePaths);
+  }
+  assert.deepEqual(changeFiles('edit', { edits: '[invalid]' }), []);
+  assert.equal(projectedEdit('edit', { edits: '[invalid]' }), true);
+  assert.equal(projectedEdit('edit', { filePath: 'old', oldString: '', newString: 'was empty' }), false);
 });
 
 test('Sane activity bundles retain ordered tools/results, count entries and leave source history untouched', () => {

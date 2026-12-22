@@ -70,6 +70,20 @@ def send(stream, kind, **fields):
     stream.write(json.dumps({'type': kind, 'requestId': kind, **fields}).encode() + b'\n')
 
 
+def local_provider(root, stack, handler):
+    server = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), handler))
+    Thread(target=server.serve_forever, kwargs={'poll_interval': .02}, daemon=True).start()
+    stack.callback(server.shutdown)
+    config = root / 'config/sos/config.json'
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({'provider': 'custom-test', 'model': 'mock', 'reasoning': 'none',
+        'custom_providers': {'custom-test': {'name': 'Fixture', 'base_url': f'http://127.0.0.1:{server.server_port}'}}}))
+    config.chmod(0o600)
+    env = dict(os.environ, NO_PROXY='127.0.0.1', **{f'XDG_{key.upper()}_HOME': str(root.resolve() / key)
+               for key in ('config', 'data', 'cache', 'state')})
+    return server, env
+
+
 def free_port():
     with socket.socket() as reservation:
         reservation.bind(('127.0.0.1', 0))
@@ -124,20 +138,11 @@ def main():
         root = Path(directory).absolute().relative_to(Path.cwd())
         workspace = root.resolve() / 'workspace'
         workspace.mkdir()
-        server = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), Provider))
+        server, env = local_provider(root, stack, Provider)
         server.workspace, server.calls = workspace, Queue()
-        Thread(target=server.serve_forever, kwargs={'poll_interval': .02}, daemon=True).start()
-        stack.callback(server.shutdown)
-        config = root / 'config/sos/config.json'
-        config.parent.mkdir(parents=True)
-        config.write_text(json.dumps({'provider': 'custom-test', 'model': 'mock', 'reasoning': 'none',
-            'custom_providers': {'custom-test': {'name': 'Fixture', 'base_url': f'http://127.0.0.1:{server.server_port}'}}}))
-        config.chmod(0o600)
         tokens = root / 'data/sos/daemon-token-digests'
         tokens.parent.mkdir(parents=True)
         tokens.touch(mode=0o600)
-        env = dict(os.environ, NO_PROXY='127.0.0.1', **{f'XDG_{key.upper()}_HOME': str(root.resolve() / key)
-                   for key in ('config', 'data', 'cache', 'state')})
 
         @contextmanager
         def start(epoch='first', port=None):

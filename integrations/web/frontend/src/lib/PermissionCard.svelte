@@ -2,6 +2,8 @@
   import { onDestroy } from 'svelte';
   import Button from './Button.svelte';
   import CodeBlock from './ui/CodeBlock.svelte';
+  import FileChanges from './FileChanges.svelte';
+  import { changeFiles, projectedEdit } from './activity';
   import Disclosure from './ui/Disclosure.svelte';
   import { confirmAction } from './ui/confirmation.svelte';
   import type { Payload } from './daemon';
@@ -11,6 +13,7 @@
   } = $props();
   let details = $derived(permission.details ?? {});
   let args = $derived(permission.arguments ?? details.arguments ?? {});
+  let files = $derived(changeFiles(permission.tool, args, details));
   let directory = $derived(details.working_directory ?? permission.working_directory ?? args.workdir ?? workspace);
   let path = $derived(details.filepath ?? args.filePath ?? '');
   let fileLabel = $derived(directory && path.startsWith(directory + '/') ? path.slice(directory.length + 1) : path);
@@ -32,15 +35,18 @@
 <section class="live-permission permission-card" aria-label="Permission requested">
   <header><h2>{title}</h2><span class="secondary">{permission.tool}</span></header>
   <div class="permission-body">
-    {#if path}<p class="permission-path" title={path}>{fileLabel}</p>{/if}
+    {#if path && (!files.length || !editing)}<p class="permission-path" title={path}>{fileLabel}</p>{/if}
     {#if args.explanation}<p class="permission-explanation">{args.explanation}</p>{/if}
     {#if directory}<p class="secondary permission-directory">Working directory: <span>{directory}</span></p>{/if}
     {#if typeof args.command === 'string'}<CodeBlock code={args.command} label="Command" />{/if}
     {#if permission.permission === 'flow' && typeof args.request === 'string'}
       <CodeBlock code={args.request} label="Flow task" />
     {/if}
-    {#if typeof details.diff === 'string'}<CodeBlock code={details.diff} label="Proposed changes" diff />{/if}
-    <Disclosure title="Technical details"><CodeBlock code={JSON.stringify(permission.arguments ?? permission.details ?? {}, null, 2)} label="Request details" /></Disclosure>
+    {#if files.length}<FileChanges {files} />
+    {:else if typeof details.diff === 'string'}<CodeBlock code={details.diff} label="Proposed changes" diff />{/if}
+    {#if !projectedEdit(permission.tool, args)}
+      <Disclosure title="Technical details"><CodeBlock code={JSON.stringify(permission.arguments ?? permission.details ?? {}, null, 2)} label="Request details" /></Disclosure>
+    {/if}
     {#if scopes.length}<div class="permission-scope">
       <p>{scopeText}</p>
       {#if !allEdits}<ul>{#each scopes as scope}<li><code>{scope}</code></li>{/each}</ul>{/if}

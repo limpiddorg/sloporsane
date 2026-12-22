@@ -437,7 +437,7 @@ Conversation Session::loadConversation(core::CancellationCheck cancelled, std::o
             core::checkCancellation(cancelled);
             byId.emplace(summaries[i].id, i);
         }
-        std::vector<Message> retained{read(0)};
+        std::vector<Message> retained{prompts::activeInstructions(read(0))};
         for (const auto& id : summary.compaction->retainedMessageIds) {
             const auto found = byId.find(id);
             if (found == byId.end()) throw std::runtime_error("Missing retained compaction message");
@@ -448,7 +448,7 @@ Conversation Session::loadConversation(core::CancellationCheck cancelled, std::o
         portable = active.getMessages().size() + (contextBoundary > start ? contextCount(start, contextBoundary) : 0);
     }
     for (auto i = start; i < summaries.size(); ++i)
-        if (!summaries[i].displayOnly()) active.append(read(i));
+        if (!summaries[i].displayOnly()) active.append(i == 0 ? prompts::activeInstructions(read(i)) : read(i));
     core::checkCancellation(cancelled);
     active.rebuildProviderContext(portable);
     return active;
@@ -750,6 +750,7 @@ std::string Session::configureTurnTools(ExecutionMode mode, ImplementationPhase 
     const auto stack = objective ? objective->objectiveStack.value_or("") : "";
     state.discussionAgent->setSanePlanning(saneTurn, objectiveText, stack);
     state.discussionAgent->setImplementationPlanning(implementationTurn);
+    state.discussionAgent->setFileEditingAvailable(constructionTurn || mode == ExecutionMode::SLOP);
     state.discussionAgent->setBashPromptAvailable(state.info.discussionId.empty());
     if (constructionTurn && implementationProgress)
         implementationProgress({{"status", "activate"}}, turnFiles->boundary());

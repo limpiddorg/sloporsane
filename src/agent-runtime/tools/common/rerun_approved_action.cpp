@@ -1,4 +1,6 @@
 #include "rerun_approved_action.hpp"
+#include "../fs/apply_patch.hpp"
+#include "../fs/legacy_edit.hpp"
 #include <stdexcept>
 
 ToolDefinition RerunApprovedActionTool::getDefinition() const {
@@ -24,7 +26,7 @@ ToolResult RerunApprovedActionTool::execute(const nlohmann::json& arguments, con
         // Recheck revocation before every permission boundary, including after file inspection.
         if (context.checkCancelled) context.checkCancelled();
         const auto current = context.approvedAction(id);
-        if (current.tool != action.tool || current.arguments != action.arguments || current.directory != action.directory ||
+        if (current.id != id || current.tool != action.tool || current.arguments != action.arguments || current.directory != action.directory ||
             current.workspace != action.workspace) throw std::runtime_error("Approved action changed");
         auto identified = request;
         identified.toolName = action.tool;
@@ -36,7 +38,15 @@ ToolResult RerunApprovedActionTool::execute(const nlohmann::json& arguments, con
         context.ask(identified);
     };
     replay.ask({"tool", {}, {}, nlohmann::json::object()});
-    auto result = tools.get(action.tool).execute(action.arguments, replay);
+    // Historical formats are never registered. Only a resolved grant in an
+    // editor-enabled agent can select them, with the current phase's rules.
+    ToolResult result;
+    if (tools.isBuiltin("edit") && action.tool == "apply_patch")
+        result = ApplyPatchTool(explained).execute(action.arguments, replay);
+    else if (tools.isBuiltin("edit") && action.tool == "edit" && action.arguments.contains("oldString") && !action.arguments.contains("edits"))
+        result = LegacyEditTool(explained).execute(action.arguments, replay);
+    else
+        result = tools.get(action.tool).execute(action.arguments, replay);
     result.metadata["approved_action"] = {{"id", id}, {"tool", action.tool}, {"arguments", action.arguments}};
     return result;
 }

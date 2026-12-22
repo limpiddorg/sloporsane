@@ -75,6 +75,11 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
                         message = {"content": "Finished in the background"}
                 elif any(item["role"] == "tool" for item in messages):
                     message = {"content": "Finished after reconnect"}
+                elif prompt == "Request a batch edit":
+                    finish, message = "tool_calls", {"tool_calls": [{
+                        "id": "edit-once", "type": "function", "function": {"name": "edit",
+                            "arguments": json.dumps({"edits": "[only-once.txt]\nADD\n+approved once\n[other.txt]\nADD"})}
+                    }]}
                 elif prompt in ("Request a write", "Request another write"):
                     target = test.target if prompt == "Request a write" else test.second_target
                     finish, message = "tool_calls", {"tool_calls": [{
@@ -238,15 +243,16 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("escape")
                 send.assert_any_await({"type": "session.unwatch"})
 
-    async def test_double_ctrl_c_and_resume_update_the_existing_tool_row(self):
+    async def test_double_ctrl_c_and_resume_update_the_existing_batch_edit(self):
         first = SosApp(str(self.socket))
         reconnect = self.enterContext(patch.object(first, "reconnect_remote", wraps=first.reconnect_remote))
         exit_app = self.enterContext(patch.object(first, "exit", wraps=first.exit))
         async with first.run_test(size=(120, 45)):
             await self.until(lambda: first.connected, "remote connection")
             first.set_mode("slop")
-            await self.submit(first, "Request a write")
-            await self.until(lambda: first.permission_card is not None, "write approval")
+            await self.submit(first, "Request a batch edit")
+            await self.until(lambda: first.permission_card is not None, "edit approval")
+            await self.until(lambda: len(first.pending_tools["edit-once"].file_views) == 2, "live edit rows")
             session_id = first.session_id
             permission_id = first.permission_card.permission_id
             # Pilot.press waits for animation between keys, which can exhaust the quit deadline.
@@ -256,6 +262,7 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
 
         reconnect.assert_not_awaited()
         self.assertFalse(self.target.exists())
+        self.assertFalse(self.second_target.exists())
         resumed = SosApp(str(self.socket))
         async with resumed.run_test(size=(120, 45)) as pilot:
             with patch.object(resumed, "handle_event", wraps=resumed.handle_event) as events:
@@ -269,9 +276,12 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
                 attached = next(call.args[0] for call in events.call_args_list if call.args[0]["type"] == "session.attached")
                 self.assertGreater(attached["live"]["elapsed_ms"], 0)
                 self.assertEqual(drawer.toggle.started_at, resumed.request_started_at)
-                tool = resumed.pending_tools["write-once"]
-                self.assertEqual(tool.tool, "write")
+                tool = resumed.pending_tools["edit-once"]
+                self.assertEqual(tool.tool, "edit")
                 self.assertIsNone(tool.result)
+                await self.until(lambda: len(tool.file_views) == 2, "restored edit rows")
+                rows = list(tool.file_views)
+                self.assertEqual([row.display_path() for row in rows], ["only-once.txt", "other.txt"])
 
                 resumed.permission_card.query_one("#permission-yes", Button).press()
                 await self.until(lambda: not resumed.busy, "approved turn completion")
@@ -280,12 +290,19 @@ class RemoteResumeE2ETest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(drawer.toggle.started_at)
                 self.assertFalse(tool.result["isError"])
                 self.assertEqual(tool.result["metadata"]["permissions"][0]["id"], permission_id)
+                self.assertEqual(tool.file_views, rows)
+                drawer.toggle.action_toggle()
+                rows[0].collapsed = False
+                await self.until(lambda: rows[0].rendered, "recorded edit diff")
+                self.assertEqual(len(rows[0].query(".tool-patch-diff")), 1)
+                self.assertTrue(rows[1].collapsed)
                 await self.until(lambda: any("Finished after reconnect" in reply._markdown
                                             for reply in resumed.query(ResponseMarkdown)), "rendered reconnect reply")
                 self.assertIn("Finished after reconnect", resumed.query_one(ResponseMarkdown)._markdown)
-                self.assertEqual(self.target.read_text(), "approved once")
+                self.assertEqual(self.target.read_text(), "approved once\n")
+                self.assertEqual(self.second_target.read_text(), "")
                 results = [part for message in self.journal_messages(session_id) for part in message["content"]
-                           if part["type"] == "tool_result" and part["callId"] == "write-once"]
+                           if part["type"] == "tool_result" and part["callId"] == "edit-once"]
                 self.assertEqual(len(results), 1)
 
     async def test_resume_switches_between_live_turns_without_reconnecting(self):

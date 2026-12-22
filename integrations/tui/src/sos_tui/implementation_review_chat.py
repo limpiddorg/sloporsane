@@ -8,7 +8,7 @@ from textual.widgets import Static
 
 from .chat_collapsible import ChatCollapsible, CompactionDrawer, compaction_record
 from .response_markdown import ResponseMarkdown
-from .tool_view import ReadView, ToolView
+from .tool_view import ReadView, ToolView, compact_read
 from .turn_activity import TurnActivity
 from .user_message import UserMessage
 
@@ -230,7 +230,7 @@ class ImplementationReviewChat(StableScroll):
             activity.add_activity(ChatCollapsible(ResponseMarkdown(part["text"]), title="Reasoning", classes="reasoning",
                                                  collapsed=True, collapsed_symbol="▸", expanded_symbol="▾"), "reasoning")
         elif kind == "tool_call":
-            view = (ReadView(part["callId"], part["arguments"]) if part["toolName"] == "read" else
+            view = (ReadView(part["callId"], part["arguments"]) if compact_read(part) else
                     ToolView(part["callId"], part["toolName"], part["arguments"]))
             tools[part["callId"]] = view
             activity.add_activity(view, "read" if isinstance(view, ReadView) else view.activity_kind)

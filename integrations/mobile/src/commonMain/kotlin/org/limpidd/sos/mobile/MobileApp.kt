@@ -356,6 +356,8 @@ private fun HumanRequests(state: MobileState, controller: MobileController) {
     if (!reviewing) return
     if (permission.isNotEmpty()) {
         val details = permission.obj("details")
+        val arguments = details.obj("arguments").ifEmpty { permission.obj("arguments") }
+        val edit = permission.str("tool") == "edit" && (arguments.isBatchEdit() || "files" in details)
         AlertDialog(onDismissRequest = { reviewing = false }, title = { Text("Allow ${permission.str("tool")}?", color = Sand) },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -363,10 +365,11 @@ private fun HumanRequests(state: MobileState, controller: MobileController) {
                     if (directory.isNotEmpty()) Muted("Working directory: $directory")
                     permission.words("patterns").takeIf { it.isNotEmpty() }?.let { Text(it.joinToString("\n")) }
                     if (details.str("command").isNotEmpty()) CodeBlock(visibleControls(details.str("command")), "Bash")
-                    if (details.str("diff").isNotEmpty()) CodeBlock(details.str("diff"), diff = true)
-                    val other = details.filterKeys { it !in setOf("workdir", "command", "diff") }
+                    if (edit) EditPreview(editFiles(arguments, details))
+                    if ((!edit || details.items("files").isEmpty()) && details.str("diff").isNotEmpty()) CodeBlock(details.str("diff"), diff = true)
+                    val other = details.filterKeys { it !in setOf("workdir", "command", "diff") && (!edit || it !in setOf("files", "arguments")) }
                     for ((key, value) in other) Text("$key: ${renderValue(value)}")
-                    if (permission.obj("arguments").isNotEmpty()) Folding("Exact arguments") { CodeBlock(pretty(permission.obj("arguments")), "JSON") }
+                    if (!edit && permission.obj("arguments").isNotEmpty()) Folding("Exact arguments") { CodeBlock(pretty(permission.obj("arguments")), "JSON") }
                     Muted("Always yes is remembered by this daemon integration, even across a live reconnect. It is not saved in session history.")
                     if (permission.words("always").isNotEmpty()) Muted("Remembered scope: ${permission.words("always").joinToString()}")
                 }

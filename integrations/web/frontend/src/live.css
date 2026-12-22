@@ -258,7 +258,8 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 .activity-read { display: flex; align-items: center; min-height: var(--activity-row-height); padding-inline: var(--space-3); font-size: var(--text-description); color: var(--color-attention); }
 .activity-error > .ds-disclosure-toggle { color: var(--color-refused); }
 .activity-approved > .ds-disclosure-toggle { color: var(--color-success); }
-.live-activity :is(.activity-tool, .activity-skill, .activity-error, .activity-approved) > .ds-disclosure-toggle { font-weight: var(--font-weight-regular); }
+.live-activity :is(.activity-tool, .activity-skill, .activity-error, .activity-approved, .activity-ranges) > .ds-disclosure-toggle { font-weight: var(--font-weight-regular); }
+.activity-ranges > .ds-disclosure-toggle { color: var(--color-attention); }
 .activity-reasoning > .ds-disclosure-toggle { color: var(--color-info); }
 .activity-tool > .ds-disclosure-toggle { color: var(--color-tool); }
 .activity-skill > .ds-disclosure-toggle, .skill-name { color: var(--color-skill); }

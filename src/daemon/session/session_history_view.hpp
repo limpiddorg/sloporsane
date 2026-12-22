@@ -23,6 +23,10 @@ class SessionHistoryView {
   static std::optional<std::string> skillScriptName(const std::string& tool, const nlohmann::json& arguments);
   static nlohmann::json fileArguments(const std::string& tool, const nlohmann::json& arguments);
   static nlohmann::json fileMetadata(const nlohmann::json& metadata);
+  // Only for serialized UI copies. Journal and approval targets keep the native call.
+  static void projectEditArguments(const std::string& tool, nlohmann::json& record);
+  static void projectEditMessage(nlohmann::json& message);
+  static void projectEditStep(nlohmann::json& step);
   static std::optional<std::string> desktopImage(const Message& message, const ToolResultContent& result);
   struct Page {
     std::vector<std::size_t> records;

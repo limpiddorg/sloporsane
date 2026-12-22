@@ -58,6 +58,10 @@ add_test(NAME daemon-session-recovery COMMAND "${Python3_EXECUTABLE}" -B "${CMAK
     $<TARGET_FILE:sosd>)
 set_tests_properties(daemon-session-recovery PROPERTIES TIMEOUT 45)
 
+add_test(NAME daemon-native-edit COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/daemon_edit_test.py"
+    $<TARGET_FILE:sosd>)
+set_tests_properties(daemon-native-edit PROPERTIES TIMEOUT 45)
+
 add_test(NAME daemon-child-descriptors COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/daemon_recovery_test.py"
     $<TARGET_FILE:sosd> --child-descriptors)
 set_tests_properties(daemon-child-descriptors PROPERTIES TIMEOUT 30)

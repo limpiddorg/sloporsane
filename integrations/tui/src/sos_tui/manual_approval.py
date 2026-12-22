@@ -10,6 +10,7 @@ from textual.widgets import Button, Collapsible, Static
 from .chat_collapsible import ChatCollapsible
 from .config import BACKGROUND_COLOR, DEPTH_MD, MUTED_COLOR, SANE_COLOR, SLOP_COLOR, TEXT_COLOR
 from .history_detail import ActivityDetailRequested
+from .patch_diff import patch_widgets
 from .tool_view import format_arguments, tool_display_name, permission_suffix, styled_tool_title
 
 
@@ -68,19 +69,24 @@ class ManualApprovalView(ChatCollapsible):
         self.confidence = next((record.get("confidence") for record in reversed(metadata.get("permissions", []))
                                 if record.get("decision") == "ai_refused"), None)
         self.call_id = item.get("callId", "")
-        self.arguments_view = Static("Loading details…" if lazy else format_arguments(item.get("arguments", {})))
+        self.arguments_view = Static("Loading details…" if lazy else self.approval_arguments(item))
         self.context_view = Static(self.context_text(item))
         self.context_view.display = bool(self.context_text(item))
         self.button: Button | None = None
         self.pending = False
         self.error = Static("" if self.refused_id else "This older refusal has no saved authorization target.", classes="approval-error")
         self.error.display = not self.refused_id
-        super().__init__(self.arguments_view, self.context_view, self.error, title=self.label(),
+        previews = [] if lazy else patch_widgets({"files": metadata["proposedFiles"]}) if metadata.get("proposedFiles") else []
+        super().__init__(self.arguments_view, *previews, self.context_view, self.error, title=self.label(),
                          collapsed=True, collapsed_symbol="▸", expanded_symbol="▾", classes="tool-call")
         self.set_class(self.approved, "approved")
 
     def label(self) -> str:
         return self.display_name + permission_suffix(self.permission_records())
+
+    def approval_arguments(self, item: dict[str, Any]) -> Text:
+        # Show the daemon's edit targets instead of the model's edit language.
+        return format_arguments(item.get("arguments", {}), "edit" if self.tool == "edit" else None)
 
     def permission_records(self) -> list[dict[str, Any]]:
         decision = "manually_approved" if self.approved else "ai_refused"
@@ -144,7 +150,10 @@ class ManualApprovalView(ChatCollapsible):
         if isinstance(metadata.get("mcp_server"), str) and isinstance(metadata.get("mcp_tool"), str):
             self.display_name = tool_display_name(self.tool, metadata["mcp_server"], metadata["mcp_tool"])
             self.title = self.label()
-        self.arguments_view.update(format_arguments(item["arguments"]))
+        self.arguments_view.update(self.approval_arguments(item))
+        if not self.details_loaded and metadata.get("proposedFiles"):
+            await self.query_one(Collapsible.Contents).mount(
+                *patch_widgets({"files": metadata["proposedFiles"]}), before=self.context_view)
         self.context_view.update(self.context_text(item))
         self.context_view.display = bool(self.context_text(item))
         self.details_loaded = True

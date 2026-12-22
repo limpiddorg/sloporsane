@@ -79,6 +79,7 @@ public:
     void setSanePlanning(bool enabled, std::string plan = {}, std::string stack = {});
     void setBashPromptHandler(BashPromptHandler handler);
     void setBashPromptAvailable(bool enabled);
+    void setFileEditingAvailable(bool enabled);
     void setImplementationPlanning(bool enabled);
     using ImplementationProgressHandler = std::function<std::int64_t(const nlohmann::json&)>;
     void setImplementationExecution(bool enabled, std::function<nlohmann::json()> inspect = {},
@@ -123,6 +124,7 @@ private:
     bool sanePlanning = false;
     bool implementationPlanning = false;
     bool implementationExecution = false;
+    bool fileEditingAvailable = true;
 };
 
 #endif // SOS_AGENT_HPP

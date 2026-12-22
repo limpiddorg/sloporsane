@@ -3,14 +3,6 @@
 
 #include "../tool.hpp"
 
-struct EditArguments {
-    std::string filePath;
-    std::string oldString;
-    std::string newString;
-    bool replaceAll = false;
-};
-void from_json(const nlohmann::json& json, EditArguments& arguments);
-
 class EditTool : public Tool {
 public:
     explicit EditTool(bool explained = false) : explained(explained) {}

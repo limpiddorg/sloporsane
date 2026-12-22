@@ -1,6 +1,7 @@
 #include "common.hpp"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -59,10 +60,13 @@ std::string readText(const fs::path& path) {
     if (!fs::is_regular_file(path)) throw std::runtime_error("Not a regular file: " + path.string());
     std::ifstream stream(path, std::ios::binary);
     if (!stream) throw std::runtime_error("Cannot read file: " + path.string());
-    std::ostringstream buffer;
-    buffer << stream.rdbuf();
-    if (stream.bad()) throw std::runtime_error("Failed to read file: " + path.string());
-    auto result = buffer.str();
+    std::string result;
+    std::array<char, 64 * 1024> buffer;
+    while (stream) {
+        stream.read(buffer.data(), buffer.size());
+        result.append(buffer.data(), stream.gcount());
+    }
+    if (stream.bad() || !stream.eof()) throw std::runtime_error("Failed to read file: " + path.string());
     if (result.find('\0') != std::string::npos) throw std::runtime_error("Cannot edit binary file: " + path.string());
     return result;
 }

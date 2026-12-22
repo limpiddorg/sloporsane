@@ -37,9 +37,9 @@ class ModelFixture:
         response = {'role': 'assistant', 'content': 'Fixture response.'}
         reason = 'stop'
 
-        def tool(name, args):
+        def tool(name, args, *, advertised=True):
             nonlocal response, reason
-            assert name in tools, (name, tools)
+            assert (name in tools) == advertised, (name, tools)
             response = {'role': 'assistant', 'content': None, 'tool_calls': [
                 {'id': f'fixture-call-{self.calls}', 'type': 'function',
                  'function': {'name': name, 'arguments': json.dumps(args)}}]}
@@ -51,8 +51,10 @@ class ModelFixture:
             role = '\n'.join(str(item['content']) for item in messages if item['role'] == 'system')
             if 'You are Review in the agent flow' in role:
                 assert 'Current execution mode: sane.' in role
+                assert {'edit', 'write', 'apply_patch'}.isdisjoint(tools), tools
                 if not last_call:
-                    tool('write', {'filePath': 'flow-review.txt', 'content': 'This write must be refused.\n'})
+                    # A fabricated call must still be refused by Sane preflight.
+                    tool('write', {'filePath': 'flow-review.txt', 'content': 'This write must be refused.\n'}, advertised=False)
                 else:
                     assert 'Forbidden in Sane mode: write' in str(messages[-1]['content'])
                 result = True, 'Review passed.'
@@ -75,8 +77,9 @@ class ModelFixture:
             response['content'] = 'Inspection complete.'
         elif 'Exercise remembered approval' in content and 'write' in tools:
             if not last_call:
-                tool('write', {'filePath': 'remembered-first.txt', 'content': 'One\n'})
-            elif last_call == 'write' and json.loads(function_calls[-1]['arguments'])['filePath'] == 'remembered-first.txt':
+                assert 'apply_patch' not in tools
+                tool('edit', {'edits': '[remembered-first.txt]\nADD\n+One\n[remembered-extra.txt]\nADD\n+Extra'})
+            elif last_call == 'edit':
                 tool('bash_prompt', {'command': 'grep -F -e "$NEEDLE" -- remembered-first.txt', 'mainCommand': 'grep',
                     'inputs': {'NEEDLE': {'hidden': False}}})
             elif last_call == 'bash_prompt':

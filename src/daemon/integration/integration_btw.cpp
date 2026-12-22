@@ -113,7 +113,10 @@ std::vector<nlohmann::json> displayMessages(const BtwConversation& branch) {
     for (const auto& message : branch.messages) {
         if (branch.review) {
             if (message.role != MessageRole::SYSTEM || message.id.starts_with("compaction-status-") ||
-                message.id.starts_with("review-integrated-")) result.push_back(nlohmann::json(message));
+                message.id.starts_with("review-integrated-")) {
+                result.push_back(nlohmann::json(message));
+                SessionHistoryView::projectEditMessage(result.back());
+            }
             continue;
         }
         if (message.role != MessageRole::USER && message.role != MessageRole::ASSISTANT) continue;
