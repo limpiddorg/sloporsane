@@ -70,16 +70,29 @@ private fun RunningJobBuoy() {
 }
 
 @Composable
+internal fun JobStatusSignal(status: String, label: String) {
+    val icon = Modifier.size(24.dp).semantics { stateDescription = label }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    when (status) {
+        "queued", "waiting" -> ChatIcon.Clock.Draw(muted, icon.padding(3.dp))
+        "running" -> RunningJobBuoy()
+        "blocked" -> AnimatedSignal(Res.drawable.session_hand, Coral, icon, active = true)
+        "success" -> AnimatedSignal(Res.drawable.job_success, Color(0xFF64DF9F), icon, active = true)
+        "failure", "error" -> AnimatedSignal(Res.drawable.job_torn, Color(0xFFFF7482), icon, active = true)
+        "cancelled" -> ChatIcon.Close.Draw(muted, icon.padding(3.dp))
+        else -> Muted(status)
+    }
+}
+
+@Composable
 internal fun JobSignal(run: FlowRun, reserveAnchor: Boolean = false) {
     val icon = Modifier.size(24.dp)
-    val status = icon.semantics { stateDescription = run.statusLabel.replaceFirstChar { it.uppercase() } }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (run.showHand) ValidationHand(icon) else when (run.status) {
-            "queued" -> if (!run.humanValidation) ChatIcon.Clock.Draw(MaterialTheme.colorScheme.onSurfaceVariant, status.padding(3.dp))
-            "running" -> RunningJobBuoy()
-            "success" -> AnimatedSignal(Res.drawable.job_success, Color(0xFF64DF9F), status, active = true)
-            "failure", "error" -> AnimatedSignal(Res.drawable.job_torn, Color(0xFFFF7482), status, active = true)
-            else -> Muted(run.status)
+        when {
+            run.showHand -> ValidationHand(icon)
+            run.status == "queued" && run.humanValidation -> Unit
+            run.status == "cancelled" -> Muted(run.status)
+            else -> JobStatusSignal(run.status, run.statusLabel.replaceFirstChar { it.uppercase() })
         }
         if (run.unreadResult) UnreadFlowAnchor(icon) else if (reserveAnchor) Spacer(icon)
     }

@@ -252,7 +252,10 @@ class SubsessionReader(ModalScreen):
     def sync(self, summary):
         if summary['turn'] != self.turn:
             return
-        item = next((row for row in summary['items'] if row['id'] == self.item['id']), None)
+        item = next((row for row in summary.get('items', []) if row['id'] == self.item['id']), None)
+        if item is None:
+            item = next((node['job'] for flow in summary.get('flows', []) for node in flow['nodes']
+                         if node.get('job') and node['job']['id'] == self.item['id']), None)
         if item and item['revision'] != self.item['revision']:
             self.item = item
             self.request_load()

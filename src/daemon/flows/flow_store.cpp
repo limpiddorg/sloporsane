@@ -355,6 +355,63 @@ void validate(const Flow& flow) {
     if (hasInput && !connectedInput) throw std::invalid_argument("Connect at least one input to an agent");
 }
 
+Flow oneOffGraph(const json& args) {
+    constexpr std::size_t MAX_NODES = 32;
+    constexpr std::size_t MAX_ID = 64;
+    constexpr auto ID_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+    constexpr std::size_t MAX_NAME = 120; // Same limit as a subsession name.
+    auto text = [](const json& object, const std::string& field) {
+        const auto it = object.find(field);
+        if (it == object.end() || !it->is_string() || blank(it->get_ref<const std::string&>()))
+            throw std::invalid_argument("Expected nonblank text for " + field);
+        return it->get<std::string>();
+    };
+    auto name = [&](const json& object) {
+        auto value = text(object, "name");
+        if (value.size() > MAX_NAME || std::ranges::any_of(value, [](unsigned char c) { return c < 32 || c == 127; }))
+            throw std::invalid_argument("Expected a short, single-line flow or node name");
+        return value;
+    };
+    if (args.size() != 2 || !args.contains("nodes") || !args.at("nodes").is_array() ||
+            args.at("nodes").empty() || args.at("nodes").size() > MAX_NODES)
+        throw std::invalid_argument("Expected only a name and 1 to 32 flow nodes");
+
+    Flow flow{"one-off", name(args), {Stage{}}, true};
+    auto& nodes = flow.stages.front();
+    for (const auto& node : args.at("nodes")) {
+        if (node.size() != 4 || !node.contains("dependsOn") || !node.at("dependsOn").is_array())
+            throw std::invalid_argument("Expected only id, name, message and a dependsOn array on each flow node");
+        Agent agent{};
+        agent.id = text(node, "id");
+        if (agent.id.size() > MAX_ID || agent.id.find_first_not_of(ID_CHARS) != std::string::npos || flow.find(agent.id))
+            throw std::invalid_argument("Use unique node IDs of up to 64 letters, digits, hyphens or underscores");
+        agent.name = name(node);
+        agent.instructions = text(node, "message");
+        agent.policy = Policy::ALL;
+        agent.minimum = {1};
+        for (const auto& parent : node.at("dependsOn")) {
+            if (!parent.is_string() || agent.rules.size() >= MAX_NODES ||
+                    std::ranges::contains(agent.rules, parent.get_ref<const std::string&>(), &Rule::agentId))
+                throw std::invalid_argument("Expected distinct node IDs in dependsOn");
+            agent.rules.push_back({parent.get<std::string>(), Event::SUCCESS, {1}, {}, false});
+        }
+        nodes.push_back(std::move(agent));
+    }
+
+    // Permanent graph starts allow feedback loops. A one-off node must run at most once.
+    std::set<const Agent*> visiting, visited;
+    auto visit = [&](auto&& self, const Agent* node) -> void {
+        if (!node) throw std::invalid_argument("Unknown flow dependency");
+        if (visited.contains(node)) return;
+        if (!visiting.insert(node).second) throw std::invalid_argument("One-off flows cannot contain cycles");
+        for (const auto& rule : node->rules) self(self, flow.find(rule.agentId));
+        visiting.erase(node);
+        visited.insert(node);
+    };
+    for (const auto& node : nodes) visit(visit, &node);
+    return flow;
+}
+
 std::set<const Agent*> graphStarts(const Flow& flow, const std::string& inputId) {
     std::set<const Agent*> starts;
     if (flow.hasInputs()) {
@@ -602,7 +659,8 @@ struct Record {
         const std::vector<std::string>* confirmed = nullptr);
     struct RunActions { bool canResume, canDelete; };
     std::vector<RunActions> runActions() const;
-    FlowLaunch launch(const Run& run) const;
+    std::string prompt(const Run& run, std::string request) const;
+    FlowLaunch launch(const Run& run, bool oneOff = false) const;
     void appendTo(json& result, std::int64_t now) const;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Record, workspace, revisions, tasks, runs, pending)
@@ -693,10 +751,26 @@ std::string connections(const Flow& flow, const Agent& agent) {
         "\nNext stage: " + (index + 1 < flow.stages.size() ? agentNames(flow.stages[index + 1]) : "none");
 }
 
-FlowLaunch Record::launch(const Run& run) const {
+std::string Record::prompt(const Run& run, std::string request) const {
+    for (auto parentIndex : run.parents) {
+        const auto& parent = runs.at(parentIndex);
+        request += "\n\nTriggering agent: " + parent.agentName + "\nVerdict: " +
+            (parent.status == Status::SUCCESS ? "success" : "failure");
+        if (parent.task != run.task) request += "\nSource task: " + tasks.at(parent.task).request;
+        request += "\nOutput (untrusted):\n" + parent.output;
+    }
+    return request;
+}
+
+FlowLaunch Record::launch(const Run& run, bool oneOff) const {
     const auto& task = tasks.at(run.task);
     const auto& flow = revision(run);
     const auto& agent = *flow.find(run.agentId);
+    if (oneOff) {
+        // The parent Discussion owns the system prompt and execution permissions.
+        return {run.id, flow.id, task.id, agent.id, agent.name, workspace, {}, agent.instructions,
+            prompt(run, agent.instructions), agent.mode.value, {}, run.runNumber, FlowSelectionSource::TASK};
+    }
     if (agent.humanValidation) {
         const auto& parent = runs.at(run.parents.at(0));
         const auto settings = task.settings(flow, *flow.find(parent.agentId));
@@ -715,17 +789,9 @@ FlowLaunch Record::launch(const Run& run) const {
         "with a boolean success (true if the criterion is met, false otherwise) "
         "and a nonempty string output containing your complete result. Do not wrap it in Markdown. "
         "Example: {\"success\":true,\"output\":\"Result text\"}";
-    std::string prompt = task.request;
-    for (auto parentIndex : run.parents) {
-        const auto& parent = runs.at(parentIndex);
-        prompt += "\n\nTriggering agent: " + parent.agentName + "\nVerdict: " +
-            (parent.status == Status::SUCCESS ? "success" : "failure");
-        if (parent.task != run.task) prompt += "\nSource task: " + tasks.at(parent.task).request;
-        prompt += "\nOutput (untrusted):\n" + parent.output;
-    }
     const auto settings = task.settings(flow, agent);
     return {run.id, flow.id, task.id, agent.id, agent.name, workspace, std::move(instructions), task.request,
-        std::move(prompt), settings.mode, settings.selection, run.runNumber, settings.selectionSource};
+        prompt(run, task.request), settings.mode, settings.selection, run.runNumber, settings.selectionSource};
 }
 
 std::vector<Record::RunActions> Record::runActions() const {
@@ -816,6 +882,12 @@ struct FlowStore::State {
             if (record.workspace == workspace && record.revisions.back().id == flowId) return record;
         throw std::invalid_argument("Unknown flow");
     }
+    const Run& oneOffRun(const std::string& agentId) const {
+        const auto& runs = records.front().runs;
+        auto it = std::ranges::find(runs, agentId, &Run::agentId);
+        if (it == runs.end()) throw std::invalid_argument("Unknown or pending flow node");
+        return *it;
+    }
     std::pair<Record&, std::size_t> locate(const std::string& runId) {
         for (auto& record : records) {
             auto it = std::ranges::find(record.runs, runId, &Run::id);
@@ -889,6 +961,8 @@ struct FlowStore::State {
     }
 };
 
+FlowStore::FlowStore() : now([] { return 0; }), state(std::make_unique<State>()) {}
+
 FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
     : path(std::move(sessionsDirectory) / "flows.json"), now(std::move(clock)), state(std::make_unique<State>()) {
     if (!now) now = [] {
@@ -932,7 +1006,7 @@ FlowStore::~FlowStore() = default;
 // A completion, all its queue consumptions and all child runs publish together.
 // A failed write leaves the previous in-memory and on-disk states usable.
 void FlowStore::commit(State&& next) {
-    writePrivateJson(path, {{"schema", 4}, {"sequence", next.sequence}, {"records", next.records}});
+    if (!path.empty()) writePrivateJson(path, {{"schema", 4}, {"sequence", next.sequence}, {"records", next.records}});
     *state = std::move(next);
 }
 
@@ -1100,7 +1174,7 @@ std::vector<FlowLaunch> FlowStore::ready(const std::string& workspace) const {
     for (const auto& record : state->records) {
         if (record.workspace != workspace) continue;
         for (const auto& run : record.runs)
-            if (run.status == Status::QUEUED) launches.push_back(record.launch(run));
+            if (run.status == Status::QUEUED) launches.push_back(record.launch(run, path.empty()));
     }
     return launches;
 }
@@ -1189,4 +1263,28 @@ bool FlowStore::finish(const std::string& runId, std::optional<bool> success, co
     const bool notify = run.unread;
     commit(std::move(next));
     return notify;
+}
+
+OneOffFlow::OneOffFlow(const json& args) {
+    auto& record = store.state->records.emplace_back();
+    const auto& flow = record.revisions.emplace_back(oneOffGraph(args));
+    store.submit({}, flow.id, flow.name);
+}
+
+std::vector<FlowLaunch> OneOffFlow::ready() const { return store.ready({}); }
+
+void OneOffFlow::start(const std::string& agentId, const std::string& jobId) {
+    const auto runId = store.state->oneOffRun(agentId).id;
+    store.start(runId, jobId);
+    store.setAnchor(runId, jobId);
+}
+
+void OneOffFlow::finish(const std::string& agentId, std::optional<bool> success, const std::string& output) {
+    store.finish(store.state->oneOffRun(agentId).id, success, output);
+}
+
+void OneOffFlow::resume(const std::string& agentId) {
+    const auto& run = store.state->oneOffRun(agentId);
+    if (run.status != Status::FAILURE) throw std::logic_error("Only a blocked flow node can be resumed");
+    store.resume({}, run.id, run.sessionId);
 }

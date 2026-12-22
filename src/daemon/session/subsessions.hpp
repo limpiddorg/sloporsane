@@ -4,17 +4,22 @@
 #include "session_state.hpp"
 #include "session_database.hpp"
 #include "subsession_report.hpp"
+#include <condition_variable>
 #include <map>
+
+class OneOffFlow;
 
 // Each parent owns its own jobs. All branches share one turn journal and clock.
 class TurnSubsessions final : public Agent::Subsessions {
 public:
     TurnSubsessions(std::filesystem::path directory, SessionInfo info, std::string turn,
         SessionAgentFactory factory, ToolPermissionHandler permissions, AgentEventHandler emit, Agent& parent,
-        std::uint64_t depth = 1);
+        std::uint64_t depth = 1, bool principal = true);
     TurnSubsessions(const TurnSubsessions& parent, std::string owner);
+    ~TurnSubsessions() override;
     std::vector<std::unique_ptr<Tool>> tools() override;
     bool pending() const override;
+    bool canWait() const override;
     std::vector<Message> receive(bool wait, const std::function<void()>& check) override;
     void stop() override;
     void advance();
@@ -22,6 +27,7 @@ public:
     std::shared_ptr<Agent> liveAgent(const std::string& id) const;
     const std::string turn;
 private:
+    static constexpr std::size_t MAX_PARALLEL = 8;
     using Clock = std::chrono::steady_clock;
     struct Timer {
         std::optional<Clock::time_point> start;
@@ -37,12 +43,36 @@ private:
         Timer timer;
         std::size_t count = 0, revision = 0;
         bool cancelled = false;
+        std::optional<FlowResult> verdict;
+        std::string preview;
+        nlohmann::json summary(Clock::time_point now) const;
     };
     struct Job {
         std::shared_ptr<Agent> agent;
         std::shared_future<void> completion;
         Child* child = nullptr;
     };
+    struct Node {
+        std::string id, name;
+        std::vector<std::string> dependencies;
+        std::string status = "waiting", jobId, followUp, error;
+    };
+    struct Flow {
+        std::string id, name, after, status = "running";
+        Timer timer;
+        std::vector<Node> nodes;
+        std::shared_future<void> worker;
+        bool stopping = false, awaitingDecision = false;
+        Node& node(const std::string& id);
+    };
+    using Lock = std::unique_lock<std::mutex>;
+    std::string reserveId(const std::string& prefix);
+    Job launch(Lock& lock, const std::string& id, const std::string& name, const std::string& message,
+        const ToolContext& context, bool followUp, bool flowJob);
+    ToolResult flowTool(Lock& lock, const std::string& tool, const nlohmann::json& args, const ToolContext& context);
+    void runFlow(Flow& flow, OneOffFlow& engine, const ToolContext& context);
+    nlohmann::json flowSummary(const Flow& flow, Clock::time_point now) const;
+    bool activeFlows() const;
     ToolResult execute(const std::string& tool, const nlohmann::json& args, const ToolContext& context);
     void record(Child& child, AgentEvent event);
     nlohmann::json snapshot(Clock::time_point now, bool persist = false) const;
@@ -60,10 +90,16 @@ private:
         Timer timer;
         std::string tail;
         std::map<std::string, Child> children;
+        std::condition_variable changed;
+        std::size_t directJobs = 0;
+        std::map<std::string, Flow> flows;
+        std::vector<Message> reports;
+        nlohmann::json archivedFlows = nlohmann::json::array();
     };
     std::shared_ptr<Tree> tree;
     std::uint64_t depth;
     std::string owner;
+    bool principal = false;
     std::map<std::string, Job> jobs;
 };
 

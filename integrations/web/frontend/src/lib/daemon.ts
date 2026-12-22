@@ -432,6 +432,9 @@ export class DaemonConnection {
       if (this.state.running) for (const part of record.content) this.trackCommand(part);
       return record;
     }
+    // Match the history index's Activity boundary without exposing the model-only report.
+    if (type === 'harness.message_arrived' && record.id.startsWith('subsession_reply_flow_end_'))
+      return { id: record.id, role: record.role, content: [], flowBoundary: true } as RecordMessage;
     if (type !== 'harness.message_arrived' || !record.id.startsWith('background_')) return null;
     const job = this.state.commands.find(item => item.job && record.id === `background_${item.job}`);
     this.state.commands = this.state.commands.filter(item => item !== job);

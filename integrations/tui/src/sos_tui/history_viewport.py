@@ -15,6 +15,7 @@ from textual.widgets import Collapsible, Link, Static
 from .history_window import HistoryWindow
 from .local_viewer import open_private_file
 from .subsessions import SubsessionDrawer
+from .discussion_flow import FlowDrawer
 from .chat_collapsible import ChatCollapsible
 from .history_layout import HistoryLayout
 from .history_detail import ActivityDetailRequested, HistoryToolView, HistoryReasoning
@@ -463,19 +464,43 @@ class HistoryViewport(StableScroll):
         self._grow_extent()
 
     def move_running_drawer(self, widget):
-        for drawer in self.query(SubsessionDrawer):
+        for drawer in reversed(self.turn_drawers()):
             if drawer.summary['follows_tail']:
                 self.move_child(drawer, after=widget)
 
+    def turn_drawers(self):
+        return [child for child in self.children if isinstance(child, (SubsessionDrawer, FlowDrawer))]
+
+    @staticmethod
+    def starts_turn(record):
+        return record['role'] == 'user' and not record['id'].startswith('steer_')
+
     def subsession_drawers(self, rendered, previous, latest):
-        starts = [i for i, (record, _) in enumerate(rendered) if record.get('subsessions') or record['role'] == 'user']
+        # A page may start midway through a turn. Steering can repeat that
+        # turn's summary, but must not split its anchors or duplicate drawers.
+        starts = [i for i, (record, _) in enumerate(rendered) if i == 0 or self.starts_turn(record)]
         for start, end in zip(starts, starts[1:] + [len(rendered)]):
-            summary = rendered[start][0].get('subsessions')
-            if not summary or not summary['items']:
-                continue
             turn = rendered[start:end]
+            summary = next((record['subsessions'] for record, _ in turn if record.get('subsessions')), None)
+            if not summary:
+                continue
             targets = {record['id']: widget for record, widget in turn}
-            old = [d for d in previous if d.summary['turn'] == summary['turn']]
+            prior = [d for d in previous if d.summary['turn'] == summary['turn']]
+            # Insert after the anchor in reverse, so colocated flows retain daemon order.
+            for flow in reversed(summary.get('flows', [])):
+                target = turn[-1][1] if latest and flow['running'] else targets.get(flow['after'])
+                if target is None or not flow['nodes']:
+                    continue
+                data = dict(flow, turn=summary['turn'], follows_tail=flow['running'])
+                drawer = next((d for d in prior if isinstance(d, FlowDrawer) and d.summary['id'] == flow['id']), None)
+                if drawer is None:
+                    drawer = FlowDrawer(data, self.window, self.send)
+                else:
+                    drawer.sync(data)
+                yield target, drawer
+            if not summary.get('items'):
+                continue
+            old = [d for d in prior if isinstance(d, SubsessionDrawer)]
             opened = {key for d in old if d.toggle.expanded for key in d.roots}
             branches = {key for d in old for key in d.open_branches}
             items = {item['id']: item for item in summary['items']}
@@ -511,8 +536,9 @@ class HistoryViewport(StableScroll):
         if start is None:
             return
         self.rendered[start][0]['subsessions'] = summary
-        end = next((i for i in range(start + 1, len(self.rendered)) if self.rendered[i][0]['role'] == 'user'), len(self.rendered))
-        old = [d for d in self.query(SubsessionDrawer) if d.summary['turn'] == turn]
+        end = next((i for i in range(start + 1, len(self.rendered))
+                    if self.starts_turn(self.rendered[i][0])), len(self.rendered))
+        old = [d for d in self.turn_drawers() if d.summary['turn'] == turn]
         for target, drawer in self.subsession_drawers(self.rendered[start:end], old, self.window.latest):
             if drawer in old:
                 old.remove(drawer)
@@ -544,10 +570,10 @@ class HistoryViewport(StableScroll):
             follow_input_number = self.follow_input_number
             with self.app.batch_update():
                 await self.remove_children(removed)
-                parent = next((record for record, widget in reversed(self.rendered) if widget in removed
-                               and (record['role'] == 'user' or 'subsessions' in record)), None)
+                parent = next((record for record, widget in reversed(self.rendered)
+                               if widget in removed and self.starts_turn(record)), self.rendered[0][0])
                 self.rendered = [(record, widget) for record, widget in self.rendered if widget not in removed]
-                if parent and 'subsessions' in parent and self.rendered and self.rendered[0][0]['role'] != 'user':
+                if parent and 'subsessions' in parent and self.rendered and not self.starts_turn(self.rendered[0][0]):
                     self.rendered[0][0]['subsessions'] = parent['subsessions']
                 if "end" in self.window.page:
                     self.window.page["start"] = self.window.page["end"] - len(self.rendered)
@@ -745,7 +771,7 @@ class HistoryViewport(StableScroll):
                 elif isinstance(widget, HistoryActivity):
                     widget.activity_separator.display = seen_activity
                     seen_activity = True
-            drawers = list(self.query(SubsessionDrawer)) if same_session else []
+            drawers = self.turn_drawers() if same_session else []
             for target, drawer in self.subsession_drawers(rendered, drawers, not result.get('page', {}).get('hasNewer')):
                 widgets.insert(widgets.index(target) + 1, drawer)
             if preview is not None:

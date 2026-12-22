@@ -9,6 +9,7 @@
   import { attachmentName, observeImages } from './conversationImages';
   import LiveActivity from './LiveActivity.svelte';
   import Subsessions from './Subsessions.svelte';
+  import FlowDrawer from './flows/FlowDrawer.svelte';
   import { subsessionDrawers } from './subsessionDrawers';
   import ExecutionTiming from './ExecutionTiming.svelte';
   import Disclosure from './ui/Disclosure.svelte';
@@ -49,6 +50,7 @@
   let results = $derived(new Map(records.flatMap(record => record.content.filter(part => part.type === 'tool_result').map(part => [part.callId, part] as const))));
   const expandedActivities = new SvelteSet<string>();
   const expandedSubsessions = new SvelteSet<string>();
+  const expandedFlows = new SvelteSet<string>();
   const expandedBranches = new SvelteSet<string>();
   const liveModel = $derived(info.execution_model || info.model);
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
@@ -118,10 +120,15 @@
     let shared = new Set<string>();
     let lastActivity: RecordMessage | undefined;
     let adjacent: ActivitySource[] | undefined;
+    const frozenFlows = new Set<string>();
+    let afterStop = false;
     let reply: RecordMessage | undefined;
     const verdicts = new Map<RecordMessage, { success: boolean; output: string }>();
     const rows = activityRows(records, bundleActivities).flatMap(row => {
       const { record } = row;
+      // Do not merge a parent's subsequent verification into the Activity above a finished flow.
+      if (record.flowBoundary) { adjacent = undefined; return []; }
+      for (const flow of record.subsessions?.flows ?? []) if (!flow.running) frozenFlows.add(flow.after);
       const history = record.role === 'activity';
       const entries = history ? [] : activityEntries(record.content, results, permissions);
       const activity = history ? record.count !== 0 || !!record.activities?.length : entries.length > 0;
@@ -132,7 +139,8 @@
         record.id.startsWith('compaction-status-') || record.metadata?.model ||
         Object.values(threads).some(thread => thread.branch.anchor === record.id) ||
         info.objective_plan_turns?.some((turn: Payload) => turn.message_id === record.id);
-      if (boundary) adjacent = undefined;
+      if (boundary || afterStop || (adjacent && frozenFlows.has(adjacent.at(-1)!.record.id))) adjacent = undefined;
+      afterStop = !!row.endsFlow;
       if (activity && adjacent) { adjacent.push(source); return []; }
       if (activity && !record.compaction && record.role !== 'system') lastActivity = record;
       const sources = [source];
@@ -167,10 +175,11 @@
       const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
       return [{ ...row, turnId, previewTurn, shared, mode, heading, activity, message, assistant, sources, activityKey, footer }];
     }).map(row => ({ ...row, images: sharedImages(row.sources, row.shared) }));
-    const drawers = subsessionDrawers(rows, generating);
+    const { drawers, flows } = subsessionDrawers(rows, generating);
     const liveFooter = generating && !rows.at(-1)?.footer;
     // Reserve the next inline drawer before its first entry, without a history source.
-    if (generating && !activeId && !drawers.get(rows[rows.length - 1])?.running) {
+    const tail = rows[rows.length - 1];
+    if (generating && !activeId && !drawers.get(tail)?.running && !flows.get(tail)?.some(({ flow }) => flow.running)) {
       activeId = 'pending:activity';
       rows.push({ record: { id: activeId, role: 'activity', content: [] }, bundled: false,
         turnId, previewTurn, shared, images: new Set<string>(), mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
@@ -179,7 +188,7 @@
     if (flowWork && !flowWork.run.humanValidation && reply && matchesLegacyResult(reply, flowWork.run)) {
       verdicts.set(reply, { success: flowWork.run.status === 'success', output: flowWork.run.output });
     }
-    return { rows, lastActivity, activeId, mode, liveFooter, drawers, verdicts };
+    return { rows, lastActivity, activeId, mode, liveFooter, drawers, flows, verdicts };
   });
 </script>
 
@@ -310,6 +319,13 @@
       {#if onread && subsessions?.items.length}
         <Subsessions summary={subsessions} {sessionId} {expandedSubsessions} {expandedBranches}
           onread={id => onread?.(subsessions.turn, id)} />
+      {/if}
+      {#if onread}
+        {#each discussion.flows.get(row) ?? [] as { turn, flow } (flow.id)}
+          {@const key = `${sessionId}/${turn}/${flow.id}`}
+          <FlowDrawer {flow} open={expandedFlows.has(key)} onchange={open => open ? expandedFlows.add(key) : expandedFlows.delete(key)}
+            onread={id => onread?.(turn, id)} />
+        {/each}
       {/if}
       {#if row.footer && !runSession && !work && !verdict && (record.role !== 'system' || record.id.startsWith('review-integrated-'))}
         {@const turnId = record.metadata.explain_changes}

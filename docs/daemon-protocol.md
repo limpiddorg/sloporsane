@@ -1069,6 +1069,64 @@ agent runs become errors rather than replaying tools. A `session.fork` from the
 first user message also works during a live run. It copies only complete tool
 batches, drops the flow system instructions and never contributes a result.
 
+### One-off Discussion flows
+
+When subsessions are enabled, only the principal of a regular Discussion can
+call `run_flow`, in Sane or Slop. This is delegation, not `create_flow` or
+`submit_flow_task`. The permanent tool restrictions above are unchanged.
+Pass only `name` and 1–32 `nodes`. Each node requires a unique `id` (1–64 ASCII
+letters, digits, `_` or `-`), a short English `name`, a self-contained `message`
+and `dependsOn` with distinct node IDs. Names are single-line, at most 120 bytes.
+Example:
+
+```json
+{"name":"CSV export","nodes":[
+  {"id":"contract","name":"Contract","message":"Define CSV columns.","dependsOn":[]},
+  {"id":"web","name":"Web","message":"Implement web export.","dependsOn":["contract"]},
+  {"id":"mobile","name":"Mobile","message":"Implement mobile export.","dependsOn":["contract"]},
+  {"id":"join","name":"Integration","message":"Compare fixtures.","dependsOn":["web","mobile"]},
+  {"id":"review","name":"Review","message":"Review the result.","dependsOn":["join"]}
+]}
+```
+
+The call returns `{id, status: "running"}` immediately. The turn owns a private
+in-memory instance of the flow engine with a single task per graph (at most
+eight unfinished graphs, sharing one delegate limit). Cycles, timers,
+repeated triggers, model/mode overrides, human decisions and notifications are
+not available. Only successful results route, once, to all dependents. Multiple
+sources join with `all`. Job execution uses the same workspace and permissions
+as a direct subsession, counts toward the eight active direct delegates, and
+cannot delegate. Jobs receive upstream outputs as untrusted data.
+
+The job verdict uses the permanent `success` and `output` format. A negative
+verdict pauses that branch. The principal receives the blocker and the final
+result through the hidden, escaped `subsession_reply` channel. No model polling
+is needed. `read_flow(id)` gives progress and job IDs; use `read_subsession`
+and `read_activity` with those IDs. `resume_flow({id, node: "mobile", message:
+"Use UTC for CSV only. Keep the local display unchanged and rerun the fixture test."})`
+resumes only a blocked node with that literal parent message in the same journal.
+`stop_flow(id)` drains live work. Invalid verdicts or technical failures end the
+graph in error. A principal without runnable work can conclude instead of waiting
+on a blocker. Ending or cancelling the parent stops remaining jobs. No standalone
+flow session, `flow.state`, `flows.json` entry or flow push is created.
+
+`subsessions.updated` and history summaries (below) can include `flows` even
+when `items` and `drawers` are empty. Each entry has `id`, `name`, `after`,
+`duration_ms`, `running` (unfinished, including pause), `status` (`running`,
+`paused`, `success`, `error`, `cancelled`), `completed` (successful nodes) and
+`nodes`. Each node has `id`, `name`, `dependsOn`, `status` (`waiting`, `running`,
+`blocked`, `success`, `error`, `cancelled`), a short `preview` and, only once
+started, `job` with the same fields as a subsession item. Read it with
+`session.subsession`, using the summary's `turn` and `job.id`. Jobs are not
+duplicated in `items`. Track flows by turn and ID, not anchor. Use the same
+tail and `after` placement rules as for subsession drawers. A hidden system
+report with ID prefix `subsession_reply_flow_end_` closes the current live
+Activity group so subsequent calls remain below the row. Do not render the
+report. A successful `stop_flow` tool result carries `metadata.flow_stopped: true`
+and closes the group after that result instead. Saved summaries without a live
+owner are inert, with unfinished work
+shown as cancelled, not re-dispatched.
+
 ## SOS skills
 
 The catalog merges workspace `.sos/skills/` and user `$XDG_CONFIG_HOME/sos/skills/`

@@ -184,6 +184,7 @@ void SessionHistoryIndex::appendItem(State& state, const Message& message, std::
                 if (image) value.record.addDesktopImage(*image);
                 saveGroup(id, value);
             }
+            if (result->metadata.contains("flow_stopped")) state.current = -1;
             return;
         }
     }
@@ -211,6 +212,13 @@ void SessionHistoryIndex::appendItem(State& state, const Message& message, std::
 }
 
 void SessionHistoryIndex::append(const Message& message, std::size_t source) {
+    // Keep verification calls after the frozen flow even with no intervening prose.
+    if (message.role == MessageRole::SYSTEM && message.id.starts_with("subsession_reply_flow_end_")) {
+        auto value = state();
+        value.current = -1;
+        saveState(value);
+        return;
+    }
     if (message.role == MessageRole::SYSTEM && !message.compaction && !message.turnOutcome && !message.backgroundResult) return;
     auto value = state();
     if (message.backgroundResult) {

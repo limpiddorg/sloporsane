@@ -17,6 +17,90 @@ import kotlin.test.*
 
 class MobileControllerTest {
     @Test
+    fun discussionFlowFollowsTheTurnAndKeepsItsOwnJobHistoryOutsideTheCatalog() = runTest {
+        fun summary(status: String, mobile: String, revision: Int, after: String = "m21/activity/0"): Record {
+            val finished = status == "success"
+            fun node(name: String, state: String, vararg sources: String): Record {
+                val fields = obj("id" to name, "name" to name, "status" to state, "dependsOn" to sources.toList())
+                if (state == "waiting") return fields
+                return Record(fields + obj("job" to obj("id" to "job_$name", "name" to name, "running" to (state == "running"),
+                    "revision" to if (name == "Mobile") revision else 1)))
+            }
+            val downstream = if (finished) "success" else "waiting"
+            val nodes = listOf(node("Contract", "success"), node("Web", "success", "Contract"), node("Mobile", mobile, "Contract"),
+                node("Integration", downstream, "Web", "Mobile"), node("Review", downstream, "Integration"))
+            val flow = obj("id" to "f", "name" to "CSV export", "after" to after, "running" to !finished, "status" to status,
+                "duration_ms" to 84000, "completed" to if (finished) 5 else 2, "nodes" to nodes)
+            return obj("turn" to "m21", "items" to emptyList<Record>(), "drawers" to emptyList<Record>(), "flows" to listOf(flow))
+        }
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            fun update(summary: Record) {
+                wire.emit("subsessions.updated", "sessionId" to "s1", "subsessions" to summary)
+                runCurrent()
+            }
+            fun current(anchor: String): DiscussionFlow {
+                val rows = project(controller.state.value.records)
+                assertTrue(subsessionGroups(rows).isEmpty())
+                val flows = discussionFlows(rows)
+                assertEquals(setOf(anchor), flows.keys)
+                return flows.getValue(anchor).single()
+            }
+            update(summary("running", "running", 1))
+            val flow = current("m21/activity/0")
+            assertEquals("• CSV export • 2/5 jobs • 1m 24s", flow.metrics(0))
+            val graph = FlowGraphLayout(flow.graph().stages.flatten())
+            assertEquals(listOf(listOf("Contract"), listOf("Web", "Mobile"), listOf("Integration"), listOf("Review")),
+                graph.rows.map { row -> row.map { it.id } })
+            assertEquals(listOf("Web", "Mobile"), graph.links.filter { it.target == "Integration" }.map { it.output.source })
+            assertNull(flow.nodes.getValue("Review").job)
+            wire.emit("harness.message_arrived", "messages" to listOf(textRecord("progress", "assistant", "The contract is ready.")))
+            update(summary("paused", "blocked", 2))
+            val paused = current("progress:0")
+            assertTrue(paused.metrics(0).endsWith("Paused at Mobile"))
+            wire.assertNoRequest()
+
+            suspend fun read(flow: DiscussionFlow, offset: Int, records: List<Record>): List<Record> {
+                val id = assertNotNull(flow.nodes.getValue("Mobile").job).str("id")
+                val transfer = async { controller.subsession("s1", flow.turn, id, offset) }
+                runCurrent()
+                val request = wire.take("session.subsession")
+                assertEquals("m21", request.str("anchor"))
+                assertEquals("job_Mobile", request.str("groupId"))
+                assertEquals(offset, request.int("offset"))
+                wire.reply(request, "session.attach_started", "sessionId" to "s1", "session" to session("s1"),
+                    "purpose" to "subsession", "groupId" to id, "messageCount" to records.size)
+                records.forEachIndexed { index, record -> wire.historyRecord(request, "s1", index, record) }
+                wire.historyEnd(request, "s1", records.size)
+                return transfer.await()
+            }
+            val transcript = read(paused, 0, listOf(textRecord("u", "user", "Implement mobile export"),
+                obj("role" to "assistant", "content" to listOf(obj("type" to "tool_call", "toolName" to "read", "callId" to "r"))),
+                textRecord("a", "assistant", "Which separator?")))
+            assertEquals("read", project(transcript).filterIsInstance<ActivityRow>().single().items.single().str("toolName"))
+            wire.emit("harness.message_arrived", "messages" to listOf(textRecord("steer_1", "user", "Use commas."),
+                textRecord("finish", "assistant", "Checking the output.")))
+            update(summary("running", "running", 3))
+            val resumed = current("finish:0")
+            assertEquals(3, resumed.nodes.getValue("Mobile").job?.int("revision"))
+            assertEquals("Use commas.", read(resumed, transcript.size, listOf(textRecord("u2", "user", "Use commas."))).single().text())
+            update(summary("success", "success", 4, "finish"))
+            wire.emit("harness.message_arrived", "messages" to listOf(textRecord("done", "assistant", "Export ready.")))
+            runCurrent()
+            val frozen = current("finish:0")
+            assertEquals("• CSV export • 5/5 jobs • 1m 24s", frozen.metrics(5000))
+            val history = controller.state.value.records
+            controller.task { controller.loadPage("latest") }
+            runCurrent()
+            wire.history(wire.take("session.history"), session("s1"), history)
+            runCurrent()
+            assertEquals(frozen, current("finish:0"))
+            assertTrue(controller.state.value.flowState.flows.isEmpty())
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun onlyFinishedUnreadJobsSignalAResult() {
         for (status in listOf("running", "queued", "success", "failure", "error")) {
             val run = FlowRun(status = status)
