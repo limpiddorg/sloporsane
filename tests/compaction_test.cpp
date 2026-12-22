@@ -483,8 +483,13 @@ TEST(CompactionTest, LocalEstimateIncludesSystemToolsAndIgnoresDisplayMetadata) 
         decorated.append(message);
     }
     EXPECT_EQ(CompactionService::estimateTokens({decorated, model}), base);
-    conversation.append(Message{"extra", MessageRole::SYSTEM, {TextContent{std::string(4000, 's')}}});
+    Message report{"background_extra", MessageRole::SYSTEM, {TextContent{std::string(4000, 's')}}};
+    conversation.append(report);
     EXPECT_GE(CompactionService::estimateTokens({conversation, model}), base + 1000);
+    report.elapsedMs = 12000;
+    report.backgroundResult = BackgroundResult{"call", "bash", {{"command", std::string(4000, 'x')}}, {{"exit", 0}}};
+    decorated.append(report);
+    EXPECT_EQ(CompactionService::estimateTokens({decorated, model}), CompactionService::estimateTokens({conversation, model}));
 }
 
 TEST(CompactionTest, AutomaticCompactionPreservesCurrentTurnWhenItFits) {

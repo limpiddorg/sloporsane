@@ -44,7 +44,13 @@ class HistoryEvidenceTest {
         val pending = active.withShellEvents(listOf(results, more))
         assertEquals("job_1", pending.values.single().job)
         assertEquals(bash.label, pending.values.single().label)
-        val completion = textRecord("background_job_1", "system", "Never display this raw output")
+        val opaque = textRecord("background_job_1", "system", "Never display this raw output")
+        assertTrue(pending.withShellEvents(listOf(opaque)).isEmpty())
+        assertEquals("Background command finished", (project(listOf(opaque)).single() as MessageRow).text)
+        val completion = Record(opaque + ("background_result" to obj(
+            "callId" to "build", "toolName" to "bash", "arguments" to calls.items("content").first().obj("arguments"),
+            "metadata" to obj("background_result" to true, "exit" to 1, "timedOut" to false, "truncated" to false),
+            "isError" to false)))
         assertTrue(pending.withShellEvents(listOf(completion)).isEmpty())
         val projection = TimelineProjection()
         val start = listOf(user, calls)

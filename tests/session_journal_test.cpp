@@ -971,6 +971,62 @@ TEST_F(SessionJournalTest, SkillScriptClassificationSurvivesReopenWithoutChangin
     EXPECT_FALSE(SessionHistoryView::skillScriptCommand("bash", {{"command", command + std::string(8192, 'x')}}));
 }
 
+TEST_F(SessionJournalTest, BackgroundResultsStayAtDeliveryAndLoadOnlyOnExpansion) {
+    const Json arguments{{"mainCommand", "pytest"}, {"command", "pytest -v"}, {"timeout", 40000}, {"workdir", "tests"}};
+    ToolResultContent provisional{"c", "still running", false};
+    provisional.metadata = {{"background_job", "one"}, {"permissions", Json::array({{{"id", "p"}, {"decision", "yes"}}})}};
+    const Json metadata{{"background_result", true}, {"exit", 1}, {"timedOut", false}, {"truncated", true}, {"outputPath", "full.log"}};
+    const std::string output = std::string(50000, 'x') + "\n\n<shell_metadata>\nExit code: 1\n</shell_metadata>";
+    Message report{"background_one", MessageRole::SYSTEM, {TextContent{output}}};
+    report.backgroundResult = BackgroundResult{"c", "bash", arguments, metadata};
+    report.elapsedMs = 30000;
+    Message stopped{"background_two", MessageRole::SYSTEM, {TextContent{"Local command stopped. Its effects may be partial."}}};
+    const Json wait{{"mainCommand", "gh"}, {"command", "gh run watch 123"}, {"status", "Waiting for CI"}};
+    stopped.backgroundResult = BackgroundResult{"w", "wait", wait, {{"background_result", true}, {"stopped", true}}};
+    ToolResultContent pending{"w", "waiting", false};
+    pending.metadata = {{"background_job", "two"}};
+    const std::vector<Message> history{
+        text("user"), {"a", MessageRole::ASSISTANT, {ToolCallContent{"c", "bash", arguments}}},
+        {"provisional", MessageRole::TOOL, {provisional}}, text("steer_1"), text("reply", MessageRole::ASSISTANT), report,
+        {"b", MessageRole::ASSISTANT, {ToolCallContent{"w", "wait", wait}}}, {"pending", MessageRole::TOOL, {pending}},
+        text("steer_2"), {"thinking", MessageRole::ASSISTANT, {ReasoningContent{"checking"}}}, stopped,
+        {"background_legacy", MessageRole::SYSTEM, {TextContent{"opaque old output"}}}, text("done", MessageRole::ASSISTANT)};
+    {
+        SessionJournal journal(directory);
+        journal.append(history, 1);
+    }
+    auto journal = std::make_shared<SessionJournal>(directory);
+    SessionHistoryService restored(journal);
+    SessionHistoryView reference;
+    reference.update(history);
+    const auto first = restored.activity("user/activity/0");
+    ASSERT_EQ(first["count"], 1);
+    EXPECT_EQ(first["activities"][0]["result"]["metadata"], provisional.metadata);
+    const auto afterText = restored.activity("background_one/activity/0");
+    EXPECT_EQ(afterText, reference.activities(history, "background_one/activity/0"));
+    EXPECT_EQ(afterText["started_ms"], 30000);
+    EXPECT_EQ(afterText["backgroundResults"], Json::array({"background_one"}));
+    ASSERT_EQ(afterText["activities"].size(), 2);
+    const auto& row = afterText["activities"][0];
+    EXPECT_EQ(row["callId"], "c");
+    EXPECT_EQ(row["arguments"], Json({{"mainCommand", "pytest"}}));
+    EXPECT_EQ(row["result"]["metadata"], Json({{"background_result", true}, {"exit", 1}, {"timedOut", false}}));
+    EXPECT_FALSE(row["result"].contains("output"));
+    EXPECT_EQ(afterText["activities"][1]["callId"], "w");
+    const auto existing = restored.activity("steer_2/activity/0");
+    EXPECT_EQ(existing, reference.activities(history, "steer_2/activity/0"));
+    EXPECT_EQ(existing["backgroundResults"], Json::array({"background_two"}));
+    ASSERT_EQ(existing["activities"].size(), 2);
+    EXPECT_EQ(existing["activities"][1]["toolName"], "wait");
+    EXPECT_EQ(existing["activities"][1]["result"]["metadata"]["stopped"], true);
+    EXPECT_EQ(journal->bytesRead(), 0);
+    const auto detail = restored.detail("background_one/activity/0", 0)["activities"][0];
+    EXPECT_EQ(detail["arguments"], arguments);
+    EXPECT_EQ(detail["result"]["metadata"], metadata);
+    EXPECT_EQ(detail["result"]["output"], output);
+    EXPECT_EQ(Json(journal->readAll()), Json(history));
+}
+
 TEST_F(SessionJournalTest, SystemMessagesDoNotCreateActivitiesOrLoseJournalContent) {
     const std::string injected = "Already loaded.\nName: demo\nArguments: {}\nOriginal instructions [literal]";
     Message injection{"skill-user", MessageRole::SYSTEM, {TextContent{injected}}};

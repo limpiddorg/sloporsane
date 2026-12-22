@@ -92,7 +92,8 @@ class ActivityToggle(Static, can_focus=True):
 
     def update_wait_animation(self) -> None:
         active = bool(self.waiting_processes) and self.started_at is not None and self.is_terminal
-        if active and self.is_mounted and self.wait_timer is None:
+        # A job can transfer to this drawer before its Mount event has finished.
+        if active and self.is_attached and self.wait_timer is None:
             self.wait_timer = self.set_interval(1 / 20, self.refresh_wait_status, pause=True)
         self.wait_status.display = active
         if active:
@@ -265,6 +266,7 @@ class TurnActivity(Vertical):
         self.history_heading.display = False
         self.refused_views: list[Widget] = []
         self.toggle = ActivityToggle()
+        self.background_results: set[str] = set()
         self.pending: list[Widget] = []
 
     def compose(self) -> ComposeResult:
@@ -284,8 +286,11 @@ class TurnActivity(Vertical):
             self.body.mount_all(self.pending)
             self.pending.clear()
 
-    def add_activity(self, widget: Widget, kind: str) -> None:
-        self.toggle.step_count += 1
+    def add_activity(self, widget: Widget, kind: str, *, background_id: str = "") -> None:
+        if background_id:
+            self.background_results.add(background_id)  # The original call already counted as a step.
+        else:
+            self.toggle.step_count += 1
         self.toggle.record_activity(kind)
         if self.body.is_mounted:
             self.body.mount(widget)

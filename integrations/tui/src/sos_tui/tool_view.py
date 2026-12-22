@@ -60,9 +60,10 @@ def permission_suffix(records: Sequence[dict[str, Any]]) -> str:
 def styled_tool_title(title: str, records: Sequence[dict[str, Any]] = ()) -> Text:
     """Tool titles are never bold; outcomes and authorization retain their colors."""
     text = Text(title, style=Style(bold=False))
-    for match in re.finditer(r"(?:[·•] )(Completed|Failed|Exit code -?\d+)(?= [·•]|$)", title):
+    outcomes = r"Completed|Failed|Exit code -?\d+|(?:Finished|Timed out|Stopped|Failed) in background"
+    for match in re.finditer(rf"[·•] ({outcomes})(?= [·•]|$)", title):
         label = match[1]
-        color = SANE_COLOR if label in ("Completed", "Exit code 0") else SLOP_COLOR
+        color = SANE_COLOR if label in ("Completed", "Finished in background", "Exit code 0") else SLOP_COLOR
         text.stylize(Style(color=color, bold=False), match.start(1), match.end(1))
     offset = title.find(permission_suffix(records))
     if offset >= 0:
@@ -123,11 +124,28 @@ def format_arguments(arguments: dict[str, Any], tool: str | None = None,
     return text
 
 
+def shell_outcome(tool: str, result: dict[str, Any]) -> tuple[str | None, bool]:
+    """Return the background status, if any, and whether the shell returned an exit code."""
+    metadata = result.get("metadata") or {}
+    returned = (tool in SHELL_TOOLS and type(metadata.get("exit")) is int
+                and not metadata.get("timedOut") and not metadata.get("cancelled"))
+    if tool not in ("bash", "wait") or metadata.get("background_result") is not True:
+        return None, returned
+    if metadata.get("stopped"):
+        return "Stopped", False
+    if metadata.get("timedOut"):
+        return "Timed out", False
+    if result["isError"] and not returned:
+        return "Failed", False
+    return "Finished", returned
+
+
 def result_widgets(tool: str, arguments: dict[str, Any], result: dict[str, Any]) -> list[Widget]:
     output = plain(result["output"])
     metadata = result.get("metadata") or {}
+    background, command_returned = shell_outcome(tool, result)
     widgets: list[Widget] = []
-    if result["isError"]:
+    if result["isError"] and not background:
         refusals = [record for record in metadata.get("permissions", []) if record.get("decision") == "ai_refused"]
         if refusals:
             # The original output instructs the model how to respect a refusal.
@@ -186,11 +204,16 @@ def result_widgets(tool: str, arguments: dict[str, Any], result: dict[str, Any])
     elif tool in SHELL_TOOLS:
         if isinstance(metadata.get("background_job"), str):
             return [Static("Command moved to the background.")]
-        # The same status is presented separately using structured metadata.
-        if "exit" in metadata:
-            output = re.sub(r"\n\n<shell_metadata>\n.*?</shell_metadata>$", "", output, flags=re.DOTALL)
-        status = "Timed out" if metadata.get("timedOut") else f"Exit code: {metadata.get('exit', 'unknown')}"
-        failed = metadata.get("timedOut") or metadata.get("exit") not in (None, 0)
+        # Only the last block is the runtime footer. Earlier markers may be command output.
+        if "exit" in metadata and output.rstrip("\n").endswith("</shell_metadata>"):
+            output = output.rsplit("\n\n<shell_metadata>\n", 1)[0]
+        if background and metadata.get("truncated") and metadata.get("outputPath"):
+            output = output.removeprefix(f"...output truncated...\n\nFull output saved to: {metadata['outputPath']}\n\n")
+        if background and not command_returned:
+            status, failed = background, background != "Finished"
+        else:
+            status = "Timed out" if metadata.get("timedOut") else f"Exit code: {metadata.get('exit', 'unknown')}"
+            failed = metadata.get("timedOut") or metadata.get("exit") not in (None, 0)
         widgets.append(Static(Text(status, style=SLOP_COLOR if failed else SANE_COLOR)))
         widgets.append(Static(Text(output), classes="tool-code"))
     elif tool in ("glob", "grep"):
@@ -454,18 +477,21 @@ class ToolView(ChatCollapsible):
                     self.arguments_view.update(format_arguments(self.arguments, self.tool))
         if self.tool == "skill" and self.arguments_rendered:
             self.arguments_view.update(format_arguments(self.arguments, self.tool, metadata))
-        command_returned = (self.tool in SHELL_TOOLS and type(metadata.get("exit")) is int
-                            and not metadata.get("timedOut") and not metadata.get("cancelled"))
+        background, command_returned = shell_outcome(self.tool, result)
         failed = (result["isError"] and not command_returned) or (self.tool in SHELL_TOOLS and metadata.get("timedOut"))
         self.set_class(self.activity_kind == "skill", "skill-call")
-        self.base_title = self.status_title('Failed' if failed else 'Completed')
-        if isinstance(metadata.get("background_job"), str):
-            self.base_title = self.status_title("Moved to background")
-        if metadata.get("cancelled"):
-            self.base_title = self.status_title('Cancelled' if metadata.get('started') else 'Not run')
+        if background:
+            status = f"{background} in background"
+        elif metadata.get("cancelled"):
+            status = "Cancelled" if metadata.get("started") else "Not run"
+        elif isinstance(metadata.get("background_job"), str):
+            status = "Moved to background"
+        else:
+            status = "Failed" if failed else "Completed"
+        self.base_title = self.status_title(status)
         if command_returned:
             self.base_title += f" · Exit code {metadata['exit']}"
-        self.permissions = metadata.get("permissions", self.permissions)
+        self.permissions = [] if background else metadata.get("permissions", self.permissions)
         self.title = self.authorized_title()
         self.update_file_layout()
         self._title.refresh()

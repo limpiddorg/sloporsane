@@ -56,6 +56,14 @@ struct TurnOutcome {
     std::string error;
 };
 
+struct BackgroundResult {
+    std::string callId;
+    std::string toolName;
+    nlohmann::json arguments;
+    nlohmann::json metadata;
+    bool isError = false;
+};
+
 struct Message {
     std::string id;
     MessageRole role = MessageRole::USER;
@@ -84,6 +92,8 @@ struct Message {
     bool objectiveCompleted = false;
     // Display-only; diagnostics are never message content or provider input.
     std::optional<TurnOutcome> turnOutcome;
+    // Display details only. The system message's text remains untrusted provider input.
+    std::optional<BackgroundResult> backgroundResult;
 
     bool displayOnly() const { return manualApproval.has_value() || recap || turnOutcome.has_value(); }
     // Steering splits the visible Activity, not the snapshot or execution.

@@ -65,6 +65,7 @@ SessionHistoryIndex::Group SessionHistoryIndex::group(std::int64_t id) const {
     record.modelCall = optionalValue<ModelCallMetadata>(data, "model_call");
     record.missingModelCall = data.at("missing_call");
     record.desktopImages = data.value("desktop_images", std::vector<std::string>{});
+    record.backgroundResults = data.value("background_results", std::vector<std::string>{});
     result.count = data.at("count");
     result.kinds = data.at("kinds");
     result.turn = data.at("turn");
@@ -79,7 +80,7 @@ void SessionHistoryIndex::saveGroup(std::int64_t id, const Group& value) const {
     query.bind(3, Json{{"terminal", record.terminal}, {"started", optionalJson(record.startedMs)},
         {"duration", optionalJson(record.durationMs)}, {"generation", optionalJson(record.generation)},
         {"model_call", optionalJson(record.modelCall)}, {"missing_call", record.missingModelCall},
-        {"desktop_images", record.desktopImages},
+        {"desktop_images", record.desktopImages}, {"background_results", record.backgroundResults},
         {"count", value.count}, {"kinds", value.kinds}, {"turn", value.turn}, {"metadata", optionalJson(value.metadata)}}.dump());
     query.step();
 }
@@ -202,14 +203,18 @@ void SessionHistoryIndex::appendItem(State& state, const Message& message, std::
     } else value.kinds |= message.userSkill ? SKILLS : std::holds_alternative<ReasoningContent>(content) ? REASONING : TOOLS;
     if (result && refused(*result)) value.kinds |= REFUSED;
     if (image) value.record.desktopImages.push_back(*image);
+    if (message.backgroundResult) value.record.backgroundResults.push_back(message.id);
     ++value.count;
     saveGroup(id, value);
 }
 
 void SessionHistoryIndex::append(const Message& message, std::size_t source) {
-    if (message.role == MessageRole::SYSTEM && !message.compaction && !message.turnOutcome) return;
+    if (message.role == MessageRole::SYSTEM && !message.compaction && !message.turnOutcome && !message.backgroundResult) return;
     auto value = state();
-    if (message.turnOutcome) {
+    if (message.backgroundResult) {
+        // A display row at delivery, not a call to track or a result to pair.
+        appendItem(value, message, source, 0);
+    } else if (message.turnOutcome) {
         if (value.previous >= 0) updateGeneration(value, message, source);
         insertRecord(value, message, source, Kind::MESSAGE, -1, false);
     } else if (message.recap) {

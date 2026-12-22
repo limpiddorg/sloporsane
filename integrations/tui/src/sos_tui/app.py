@@ -318,7 +318,7 @@ class SosApp(App[None]):
         self.mode = "sane"
         self.submitted_mode = self.mode
         self.pending_tools: dict[str, ToolView | ReadView] = {}
-        self.background_jobs: dict[str, tuple[str, str]] = {}
+        self.background_jobs: dict[str, str] = {}
         self.manual_requests: dict[str, tuple[str, ManualApprovalView]] = {}
         self.current_activity: TurnActivity | None = None
         self.activity_after_text = False
@@ -1518,12 +1518,7 @@ class SosApp(App[None]):
         if role == "system":
             key = message.get("id", "")
             if key.startswith("background_"):
-                _, command = self.background_jobs.pop(key, ("", ""))
-                if self.running_activity:
-                    self.running_activity.toggle.set_process_waiting(key, False)
-                # The system body is untrusted command output, not chat text.
-                label = f"Background command finished · {command}" if command else "Background command finished"
-                self.append_chat(label, "", MUTED_COLOR, classes="background-completion")
+                self.display_background_result(key, message)
             return
         self.query_one(HistoryViewport).prepare_live_update()
         self.activity_source = (message.get("id", ""), 0)
@@ -1594,9 +1589,8 @@ class SosApp(App[None]):
                 job = metadata.get("background_job")
                 if isinstance(job, str) and job and isinstance(view, ToolView) and self.running_activity:
                     key = f"background_{job}"
-                    command = view.arguments.get("mainCommand")
-                    self.background_jobs[key] = (view.process_status(), " ".join(command.split()) if isinstance(command, str) else "")
-                    self.running_activity.toggle.set_process_waiting(key, True, view.process_status())
+                    self.background_jobs[key] = view.process_status()
+                    self.running_activity.toggle.set_process_waiting(key, True, self.background_jobs[key])
                 item = {"toolName": view.tool if isinstance(view, ToolView) else "read", "callId": content["callId"],
                         "arguments": view.arguments, "result": content}
                 refused = was_ai_refused(item)
@@ -1607,6 +1601,24 @@ class SosApp(App[None]):
                         drawer.add_refusal(ManualApprovalView(item))
                     if image_id and isinstance(drawer, HistoryActivity):
                         drawer.add_desktop_image(image_id)
+
+    def display_background_result(self, key: str, message: dict[str, Any]) -> None:
+        self.background_jobs.pop(key, None)
+        if self.running_activity:
+            self.running_activity.toggle.set_process_waiting(key, False)
+        result = message.get("background_result")
+        if not result or result.get("toolName") not in ("bash", "wait"):
+            return  # Older daemons only send opaque system text. Never interpret it as a status.
+        chat = self.query_one(HistoryViewport)
+        # A buffered event may already be included in the restored snapshot.
+        if any(isinstance(drawer, TurnActivity) and key in drawer.background_results for _, drawer in chat.rendered):
+            return
+        chat.prepare_live_update()
+        self.activity_source = (key, 0)
+        view = ToolView(result["callId"], result["toolName"], result["arguments"])
+        # Set the outcome before mounting so even a wait never starts a fresh animation.
+        view.set_result({"output": message["content"][0]["text"], "isError": result["isError"], "metadata": result["metadata"]})
+        self.ensure_activity().add_activity(view, "tools", background_id=key)
 
     def mount_activity(self, widget: Widget, kind: str = "tools") -> None:
         self.ensure_activity().add_activity(widget, kind)
@@ -1638,7 +1650,7 @@ class SosApp(App[None]):
             self.restore_background_status()
 
     def restore_background_status(self) -> None:
-        for key, (status, _) in self.background_jobs.items():
+        for key, status in self.background_jobs.items():
             self.running_activity.toggle.set_process_waiting(key, True, status)
 
     def observe_session(self, session_id: str | None, discussion_id: str = "") -> None:

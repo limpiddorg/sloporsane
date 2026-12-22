@@ -2878,6 +2878,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(draft).to_have_value('Keep this')
 
     async def test_steering_clears_pending_splits_activity_and_keeps_background_command_live(self):
+        await self.check_background_completion(structured=True)
+
+    async def test_legacy_background_completion_hides_opaque_output(self):
+        await self.check_background_completion(structured=False)
+
+    async def check_background_completion(self, *, structured):
         page = self.page
         await page.clock.install()
         session = self.session['id']
@@ -2904,8 +2910,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator('.live-activity')).to_have_count(2)
         await expect(page.locator('[data-message-id="steer_1"]')).to_contain_text('Please check')
         await expect(label).to_have_text('Running pytest')
-        await self.emit({'type': 'harness.message_arrived', 'sessionId': session, 'messages': [
-            {'id': 'background_opaque-job', 'role': 'system', 'content': [{'type': 'text', 'text': 'Raw model-only output'}]}]})
+        completion = {'id': 'background_opaque-job', 'role': 'system', 'content': [{'type': 'text', 'text': 'Raw model-only output'}]}
+        if structured:
+            completion['background_result'] = {
+                'callId': 'c', 'toolName': 'bash', 'arguments': call['content'][0]['arguments'], 'isError': False,
+                'metadata': {'background_result': True, 'exit': 1, 'timedOut': False, 'truncated': False}}
+        await self.emit({'type': 'harness.message_arrived', 'sessionId': session, 'messages': [completion]})
         await expect(label).to_have_count(0)
         await expect(page.get_by_text('Background command finished · pytest')).to_be_visible()
         await expect(page.get_by_text('Raw model-only output')).to_have_count(0)
