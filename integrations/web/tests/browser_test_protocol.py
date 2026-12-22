@@ -1385,13 +1385,16 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(previous).to_have_css('opacity', disabled_opacity)
 
     async def file_reply(self, path, data):
-        request = await self.next_request('workspace.file')
-        if isinstance(path, set):
-            path.remove(request['path'])
-        else:
-            self.assertEqual(request['path'], path)
-        await self.emit(dict(type='workspace.file_chunk', requestId=request['requestId'], size=len(data),
-                             device=1, inode=2, mtime=123, data=base64.b64encode(data).decode()))
+        await self.file_replies({path: data})
+
+    async def file_replies(self, expected):
+        # Visible image and video previews can request their bytes in either order.
+        while expected:
+            request = await self.next_request('workspace.file')
+            self.assertIn(request['path'], expected)
+            data = expected.pop(request['path'])
+            await self.emit(dict(type='workspace.file_chunk', requestId=request['requestId'], size=len(data),
+                                 device=1, inode=2, mtime=123, data=base64.b64encode(data).decode()))
 
     async def test_previews_follow_viewport_and_do_not_cross_workspace_or_session(self):
         page = self.page
@@ -1507,10 +1510,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             ctx.fillStyle = '#42788B'; ctx.fillRect(0, 0, 300, 150);
             return canvas.toDataURL().split(',')[1];
         }'''))
-        expected = {'night.png', 'sunset.png'}
         await page.get_by_role('link', name='Night').scroll_into_view_if_needed()
-        while expected:
-            await self.file_reply(expected, png)
+        await self.file_replies({'night.png': png, 'sunset.png': png})
         await expect(page.locator('.conversation-image img')).to_have_count(2)
         cdp = await page.context.new_cdp_session(page)
         await cdp.send('Emulation.setTouchEmulationEnabled', dict(enabled=True))
@@ -1733,6 +1734,94 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Close image viewer').click()
         await expect(shot).to_be_focused()
         self.assertEqual([r['path'] for r in self.requests if r['type'] == 'workspace.file'], ['same.md'] * 5)
+
+    async def test_video_poster_and_native_playback_share_one_turn_position(self):
+        # Two seconds of solid red (64x64 VP8, 1 fps). No external media or encoder needed.
+        movie = base64.b64decode('''
+            GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAH8EU2bdLpNu4tTq4QVSalmU6yBoU27i1Or
+            hBZUrmtTrIHGTbuMU6uEElTDZ1OsggEMTbuMU6uEHFO7a1OsggHm7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+            AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrX
+            sYMPQkBNgIRMYXZmV0GETGF2ZkSJiECfQAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCG
+            hVZfVlA4g4EBI+ODhDuaygDgibCBQLqBQJqBAhJUw2fQc3PNY8CLY8WIAAAAAAAAAAFnyJhFo4dFTkNPREVSRIeLTGF2YyBs
+            aWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAyLjAwMDAwMDAwMAAfQ7Z1QH/ngQCjxIEAAIDQAwCdASpAAEAAAEcIhYWI
+            mYSIAgICdaoD+AP6AgcaT8gtSEwBVjAA/v1u8//kb+PnRv/I4//8Sp7jieP//EaAo7SBA+gAcQIABRCsABgMUUqS25RwEPuo
+            W9UVAP7tTd/xpjz8D0A73/9b+S/t/Jf3AfzD1qAAHFO7a5G7j7OBALeK94EB8YIBYfCBAw==''')
+        page = self.page
+        await page.set_viewport_size(dict(width=1200, height=1400))
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='before', role='assistant', content=[dict(type='text', text='[Older](older.md)')]),
+            dict(id='u', role='user', content=[dict(type='text', text='Show')]),
+            dict(id='shot', role='activity', content=[], count=1, desktopImages=['one'], desktopSavePaths=['shared.png'])]))
+        request = await self.next_request('desktop.image')
+        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        await self.emit(dict(request, image=dict(id='one', mime='image/png', data=data, width=300, height=150)))
+        await self.emit(dict(type='provider.message_arrived', messages=[dict(id='reply', role='assistant',
+            content=[dict(type='text', text=(
+                '[Export](./shared.png) [Recording](clip.webm) [Image](pic.png) [Remote](https://example.org/a.mp4)'))])]))
+        await self.file_replies({'clip.webm': movie, 'pic.png': base64.b64decode(data)})
+        await expect(page.get_by_alt_text('Image', exact=True)).to_be_visible()
+        await expect(page.get_by_role('link', name='Export')).to_have_count(0)
+        poster = page.locator('.conversation-video')
+        await expect(poster.locator('canvas')).to_be_visible()
+        await expect(poster.locator('.video-duration')).to_have_text('0:02')
+        await expect(page.locator('video')).to_have_count(0)
+        await poster.press('Enter')
+        await self.file_reply('clip.webm', movie)
+        files = page.get_by_role('group', name='Files', exact=True)
+        await expect(files).to_have_text('2 / 3')
+        player = page.locator('.viewer video')
+        await expect(player).to_have_js_property('duration', 2)
+        await expect(player).to_have_js_property('controls', True)
+        await player.evaluate('v => { v.pause(); window.previous = v; }')
+        await page.get_by_label('Playback speed').select_option('1.5')
+        await expect(player).to_have_js_property('playbackRate', 1.5)
+        await page.get_by_label('Forward 10 seconds').click()
+        await expect(player).to_have_js_property('currentTime', 2)
+        async with page.expect_download() as downloaded:
+            await page.get_by_label('Download video').click()
+        self.assertEqual((await (await downloaded.value).path()).read_bytes(), movie)
+        await player.evaluate('v => v.play()')
+        await files.get_by_label('Previous file').click()
+        await expect(page.get_by_alt_text('Desktop screenshot.png')).to_be_visible()
+        self.assertTrue(await page.evaluate('previous.paused && !previous.src'))
+        await files.get_by_label('Next file').click()
+        await self.file_reply('clip.webm', b'not a video')
+        await expect(page.locator('.viewer [role=alert]')).to_be_visible()
+        await expect(page.get_by_label('Download video')).to_be_visible()
+        await files.get_by_label('Next file').click()
+        await expect(page.get_by_alt_text('pic.png')).to_be_visible()
+        await expect(files).to_have_text('3 / 3')
+        png_reads = [r['path'] for r in self.requests if r['type'] == 'workspace.file' and r['path'].endswith('.png')]
+        self.assertEqual(png_reads, ['pic.png'])
+        await page.keyboard.press('Escape')
+        await expect(poster).to_be_focused()
+        await poster.click()
+        await self.file_reply('clip.webm', movie)
+        await player.evaluate('v => { window.previous = v; return v.play(); }')
+        await self.emit(dict(type='session.created', session=dict(self.session, id='b' * 32)))
+        await expect(player).to_have_count(0)
+        self.assertTrue(await page.evaluate('previous.paused && !previous.src'))
+
+    async def test_video_posters_read_only_visible_live_links(self):
+        page = self.page
+        text = '[Offscreen](above.mp4)\n\n' + 'More text.\n\n' * 100 + '[Visible](here.mp4)'
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='u', role='user', content=[dict(type='text', text='Show')]),
+            dict(id='reply', role='assistant', content=[dict(type='text', text=text)])]))
+        await self.file_reply('here.mp4', b'corrupt')
+        trigger = page.locator('[data-workspace-preview="here.mp4"]')
+        await trigger.click()
+        request = await self.next_request('workspace.file')
+        self.assertEqual(request['path'], 'here.mp4')
+        await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Gone'))
+        await expect(page.locator('.viewer [role=alert]')).to_contain_text('unavailable')
+        await expect(page.get_by_label('Download video')).to_have_count(0)
+        await self.emit(dict(type='session.created', session=dict(self.session, id='b' * 32, frozen=True)))
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='history', role='assistant', content=[dict(type='text', text='Archived [Movie](history.mp4)')])]))
+        await expect(page.get_by_text('Archived', exact=False).first).to_be_visible()
+        await expect(page.locator('.conversation-video')).to_have_count(0)
+        self.assertEqual([r['path'] for r in self.requests if r['type'] == 'workspace.file'], ['here.mp4'] * 2)
 
     async def test_workspace_documents_use_private_reads_and_isolate_scripts(self):
         page = self.page

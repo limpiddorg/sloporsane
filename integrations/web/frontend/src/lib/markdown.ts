@@ -86,13 +86,19 @@ function workspaceTarget(value: string) {
   catch { return; }
 }
 export const imagePath = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
+export const videoPath = /\.(?:mp4|webm)$/i;
 const documentPath = /\.(?:pdf|html?|md|markdown|txt|log|json|xml|ya?ml|toml|ini|css|jsx?|tsx?|svelte|py|java|kts?|swift|c|h|cpp|hpp|rs|go|rb|sh|bash|sql|diff|patch)$/i;
+function previewable(path: string) {
+  return imagePath.test(path) || videoPath.test(path) || documentPath.test(path);
+}
+const videoPoster = '<span class="video-poster" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 3v18l15-9z"/></svg><span class="video-duration"></span></span><span class="sr-only">Play </span>';
 function fileUrl(files: string, path: string) {
   return files + path.split('/').map(encodeURIComponent).join('/');
 }
 function previewOpen(path: string, files?: string) {
   const escaped = markdown.utils.escapeHtml(path);
   const tag = files ? `a target="_blank" rel="noopener noreferrer" href="${markdown.utils.escapeHtml(fileUrl(files, path))}"` : 'button type="button"';
+  if (videoPath.test(path)) return `<${tag} data-workspace-preview="${escaped}" class="conversation-video" title="Play current workspace video: ${escaped}">${videoPoster}`;
   const thumbnail = imagePath.test(path) ? ' class="conversation-image"' : '';
   return `<${tag} data-workspace-preview="${escaped}"${thumbnail} title="View current workspace file: ${escaped}">`;
 }
@@ -100,7 +106,7 @@ function conversationMarkdown(previewsOnly: boolean) {
   const parser = new MarkdownIt(markdown.options).use(math).use(richBlocks);
   parser.validateLink = value => {
     const path = workspaceTarget(value);
-    return path ? !previewsOnly || imagePath.test(path) || documentPath.test(path) : markdown.validateLink(value);
+    return path ? !previewsOnly || previewable(path) : markdown.validateLink(value);
   };
   parser.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
     const token = tokens[index];
@@ -110,9 +116,10 @@ function conversationMarkdown(previewsOnly: boolean) {
       env.linkClose = '';
       return '';
     }
-    if (path && (imagePath.test(path) || documentPath.test(path))) {
+    if (path && previewable(path)) {
       if (!env.files) env.linkClose = '</button>';
-      return previewOpen(path, env.files);
+      const fallback = videoPath.test(path) && tokens[index + 1]?.type === 'link_close' ? markdown.utils.escapeHtml(path.split('/').at(-1)!) : '';
+      return previewOpen(path, env.files) + fallback;
     }
     if (path) {
       token.attrSet('href', fileUrl(env.files, path));

@@ -192,13 +192,14 @@ button.composer-model:hover, .composer-model[aria-expanded='true'] { background:
 .message-images { display: grid; gap: var(--space-2); list-style: none; padding: 0; margin-top: var(--space-3); }
 .message-images > li { display: flex; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm); font-size: var(--text-description); overflow-wrap: anywhere; }
 .message-images > li:has(.conversation-image) { padding: 0; border: 0; min-width: 0; }
-.conversation .conversation-image {
+.conversation :is(.conversation-image, .conversation-video) {
   display: block; position: relative; width: min(100%, 28rem); margin-block: var(--space-3);
   padding: 0 0 var(--space-2); overflow: hidden; overflow-wrap: anywhere; cursor: zoom-in;
   color: var(--color-text-secondary); background: var(--color-background); text-align: center;
   border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm);
   font: inherit; font-size: var(--text-description); text-decoration: none;
 }
+.conversation .conversation-video { cursor: pointer; }
 .conversation .conversation-image > img, .conversation .conversation-image:not(:has(img))::before {
   content: attr(data-status); display: grid; place-items: center; margin-bottom: var(--space-2);
   width: 100%; aspect-ratio: 14 / 9; max-height: 18rem; object-fit: contain; background: var(--color-code);
@@ -229,7 +230,7 @@ button.composer-model:hover, .composer-model[aria-expanded='true'] { background:
 .conversation [data-stacked] img, .conversation [data-stacked].conversation-image:not(:has(img))::before {
   flex: none; width: 5rem; height: 3rem; margin: 0; object-fit: contain; font-size: var(--text-description);
 }
-.conversation .conversation-image:is(:hover, :focus-visible) { border-color: var(--color-text-secondary); }
+.conversation :is(.conversation-image, .conversation-video):is(:hover, :focus-visible) { border-color: var(--color-text-secondary); }
 .live-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding-block: var(--space-2); }
 .live-controls:empty { display: none; }
 .live-controls .control, .substep-review-action { min-height: var(--control-height-compact); font-size: var(--text-description); color: var(--color-text-secondary); font-weight: var(--font-weight-regular); }

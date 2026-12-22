@@ -336,6 +336,17 @@ or click another image to replace it. Download saves the displayed bytes. The
 viewer supports PNG, JPEG, GIF, WebP, AVIF and SVG up to 10 MiB each. SVG
 is shown only as an image. Document links still load only on selection.
 
+Relative MP4 and WebM links such as `[Recording](demo-bureau-sos.mp4)` show a
+Play control, frame and duration when available. Only visible posters request
+data, one at a time, up to three 512 KiB reads each. Nothing plays automatically
+in chat. Activate Play to stream in the viewer (10 MiB limit). Use the native
+timeline, sound and fullscreen controls, **+10 s** and playback speed. File arrows
+stay within the turn, including images and shared screenshots. Moving to a
+different file or session or closing the viewer stops playback. A recording is a
+workspace file, independent of the live desktop. Streaming requires service
+workers and browser codec support. If playback fails, use **Download** when
+available. External video URLs stay ordinary links.
+
 Relative links such as `[Report](report.pdf)`, `[Demo](demo.html)`, `[Guide](README.md)`
 and `[Source](src/main.cpp)` use the same viewer and transfer limit. PDFs have
 page navigation in the viewer header. Markdown uses the chat renderer, including

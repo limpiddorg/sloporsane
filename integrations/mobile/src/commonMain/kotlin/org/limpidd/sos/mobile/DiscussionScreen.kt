@@ -239,6 +239,7 @@ internal fun DiscussionScreen(
     }
     val parentHistory = rememberSaveableStateHolder()
     reading.value?.let { selection ->
+        // A child read from an earlier parent turn is historical, even if its ID was reused.
         val latestTurn = currentRecords().lastOrNull {
             "subsessions" in it || it.str("role") == "user" && !it.str("id").startsWith("steer_")
         }?.obj("subsessions")?.str("turn")
@@ -303,7 +304,7 @@ internal fun DiscussionScreen(
                                 }
                             } else null
                             if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile, flow = flow,
-                                files = files, openImage = { number -> open(row.key, number, null) },
+                                files = files.takeIf { chatVisible }, openImage = { number -> open(row.key, number, null) },
                                 explanation = state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
                                 val id = row.record.str("id")
                                 if (run == null && parent && !state.archive && !id.startsWith("steer_")) {

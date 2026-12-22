@@ -100,14 +100,15 @@ internal fun MarkdownText(text: String, offset: Int, openFile: WorkspaceLinks?, 
         markdownInline(text, offset, math, exports = openFile?.exports.orEmpty(), openFile = openFile?.open)
     }
     val files = if (openFile != null) LocalConversationFiles.current else null
-    val runs = remember(annotated, files) { if (files == null) emptyList() else annotated.imageRuns() }
+    val runs = remember(annotated, files) { if (files == null) emptyList() else annotated.mediaRuns() }
     if (files == null || runs.isEmpty()) InlineContent(annotated, math, color, style)
     else Column {
         var start = 0
         for (run in runs) {
             val before = annotated.subSequence(start, run.start)
             if (before.isNotBlank()) InlineContent(before, math, color, style)
-            LinkedImages(files, run.links)
+            val video = run.video
+            if (video != null) ConversationVideo(files, video.link, video.label) else LinkedImages(files, run.links)
             start = run.end
         }
         val rest = annotated.subSequence(start, annotated.length)

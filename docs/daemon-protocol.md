@@ -99,9 +99,12 @@ a workspace-relative `path` and a nonnegative byte `offset`. It returns
 file in the current workspace, not a snapshot. Absolute paths, parent components,
 symlinks, frozen views and Implement branches are rejected. Web and mobile
 may request supported relative images in live Discussion replies as they
-approach the viewport. Other files still require selection. The web bridge
-keeps chunks private to file navigations and bounded `workspace.image` and
-`workspace.preview` replies on the attached tab's socket.
+approach the viewport, and up to three chunks per visible MP4/WebM poster.
+Other files require selection. Video players read at arbitrary offsets, including
+near EOF for media indexes, check file identity and size across reads and retain
+the 10 MiB preview limit. The web bridge keeps chunks private to file navigations
+and bounded `workspace.image`, `workspace.video` and `workspace.preview` replies
+on the attached tab's socket.
 
 ### Desktop viewer
 

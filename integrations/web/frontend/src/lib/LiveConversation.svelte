@@ -5,6 +5,7 @@
   import ChangeExplanation from './ChangeExplanation.svelte';
   import DesktopImage from './DesktopImage.svelte';
   import { turnPreview, type TurnPreview } from './turnFiles';
+  import { videoPosters } from './videoPosters';
   import { attachmentName, observeImages } from './conversationImages';
   import LiveActivity from './LiveActivity.svelte';
   import Subsessions from './Subsessions.svelte';
@@ -93,10 +94,12 @@
   }
   let conversation: HTMLDivElement;
   const root = $derived(info.workspace);
+  const previewKey = $derived(onpreview && (fileKey ?? connection.state.fileKey));
+  const posters = $derived(previewKey && sessionId ? videoPosters(connection, sessionId, previewKey, root) : undefined);
   $effect(() => {
     // Drop old pixels and in-flight reads even when a workspace switch keeps the session ID.
     root;
-    if (onpreview && sessionId) return observeImages(conversation, connection, sessionId, fileKey ?? connection.state.fileKey);
+    if (onpreview && sessionId) return observeImages(conversation, connection, sessionId, previewKey);
   });
   function viewFile(event: MouseEvent) {
     const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-preview], [data-open-screenshot], [data-attachment]');
@@ -193,7 +196,7 @@
       {/if}
     {/snippet}
     {#if record}
-      <SafeContent html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined)} />
+      <SafeContent {posters} html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined)} />
       {#if record.metadata?.model}{@render messageFooter(record.metadata)}{/if}
     {:else}<p class="secondary">Summarizing earlier messages…</p>{/if}
   </Disclosure>
@@ -253,12 +256,12 @@
                 {/each}
               {:else if verdict}
                 {#if !row.assistant || row.heading} · {/if}<strong class:failure={!verdict.success}>{verdict.success ? 'Success' : 'Failure'}</strong>
-                <SafeContent html={renderMarkdown(verdict.output, workspace, row.shared)} />
+                <SafeContent {posters} html={renderMarkdown(verdict.output, workspace, row.shared)} />
               {:else if record.role === 'user'}
                 {@const text = textContent(record)}
                 {@const end = invokedPrefix(text, record.metadata?.invoked_skills)}
                 <p class="plain-message">{#if end}<span class="skill-name">{text.slice(0, end)}</span>{/if}{text.slice(end)}</p>
-              {:else}<SafeContent html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined, row.shared)} />{/if}
+              {:else}<SafeContent {posters} html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined, row.shared)} />{/if}
             {/if}
             {#if record.role !== 'tool' && record.images?.length}
               <ul class="message-images" aria-label="Image attachments">
@@ -323,7 +326,7 @@
           <Disclosure title={`${thread.branch.id} · ${thread.branch.status}`} open={expandedThreads.includes(thread.branch.id)}
             onchange={open => expandedThreads = open ? [...expandedThreads, thread.branch.id] : expandedThreads.filter(id => id !== thread.branch.id)}>
             {#each thread.records as message (recordKey(message))}<article><strong>{message.role === 'user' ? 'You' : thread.branch.id}</strong>
-              {#if message.role === 'user'}<p class="plain-message">{textContent(message)}</p>{:else}<SafeContent html={renderMarkdown(textContent(message), message.role === 'assistant' ? workspace : undefined)} />{/if}
+              {#if message.role === 'user'}<p class="plain-message">{textContent(message)}</p>{:else}<SafeContent {posters} html={renderMarkdown(textContent(message), message.role === 'assistant' ? workspace : undefined)} />{/if}
             </article>{/each}
             {#if thread.branch.error}<p role="alert">{thread.branch.error}</p>{/if}
             <RetryStatus retry={thread.retry} />
@@ -345,7 +348,20 @@
   .flow-turn.turn-has-mode { --activity-indent: calc(.95 * var(--text-conversation)); }
   .resume-run { display: flex; justify-content: end; padding-block: var(--space-1); }
   .flow-turn :global(.mode-glyph) { width: .6em; height: .6em; vertical-align: .025em; }
-  .conversation :global([data-workspace-preview]:not(.conversation-image)) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
+  .conversation :global([data-workspace-preview]:not(.conversation-image, .conversation-video)) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
+  .conversation :global(.video-poster) {
+    display: grid; position: relative; place-items: center; width: 100%; aspect-ratio: 16 / 9;
+    background: var(--color-code); color: var(--color-text-primary); margin-bottom: var(--space-2);
+  }
+  .conversation :global(.video-poster > canvas) { position: absolute; width: 100%; height: 100%; object-fit: contain; }
+  .conversation :global(.video-poster > svg) {
+    position: absolute; width: var(--space-10); height: var(--space-10); padding: var(--space-4);
+    background: var(--color-code); border-radius: var(--radius-full);
+  }
+  .conversation :global(.video-duration:not(:empty)) {
+    position: absolute; bottom: var(--space-3); right: var(--space-3); background: var(--color-code);
+    padding: var(--space-1) var(--space-3); border-radius: var(--radius-xs); font-variant-numeric: tabular-nums;
+  }
   .btw-nested { margin-inline-start: var(--space-6); }
   .has-turn-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .has-turn-actions > p, .has-turn-actions > ul, .has-turn-actions > .flow-input { grid-column: 1 / -1; }

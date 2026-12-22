@@ -5,7 +5,9 @@
   import CodeBlock from './ui/CodeBlock.svelte';
   import SafeContent from './SafeContent.svelte';
   import PdfPreview from './PdfPreview.svelte';
-  import { imagePath, renderMarkdown } from './markdown';
+  import { imagePath, videoPath, renderMarkdown } from './markdown';
+  import { WorkspaceVideo } from './workspaceVideo';
+  import VideoPlayer from './VideoPlayer.svelte';
   import ResizablePanel from './ui/ResizablePanel.svelte';
   import { modal } from './ui/overlays';
 
@@ -23,7 +25,10 @@
   let swipeOffset = $state(0);
   const name = $derived(path.split('/').at(-1)!);
   const image = $derived(imagePath.test(path));
-  const label = $derived(image ? 'image' : 'file');
+  const video = $derived(imageSource === undefined && videoPath.test(path));
+  const label = $derived(image ? 'image' : video ? 'video' : 'file');
+  let stream = $state.raw<WorkspaceVideo>();
+  let downloading = $state(false), downloadError = $state('');
   let mime = $state(''), text = $state('');
   let pdf = $state.raw<Uint8Array>();
   let page = $state(1), pageCount = $state(0);
@@ -32,7 +37,7 @@
   let viewport = $state<HTMLDivElement>();
   let viewWidth = $state(0), viewHeight = $state(0);
   let naturalWidth = $state(0), naturalHeight = $state(0);
-  const ready = $derived(!!error || (image ? naturalWidth > 0 : pdf ? pageCount > 0 : !!source));
+  const ready = $derived(!!error || !!stream || (image ? naturalWidth > 0 : pdf ? pageCount > 0 : !!source));
   let zoom = $state(1), x = $state(0), y = $state(0);
   let drag = $state<{ id: number; x: number; y: number }>();
   const fit = $derived(naturalWidth ? Math.min(viewWidth / naturalWidth, viewHeight / naturalHeight) : 0);
@@ -47,6 +52,7 @@
     // Reset the content, not the dialog or dock, before exposing a new filename.
     selection;
     source = mime = text = error = '';
+    stream = undefined; downloading = false; downloadError = '';
     pdf = undefined; page = 1; pageCount = 0;
     naturalWidth = naturalHeight = x = y = 0; zoom = 1;
     drag = undefined; cancelSwipe();
@@ -60,6 +66,13 @@
       return () => { closed = true; };
     }
     if (!fileKey) { error = 'Workspace file access unavailable.'; return; }
+    if (video) {
+      const controller = new AbortController();
+      const media = new WorkspaceVideo(connection, sessionId, fileKey, path, controller.signal);
+      void media.open().then(() => { if (!controller.signal.aborted) stream = media; })
+        .catch(reason => { if (!controller.signal.aborted) error = reason.message; });
+      return () => controller.abort();
+    }
     const type = 'workspace.preview';
     void connection.request(type, { sessionId, fileKey, path }).then(result => {
       if (closed) return;
@@ -79,6 +92,15 @@
     }).catch(reason => { if (!closed) error = reason.message; });
     return () => { closed = true; };
   });
+
+  async function downloadVideo() {
+    const media = stream;
+    if (!media || downloading) return;
+    downloading = true; downloadError = '';
+    try { await media.download(name); }
+    catch (reason) { if (media === stream) downloadError = (reason as Error).message; }
+    finally { if (media === stream) downloading = false; }
+  }
 
   function sandbox(frame: HTMLIFrameElement) {
     function ready(event: MessageEvent) {
@@ -120,6 +142,7 @@
     if (multiple && (page === 1 || page === pageCount)) viewport?.focus({ preventScroll: true });
   }
   function documentInteraction(target: Element) {
+    if (target.closest('video, select')) return true;
     if (!viewport?.contains(target)) return false;
     const range = window.getSelection();
     if (range && !range.isCollapsed && viewport.contains(range.anchorNode)) return true;
@@ -202,7 +225,9 @@
         {@render pagination('page', page, pageCount, changePage)}
       {/if}
       <div class="actions">
-        {#if source && (!image || naturalWidth)}
+        {#if stream}
+          <button type="button" class="icon-control" aria-label="Download video" title="Download video" disabled={downloading} onclick={downloadVideo}><Icon name="download" /></button>
+        {:else if source && (!image || naturalWidth)}
           <a class="icon-control" aria-label={`Download ${label}`} title={`Download ${label}`} href={source} download={name}><Icon name="download" /></a>
         {/if}
         <button class="icon-control" type="button" aria-label={`Close ${label} viewer`} title="Close (Esc)" onclick={onclose}><Icon name="close" /></button>
@@ -213,6 +238,11 @@
         style:transform={swipeOffset ? `translateX(calc(${swipeOffset}px * var(--motion-enabled)))` : undefined}>
         {#if image}
           {@render imagePreview()}
+        {:else if video}
+          {#if error}<p role="alert">{error}</p>
+          {:else if stream}<VideoPlayer {stream} {name} playOnOpen={direction === 0} />
+          {:else}<p role="status">Loading video…</p>{/if}
+          {#if downloadError}<p role="alert">{downloadError}</p>{/if}
         {:else}
           <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable document) -->
           <div class="document" role="region" tabindex="0" aria-label="File preview" bind:this={viewport}>
@@ -260,7 +290,7 @@
 {/snippet}
 
 {#if compact}
-  <dialog aria-label={image ? 'Image viewer' : 'File viewer'} use:modal use:openDialog oncancel={event => { event.preventDefault(); onclose(); }}>
+  <dialog aria-label={image ? 'Image viewer' : video ? 'Video viewer' : 'File viewer'} use:modal use:openDialog oncancel={event => { event.preventDefault(); onclose(); }}>
     {@render viewer()}
   </dialog>
 {:else}

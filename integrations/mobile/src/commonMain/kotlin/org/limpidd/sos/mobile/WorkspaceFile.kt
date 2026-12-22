@@ -24,6 +24,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.ktor.http.decodeURLPart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
@@ -61,7 +62,10 @@ internal fun isolatedHtml(source: String) = """<!doctype html><meta charset="utf
 internal val imageTypes = mapOf("png" to "image/png", "jpg" to "image/jpeg", "jpeg" to "image/jpeg",
     "webp" to "image/webp", "gif" to "image/gif", "svg" to "image/svg+xml", "avif" to "image/avif")
 
-private val previewTypes = imageTypes + mapOf("pdf" to "application/pdf", "html" to "text/html", "htm" to "text/html",
+internal val videoTypes = mapOf("mp4" to "video/mp4", "webm" to "video/webm")
+internal fun String.isVideoPath() = substringAfterLast('.', "").lowercase() in videoTypes
+
+private val previewTypes = imageTypes + videoTypes + mapOf("pdf" to "application/pdf", "html" to "text/html", "htm" to "text/html",
     "md" to "text/markdown", "markdown" to "text/markdown") +
     "txt log json xml yml yaml toml ini css js jsx ts tsx svelte py java kt kts swift c h cpp hpp rs go rb sh bash sql diff patch".split(' ').associateWith { "text/plain" }
 
@@ -74,27 +78,36 @@ internal fun workspacePath(raw: String): String? {
     return path.takeIf { it.length <= 4096 && it.substringAfterLast('.', "").lowercase() in previewTypes }
 }
 
+private const val WorkspaceBlockSize = 512 * 1024
+internal class WorkspaceChunk(val size: Long, val stamp: List<String>, val bytes: ByteArray)
+
 @OptIn(ExperimentalEncodingApi::class)
-internal suspend fun loadWorkspaceFile(read: suspend (Int) -> Record): ByteArray {
-    var offset = 0
-    var bytes: ByteArray? = null
-    var identity: List<String>? = null
-    while (true) {
-        val chunk = read(offset)
-        require(chunk.kind == "workspace.file_chunk") { "Unexpected workspace response." }
-        val size = chunk.long("size") ?: error("Missing file size.")
-        require(size in 0L..10_485_760L) { "Files must be at most 10 MiB." }
-        val stamp = listOf("size", "device", "inode", "mtime").map { chunk.str(it) }
-        require(stamp.none { it.isEmpty() } && (identity == null || identity == stamp)) { "The file changed while loading." }
-        identity = stamp
-        if (bytes == null) bytes = ByteArray(size.toInt())
-        val part = Base64.decode(chunk.str("data"))
-        if (size == 0L && part.isEmpty()) return bytes
-        require(part.size in 1..minOf(512 * 1024, bytes.size - offset)) { "Invalid file chunk." }
-        part.copyInto(bytes, offset)
-        offset += part.size
-        if (offset == bytes.size) return bytes
+internal suspend fun Record.workspaceChunk(offset: Int, expected: List<String>? = null): WorkspaceChunk {
+    require(kind == "workspace.file_chunk") { "Unexpected workspace response." }
+    val size = long("size") ?: error("Missing file size.")
+    require(size in 0L..10_485_760L) { "Files must be at most 10 MiB." }
+    val stamp = listOf("size", "device", "inode", "mtime").map { str(it) }
+    require(stamp.none { it.isEmpty() } && (expected == null || expected == stamp)) { "The file changed while loading." }
+    val data = str("data")
+    require(data.length <= (WorkspaceBlockSize + 2) / 3 * 4) { "Invalid file chunk." }
+    val part = withContext(Dispatchers.Default) { Base64.decode(data) }
+    require(if (size == 0L) part.isEmpty() else part.size in 1..minOf(WorkspaceBlockSize, size.toInt() - offset)) {
+        "Invalid file chunk."
     }
+    return WorkspaceChunk(size, stamp, part)
+}
+
+internal suspend fun loadWorkspaceFile(header: WorkspaceChunk? = null, read: suspend (Int) -> Record): ByteArray {
+    val first = header ?: read(0).workspaceChunk(0)
+    if (first.bytes.size.toLong() == first.size) return first.bytes
+    val bytes = first.bytes.copyOf(first.size.toInt())
+    var offset = first.bytes.size
+    while (offset < bytes.size) {
+        val chunk = read(offset).workspaceChunk(offset, first.stamp)
+        chunk.bytes.copyInto(bytes, offset)
+        offset += chunk.bytes.size
+    }
+    return bytes
 }
 
 @OptIn(ExperimentalEncodingApi::class)
@@ -148,6 +161,7 @@ private class ViewerItem(selection: ViewerSelection, select: (ViewerSelection) -
     val source = selection.files[index]
     val mime = previewTypes.getValue(source.name.substringAfterLast('.').lowercase())
     val file = LoadState<ByteArray>()
+    val video = LoadState<WorkspaceVideo>()
     val pages = PdfPages()
     val navigation = if (selection.files.size == 1) null else FileNavigation(index, selection.files.size) {
         select(selection.copy(index = it))
@@ -162,12 +176,15 @@ internal fun fileViewer(): (ViewerSelection) -> Unit {
             ViewerItem(selection) { if (selected === selection) selected = it }
         }
         // Cancel reads on selection, not at the end of the outgoing preview's animation.
-        LaunchedEffect(item) { item.file.run(item.source.load) }
+        LaunchedEffect(item) {
+            val play = item.source.video
+            if (play != null) item.video.run(play) else item.file.run(item.source.load)
+        }
         Dialog({ selected = null }, DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.safeDrawingPadding().padding(8.dp)) {
                     val save = remember(item) { LoadState<Unit>() }
-                    val download = key(item) { item.file.value?.let { rememberDownload(item.source.name, item.mime, it, save) } }
+                    val download = key(item) { rememberFileDownload(item, save) }
                     FileToolbar(item.source.name, item.pages, download, save.busy, item.navigation) { selected = null }
                     Failure(save.error) { save.error = "" }
                     if (item.navigation == null || LocalReducedMotion.current) {
@@ -177,7 +194,10 @@ internal fun fileViewer(): (ViewerSelection) -> Unit {
                             val direction = if (targetState.index > initialState.index) 1 else -1
                             (slideInHorizontally(tween(190)) { it * direction } togetherWith
                                 slideOutHorizontally(tween(190)) { -it * direction }).using(null)
-                        }) { FilePreview(it) }
+                        }) { preview ->
+                            // Never keep a native player or its network reads alive in an outgoing slide.
+                            if (preview === item || preview.source.video == null) FilePreview(preview)
+                        }
                     }
                 }
             }
@@ -187,11 +207,33 @@ internal fun fileViewer(): (ViewerSelection) -> Unit {
 }
 
 @Composable
+private fun rememberFileDownload(item: ViewerItem, save: LoadState<Unit>): (() -> Unit)? {
+    val video = item.video.value
+    val bytes = item.file.value
+    if (bytes != null) {
+        val export = rememberDownload(item.source.name, item.mime, bytes, save)
+        // A video only reaches this state after a download tap. Open the picker once.
+        if (video != null) LaunchedEffect(bytes) { export() }
+        return export
+    }
+    if (video == null) return null
+    val scope = rememberCoroutineScope()
+    return { scope.launch { save.run { item.file.value = video.download() } } }
+}
+
+@Composable
 private fun FilePreview(item: ViewerItem) {
     val bytes = item.file.value
     val mime = item.mime
     val navigation = item.navigation
-    if (bytes == null || bytes.isEmpty() || mime == "text/markdown" || mime == "text/plain") {
+    if (item.source.video != null) {
+        val video = item.video.value
+        when {
+            item.video.error.isNotEmpty() -> Failure(item.video.error)
+            video == null -> Progress("Loading video…")
+            else -> VideoPlayer(video) { item.video.error = it }
+        }
+    } else if (bytes == null || bytes.isEmpty() || mime == "text/markdown" || mime == "text/plain") {
         Column(Modifier.fillMaxSize().fileSwipes(navigation)) {
             when {
                 item.file.error.isNotEmpty() -> Failure(item.file.error)

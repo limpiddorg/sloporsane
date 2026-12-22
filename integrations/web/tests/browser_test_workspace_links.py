@@ -79,6 +79,8 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
         await expect(draft).to_be_enabled()
         await draft.fill('Show me the files')
         await draft.press('Enter')
+        # Wait for the final reply before scrolling: its controls replace the live ones.
+        await expect(page).to_have_title('Link test · SOS', timeout=10000)
         links = page.locator('.conversation .rich-content a')
         await expect(links).to_have_count(13, timeout=10000)
         external = page.get_by_role('link', name='External', exact=True)

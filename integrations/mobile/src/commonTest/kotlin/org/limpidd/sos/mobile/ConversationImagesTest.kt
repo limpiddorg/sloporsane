@@ -15,7 +15,7 @@ class ConversationImagesTest {
             "[url](https://example.org/a.png) ![svg](unsafe.svg)"
         val opened = mutableListOf<WorkspaceLink>()
         val rendered = inlineText(source) { opened += it }
-        val runs = rendered.imageRuns()
+        val runs = rendered.mediaRuns()
         assertEquals(listOf(listOf("one", "two", "three.GIF"), listOf("four"), listOf("five")),
             runs.map { run -> run.links.map { it.label } })
         assertEquals("Before ", rendered.text.take(runs.first().start))
@@ -26,7 +26,7 @@ class ConversationImagesTest {
         second.linkInteractionListener!!.onClick(second)
         assertEquals("dir/two shots.jpg", opened.single().path)
         assertEquals(markdown.workspaceLinks(source)[1], opened.single())
-        assertTrue(inlineText(source).imageRuns().isEmpty())
+        assertTrue(inlineText(source).mediaRuns().isEmpty())
     }
 
     @Test fun standaloneParagraphsAndBulletsStackWithoutScanningCodeOrMergingText() {
@@ -51,7 +51,7 @@ class ConversationImagesTest {
             textRecord("next", "user", "Next"), textRecord("outside", "assistant", "[outside](outside.jpg)")))
         val calls = mutableListOf<String>()
         val bytes = byteArrayOf(1, 2)
-        val files = ConversationFiles({ calls += it; byteArrayOf() }, { calls += it.id; yield(); bytes })
+        val files = ConversationFiles({ _, _ -> error("Not on tap") }, { calls += it.id; yield(); bytes })
         val opened = assertNotNull(rows.turnSelection("user", 1, markdown, workspace = files::file,
             screenshot = { error("Not on tap") }, attachment = files::image))
         assertEquals(1, opened.index)
@@ -77,7 +77,7 @@ class ConversationImagesTest {
     @Test fun exportedWorkspaceImagesOnlyAppearInTheStackWhenTheScreenshotFails() {
         val user = obj("role" to "user", "id" to "u", "images" to listOf(obj("id" to "p", "mime" to "image/png", "name" to "photo.png")))
         val shot = obj("role" to "activity", "id" to "a", "desktopImages" to listOf("shared"), "desktopSavePaths" to listOf("shot.png"))
-        val source = "[Screenshot](shot.png)\n\n[One](one.png)\n\n![Two](two.png)\n\n[Report](file.pdf)"
+        val source = "[Screenshot](shot.png)\n\n[One](one.png)\n\n![Two](two.png)\n\n[Demo](demo.mp4)\n\n[Report](file.pdf)"
         val rows = project(listOf(user, shot, textRecord("answer", "assistant", source)))
         for (missing in listOf(emptySet(), setOf("shared"))) {
             var opened: WorkspaceLink? = null
@@ -91,9 +91,10 @@ class ConversationImagesTest {
             link.linkInteractionListener!!.onClick(link)
             val viewer = assertNotNull(rows.turnSelection("answer:0", assertNotNull(opened).offset, markdown,
                 workspace = { error("Not on tap") }, screenshot = { error("Not on tap") },
-                unavailable = missing, attachment = { error("Not on tap") }))
+                unavailable = missing, attachment = { error("Not on tap") }, video = { error("Not on tap") }))
             val screenshot = if (missing.isEmpty()) "Desktop screenshot.png" else "shot.png"
-            assertEquals(listOf("photo.png", screenshot, "one.png", "two.png", "file.pdf"), viewer.files.map { it.name })
+            assertEquals(listOf("photo.png", screenshot, "one.png", "two.png", "demo.mp4", "file.pdf"), viewer.files.map { it.name })
+            assertNotNull(viewer.files[4].video)
             assertEquals(3, viewer.index)
         }
     }

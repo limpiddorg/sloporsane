@@ -2671,6 +2671,32 @@ class MobileControllerTest {
     }
 
     @Test
+    fun workspaceVideoRejectsLateChunksAfterAWorktreeSwitch() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            val files = controller.workspaceFiles(assertNotNull(controller.state.value.workspaceTarget))
+            val open = async { files.video("out/demo.mp4") }
+            runCurrent()
+            fun reply(offset: Int) {
+                val request = wire.take("workspace.file")
+                assertEquals("s1", request.str("sessionId"))
+                assertEquals("out/demo.mp4", request.str("path"))
+                assertEquals(offset, request.int("offset"))
+                wire.reply(request, "workspace.file_chunk", "size" to 20, "data" to "YWI=", "device" to 1, "inode" to 3, "mtime" to 8)
+            }
+            reply(0)
+            val video = open.await()
+            val read = async { assertFailsWith<IllegalStateException> { video.read(18, 2) } }
+            runCurrent()
+            wire.emit("worktree.switched", "sessionId" to "s1", "workspace" to "/another")
+            reply(18)
+            read.await()
+            assertFailsWith<IllegalStateException> { video.download() }
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun desktopIsOnlyAvailableOnTheCurrentLivePageWithExplicitSupport() {
         val info = obj("desktop_view" to true)
         val state = MobileState(Endpoints(), connected = true, session = session("s1"), info = info)

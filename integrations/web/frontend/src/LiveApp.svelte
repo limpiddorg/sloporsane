@@ -1104,6 +1104,7 @@
       return;
     }
     if (target.closest('.session-sidebar') && event.key === 'Enter') return;
+    if (filePreview && event.key === 'Escape' && document.fullscreenElement) return;
     if (filePreview && event.key === 'Escape') { event.preventDefault(); closePreview(); return; }
     if (desktop.expanded && event.key === 'Escape') { event.preventDefault(); closeDesktop(); return; }
     if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-preview], [data-open-screenshot]'))) return;

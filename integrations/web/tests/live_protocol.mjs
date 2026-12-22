@@ -428,6 +428,22 @@ test('image bytes and preview failures reach only the matching viewer', async t 
   assert.equal(connection.state.error, '');
 });
 
+test('video chunks and failed automatic poster reads never reach chat', async t => {
+  const { connection, sent } = navigationConnection(t);
+  const events = [];
+  connection.subscribe(event => events.push(event));
+  const video = connection.request('workspace.video', { path: 'clip.mp4', offset: 1024 });
+  const poster = connection.request('workspace.video', { path: 'gone.webm', offset: 0 });
+  const chunk = { type: 'workspace.video', requestId: sent[0].requestId, mime: 'video/mp4', data: 'YWJj' };
+  connection.receive(chunk);
+  assert.deepEqual(await video, chunk);
+  connection.receive({ type: 'request.failed', requestId: sent[1].requestId, error: 'Video unavailable' });
+  await assert.rejects(poster, /Video unavailable/);
+  connection.receive(chunk);
+  assert.deepEqual(events, []);
+  assert.equal(connection.state.error, '');
+});
+
 test('Bash prompts restore metadata and clear only on their own acknowledged reply', async t => {
   const { connection, sent } = navigationConnection(t);
   const prompt = { type: 'bash_prompt.requested', sessionId: 's', questionId: 'q',

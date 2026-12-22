@@ -140,6 +140,16 @@ receiver requires a sandbox without same-origin access, a restrictive CSP and a
 one-shot `MessageChannel` for self-contained HTML. The app does not receive
 commands from the frame. The workspace-file HTTP route still serves inert text.
 
+`workspace.video` is a browser-only request on the same socket, with the same
+tab key, session, relative path and 10 MiB checks. It returns one bounded MP4 or
+WebM block at the requested offset. The client checks size and file identity
+across reads. `/sos-video.js` is a static service worker. It handles only media
+requests under `/sos-video/`, adapting the browser's byte ranges to reads from
+the originating tab via a `MessageChannel`. The URL contains a random player ID,
+not a workspace path or credential. No bytes are persisted, no file route is
+opened to embeds, and closing the player detaches the responder. The portal
+must serve this worker script from the app origin; it needs no file proxy.
+
 ## Browser state
 
 `frontend/src/lib/daemon.ts` validates correlated history fragments and complete

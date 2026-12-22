@@ -65,14 +65,15 @@ internal fun UserImage.bytes(session: String, reply: Record): ByteArray {
 
 // Shared only by the mounted conversation, never by drafts, saved state or other sessions.
 internal class ConversationFiles(
-    private val workspace: suspend (String) -> ByteArray,
+    private val workspace: suspend (String, Int) -> Record,
     private val attachment: suspend (UserImage) -> ByteArray,
 ) {
     val slots = Semaphore(2)
     private val visible = linkedMapOf<Any, ByteArray>()
     private val cards = mutableMapOf<Any, Int>()
     private val loading = mutableMapOf<Any, Mutex>()
-    suspend fun file(path: String) = read(path) { workspace(path) }
+    suspend fun file(path: String) = read(path) { loadWorkspaceFile { workspace(path, it) } }
+    suspend fun video(path: String, thumbnail: Boolean = false) = WorkspaceVideo.open(path, thumbnail) { workspace(path, it) }
     suspend fun image(reference: UserImage) = read(reference) { attachment(reference) }
 
     // Both viewer and cards run on the UI dispatcher. A tap during a thumbnail read
@@ -103,27 +104,31 @@ internal class ConversationFiles(
 
 internal val LocalConversationFiles = staticCompositionLocalOf<ConversationFiles?> { null }
 
-internal data class ImageLink(val label: String, val link: LinkAnnotation.Clickable)
-internal data class ImageRun(val start: Int, val end: Int, val links: List<ImageLink>)
+internal data class MediaLink(val label: String, val link: LinkAnnotation.Clickable)
+internal data class MediaRun(val start: Int, val end: Int, val links: List<MediaLink>) {
+    val video get() = links.singleOrNull()?.takeIf { it.link.tag.isVideoPath() }
+}
 
 // Use only the same clickable workspace links the Markdown renderer produced. Never scan raw text.
-internal fun AnnotatedString.imageRuns(): List<ImageRun> {
+internal fun AnnotatedString.mediaRuns(): List<MediaRun> {
     val all = getLinkAnnotations(0, length).sortedBy { it.start }
     // Nested image-in-link constructs have competing destinations. Leave the original control alone.
     for (i in 1 until all.size) if (all[i].start < all[i - 1].end) return emptyList()
-    val links = all.filter { range ->
-        val link = range.item as? LinkAnnotation.Clickable ?: return@filter false
+    val links = all.mapNotNull { range ->
+        val link = range.item as? LinkAnnotation.Clickable ?: return@mapNotNull null
         val type = link.tag.substringAfterLast('.', "").lowercase()
-        type in imageTypes && type != "svg"
+        if (type !in videoTypes && (type !in imageTypes || type == "svg")) return@mapNotNull null
+        AnnotatedString.Range(link, range.start, range.end)
     }
     return buildList {
         var first = 0
-        for (index in links.indices) {
+        for ((index, current) in links.withIndex()) {
             val next = links.getOrNull(index + 1)
-            if (next != null && text.substring(links[index].end, next.start).isBlank()) continue
-            add(ImageRun(links[first].start, links[index].end, links.subList(first, index + 1).map { range ->
-                val link = range.item as LinkAnnotation.Clickable
-                ImageLink(text.substring(range.start, range.end).ifBlank { link.tag.substringAfterLast('/') }, link)
+            // A video always has its own Play control and separates adjacent image stacks.
+            if (next != null && !current.item.tag.isVideoPath() && !next.item.tag.isVideoPath() &&
+                text.substring(current.end, next.start).isBlank()) continue
+            add(MediaRun(links[first].start, current.end, links.subList(first, index + 1).map { range ->
+                MediaLink(text.substring(range.start, range.end).ifBlank { range.item.tag.substringAfterLast('/') }, range.item)
             }))
             first = index + 1
         }
@@ -132,9 +137,9 @@ internal fun AnnotatedString.imageRuns(): List<ImageRun> {
 
 // Blank lines and simple list markers alone don't separate pictures. Keep nested lists,
 // checkboxes, code and paragraphs with other content in the regular block renderer.
-internal fun imageGroups(nodes: List<ASTNode>, source: String, inline: (String, Int) -> AnnotatedString): Map<Int, List<ImageLink>> {
-    val groups = mutableMapOf<Int, List<ImageLink>>()
-    val pending = mutableListOf<Pair<Int, List<ImageLink>>>()
+internal fun imageGroups(nodes: List<ASTNode>, source: String, inline: (String, Int) -> AnnotatedString): Map<Int, List<MediaLink>> {
+    val groups = mutableMapOf<Int, List<MediaLink>>()
+    val pending = mutableListOf<Pair<Int, List<MediaLink>>>()
     fun flush() {
         if (pending.size > 1) {
             groups[pending.first().first] = pending.flatMap { it.second }
@@ -152,8 +157,8 @@ internal fun imageGroups(nodes: List<ASTNode>, source: String, inline: (String, 
             val text = source.substring(paragraph.startOffset, paragraph.endOffset).trimEnd()
             if ('[' !in text) null else {
                 val annotated = inline(text, paragraph.startOffset)
-                annotated.imageRuns().singleOrNull()?.takeIf {
-                    annotated.text.take(it.start).isBlank() && annotated.text.drop(it.end).isBlank()
+                annotated.mediaRuns().singleOrNull()?.takeIf {
+                    it.video == null && annotated.text.take(it.start).isBlank() && annotated.text.drop(it.end).isBlank()
                 }?.links
             }
         } else null
@@ -164,7 +169,7 @@ internal fun imageGroups(nodes: List<ASTNode>, source: String, inline: (String, 
 }
 
 @Composable
-internal fun LinkedImages(files: ConversationFiles, links: List<ImageLink>) {
+internal fun LinkedImages(files: ConversationFiles, links: List<MediaLink>) {
     ImageStack(links.size) { index ->
         val (label, link) = links[index]
         ConversationThumbnail(files, link.tag, label, load = { files.file(link.tag) }) {

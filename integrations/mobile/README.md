@@ -29,6 +29,7 @@ differences rather than letting the two implementations drift.
 | Agent flows, trigger navigation and per-agent results | `lib/flows/`, `lib/LiveConversation.svelte` | `FlowsScreen.kt`, `FlowEditor.kt`, `FlowRunDiscussion.kt`, `Timeline.kt` |
 | Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
 | Live, view-only desktop | `lib/DesktopViewer.svelte` | `DesktopView.kt`, `DiscussionScreen.kt`, `Subsessions.kt` |
+| Workspace video | `lib/videoPosters.ts`, `lib/VideoPlayer.svelte`, `lib/workspaceVideo.ts` | `ConversationVideo.kt`, `WorkspaceFile.kt`, `WorkspaceVideo.kt` |
 | Colors, typography and Markdown | `tokens.css`, `typography.css`, `components.css` | `MobileDesign.kt`, `Widgets.kt` |
 
 Use the same labels, colors, hierarchy and availability rules. Adapt the layout
@@ -178,6 +179,14 @@ Choose **Full screen** to pinch to zoom and pan locally, including in landscape.
 Exit full screen to return to the inline preview. Collapse the row to stop
 receiving images. Neither action affects the desktop or the agent. Live frames
 are never saved in history. Shared screenshots remain separate.
+
+Tap a relative MP4 or WebM link in a live reply to open the video in the file
+viewer. Visible previews request a frame and duration without playing. The viewer
+streams the current workspace file (up to 10 MiB) through the authenticated
+connection. Android uses Media3 and iOS uses AVKit. Use the player's timeline,
+speed, sound and fullscreen controls, and the header arrows for other files in
+the turn. Format support depends on the device, especially for WebM on iOS.
+Use **Download** to save an authorized file even if the device cannot decode it.
 
 To check parity, open the same Discussion on both clients. Compare an outgoing
 message, a completed command with a nonzero exit, and a long workspace path.
