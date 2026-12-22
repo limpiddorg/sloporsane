@@ -56,6 +56,17 @@ node or notification settings. Enable **Running** to show it on the flow and
 in the drawer too. Each finished job keeps its green success flag or red
 torn flag for a failure or error, even after its anchor clears.
 
+On a daemon advertising `flow_human_validation`, choose **Add node → Human validation**.
+Connect an agent’s **Success** or **Failure** to its input. Each matching result
+creates a separate job. Connect **Approved** and **Rejected** to downstream agents.
+**Notify me when a job arrives** is off by default. A waving hand marks pending
+decisions, independently of the unread anchor. Reading the job clears only the anchor.
+
+Select the validation node to see its jobs. Open one to read the upstream chat
+and ask follow-up questions. Only **Approve** or **Reject** routes a result.
+After the decision, use **Back to jobs** to return to the node. Reopening the job
+shows its history and decision.
+
 With `flow_model_selection`, choose a model in **Node settings** for every agent
 linked directly to an **Input**, even if it also has other sources. Choose one
 when upstream providers or models differ, too. Otherwise **Same as input node**
@@ -70,7 +81,7 @@ menu keep their anchors until their last unread job is read.
 When any flow has unread results, **Inbox** appears above **New chat** in the
 drawer. Tap it to see unread jobs grouped by flow, newest first in each group.
 Opening the inbox does not mark anything as read. Tap a job here, under **Input**
-or on its agent to read it, even if an error left it without a session.
+or on its node to read it, even if an error left it without a session.
 **Clear all notifications** marks only the currently unread jobs in that flow
 as read. Other flows and later results stay in the inbox. Tap **Back** to return
 to the previous screen.

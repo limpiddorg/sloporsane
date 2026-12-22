@@ -136,6 +136,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["flow_triggers"] = true;
     result["flow_timers"] = true;
     result["flow_message_queue"] = true;
+    result["flow_human_validation"] = true;
     result["flow_push"] = true;
     result["session_tags"] = true;
     result["session_pins"] = true;
@@ -310,11 +311,12 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
         catch (const std::exception&) {
             const auto type = json->value("type", "");
             if (!type.starts_with("mcp.") && type != "permissions.select" && type != "subsessions.configure" &&
-                !type.starts_with("bash_prompt.")) throw;
+                type != "flow.chat" && type != "flow.decide" && !type.starts_with("bash_prompt.")) throw;
             // Never echo parse diagnostics that could contain a credential.
             request = IntegrationRequest{};
             request.type = type == "permissions.select" ? "permissions.invalid" :
                 type == "subsessions.configure" ? "subsessions.invalid" :
+                type.starts_with("flow.") ? "flow.invalid" :
                 type.starts_with("bash_prompt.") ? "bash_prompt.invalid" : "mcp.invalid";
             request.requestId = json->value("requestId", "");
             request.invalidMcp = type.starts_with("mcp.");
@@ -412,6 +414,11 @@ void Integration::subscribe() {
 
 asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& request) {
     using nlohmann::json;
+    if (request.type == "flow.invalid") throw std::invalid_argument("Invalid human validation request");
+    if (session && ((request.type == "message.send" && !request.validationChat) || request.type == "message.queue" ||
+            request.type == "session.undo" || request.type == "session.redo" || request.type == "implementation.open") &&
+            session->isValidation())
+        throw std::logic_error("Use the pending validation job to continue this conversation");
     if (request.type == "message.retract") co_return co_await retractMessage(request);
     if (retraction && (std::chrono::steady_clock::now() >= retraction->deadline || request.type == "session.undo" ||
             request.type == "session.redo" || request.type == "session.compact" || request.type == "session.recap" ||
@@ -1489,11 +1496,12 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         (request.saneRequest || (request.messageMode && *request.messageMode != ExecutionMode::SANE)))
         throw std::logic_error("Implement accepts ordinary Sane messages only");
     const bool resumingFlow = !request.flowRunId.empty();
+    const auto followUp = request.validationChat ? FlowStore::FollowUp::VALIDATION_CHAT : FlowStore::FollowUp::RESUME;
     if (request.queuedRoot.empty()) co_await recoverMissingWorktree();
     if (resumingFlow) {
         if (!peer || !session || request.sessionId != session->getInfo().id || !session->getInfo().activeImplementationId.empty())
             throw std::logic_error("Open the original flow session before resuming");
-        const auto settings = registry.flows().resumeSettings(peer->launchWorkspace.string(), request.flowRunId, request.sessionId);
+        const auto settings = registry.flows().resumeSettings(peer->launchWorkspace.string(), request.flowRunId, request.sessionId, followUp);
         providerConnection.restoreSelection(settings.selection);
         flowSelectionSource = settings.selectionSource;
         // Like an initial launch, a resumed agent can receive input from other
@@ -1576,7 +1584,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         // Recheck after asynchronous preparation, before any worker can run.
         if (!peer) throw std::logic_error("Flow session disconnected");
         flowWorkspace = peer->launchWorkspace.string();
-        registry.flows().resume(flowWorkspace, request.flowRunId, request.sessionId);
+        registry.flows().resume(flowWorkspace, request.flowRunId, request.sessionId, followUp);
         flowRunId = request.flowRunId;
         flowPrompt = request.text;
     }

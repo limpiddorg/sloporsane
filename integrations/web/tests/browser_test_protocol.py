@@ -3812,6 +3812,212 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='Jobs Review')).to_be_visible()
         await expect(page.get_by_text('All Jobs')).to_have_count(0)
 
+    async def test_flow_human_validation_editor_has_only_agent_sources_and_individual_results(self):
+        page = self.page
+        agent = dict(id='impl', name='Implement', rules=[], instructions='Code', criterion='Done',
+                     onSuccess='Ready', onFailure='Blocked', mode='slop', selection=dict(provider='openai', model='first'))
+        review = dict(agent, id='review', name='Review', selection=dict(provider='openai', model='second'))
+        state = dict(flows=[dict(id='f', name='Delivery', stages=[[agent, review]])], runs=[], tasks=[], queues=[])
+        info = dict(agent_flows=True, flow_model_selection=True, flow_triggers=True, flow_timers=True)
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
+        await page.get_by_role('button', name='Delivery').click()
+        await page.get_by_role('button', name='Edit flow').click()
+        add = page.get_by_role('button', name='Add node')
+        await add.click()
+        await expect(page.get_by_role('menuitem')).to_have_text(['Input', 'Agent'])
+        await page.keyboard.press('Escape')
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state, info=dict(info, flow_human_validation=True)))
+        await add.click()
+        await page.get_by_role('menuitem', name='Human validation').click()
+        settings = page.get_by_role('dialog', name='Node settings')
+        await expect(settings.get_by_label('Name', exact=True)).to_have_value('Human validation')
+        await expect(settings.get_by_role('checkbox')).not_to_be_checked()
+        await settings.get_by_label('Notify me when a job arrives').check()
+        await expect(settings).not_to_contain_text(re.compile('Mode|Instructions|thinking|timer|Success criterion'))
+        await settings.get_by_role('button', name='Done').click()
+        graph = page.get_by_role('group', name='Flow nodes')
+        await graph.get_by_role('button', name='Output from Input').click()
+        inlet = graph.get_by_role('button', name='Input of Human validation')
+        await expect(inlet).to_have_count(0)
+        await graph.get_by_role('button', name='Success from Implement').click()
+        await inlet.click()
+        await graph.get_by_role('button', name='Failure from Review').click()
+        await inlet.click()
+        await graph.get_by_role('button', name='Human validation', exact=True).click()
+        await expect(settings).to_contain_text('Implement / Success')
+        await expect(settings).to_contain_text('Review / Failure')
+        await expect(settings.get_by_role('checkbox')).to_be_checked()
+        await settings.get_by_role('button', name='Done').click()
+        await expect(graph.get_by_role('button', name='Approved from Human validation')).to_be_visible()
+        await graph.get_by_role('button', name='Rejected from Human validation').click()
+        await expect(inlet).to_have_count(0)
+        await graph.get_by_role('button', name='Input of Implement').click()
+        await page.get_by_role('button', name='Save flow').click()
+        request = await self.next_request('flow.save')
+        _, implement, reviewer, validation = request['flow']['stages'][0]
+        self.assertEqual(implement['selection'], agent['selection'])
+        self.assertEqual(reviewer['selection'], review['selection'])
+        self.assertTrue(validation['humanValidation'] and validation['notifyArrival'])
+        self.assertEqual(validation['rules'], [dict(agentId='impl', event='success', count=1, match='', required=False),
+                                               dict(agentId='review', event='failure', count=1, match='', required=False)])
+        self.assertEqual(validation['policy'], 'any')
+        self.assertNotIn('selection', validation)
+        self.assertNotIn('trigger', validation)
+        self.assertEqual(implement['trigger']['children'], [dict(agentId=validation['id'], event='failure', count=1)])
+
+    async def test_flow_clearing_validation_inbox_keeps_both_jobs_waiting(self):
+        page = self.page
+        validation = dict(id='v', name='Human validation', humanValidation=True, notifyArrival=True,
+                          rules=[dict(agentId='impl', event='success')])
+        flow = dict(id='f', name='Delivery', stages=[[dict(id='impl', name='Implement', rules=[]), validation]])
+        jobs = [dict(id=str(n), flowId='f', taskId=str(n), agentId='v', agentName=validation['name'], runNumber=n,
+                     sessionId=f'chat{n}', parents=[], status='waiting', sourceName='Implement',
+                     humanValidation=True, awaitingDecision=True, unread=True) for n in (1, 2)]
+        tasks = [dict(id=job['taskId'], flowId='f', request=job['id'], status='waiting') for job in jobs]
+        state = dict(flows=[flow], runs=jobs, tasks=tasks, queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True, flow_human_validation=True)))
+        delivery = page.get_by_role('button', name='Delivery')
+        await delivery.click()
+        await page.get_by_role('button', name='Show Human validation jobs').click()
+        await page.get_by_role('button', name='Inbox').click()
+        await expect(page.locator('.result .anchor')).to_have_count(2)
+        await page.get_by_role('button', name='Clear all notifications').click()
+        for revision in (2, 3):
+            request = await self.next_request('flow.read')
+            job = next(item for item in jobs if item['id'] == request['runId'])
+            self.assertTrue(job['unread'])
+            job['unread'] = False
+            await self.emit(dict(type='flow.state', flowRevision=revision, state=state, requestId=request['requestId']))
+            await expect(delivery.locator('.anchor')).to_have_count(3 - revision)
+            await expect(delivery.get_by_role('img', name='Awaiting decision')).to_be_visible()
+        await page.get_by_role('button', name='Back to flow').click()
+        await expect(page.locator('.row .run').get_by_role('img', name='Awaiting decision')).to_have_count(2)
+        await expect(page.locator('.row .run .anchor')).to_have_count(0)
+        self.assertFalse(any(request['type'] == 'flow.decide' for request in self.requests))
+
+    async def test_flow_human_validation_chat_signals_and_explicit_decisions(self):
+        page = self.page
+        source = dict(id='impl', name='Implement', rules=[])
+        validation = dict(id='check', name='Human validation', humanValidation=True, icon='user-round-check',
+                          rules=[dict(agentId='impl', event='success')], notifyArrival=True)
+        task = dict(id='9', flowId='f', request='Restore unsent drafts', status='waiting')
+        plan = dict(id='before', flowId='f', taskId='9', agentId='plan', agentName='Plan', parents=[],
+                    sessionId='plan', status='success', output='Preserve the draft')
+        parent = dict(id='p', flowId='f', taskId='9', agentId='impl', agentName='Implement', parents=['before'],
+                      sessionId='original', status='success', output='Patch ready')
+        run = dict(id='v', flowId='f', taskId='9', agentId='check', agentName=validation['name'], runNumber=42,
+                   sessionId='validation', anchor='work', parents=['p'], status='waiting', sourceName='Implement',
+                   humanValidation=True, awaitingDecision=True, unread=True)
+        other = dict(run, id='another', runNumber=41, taskId='8', sessionId='second', unread=False)
+        state = dict(flows=[dict(id='f', name='Delivery', stages=[[source, validation]])], runs=[plan, parent, other, run],
+                     tasks=[task, dict(task, id='8', request='Pin favorite workspaces')], queues=[])
+        info = dict(agent_flows=True, flow_human_validation=True, flow_message_queue=True)
+        records = [dict(id='work', role='user', content=[dict(type='text', text='Original user message')]),
+                   dict(id='reply', role='assistant', metadata=dict(flow_success=True), content=[dict(type='text', text='Patch ready')])]
+        for job in (run, other):
+            self.histories[job['sessionId']] = (dict(self.session, id=job['sessionId']), records.copy())
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
+        delivery = page.get_by_role('button', name='Delivery')
+        await delivery.click()
+        node = page.get_by_role('button', name='Show Human validation jobs')
+        await node.click()
+        jobs = page.locator('.row .run')
+        await expect(jobs).to_have_count(2)
+        await expect(jobs.first).to_contain_text('Restore unsent drafts')
+        await expect(jobs.first).to_contain_text('#42 · Implement')
+        await expect(jobs.last).to_contain_text('Pin favorite workspaces')
+        await expect(jobs.last.locator('.anchor')).to_have_count(0)
+        for target in (jobs.first, node, delivery, page.locator('#flows-heading'), page.locator('.flow-panel header')):
+            hand = target.get_by_role('img', name='Awaiting decision').locator('.session-sprite')
+            await expect(hand).to_have_css('mask-image', re.compile('session_hand'))
+            await expect(hand).not_to_have_css('mask-position', '0% 0%')
+            anchor = target.get_by_role('img', name='Unread results')
+            await expect(anchor).to_be_visible()
+            await self.assert_side_by_side(target, '.session-sprite:not(.anchor)', '.session-sprite.anchor')
+        await page.set_viewport_size(dict(width=360, height=800))
+        for target in (jobs.first, node, page.locator('.flow-panel header')):
+            await self.assert_side_by_side(target, '.session-sprite:not(.anchor)', '.session-sprite.anchor')
+        self.assertTrue(await page.locator('.flow-panel').evaluate('el => el.scrollWidth <= el.clientWidth'))
+        await jobs.first.click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], 'validation')
+        read = await self.next_request('flow.read')
+        self.assertEqual(read['runId'], 'v')
+        run['unread'] = False
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state, requestId=read['requestId'], info=info))
+        await expect(page.get_by_role('heading', name='Human validation #42')).to_be_visible()
+        await expect(page.get_by_text('Chat from Implement')).to_be_visible()
+        await expect(page.get_by_text('Restore unsent drafts', exact=True)).to_be_visible()
+        await expect(page.get_by_text('Original user message')).to_be_visible()
+        await expect(page.get_by_text('Preserve the draft')).to_have_count(1)
+        await expect(page.get_by_text('Patch ready')).to_have_count(1)
+        await expect(page.locator('.run-heading .session-sprite')).to_have_count(1)
+        draft = page.get_by_placeholder('Message Implement…')
+        approve = page.get_by_role('button', name='Approve', exact=True)
+        reject = page.get_by_role('button', name='Reject', exact=True)
+        await draft.fill('Why?')
+        await draft.press('Enter')
+        refused = await self.next_request('flow.chat')
+        await expect(approve).to_be_disabled()
+        await self.emit(dict(type='request.failed', requestId=refused['requestId'], error='Chat refused'))
+        await expect(page.get_by_text('Chat refused')).to_be_visible()
+        await expect(draft).to_have_value('Why?')
+        for index, text in enumerate(('Why?', 'Fix it.')):
+            await draft.fill(text)
+            await draft.press('Enter')
+            chat = await self.next_request('flow.chat')
+            self.assertEqual(chat, dict(type='flow.chat', runId='v', sessionId='validation', requestId=chat['requestId'], text=text))
+            await self.emit(dict(type='message.accepted', requestId=chat['requestId']))
+            run['status'] = 'running'
+            await self.emit(dict(type='flow.state', flowRevision=3+index*2, state=state))
+            await expect(draft).to_have_value('')
+            await expect(page.locator('.run-heading .session-sprite:not(.anchor)')).to_be_visible()
+            await expect(reject).to_be_disabled()
+            await expect(page.get_by_text('Awaiting your decision')).to_be_visible()
+            self.histories['validation'][1].extend([
+                dict(id=f'question{index}', role='user', content=[dict(type='text', text=text)]),
+                dict(id=f'answer{index}', role='assistant', content=[dict(type='text', text='Explanation. ' * 100)])])
+            await self.emit(dict(type='execution.completed', sessionId='validation'))
+            run['status'] = 'waiting'
+            await self.emit(dict(type='flow.state', flowRevision=4+index*2, state=state))
+            await expect(page.locator(f'[data-message-id="answer{index}"]')).to_be_visible()
+            await expect(approve).to_be_enabled()
+        await page.locator('.reading-pane').evaluate('el => el.scrollTop = 0')
+        await expect(reject).to_be_in_viewport()
+        await expect(approve).to_be_in_viewport()
+        self.assertLess((await approve.bounding_box())['y'], (await draft.bounding_box())['y'])
+        self.assertFalse(any(r['type'] in ('flow.decide', 'flow.resume', 'message.queue', 'message.send') for r in self.requests))
+        await approve.click()
+        refused = await self.next_request('flow.decide')
+        await expect(reject).to_be_disabled()
+        await self.emit(dict(type='request.failed', requestId=refused['requestId'], error='Decision refused'))
+        await expect(page.get_by_text('Decision refused')).to_be_visible()
+        parent['unread'] = True
+        header = page.locator('.flow-panel header')
+        for index, job in enumerate((run, other)):
+            if index:
+                await jobs.last.click()
+                await expect(page.get_by_role('heading', name='Human validation #41')).to_be_visible()
+                await self.emit(dict(type='flow.state', flowRevision=8, state=state, info=info))
+            await (reject if index else approve).click()
+            decision = await self.next_request('flow.decide')
+            self.assertEqual(decision, dict(type='flow.decide', requestId=decision['requestId'], runId=job['id'],
+                                            sessionId=job['sessionId'], approved=not index))
+            await expect(page.get_by_text('Awaiting your decision')).to_be_visible()
+            job.update(status='failure' if index else 'success', awaitingDecision=False)
+            await self.emit(dict(type='flow.state', requestId=decision['requestId'], flowRevision=7+index*2, state=state))
+            await expect(draft).to_have_count(0)
+            await expect(page.locator('.validation-bar')).to_contain_text('Rejected' if index else 'Approved')
+            await page.get_by_role('button', name='Back to jobs').click()
+            await expect(jobs).to_have_count(2)
+            await expect(jobs.nth(index)).to_contain_text('Rejected' if index else 'Approved')
+            await expect(node.locator('.session-sprite')).to_have_count(1-index)
+            await expect(header.get_by_role('img', name='Awaiting decision')).to_have_count(1-index)
+            await expect(header.get_by_role('img', name='Unread results')).to_be_visible()
+        await jobs.first.click()
+        await expect(page.locator('.validation-bar')).to_contain_text('Approved')
+        await expect(page.get_by_text('Fix it.')).to_be_visible()
+        await expect(approve).to_have_count(0)
+
     async def test_flow_trigger_editor_groups_adjacent_rows_and_restores_the_saved_tree(self):
         page = self.page
         await page.emulate_media(reduced_motion='reduce')

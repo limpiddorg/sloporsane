@@ -38,6 +38,34 @@ class FlowRunDiscussionTest {
     }
 
     @Test
+    fun validationUsesItsOwnAttachmentAndKeepsTheOriginalVerdictDistinctFromTheDecision() {
+        val validation = handoff.copy(humanValidation = true, sourceName = "Implement", parents = listOf(review.id),
+            awaitingDecision = true, status = "waiting", output = "", agentName = "Human validation")
+        fun attached(run: FlowRun) = state.copy(flowHumanValidation = true,
+            flowState = state.flowState.copy(runs = listOf(tests, review.copy(parents = listOf(tests.id)), run)))
+        val ready = attached(validation)
+        assertEquals(validation, ready.waitingValidation)
+        assertNull(ready.copy(flowHumanValidation = false).waitingValidation)
+        assertNull(ready.copy(session = obj("id" to "fork")).waitingValidation)
+        assertNull(ready.copy(session = obj("id" to review.sessionId)).waitingValidation)
+        assertNull(ready.copy(work = Work.SENDING).waitingValidation)
+        val chatting = attached(validation.copy(status = "running")).copy(work = Work.RUNNING, info = obj("flow_message_queue" to true))
+        assertNull(chatting.waitingValidation)
+        assertFalse(chatting.canQueue)
+        val rejected = attached(validation.copy(status = "failure", awaitingDecision = false, output = "Blocked.", canResume = true))
+        assertNull(rejected.resumableFlowRun)
+        assertNull(rejected.waitingValidation)
+        val history = listOf(work, tagged("source", true, "Implemented."), textRecord("why", "user", "Why?"), reply)
+        val discussion = assertNotNull(rejected.runDiscussion(project(history)))
+        assertEquals("Rejected", discussion.source.statusLabel)
+        assertEquals("Implement", discussion.source.sourceName)
+        assertEquals("Deliver the fixture.", discussion.request)
+        assertEquals(review.id, discussion.inputs.single().id)
+        assertEquals(listOf(tests), discussion.workInputs)
+        assertEquals(mapOf("source:0" to FlowResult("success", "Implemented.")), discussion.results)
+    }
+
+    @Test
     fun lastVisibleActivitySkipsEmptyPlaceholdersAndGroupsLiveSteps() {
         val projection = TimelineProjection()
         assertEquals(-1, projection.update(listOf(work)).lastVisibleActivityIndex())

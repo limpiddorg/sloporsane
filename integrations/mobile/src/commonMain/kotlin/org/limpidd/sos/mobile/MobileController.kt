@@ -375,6 +375,10 @@ internal class MobileController(
     }
 
     fun saveFlow(flow: Flow, onSaved: (String) -> Unit = {}) {
+        if (!s.flowHumanValidation && flow.stages.any { stage -> stage.any { it.humanValidation } }) {
+            update { it.copy(flowError = "Update the daemon to save human validation nodes.") }
+            return
+        }
         if (!s.flowTriggers && flow.stages.any { stage -> stage.any { it.trigger != null } }) {
             update { it.copy(flowError = "Update the daemon to save trigger conditions.") }
             return
@@ -434,9 +438,21 @@ internal class MobileController(
         changeQueue(s.queued?.followedBy(draft) ?: draft)
     }
 
-    // Unlike dashboard requests, a resume is acknowledged by message.accepted.
-    fun resumeFlow(run: FlowRun, quick: Boolean = false) = task {
-        val attached = s.resumableFlowRun ?: return@task
+    fun decideFlow(run: FlowRun, approved: Boolean) {
+        if (s.flowBusy || s.waitingValidation != run) return
+        flowOperation("flow.decide") { source ->
+            if (s.waitingValidation != run) return@flowOperation
+            clearError()
+            requestFlowState(source, "flow.decide", "runId" to run.id, "sessionId" to run.sessionId, "approved" to approved)
+        }
+    }
+
+    fun chatFlow(run: FlowRun) = sendFlowTurn(run, chat = true, quick = false)
+    fun resumeFlow(run: FlowRun, quick: Boolean = false) = sendFlowTurn(run, chat = false, quick = quick)
+
+    // Both follow-ups use message.accepted, not a dashboard snapshot.
+    private fun sendFlowTurn(run: FlowRun, chat: Boolean, quick: Boolean) = task {
+        val attached = (if (chat) s.waitingValidation?.takeUnless { s.flowBusy } else s.resumableFlowRun) ?: return@task
         if (attached.id != run.id || attached.sessionId != run.sessionId ||
             !s.sessionReady || s.restoring || s.sendingChange || s.sendDeadline?.hasNotPassedNow() == true) return@task
         if (quick && (attached.status != "error" || s.uncertainSend)) return@task
@@ -444,7 +460,8 @@ internal class MobileController(
         val draft = s.draft.takeUnless { quick }
         if (draft != null && (draft.text.isBlank() || draft.attachments.isNotEmpty())) return@task
         sendTurn(draft, consumeDraft = !quick) { request ->
-            transmit(request, "flow.resume", arrayOf("runId" to run.id, "sessionId" to run.sessionId, "text" to (draft?.text ?: "Resume")))
+            transmit(request, if (chat) "flow.chat" else "flow.resume",
+                arrayOf("runId" to run.id, "sessionId" to run.sessionId, "text" to (draft?.text ?: "Resume")))
         }
     }
 
@@ -613,6 +630,7 @@ internal class MobileController(
                 agentFlows = info.flag("agent_flows"), flowTriggers = info.flag("agent_flows") && info.flag("flow_triggers"),
                 flowTimers = info.flag("agent_flows") && info.flag("flow_triggers") && info.flag("flow_timers"),
                 flowModelSelection = info.flag("agent_flows") && info["flow_model_selection"] == JsonPrimitive(true),
+                flowHumanValidation = info.flag("agent_flows") && info["flow_human_validation"] == JsonPrimitive(true),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
             if (s.agentFlows) {
                 if (info.flag("session_watch")) {
@@ -708,7 +726,7 @@ internal class MobileController(
         flowPushEnabled = false
         flowPushRenewal = null
         if (s.agentFlows) update { it.copy(agentFlows = false, flowTriggers = false, flowTimers = false, flowModelSelection = false,
-            flowState = FlowState(), flowOperation = "", flowError = null) }
+            flowHumanValidation = false, flowState = FlowState(), flowOperation = "", flowError = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
         historyRequests.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -1389,6 +1407,7 @@ internal class MobileController(
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
             agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
+            flowHumanValidation = it.flowHumanValidation,
             flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError,
             draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
             uncertainSend = input.uncertain, unavailableSession = unavailable) }

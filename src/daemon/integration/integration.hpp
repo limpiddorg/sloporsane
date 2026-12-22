@@ -88,6 +88,7 @@ struct IntegrationRequest {
     walkthrough::Request walkthrough;
     std::string explanationTurn;
     std::string flowId, flowRunId, flowAgentId;
+    bool validationChat = false, flowApproved = false;
     std::vector<std::string> flowRunIds;
     nlohmann::json flowDefinition;
     std::vector<Image> images;

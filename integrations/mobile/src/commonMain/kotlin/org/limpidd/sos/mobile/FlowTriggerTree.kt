@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 private val operators = mapOf("or" to "OR", "and" to "AND")
-private val verdicts = mapOf("success" to "Success", "failure" to "Failure", "finished" to "Either")
 private val FlowTrigger.status get() = if (satisfied) "Satisfied" else "Waiting"
 private fun TriggerGroup.depthOf(leaf: TriggerLeaf): Int? = children.firstNotNullOfOrNull {
     if (it is TriggerGroup) it.depthOf(leaf)?.plus(1) else if (it == leaf) 0 else null
@@ -113,6 +112,7 @@ private fun Modifier.bracket(indent: Dp) = drawBehind {
 @Composable
 private fun TriggerRow(leaf: TriggerLeaf, name: String, source: FlowAgent?, rules: List<FlowRule>, enabled: Boolean,
                        handle: @Composable () -> Unit, change: ((TriggerLeaf) -> Unit)?, remove: () -> Unit) {
+    val verdicts = verdictLabels(source?.humanValidation ?: ((leaf as? TriggerCondition)?.humanValidation == true))
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, itemVerticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).widthIn(min = if (change == null) 72.dp else 88.dp).padding(end = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -126,8 +126,8 @@ private fun TriggerRow(leaf: TriggerLeaf, name: String, source: FlowAgent?, rule
         if (change == null) {
             when (leaf) {
                 is TriggerTimer -> TimerProgress(leaf)
-                is TriggerCondition -> Row(Modifier.width(172.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Muted(verdicts[leaf.event] ?: leaf.event, Modifier.width(64.dp))
+                is TriggerCondition -> Row(Modifier.width(180.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Muted(verdicts[leaf.event] ?: leaf.event, Modifier.width(72.dp))
                     Text("${leaf.received}/${leaf.count} · ${leaf.status}", Modifier.weight(1f), textAlign = TextAlign.End,
                         style = MaterialTheme.typography.bodySmall, color = if (leaf.satisfied) Mint else SosColors.onSurfaceVariant)
                 }
@@ -139,15 +139,15 @@ private fun TriggerRow(leaf: TriggerLeaf, name: String, source: FlowAgent?, rule
                     Spacer(Modifier.weight(1f))
                     DeleteButton("Remove timer: ${leaf.label}", enabled, remove)
                 }
-                is TriggerCondition -> ConditionControls(leaf, name, rules.find { it.agentId == leaf.agentId }, enabled, change)
+                is TriggerCondition -> ConditionControls(leaf, name, verdicts, rules.find { it.agentId == leaf.agentId }, enabled, change)
             }
         }
     }
 }
 
 @Composable
-private fun RowScope.ConditionControls(condition: TriggerCondition, name: String, rule: FlowRule?, enabled: Boolean,
-                                       change: (TriggerCondition) -> Unit) {
+private fun RowScope.ConditionControls(condition: TriggerCondition, name: String, verdicts: Map<String, String>,
+                                       rule: FlowRule?, enabled: Boolean, change: (TriggerCondition) -> Unit) {
     val event = when (rule?.event) {
         "success", "failure" -> rule.event
         else -> condition.event

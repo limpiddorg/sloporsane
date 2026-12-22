@@ -250,6 +250,7 @@ internal data class MobileState(
     val flowTriggers: Boolean = false,
     val flowTimers: Boolean = false,
     val flowModelSelection: Boolean = false,
+    val flowHumanValidation: Boolean = false,
     val flowState: FlowState = FlowState(),
     val flowOperation: String = "",
     val flowError: String? = null,
@@ -309,10 +310,15 @@ internal data class MobileState(
     val sendingChange get() = queueEdit != null || !retractable?.undoId.isNullOrEmpty()
     val needsSwitchConfirmation get() = busy && (!draft.blank || queueEdit?.addition != null || unconfirmed != null)
     val resumableFlowRun get() = flowRun?.takeIf {
-        it.canResume && (it.status == "failure" || it.status == "error") && !archive && !busy &&
+        !it.humanValidation && it.canResume && (it.status == "failure" || it.status == "error") && !archive && !busy &&
             question.isEmpty() && permission.isEmpty() && !answering
     }
-    val flowQueueActive get() = flowRun?.status == "running" && work == Work.RUNNING &&
+    val waitingValidation get() = flowRun?.takeIf {
+        flowHumanValidation && it.humanValidation && it.awaitingDecision && it.status == "waiting" &&
+            sessionReady && !restoring && !archive && !busy && !sendingChange &&
+            question.isEmpty() && permission.isEmpty() && !answering
+    }
+    val flowQueueActive get() = flowRun?.let { !it.humanValidation && it.status == "running" } == true && work == Work.RUNNING &&
         info.flag("flow_message_queue") && question.isEmpty() && permission.isEmpty() && !answering
     val canQueue get() = when {
         sendingChange || uncertainSend -> false

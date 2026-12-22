@@ -661,8 +661,8 @@ turn.
 clients expose flow management. The TUI has no flow editor or dashboard.
 Clients label agent runs as jobs. Opening or switching flows selects the first
 **Input**. **Jobs** lists and counts the flow's tasks with their associated runs
-for an input, or only the selected agent's runs for an agent. This selection is
-local to the client and does not change task routing.
+for an input, or only the selected agent's or human validation node's runs.
+This selection is local to the client and does not change task routing.
 Runs use the normal Discussion journals, live attachment, questions,
 permission requests and cancellation on all integrations. A flow belongs to
 the connection's launch workspace, never to a path supplied in a flow request.
@@ -720,6 +720,8 @@ No task is created for missing or disconnected inputs.
 | `flow.read` | `runId` (acknowledge a result notification) |
 | `flow.delete` | `runId` (remove a finished run from the flow) |
 | `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
+| `flow.chat` | `runId`, `sessionId`, `text` (literal follow-up during human validation) |
+| `flow.decide` | `runId`, `sessionId`, `approved` (required JSON boolean, human action only) |
 
 With `info.flow_message_queue`, viewers attached to a `running` agent in its
 launch workspace and mode can use `message.queue` and `message.unqueue` while
@@ -750,6 +752,50 @@ the same task, session, work anchor, parents, history, workspace, role, mode
 and model. A new verdict replaces the previous output and routes normally.
 Another technical error can allow another explicit resume; it never triggers
 a downstream agent by itself.
+
+**Human validation.** Require `info.flow_human_validation: true`. In graph mode,
+`humanValidation: true` denotes a non-input node with one incoming port and two
+outputs: **Approved** (`success`) and **Rejected** (`failure`). It uses the
+usual node shape, with empty instructions, criterion and result descriptions,
+no model selection or trigger tree, `policy: "any"` and at least one incoming
+agent rule (`success`, `failure` or `finished`, `count: 1`). Each chat keeps
+its source model even when sources differ. An agent inheriting through the
+validation needs all those models to agree or must pick its own. Each matching
+verdict produces a separate job in the task's frozen revision. Neither task
+inputs nor other validations can supply a chat. Validation nodes never start
+a cycle or run autonomously. `notifyArrival` defaults to false and, like the
+other notification settings, can change without advancing the flow version.
+
+The run exposes `humanValidation: true`, `sourceName`, `awaitingDecision`,
+its own `sessionId` and the original work `anchor`. Attach as usual. The
+daemon copies the completed source journal including all resumed turns,
+activity, role, workspace and model into a separately owned continuation.
+Temporary grants, manual approvals, replay instructions and undo permissions
+do not carry over. The source and sibling branches are unaffected. Opening or
+reading this job does not send anything to a model.
+
+Only the attached, idle `waiting` validation in its launch workspace accepts
+`flow.chat` or `flow.decide`. A chat uses the same literal text, acknowledgement,
+draft handling and execution events as `flow.resume`, with the source agent's
+frozen settings. The job reports `running` during the exchange and returns to
+`waiting` on completion, cancellation, failure or daemon restart. In both
+states `awaitingDecision` remains true. Neither prose nor model verdicts route
+the job. `canResume` is always false, including after rejection. An ordinary
+send, undo or Implement request cannot take over a validation session.
+
+`flow.decide` returns `flow.state`. Only the first successful decision commits:
+it sets `success` or `failure`, clears `awaitingDecision` and routes the original
+output plus the follow-up discussion as untrusted input, in one store write.
+Concurrent, stale or mismatched requests fail without routing. An execution
+error is never a rejection. The decided job retains its history.
+
+Show the animated intervention hand for `awaitingDecision`, independently of
+`unread`. If `notifyArrival` is enabled when the job enters `waiting`, it
+creates one unread Inbox entry and uses the same phone delivery as agent
+results. Acknowledging with `flow.read` only removes the anchor; deciding only
+ends the wait. Chat, refresh and recovery never generate a second alert.
+Display both signals side by side and aggregate them separately by node,
+flow and Flows menu, even when they come from different jobs.
 
 `flow.delete` is available only when the daemon reports `canDelete: true`.
 Clients treat an absent flag as false. The daemon rechecks the launch workspace
@@ -973,8 +1019,9 @@ frozen provider authorization and exact nonempty ordered `runIds`
 again. Subsets, changed or consumed queues and legacy policies are refused.
 It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
-does not publish consumption or enqueue a job. Schema 1 (legacy) and 2
-`flows.json` stores are read and written as schema 3 on the next commit.
+does not publish consumption or enqueue a job. Schema 1 through 3 `flows.json`
+stores are read and written as schema 4 on the next commit. Schema 4 protects
+human validation jobs from daemons that do not understand the waiting state.
 Schema 3 persists `arrivedMs` on pending entries alongside the frozen rules,
 so restarting cannot reset a timer and older daemons cannot ignore it.
 The daemon ignores legacy `paused` fields in stored definitions and saves.
@@ -985,7 +1032,7 @@ each complete matching group; timed batches use the normal deadline scheduler.
 Only queued children awaiting session binding can
 be dispatched on recovery; past runs are never routed again.
 
-A result is `unread` only when the agent requested that outcome on completion
+An agent result is `unread` only when the agent requested that outcome on completion
 (`notifySuccess` for success, `notifyFailure` for failure or execution error),
 that setting is still enabled and the result has not been acknowledged. Display
 the unread anchor on the job, its agent, its flow and the Flows menu. A parent
@@ -1018,7 +1065,7 @@ without the marker retain their original format.
 Invalid replies, cancellations and execution errors do not
 match even `finished`. State and outstanding queues are stored by the daemon
 in private `flows.json` beside the session directories. On restart interrupted
-runs become errors rather than replaying tools. A `session.fork` from the
+agent runs become errors rather than replaying tools. A `session.fork` from the
 first user message also works during a live run. It copies only complete tool
 batches, drops the flow system instructions and never contributes a result.
 

@@ -40,6 +40,7 @@ internal data class FlowAgent(
     val input: Boolean = false,
     val trigger: TriggerGroup? = null,
     val selection: ModelSelection? = null,
+    val humanValidation: Boolean = false, val notifyArrival: Boolean = false,
 ) {
     val outputs get() = if (input) listOf("input") else listOf("success", "failure")
     val verdictRules get() = rules.filterNot { it.event == "input" }
@@ -49,8 +50,13 @@ internal data class FlowAgent(
         "minimum" to minimum, "rules" to rules.map { it.payload() }).let { fields ->
             buildJsonObject {
                 fields.forEach { (key, value) -> put(key, value) }
-                trigger?.let { put("trigger", it.payload()) }
-                if (!input) selection?.let { put("selection", it.payload()) }
+                if (humanValidation) {
+                    put("humanValidation", true)
+                    put("notifyArrival", notifyArrival)
+                } else {
+                    trigger?.let { put("trigger", it.payload()) }
+                    if (!input) selection?.let { put("selection", it.payload()) }
+                }
             }
         }
 }
@@ -70,11 +76,17 @@ internal data class FlowRun(
     val canDelete: Boolean = false,
     val runNumber: Long? = null, val flowVersion: Long? = null,
     val manual: Boolean = false,
+    val humanValidation: Boolean = false, val sourceName: String = "", val awaitingDecision: Boolean = false,
 ) {
     val numberLabel get() = "#${runNumber ?: taskId}" + flowVersion?.let { " · Flow v$it" }.orEmpty() +
         if (manual) " · Manual" else ""
     val label get() = "$agentName $numberLabel"
-    val unreadResult get() = unread && (status == "success" || status == "failure" || status == "error")
+    val statusLabel get() = when {
+        !humanValidation -> status
+        awaitingDecision -> "Awaiting decision"
+        else -> verdictLabels(humanValidation)[status] ?: status.replaceFirstChar { it.uppercase() }
+    }
+    val unreadResult get() = unread && (humanValidation || status == "success" || status == "failure" || status == "error")
     val canOpenOrRead get() = sessionId.isNotBlank() || unreadResult
 }
 
@@ -108,6 +120,7 @@ private fun Record.flowAgent() = FlowAgent(
     selection = get("selection")?.jsonObject?.let {
         ModelSelection(it.str("provider"), it.str("model"), it.long("contextLimit"), it.str("reasoning").ifBlank { null })
     },
+    humanValidation = this["humanValidation"] == JsonPrimitive(true), notifyArrival = flag("notifyArrival"),
 )
 
 private fun Record.flowVersion(key: String) =
@@ -124,7 +137,8 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
         runs = rows("runs", "jobs").map { FlowRun(it.str("id"), it.str("flowId"), it.str("taskId"), it.str("agentId"), it.str("agentName"),
             it.str("sessionId"), it.str("anchor"), it.words("parents"), it.str("status"), it.str("output"), it.flag("unread"),
             it["canResume"] == JsonPrimitive(true), it.flag("canDelete"), it.long("runNumber")?.takeIf { number -> number > 0 },
-            it.flowVersion("flowVersion"), it.flag("manual")) },
+            it.flowVersion("flowVersion"), it.flag("manual"), it["humanValidation"] == JsonPrimitive(true),
+            it.str("sourceName"), it["awaitingDecision"] == JsonPrimitive(true)) },
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
         batches = if ("batches" !in this) emptyList() else rows("batches").map {
             FlowBatch(it.str("flowId"), it.str("agentId"), it.str("agentName"), requireNotNull(it.long("version")),

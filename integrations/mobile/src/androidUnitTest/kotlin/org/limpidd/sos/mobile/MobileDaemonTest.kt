@@ -389,15 +389,18 @@ class MobileDaemonTest {
                 !it.flowBusy && matches(it.flowState)
             }.flowState
         }
+        val model = controller.state.value.info.run { ModelSelection(str("provider"), str("model")) }
         val input = FlowAgent(id = "start", name = "Input", input = true)
         val extra = input.copy(id = "extra", name = "Extra")
         val tests = FlowAgent(id = "tests", name = "Tests", instructions = "Report the test results.",
+            selection = model,
             rules = listOf(FlowRule(input.id, "input"), FlowRule(extra.id, "input")))
         val review = FlowAgent(id = "review", name = "Review", mode = "sane", instructions = "Review this change.",
+            selection = model,
             rules = listOf(FlowRule(input.id, "input")))
         val handoff = FlowAgent(id = "handoff", name = "Handoff", mode = "sane", instructions = "Summarize both results.", notifyFailure = true,
             rules = listOf(FlowRule(tests.id, "finished"), FlowRule(review.id)))
-        val nodes = listOf(input, extra, tests, review, handoff, FlowAgent(id = "idle", instructions = "Stay idle."))
+        val nodes = listOf(input, extra, tests, review, handoff, FlowAgent(id = "idle", instructions = "Stay idle.", selection = model))
         controller.saveFlow(Flow(name = "Mobile fixture", stages = listOf(nodes), graph = true))
         val flow = snapshot { it.flows.isNotEmpty() }.flows.single()
         assertEquals(nodes, flow.stages.single())
@@ -471,5 +474,42 @@ class MobileDaemonTest {
         controller.attach(result.sessionId)
         assertNull(controller.state.value.flowRun)
         assertTrue(controller.state.value.records.any { it.str("id") == result.anchor })
+
+        assertTrue(controller.state.value.flowHumanValidation)
+        val implement = FlowAgent(id = "implement", name = "Implement", instructions = "Restore the draft.",
+            selection = model,
+            rules = listOf(FlowRule(input.id, "input")))
+        val validate = FlowAgent(id = "validate", name = "Human validation", icon = "user-round-check", policy = "any",
+            humanValidation = true, notifyArrival = true, criterion = "", onSuccess = "", onFailure = "",
+            rules = listOf(FlowRule(implement.id)))
+        val ship = FlowAgent(id = "ship", name = "Ship", instructions = "Check the latest result.", rules = listOf(FlowRule(validate.id)))
+        val validationNodes = listOf(input, implement, validate, ship)
+        controller.saveFlow(Flow(name = "Drafts", stages = listOf(validationNodes), graph = true))
+        val drafts = snapshot { it.flows.size == 2 }.flows.single { it.name == "Drafts" }
+        assertEquals(validationNodes, drafts.stages.single())
+        controller.submitFlow(drafts.id, "Restore unsent drafts")
+        val arrival = snapshot { it.runs.any { run -> run.awaitingDecision } }.runs.single { it.humanValidation }
+        assertTrue(arrival.unread)
+        controller.attach(arrival.sessionId)
+        snapshot { it.runs.none { run -> run.unread } }
+        assertTrue(controller.state.value.records.any { it.text() == "Restore unsent drafts" })
+        assertTrue(controller.state.value.records.any { it.text() == "Restored drafts." })
+        for ((prompt, answer) in listOf("Why did sending fail?" to "Network timeout.",
+            "Keep the draft until success." to "Draft retained.")) {
+            controller.editDraft(prompt, commands = false)
+            controller.chatFlow(assertNotNull(controller.state.value.waitingValidation))
+            withTimeout(12_000) {
+                controller.state.first { state ->
+                    !state.flowBusy && state.waitingValidation != null && state.records.any { it.text() == answer }
+                }
+            }
+            assertTrue(controller.state.value.draft.blank)
+            assertFalse(controller.state.value.flowState.runs.any { it.agentId == ship.id })
+        }
+        controller.decideFlow(assertNotNull(controller.state.value.waitingValidation), true)
+        val approved = snapshot { it.runs.any { run -> run.agentId == ship.id && run.status !in listOf("running", "queued") } }
+        assertEquals("success", approved.runs.single { it.agentId == ship.id }.status)
+        assertEquals("Approved", approved.runs.single { it.humanValidation }.statusLabel)
+        assertEquals(listOf(arrival.id), approved.runs.single { it.agentId == ship.id }.parents)
     }
 }

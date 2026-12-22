@@ -104,6 +104,13 @@ nlohmann::json Integration::handleFlow(const IntegrationRequest& request) {
         flowId = store.save(workspace, request.flowDefinition);
     } else if (request.type == "flow.read") {
         store.read(workspace, request.flowRunId);
+    } else if (request.type == "flow.decide") {
+        requireIdleSession();
+        if (!session || session->getInfo().id != request.sessionId || !session->getInfo().activeImplementationId.empty())
+            throw std::logic_error("Open the validation session before deciding");
+        registry.requireWorkspaceAvailable(workspace);
+        store.decide(workspace, request.flowRunId, request.sessionId, request.flowApproved, session->validationDiscussion());
+        dispatchFlows(workspace);
     } else if (request.type == "flow.delete") {
         store.deleteRun(workspace, request.flowRunId);
     } else if (request.type == "flow.submit") {
@@ -175,6 +182,13 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
     for (auto& launch : jobs) {
         const auto& workspace = launch.workspace;
         try {
+            const auto title = launch.agentName + " · #" + std::to_string(launch.runNumber);
+            if (launch.validationSource) {
+                const auto validation = registry.createValidation(*launch.validationSource, title);
+                if (store.start(launch.runId, validation->getInfo().id))
+                    for (auto& push : registry.flowPushes.take(workspace)) notifyReply(std::move(push));
+                continue;
+            }
             // Use the ordinary detached mailbox, journal and permission checks. Each agent
             // gets a fresh permission manager, even when it consumes the same result.
             auto target = std::make_shared<Integration>(io, std::unique_ptr<MessageChannel>{}, registry,
@@ -186,7 +200,7 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
             IntegrationRequest request;
             request.workspace = workspace;
             auto info = target->makeSessionInfo(request);
-            info.title = launch.agentName + " · #" + std::to_string(launch.runNumber);
+            info.title = title;
             target->session = registry.create(std::move(info), launch.instructions);
             target->flowRunId = launch.runId;
             target->flowWorkspace = workspace;

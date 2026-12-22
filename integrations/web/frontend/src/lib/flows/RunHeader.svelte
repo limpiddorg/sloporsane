@@ -3,16 +3,16 @@
   import IconMenu from '../ui/IconMenu.svelte';
   import Button from '../Button.svelte';
   import FlowSignals from './FlowSignals.svelte';
-  import { isUnreadResult, runNumberLabel, type FlowRun } from './types';
+  import { isUnreadResult, runNumberLabel, runStatusLabel, type FlowRun } from './types';
 
-  let { run, inputs, outputs, disabled, onOpen, onBack, onFork }: {
-    run: FlowRun; inputs: FlowRun[]; outputs: FlowRun[]; disabled: boolean;
+  let { run, task, inputs, outputs, disabled, onOpen, onBack, onFork }: {
+    run: FlowRun; task?: string; inputs: FlowRun[]; outputs: FlowRun[]; disabled: boolean;
     onOpen: (run: FlowRun) => void; onBack: () => void; onFork?: () => void;
   } = $props();
   function items(runs: FlowRun[], group: string, icon: 'chevronLeft' | 'chevronRight') {
     return runs.map(item => {
       const name = `${item.agentName} ${runNumberLabel(item)}${item.manual ? ' · Manual' : ''}`;
-      const label = `${name} · ${item.status}${isUnreadResult(item) ? ' · Unread' : ''}`;
+      const label = `${name} · ${item.humanValidation ? runStatusLabel(item) : item.status}${isUnreadResult(item) ? ' · Unread' : ''}`;
       return { item, group, icon, disabled: !item.sessionId, onselect: () => onOpen(item), name, label };
     });
   }
@@ -36,10 +36,23 @@
     </Button>
   </div>
 </header>
+{#if run.humanValidation}
+  <div class="validation-task">
+    <strong title={task}>{task || `Task #${run.taskId}`}</strong>
+    <span class="secondary">Chat from {run.sourceName}</span>
+  </div>
+{/if}
 
 <style>
   .run-heading, .actions, .trigger-job { display: flex; align-items: center; gap: var(--space-2); }
   .run-heading { flex: none; padding: var(--space-4) 6rem var(--space-3) var(--panel-padding); }
+  .validation-task {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2);
+    padding: var(--space-2) max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2));
+    border-block: var(--border-width) solid var(--border-subtle);
+  }
+  .validation-task strong { flex: 1 1 12rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .validation-task .secondary { font-size: var(--text-control); overflow-wrap: anywhere; }
   .session-title { display: flex; gap: var(--space-1); min-width: 0; }
   .agent-name { flex: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .session-title .secondary { flex: none; }

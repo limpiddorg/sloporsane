@@ -1137,6 +1137,7 @@ class MobileUiTest {
         compose.onNodeWithText("Add node").performClick()
         option("Input").assertIsDisplayed()
         option("Agent").assertIsDisplayed()
+        option("Human validation").assertDoesNotExist()
         compose.onNodeWithText("Node settings").assertDoesNotExist()
         option("Cancel").performClick()
         compose.onNodeWithText("Build").assertIsSelected()
@@ -1535,6 +1536,93 @@ class MobileUiTest {
     }
 
     @Test
+    fun validationEditorShowsItsSourceAndOnlyArrivalNotification() {
+        val source = FlowAgent(id = "a", name = "Implement")
+        val input = FlowAgent(id = "i", name = "Input", input = true)
+        val flow = Flow("f", "Delivery", listOf(listOf(input, source)), graph = true)
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    FlowEditor(flow, emptyList(), false, true, null, {}, {}, flowTriggers = true, flowHumanValidation = true)
+                }
+            }
+        }
+        compose.onNodeWithText("Add node").performClick()
+        compose.onNodeWithText("Human validation").performClick()
+        compose.onNode(hasSetTextAction() and hasText("Human validation")).assertIsFocused()
+        for (setting in listOf("Mode", "Model", "Instructions", "What counts as success?", "Notify me", "Add timer")) {
+            compose.onNodeWithText(setting).assertDoesNotExist()
+        }
+        val notification = compose.onNodeWithText("Notify me when a job arrives")
+        notification.performScrollTo().assertIsOff().performClick().assertIsOn()
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithContentDescription("Approved from Human validation").assertExists()
+        compose.onNodeWithContentDescription("Rejected from Human validation").assertExists()
+        compose.onNodeWithContentDescription("Success from Implement").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Input to Human validation").performScrollTo().performClick()
+        flowNode("Human validation").performScrollTo().performClick()
+        compose.onNodeWithText("Implement / Success").performScrollTo().assertIsDisplayed()
+        notification.performScrollTo().assertIsOn()
+    }
+
+    @Test
+    fun validationHandAndUnreadAnchorStayTogetherAtNarrowWidths() {
+        val validation = FlowAgent(id = "v", name = "Human validation", humanValidation = true)
+        val flow = Flow("f", "Delivery", listOf(listOf(validation, FlowAgent(id = "a"))))
+        val run = mutableStateOf(FlowRun(flowId = "f", agentId = "v", humanValidation = true,
+            status = "waiting", unread = true))
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    Column(Modifier.requiredWidth(320.dp)) {
+                        JobSignal(run.value)
+                        FlowSignals(listOf(run.value), listOf(flow))
+                        FlowGraph(flow, listOf(run.value), null, {})
+                    }
+                }
+            }
+        }
+        val hands = compose.onAllNodesWithContentDescription("Awaiting decision", useUnmergedTree = true)
+        val anchors = compose.onAllNodesWithContentDescription("Unread results", useUnmergedTree = true)
+        hands.assertCountEquals(3)
+        anchors.assertCountEquals(3)
+        repeat(3) { index ->
+            val hand = hands[index].assertIsDisplayed().getUnclippedBoundsInRoot()
+            val anchor = anchors[index].assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(hand.right <= anchor.left && hand.top == anchor.top)
+        }
+        compose.runOnIdle { run.value = run.value.copy(status = "running", awaitingDecision = true, unread = false) }
+        hands.assertCountEquals(3)
+        anchors.assertCountEquals(0)
+        compose.runOnIdle { run.value = run.value.copy(status = "success", awaitingDecision = false) }
+        hands.assertCountEquals(0)
+        compose.onNode(withStatus("Approved")).assertIsDisplayed()
+    }
+
+    @Test
+    fun narrowFlowHeadingKeepsTheHandAndAnchorTogether() {
+        val source = FlowAgent(id = "a", name = "Implement", notify = true)
+        val flow = Flow("f", "A very long flow name for a small screen", listOf(listOf(source)), version = 123)
+        // A removed validation still has jobs in an earlier flow version. Only the heading shows its signals here.
+        val runs = listOf(FlowRun(id = "running", flowId = "f", agentId = "a", status = "running"),
+            FlowRun(id = "pending", flowId = "f", agentId = "v", status = "waiting", humanValidation = true,
+                awaitingDecision = true, unread = true))
+        val state = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow), runs = runs))
+        compose.runOnIdle {
+            val controller = ViewModelProvider(compose.activity)[MobileViewModel::class.java].controller
+            compose.activity.setContent {
+                SosTheme { Box(Modifier.requiredWidth(280.dp)) { FlowsScreen(state, controller, flow.id, {}) {} } }
+            }
+        }
+        val hand = compose.onNodeWithContentDescription("Awaiting decision").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val anchor = compose.onNodeWithContentDescription("Unread results").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(hand.right <= anchor.left && hand.top == anchor.top && anchor.right - anchor.left >= 27.dp)
+        assertTrue(compose.onNodeWithText("v123").assertIsDisplayed().getUnclippedBoundsInRoot().right <= hand.left)
+        compose.onNodeWithText("Inbox").assertDoesNotExist()
+        compose.onNodeWithText("Add task").assertIsDisplayed()
+    }
+
+    @Test
     fun agentSignalsWrapTogetherAndStayBetweenPorts() {
         val runs = listOf(FlowRun(flowId = "f", agentId = "a", status = "running"),
             FlowRun(flowId = "f", agentId = "a", status = "success", unread = true))
@@ -1625,11 +1713,11 @@ class MobileUiTest {
         val node = compose.onNodeWithContentDescription("1 running")
         val clear = compose.onNodeWithText("Clear all notifications")
         node.assert(hasText("Build")).assert(unread)
+        // Only the heading, the agent and its two related jobs carry an anchor.
         inbox.assertDoesNotExist()
-        // Only the agent and its two related jobs carry an anchor.
         compose.onNode(hasText("Build #1", substring = true) and unread and withStatus("Failure")).assertExists()
         compose.onNode(hasText("Build #3", substring = true) and unread and withStatus("Success")).assertExists()
-        compose.onAllNodes(unread).assertCountEquals(3)
+        compose.onAllNodes(unread).assertCountEquals(4)
         clear.assertDoesNotExist()
         flowNode("Review").assert(!unread).performClick()
         clear.assertDoesNotExist()
@@ -2087,6 +2175,43 @@ class MobileUiTest {
         compose.onNodeWithText("/new is literal").assertIsDisplayed()
         compose.onNodeWithContentDescription("Copy unsent draft").assertIsEnabled().performClick()
         compose.onNodeWithContentDescription("Copied").assertIsDisplayed()
+    }
+
+    @Test
+    fun validationBarStaysAboveTheComposerWhileScrollingAndChatting() {
+        val task = FlowTask(id = "1", request = "Deliver the release")
+        val run = FlowRun(id = "job", taskId = task.id, agentName = "Human validation", sessionId = "s2", runNumber = 2,
+            humanValidation = true, sourceName = "Implement", awaitingDecision = true, status = "waiting")
+        val history = List(25) { n -> obj("role" to "assistant", "id" to "reply$n",
+            "content" to listOf(obj("type" to "text", "text" to "The check returned $n."))) }
+        fun show(job: FlowRun, work: Work = Work.IDLE) = showDiscussion(MobileState(Endpoints(), connected = true,
+            session = obj("id" to "s2"), agentFlows = true, flowHumanValidation = true, work = work, records = history,
+            flowState = FlowState(tasks = listOf(task), runs = listOf(job))), Modifier.requiredWidth(320.dp))
+        show(run)
+        compose.onNodeWithText("Human validation #2").assertIsDisplayed()
+        compose.onNodeWithText(task.request).assertIsDisplayed()
+        compose.onNodeWithText("Chat from Implement").assertIsDisplayed()
+        compose.onNodeWithText("Message Implement…").assertIsDisplayed()
+        val bar = compose.onNodeWithText("Awaiting your decision")
+        val approve = compose.onNodeWithText("Approve")
+        val reject = compose.onNodeWithText("Reject")
+        val composer = compose.onNode(hasSetTextAction())
+        val initial = bar.assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(reject.assertIsEnabled().getUnclippedBoundsInRoot().right <= approve.assertIsEnabled().getUnclippedBoundsInRoot().left)
+        assertTrue(approve.getUnclippedBoundsInRoot().bottom <= composer.getUnclippedBoundsInRoot().top)
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(1)
+        assertEquals(initial, bar.assertIsDisplayed().getUnclippedBoundsInRoot())
+        show(run.copy(status = "running"), Work.RUNNING)
+        bar.assertIsDisplayed()
+        approve.assertIsNotEnabled()
+        reject.assertIsNotEnabled()
+        composer.assertIsDisplayed()
+        compose.onNodeWithContentDescription("Send message").assertIsNotEnabled()
+        show(run.copy(status = "failure", awaitingDecision = false))
+        bar.assertDoesNotExist()
+        composer.assertDoesNotExist()
+        compose.onNodeWithText("Rejected").assertIsDisplayed()
+        compose.onNodeWithText("Back to jobs").assertIsEnabled()
     }
 
     @Test

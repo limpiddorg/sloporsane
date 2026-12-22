@@ -1,7 +1,7 @@
 <script module lang="ts">
   import { BookOpen, Bot, Brain, Bug, CodeXml, Files, FileText, FlaskConical, GitBranch, GitMerge,
     GitPullRequest, Layers, Lightbulb, ListChecks, MessageSquare, NotebookPen, PenTool, ScanSearch,
-    ScrollText, Search, ShieldCheck, Sparkles, Terminal, UserRound } from '@lucide/svelte';
+    ScrollText, Search, ShieldCheck, Sparkles, Terminal, UserRound, UserRoundCheck } from '@lucide/svelte';
 
   const glyphs = {
     bot: Bot, brain: Brain, 'code-xml': CodeXml, 'scan-search': ScanSearch, 'flask-conical': FlaskConical,
@@ -9,7 +9,7 @@
     'notebook-pen': NotebookPen, 'book-open': BookOpen, lightbulb: Lightbulb, 'git-branch': GitBranch,
     'git-merge': GitMerge, 'message-square': MessageSquare, 'pen-tool': PenTool, files: Files,
     'file-text': FileText, layers: Layers, 'scroll-text': ScrollText, search: Search, terminal: Terminal,
-    'user-round': UserRound, sparkles: Sparkles,
+    'user-round': UserRound, 'user-round-check': UserRoundCheck, sparkles: Sparkles,
   };
   export const agentIcons = Object.keys(glyphs);
   export const agentColors = {

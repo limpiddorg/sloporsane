@@ -16,6 +16,16 @@ constexpr auto READ_ACTIVITY = "read_activity";
 constexpr std::size_t MAX_PARALLEL = 8;
 constexpr std::int64_t ACTIVITY_PAGE_SIZE = 50;
 
+void createSubsessionTables(SessionDatabase& db) {
+    db.execute("CREATE TABLE IF NOT EXISTS subsession_turns(turn TEXT PRIMARY KEY, summary TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS subsession_messages(seq INTEGER PRIMARY KEY,child TEXT NOT NULL,turn TEXT NOT NULL,"
+        "name TEXT NOT NULL,body TEXT NOT NULL,role TEXT NOT NULL,prose TEXT NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS subsession_child ON subsession_messages(child,seq);"
+        "CREATE TABLE IF NOT EXISTS subsession_parents(number INTEGER PRIMARY KEY, parent TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS subsession_activities(child TEXT NOT NULL,id TEXT NOT NULL,"
+        "turn TEXT NOT NULL,calls TEXT NOT NULL,PRIMARY KEY(child,id));");
+}
+
 class SubsessionTool final : public Tool {
     ToolDefinition definition;
     std::function<ToolResult(const Json&, const ToolContext&)> run;
@@ -201,6 +211,21 @@ Conversation resumeContext(std::vector<Message> history, const SessionInfo& pare
     conversation.rebuildProviderContext(conversation.getMessages().size());
     return conversation;
 }
+}
+
+void SessionJournal::copySubsessions(const SessionJournal& source) {
+    // Validation copies only persisted delegation history, never a live child or its permission manager.
+    Statement exists(source.db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='subsession_turns'");
+    if (!exists.step()) return;
+    createSubsessionTables(db);
+    Statement attach(db, "ATTACH DATABASE ? AS upstream");
+    attach.bind(1, (source.directory / "session.sqlite").string());
+    attach.step();
+    db.execute("INSERT INTO subsession_turns SELECT * FROM upstream.subsession_turns WHERE turn IN (SELECT id FROM main.messages);"
+        "INSERT INTO subsession_messages SELECT * FROM upstream.subsession_messages WHERE turn IN (SELECT id FROM main.messages);"
+        "INSERT INTO subsession_activities SELECT * FROM upstream.subsession_activities WHERE turn IN (SELECT id FROM main.messages);"
+        "INSERT INTO subsession_parents SELECT * FROM upstream.subsession_parents;");
+    db.execute("DETACH DATABASE upstream");
 }
 
 std::string SessionJournal::subsessionTurn(const std::string& message, std::size_t minimumSource) const {
@@ -407,13 +432,7 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
     std::unique_lock lock(mutex);
     if (!db) {
         db = std::make_unique<SessionDatabase>(directory / "session.sqlite");
-        db->execute("CREATE TABLE IF NOT EXISTS subsession_turns(turn TEXT PRIMARY KEY, summary TEXT NOT NULL);"
-            "CREATE TABLE IF NOT EXISTS subsession_messages(seq INTEGER PRIMARY KEY,child TEXT NOT NULL,turn TEXT NOT NULL,"
-            "name TEXT NOT NULL,body TEXT NOT NULL,role TEXT NOT NULL,prose TEXT NOT NULL);"
-            "CREATE INDEX IF NOT EXISTS subsession_child ON subsession_messages(child,seq);"
-            "CREATE TABLE IF NOT EXISTS subsession_parents(number INTEGER PRIMARY KEY, parent TEXT NOT NULL);"
-            "CREATE TABLE IF NOT EXISTS subsession_activities(child TEXT NOT NULL,id TEXT NOT NULL,"
-            "turn TEXT NOT NULL,calls TEXT NOT NULL,PRIMARY KEY(child,id));");
+        createSubsessionTables(*db);
         // A recovered parent can delegate again in the same turn. Preserve its
         // previous rows and clocks, without restarting interrupted work.
         Statement saved(*db, "SELECT summary FROM subsession_turns WHERE turn=?");

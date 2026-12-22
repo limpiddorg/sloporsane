@@ -494,6 +494,92 @@ class MobileControllerTest {
     }
 
     @Test
+    fun validationRequiresCapabilityAndExplicitDecisionAfterRepeatedChat() = runTest {
+        val validation = FlowAgent(id = "v", humanValidation = true, name = "Human validation", notifyArrival = true)
+        val flow = Flow(id = "f", stages = listOf(listOf(validation)))
+        fun snapshot(status: String) = Record(flowSnapshot + obj("flows" to listOf(flow.payload()), "runs" to listOf(
+            obj("id" to "job", "agentId" to validation.id, "sessionId" to "s1", "humanValidation" to true,
+                "sourceName" to "Implement", "status" to status, "awaitingDecision" to (status == "waiting")))))
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            controller.saveFlow(flow)
+            assertNotNull(controller.state.value.flowError)
+            wire.assertNoRequest()
+        }
+        withController(info = Record(flowInfo + obj("flow_human_validation" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot("waiting"), "flowRevision" to 1)
+            runCurrent()
+            val run = controller.state.value.flowState.runs.single()
+            assertEquals(validation, controller.state.value.flowState.flows.single().stages.single().single())
+            assertEquals("Implement", run.sourceName)
+            controller.decideFlow(run, true)
+            runCurrent()
+            wire.assertNoRequest()
+            connectSession(controller, wire)
+            controller.editDraft("/check literally", commands = false)
+            controller.chatFlow(run.copy(sessionId = "other"))
+            controller.decideFlow(run.copy(id = "stale"), true)
+            controller.resumeFlow(run)
+            runCurrent()
+            wire.assertNoRequest()
+            controller.chatFlow(run)
+            controller.chatFlow(run)
+            controller.decideFlow(run, false)
+            runCurrent()
+            val refused = wire.take("flow.chat")
+            assertEquals(obj("type" to "flow.chat", "requestId" to refused.str("requestId"), "runId" to run.id,
+                "sessionId" to run.sessionId, "text" to "/check literally"), refused)
+            wire.assertNoRequest()
+            wire.reply(refused, "request.failed", "error" to "Busy")
+            runCurrent()
+            assertEquals("/check literally", controller.state.value.draft.text)
+            assertEquals("Busy", controller.state.value.failure)
+            repeat(2) { number ->
+                controller.editDraft("Check $number", commands = false)
+                controller.chatFlow(run)
+                runCurrent()
+                val chat = wire.take("flow.chat")
+                wire.reply(chat, "message.accepted", "session" to session("s1"))
+                runCurrent()
+                controller.decideFlow(run, true)
+                runCurrent()
+                wire.assertNoRequest()
+                wire.reply(chat, "execution.completed")
+                runCurrent()
+                assertEquals(run, controller.state.value.waitingValidation)
+                assertTrue(controller.state.value.draft.blank)
+            }
+            controller.decideFlow(run, false)
+            controller.decideFlow(run, true)
+            runCurrent()
+            val reject = wire.take("flow.decide")
+            assertEquals(obj("type" to "flow.decide", "requestId" to reject.str("requestId"), "runId" to run.id,
+                "sessionId" to run.sessionId, "approved" to false), reject)
+            wire.assertNoRequest()
+            assertEquals(run, controller.state.value.flowRun)
+            wire.reply(reject, "request.failed", "error" to "Not saved")
+            runCurrent()
+            assertEquals("Not saved", controller.state.value.flowError)
+            assertEquals(run, controller.state.value.waitingValidation)
+            controller.decideFlow(run, true)
+            runCurrent()
+            val approve = wire.take("flow.decide")
+            assertTrue(approve.flag("approved"))
+            wire.reply(approve, "flow.state", "state" to snapshot("success"), "flowRevision" to 2)
+            runCurrent()
+            assertEquals("Approved", controller.state.value.flowRun?.statusLabel)
+            assertNull(controller.state.value.waitingValidation)
+            controller.decideFlow(run, false)
+            controller.chatFlow(run)
+            runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun resumeUsesTheAttachedRunAndRestoresRejectedInput() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")

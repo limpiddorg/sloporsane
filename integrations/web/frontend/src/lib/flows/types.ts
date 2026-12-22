@@ -29,6 +29,8 @@ export interface TriggerGroup {
 export interface Agent {
   id: string;
   input?: boolean;
+  humanValidation?: boolean;
+  notifyArrival?: boolean;
   name: string;
   mode: Mode;
   selection?: { provider: string; model: string; contextLimit?: number; reasoning?: string };
@@ -64,10 +66,13 @@ export interface FlowRun {
   runNumber?: number;
   agentId: string;
   agentName: string;
+  humanValidation?: boolean;
+  sourceName?: string;
+  awaitingDecision?: boolean;
   sessionId: string;
   anchor: string;
   parents: string[];
-  status: 'queued' | 'running' | 'success' | 'failure' | 'error';
+  status: 'queued' | 'waiting' | 'running' | 'success' | 'failure' | 'error';
   output: string;
   unread: boolean;
   manual?: boolean;
@@ -85,14 +90,24 @@ export function runNumberLabel(run: FlowRun) {
   return version ? `${number} · Flow ${version}` : number;
 }
 
+export function runStatusLabel(run: FlowRun) {
+  if (run.humanValidation) {
+    if (run.awaitingDecision) return 'Awaiting decision';
+    if (run.status === 'success') return 'Approved';
+    if (run.status === 'failure') return 'Rejected';
+  }
+  return run.status.charAt(0).toUpperCase() + run.status.slice(1);
+}
+
 export function isUnreadResult(run: FlowRun) {
-  return run.unread && (run.status === 'success' || run.status === 'failure' || run.status === 'error');
+  return run.unread && (run.humanValidation === true || run.status === 'success' || run.status === 'failure' || run.status === 'error');
 }
 
 export interface FlowTask { id: string; flowId: string; request: string; status: string }
 export interface FlowQueue { flowId: string; agentId: string; sourceId: string; runIds: string[] }
 
 export interface TriggerProgressLeaf extends TriggerLeaf {
+  humanValidation?: boolean;
   name: string;
   icon: string;
   color: string;

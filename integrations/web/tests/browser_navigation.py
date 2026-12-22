@@ -240,7 +240,7 @@ async def check_flow_editor(page, command):
     await expect(graph.locator('.node')).to_have_count(2)
     await expect(links).to_have_count(0)
     await add.click()
-    await expect(menu.get_by_role('menuitem')).to_have_text(['Input', 'Agent'])
+    await expect(menu.get_by_role('menuitem')).to_have_text(['Input', 'Agent', 'Human validation'])
     await page.keyboard.press('Escape')
     await expect(menu).to_have_count(0)
     await expect(settings).to_have_count(0)

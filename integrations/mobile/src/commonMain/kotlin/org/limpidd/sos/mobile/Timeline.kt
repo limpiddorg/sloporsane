@@ -307,6 +307,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
         row.key.startsWith("review-integrated-") -> Muted("Previous review incorporated")
         record.str("role") == "user" -> {
             val metadata = record.obj("metadata")
+            // A validation continues the upstream chat, including the original work message and verdict.
             val work = flow?.takeIf { it.source.anchor.isNotBlank() && it.source.anchor == row.key }
             Column(Modifier.fillMaxWidth().background(Slate, CompactShape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -314,7 +315,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
                     Spacer(Modifier.weight(1f))
                     actions()
                 }
-                if (work != null) FlowWorkMessage(work, work.request ?: row.text)
+                if (work != null) FlowWorkMessage(work, if (work.source.humanValidation) row.text else work.request ?: row.text)
                 else if (row.text.isNotEmpty()) SelectionContainer {
                     val skills = metadata.words("invoked_skills")
                     Text(buildAnnotatedString {
@@ -351,9 +352,9 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
             val result = flow?.results?.get(row.key)
             if (result != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 ModeGlyph(row.mode)
-                FlowVerdict(result.status, flow.source.agentName)
+                FlowVerdict(result.status, if (flow.source.humanValidation) flow.source.sourceName else flow.source.agentName)
             } else if (record["implementation_plan"] is JsonObject) Muted("Implementation plan")
-            else MessageAuthor("Assistant", row.mode)
+            else MessageAuthor(if (flow?.source?.humanValidation == true && flow.attached) flow.source.sourceName else "Assistant", row.mode)
             CompositionLocalProvider(LocalConversationFiles provides files) {
                 Markdown(result?.output ?: row.text, markdown, openFile.takeIf { row.rendersWorkspaceLinks })
             }

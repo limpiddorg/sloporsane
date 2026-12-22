@@ -5,7 +5,7 @@
   import Select from '../ui/Select.svelte';
   import AgentIcon from './AgentIcon.svelte';
   import TimerSelect from './TimerSelect.svelte';
-  import { canGroup, groupBoth, hasTimer, levels, newTimer, placeCondition, ungroup } from './graph';
+  import { canGroup, groupBoth, hasTimer, levels, newTimer, outputLabel, placeCondition, ungroup } from './graph';
   import { clock, durationLabel, remainingSeconds } from './timers';
   import { dragCondition, type DragPreview } from './triggerDrag';
   import type { Agent, Rule, TriggerGroup, TriggerProgressGroup } from './types';
@@ -16,9 +16,9 @@
     group: TriggerGroup | TriggerProgressGroup; agents?: Map<string, Agent>; rules?: Rule[];
     timers?: boolean; receivedAt?: number;
   } = $props();
-  const verdicts = [
-    { value: 'success', label: 'Success' }, { value: 'failure', label: 'Failure' }, { value: 'finished', label: 'Either' },
-  ];
+  const events = ['success', 'failure', 'finished'] as const;
+  const verdicts = events.map(value => ({ value, label: outputLabel(value) }));
+  const decisions = events.map(value => ({ value, label: outputLabel(value, true) }));
   let tree: HTMLDivElement;
   let drag = $state.raw<DragPreview>();
   let elapsed = $state(0);
@@ -85,8 +85,9 @@
         {@render branch(child, depth + 1, level)}
       {:else}
         {@const source = 'timerId' in child ? undefined : 'received' in child ? child : agents?.get(child.agentId)}
+        {@const human = source?.humanValidation === true}
         {@const name = 'timerId' in child ? 'Timer' : source?.name.trim() || 'Unnamed'}
-        <div class="condition" class:jobs={!agents} class:lifted={child === drag?.row}
+        <div class="condition" class:human class:jobs={!agents} class:lifted={child === drag?.row}
           style:--offset={child === drag?.row ? `${drag.offset}px` : undefined}>
           <span class="source" title={name}>
             {#if agents}
@@ -111,14 +112,14 @@
             <button type="button" class="trash icon-control" aria-label="Remove timer: {durationLabel(child.durationSeconds)}" title="Remove timer"
               onclick={() => group = placeCondition(group, child)}><Icon name="trash" /></button>
           {:else if 'received' in child}
-            <span class="secondary">{verdicts.find(option => option.value === child.event)?.label}</span>
+            <span class="secondary">{outputLabel(child.event, human)}</span>
             <span class="progress" class:satisfied={child.satisfied}>
               {child.received}/{child.count} · {child.satisfied ? 'Satisfied' : 'Waiting'}
             </span>
           {:else}
             {@const port = rules?.find(rule => rule.agentId === child.agentId)?.event}
-            <Select label="Verdict from {name}: {verdicts.find(option => option.value === child.event)?.label}"
-              options={verdicts} disabled={port !== 'finished'} bind:value={child.event} />
+            <Select label="Verdict from {name}: {outputLabel(child.event, human)}"
+              options={human ? decisions : verdicts} disabled={port !== 'finished'} bind:value={child.event} />
             <div class="count">
               <button type="button" class="icon-control" aria-label="Decrease results from {name}" disabled={child.count <= 1} onclick={() => child.count--}>−</button>
               <output aria-label="Results from {name}">{child.count}</output>
@@ -147,7 +148,8 @@
   .gap, .gap :global(.operator) { color: var(--color-text-secondary); font-size: var(--text-description); font-weight: var(--font-weight-medium); min-height: 1.65rem; }
   .gap :global(.operator) { width: auto; height: auto; padding: 0 var(--space-2); gap: var(--space-1); }
   .condition { display: grid; align-items: center; gap: var(--space-3); min-height: var(--control-height); padding-block: var(--space-2);
-    grid-template-columns: minmax(0, 1fr) clamp(5.5rem, 26cqi, 8rem) max(6.5rem, calc(2 * var(--control-height) + 2.5ch)); }
+    grid-template-columns: minmax(0, 1fr) clamp(var(--verdict-width, 5.5rem), 26cqi, 8rem) max(6.5rem, calc(2 * var(--control-height) + 2.5ch)); }
+  .condition.human { --verdict-width: 6.5rem; }
   .condition.jobs { grid-template-columns: minmax(0, 1fr) 5rem clamp(7rem, 27cqi, 10rem); }
   .source { gap: var(--space-2); min-width: 0; }
   .source span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -176,7 +178,7 @@
     outline: 1px solid var(--color-text-muted); box-shadow: var(--shadow-md); border-radius: var(--radius-sm); }
   .lifted::before { content: ''; position: absolute; inset: calc(-4px - var(--offset)) 0 auto; height: 2px; background: var(--color-text-secondary); }
   @container (max-width: 360px) {
-    .condition { grid-template-columns: minmax(0, 1fr) 5rem 5.5rem; gap: var(--space-2); }
+    .condition { grid-template-columns: minmax(0, 1fr) var(--verdict-width, 5rem) 5.5rem; gap: var(--space-2); }
     .condition.jobs { grid-template-columns: minmax(0, 1fr) 4rem 6rem; }
     .count button { width: var(--space-8); }
     .source { gap: var(--space-1); }

@@ -160,11 +160,11 @@ class FlowEditorTest {
         assertFalse(draft.canInheritModel)
         assertNotNull(draft.prepareSave(modelSelection = false))
         draft.update(draft.agent.copy(selection = model))
-        draft.insert(input = false)
+        draft.insert(FlowNodeKind.AGENT)
         draft.update(draft.agent.copy(name = "Tests", selection = model))
-        draft.insert(input = false)
+        draft.insert(FlowNodeKind.AGENT)
         draft.update(draft.agent.copy(name = "Review", instructions = "Review the changes.", mode = "sane", selection = model))
-        draft.insert(input = false)
+        draft.insert(FlowNodeKind.AGENT)
         draft.update(draft.agent.copy(name = "Handoff", instructions = "Report the result.", selection = model))
         assertNull(draft.prepareSave())
         assertEquals("Tests", draft.agent.name)
@@ -187,7 +187,7 @@ class FlowEditorTest {
         val draft = FlowDraft(Flow(id = "delivery", name = "Delivery", stages = listOf(listOf(agent("Build")))))
         draft.select("Build")
         draft.update(draft.agent.copy(name = "Compile"))
-        draft.insert(input = false)
+        draft.insert(FlowNodeKind.AGENT)
         draft.update(draft.agent.copy(name = "Build", instructions = "Build the app.", selection = model))
         val (_, renamed, added) = assertNotNull(draft.prepareSave()).stages.single()
         assertEquals("Build", renamed.id)
@@ -206,7 +206,7 @@ class FlowEditorTest {
         val saved = assertNotNull(draft.prepareSave())
         assertEquals("delivery", saved.id)
         assertEquals(join, saved.stages.single().last())
-        draft.insert(input = false)
+        draft.insert(FlowNodeKind.AGENT)
         assertEquals(join, draft.flow.stages.single().first { it.id == join.id })
         draft.remove()
         draft.select("Tests")
@@ -254,12 +254,12 @@ class FlowEditorTest {
             agent("Build").copy(rules = listOf(FlowRule("start", "input"))),
             agent("Review").copy(rules = listOf(FlowRule("Build", "failure"))))
         val draft = FlowDraft(Flow("delivery", "Delivery", listOf(existing), graph = true))
-        draft.insert(input = true)
+        draft.insert(FlowNodeKind.INPUT)
         val input = draft.agent
         assertEquals(FlowAgent(input.id, "Input", "list-checks", policy = "any", input = true), input)
         assertEquals(existing + input, draft.flow.stages.single())
         assertEquals("Name", draft.focus?.field)
-        draft.insert(input = false)
+        draft.insert(FlowNodeKind.AGENT)
         val agent = draft.agent
         assertEquals(FlowAgent(agent.id, policy = "any"), agent)
         assertEquals(existing + input + agent, draft.flow.stages.single())
@@ -279,6 +279,86 @@ class FlowEditorTest {
         assertEquals(existing + input + tests, assertNotNull(reopened.prepareSave()).stages.single())
         reopened.toggle(output, "Build")
         assertEquals(listOf(FlowRule("start", "input"), FlowRule(input.id, "input")), reopened.agent.rules)
+    }
+
+    @Test
+    fun humanValidationAcceptsIndividualAgentResultsWithoutBatchingOrModelSettings() {
+        val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Implement"), agent("Test")))))
+        val input = draft.agent
+        draft.insert(FlowNodeKind.HUMAN_VALIDATION)
+        val validation = draft.agent
+        assertTrue(validation.humanValidation)
+        assertEquals("Human validation", validation.name)
+        assertEquals("user-round-check", validation.icon)
+        assertFalse(validation.notifyArrival)
+        assertNull(validation.selection)
+        assertTrue(validation.rules.isEmpty())
+        draft.update(validation.copy(humanValidation = false))
+        draft.toggle(FlowOutput(input.id, "input"), validation.id)
+        draft.toggle(FlowOutput(validation.id, "success"), validation.id)
+        assertEquals(validation, draft.agent)
+        assertNull(draft.prepareSave())
+        assertEquals("When to trigger", draft.focus?.field)
+
+        draft.toggle(FlowOutput("Implement", "success"), validation.id)
+        assertEquals(listOf(FlowRule("Implement")), draft.agent.rules)
+        draft.toggle(FlowOutput("Implement", "failure"), validation.id)
+        draft.toggle(FlowOutput("Test", "failure"), validation.id)
+        draft.update(draft.agent.copy(name = "Sign-off", notifyArrival = true))
+        val saved = assertNotNull(draft.prepareSave())
+        val node = saved.stages.single().last()
+        assertEquals("any", node.policy)
+        assertNull(node.trigger)
+        assertEquals(listOf(FlowRule("Implement", "finished"), FlowRule("Test", "failure")), node.rules)
+        assertTrue(node.payload().flag("humanValidation"))
+        assertTrue(node.payload().flag("notifyArrival"))
+        assertFalse("trigger" in node.payload())
+        assertFalse("selection" in node.payload())
+        val state = obj("flows" to listOf(saved.payload()), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
+        assertEquals(saved, FlowDraft(state.flows.single()).prepareSave())
+
+        draft.toggle(FlowOutput("Implement", "success"), validation.id)
+        assertEquals(FlowRule("Implement", "failure"), draft.agent.rules.first())
+        draft.toggle(FlowOutput("Implement", "failure"), validation.id)
+        draft.toggle(FlowOutput("Test", "failure"), validation.id)
+        assertEquals(validation.copy(name = "Sign-off", notifyArrival = true), draft.agent)
+        assertNull(draft.prepareSave())
+    }
+
+    @Test
+    fun approvedAndRejectedRouteToAgentsOnlyAndKeepTheirVerdictEvents() {
+        val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Implement"), agent("Ship")))))
+        draft.insert(FlowNodeKind.HUMAN_VALIDATION)
+        val validation = draft.agent
+        draft.toggle(FlowOutput("Implement", "success"), validation.id)
+        val approved = FlowOutput(validation.id, "success")
+        val rejected = FlowOutput(validation.id, "failure")
+        assertEquals(listOf("Approved", "Rejected"), validation.outputs.map(validation::outputLabel))
+        draft.insert(FlowNodeKind.HUMAN_VALIDATION)
+        draft.toggle(approved, draft.agent.id)
+        assertTrue(draft.agent.rules.isEmpty())
+        draft.remove()
+        draft.toggle(approved, "Ship")
+        assertEquals(listOf(TriggerCondition(validation.id, "success")), draft.agent.trigger?.children)
+        draft.toggle(rejected, "Implement")
+        assertEquals(listOf(TriggerCondition(validation.id, "failure")), draft.agent.trigger?.children)
+        val graph = FlowGraphLayout(assertNotNull(draft.prepareSave()).stages.single())
+        assertTrue(FlowLink(approved, "Ship") in graph.links)
+        assertTrue(FlowLink(rejected, "Implement") in graph.indirect)
+        draft.select(validation.id)
+        draft.remove()
+        assertFalse(draft.flow.stages.single().any { node -> node.rules.any { it.agentId == validation.id } })
+    }
+
+    @Test
+    fun implicitInputInACycleAlwaysStartsAnAgentEvenWhenValidationIsStoredFirst() {
+        val validation = FlowAgent("check", humanValidation = true, policy = "any", rules = listOf(FlowRule("Implement")))
+        val implement = agent("Implement").copy(rules = listOf(FlowRule("check", "failure")))
+        val flow = Flow(name = "Delivery", stages = listOf(listOf(validation, implement)), graph = true)
+        val (input, check, start) = assertNotNull(FlowDraft(flow).prepareSave()).stages.single()
+        assertEquals(validation, check)
+        assertEquals(implement.rules + FlowRule(input.id, "input"), start.rules)
     }
 
     @Test
@@ -485,7 +565,7 @@ class FlowEditorTest {
         assertEquals(TriggerGroup(), draft.agent.trigger)
         draft.toggle(input, "Review")
         assertEquals(TriggerGroup(), assertNotNull(draft.prepareSave()).stages.single().last().trigger)
-        draft.insert(input = true)
+        draft.insert(FlowNodeKind.INPUT)
         assertNull(draft.agent.trigger)
     }
 

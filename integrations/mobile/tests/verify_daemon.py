@@ -47,6 +47,17 @@ class ModelFixture:
 
         if 'Generate a short session title' in str(messages[0]['content']):
             response['content'] = 'Mobile audit fixture'
+        elif 'Restore unsent drafts' in content:
+            shipping = 'You are Ship in the agent flow' in str(messages)
+            if shipping:
+                assert 'Draft retained.' in content
+            response['content'] = json.dumps({'success': True, 'output': 'Verified.' if shipping else 'Restored drafts.'})
+        elif 'Why did sending fail?' in content:
+            assert 'Restored drafts.' in str(messages)
+            response['content'] = 'Network timeout.'
+        elif 'Keep the draft until success.' in content:
+            assert 'Network timeout.' in str(messages)
+            response['content'] = json.dumps({'success': False, 'output': 'Draft retained.'})
         elif 'Exercise mobile flow' in content:
             role = '\n'.join(str(item['content']) for item in messages if item['role'] == 'system')
             if 'You are Review in the agent flow' in role:
