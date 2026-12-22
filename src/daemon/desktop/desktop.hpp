@@ -14,6 +14,9 @@ public:
     static bool supported();
     static std::shared_ptr<Desktop> available(asio::io_context& io,
         std::chrono::milliseconds idleTimeout = std::chrono::minutes(10));
+    enum class Channel { CONTROLLER, VIEWER };
+    static std::unique_ptr<mcp::Client> connect(Channel channel, std::unique_ptr<mcp::Transport> transport,
+                                                core::CancellationCheck cancelled);
     void endTurn();
     void appendTools(std::vector<std::unique_ptr<Tool>>& tools, core::CancellationCheck cancelled);
     std::string activeId(const std::filesystem::path& workspace);
