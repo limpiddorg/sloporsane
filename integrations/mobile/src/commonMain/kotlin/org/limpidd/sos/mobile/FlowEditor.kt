@@ -28,8 +28,11 @@ import androidx.compose.ui.unit.dp
 import kotlin.uuid.Uuid
 
 internal enum class FlowNodeKind(val title: String) {
-    INPUT("Input"), AGENT("Agent"), HUMAN_VALIDATION("Human validation")
+    INPUT("Input"), AGENT("Agent"), SWITCH("Switch"), HUMAN_VALIDATION("Human validation")
 }
+
+@OptIn(kotlin.uuid.ExperimentalUuidApi::class)
+private fun newCondition() = SwitchCondition(Uuid.random().toString())
 
 @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
 private fun newNode(kind: FlowNodeKind): FlowAgent {
@@ -37,6 +40,8 @@ private fun newNode(kind: FlowNodeKind): FlowAgent {
     return when (kind) {
         FlowNodeKind.INPUT -> FlowAgent(id, kind.title, "list-checks", policy = "any", input = true)
         FlowNodeKind.AGENT -> FlowAgent(id, policy = "any")
+        FlowNodeKind.SWITCH -> FlowAgent(id, kind.title, "diamond", mode = "sane", policy = "any", switchNode = true,
+            conditions = listOf(newCondition()), criterion = "", onSuccess = "", onFailure = "")
         FlowNodeKind.HUMAN_VALIDATION -> FlowAgent(id, kind.title, "user-round-check", policy = "any", humanValidation = true,
             criterion = "", onSuccess = "", onFailure = "")
     }
@@ -54,12 +59,13 @@ internal fun Flow.asGraph(): Flow {
     return copy(graph = true, stages = listOf(listOf(input) + linked))
 }
 
-private fun FlowAgent.withoutSource(id: String): FlowAgent {
-    val removed = rules.find { it.agentId == id } ?: return this
-    val remaining = rules.filterNot { it.agentId == id }
+private fun FlowAgent.withoutSource(id: String, conditionId: String? = null): FlowAgent {
+    fun matches(rule: FlowRule) = rule.agentId == id && (conditionId == null || rule.conditionId == conditionId)
+    val removed = rules.find(::matches) ?: return this
+    val remaining = rules.filterNot(::matches)
     if (removed.event == "input") return copy(rules = remaining)
     val count = remaining.count { it.event != "input" }
-    val updated = trigger?.changePort(id, null)
+    val updated = trigger?.changePort(id, null, conditionId)
     val empty = count == 0 && updated?.hasTimers != true
     return copy(rules = if (count < 2) remaining.map { it.copy(required = false) } else remaining,
         policy = if (count < 2) "any" else policy,
@@ -72,8 +78,8 @@ internal fun FlowAgent.replacePolicy(): FlowAgent {
     val links = rules.map { rule ->
         if (rule.event == "input") return@map rule
         val event = if (rule.event == "contains") "finished" else rule.event
-        conditions += TriggerCondition(rule.agentId, event, rule.count)
-        FlowRule(rule.agentId, event)
+        conditions += TriggerCondition(rule.agentId, event, rule.count, conditionId = rule.conditionId)
+        FlowRule(rule.agentId, event, conditionId = rule.conditionId)
     }
     return copy(rules = links, policy = "any", minimum = 1, trigger = TriggerGroup(children = conditions))
 }
@@ -131,16 +137,31 @@ internal class FlowDraft(initial: Flow) {
 
     fun update(node: FlowAgent) {
         flow = flow.copy(stages = listOf(agents.map {
-            if (node.id == it.id && node.input == it.input && node.humanValidation == it.humanValidation) node else it
+            if (node.id == it.id && node.input == it.input && node.humanValidation == it.humanValidation &&
+                node.switchNode == it.switchNode) node else it
         }))
         focus = null
     }
 
     fun insert(kind: FlowNodeKind) {
         val node = newNode(kind)
-        flow = flow.copy(stages = listOf(agents + node))
+        flow = flow.copy(stages = listOf(agents + node), switchSupport = flow.switchSupport || node.switchNode)
         select(node.id)
         focus = Focus("Name")
+    }
+
+    fun addCondition() {
+        if (agent.switchNode && agent.conditions.size < 4) update(agent.copy(conditions = agent.conditions + newCondition()))
+    }
+
+    fun removeCondition(id: String) {
+        if (!agent.switchNode || agent.conditions.size <= 1) return
+        val remaining = agent.conditions.filterNot { it.id == id }
+        flow = flow.copy(stages = listOf(agents.map { node ->
+            val cleaned = node.withoutSource(selected, id)
+            if (node.id == selected) cleaned.copy(conditions = remaining) else cleaned
+        }))
+        focus = null
     }
 
     val canRemove get() = agents.size > 1
@@ -155,21 +176,22 @@ internal class FlowDraft(initial: Flow) {
     fun toggle(output: FlowOutput, target: String, flowTriggers: Boolean = true) {
         val node = agents.first { it.id == target }
         val source = agents.firstOrNull { it.id == output.source } ?: return
-        if (!node.accepts(source) || output.event !in source.outputs) return
-        val rule = node.rules.find { it.agentId == output.source }
+        if (!node.accepts(source) || output !in source.outputs) return
+        val rule = node.rules.find { it.agentId == output.source && it.conditionId == output.conditionId }
         val updated = when {
             rule == null -> {
-                val linked = node.copy(rules = node.rules + FlowRule(output.source, output.event))
+                val link = FlowRule(output.source, output.event, conditionId = output.conditionId)
+                val linked = node.copy(rules = node.rules + link)
                 when {
-                    output.event == "input" || node.humanValidation -> linked
+                    output.event == "input" || node.humanValidation || node.switchNode -> linked
                     node.trigger != null -> linked.copy(trigger = node.trigger.copy(
-                        children = node.trigger.children + TriggerCondition(output.source, output.event)))
+                        children = node.trigger.children + TriggerCondition(output.source, output.event, conditionId = output.conditionId)))
                     node.verdictRules.isNotEmpty() -> linked
                     flowTriggers -> linked.replacePolicy()
                     else -> linked.copy(policy = "any")
                 }
             }
-            rule.event == output.event -> node.withoutSource(output.source)
+            rule.event == output.event -> node.withoutSource(output.source, output.conditionId)
             else -> {
                 val event = when (rule.event) {
                     "finished", "contains" -> if (output.event == "success") "failure" else "success"
@@ -189,7 +211,8 @@ internal class FlowDraft(initial: Flow) {
             return null
         }
         if (agents.none { node -> node.rules.any { it.event == "input" } }) {
-            focus = Focus("Graph", "Connect an input node to an agent to start the flow.")
+            val target = if (agents.any { it.switchNode }) "an agent or Switch" else "an agent"
+            focus = Focus("Graph", "Connect an input node to $target to start the flow.")
             return null
         }
         val nodes = agents.map { node ->
@@ -201,15 +224,23 @@ internal class FlowDraft(initial: Flow) {
             if (node.name.isBlank()) return invalid("Name", "Enter a node name.")
             if (node.humanValidation) {
                 if (node.rules.isEmpty()) return invalid("When to trigger", "Connect an agent’s Success or Failure output to ${node.label}.")
+            } else if (node.switchNode) {
+                if (node.conditions.size !in 1..4) return invalid("Conditions", "A Switch needs 1 to 4 conditions.")
+                for ((index, condition) in node.conditions.withIndex()) {
+                    if (condition.name.isBlank()) return invalid("Name:${condition.id}", "Name condition ${index + 1} for ${node.label}.")
+                    if (condition.criterion.isBlank()) return invalid("Satisfied when:${condition.id}",
+                        "Describe when ${condition.name.trim()} is satisfied.")
+                }
             } else if (!node.input) {
                 if (node.instructions.isBlank()) return invalid("Instructions", "Enter instructions for ${node.label}.")
                 if (node.criterion.isBlank()) return invalid("What counts as success?", "Enter a success criterion for ${node.label}.")
                 if (node.onSuccess.isBlank()) return invalid("Output on success", "Describe the output on success for ${node.label}.")
                 if (node.onFailure.isBlank()) return invalid("Output on failure", "Describe the output on failure for ${node.label}.")
-                if (modelSelection && node.selection == null && !node.canInheritModel(byId))
-                    return invalid("Model", "Select a model for ${node.label}.")
             }
-            node.copy(name = node.name.trim())
+            if (modelSelection && !node.input && !node.humanValidation && node.selection == null && !node.canInheritModel(byId)) {
+                return invalid("Model", "Select a model for ${node.label}.")
+            }
+            node.copy(name = node.name.trim(), conditions = node.conditions.map { it.copy(name = it.name.trim(), criterion = it.criterion.trim()) })
         }
         focus = null
         return flow.copy(name = flow.name.trim(), stages = listOf(nodes))
@@ -220,7 +251,7 @@ internal class FlowDraft(initial: Flow) {
 @Composable
 internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSave: Boolean, error: String?, onSave: (Flow) -> Unit,
                         onCancel: () -> Unit, flowTriggers: Boolean, flowTimers: Boolean = false, modelController: MobileController? = null,
-                        flowHumanValidation: Boolean = false) {
+                        flowHumanValidation: Boolean = false, flowSwitch: Boolean = false) {
     // Live updates to runs and notifications must not replace an in-progress edit.
     val draft = remember(initial.id) { FlowDraft(initial) }
     var settings by remember(initial.id) { mutableStateOf(false) }
@@ -238,7 +269,7 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
         Column(Modifier.weight(1f).verticalScrollCompat().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 draft.Input("Flow name", draft.flow.name, !busy, modifier = Modifier.weight(1f), change = draft::rename)
-                AddNodeButton(!busy, flowHumanValidation) { kind -> draft.insert(kind); settings = true }
+                AddNodeButton(!busy, flowHumanValidation, flowSwitch) { kind -> draft.insert(kind); settings = true }
             }
             FlowGraph(draft.flow, runs, draft.agent.id, { draft.select(it); settings = true },
                 onConnect = { output, target -> draft.toggle(output, target, flowTriggers) }, enabled = !busy)
@@ -251,8 +282,10 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
             Failure(draft.focus?.message.orEmpty())
             Column(Modifier.weight(1f, fill = false).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 NodeSettings(draft, !busy, modelController)
-                if (initial.id.isNotEmpty() && !draft.agent.input) Muted("Notifications apply immediately after saving. Other changes apply to new tasks only.")
-                if (flowTriggers && !draft.agent.input && !draft.agent.humanValidation) TriggerSettings(draft, !busy, flowTimers)
+                if (!draft.agent.switchNode) {
+                    if (initial.id.isNotEmpty() && !draft.agent.input) Muted("Notifications apply immediately after saving. Other changes apply to new tasks only.")
+                    if (flowTriggers && !draft.agent.input && !draft.agent.humanValidation) TriggerSettings(draft, !busy, flowTimers)
+                }
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (draft.canRemove) DeleteButton("Remove node", !busy) { draft.remove(); settings = false }
@@ -264,13 +297,14 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
 }
 
 @Composable
-private fun AddNodeButton(enabled: Boolean, flowHumanValidation: Boolean, insert: (FlowNodeKind) -> Unit) {
+private fun AddNodeButton(enabled: Boolean, flowHumanValidation: Boolean, flowSwitch: Boolean, insert: (FlowNodeKind) -> Unit) {
     var choosing by remember(enabled) { mutableStateOf(false) }
     Box {
         TextButton(onClick = { choosing = true }, enabled = enabled) { Text("Add node") }
         DropdownMenu(choosing, { choosing = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
             for (kind in FlowNodeKind.entries) {
                 if (kind == FlowNodeKind.HUMAN_VALIDATION && !flowHumanValidation) continue
+                if (kind == FlowNodeKind.SWITCH && !flowSwitch) continue
                 DropdownMenuItem({ Text(kind.title) }, {
                     if (choosing) {
                         choosing = false
@@ -285,8 +319,8 @@ private fun AddNodeButton(enabled: Boolean, flowHumanValidation: Boolean, insert
 
 @Composable
 private fun FlowDraft.Input(label: String, value: String, enabled: Boolean, lines: Int = 1,
-                            modifier: Modifier = Modifier, change: (String) -> Unit) {
-    val request = focus?.takeIf { it.field == label }
+                            modifier: Modifier = Modifier, field: String = label, change: (String) -> Unit) {
+    val request = focus?.takeIf { it.field == field }
     val target = remember { FocusRequester() }
     Field(label, value, change, lines = lines, enabled = enabled, modifier = modifier.focusRequester(target),
         isError = !request?.message.isNullOrEmpty())
@@ -302,13 +336,20 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
     val agent = draft.agent
     var choosing by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { choosing = true }, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Choose icon and color" }) {
+        if (!agent.switchNode) IconButton(onClick = { choosing = true }, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Choose icon and color" }) {
             FlowAgentIcon(agent)
         }
         draft.Input("Name", agent.name, enabled) { if (it.length <= 42) draft.update(agent.copy(name = it)) }
     }
     if (choosing && enabled) AgentIconPicker(agent, { choosing = false }) { draft.update(it); choosing = false }
     if (agent.input) return
+    if (agent.switchNode) {
+        if (modelController != null) FlowModelSettings(modelController, agent.selection, draft.canInheritModel, enabled, modelOnly = true) {
+            draft.update(agent.copy(selection = it))
+        }
+        SwitchConditions(draft, enabled)
+        return
+    }
     if (agent.humanValidation) {
         Muted("When to trigger")
         if (agent.rules.isEmpty()) Muted("Connect an agent’s Success or Failure output to this node.")
@@ -316,7 +357,7 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
             val source = draft.flow.stages.single().first { it.id == rule.agentId }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FlowAgentIcon(source)
-                Text("${source.label} / ${source.outputLabel(rule.event)}", style = MaterialTheme.typography.bodyMedium)
+                Text("${source.label} / ${source.outputLabel(FlowOutput(source.id, rule.event))}", style = MaterialTheme.typography.bodyMedium)
             }
         }
         Muted("Each matching result creates a separate job for you to approve or reject.")
@@ -353,13 +394,43 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
 }
 
 @Composable
+private fun SwitchConditions(draft: FlowDraft, enabled: Boolean) {
+    val agent = draft.agent
+    val rows = agent.conditions
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Conditions", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        IconButton({ draft.removeCondition(rows.last().id) }, enabled = enabled && rows.size > 1,
+            modifier = Modifier.semantics { contentDescription = "Decrease conditions" }) {
+            Text("−", style = MaterialTheme.typography.titleLarge)
+        }
+        Text("${rows.size}/4", style = MaterialTheme.typography.labelLarge)
+        IconButton(draft::addCondition, enabled = enabled && rows.size < 4,
+            modifier = Modifier.semantics { contentDescription = "Increase conditions" }) {
+            ChatIcon.Plus.Draw(LocalContentColor.current)
+        }
+    }
+    for ((index, row) in rows.withIndex()) key(row.id) {
+        fun edit(updated: SwitchCondition) = draft.update(agent.copy(conditions = rows.map { if (it.id == row.id) updated else it }))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            draft.Input("Name", row.name, enabled, modifier = Modifier.weight(1f), field = "Name:${row.id}") { edit(row.copy(name = it)) }
+            if (rows.size > 1) DeleteButton("Remove condition ${index + 1}", enabled) { draft.removeCondition(row.id) }
+        }
+        draft.Input("Satisfied when", row.criterion, enabled, lines = 2, field = "Satisfied when:${row.id}") { edit(row.copy(criterion = it)) }
+    }
+}
+
+@Composable
 private fun TriggerSettings(draft: FlowDraft, enabled: Boolean, flowTimers: Boolean) {
     val agent = draft.agent
     val group = agent.trigger
     val rules = agent.verdictRules
     Muted("When to trigger")
     if (rules.isEmpty()) {
-        val source = if (draft.flow.stages.single().any { it.humanValidation }) "an agent or human validation" else "a Success or Failure"
+        val source = when {
+            draft.flow.stages.single().any { it.switchNode } -> "a node"
+            draft.flow.stages.single().any { it.humanValidation } -> "an agent or human validation"
+            else -> "a Success or Failure"
+        }
         Muted("Connect $source output to add a condition.")
     }
     if (group != null) {
@@ -373,6 +444,10 @@ private fun TriggerSettings(draft: FlowDraft, enabled: Boolean, flowTimers: Bool
             ChatIcon.Clock.Draw(LocalContentColor.current)
         }
     } else if (rules.isNotEmpty()) {
+        for (rule in rules.filter { it.event == "condition" }) {
+            val source = draft.flow.stages.single().first { it.id == rule.agentId }
+            Muted("${source.label} / ${source.outputLabel(FlowOutput(source.id, rule.event, rule.conditionId))}")
+        }
         val policy = if (agent.policy == "minimum") "minimum ${agent.minimum}" else agent.policy
         Muted(buildString {
             append("Existing policy: $policy. Replacing it starts with OR and keeps result counts. Each launch sends all pending results and resets the counters.")
@@ -421,6 +496,9 @@ private val agentPaths by lazy { mapOf(
 internal fun FlowAgentIcon(agent: FlowAgent) {
     val color = agentColors[agent.color] ?: SosColors.onSurfaceVariant
     when (agent.icon) {
+        "diamond" -> Canvas(Modifier.size(18.dp)) {
+            drawPath(diamondPath(size), color, style = Stroke(1.5.dp.toPx(), join = StrokeJoin.Round))
+        }
         "brain" -> BrainIcon(color)
         "git-branch" -> ChatIcon.Branch.Draw(color)
         "files" -> ChatIcon.Copy.Draw(color)

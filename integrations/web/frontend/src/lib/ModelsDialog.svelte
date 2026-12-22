@@ -4,8 +4,9 @@
   import Button from './Button.svelte';
   import RefreshModels from './RefreshModels.svelte';
   import type { DaemonConnection, Payload } from './daemon';
-  let { connection, info, onclose, initialModel, editContext = false, ondraft }: {
+  let { connection, info, onclose, initialModel, editContext = false, ondraft, modelOnly = false }: {
     connection: DaemonConnection; info: Payload; onclose: (saved: boolean) => void; initialModel?: Payload; editContext?: boolean;
+    modelOnly?: boolean;
     ondraft?: (provider: string, model: string, contextLimit?: number) => void;
   } = $props();
   const contextOnly = $derived(editContext || !!initialModel);
@@ -76,6 +77,7 @@
     onclose(false);
   }
   async function choose(item: Payload) {
+    if (modelOnly && ondraft) { ondraft(item.provider, item.model); onclose(true); return; }
     selected = item;
     budget = (current(item) ? info.context_limit : null) ?? item.max_context ?? undefined;
     await tick();

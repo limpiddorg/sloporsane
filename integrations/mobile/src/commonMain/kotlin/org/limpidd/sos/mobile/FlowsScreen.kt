@@ -77,9 +77,12 @@ internal fun JobSignal(run: FlowRun, reserveAnchor: Boolean = false) {
         if (run.showHand) ValidationHand(icon) else when (run.status) {
             "queued" -> if (!run.humanValidation) ChatIcon.Clock.Draw(MaterialTheme.colorScheme.onSurfaceVariant, status.padding(3.dp))
             "running" -> RunningJobBuoy()
-            "success" -> AnimatedSignal(Res.drawable.job_success, Color(0xFF64DF9F), status, active = true)
+            "success" -> if (run.switchNode) Box(status, contentAlignment = Alignment.Center) {
+                FlowAgentIcon(FlowAgent(icon = "diamond"))
+            } else AnimatedSignal(Res.drawable.job_success, Color(0xFF64DF9F), status, active = true)
             "failure", "error" -> AnimatedSignal(Res.drawable.job_torn, Color(0xFFFF7482), status, active = true)
-            else -> Muted(run.status)
+            "cancelled" -> ChatIcon.Close.Draw(MaterialTheme.colorScheme.onSurfaceVariant, status.padding(3.dp))
+            else -> Muted(run.statusLabel)
         }
         if (run.unreadResult) UnreadFlowAnchor(icon) else if (reserveAnchor) Spacer(icon)
     }
@@ -161,7 +164,8 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                 nodeId = ""
             }
         }, ::back, flowTriggers = state.flowTriggers, flowTimers = state.flowTimers,
-            flowHumanValidation = state.flowHumanValidation, modelController = controller.takeIf { state.flowModelSelection })
+            flowHumanValidation = state.flowHumanValidation, flowSwitch = state.flowSwitch,
+            modelController = controller.takeIf { state.flowModelSelection })
         return
     }
     val graph = remember(current) { current?.asGraph() }
@@ -369,7 +373,10 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
                     if (jobs == null) open(run)
                     else selectJobs(if (checked == true) jobs - run.id else jobs + run.id)
                 }
-                if (run.sessionId.isEmpty() && run.output.isNotBlank()) Failure(run.output)
+                if (run.sessionId.isEmpty()) {
+                    if (run.switchNode) FlowJobOutput(run)
+                    else if (run.output.isNotBlank()) Failure(run.output)
+                }
             }
         }
     }
@@ -395,7 +402,7 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, checked: Bo
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(run.agentName, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium)
-                    if (run.status == "queued") Muted("Queued")
+                    if (run.status == "queued" || run.switchNode) Muted(run.statusLabel.replaceFirstChar { it.uppercase() })
                 }
                 Text("${run.numberLabel} $request", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -414,7 +421,7 @@ private fun TaskRuns(runs: List<FlowRun>, open: (FlowRun) -> Unit) {
                 TextButton(onClick = { open(run) }, enabled = run.canOpenOrRead) {
                     JobSignal(run)
                     Text(run.label.replace('\n', ' ').replace('\r', ' '), Modifier.padding(start = 4.dp), maxLines = 1)
-                    if (run.humanValidation) Text(" · ${run.statusLabel}")
+                    if (run.humanValidation || run.switchNode) Text(" · ${run.statusLabel}")
                     else if (run.status == "failure" || run.status == "error") Text(" · ${run.status}", color = Rose)
                 }
             }
@@ -450,11 +457,11 @@ private fun PendingJob(run: FlowRun, open: (FlowRun) -> Unit) {
             Box(Modifier.weight(1f).padding(start = 4.dp)) { FlowVerdict(run.statusLabel, run.label) }
             if (run.sessionId.isNotBlank()) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (run.output.isNotBlank()) {
+        if (run.output.isNotBlank() || run.results.isNotEmpty()) {
             var expanded by remember(run.id) { mutableStateOf(false) }
             TextButton(onClick = { expanded = true }) { Text("Output") }
             if (expanded) AlertDialog(onDismissRequest = { expanded = false }, title = { FlowVerdict(run.statusLabel, run.label) },
-                text = { Text(run.output, Modifier.verticalScrollCompat()) },
+                text = { Column(Modifier.verticalScrollCompat()) { FlowJobOutput(run) } },
                 confirmButton = { TextButton(onClick = { expanded = false }) { Text("Close") } })
         }
     }

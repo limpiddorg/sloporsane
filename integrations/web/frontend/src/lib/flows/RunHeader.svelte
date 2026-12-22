@@ -3,7 +3,7 @@
   import IconMenu from '../ui/IconMenu.svelte';
   import Button from '../Button.svelte';
   import FlowSignals from './FlowSignals.svelte';
-  import { isUnreadResult, runNumberLabel, runStatusLabel, type FlowRun } from './types';
+  import { conditionSuffix, isUnreadResult, runNumberLabel, runStatusLabel, type FlowRun } from './types';
 
   let { run, task, inputs, outputs, disabled, onOpen, onBack, onFork }: {
     run: FlowRun; task?: string; inputs: FlowRun[]; outputs: FlowRun[]; disabled: boolean;
@@ -11,8 +11,9 @@
   } = $props();
   function items(runs: FlowRun[], group: string, icon: 'chevronLeft' | 'chevronRight') {
     return runs.map(item => {
-      const name = `${item.agentName} ${runNumberLabel(item)}${item.manual ? ' · Manual' : ''}`;
-      const label = `${name} · ${item.humanValidation ? runStatusLabel(item) : item.status}${isUnreadResult(item) ? ' · Unread' : ''}`;
+      const suffix = icon === 'chevronLeft' ? conditionSuffix(run.conditionSources, item.id) : conditionSuffix(item.conditionSources, run.id);
+      const name = `${item.agentName} ${runNumberLabel(item)}${item.manual ? ' · Manual' : ''}${suffix}`;
+      const label = `${name} · ${item.humanValidation || item.switchNode ? runStatusLabel(item) : item.status}${isUnreadResult(item) ? ' · Unread' : ''}`;
       return { item, group, icon, disabled: !item.sessionId, onselect: () => onOpen(item), name, label };
     });
   }

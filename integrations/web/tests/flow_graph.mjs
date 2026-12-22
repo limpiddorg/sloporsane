@@ -9,8 +9,9 @@ const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'
 const outfile = resolve(root, 'build-ai/web-unit/flow_graph.mjs');
 require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/flows/graph.ts')],
   outfile, platform: 'node', format: 'esm', bundle: true });
-const { canGroup, canInheritModel, disconnect, groupBoth, hasTimer, layout, newHumanValidation, newNode, newTimer,
-  outputLabel, outputs, placeCondition, replacePolicy, toggleConnection, ungroup, withInput } = await import(pathToFileURL(outfile));
+const { canGroup, canInheritModel, conditionName, disconnect, groupBoth, hasTimer, layout, newCondition, newHumanValidation,
+  newNode, newSwitch, newTimer, outputLabel, outputs, placeCondition, removeCondition, replacePolicy, toggleConnection,
+  ungroup, withInput } = await import(pathToFileURL(outfile));
 
 function connect(source, target, event = 'success') {
   toggleConnection(target, { source, event });
@@ -19,7 +20,7 @@ function connect(source, target, event = 'success') {
 test('one input output can start several agents, with no incoming or implicit links', () => {
   const input = newNode(true), left = newNode(), right = newNode(), idle = newNode();
   const nodes = [left, right, idle, input];
-  assert.deepEqual(outputs(input), ['input']);
+  assert.deepEqual(outputs(input), [{ source: input, event: 'input' }]);
   connect(left, input);
   connect(input, input, 'input');
   assert.deepEqual(input.rules, []);
@@ -39,8 +40,8 @@ test('one input output can start several agents, with no incoming or implicit li
 test('new nodes have distinct defaults and return to the same isolated state after disconnecting', () => {
   const input = newNode(true), agent = newNode();
   assert.notEqual(input.id, agent.id);
-  assert.deepEqual([input.name, input.icon, outputs(input)], ['Input', 'list-checks', ['input']]);
-  assert.deepEqual([agent.name, agent.icon, outputs(agent)], ['New agent', 'bot', ['success', 'failure']]);
+  assert.deepEqual([input.name, input.icon, outputs(input).map(port => port.event)], ['Input', 'list-checks', ['input']]);
+  assert.deepEqual([agent.name, agent.icon, outputs(agent).map(port => port.event)], ['New agent', 'bot', ['success', 'failure']]);
   assert.equal(agent.scope, 'flow');
   const nodes = [input, agent];
   const original = structuredClone(nodes);
@@ -81,7 +82,7 @@ test('human validation accepts individual agent verdicts only, even when flow tr
 
 test('approved and rejected outputs feed ordinary downstream triggers in both graph orientations', () => {
   const implement = newNode(), validation = newHumanValidation(), ship = newNode(), fix = newNode();
-  assert.deepEqual(outputs(validation).map(event => outputLabel(event, validation.humanValidation)), ['Approved', 'Rejected']);
+  assert.deepEqual(outputs(validation).map(port => outputLabel(port.event, validation.humanValidation)), ['Approved', 'Rejected']);
   connect(implement, validation);
   connect(validation, ship);
   connect(validation, fix, 'failure');
@@ -92,6 +93,51 @@ test('approved and rejected outputs feed ordinary downstream triggers in both gr
     assert.deepEqual(graph.lines.map(line => line.event), ['success', 'success', 'failure']);
     assert.deepEqual([...graph.nodes.find(node => node.agent === validation).used], ['success', 'failure']);
   }
+});
+
+test('Switch conditions route independently by ID, including multiple links into the same trigger', () => {
+  const source = newSwitch(), receiver = newNode(), other = newNode(), validation = newHumanValidation();
+  assert.equal(source.switchNode, true);
+  assert.equal(source.conditions.length, 1);
+  connect(newNode(true), source, 'input');
+  connect(other, source, 'failure');
+  assert.equal(source.trigger, undefined);
+  assert.equal(source.policy, 'any');
+  source.conditions.push(newCondition(), newCondition(), newCondition());
+  const ports = outputs(source);
+  const ids = ports.map(port => port.conditionId);
+  assert.equal(new Set(ids).size, 4);
+  for (const port of ports) toggleConnection(receiver, port);
+  toggleConnection(other, ports[0]);
+  toggleConnection(validation, ports[0]);
+  assert.deepEqual(validation.rules, []);
+  connect(source, receiver, 'failure');
+  toggleConnection(receiver, { source, event: 'condition', conditionId: 'stale' });
+  assert.deepEqual(receiver.rules.map(rule => rule.conditionId), ids);
+  assert.deepEqual(receiver.trigger.children, ids.map(conditionId => ({ agentId: source.id, event: 'condition', conditionId, count: 1 })));
+  for (const width of [320, 900]) {
+    const graph = layout([source, receiver, other], width);
+    const lines = graph.lines.filter(line => line.event === 'condition');
+    assert.equal(lines.length, 5);
+    assert.equal(new Set(lines.map(line => line.d.split(' ')[1])).size, 4);
+    assert.equal(graph.nodes.find(node => node.agent === source).used.size, 4);
+  }
+  source.conditions[1].name = 'Renamed';
+  receiver.trigger.children[1].count = 3;
+  groupBoth(receiver.trigger, 0);
+  removeCondition([receiver, other], source, ids[0]);
+  assert.deepEqual(other.rules, []);
+  assert.deepEqual(other.trigger.children, []);
+  assert.deepEqual(receiver.rules.map(rule => rule.conditionId), ids.slice(1));
+  assert.equal(conditionName(source, receiver.trigger.children[0].conditionId), 'Renamed');
+  assert.equal(receiver.trigger.children[0].count, 3);
+  toggleConnection(receiver, ports[3]);
+  assert.deepEqual(receiver.trigger.children.map(leaf => leaf.conditionId), ids.slice(1, 3));
+  replacePolicy(receiver);
+  assert.deepEqual(receiver.trigger.children.map(leaf => leaf.conditionId), ids.slice(1, 3));
+  disconnect(receiver, source.id);
+  assert.deepEqual(receiver.rules, []);
+  assert.deepEqual(receiver.trigger.children, []);
 });
 
 test('a cycle with no explicit input starts at the agent even if validation was saved first', () => {

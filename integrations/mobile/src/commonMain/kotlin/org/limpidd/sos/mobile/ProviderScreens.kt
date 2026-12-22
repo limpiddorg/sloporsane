@@ -361,11 +361,11 @@ internal fun ModelSettingsSheet(state: MobileState, controller: MobileController
 
 @Composable
 internal fun FlowModelSettings(controller: MobileController, selection: ModelSelection?, canInherit: Boolean,
-                               enabled: Boolean, change: (ModelSelection?) -> Unit) {
+                               enabled: Boolean, modelOnly: Boolean = false, change: (ModelSelection?) -> Unit) {
     val inheritLabel = "Same as input node"
     var choosing by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Muted("Model & reasoning", Modifier.weight(1f))
+        Muted(if (modelOnly) "Model" else "Model & reasoning", Modifier.weight(1f))
         if (!canInherit) Muted("Model required")
         else if (selection != null) TextButton(onClick = { change(null) }, enabled = enabled) { Text(inheritLabel) }
     }
@@ -374,15 +374,15 @@ internal fun FlowModelSettings(controller: MobileController, selection: ModelSel
             if (canInherit) "Choose a model" else "Choose a provider and model"
         } else {
             val provider = providerNames[selection.provider] ?: selection.provider
-            provider + selection.contextLimit?.let { " · $it tokens" }.orEmpty()
+            if (modelOnly) provider else provider + selection.contextLimit?.let { " · $it tokens" }.orEmpty()
         }
         SettingsRow(selection?.model ?: if (canInherit) inheritLabel else "Select model", detail,
             Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClickLabel = "Change model") { choosing = true })
     }
-    if (selection != null) ReasoningPicker(controller, selection, online = true, editable = enabled, forFlow = true) {
+    if (!modelOnly && selection != null) ReasoningPicker(controller, selection, online = true, editable = enabled, forFlow = true) {
         change(selection.copy(reasoning = it.ifBlank { null }))
     }
-    if (choosing) ModelPicker(controller, selection, enabled, back = { choosing = false }, close = { choosing = false }) { model, tokens ->
+    if (choosing) ModelPicker(controller, selection, enabled, back = { choosing = false }, close = { choosing = false }, modelOnly = modelOnly) { model, tokens ->
         val reasoning = selection?.takeIf { it.matches(model) }?.reasoning
         change(ModelSelection(model.str("provider"), model.str("model"), tokens, reasoning))
     }
@@ -468,7 +468,7 @@ private fun ContextBudgetDialog(controller: MobileController, current: ModelSele
 
 @Composable
 private fun ModelPicker(controller: MobileController, current: ModelSelection?, enabled: Boolean, back: () -> Unit,
-                        close: () -> Unit, select: suspend (Record, Long?) -> Unit) {
+                        close: () -> Unit, modelOnly: Boolean = false, select: suspend (Record, Long?) -> Unit) {
     var reload by remember { mutableIntStateOf(0) }
     val list = rememberModelCatalogue(controller, reload)
     var query by remember { mutableStateOf("") }
@@ -504,7 +504,10 @@ private fun ModelPicker(controller: MobileController, current: ModelSelection?, 
         }
     }
     picked?.let { model ->
-        ContextBudgetDialog(controller, current, model, enabled, close = { picked = null }) { row, tokens ->
+        if (modelOnly) LaunchedEffect(model) {
+            if (enabled) select(model, current?.takeIf { it.matches(model) }?.contextLimit)
+            close()
+        } else ContextBudgetDialog(controller, current, model, enabled, close = { picked = null }) { row, tokens ->
             select(row, tokens)
             close()
         }

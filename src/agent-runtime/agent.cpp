@@ -1,7 +1,10 @@
 #include "agent.hpp"
+#include "core/process.hpp"
+#include "core/ripgrep.hpp"
 #include "tools/common/view_image.hpp"
 #include "tools/common/bash.hpp"
 #include "tools/common/rerun_approved_action.hpp"
+#include "tools/fs/common.hpp"
 #include "tools/fs/edit.hpp"
 #include "tools/fs/batch_mutation.hpp"
 #include "tools/fs/write.hpp"
@@ -24,6 +27,58 @@ using namespace std::chrono_literals;
 bool localRead(const Tool& tool) {
     return typeid(tool) == typeid(ReadTool) || typeid(tool) == typeid(GlobTool) || typeid(tool) == typeid(GrepTool) ||
         typeid(tool) == typeid(ViewImageTool) || typeid(tool) == typeid(SkillTool);
+}
+
+class SwitchDiffTool final : public Tool {
+public:
+    ToolDefinition getDefinition() const override {
+        return {"git_diff", "Inspect tracked changes against HEAD, or set latestCommit to inspect the last commit instead. "
+            "Use workdir for a nested repository or a source worktree. External access requires permission.",
+            {{"type", "object"}, {"properties", {{"latestCommit", {{"type", "boolean"}}}, {"workdir", {{"type", "string"}}}}},
+                {"additionalProperties", false}}};
+    }
+    ToolResult execute(const nlohmann::json& arguments, const ToolContext& context) const override {
+        const bool latest = arguments.value("latestCommit", false);
+        if (arguments.size() != arguments.count("latestCommit") + arguments.count("workdir"))
+            throw std::invalid_argument("Unexpected git_diff argument");
+        const auto path = fs_tools::resolve(context, arguments.value("workdir", "."));
+        const auto workdir = std::filesystem::weakly_canonical(path);
+        fs_tools::checkExternal(context, workdir, true);
+        context.ask({"read", {workdir.string()}, {"*"}, {{"path", workdir.string()}}});
+        if (!std::filesystem::is_directory(workdir) || std::filesystem::canonical(path) != workdir)
+            throw std::runtime_error("Git diff directory unavailable or changed");
+        // Never execute model-supplied argv, filters, pagers, submodule commands or diff drivers.
+        core::ProcessOptions options;
+        options.environmentOverrides = {{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_NOSYSTEM", "1"},
+            {"GIT_NO_LAZY_FETCH", "1"}, {"GIT_ALLOW_PROTOCOL", ""}, {"GIT_OPTIONAL_LOCKS", "0"}};
+        if (!latest) {
+            const auto filters = core::runProcess("git", {"--no-pager", "config", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process)$"},
+                workdir, context.checkCancelled, {}, options);
+            if (filters.exitCode != 1) throw std::runtime_error("Cannot safely inspect working tree filters");
+        }
+        std::string output;
+        auto diff = core::runProcess("git", {"--no-pager", "-c", "core.fsmonitor=false", "diff", "--no-color", "--no-ext-diff",
+            "--no-textconv", "--ignore-submodules=all", latest ? "HEAD^..HEAD" : "HEAD", "--", "."},
+            workdir, context.checkCancelled, [&](const auto& line) {
+                if (output.size() + line.size() > 50 * 1024) return false;
+                output += line + '\n';
+                return true;
+            }, options);
+        if (diff.stopped) output += "(Diff truncated)";
+        else if (diff.exitCode != 0) throw std::runtime_error("Git diff unavailable for this workspace or revision");
+        return {"git_diff", output.empty() ? "No tracked changes" : output};
+    }
+};
+
+ToolRegistry switchInspectionTools() {
+    ToolRegistry tools;
+    tools.add(std::make_unique<ReadTool>());
+    if (const auto rg = core::installedRipgrep(); !rg.empty()) {
+        tools.add(std::make_unique<GlobTool>(rg));
+        tools.add(std::make_unique<GrepTool>(rg));
+    }
+    tools.add(std::make_unique<SwitchDiffTool>());
+    return tools;
 }
 
 class WorktreeTool : public Tool {
@@ -95,7 +150,7 @@ class CreateFlowTool : public Tool {
         const Json text{{"type", "string"}, {"minLength", 1}};
         const Json flag{{"type", "boolean"}};
         const Json rule{{"type", "object"}, {"properties", {{"agentId", text},
-            {"event", {{"type", "string"}, {"enum", {"input", "success", "failure", "finished"}}}}}},
+            {"event", {{"type", "string"}, {"enum", {"input", "success", "failure", "finished", "condition"}}}}, {"conditionId", text}}},
             {"required", {"agentId", "event"}}, {"additionalProperties", false}};
         const Json selection{{"type", "object"}, {"properties", {{"provider", text}, {"model", text}, {"reasoning", text},
             {"contextLimit", {{"type", "integer"}, {"minimum", 32768}}}}},
@@ -109,7 +164,15 @@ class CreateFlowTool : public Tool {
             {"rules", {{"type", "array"}, {"minItems", 1}, {"items", rule}}}}},
             {"required", {"id", "name", "mode", "instructions", "criterion", "onSuccess", "onFailure", "rules"}},
             {"additionalProperties", false}};
-        return agent;
+        const Json condition{{"type", "object"}, {"properties", {{"id", text}, {"name", text}, {"criterion", text}}},
+            {"required", {"id", "name", "criterion"}}, {"additionalProperties", false}};
+        static const Json router{{"type", "object"}, {"properties", {
+            {"id", text}, {"name", text}, {"switchNode", {{"type", "boolean"}, {"enum", {true}}}}, {"selection", selection},
+            {"conditions", {{"type", "array"}, {"minItems", 1}, {"maxItems", 4}, {"items", condition}}},
+            {"rules", {{"type", "array"}, {"minItems", 1}, {"items", rule}}}}},
+            {"required", {"id", "name", "switchNode", "conditions", "rules"}}, {"additionalProperties", false}};
+        static const Json node{{"anyOf", {agent, router}}};
+        return node;
     }
 public:
     explicit CreateFlowTool(Agent::FlowHandler handler) : handler(std::move(handler)) {}
@@ -124,7 +187,9 @@ public:
             "Set selection (provider and model) for every direct input destination and whenever upstream models differ. "
             "Otherwise omit selection to use the same model as the upstream agents. Omit reasoning to use the task effort. "
             "Policy defaults to any; all waits for every verdict source across tasks. Sane agents are read-only. "
-            "Give each role a success criterion and describe both outputs. Omit secrets. Returns flowId.",
+            "Give each ordinary agent a success criterion and describe both outputs. For read-only AI routing, add a "
+            "switchNode:true with 1-4 conditions (unique id, name and criterion). All satisfied outputs fire together. "
+            "Use event condition with the source Switch agentId and conditionId on each destination. Omit secrets. Returns flowId.",
             {{"type", "object"}, {"properties", {{"name", text},
                 {"inputs", {{"type", "array"}, {"minItems", 1}, {"items", input}}},
                 {"agents", {{"type", "array"}, {"minItems", 1}, {"items", agentSchema()}}}}},
@@ -136,10 +201,11 @@ public:
             !creation.inputs.is_array() || creation.inputs.empty() || !creation.agents.is_array() || creation.agents.empty())
             throw std::invalid_argument("Expected a new flow name, nonempty inputs and agents");
         // Never silently drop an unsupported trigger or other agent setting supplied by a provider.
-        const auto& fields = agentSchema().at("properties");
-        for (const auto& agent : creation.agents)
+        for (const auto& agent : creation.agents) {
+            const auto& fields = agentSchema().at("anyOf").at(agent.value("switchNode", false) ? 1 : 0).at("properties");
             for (const auto& [key, value] : agent.items())
                 if (!fields.contains(key)) throw std::invalid_argument("Unknown flow agent field: " + key);
+        }
         context.ask({"flow", {"Create flow " + arguments.at("name").dump()}, {}});
         const auto result = handler(std::move(creation), context.checkCancelled);
         return {"Flow created", result.dump(), result};
@@ -712,7 +778,7 @@ bool Agent::isRunning() const {
     return running;
 }
 
-std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point startedAt, bool flowTurn) {
+std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point startedAt, bool flowTurn, nlohmann::json switchConditions) {
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Agent is already running");
     if (conversation.getMessages().empty()) throw std::logic_error("Conversation is empty");
@@ -721,7 +787,9 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
     activeReasoning = reasoningEffort;
     cancellationRequested = false;
     try {
-        execution = std::async(std::launch::async, [this, startedAt, flowTurn, reasoningEffort = reasoningEffort]() mutable {
+        execution = std::async(std::launch::async, [this, startedAt, flowTurn, reasoningEffort = reasoningEffort,
+                switchConditions = std::move(switchConditions)]() mutable {
+            const bool evaluating = !switchConditions.is_null();
             const auto generationMetadata = [this, startedAt, &reasoningEffort] {
                 const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - startedAt).count();
@@ -743,9 +811,12 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
             };
             try {
                 struct ToolTurn {
-                    const std::function<void()>& finish;
-                    ~ToolTurn() { if (finish) finish(); }
-                } toolTurn{finishToolTurn};
+                    const std::function<void()>* finish;
+                    ~ToolTurn() { if (finish && *finish) (*finish)(); }
+                } toolTurn{evaluating ? nullptr : &finishToolTurn};
+                // Use the same isolated catalogue for advertisement and dispatch, including fabricated calls.
+                auto inspection = evaluating ? switchInspectionTools() : ToolRegistry{};
+                auto& activeTools = evaluating ? inspection : tools;
                 checkCancelled();
                 bool projectAllowed = false;
                 const auto refreshProjectContext = [&] {
@@ -803,9 +874,9 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     // any completed job, child report or user input, never process output.
                     do {
                         checkCancelled();
-                        if (subsessions) for (auto& reply : subsessions->receive(waiting && !discussionPending, checkCancelled))
+                        if (!evaluating && subsessions) for (auto& reply : subsessions->receive(waiting && !discussionPending, checkCancelled))
                             deliver(std::move(reply));
-                        if (!firstGeneration && discussionPending && discussionPending()) {
+                        if (!evaluating && !firstGeneration && discussionPending && discussionPending()) {
                             waitForGrace();
                             for (auto& message : takeDiscussionInput()) {
                                 message.elapsedMs = generationMetadata().durationMs;
@@ -824,14 +895,14 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         if (waiting) std::this_thread::sleep_for(20ms);
                     } while (waiting);
                     firstGeneration = false;
-                    refreshProjectContext();
-                    if (toolSource) {
+                    if (!evaluating) refreshProjectContext();
+                    if (!evaluating && toolSource) {
                         auto replacement = toolSource([this] { return cancellationRequested.load(); });
                         checkCancelled();
                         tools.replaceDynamic(std::move(replacement));
                     }
                     // Freeze definitions through retries, compaction and this response's tools.
-                    auto definitions = tools.getDefinitions();
+                    auto definitions = activeTools.getDefinitions();
                     // This is the advertised catalogue, not an authorization. A
                     // fabricated call or approved replay still goes through preflight.
                     if (!fileEditingAvailable) std::erase_if(definitions, [](const auto& tool) {
@@ -909,14 +980,23 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         responseId = message.id;
                         for (const auto& content : message.content)
                             if (const auto* call = std::get_if<ToolCallContent>(&content)) calls.push_back(*call);
-                        if (flowTurn && calls.empty()) arrived.flowResult = FlowResult::parse(message);
+                        if ((flowTurn || evaluating) && calls.empty()) arrived.flowResult = FlowResult::parse(message, switchConditions);
+                        if (evaluating && calls.empty() && !arrived.flowResult)
+                            throw std::runtime_error("Switch requires exactly one boolean decision and a nonblank reason for each condition.");
                         waiting = calls.empty() && !arrived.flowResult && (shell.pending() || (subsessions && subsessions->pending()));
                         if (calls.empty() && !waiting) {
                             finalMetadata = generationMetadata();
-                            if (arrived.flowResult) finalMetadata->flowSuccess = arrived.flowResult->success;
+                            if (arrived.flowResult && !evaluating) finalMetadata->flowSuccess = arrived.flowResult->success;
                             conversation.setLastGenerationMetadata(*finalMetadata);
                         }
                         arrived.messages.push_back(message);
+                        if (evaluating) {
+                            // Keep provider replay only in this worker. Journal and live viewers see the same validated summary.
+                            auto& content = arrived.messages.back().content;
+                            content.clear();
+                            for (const auto& call : calls) content.push_back(ToolCallContent{call.callId, call.toolName, call.arguments});
+                            if (arrived.flowResult) content.push_back(TextContent{arrived.flowResult->output});
+                        }
                     }
                     notify(std::move(arrived));
                     if (waiting) continue;
@@ -949,9 +1029,9 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                 throw std::logic_error("Wait for subsessions before changing workspace");
                             if (stepSubmitted) throw std::logic_error("Tool not executed: step completion already ended execution. Submit completion last.");
                             if ((graceUntil != std::chrono::steady_clock::time_point{} || shell.pending()) &&
-                                    !localRead(tools.get(call.toolName))) {
+                                    !localRead(activeTools.get(call.toolName))) {
                                 waitForGrace();
-                                const bool targetedStop = tools.isBuiltin(call.toolName) &&
+                                const bool targetedStop = activeTools.isBuiltin(call.toolName) &&
                                     (call.toolName == "stop_background_job" || (subsessions && call.toolName == "stop_subsession"));
                                 if (shell.pending() && !targetedStop)
                                     throw std::logic_error("Tool not executed: only independent local reads and targeted stops are available "
@@ -964,7 +1044,15 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                 checkCancelled();
                                 if (previousCheck) previousCheck();
                             };
-                            if (permissionHandler) {
+                            if (evaluating && !activeTools.isBuiltin(call.toolName))
+                                throw std::runtime_error("Only read-only inspection tools are available to a Switch");
+                            if (evaluating && !permissionHandler) {
+                                context.permissionRoot = context.directory;
+                                context.ask = [](const ToolPermissionRequest& request) {
+                                    if (request.permission != "read" && request.permission != "grep" && request.permission != "glob")
+                                        throw std::runtime_error("Switch can only inspect the launch workspace");
+                                };
+                            } else if (permissionHandler) {
                                 context.ask = [&](const ToolPermissionRequest& request) {
                                     if (request.permission == "mcp") {
                                         mcpIdentity = {{"mcp_server", request.metadata.at("server")},
@@ -1005,7 +1093,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                 // Reject disabled tool families before they can inspect targets or compute diffs.
                                 context.ask({"tool", {}, {}, nlohmann::json::object()});
                             }
-                            const auto& tool = tools.get(call.toolName);
+                            const auto& tool = activeTools.get(call.toolName);
                             if (discussionPending && (typeid(tool) == typeid(StopBackgroundJobTool) ||
                                     typeid(tool) == typeid(BashTool) || typeid(tool) == typeid(WaitTool)))
                                 context.bashJob = &shell;

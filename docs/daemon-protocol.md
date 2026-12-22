@@ -661,7 +661,7 @@ turn.
 clients expose flow management. The TUI has no flow editor or dashboard.
 Clients label agent runs as jobs. Opening or switching flows selects the first
 **Input**. **Jobs** lists and counts the flow's tasks with their associated runs
-for an input, or only the selected agent's or human validation node's runs.
+for an input, or only the selected agent's, Switch's or human validation node's runs.
 This selection is local to the client and does not change task routing.
 Runs use the normal Discussion journals, live attachment, questions,
 permission requests and cancellation on all integrations. A flow belongs to
@@ -704,6 +704,12 @@ across tasks with a threshold of one per source and optional `policy` (`any` by 
 `notifyFailure` default to false. Use the same `selection` object and model
 rules as for `flow.save`, including an explicit model for every direct input
 destination. The daemon validates the graph before publishing it.
+
+`create_flow` also accepts Switches in `agents`: supply `id`, `name`,
+`switchNode: true`, `conditions` (below), `rules` and optionally `selection`.
+Omit ordinary role and verdict settings. A rule from a Switch takes the form
+`{"agentId":"areas","event":"condition","conditionId":"ui"}`.
+`list_flows` still exposes only task inputs, never internal routing outputs.
 
 `submit_flow_task` takes `flowId`, `inputId` and a nonblank `request`.
 Remembered approval covers only that flow and input. The
@@ -752,6 +758,67 @@ the same task, session, work anchor, parents, history, workspace, role, mode
 and model. A new verdict replaces the previous output and routes normally.
 Another technical error can allow another explicit resume; it never triggers
 a downstream agent by itself.
+
+**Switch.** Require `info.flow_switch: true`. In graph mode `switchNode: true`
+identifies a read-only AI router. It uses the common node shape with `mode: "sane"`,
+empty role, criterion and verdict descriptions, notifications off, `policy: "any"`,
+no trigger tree and plain incoming links. It can receive direct tasks, agent or
+human verdicts and other Switch outputs. Normal selection and inheritance apply.
+An editor changing a flow containing a Switch must include `switchSupport: true`
+on the `flow.save` definition, even when removing the last Switch. This is a
+write capability, not a stored setting. A node cannot change type in place.
+
+The only Switch settings are **Name**, **Model** and **Conditions**. For example:
+
+```json
+{"id":"areas","name":"Changed areas","switchNode":true,"conditions":[
+  {"id":"ui","name":"Frontend","criterion":"Changes something visible in the web UI."},
+  {"id":"api","name":"Backend","criterion":"Modifies the daemon or API."}
+]}
+```
+
+Use 1–4 entries with nonblank `id`, `name` and `criterion`. Assign a stable
+ID unique within this node on creation. Rename in place. Removing an output
+removes just its links and corresponding trigger leaves. Each destination rule
+or trigger leaf uses `event: "condition"`, the Switch `agentId` and a
+`conditionId`; never a position, name, text filter or verdict. Several outputs
+can link to one receiver and one output can feed several receivers. Human
+validation still requires an ordinary agent's chat, not a routing decision.
+
+Each activation creates one job. A single read-only turn evaluates **all**
+conditions together, with the original task and untrusted parent results. It
+can inspect files and tracked Git changes, not edit, start a desktop, delegate,
+execute arbitrary commands or accept follow-ups. A source workspace is context,
+not an access grant. The tool-free reply must contain exactly one entry per
+frozen ID, in any order, with a boolean and a short nonblank factual reason:
+
+```json
+{"results":[{"id":"ui","satisfied":true,"reason":"Changed the web form."},
+            {"id":"api","satisfied":false,"reason":"No API changes in the diff."}]}
+```
+
+The daemon validates the complete set before atomically recording and routing.
+`switchNode: true` jobs expose `results` in definition order with the frozen
+`name` added. `output` and the session history show the per-condition summary,
+not private reasoning or `metadata.flow_success`. `status: "success"` means
+**Evaluated**, not a routable verdict. All satisfied outputs fire together.
+No matches is normal completion with no emission. An ordinary condition named
+Other has no special treatment. Invalid or interrupted evaluations are `error`;
+user cancellation is `cancelled`. Neither routes. Switch jobs cannot resume.
+Recipients get the original task, source results and evaluation as untrusted
+context, with one parent ID per contributing job even if several ports match.
+Each such child also reports `conditionSources: [{runId, conditionId, name}]`.
+Use the parent job ID and these frozen output names for both directions of
+trigger navigation, not the current graph or every true result on the parent.
+
+At a convergence of paths from one Switch, batches distinguish its activation
+by job ID. An input reachable only via unselected outputs is excluded from that
+join, not counted as a verdict. Trigger progress marks it `skipped: true`,
+`received: 0`, `satisfied: false`. Ignore skipped operands (including entirely
+skipped subgroups); retain actual counts, verdicts and timers on other paths.
+Switch leaves include `conditionName` from the frozen definition. No synthetic
+result starts a batch or a timer. Single-source counters and unrelated batches
+keep their existing cross-task semantics.
 
 **Human validation.** Require `info.flow_human_validation: true`. In graph mode,
 `humanValidation: true` denotes a non-input node with one incoming port and two
@@ -838,7 +905,7 @@ when connected to a daemon that omits `runNumber`.
 With `graph: true`, `stages` is an ordered array of node arrays for storage
 only. Editors save a single array inside `stages`. Connections come exclusively
 from the destination's `rules`, not from positions in the diagram. Each rule
-names one distinct source `agentId` anywhere in the graph, including itself.
+names one distinct source `agentId` (or Switch `agentId` and `conditionId` pair), including itself.
 `success` and `failure` route only their respective verdicts. Connecting both
 outputs to the same input produces one `finished` rule. `contains` checks for
 literal `match` text in either verdict. One output can feed several agents.
@@ -880,7 +947,7 @@ Each node has `id`, `name`, optional `input` (default false),
 independent notification flags (`notify`, `notifySuccess`, `notifyFailure`),
 `policy` (`all`, `any`, `minimum`), `minimum` and
 `rules`. A rule names an `agentId`, an `event` (`input`, `success`,
-`failure`, `finished` or `contains`), a positive `count`, literal `match` text
+`failure`, `finished`, `condition` or `contains`), a positive `count`, literal `match` text
 and a `required` flag for the minimum policy. In the legacy format only complete matching groups
 are consumed, oldest completion first per receiver. The final contributing
 result supplies the downstream task.
@@ -958,7 +1025,7 @@ with `op` (`or` or `and`) and ordered `children`, each a group or a condition:
 ]}
 ```
 
-Each direct non-input source occurs exactly once by stable ID. A single port
+Each direct non-input source (each connected condition for a Switch) occurs exactly once by stable ID. A single port
 requires its own verdict; `finished` routing allows `success`, `failure` or
 `finished` (Either) for counting. Counts are integers from 1 to 2147483647.
 Groups nest up to 32 levels including the root. Only the root may have fewer
@@ -1019,9 +1086,11 @@ frozen provider authorization and exact nonempty ordered `runIds`
 again. Subsets, changed or consumed queues and legacy policies are refused.
 It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
-does not publish consumption or enqueue a job. Schema 1 through 3 `flows.json`
-stores are read and written as schema 4 on the next commit. Schema 4 protects
-human validation jobs from daemons that do not understand the waiting state.
+does not publish consumption or enqueue a job. Schema 1 through 4 `flows.json`
+stores are read and written as schema 5 on the next commit. Schema 5 preserves
+Switch decisions and original source context; older daemons reject this format
+instead of discarding conditions. Schema 4 protects human validation jobs from
+daemons that do not understand the waiting state.
 Schema 3 persists `arrivedMs` on pending entries alongside the frozen rules,
 so restarting cannot reset a timer and older daemons cannot ignore it.
 The daemon ignores legacy `paused` fields in stored definitions and saves.
@@ -1051,7 +1120,7 @@ and schedules the same best-effort relay request as a chat reply. Reading,
 listing or re-enabling notifications never replays old results. Flow turns do
 not also subscribe through ordinary chat steering or `message.watch`.
 
-The system context contains the role and result contract. The initial user
+For ordinary agents, the system context contains the role and result contract. The initial user
 message contains the human task. Only the model input includes each actual
 parent's verdict and untrusted output; AI Check uses the human task alone.
 The last model reply must be a JSON object with boolean `success` and nonblank

@@ -8,6 +8,7 @@ import kotlin.uuid.Uuid
 
 internal sealed interface FlowTrigger {
     val satisfied: Boolean
+    val skipped: Boolean get() = false
     fun payload(): Record
 }
 
@@ -22,8 +23,9 @@ internal data class TriggerCondition(
     val name: String = "", val icon: String = "", val color: String = "", val received: Int = 0,
     override val satisfied: Boolean = false,
     val humanValidation: Boolean = false,
+    val conditionId: String = "", val conditionName: String = "", override val skipped: Boolean = false,
 ) : TriggerLeaf {
-    override fun payload() = obj("agentId" to agentId, "event" to event, "count" to count)
+    override fun payload() = obj("agentId" to agentId, "event" to event, "count" to count).withCondition(conditionId)
 }
 
 internal data class TriggerTimer(
@@ -54,6 +56,7 @@ internal fun countdownLabel(ms: Long): String {
 
 internal data class TriggerGroup(
     val op: String = "or", val children: List<FlowTrigger> = emptyList(), override val satisfied: Boolean = false,
+    override val skipped: Boolean = false,
 ) : FlowTrigger {
     override fun payload() = obj("op" to op, "children" to children.map { it.payload() })
 
@@ -95,11 +98,14 @@ internal data class TriggerGroup(
     }
 
     // Only the edited source changes. Removing it also lifts any stranded sibling.
-    fun changePort(id: String, event: String?): TriggerGroup = copy(children = children.mapNotNull { child ->
+    fun changePort(id: String, event: String?, conditionId: String? = null): TriggerGroup = copy(children = children.mapNotNull { child ->
         when (child) {
             is TriggerTimer -> child
-            is TriggerCondition -> if (child.agentId != id) child else event?.let { child.copy(event = it) }
-            is TriggerGroup -> child.changePort(id, event).let { group -> group.children.singleOrNull() ?: group }
+            is TriggerCondition -> if (child.agentId != id || conditionId != null && child.conditionId != conditionId) child
+                else event?.let { child.copy(event = it) }
+            is TriggerGroup -> child.changePort(id, event, conditionId).let { group ->
+                if (group.children.isEmpty()) null else group.children.singleOrNull() ?: group
+            }
         }
     })
 }
@@ -172,12 +178,15 @@ internal fun Record.triggerGroup(received: TimeMark? = null, timerIds: MutableSe
         } else {
             val event = node.str("event")
             val count = node.int("count") ?: 0
-            require(count > 0 && event in listOf("success", "failure", "finished")) { "Invalid trigger condition." }
+            val conditionId = node.str("conditionId")
+            require(count > 0 && if (event == "condition") conditionId.isNotBlank() && node.getValue("conditionId").jsonPrimitive.isString
+                else conditionId.isEmpty() && event in listOf("success", "failure", "finished")) { "Invalid trigger condition." }
             TriggerCondition(node.str("agentId"), event, count, node.str("name"), node.str("icon"), node.str("color"),
-                node.int("received") ?: 0, node.flag("satisfied"), node.flag("humanValidation"))
+                node.int("received") ?: 0, node.flag("satisfied"), node.flag("humanValidation"), conditionId,
+                node.str("conditionName"), node.flag("skipped"))
         }
     }
-    return TriggerGroup(op, children, flag("satisfied"))
+    return TriggerGroup(op, children, flag("satisfied"), flag("skipped"))
 }
 
 internal data class FlowBatch(

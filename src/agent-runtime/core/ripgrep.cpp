@@ -34,9 +34,7 @@ std::string platform() {
 }
 }
 
-fs::path ensureRipgrep(const fs::path& binDirectory, const ArchiveDownload& download) {
-    static std::mutex mutex;
-    std::lock_guard lock(mutex);
+fs::path installedRipgrep(const fs::path& binDirectory) {
     if (const auto* value = std::getenv("PATH")) {
         std::istringstream paths(value);
         std::string directory;
@@ -47,7 +45,15 @@ fs::path ensureRipgrep(const fs::path& binDirectory, const ArchiveDownload& down
     }
     const auto bin = binDirectory.empty() ? PathResolution::managedToolsDirectory() : fs::absolute(binDirectory);
     const auto target = bin / "rg";
-    if (executable(target)) return target;
+    return executable(target) ? target : fs::path{};
+}
+
+fs::path ensureRipgrep(const fs::path& binDirectory, const ArchiveDownload& download) {
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
+    if (const auto path = installedRipgrep(binDirectory); !path.empty()) return path;
+    const auto bin = binDirectory.empty() ? PathResolution::managedToolsDirectory() : fs::absolute(binDirectory);
+    const auto target = bin / "rg";
 
     const auto folder = std::string("ripgrep-") + VERSION + "-" + platform();
     const auto url = "https://github.com/BurntSushi/ripgrep/releases/download/" + std::string(VERSION) + "/" + folder + ".tar.gz";

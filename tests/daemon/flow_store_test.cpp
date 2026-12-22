@@ -90,6 +90,306 @@ json validationGraph(bool notify) {
         agent("Revise", {rule("Human validation", "failure")})}});
 }
 
+json switchLink(const std::string& id) {
+    auto link = rule("Switch", "condition");
+    link.update({{"conditionId", id}, {"match", ""}});
+    return link;
+}
+json switchGraph() {
+    auto router = agent("Switch", {rule("Implementation")});
+    router.update({{"switchNode", true}, {"policy", "any"}, {"notify", false}, {"notifySuccess", false}, {"notifyFailure", false},
+        {"instructions", ""}, {"criterion", ""}, {"onSuccess", ""}, {"onFailure", ""},
+        {"conditions", json::array({{{"id", "ui"}, {"name", "Frontend"}, {"criterion", "Visible web UI change"}},
+            {{"id", "api"}, {"name", "Backend"}, {"criterion", "Daemon or API change"}}})}});
+    return graph({{input("Input"), withModel(agent("Implementation", {inputRule("Input")})), router,
+        agent("Desktop QA", {switchLink("ui")}), agent("Integration tests", {switchLink("api")})}});
+}
+json decision(bool ui, bool api) {
+    // Deliberately reverse provider order. Only IDs are authoritative.
+    return json::array({{{"id", "api"}, {"satisfied", api}, {"reason", "Daemon files checked"}},
+        {{"id", "ui"}, {"satisfied", ui}, {"reason", "UI files checked"}}});
+}
+FlowLaunch activate(FlowStore& store, const std::string& flowId) {
+    store.submit(ROOT, flowId, "Implement search");
+    const auto implementation = store.ready(ROOT).back();
+    store.start(implementation.runId, "session-" + implementation.runId);
+    store.finish(implementation.runId, true, "Original patch description", "/project/feature");
+    auto job = store.ready(ROOT).back();
+    store.start(job.runId, "session-" + job.runId);
+    return job;
+}
+
+TEST_F(FlowStoreTest, SwitchEvaluatesAllOutputsOnceAndPreservesOriginalWork) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, switchGraph());
+    for (const bool ui : {false, true}) for (const bool api : {false, true}) {
+        const auto job = activate(store, id);
+        EXPECT_EQ(job.agentId, "Switch");
+        EXPECT_EQ(job.mode, ExecutionMode::SANE);
+        EXPECT_EQ(job.selection.model, "gpt-5.4");
+        EXPECT_EQ(job.switchConditions.size(), 2u);
+        EXPECT_TRUE(job.instructions.contains("Visible web UI change"));
+        EXPECT_TRUE(job.instructions.contains("Daemon or API change"));
+        EXPECT_TRUE(job.prompt.contains("Original patch description"));
+        EXPECT_TRUE(job.prompt.contains("/project/feature"));
+        EXPECT_TRUE(store.ready(ROOT).empty());
+        store.finishSwitch(job.runId, decision(ui, api));
+        EXPECT_THROW(store.finishSwitch(job.runId, decision(true, true)), std::logic_error);
+        const auto launched = store.ready(ROOT);
+        ASSERT_EQ(launched.size(), ui + api);
+        if (ui) EXPECT_EQ(launched.front().agentId, "Desktop QA");
+        if (api) EXPECT_EQ(launched.back().agentId, "Integration tests");
+        for (const auto& child : launched) {
+            EXPECT_EQ(child.mode, ExecutionMode::SLOP);
+            EXPECT_EQ(child.request, "Implement search");
+            EXPECT_TRUE(child.prompt.contains("Original patch description"));
+            EXPECT_TRUE(child.prompt.contains("/project/feature"));
+            complete(store, child);
+        }
+        const auto state = store.list(ROOT);
+        const auto& runs = state.at("runs");
+        const auto& result = runs.at(runs.size() - launched.size() - 1);
+        EXPECT_EQ(result.at("switchNode"), true);
+        EXPECT_EQ(result.at("results")[0].at("name"), "Frontend");
+        EXPECT_EQ(result.at("results")[0].at("satisfied"), ui);
+        EXPECT_EQ(result.at("results")[1].at("satisfied"), api);
+        EXPECT_EQ(result.at("results")[1].at("reason"), "Daemon files checked");
+        EXPECT_EQ(result.at("status"), "success");
+        EXPECT_EQ(state.at("tasks").back().at("status"), "success");
+        EXPECT_TRUE(state.at("queues").empty());
+    }
+    EXPECT_TRUE(FlowStore(directory).readyTriggeredJobs().empty());
+}
+
+TEST_F(FlowStoreTest, SwitchRejectsBadDefinitionsAndStaleEditorsWithoutDroppingLinks) {
+    FlowStore store(directory);
+    auto graph = switchGraph();
+    auto& nodes = graph["stages"][0];
+    auto& conditions = nodes[2]["conditions"];
+    for (const auto* key : {"id", "name", "criterion"}) {
+        auto invalid = graph;
+        invalid["stages"][0][2]["conditions"][0][key] = " \n";
+        EXPECT_THROW(store.save(ROOT, invalid), std::invalid_argument);
+    }
+    auto invalid = graph;
+    invalid["stages"][0][2]["conditions"][1]["id"] = "ui";
+    EXPECT_THROW(store.save(ROOT, invalid), std::invalid_argument);
+    invalid = graph;
+    invalid["stages"][0][2]["name"] = "";
+    EXPECT_THROW(store.save(ROOT, invalid), std::invalid_argument);
+    invalid = graph;
+    invalid["stages"][0][3]["rules"][0] = rule("Switch");
+    EXPECT_THROW(store.save(ROOT, invalid), std::invalid_argument);
+    const auto id = store.save(ROOT, graph);
+    graph["id"] = id;
+    conditions.erase(0);
+    conditions[0]["name"] = "API";
+    graph["switchSupport"] = true;
+    EXPECT_THROW(store.save(ROOT, graph), std::invalid_argument); // Linked output was removed.
+    nodes.erase(3);
+    graph.erase("switchSupport");
+    EXPECT_THROW(store.save(ROOT, graph), std::invalid_argument);
+    graph["switchSupport"] = true;
+    store.save(ROOT, graph);
+    const auto saved = FlowStore(directory).list(ROOT).at("flows")[0];
+    EXPECT_EQ(saved.at("stages")[0][2].at("conditions"), conditions);
+    EXPECT_EQ(saved.at("stages")[0][3].at("rules")[0].at("conditionId"), "api");
+    nodes[2]["conditions"] = json::array();
+    EXPECT_THROW(store.save(ROOT, graph), std::invalid_argument);
+}
+
+TEST_F(FlowStoreTest, SwitchFreezesFourConditionsAndTreatsOtherAsAnOrdinaryPort) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto& nodes = definition["stages"][0];
+    nodes.push_back(agent("Other work", {switchLink("other")}));
+    auto& conditions = nodes[2]["conditions"];
+    conditions.push_back({{"id", "docs"}, {"name", "Docs"}, {"criterion", "Changes docs"}});
+    conditions.push_back({{"id", "other"}, {"name", "Other"}, {"criterion", "None of the other conditions are satisfied."}});
+    conditions.push_back({{"id", "extra"}, {"name", "Extra"}, {"criterion", "Another criterion"}});
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    conditions.erase(4);
+    const auto id = store.save(ROOT, definition);
+    const auto job = activate(store, id);
+    definition.update({{"id", id}, {"switchSupport", true}});
+    nodes[2]["selection"] = {{"provider", "openai"}, {"model", "another"}};
+    conditions[3]["name"] = "Renamed";
+    store.save(ROOT, definition);
+    auto results = decision(false, false);
+    results.push_back({{"id", "other"}, {"satisfied", true}, {"reason", "Only configuration changed"}});
+    results.push_back({{"id", "docs"}, {"satisfied", false}, {"reason", "No documentation changed"}});
+    store.finishSwitch(job.runId, results);
+    FlowStore reopened(directory);
+    auto children = reopened.readyTriggeredJobs();
+    ASSERT_EQ(children.size(), 1u);
+    EXPECT_EQ(children[0].agentId, "Other work");
+    EXPECT_EQ(children[0].selection.model, "gpt-5.4");
+    const auto state = reopened.list(ROOT);
+    EXPECT_EQ(state.at("runs")[1].at("results")[3].at("name"), "Other");
+    EXPECT_EQ(state.at("runs")[2].at("flowVersion"), 1);
+    complete(reopened, children[0]);
+    EXPECT_TRUE(FlowStore(directory).readyTriggeredJobs().empty());
+}
+
+TEST_F(FlowStoreTest, InvalidInterruptedOrCancelledSwitchNeverEmitsAPartialResult) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, switchGraph());
+    for (auto invalid : {json::array(), json::array({decision(true, true)[0]}),
+            json::array({decision(true, true)[0], decision(true, true)[0]})}) {
+        const auto job = activate(store, id);
+        EXPECT_THROW(store.finish(job.runId, true, "OK"), std::logic_error);
+        store.finishSwitch(job.runId, invalid);
+        EXPECT_EQ(store.list(ROOT).at("runs").back().at("status"), "error");
+        EXPECT_TRUE(store.ready(ROOT).empty());
+    }
+    const auto cancelled = activate(store, id);
+    store.cancelSwitch(cancelled.runId);
+    EXPECT_EQ(store.list(ROOT).at("runs").back().at("status"), "cancelled");
+    const auto interrupted = activate(store, id);
+    FlowStore restored(directory);
+    EXPECT_EQ(restored.list(ROOT).at("runs").back().at("status"), "error");
+    EXPECT_THROW(restored.finishSwitch(interrupted.runId, decision(true, true)), std::logic_error);
+    EXPECT_TRUE(restored.ready(ROOT).empty());
+}
+
+TEST_F(FlowStoreTest, SwitchFanoutJoinsOnlySelectedBranchesAcrossRestartAndIsolatesConcurrentDecisions) {
+    for (const bool tree : {false, true}) {
+        FlowStore store(directory);
+        auto definition = switchGraph();
+        auto& nodes = definition["stages"][0];
+        nodes.push_back(agent("Browser", {switchLink("ui")}));
+        const std::vector<json> links{rule("Browser"), rule("Desktop QA"), rule("Integration tests")};
+        nodes.push_back(tree ? receiver("Join", links, group("and", {condition("Browser"),
+            group("and", {condition("Desktop QA"), condition("Integration tests")})})) : agent("Join", links));
+        const auto id = store.save(ROOT, definition);
+        const auto all = activate(store, id);
+        const auto partial = activate(store, id);
+        store.finishSwitch(all.runId, decision(true, true));
+        store.finishSwitch(partial.runId, decision(true, false));
+        const auto branches = store.ready(ROOT);
+        ASSERT_EQ(branches.size(), 5u);
+        complete(store, branches[0]); // QA for all
+        complete(store, branches[1]); // Integration for all
+        complete(store, branches[4]); // Browser for partial, must not complete the first join
+        ASSERT_EQ(store.ready(ROOT).size(), 2u);
+        if (tree) {
+            const auto batches = store.list(ROOT).at("batches");
+            ASSERT_EQ(batches.size(), 2u);
+            const auto& skipped = batches[1].at("trigger").at("children")[1].at("children")[1];
+            EXPECT_EQ(skipped.at("skipped"), true);
+            EXPECT_EQ(skipped.at("received"), 0);
+            EXPECT_EQ(skipped.at("satisfied"), false);
+        }
+        FlowStore restored(directory);
+        complete(restored, branches[3]); // partial QA
+        complete(restored, branches[2]); // all Browser
+        auto joins = restored.ready(ROOT);
+        ASSERT_EQ(joins.size(), 2u);
+        EXPECT_EQ(joins[0].taskId, partial.taskId);
+        EXPECT_EQ(joins[1].taskId, all.taskId);
+        const auto state = restored.list(ROOT);
+        const auto& runs = state.at("runs");
+        EXPECT_EQ(runs[runs.size() - 2].at("parents"), json::array({branches[4].runId, branches[3].runId}));
+        EXPECT_EQ(runs.back().at("parents"), json::array({branches[0].runId, branches[1].runId, branches[2].runId}));
+        EXPECT_TRUE(state.at("queues").empty());
+        for (const auto& join : joins) complete(restored, join);
+    }
+}
+
+TEST_F(FlowStoreTest, TwoSwitchOutputsToOneReceiverAreCountedByIdWithOneParent) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto& nodes = definition["stages"][0];
+    nodes.erase(4);
+    auto ui = condition("Switch", "condition"), api = ui;
+    ui["conditionId"] = "ui";
+    api["conditionId"] = "api";
+    nodes[3] = receiver("Join", {switchLink("ui"), switchLink("api")}, group("and", {ui, api}));
+    const auto id = store.save(ROOT, definition);
+    for (bool both : {true, false}) {
+        store.finishSwitch(activate(store, id).runId, decision(both, true));
+        ASSERT_EQ(store.ready(ROOT).size(), 1u);
+        EXPECT_EQ(store.list(ROOT).at("runs").back().at("parents").size(), 1u);
+        complete(store, store.ready(ROOT).front());
+    }
+}
+
+TEST_F(FlowStoreTest, SwitchExcludesSkippedLeavesWithoutSatisfyingOrOrResettingTheTimer) {
+    FlowStore store(directory, [&] { return now; });
+    auto definition = switchGraph();
+    definition["stages"][0].push_back(receiver("Wait", {rule("Desktop QA"), rule("Integration tests")},
+        group("and", {condition("Desktop QA"), group("or", {condition("Integration tests"), timer("delay", 5)})})));
+    const auto id = store.save(ROOT, definition);
+    store.finishSwitch(activate(store, id).runId, decision(true, false));
+    complete(store, store.ready(ROOT).front());
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_EQ(store.nextDeadline(), now + 5000);
+    now += 5000;
+    FlowStore restored(directory, [&] { return now; });
+    restored.expireTimers();
+    ASSERT_EQ(restored.ready(ROOT).size(), 1u);
+    EXPECT_EQ(restored.ready(ROOT).front().agentId, "Wait");
+    EXPECT_FALSE(restored.nextDeadline());
+}
+
+TEST_F(FlowStoreTest, SwitchJoinIncludesAnIndependentSiblingAndPreservesHumanValidation) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto& nodes = definition["stages"][0];
+    auto human = validationGraph(false).at("stages")[0][2];
+    human["rules"] = json::array({rule("Implementation")});
+    nodes.push_back(human);
+    nodes.push_back(agent("Join", {rule("Desktop QA"), rule("Integration tests"), rule("Human validation")}));
+    auto id = store.save(ROOT, definition);
+    store.submit(ROOT, id, "Update UI");
+    complete(store, store.ready(ROOT).front());
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 2u);
+    store.start(jobs[0].runId, "router");
+    store.start(jobs[1].runId, "review");
+    store.decide(ROOT, jobs[1].runId, "review", true, "Approved");
+    store.finishSwitch(jobs[0].runId, decision(false, true));
+    complete(store, store.ready(ROOT).front());
+    ASSERT_EQ(store.ready(ROOT).size(), 1u);
+    EXPECT_EQ(store.ready(ROOT).front().agentId, "Join");
+    EXPECT_EQ(store.list(ROOT).at("runs").back().at("parents").size(), 2u);
+}
+
+TEST_F(FlowStoreTest, SwitchSinglePortCounterStillBatchesAcrossTasks) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto leaf = condition("Switch", "condition", 2);
+    leaf["conditionId"] = "ui";
+    definition["stages"][0][3] = receiver("Desktop QA", {switchLink("ui")}, group("and", {leaf}));
+    const auto id = store.save(ROOT, definition);
+    store.finishSwitch(activate(store, id).runId, decision(true, false));
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    const auto progress = store.list(ROOT).at("batches")[0].at("trigger").at("children")[0];
+    EXPECT_EQ(progress.at("received"), 1);
+    EXPECT_EQ(progress.at("conditionName"), "Frontend");
+    store.finishSwitch(activate(store, id).runId, decision(true, false));
+    ASSERT_EQ(store.ready(ROOT).size(), 1u);
+    EXPECT_EQ(store.list(ROOT).at("runs").back().at("parents").size(), 2u);
+}
+
+TEST_F(FlowStoreTest, SwitchAlternativeCountersAccumulateAcrossTasksWithoutCountingOtherPorts) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto ui = condition("Switch", "condition", 2), api = ui;
+    ui["conditionId"] = "ui";
+    api["conditionId"] = "api";
+    auto& nodes = definition["stages"][0];
+    nodes.erase(4);
+    nodes[3] = receiver("Review", {switchLink("ui"), switchLink("api")}, group("or", {ui, api}));
+    const auto id = store.save(ROOT, definition);
+    store.finishSwitch(activate(store, id).runId, decision(true, false));
+    store.finishSwitch(activate(store, id).runId, decision(false, true));
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    store.finishSwitch(activate(store, id).runId, decision(false, true));
+    ASSERT_EQ(store.ready(ROOT).size(), 1u);
+    EXPECT_EQ(store.list(ROOT).at("runs").back().at("parents").size(), 3u);
+}
+
 TEST_F(FlowStoreTest, ValidationWaitsThroughRepeatedChatAndRoutesOnceInItsFrozenRevision) {
     FlowStore store(directory);
     auto definition = validationGraph(false);

@@ -12,11 +12,12 @@
   import AgentIcon, { agentColors, agentIcons } from './AgentIcon.svelte';
   import FlowGraph from './FlowGraph.svelte';
   import TriggerTree from './TriggerTree.svelte';
-  import { canInheritModel, disconnect, hasTimer, newHumanValidation, newNode, outputLabel, replacePolicy, toggleConnection, withInput } from './graph';
+  import { canInheritModel, conditionName, disconnect, hasTimer, newCondition, newHumanValidation, newNode, newSwitch,
+    outputLabel, removeCondition, replacePolicy, toggleConnection, withInput } from './graph';
   import type { Agent, Flow, FlowRun } from './types';
 
-  let { flow, runs, agentId, connection, modelSelection, triggers, timers, humanValidation, onSave, onCancel }: {
-    connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean;
+  let { flow, runs, agentId, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onSave, onCancel }: {
+    connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; switchSupport: boolean;
     flow: Flow | null; runs: FlowRun[]; agentId?: string; triggers: boolean; timers: boolean;
     onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
   } = $props();
@@ -29,6 +30,7 @@
   // Keep the draft independent of live run and notification updates until the save is acknowledged.
   const draft = $state<Flow>(untrack(() => ({
     id: flow?.id ?? '', name: flow?.name ?? '', graph: true,
+    switchSupport: flow?.stages.flat().some(node => node.switchNode) || undefined,
     stages: [flow ? withInput($state.snapshot(flow.stages).flat()) : [newNode(true), newNode()]],
   })));
   const agents = $derived(draft.stages[0]);
@@ -55,6 +57,7 @@
   }
   async function insert(node: Agent) {
     agents.push(node);
+    if (node.switchNode) draft.switchSupport = true;
     edit(node.id);
     await tick();
     nameInput?.select();
@@ -82,6 +85,10 @@
     if (settings) { settings = false; return; }
     error = '';
     const result = $state.snapshot(draft);
+    if (result.switchSupport && !switchSupport) {
+      error = 'This daemon does not support Switch nodes. Reconnect to a compatible daemon before saving.';
+      return;
+    }
     if (!humanValidation && result.stages[0].some(node => node.humanValidation)) {
       error = 'This daemon does not support human validation. Reconnect to a compatible daemon before saving.';
       return;
@@ -105,6 +112,19 @@
       node.name = node.name.trim();
       if (!node.name) return invalid('agentName', 'Enter a node name.', node.id);
       if (node.input) continue;
+      if (node.switchNode) {
+        if (!node.conditions?.length || node.conditions.length > 4) {
+          error = 'A Switch needs 1 to 4 conditions.';
+          return;
+        }
+        for (const [i, row] of node.conditions.entries()) {
+          row.name = row.name.trim();
+          row.criterion = row.criterion.trim();
+          if (!row.name) return invalid(`conditionName${i}`, 'Enter a condition name.', node.id);
+          if (!row.criterion) return invalid(`criterion${i}`, 'Describe when this condition is satisfied.', node.id);
+        }
+        continue;
+      }
       if (node.humanValidation) {
         if (!node.rules.length) {
           selected = node.id;
@@ -118,7 +138,7 @@
       }
     }
     if (!agents.some(node => node.rules.some(rule => rule.event === 'input'))) {
-      error = 'Connect an input node to an agent.';
+      error = agents.some(node => node.switchNode) ? 'Connect an input node to an agent or Switch.' : 'Connect an input node to an agent.';
       return;
     }
     if (modelSelection) {
@@ -145,6 +165,7 @@
       { label: 'Input', onselect: () => insert(newNode(true)) },
       { label: 'Agent', onselect: () => insert(newNode()) },
       ...(humanValidation ? [{ label: 'Human validation', onselect: () => insert(newHumanValidation()) }] : []),
+      ...(switchSupport ? [{ label: 'Switch', onselect: () => insert(newSwitch()) }] : []),
     ]}>
       <Icon name="plus" /><span class="add-label">Add node</span>
     </IconMenu>
@@ -160,10 +181,12 @@
         <div class="field">
           <label for="flow-agent-name">Name</label>
           <div class="row">
-            <button type="button" class="control picker" aria-label="Choose icon and color" title="Choose icon and color"
-              onclick={() => { icon = agent.icon; color = agent.color; choosing = true; }}>
-              <AgentIcon icon={agent.icon} color={agent.color} size="lg" /><Icon name="chevronDown" size="xs" />
-            </button>
+            {#if !agent.switchNode}
+              <button type="button" class="control picker" aria-label="Choose icon and color" title="Choose icon and color"
+                onclick={() => { icon = agent.icon; color = agent.color; choosing = true; }}>
+                <AgentIcon icon={agent.icon} color={agent.color} size="lg" /><Icon name="chevronDown" size="xs" />
+              </button>
+            {/if}
             <input id="flow-agent-name" name="agentName" bind:this={nameInput} bind:value={agent.name} maxlength="42" required />
           </div>
         </div>
@@ -183,13 +206,15 @@
           </section>
           <Choice label="Notify me when a job arrives" checked={!!agent.notifyArrival} onchange={checked => agent.notifyArrival = checked} />
         {:else if !agent.input}
-          <div class="row mode">
-            <span class="caption">Mode</span>
-            <PacePicker label="Agent mode" options={modes} bind:value={agent.mode} />
-            <span class="secondary">{agent.mode === 'slop' ? 'This agent can make changes, subject to your permissions.' : 'This agent has read-only access.'}</span>
-          </div>
+          {#if !agent.switchNode}
+            <div class="row mode">
+              <span class="caption">Mode</span>
+              <PacePicker label="Agent mode" options={modes} bind:value={agent.mode} />
+              <span class="secondary">{agent.mode === 'slop' ? 'This agent can make changes, subject to your permissions.' : 'This agent has read-only access.'}</span>
+            </div>
+          {/if}
           {#if modelSelection}
-            <div class="model-settings" role="group" aria-label="Model and thinking">
+            <div class="model-settings" role="group" aria-label={agent.switchNode ? 'Model' : 'Model and thinking'}>
               <div class="field">
                 <span class="caption" id="flow-model-label">{canInherit ? 'Model' : 'Model required'}</span>
                 <div class="row">
@@ -198,9 +223,9 @@
                   </Button>
                   {#if selection && canInherit}<Button variant="ghost" title="Same as input node" onclick={() => delete agent.selection}>Reset</Button>{/if}
                 </div>
-                {#if selection}<span class="secondary">{selection.provider} · {selection.contextLimit ? `${selection.contextLimit.toLocaleString('en-US')} tokens` : 'Default context'}</span>{/if}
+                {#if selection}<span class="secondary">{selection.provider}{#if !agent.switchNode} · {selection.contextLimit ? `${selection.contextLimit.toLocaleString('en-US')} tokens` : 'Default context'}{/if}</span>{/if}
               </div>
-              {#if selection}
+              {#if selection && !agent.switchNode}
                 {#key JSON.stringify([selection.provider, selection.model])}
                   <div class="thinking">
                     <ReasoningPicker {connection} info={selection} ready ondraft={reasoning => selection!.reasoning = reasoning} />
@@ -209,6 +234,31 @@
               {/if}
             </div>
           {/if}
+          {#if agent.switchNode}
+            {@const conditions = agent.conditions!}
+            <section class="conditions" aria-label="Conditions">
+              <div class="row counter">
+                <span class="caption">Conditions</span>
+                <button type="button" class="icon-control" aria-label="Decrease conditions" disabled={conditions.length <= 1}
+                  onclick={() => removeCondition(agents, agent, conditions.at(-1)!.id)}>−</button>
+                <output aria-label="Conditions">{conditions.length}/4</output>
+                <button type="button" class="icon-control" aria-label="Increase conditions" disabled={conditions.length >= 4}
+                  onclick={() => conditions.push(newCondition())}><Icon name="plus" /></button>
+              </div>
+              {#each conditions as row, i (row.id)}
+                <div class="switch-condition" role="group" aria-label="Condition {i + 1}">
+                  <label class="field">Name<input name="conditionName{i}" bind:value={row.name} required /></label>
+                  {#if conditions.length > 1}
+                    <button type="button" class="trash" aria-label="Remove condition {i + 1}" title="Remove condition"
+                      onclick={() => removeCondition(agents, agent, row.id)}><Icon name="trash" /></button>
+                  {/if}
+                  <label class="field">Satisfied when<textarea name="criterion{i}" bind:value={row.criterion} rows="2" required></textarea></label>
+                </div>
+              {/each}
+            </section>
+          {/if}
+        {/if}
+        {#if !agent.input && !agent.humanValidation && !agent.switchNode}
           {#each fields as [field, label]}
             <label class="field">{label}
               <textarea name={field} rows={field === 'instructions' ? 3 : 2} required bind:value={agent[field]}
@@ -229,11 +279,15 @@
             <section class="conditions" aria-label="When to trigger">
               <span class="caption">When to trigger</span>
               {#if !verdicts.length}
-                <p class="secondary">Connect {agents.some(node => node.humanValidation) ? 'an agent or human validation' : 'a Success or Failure'} output to add a condition.</p>
+                <p class="secondary">Connect an output from another node to add a condition.</p>
               {/if}
               {#if agent.trigger}
                 <TriggerTree bind:group={agent.trigger} agents={byId} rules={verdicts} timers={timers && !!verdicts.length} />
               {:else if verdicts.length}
+                {#each verdicts.filter(rule => rule.event === 'condition') as rule}
+                  {@const source = byId.get(rule.agentId)}
+                  <div class="upstream">{source?.name} / {conditionName(source, rule.conditionId)}</div>
+                {/each}
                 <p class="secondary">Existing policy: {agent.policy}{agent.policy === 'minimum' ? ` ${agent.minimum}` : ''}.
                   Replacing it starts with OR and keeps result counts. Each launch sends all pending results and resets the counters.
                   {#if verdicts.some(rule => rule.required)}Required sources will become optional.{/if}
@@ -257,7 +311,7 @@
 </form>
 
 {#if models && modelSelection}
-  <ModelsDialog {connection} info={{ ...selection, context_limit: selection?.contextLimit }} ondraft={chooseModel} onclose={() => models = false} />
+  <ModelsDialog {connection} info={{ ...selection, context_limit: selection?.contextLimit }} modelOnly={agent.switchNode} ondraft={chooseModel} onclose={() => models = false} />
 {/if}
 
 {#if choosing}
@@ -306,6 +360,10 @@
   .thinking :global(label) { display: flex; }
   .conditions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
   .conditions :global(.control) { justify-self: start; }
+  .counter .caption { margin-right: auto; }
+  .counter button { font-size: var(--text-section); }
+  .switch-condition { display: grid; align-items: end; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-3); }
+  .switch-condition label:last-child { grid-column: 1 / -1; }
   .upstream { overflow-wrap: anywhere; }
   .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
   .field .picker { padding: var(--space-2); gap: var(--space-2); align-self: stretch; }

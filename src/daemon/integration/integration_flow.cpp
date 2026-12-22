@@ -22,18 +22,23 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
         if (!sources.is_array() || sources.empty()) throw std::invalid_argument("Each agent needs at least one source");
         auto rules = json::array();
         for (const auto& source : sources) {
-            if (source.size() != 2) throw std::invalid_argument("Flow rules take only agentId and event");
+            const bool condition = source.at("event") == "condition";
+            if (source.size() != (condition ? 3 : 2)) throw std::invalid_argument("Unexpected flow rule fields");
             rules.push_back({{"agentId", source.at("agentId")}, {"event", source.at("event")},
                 {"count", 1}, {"match", ""}, {"required", false}});
+            if (condition) rules.back()["conditionId"] = source.at("conditionId");
         }
         const auto policy = agent.value("policy", "any");
         if (policy != "any" && policy != "all") throw std::invalid_argument("Expected any or all for the verdict policy");
-        nodes.push_back({{"id", agent.at("id")}, {"name", agent.at("name")}, {"mode", agent.at("mode")},
-            {"icon", "bot"}, {"color", "mist"}, {"instructions", agent.at("instructions")},
-            {"criterion", agent.at("criterion")}, {"onSuccess", agent.at("onSuccess")}, {"onFailure", agent.at("onFailure")},
+        const bool router = agent.value("switchNode", false);
+        nodes.push_back({{"id", agent.at("id")}, {"name", agent.at("name")}, {"mode", router ? json("sane") : agent.at("mode")},
+            {"icon", router ? "diamond" : "bot"}, {"color", "mist"}, {"instructions", router ? json("") : agent.at("instructions")},
+            {"criterion", router ? json("") : agent.at("criterion")}, {"onSuccess", router ? json("") : agent.at("onSuccess")},
+            {"onFailure", router ? json("") : agent.at("onFailure")},
             {"notify", agent.value("notify", false)}, {"notifySuccess", agent.value("notifySuccess", false)},
             {"notifyFailure", agent.value("notifyFailure", false)}, {"scope", "flow"}, {"policy", policy},
             {"minimum", 1}, {"rules", std::move(rules)}});
+        if (router) nodes.back().update({{"switchNode", true}, {"conditions", agent.at("conditions")}});
         if (agent.contains("selection")) nodes.back()["selection"] = agent.at("selection");
     }
     return {{"id", ""}, {"name", creation.name}, {"graph", true},
@@ -194,13 +199,16 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
             auto target = std::make_shared<Integration>(io, std::unique_ptr<MessageChannel>{}, registry,
                 titleGenerator, reasoningEffortsLoader, IntegrationHealthSettings{}, providers, summaryProvider, btwProvider, mcps,
                 std::filesystem::path{}, notifyReply);
-            target->permissions->configure(workspace, launch.mode, true);
+            target->switchConditions = std::move(launch.switchConditions);
+            const bool evaluating = !target->switchConditions.is_null();
+            target->permissions->configure(workspace, evaluating ? ExecutionMode::SANE : launch.mode, true);
             target->providerConnection.restoreSelection(launch.selection);
             target->flowSelectionSource = launch.selectionSource;
             IntegrationRequest request;
             request.workspace = workspace;
             auto info = target->makeSessionInfo(request);
             info.title = title;
+            info.flowSwitch = evaluating;
             target->session = registry.create(std::move(info), launch.instructions);
             target->flowRunId = launch.runId;
             target->flowWorkspace = workspace;
@@ -227,35 +235,37 @@ asio::awaitable<void> Integration::launchFlowTurn() {
     request.queuedRoot = flowWorkspace;
     request.interpretCommands = false;
     try {
-        co_await sendMessage(request);
-        if (!session->isExecuting()) finishFlowTurn("Agent session did not start");
+        const auto reply = co_await sendMessage(request);
+        if (!session->isExecuting()) finishFlowTurn("Agent session did not start",
+            reply.is_object() && reply.value("type", "") == "execution.cancelled");
     } catch (const std::exception& error) {
-        preparingCancellation.reset();
-        finishFlowTurn(error.what());
+        finishFlowTurn(error.what(), consumePreparationCancellation());
     }
 }
 
 void Integration::recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict,
                                    const std::string& output) {
-    if (!registry.flows().finish(runId, verdict, output)) return;
+    const auto resultWorkspace = verdict && session ? session->getInfo().executionDirectory().string() : std::string{};
+    if (!registry.flows().finish(runId, verdict, output, resultWorkspace)) return;
     for (auto& push : registry.flowPushes.take(workspace)) notifyReply(std::move(push));
 }
 
-void Integration::finishFlowTurn(std::string error) {
+void Integration::finishFlowTurn(std::string error, bool cancelled) {
     const auto runId = std::exchange(flowRunId, {});
-    std::optional<bool> verdict;
-    if (error.empty()) {
-        if (flowResult) {
-            verdict = flowResult->success;
-            error = std::move(flowResult->output);
-        } else error = "The agent did not return a boolean success and a non-empty output.";
-    }
-    flowResult.reset();
+    auto result = std::exchange(flowResult, std::nullopt);
+    const bool evaluating = session && session->getInfo().flowSwitch;
     try {
-        recordFlowResult(flowWorkspace, runId, verdict, error);
-        // A synchronous launch error creates no children. Its siblings may still be
-        // in the dispatch loop, so don't try to launch them a second time.
-        if (!closing && verdict.has_value()) dispatchFlows(flowWorkspace);
+        if (evaluating && cancelled) registry.flows().cancelSwitch(runId);
+        else if (!error.empty() || !result) {
+            if (error.empty()) error = evaluating ? "The Switch did not return a complete evaluation." :
+                "The agent did not return a boolean success and a non-empty output.";
+            recordFlowResult(flowWorkspace, runId, std::nullopt, error);
+        } else {
+            if (evaluating) registry.flows().finishSwitch(runId, result->switchResults);
+            else recordFlowResult(flowWorkspace, runId, result->success, result->output);
+            // A synchronous launch error creates no children and its siblings may still be dispatching.
+            if (!closing) dispatchFlows(flowWorkspace);
+        }
         registry.publishFlows();
     } catch (const std::exception& failure) {
         std::cerr << "[sosd] Could not record flow result: " << failure.what() << '\n';

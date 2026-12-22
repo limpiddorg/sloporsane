@@ -1,10 +1,17 @@
-import type { Agent, Rule, TriggerCondition, TriggerGroup, TriggerLeaf, TriggerTimer } from './types';
+import type { Agent, Rule, SwitchCondition, TriggerCondition, TriggerGroup, TriggerLeaf, TriggerTimer } from './types';
 
-export type Output = 'input' | 'success' | 'failure';
-export type Port = { source: Agent; event: Output };
+export type Output = 'input' | 'success' | 'failure' | 'condition';
+export type Port = { source: Agent; event: Output; conditionId?: string };
 
-export function outputs(agent: Agent): Output[] {
-  return agent.input ? ['input'] : ['success', 'failure'];
+export function outputs(source: Agent): Port[] {
+  if (source.switchNode) return (source.conditions ?? []).map(({ id }) => ({ source, event: 'condition', conditionId: id }));
+  return source.input ? [{ source, event: 'input' }] : [{ source, event: 'success' }, { source, event: 'failure' }];
+}
+
+export function conditionName(source?: Agent, conditionId?: string) {
+  const rows = source?.conditions ?? [];
+  const index = rows.findIndex(row => row.id === conditionId);
+  return index < 0 ? 'Condition' : rows[index].name.trim() || `Condition ${index + 1}`;
 }
 
 export function outputLabel(event: Rule['event'], humanValidation = false) {
@@ -31,6 +38,23 @@ export function newHumanValidation(): Agent {
     ...newNode(), humanValidation: true, name: 'Human validation', icon: 'user-round-check',
     notifyArrival: false, criterion: '', onSuccess: '', onFailure: '',
   };
+}
+
+export function newCondition(): SwitchCondition {
+  return { id: crypto.randomUUID(), name: '', criterion: '' };
+}
+
+export function newSwitch(): Agent {
+  return {
+    ...newNode(), switchNode: true, mode: 'sane', name: 'Switch', icon: 'diamond', conditions: [newCondition()],
+    criterion: '', onSuccess: '', onFailure: '',
+  };
+}
+
+export function removeCondition(agents: Agent[], source: Agent, id: string) {
+  if (!source.conditions || source.conditions.length <= 1) return;
+  source.conditions = source.conditions.filter(row => row.id !== id);
+  for (const agent of agents) disconnect(agent, source.id, id);
 }
 
 // Materialize the old implicit entry without changing the saved flow or its joins.
@@ -71,7 +95,8 @@ export function canInheritModel(agent: Agent, byId: ReadonlyMap<string, Agent>) 
 }
 
 // Both verdicts share one rule and one queue. A text filter also listens to both verdicts.
-export function connects(rule: Rule, event: Output) {
+export function connects(rule: Rule, { event, conditionId }: Port) {
+  if (event === 'condition') return rule.event === event && rule.conditionId === conditionId;
   return rule.event === event || (event !== 'input' && (rule.event === 'finished' || rule.event === 'contains'));
 }
 
@@ -81,7 +106,8 @@ export function replacePolicy(agent: Agent) {
   for (const rule of agent.rules) {
     if (rule.event === 'input') continue;
     if (rule.event === 'contains') rule.event = 'finished';
-    children.push({ agentId: rule.agentId, event: rule.event, count: rule.count });
+    children.push({ agentId: rule.agentId, event: rule.event, count: rule.count,
+      ...(rule.event === 'condition' ? { conditionId: rule.conditionId } : {}) });
     rule.count = 1;
     rule.required = false;
     rule.match = '';
@@ -93,16 +119,15 @@ export function replacePolicy(agent: Agent) {
 
 // Keep the order and nesting of untouched conditions. A subgroup losing a
 // neighbor disappears, leaving its surviving child in the same position.
-function syncPort(group: TriggerGroup, source: string, event?: TriggerLeaf['event']) {
-  for (let i = 0; i < group.children.length; i++) {
+function syncPort(group: TriggerGroup, source: string, event?: TriggerLeaf['event'], conditionId?: string) {
+  for (let i = group.children.length - 1; i >= 0; i--) {
     const child = group.children[i];
     if ('children' in child) {
-      syncPort(child, source, event);
+      syncPort(child, source, event, conditionId);
       if (child.children.length < 2) group.children.splice(i, 1, ...child.children);
-    } else if ('agentId' in child && child.agentId === source) {
+    } else if ('agentId' in child && child.agentId === source && (conditionId === undefined || child.conditionId === conditionId)) {
       if (event) child.event = event;
       else group.children.splice(i, 1);
-      return;
     }
   }
 }
@@ -154,13 +179,14 @@ export function ungroup(parent: TriggerGroup, group: TriggerGroup) {
   parent.children.splice(parent.children.indexOf(group), 1, ...group.children);
 }
 
-export function disconnect(agent: Agent, source: string) {
-  const removed = agent.rules.find(rule => rule.agentId === source);
+export function disconnect(agent: Agent, source: string, conditionId?: string) {
+  const matches = (rule: Rule) => rule.agentId === source && (conditionId === undefined || rule.conditionId === conditionId);
+  const removed = agent.rules.find(matches);
   if (!removed) return;
-  agent.rules = agent.rules.filter(rule => rule.agentId !== source);
+  agent.rules = agent.rules.filter(rule => !matches(rule));
   if (removed.event === 'input') return;
   if (agent.trigger) {
-    syncPort(agent.trigger, source);
+    syncPort(agent.trigger, source, undefined, conditionId);
     if (!agent.trigger.children.length) agent.trigger.op = 'or';
   }
   const triggers = agent.rules.filter(rule => rule.event !== 'input');
@@ -171,30 +197,31 @@ export function disconnect(agent: Agent, source: string) {
   agent.minimum = Math.min(agent.minimum, triggers.length || 1);
 }
 
-export function canConnect(agent: Agent, { source, event }: Port) {
-  return !agent.input && outputs(source).includes(event) &&
-    (!agent.humanValidation || (!source.input && !source.humanValidation));
+export function canConnect(agent: Agent, { source, event, conditionId }: Port) {
+  return !agent.input && outputs(source).some(port => port.event === event && port.conditionId === conditionId) &&
+    (!agent.humanValidation || (!source.input && !source.humanValidation && !source.switchNode));
 }
 
 export function toggleConnection(agent: Agent, port: Port, triggers = true) {
   if (!canConnect(agent, port)) return;
-  const { event } = port;
+  const { event, conditionId } = port;
   const source = port.source.id;
-  const rule = agent.rules.find(item => item.agentId === source);
+  const rule = agent.rules.find(item => item.agentId === source && item.conditionId === conditionId);
   if (!rule) {
-    // Each matching result creates a separate validation job, never a batch.
-    if (event !== 'input' && !agent.humanValidation) {
+    const condition = event === 'condition' ? { conditionId } : {};
+    // Validation and Switch jobs take each matching input without batching.
+    if (event !== 'input' && !agent.humanValidation && !agent.switchNode) {
       if (!agent.rules.some(item => item.event !== 'input')) {
         agent.policy = 'any';
         if (triggers && !agent.trigger) replacePolicy(agent);
       }
-      agent.trigger?.children.push({ agentId: source, event, count: 1 });
+      agent.trigger?.children.push({ agentId: source, event, ...condition, count: 1 });
     }
-    agent.rules.push({ agentId: source, event, count: 1, match: '', required: false });
+    agent.rules.push({ agentId: source, event, ...condition, count: 1, match: '', required: false });
   } else if (rule.event === event) {
-    disconnect(agent, source);
+    disconnect(agent, source, conditionId);
   } else {
-    rule.event = connects(rule, event) ? (event === 'success' ? 'failure' : 'success') : 'finished';
+    rule.event = connects(rule, port) ? (event === 'success' ? 'failure' : 'success') : 'finished';
     rule.match = '';
     if (agent.trigger) syncPort(agent.trigger, source, rule.event);
   }
@@ -240,8 +267,13 @@ function ranks(agents: Agent[]) {
     const previous = new Map(columns[i - 1].map((node, j) => [node.id, j]));
     function position(node: Agent) {
       const inputs = node.rules.filter(rule => previous.has(rule.agentId));
-      return inputs.reduce((sum, rule) => sum + previous.get(rule.agentId)! +
-        (rule.event === 'success' ? -.25 : rule.event === 'failure' ? .25 : 0), 0) / inputs.length;
+      return inputs.reduce((sum, rule) => {
+        const index = previous.get(rule.agentId)!;
+        const ports = outputs(columns[i - 1][index]);
+        const offset = rule.event === 'finished' || rule.event === 'contains' ? 0 :
+          (ports.findIndex(port => connects(rule, port)) + .5) / ports.length - .5;
+        return sum + index + offset;
+      }, 0) / inputs.length;
     }
     columns[i].sort((a, b) => position(a) - position(b));
   }
@@ -258,30 +290,42 @@ export function layout(agents: Agent[], width: number) {
   const cardWidth = vertical ? Math.max(140, Math.min(196, available)) : Math.max(174, Math.min(204, available));
   const cardHeight = vertical ? 104 : 132;
   // Use flow-relative coordinates so both orientations share the same routing.
-  const length = vertical ? cardHeight : cardWidth, size = vertical ? cardWidth : cardHeight;
-  const span = rows * (size + spacing) - spacing;
-  const start = vertical ? 30 : 42, side = vertical ? Math.max(2, Math.min(24, (width - span) / 2)) : 28;
-  const nodes = columns.flatMap((column, i) => column.map((agent, j) => {
-    const x = start + i * (length + gap);
-    const y = side + (rows - column.length) * (size + spacing) / 2 + j * (size + spacing);
-    return { agent, i, x, y, left: vertical ? y : x, top: vertical ? x : y, used: new Set<Output>() };
+  const cards = columns.map(column => column.map(agent => {
+    const ports = outputs(agent);
+    const w = !agent.switchNode ? cardWidth : vertical ? Math.max(184, ports.length * 68) : 284;
+    const h = !agent.switchNode ? cardHeight : vertical ? 178 : Math.max(132, ports.length * 44);
+    return { agent, ports, w, h, length: vertical ? h : w, size: vertical ? w : h };
   }));
+  const spans = cards.map(column => column.reduce((n, card) => n + card.size + spacing, -spacing));
+  const span = Math.max(...spans);
+  const start = vertical ? 30 : 42, side = vertical ? Math.max(2, Math.min(24, (width - span) / 2)) : 28;
+  let x = start;
+  const nodes = cards.flatMap((column, i) => {
+    let y = side + (span - spans[i]) / 2;
+    const nodes = column.map(card => {
+      const node = { ...card, i, x, y, left: vertical ? y : x, top: vertical ? x : y, used: new Set<string>() };
+      y += card.size + spacing;
+      return node;
+    });
+    x += Math.max(...column.map(card => card.length)) + gap;
+    return nodes;
+  });
   const byId = new Map(nodes.map(node => [node.agent.id, node]));
   const lines: { d: string; event: Output }[] = [];
-  const inputOffset = vertical ? size / 2 : 88;
-  const outputOffset = { input: inputOffset, success: vertical ? size / 4 : 66, failure: vertical ? size * .75 : 110 };
+  const outputOffset = { input: 88, success: 66, failure: 110 };
   let lanes = 0;
   for (const target of nodes) {
-    const end = target.x - 15, at = target.y + inputOffset;
+    const end = target.x - 15, at = target.y + (vertical || target.agent.switchNode ? target.size / 2 : 88);
     const arrow = ' m-5 -4 5 4 -5 4';
     for (const rule of target.agent.rules ?? []) {
       const source = byId.get(rule.agentId);
       if (!source) continue;
-      for (const event of outputs(source.agent)) {
-        if (!connects(rule, event)) continue;
-        source.used.add(event);
-        const x = source.x + length + 11;
-        const y = source.y + outputOffset[event];
+      for (const [index, port] of source.ports.entries()) {
+        if (!connects(rule, port)) continue;
+        const { event, conditionId } = port;
+        source.used.add(conditionId ?? event);
+        const x = source.x + source.length + 11;
+        const y = source.y + (vertical || event === 'condition' ? source.size * (index + .5) / source.ports.length : outputOffset[event]);
         let d = `M${x} ${y}`;
         if (target.i === source.i + 1) {
           const mid = (x + end) / 2;
@@ -298,8 +342,8 @@ export function layout(agents: Agent[], width: number) {
       }
     }
   }
-  const along = 2 * start + columns.length * (length + gap) - gap;
+  const along = x + start - gap;
   const across = 2 * side + span + (lanes ? 10 + lanes * 10 : 0);
-  return { vertical, nodes, lines, cardWidth, cardHeight,
+  return { vertical, nodes, lines,
     width: vertical ? across : along, height: vertical ? along : across };
 }

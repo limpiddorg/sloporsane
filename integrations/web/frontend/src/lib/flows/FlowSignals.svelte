@@ -2,6 +2,7 @@
   import Icon from '../ui/Icon.svelte';
   import LoadingBuoy from '../ui/LoadingBuoy.svelte';
   import { loop } from '../ui/motion';
+  import AgentIcon from './AgentIcon.svelte';
   import UnreadAnchor from './UnreadAnchor.svelte';
   import { isUnreadResult, runStatusLabel, type FlowRun } from './types';
 
@@ -19,6 +20,8 @@
       <span class="session-signal" role="img" aria-label={run ? runStatusLabel(run) : 'Running'}>
         {#if status === 'running'}<LoadingBuoy />
         {:else if status === 'queued'}<Icon name="clock" />
+        {:else if run?.switchNode && status === 'success'}<AgentIcon icon="diamond" color="mist" />
+        {:else if status === 'cancelled'}<Icon name="close" />
         {:else}
           <span class="job-flag" class:success={status === 'success'} use:loop={{ kind: 'buoy', active: true }}></span>
         {/if}

@@ -99,6 +99,9 @@ asio::awaitable<void> acceptConnections(asio::io_context& io, Server& server,
 std::unique_ptr<Agent> createAgent(const SessionInfo& info, const ProviderConnections& providers, mcp::Connections& mcps,
         asio::io_context& io) {
     auto provider = providers.create(info.provider);
+    // Switch evaluations build their own inspection-only catalogue, with no MCP or desktop bindings.
+    if (info.flowSwitch) return std::make_unique<Agent>(std::move(provider), info.model, ToolRegistry{},
+        ToolContext{info.executionDirectory(), info.executionDirectory()}, info.reasoning);
     const auto ripgrep = core::ensureRipgrep();
     ToolRegistry tools;
     tools.add(std::make_unique<ReadTool>());

@@ -62,6 +62,7 @@ struct SessionInfo {
     std::optional<bool> pinned;
     bool ephemeral = false;
     AgentWorktree::Location linkedWorktree;
+    bool flowSwitch = false;
     std::filesystem::path worktreeFallback(const std::filesystem::path& launch) const;
     void moveWorkspace(const std::filesystem::path& destination, bool replacingSource, AgentWorktree::Location location = {});
     std::filesystem::path configurationDirectory() const { return configurationWorkspace.empty() ? workspace : configurationWorkspace; }

@@ -206,6 +206,7 @@
   const inputs = $derived(parentsOf(historyRun));
   // Triggers belong to the validation, but the work message belongs to its source.
   const workInputs = $derived(historyRun?.humanValidation ? parentsOf(inputs[0]) : inputs);
+  const workSources = $derived((historyRun?.humanValidation ? inputs[0] : historyRun)?.conditionSources);
   const outputs = $derived(run ? live.flows.runs.filter(item => item.parents.includes(run!.id)) : []);
   const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId));
   function selectFlow(id: string | null, agentId = '') {
@@ -364,11 +365,11 @@
   }
   let page = $derived(frozenDiscussion ? previewPage : live.page);
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
-  const canQueueRun = $derived(!run?.humanValidation && run?.status === 'running' && live.running && live.info.flow_message_queue === true &&
+  const canQueueRun = $derived(!run?.humanValidation && !run?.switchNode && run?.status === 'running' && live.running && live.info.flow_message_queue === true &&
     (!live.summary || live.summary.automatic) && !live.question && !live.permission);
   const canValidate = $derived(live.info.flow_human_validation === true && run?.humanValidation && run.awaitingDecision &&
     run.status === 'waiting' && !working && !live.question && !live.permission);
-  const canResumeRun = $derived(!run?.humanValidation && run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
+  const canResumeRun = $derived(!run?.humanValidation && !run?.switchNode && run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
     !working && !live.question && !live.permission);
   const canQuickResume = $derived(canResumeRun && run?.status === 'error');
   let home = $derived(!live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
@@ -1501,6 +1502,7 @@
     {#if !inChat && live.info.agent_flows}
       <FlowPanel state={live.flows} {flowId} {initialAgentId} inbox={inboxOpen ? inbox : undefined} {connection}
         modelSelection={live.info.flow_model_selection === true} humanValidation={live.info.flow_human_validation === true}
+        switchSupport={live.info.flow_switch === true}
         triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
         onRequest={flowRequest} onOpenRun={openRun} onSelect={selectFlow} onMenu={() => sidebarOpen = !sidebarOpen} />
     {:else}
@@ -1542,7 +1544,7 @@
                </div>
              {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
-                flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, request: runTask.request } : undefined}
+                flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
                onresume={canQuickResume ? () => send(true) : undefined}
                fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined}
                permissions={frozenDiscussion ? {} : live.activityPermissions}
@@ -1558,8 +1560,8 @@
           {#if Object.keys(live.threads).length && !frozenDiscussion}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
           {#snippet jobModel()}
             {#if (live.info.model || live.info.reasoning) && (!live.info.discussion_id || live.info.discussion_id === run?.sessionId)}
-              <div class="composer-model" role="group" aria-label="Job model and thinking" title={live.info.model}>
-                <ModelLabel model={live.info.model} reasoning={live.info.reasoning} />
+              <div class="composer-model" role="group" aria-label={run?.switchNode ? 'Job model' : 'Job model and thinking'} title={live.info.model}>
+                <ModelLabel model={live.info.model} reasoning={run?.switchNode ? undefined : live.info.reasoning} />
               </div>
             {/if}
           {/snippet}

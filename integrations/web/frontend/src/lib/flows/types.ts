@@ -2,7 +2,8 @@ import type { Mode } from '../protocol';
 
 export interface Rule {
   agentId: string;
-  event: 'input' | 'success' | 'failure' | 'finished' | 'contains';
+  event: 'input' | 'success' | 'failure' | 'finished' | 'contains' | 'condition';
+  conditionId?: string;
   count: number;
   match: string;
   required: boolean;
@@ -10,7 +11,8 @@ export interface Rule {
 
 export interface TriggerLeaf {
   agentId: string;
-  event: 'success' | 'failure' | 'finished';
+  event: 'success' | 'failure' | 'finished' | 'condition';
+  conditionId?: string;
   count: number;
 }
 
@@ -26,10 +28,18 @@ export interface TriggerGroup {
   children: (TriggerGroup | TriggerCondition)[];
 }
 
+export interface SwitchCondition {
+  id: string;
+  name: string;
+  criterion: string;
+}
+
 export interface Agent {
   id: string;
   input?: boolean;
   humanValidation?: boolean;
+  switchNode?: boolean;
+  conditions?: SwitchCondition[];
   notifyArrival?: boolean;
   name: string;
   mode: Mode;
@@ -55,6 +65,7 @@ export interface Flow {
   name: string;
   version?: number;
   graph?: boolean;
+  switchSupport?: boolean;
   stages: Agent[][];
 }
 
@@ -67,12 +78,15 @@ export interface FlowRun {
   agentId: string;
   agentName: string;
   humanValidation?: boolean;
+  switchNode?: boolean;
+  results?: { id: string; name: string; satisfied: boolean; reason: string }[];
   sourceName?: string;
   awaitingDecision?: boolean;
   sessionId: string;
   anchor: string;
   parents: string[];
-  status: 'queued' | 'waiting' | 'running' | 'success' | 'failure' | 'error';
+  conditionSources?: { runId: string; conditionId: string; name: string }[];
+  status: 'queued' | 'waiting' | 'running' | 'success' | 'failure' | 'error' | 'cancelled';
   output: string;
   unread: boolean;
   manual?: boolean;
@@ -90,7 +104,13 @@ export function runNumberLabel(run: FlowRun) {
   return version ? `${number} · Flow ${version}` : number;
 }
 
+export function conditionSuffix(sources: FlowRun['conditionSources'], parentId: string) {
+  const names = sources?.filter(source => source.runId === parentId).map(source => source.name);
+  return names?.length ? ` / ${names.join(', ')}` : '';
+}
+
 export function runStatusLabel(run: FlowRun) {
+  if (run.switchNode && run.status === 'success') return 'Evaluated';
   if (run.humanValidation) {
     if (run.awaitingDecision) return 'Awaiting decision';
     if (run.status === 'success') return 'Approved';
@@ -108,6 +128,8 @@ export interface FlowQueue { flowId: string; agentId: string; sourceId: string; 
 
 export interface TriggerProgressLeaf extends TriggerLeaf {
   humanValidation?: boolean;
+  conditionName?: string;
+  skipped?: boolean;
   name: string;
   icon: string;
   color: string;
@@ -122,6 +144,7 @@ export interface TriggerTimerProgress extends TriggerTimer {
 }
 
 export interface TriggerProgressGroup {
+  skipped?: boolean;
   op: TriggerGroup['op'];
   children: (TriggerProgressGroup | TriggerProgressLeaf | TriggerTimerProgress)[];
   satisfied: boolean;
