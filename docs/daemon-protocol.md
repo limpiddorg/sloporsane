@@ -132,6 +132,7 @@ requesting peer. There is no background subscription, public endpoint or replay.
   collapse, switch or disconnect. Drop stale replies and clear the image on loss
   of connection. Recheck status after reconnect. Closing a viewer never starts,
   stops, pauses or resumes an agent or desktop. The TUI needs no live viewer.
+  Viewer requests do not extend the [desktop lifetime](mcp.md#agent-desktop).
 
 ### Workspace controls
 
@@ -2013,6 +2014,28 @@ A subsequent harness system message with ID `background_<jobId>` delivers the fi
 output as untrusted data. Do not display raw system content. Clear live indicators
 on completion or terminal interruption; never animate historical results.
 
+The system message may include a display-only `background_result` object with the
+original `callId`, `toolName` (`bash` or `wait`), `arguments`, `isError` and
+`metadata`. Its single text part remains the shell output, not a second tool result
+or human input. Only the provider receives the escaped `<background_result>` wrapper
+as an API `user` message. Without structured data, dismiss the indicator and leave
+the opaque body hidden. Do not infer status from the text.
+
+`metadata.background_result: true` identifies the definitive outcome. Normal shell
+metadata includes `exit`, `timedOut`, `truncated` and optional `outputPath`. Nonzero
+exit is still normal termination. A timeout has null `exit`; actual cancellation by
+targeted stop has `stopped: true`, and technical failure has `isError: true`, both
+without `exit`. A natural exit winning the stop race retains its own outcome.
+
+History projects that message into the current Activity (or
+`background_<jobId>/activity/0` after text) as a completed `kind: "tool"` row,
+not an outstanding call. `count` still sizes the indexed row list. The optional
+`backgroundResults` list contains the system message IDs of result-only rows;
+Textual uses it to discard overlapping live events and exclude those rows from the
+step count. Only the original call has permissions. The summary keeps the command
+label and outcome, not the command body, output or file path; `session.activity_detail`
+loads them on expansion. No schema migration or history rewrite is required.
+
 If the answer finishes first or steering is ineligible, on success the daemon starts
 the next turn with normal submission checks and the submitter's mode and permission root, including
 while detached. `execution.completed.continued` contains the dispatched request ID;
@@ -2468,7 +2491,11 @@ An optional `activities` array contains lightweight rows with a stable, zero-bas
 `arguments`, and optional `result` status. File tools retain `filePath` for
 read/edit/write and display-only `filePaths` for apply_patch (move destinations
 replace their source in this list); no patch text or file content is included.
-Grep and glob rows retain `pattern` so their title is available without loading details.
+Read requests with `outline: true` also retain that flag, including approved
+replays. This identifies the requested mode, not the result format.
+Grep and glob rows retain `pattern` so their title is available without loading details,
+including structural grep. Its full arguments include `structural` and the result
+uses the ordinary text output, with inclusive line ranges for syntax matches.
 Bash rows retain `mainCommand`, a required short display-only label on new calls,
 including approved replays. It has no effect on shell execution or permissions.
 Textual displays it in muted gray between the status and any exit code, without
@@ -2522,7 +2549,15 @@ one activity record with exactly one complete item (arguments, result, metadata,
 attachments, or reasoning text). Unknown groups/indices are rejected before the
 transfer starts. The TUI validates both identifiers, caches details in the expanded
 widget, and discards them on purge or eviction; late replies cannot restore purged
-data. Read rows are not expandable and never request a successful read's contents.
+data. Ordinary read rows remain compact and never request a successful read's
+contents. Only `read · Outline · <path>` rows expand, using the same lazy detail
+request as other tools. For an outline, `result.metadata.display` has `type: "file"`,
+`path`, `outline: true` and plain `text` containing the inclusive line ranges,
+indentation and any partial or truncation notices. It has no `lineStart` or
+`lineEnd`: render the text verbatim without syntax highlighting, extra line
+numbers or a second truncation message. Text fallback uses the ordinary file
+display with a `notice` explaining why the outline was unavailable. Render the
+notice alongside the saved preview, without reading the current file.
 This projection applies to imported history; ordinary live agent events remain unchanged.
 
 The TUI separates `HistoryWindow` (records, bounds, in-flight requests and stale-reply

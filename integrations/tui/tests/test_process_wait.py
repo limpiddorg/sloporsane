@@ -87,12 +87,13 @@ class ProcessWaitTest(unittest.IsolatedAsyncioTestCase):
         await self.pilot.pause()
         self.assertFalse(self.toggle.wait_status.display)
 
-    async def test_background_wait_survives_steering_until_opaque_completion(self):
+    async def test_background_wait_finishes_once_in_current_activity_after_steering(self):
         self.app.busy = True
+        arguments = {"command": "gh run watch 123", "mainCommand": "gh", "status": "Monitoring deployment progress"}
         self.app.display_live_messages([
             {"id": "u", "role": "user", "content": [{"type": "text", "text": "Run"}]},
             {"id": "a", "role": "assistant", "content": [{"type": "tool_call", "toolName": "wait", "callId": "c",
-                "arguments": {"mainCommand": "gh", "status": "Monitoring deployment progress"}}]}])
+                "arguments": arguments}]}])
         await self.pilot.pause()
         first = self.app.running_activity.toggle
         self.app.handle_event({"type": "harness.message_arrived", "messages": [
@@ -103,12 +104,68 @@ class ProcessWaitTest(unittest.IsolatedAsyncioTestCase):
         toggle = self.app.running_activity.toggle
         self.assertFalse(first.wait_status.display)
         self.assertTrue(toggle.wait_status.display)
+        self.assertTrue(toggle.wait_timer._active.is_set())
         self.assertIn("Monitoring deployment progress.", toggle.wait_status.render().plain)
-        self.app.handle_event({"type": "harness.message_arrived", "messages": [
-            {"id": "background_job-123", "role": "system", "content": [{"type": "text", "text": "UNTRUSTED OUTPUT"}]}]})
+        drawer = self.app.running_activity
+        self.app.display_message({"id": "b", "role": "assistant", "content": [{"type": "reasoning", "text": "Checking"}]})
+        completion = {"id": "background_job-123", "role": "system", "background_result": {
+            "callId": "c", "toolName": "wait", "arguments": arguments, "isError": False,
+            "metadata": {"background_result": True, "exit": 0, "timedOut": False}},
+            "content": [{"type": "text", "text": "[bold]done[/bold]\n\n<shell_metadata>\nExit code: 0\n</shell_metadata>"}]}
+        self.app.handle_event({"type": "harness.message_arrived", "messages": [completion, completion]})
         await self.pilot.pause()
         self.assertFalse(toggle.wait_status.display)
-        self.assertEqual(self.app.query_one(".background-completion").render().plain, "Background command finished · gh")
+        self.assertFalse(toggle.wait_timer._active.is_set())
+        self.assertFalse(self.app.background_jobs)
+        self.assertFalse(self.app.pending_tools)
+        self.assertFalse(self.app.query(".background-completion"))
+        self.assertIs(drawer, self.app.running_activity)
+        self.assertEqual((first.step_count, toggle.step_count, toggle.model_call_count), (1, 1, 1))
+        original, final = self.app.query(ToolView)
+        self.assertEqual(original.title_text().plain, "wait · Moved to background • gh")
+        self.assertIs(drawer.body.children[-1], final)
+        self.assertTrue(final.collapsed)
+        self.assertEqual(final.title_text().plain, "wait · Finished in background • gh · Exit code 0")
+        toggle.action_toggle()
+        final.collapsed = False
+        await self.pilot.pause()
+        self.assertEqual(str(final.arguments_view.content), "command: gh run watch 123\ntimeout: 3600000 ms")
+        self.assertEqual([str(widget.content) for widget in final.results.children], ["Exit code: 0", "[bold]done[/bold]"])
+
+    async def test_legacy_completion_stops_only_its_job_and_never_renders_system_text(self):
+        self.app.busy = True
+        self.app.background_jobs.update(background_old="Running sleep", background_other="Running npm")
+        drawer = self.app.ensure_activity()
+        self.app.display_message({"id": "background_old", "role": "system", "content": [{"type": "text", "text": "UNTRUSTED OUTPUT"}]})
+        await self.pilot.pause()
+        self.assertEqual(drawer.toggle.waiting_processes, {"background_other"})
+        self.assertFalse(self.app.query(ToolView))
+        self.assertFalse(self.app.query(".background-completion"))
+
+    async def test_completion_without_original_view_and_overlapping_snapshot(self):
+        result = {"toolName": "bash", "callId": "c", "arguments": {"mainCommand": "cmake", "command": "cmake --build ."},
+                  "metadata": {"background_result": True, "exit": None, "timedOut": True}, "isError": False}
+        message = {"id": "background_build", "role": "system", "background_result": result,
+                   "content": [{"type": "text", "text": "partial"}]}
+        self.app.display_message(message)
+        await self.pilot.pause()
+        drawer = self.app.current_activity
+        self.assertEqual(drawer.group_id, "background_build/activity/0")
+        title = "bash · Timed out in background • cmake"
+        self.assertEqual(drawer.query_one(ToolView).title_text().plain, title)
+        saved = {"id": drawer.group_id, "role": "activity", "kinds": ["tools"], "count": 1,
+                 "backgroundResults": [message["id"]], "activities": [{
+                     "kind": "tool", "activityIndex": 0, "callId": "c", "toolName": "bash", "arguments": {"mainCommand": "cmake"},
+                     "result": {"isError": False, "metadata": result["metadata"]}}]}
+        await self.app.render_restored_session({"session": {"id": "saved", "title": "Saved", "workspace": self.app.workspace},
+                                                "page": {}, "messages": [saved], "live": {"executing": True}})
+        self.app.display_live_messages([message])
+        await self.pilot.pause()
+        self.assertEqual(len(self.app.query(ToolView)), 1)
+        self.assertEqual(self.app.query_one(ToolView).title_text().plain, title)
+        self.assertFalse(self.app.pending_tools)
+        self.assertEqual(self.app.running_activity.toggle.step_count, 0)
+        self.assertFalse(self.app.running_activity.toggle.waiting_processes)
 
     async def test_bash_does_not_count_permission_wait_or_replay(self):
         view = await self.add_tool("bash", "c")

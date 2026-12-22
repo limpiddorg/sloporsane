@@ -1057,6 +1057,41 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertAlmostEqual(centers[0], centers[1], delta=.1)
         self.assertFalse(any(item['type'] in ('session.activities', 'session.activity_detail') for item in self.requests))
 
+    async def test_outline_reads_keep_literal_ranges_and_lazy_fallback_notice(self):
+        args = {'filePath': 'app.py', 'outline': True}
+        saved = {'kind': 'tool', 'activityIndex': 0, 'toolName': 'read', 'callId': 'saved',
+                 'arguments': args, 'result': {'isError': False}}
+        group = {'id': 'group', 'role': 'activity', 'content': [], 'count': 1, 'kinds': ['read'], 'activities': [saved]}
+        await self.send_history('outline', self.session, [group])
+        text = '3-40  class App\n  16-21  def open(self)\nOutline truncated. Read source with offset=22.'
+        display = {'type': 'file', 'path': 'app.py', 'outline': True, 'text': text}
+        await self.emit({'type': 'provider.message_arrived', 'messages': [
+            {'id': 'call', 'role': 'assistant', 'content': [
+                {'type': 'tool_call', 'toolName': 'read', 'callId': 'live', 'arguments': args}]},
+            {'id': 'result', 'role': 'tool', 'content': [
+                {'type': 'tool_result', 'callId': 'live', 'isError': False, 'output': 'raw',
+                 'metadata': {'display': display, 'truncated': True}}]}]})
+        drawer = self.page.locator('.live-activity')
+        await drawer.get_by_role('button', name='Activity · 2 steps').click()
+        titles = drawer.get_by_role('button', name='read · Outline · app.py', exact=True)
+        await expect(titles).to_have_count(2)
+        await titles.last.click()
+        self.assertEqual(await drawer.locator('pre code').text_content(), text)
+        await expect(drawer.locator('.ds-code-line')).to_have_count(0)
+        await expect(drawer).not_to_contain_text('Lines ')
+        await expect(drawer).not_to_contain_text('Output truncated')
+        self.assertFalse(any(item['type'] == 'session.activity_detail' for item in self.requests))
+        await titles.first.click()
+        request = await self.next_request('session.activity_detail')
+        self.assertEqual((request['groupId'], request['activityIndex']), ('group', 0))
+        fallback = {'type': 'file', 'path': 'app.py', 'notice': 'Outline unavailable', 'text': 'pass',
+                    'lineStart': 1, 'lineEnd': 1, 'totalLines': 1}
+        detail = dict(saved, result={'isError': False, 'output': 'raw', 'metadata': {'display': fallback}})
+        await self.send_history(request['requestId'], self.session, [dict(group, activities=[detail])], purpose='activity-detail')
+        await expect(drawer.get_by_text('Outline unavailable')).to_be_visible()
+        await expect(drawer.get_by_text('Lines 1–1 · 1 total')).to_be_visible()
+        await expect(drawer.locator('.ds-code-line')).to_have_text('pass')
+
     async def test_adjacent_saved_and_live_activity_share_one_drawer_with_original_detail_indices(self):
         groups = [{'id': name, 'role': 'activity', 'content': [], 'count': 1, 'kinds': ['reasoning']}
                   for name in ('first', 'second')]
@@ -1345,6 +1380,141 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.session['id']: {'openedBy': 'tui', 'working': False}}, 'info': {'shared_sessions': False}})
         await expect(previous).to_be_disabled()
         await expect(previous).to_have_css('opacity', disabled_opacity)
+
+    async def file_reply(self, path, data):
+        request = await self.next_request('workspace.file')
+        self.assertEqual(request['path'], path)
+        await self.emit(dict(type='workspace.file_chunk', requestId=request['requestId'], size=len(data),
+                             device=1, inode=2, mtime=123, data=base64.b64encode(data).decode()))
+
+    async def test_turn_files_in_dock_and_compact_viewer(self):
+        page = self.page
+        def message(key, role, text):
+            return dict(id=key, role=role, content=[dict(type='text', text=text)])
+
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            message('a', 'assistant', '[Older](older.png)'), message('b', 'user', '[Private](private.png)'),
+            message('c', 'assistant', '![Night](night.png) `[Hidden](code.md)` [Other](archive.zip)'),
+            message('steer_1', 'user', 'And the coast?'),
+            message('d', 'assistant', '[Sunset](sunset.png) [Coast](coast.pdf)'),
+            message('e', 'user', 'Next'), message('f', 'assistant', '[Alone](alone.pdf)')]))
+        sheet = await self.browser.new_page()
+        await sheet.set_content(''.join(f'<p style="break-after:page">Coast {i}</p>' for i in range(6)))
+        pdf = await sheet.pdf()
+        await sheet.close()
+        png = base64.b64decode(await page.evaluate('''() => {
+            const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#42788B'; ctx.fillRect(0, 0, 300, 150);
+            return canvas.toDataURL().split(',')[1];
+        }'''))
+        cdp = await page.context.new_cdp_session(page)
+        await cdp.send('Emulation.setTouchEmulationEnabled', dict(enabled=True))
+
+        async def swipe(dx, dy=0):
+            box = await page.locator('.viewer').bounding_box()
+            x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+            for kind, points in [('touchStart', [dict(x=x, y=y)]), ('touchMove', [dict(x=x+dx, y=y+dy)]), ('touchEnd', [])]:
+                await cdp.send('Input.dispatchTouchEvent', dict(type=kind, touchPoints=points))
+
+        files = page.get_by_role('group', name='Files', exact=True)
+        pages = page.get_by_role('group', name='PDF pages')
+        trigger = page.get_by_role('link', name='Sunset')
+        for width, selector in [(1280, '.image-dock'), (320, 'dialog[open]')]:
+            await page.set_viewport_size(dict(width=width, height=710))
+            await trigger.click()
+            await self.file_reply('sunset.png', png)
+            viewer = page.locator(selector).filter(has=files)
+            await expect(viewer.get_by_alt_text('sunset.png')).to_be_visible()
+            await expect(files).to_have_text('2 / 3')
+            await viewer.screenshot(path=str(ROOT / f'build-ai/turn-image-{width}.png'), animations='disabled')
+            await page.keyboard.press('+')
+            await page.keyboard.press('ArrowRight')
+            await swipe(-100)
+            await expect(files).to_have_text('2 / 3')
+            await expect(viewer.locator('img')).to_have_attribute('style', re.compile(r'scale\(1.2\)'))
+            await viewer.get_by_role('button', name='Fit').click()
+            await swipe(5, -90)
+            await swipe(-100)
+            await self.file_reply('coast.pdf', pdf)
+            await expect(files).to_have_text('3 / 3')
+            await expect(files.get_by_role('button', name='Next file')).to_be_disabled()
+            await expect(pages).to_have_text('Page 1 / 6')
+            await pages.get_by_role('button', name='Next page').click()
+            await expect(viewer.locator('canvas')).to_have_attribute('aria-label', 'Page 2')
+            await expect(pages).to_have_text('Page 2 / 6')
+            await expect(files).to_have_text('3 / 3')
+            await viewer.screenshot(path=str(ROOT / f'build-ai/turn-pdf-{width}.png'), animations='disabled')
+            self.assertTrue(await viewer.locator('header:has(h2)').evaluate('''node => {
+                const [name, files, actions] = [...node.children].map(c => c.getBoundingClientRect());
+                return name.right <= files.left && files.right <= actions.left && actions.right <= innerWidth;
+            }'''))
+            await swipe(100)
+            await self.file_reply('sunset.png', png)
+            await expect(files).to_have_text('2 / 3')
+            await expect(pages).to_have_count(0)
+            await files.get_by_role('button', name='Previous file').click()
+            await self.file_reply('night.png', png)
+            await expect(files).to_have_text('1 / 3')
+            await expect(files.get_by_role('button', name='Previous file')).to_be_disabled()
+            await page.keyboard.press('ArrowLeft')
+            await page.keyboard.press('ArrowRight')
+            await self.file_reply('sunset.png', png)
+            await page.keyboard.press('ArrowLeft')
+            await self.file_reply('night.png', png)
+            async with page.expect_download() as downloaded:
+                await viewer.get_by_role('link', name='Download image').click()
+            self.assertEqual((await downloaded.value).suggested_filename, 'night.png')
+            await page.keyboard.press('Escape')
+            await expect(trigger).to_be_focused()
+        await page.get_by_role('link', name='Alone').click()
+        await self.file_reply('alone.pdf', pdf)
+        await expect(files).to_have_count(0)
+        await expect(page.locator('header').get_by_role('group', name='PDF pages')).to_have_text('1 / 6')
+
+    async def test_mixed_screenshot_and_duplicate_links_ignore_stale_file(self):
+        page = self.page
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='u', role='user', content=[dict(type='text', text='Show')]),
+            dict(id='shot', role='activity', content=[], count=1, desktopImages=['one']),
+            dict(id='reply', role='assistant', content=[dict(type='text', text='[First](same.md) [Again](same.md)')])]))
+        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        request = await self.next_request('desktop.image')
+        await self.emit(dict(request, image=dict(id='one', mime='image/png', data=data, width=300, height=150)))
+        shot = page.get_by_role('button', name='Open shared desktop screenshot')
+        await expect(shot).to_be_visible()
+        await page.get_by_role('link', name='Again').click()
+        files = page.get_by_role('group', name='Files', exact=True)
+        await expect(files).to_have_text('3 / 3')
+        slow = await self.next_request('workspace.file')
+        await page.keyboard.press('ArrowLeft')
+        await self.file_reply('same.md', b'Current')
+        await self.emit(dict(type='request.failed', requestId=slow['requestId'], error='Late failure'))
+        await expect(page.get_by_role('region', name='File preview')).to_have_text('Current')
+        await files.get_by_role('button', name='Previous file').click()
+        await expect(page.get_by_alt_text('Desktop screenshot.png')).to_have_attribute('src', f'data:image/png;base64,{data}')
+        await page.keyboard.press('Escape')
+        await shot.click()
+        await expect(files).to_have_text('1 / 3')
+        await files.get_by_role('button', name='Next file').click()
+        missing = await self.next_request('workspace.file')
+        await self.emit(dict(type='request.failed', requestId=missing['requestId'], error='Missing'))
+        await expect(page.locator('.viewer [role=alert]')).to_be_visible()
+        await page.keyboard.press('ArrowRight')
+        delayed = await self.next_request('workspace.file')
+        await page.keyboard.press('ArrowLeft')
+        await self.file_reply('same.md', b'Newer')
+        await page.keyboard.press('ArrowLeft')
+        await self.emit(dict(type='workspace.file_chunk', requestId=delayed['requestId'], size=3,
+                             device=1, inode=2, mtime=123, data='T2xk'))
+        await expect(files).to_have_text('1 / 3')
+        async with page.expect_download() as downloaded:
+            await page.get_by_role('link', name='Download image').click()
+        saved = await downloaded.value
+        self.assertEqual(saved.suggested_filename, 'Desktop screenshot.png')
+        self.assertEqual((await saved.path()).read_bytes(), base64.b64decode(data))
+        await page.get_by_role('button', name='Close image viewer').click()
+        await expect(shot).to_be_focused()
+        self.assertEqual([r['path'] for r in self.requests if r['type'] == 'workspace.file'], ['same.md'] * 5)
 
     async def test_workspace_documents_use_private_reads_and_isolate_scripts(self):
         page = self.page
@@ -2942,6 +3112,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(draft).to_have_value('Keep this')
 
     async def test_steering_clears_pending_splits_activity_and_keeps_background_command_live(self):
+        await self.check_background_completion(structured=True)
+
+    async def test_legacy_background_completion_hides_opaque_output(self):
+        await self.check_background_completion(structured=False)
+
+    async def check_background_completion(self, *, structured):
         page = self.page
         await page.clock.install()
         session = self.session['id']
@@ -2968,8 +3144,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator('.live-activity')).to_have_count(2)
         await expect(page.locator('[data-message-id="steer_1"]')).to_contain_text('Please check')
         await expect(label).to_have_text('Running pytest')
-        await self.emit({'type': 'harness.message_arrived', 'sessionId': session, 'messages': [
-            {'id': 'background_opaque-job', 'role': 'system', 'content': [{'type': 'text', 'text': 'Raw model-only output'}]}]})
+        completion = {'id': 'background_opaque-job', 'role': 'system', 'content': [{'type': 'text', 'text': 'Raw model-only output'}]}
+        if structured:
+            completion['background_result'] = {
+                'callId': 'c', 'toolName': 'bash', 'arguments': call['content'][0]['arguments'], 'isError': False,
+                'metadata': {'background_result': True, 'exit': 1, 'timedOut': False, 'truncated': False}}
+        await self.emit({'type': 'harness.message_arrived', 'sessionId': session, 'messages': [completion]})
         await expect(label).to_have_count(0)
         await expect(page.get_by_text('Background command finished · pytest')).to_be_visible()
         await expect(page.get_by_text('Raw model-only output')).to_have_count(0)

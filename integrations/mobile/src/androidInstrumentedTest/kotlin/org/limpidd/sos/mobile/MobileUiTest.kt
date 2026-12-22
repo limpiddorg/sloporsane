@@ -1,6 +1,7 @@
 package org.limpidd.sos.mobile
 
 import android.graphics.Color
+import android.graphics.pdf.PdfDocument
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -60,6 +62,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -68,6 +71,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 
@@ -149,6 +153,8 @@ class MobileUiTest {
         val previous = compose.onNodeWithContentDescription("Previous page")
         val download = compose.onNodeWithContentDescription("Download file")
         val close = compose.onNodeWithContentDescription("Close file viewer")
+        compose.onNodeWithContentDescription("Next file").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Previous file").assertDoesNotExist()
         next.assertDoesNotExist()
         compose.runOnIdle { pages.update(0, 2) }
         previous.assertIsNotEnabled()
@@ -164,6 +170,93 @@ class MobileUiTest {
         download.performClick()
         close.performClick()
         compose.runOnIdle { assertTrue(downloaded && closed) }
+    }
+
+    private fun showFiles(files: List<ViewerFile>, index: Int) {
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    val open = fileViewer()
+                    LaunchedEffect(Unit) { open(ViewerSelection(files, index)) }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun groupedViewerKeepsFileAndPageNavigationIndependentAcrossFailuresAndCancelledReads() {
+        val report = PdfDocument().use { pdf ->
+            for (page in 1..2) pdf.finishPage(pdf.startPage(PdfDocument.PageInfo.Builder(100, 300, page).create()))
+            ByteArrayOutputStream().also { pdf.writeTo(it) }.toByteArray()
+        }
+        var cancelled = false
+        val files = listOf(
+            ViewerFile("slow.txt") { try { awaitCancellation() } finally { cancelled = true } },
+            ViewerFile("long-survey-report.pdf") { report },
+            ViewerFile("missing.png") { error("File unavailable") },
+        )
+        showFiles(files, 1)
+        val dialog = compose.onNode(isDialog())
+        val previous = compose.onNodeWithContentDescription("Previous file")
+        val next = compose.onNodeWithContentDescription("Next file")
+        val download = compose.onNodeWithContentDescription("Download file")
+        val close = compose.onNodeWithContentDescription("Close file viewer")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Page 1 / 2").fetchSemanticsNodes().isNotEmpty() }
+        val counter = compose.onNodeWithText("2 / 3").getUnclippedBoundsInRoot()
+        for (button in listOf(previous, next, download, close)) {
+            val bounds = button.assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
+            assertTrue(bounds.top <= counter.top && bounds.bottom >= counter.bottom)
+        }
+        val page = compose.onNodeWithText("Page 1 / 2").getUnclippedBoundsInRoot()
+        assertTrue(page.top > counter.bottom)
+        assertEquals((counter.left + counter.right).value, (page.left + page.right).value, 2f)
+        compose.onNodeWithContentDescription("Previous page").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Next page").performClick().assertIsNotEnabled()
+        dialog.performTouchInput { swipeUp(height * .7f, height * .3f) }
+        compose.onNodeWithText("Page 2 / 2").assertIsDisplayed()
+        compose.onNodeWithText("2 / 3").assertIsDisplayed()
+        dialog.performTouchInput { swipeLeft(width * .8f, width * .2f) }
+        compose.onNodeWithText("3 / 3").assertIsDisplayed()
+        compose.onNodeWithText("File unavailable").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Next page").assertDoesNotExist()
+        next.assertIsNotEnabled()
+        download.assertIsNotEnabled()
+        dialog.performTouchInput { swipeLeft(width * .8f, width * .2f) }
+        compose.onNodeWithText("3 / 3").assertIsDisplayed()
+        dialog.performTouchInput { swipeRight(width * .2f, width * .8f) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Page 1 / 2").fetchSemanticsNodes().isNotEmpty() }
+        previous.performClick().assertIsNotEnabled()
+        compose.onNodeWithText("1 / 3").assertIsDisplayed()
+        download.assertIsNotEnabled()
+        next.performClick()
+        compose.onNodeWithText("2 / 3").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(cancelled) }
+        close.performClick()
+        dialog.assertDoesNotExist()
+    }
+
+    @Test
+    fun groupedImageSwipesOnlyChangeFilesWhenFitted() {
+        val pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII="
+        val files = listOf(ViewerFile("sunset.png") { android.util.Base64.decode(pixel, android.util.Base64.DEFAULT) },
+            ViewerFile("notes.md") { byteArrayOf() })
+        showFiles(files, 0)
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("sunset.png").fetchSemanticsNodes().isNotEmpty() }
+        val image = compose.onNodeWithContentDescription("sunset.png")
+        image.performTouchInput {
+            down(0, center.copy(x = width * .4f))
+            down(1, center.copy(x = width * .6f))
+            moveTo(0, center.copy(x = width * .2f))
+            moveTo(1, center.copy(x = width * .8f))
+            up(0)
+            up(1)
+        }
+        image.performTouchInput { swipeLeft(width * .8f, width * .2f) }
+        compose.onNodeWithText("1 / 2").assertIsDisplayed()
+        compose.onNodeWithText("Fit").performClick()
+        image.performTouchInput { swipeLeft(width * .8f, width * .2f) }
+        compose.onNodeWithText("2 / 2").assertIsDisplayed()
+        compose.onNodeWithText("Empty file").assertIsDisplayed()
     }
 
     @Test
@@ -489,20 +582,26 @@ class MobileUiTest {
     @Test
     fun tappingSharedScreenshotOpensTheDownloadedPngWithoutAnotherRequest() {
         val pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII="
+        val rows = project(listOf(obj("id" to "group", "role" to "activity", "count" to 1, "desktopImages" to listOf("first"))))
         var requests = 0
+        val load: suspend () -> ImageAsset = {
+            requests++
+            ImageAsset("Desktop screenshot.png", "image/png", pixel, 68)
+        }
         compose.runOnIdle {
             compose.activity.setContent {
                 SosTheme {
-                    SharedScreenshot(1, enabled = true, load = {
-                        requests++
-                        ImageAsset("Desktop screenshot.png", "image/png", pixel, 68)
-                    }, open = desktopImageViewer())
+                    val open = fileViewer()
+                    SharedScreenshot(1, enabled = true, load = load) { preview ->
+                        rows.turnSelection("group", 0, MarkdownCache(), screenshot = { load() }, preview = preview)?.let(open)
+                    }
                 }
             }
         }
         compose.onNodeWithText("Desktop screenshot.png").assertDoesNotExist()
         compose.onNodeWithText("Open screenshot 1").assertIsDisplayed().assertIsEnabled().performClick()
         compose.onNodeWithText("Desktop screenshot.png").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Next file").assertDoesNotExist()
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Download file").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("Close file viewer").performClick()
         compose.onNodeWithText("Open screenshot 1").assertIsDisplayed()

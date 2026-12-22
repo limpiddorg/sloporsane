@@ -75,6 +75,11 @@ set(AGENT_RUNTIME_SOURCES
     tools/registry.cpp
     tools/fs/read.hpp
     tools/fs/read.cpp
+    tools/fs/outline.hpp
+    tools/fs/outline.cpp
+    tools/fs/outline_rules.hpp
+    tools/fs/outline_rules.cpp
+    tools/fs/outline_read.cpp
     tools/fs/common.hpp
     tools/fs/common.cpp
     tools/fs/diff.cpp

@@ -32,6 +32,7 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}" -E env
         "SOSD_BINARY=$<TARGET_FILE:sosd>" "SOS_TUI_SOURCE=${TUI_SOURCE_DIR}"
         "SOS_WHISPER_LICENSE=${WHISPER_SOURCE_DIR}/LICENSE"
+        "SOS_TREE_SITTER_NOTICES=${PROJECT_BINARY_DIR}/tree-sitter-notices.txt"
         "SOS_VOICE_BINARY=$<TARGET_FILE:sos-voice>"
         "SOS_WEB_SOURCE=${WEB_SOURCE_DIR}" "SOS_WEB_NATIVE_BINARY=$<TARGET_FILE:sos-web-native>"
         "SOS_WEB_IMAGE_FILE=${CMAKE_CURRENT_BINARY_DIR}/WEB_IMAGE"
@@ -47,7 +48,7 @@ add_custom_command(
         "${CMAKE_CURRENT_BINARY_DIR}/VERSION" "${CMAKE_CURRENT_BINARY_DIR}/WEB_IMAGE" ${TUI_SOURCES} ${WEB_SOURCES}
         "${TUI_SOURCE_DIR}/pyproject.toml" "${WEB_SOURCE_DIR}/pyproject.toml" "${WEB_SOURCE_DIR}/uv.lock"
         "${CMAKE_CURRENT_SOURCE_DIR}/sos.spec" "${CMAKE_CURRENT_SOURCE_DIR}/entrypoint.py" "${PROJECT_SOURCE_DIR}/LICENSE"
-        "${WHISPER_SOURCE_DIR}/LICENSE"
+        "${WHISPER_SOURCE_DIR}/LICENSE" "${PROJECT_BINARY_DIR}/tree-sitter-notices.txt"
     COMMENT "Building standalone SOS with TUI, native Docker launcher and shared daemon"
     USES_TERMINAL
     VERBATIM

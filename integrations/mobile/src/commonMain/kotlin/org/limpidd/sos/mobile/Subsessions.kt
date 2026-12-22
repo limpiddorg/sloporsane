@@ -170,7 +170,7 @@ private fun SubsessionRows(group: SubsessionGroup, items: List<Record>, depth: I
 @Composable
 internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<String, SubsessionGroup>, state: MobileState,
                               controller: MobileController, session: String, onSessions: () -> Unit,
-                              openFile: ((String) -> Unit)? = null, desktop: DesktopViewer? = null, back: () -> Unit) {
+                              workspaceFiles: Boolean = false, desktop: DesktopViewer? = null, back: () -> Unit) {
     val (turn, id) = selection
     val group = groups.values.firstOrNull { group ->
         group.summary.str("turn") == turn && group.summary.items("items").any { it.str("id") == id }
@@ -201,6 +201,7 @@ internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<Strin
     val background = MaterialTheme.colorScheme.background
     val fade = remember(background) { Brush.verticalGradient(0f to background, .7f to background, 1f to background.copy(alpha = 0f)) }
     val markdown = remember(selection) { MarkdownCache() }
+    val open = if (workspaceFiles) turnFileViewer(state, controller, rows, markdown, child = true) else null
     val headerHeight = 104.dp
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(background, WorkspaceBottom)))
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)), contentAlignment = Alignment.TopCenter) {
@@ -213,7 +214,7 @@ internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<Strin
             itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
                 TimelineGap(rows.getOrNull(index - 1), row)
                 when (row) {
-                    is MessageRow -> MessageCard(row, markdown, openFile, child = true)
+                    is MessageRow -> MessageCard(row, markdown, open?.let { show -> { link -> show(row.key, link.offset, null) } }, child = true)
                     is ActivityRow -> ActivityCard(row, state, controller, mutable = false,
                         active = index == rows.lastIndex && running, turnStart = started)
                 }

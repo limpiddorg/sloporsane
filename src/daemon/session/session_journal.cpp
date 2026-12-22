@@ -523,6 +523,7 @@ Message SessionJournal::summarize(const Message& message) {
     Message result{message.id, message.role, {}, message.metadata, message.userMetadata, message.compaction};
     result.elapsedMs = message.elapsedMs;
     result.manualApproval = message.manualApproval;
+    if (message.backgroundResult) result.backgroundResult = SessionHistoryView::backgroundSummary(*message.backgroundResult);
     if (message.turnOutcome) result.turnOutcome = TurnOutcome{message.turnOutcome->status, {}};
     result.modelCall = message.modelCall;
     result.recap = message.recap;
@@ -542,8 +543,6 @@ Message SessionJournal::summarize(const Message& message) {
             value.arguments.update(SessionHistoryView::fileArguments(call->toolName, call->arguments));
             if (const auto command = SessionHistoryView::skillScriptCommand(call->toolName, call->arguments))
                 value.arguments["command"] = *command;
-            if (call->toolName == "read" && call->arguments.contains("filePath"))
-                value.arguments["filePath"] = call->arguments["filePath"];
             if (call->toolName == "skill" && call->arguments.contains("name"))
                 value.arguments["name"] = call->arguments["name"];
             result.content.push_back(std::move(value));
@@ -557,8 +556,6 @@ Message SessionJournal::summarize(const Message& message) {
                 if (!fileArguments.empty()) value.metadata["approved_action"]["arguments"] = fileArguments;
                 if (const auto command = SessionHistoryView::skillScriptCommand(replay.at("tool"), replay.value("arguments", Json::object())))
                     value.metadata["approved_action"]["arguments"]["command"] = *command;
-                if (replay.at("tool") == "read" && replay.at("arguments").contains("filePath"))
-                    value.metadata["approved_action"]["arguments"] = {{"filePath", replay.at("arguments").at("filePath")}};
             }
             for (const auto* key : {"exit", "timedOut", "background_job", "cancelled", "started", "refused_message_id", "mcp_server", "mcp_tool"})
                 if (tool->metadata.contains(key)) value.metadata[key] = tool->metadata[key];

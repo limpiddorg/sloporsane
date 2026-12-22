@@ -39,6 +39,11 @@ void to_json(nlohmann::json& json, const Message& message) {
     if (message.elapsedMs) json["elapsed_ms"] = *message.elapsedMs;
     if (message.modelCall) json["model_call"] = *message.modelCall;
     if (message.recap) json["recap"] = true;
+    if (message.backgroundResult) {
+        const auto& result = *message.backgroundResult;
+        json["background_result"] = {{"callId", result.callId}, {"toolName", result.toolName},
+            {"arguments", result.arguments}, {"metadata", result.metadata}, {"isError", result.isError}};
+    }
     if (message.turnOutcome) {
         if (message.role != MessageRole::SYSTEM || !message.content.empty())
             throw std::invalid_argument("Turn outcome requires a display-only system record");
@@ -129,6 +134,18 @@ void from_json(const nlohmann::json& json, Message& message) {
     else if (role == "assistant") result.role = MessageRole::ASSISTANT;
     else if (role == "tool") result.role = MessageRole::TOOL;
     else throw std::invalid_argument("Unknown message role: " + role);
+    if (json.contains("background_result")) {
+        if (result.role != MessageRole::SYSTEM || !result.id.starts_with("background_"))
+            throw std::invalid_argument("Background result requires a background system message");
+        const auto& info = json.at("background_result");
+        const auto& content = json.at("content");
+        if (content.size() != 1 || content.at(0).at("type") != "text" ||
+            (info.at("toolName") != "bash" && info.at("toolName") != "wait") ||
+            !info.at("arguments").is_object() || !info.at("metadata").is_object())
+            throw std::invalid_argument("Invalid background shell result");
+        result.backgroundResult = BackgroundResult{info.at("callId").get<std::string>(), info.at("toolName").get<std::string>(),
+            info.at("arguments"), info.at("metadata"), info.at("isError").get<bool>()};
+    }
     if (json.contains("turn_outcome")) {
         if (result.role != MessageRole::SYSTEM || json.at("content") != nlohmann::json::array())
             throw std::invalid_argument("Turn outcome requires a display-only system record");

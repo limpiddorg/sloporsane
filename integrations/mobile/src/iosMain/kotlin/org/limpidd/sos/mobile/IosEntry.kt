@@ -64,8 +64,8 @@ interface IosHost {
     fun pickImage(result: IosImagePickerResult)
     fun pasteImage(): NSData?
     fun thumbnail(data: NSData, limit: Int): NSData?
-    fun preview(data: NSData, mime: String): platform.UIKit.UIView
-    fun pdfPreview(data: NSData, pages: PdfPages): platform.UIKit.UIView
+    fun preview(data: NSData, mime: String, navigation: FileNavigation?): platform.UIKit.UIView
+    fun pdfPreview(data: NSData, pages: PdfPages, navigation: FileNavigation?): platform.UIKit.UIView
     fun showPage(view: platform.UIKit.UIView, index: Int)
     fun exportFile(data: NSData, name: String): Boolean
 }

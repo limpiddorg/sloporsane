@@ -72,7 +72,14 @@ void SessionHistoryView::update(const std::vector<Message>& history) {
             previousGroup.reset();
             continue;
         }
-        if (message.role == MessageRole::SYSTEM && !message.turnOutcome) continue;
+        if (message.role == MessageRole::SYSTEM && !message.turnOutcome) {
+            if (message.backgroundResult) {
+                auto& group = records[ensureGroup(message, indexed, 0)];
+                group.activities.push_back({{indexed, 0}, {}});
+                group.backgroundResults.push_back(message.id);
+            }
+            continue;
+        }
         if (message.role == MessageRole::USER) {
             if (message.startsTurn()) {
                 turnGroups.clear();
@@ -192,8 +199,10 @@ nlohmann::json SessionHistoryView::fileArguments(const std::string& tool, const 
         result["mainCommand"] = arguments.at("mainCommand");
     if (tool == "wait" && arguments.contains("status") && arguments.at("status").is_string())
         result["status"] = arguments.at("status");
-    if ((tool == "write" || tool == "edit") && arguments.contains("filePath") && arguments.at("filePath").is_string())
+    if ((tool == "read" || tool == "write" || tool == "edit") && arguments.contains("filePath") && arguments.at("filePath").is_string())
         result["filePath"] = arguments.at("filePath");
+    if (tool == "read" && arguments.contains("outline") && arguments.at("outline") == true)
+        result["outline"] = true;
     if (tool != "apply_patch") return result;
     auto paths = nlohmann::json::array();
     const auto text = arguments.find("patchText");
@@ -211,6 +220,13 @@ nlohmann::json SessionHistoryView::fileArguments(const std::string& tool, const 
     }
     if (!paths.empty()) result["filePaths"] = std::move(paths);
     return result;
+}
+
+BackgroundResult SessionHistoryView::backgroundSummary(const BackgroundResult& result) {
+    auto metadata = nlohmann::json::object();
+    for (const auto* key : {"background_result", "exit", "timedOut", "stopped"})
+        if (result.metadata.contains(key)) metadata[key] = result.metadata.at(key);
+    return {result.callId, result.toolName, fileArguments(result.toolName, result.arguments), std::move(metadata), result.isError};
 }
 
 nlohmann::json SessionHistoryView::fileMetadata(const nlohmann::json& metadata) {
@@ -316,6 +332,14 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
     const auto sourceMessage = detail && read ? read(activity.source.message) : history[activity.source.message];
     const auto& source = sourceMessage.content.at(activity.source.part);
     nlohmann::json item{{"activityIndex", index}};
+    if (sourceMessage.backgroundResult) {
+        const auto& result = *sourceMessage.backgroundResult;
+        const auto& row = detail ? result : backgroundSummary(result);
+        item.update({{"kind", "tool"}, {"callId", row.callId}, {"toolName", row.toolName}, {"arguments", row.arguments},
+            {"result", {{"isError", row.isError}, {"metadata", row.metadata}}}});
+        if (detail) item["result"]["output"] = std::get<TextContent>(source).text;
+        return item;
+    }
     if (const auto* reasoning = std::get_if<ReasoningContent>(&source)) {
         item["kind"] = "reasoning";
         if (detail) item["text"] = reasoning->text.value_or("");
@@ -331,8 +355,7 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
         read = call->toolName == "read";
         if (detail) item["arguments"] = call->arguments;
         else item["arguments"].update(fileArguments(call->toolName, call->arguments));
-        if (!detail && read && call->arguments.contains("filePath")) item["arguments"]["filePath"] = call->arguments["filePath"];
-        else if (!detail && call->toolName == "skill") {
+        if (!detail && call->toolName == "skill") {
             if (call->arguments.contains("name")) item["arguments"]["name"] = call->arguments["name"];
         }
     }
@@ -353,7 +376,7 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
         item["toolName"] = replay.at("tool");
         if (const auto script = skillScript(replay.at("tool"), arguments))
             item.update({{"skill_script", script->name}, {"skill_script_path", script->path}});
-        if (detail || replay.at("tool") == "read") item["arguments"] = arguments;
+        if (detail) item["arguments"] = arguments;
         else item["arguments"].update(fileArguments(replay.at("tool"), arguments));
     }
     item["callId"] = result->callId;
@@ -422,6 +445,7 @@ nlohmann::json SessionHistoryView::record(const std::vector<Message>& history, s
     if (reasoning) result["kinds"].push_back("reasoning");
     if (refused) result["kinds"].push_back("refused");
     if (!entry.desktopImages.empty()) result["desktopImages"] = entry.desktopImages;
+    if (!entry.backgroundResults.empty()) result["backgroundResults"] = entry.backgroundResults;
     if (entry.metadata) result["metadata"] = *history[*entry.metadata].metadata;
     if (entry.durationMs) result["duration_ms"] = *entry.durationMs;
     if (entry.startedMs) result["started_ms"] = *entry.startedMs;

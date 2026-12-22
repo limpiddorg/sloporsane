@@ -257,6 +257,7 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 .live-activity .rich-content { font-size: var(--text-description); line-height: var(--leading-description); }
 .live-activity .rich-content > * + * { margin-top: var(--space-2); }
 .activity-read { display: flex; align-items: center; min-height: var(--activity-row-height); padding-inline: var(--space-3); font-size: var(--text-description); color: var(--color-attention); }
+.activity-outline > .ds-disclosure-toggle { color: var(--color-attention); font-weight: var(--font-weight-regular); }
 .activity-error > .ds-disclosure-toggle { color: var(--color-refused); }
 .activity-approved > .ds-disclosure-toggle { color: var(--color-success); }
 .live-activity :is(.activity-tool, .activity-skill, .activity-error, .activity-approved) > .ds-disclosure-toggle { font-weight: var(--font-weight-regular); }

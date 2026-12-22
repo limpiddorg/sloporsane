@@ -63,7 +63,7 @@ class HistoryToolView(ToolView):
         if "result" in item and (not isinstance(result, dict) or "output" not in result or type(result.get("isError")) is not bool):
             raise ValueError("Invalid tool result")
         self.arguments = item["arguments"]
-        if self.tool not in ("edit", "apply_patch", "write"):
+        if self.tool not in ("read", "edit", "apply_patch", "write"):
             self.arguments_view.update(format_arguments(self.arguments, self.tool))
         self.details_loaded = True
         if "result" in item:
@@ -75,7 +75,7 @@ class HistoryToolView(ToolView):
         self.show_detail_status(Text(f"Could not load details: {error}. Close and reopen to retry.", style=SLOP_COLOR))
 
     def show_detail_status(self, text) -> None:
-        target = self.results.query_one(Static) if self.tool in ("edit", "apply_patch", "write") else self.arguments_view
+        target = self.results.query_one(Static) if self.tool in ("read", "edit", "apply_patch", "write") else self.arguments_view
         target.update(text)
 
 

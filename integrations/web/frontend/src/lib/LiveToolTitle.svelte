@@ -15,7 +15,7 @@
 </script>
 
 <span class="tool-title">
-  <span>{skill ? `${name} · ${skill}` : name}</span>
+  <span>{skill ? `${name} · ${skill}` : name}{#if tool === 'read' && args.outline === true} · Outline{/if}</span>
   {#each permissions as { label, tone }}<span> • <span class={tone}>{label}</span></span>{/each}
   {#if tool !== 'read' || item.result?.isError}
     {@const status = tool === 'read' ? 'Failed' : outcome.status}

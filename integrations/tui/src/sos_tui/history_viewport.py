@@ -22,7 +22,7 @@ from .response_markdown import GenerationFooter, ResponseMarkdown
 from .objective_plan import ObjectivePlan
 from .objective_drawer import ObjectivePlanDrawer
 from .implementation_plan import ImplementationPlan
-from .tool_view import ReadView, ToolView
+from .tool_view import ReadView, ToolView, compact_read
 from .turn_activity import ActivityToggle, TurnActivity
 from .user_message import UserMessage
 from .conversation_recap import ConversationRecap
@@ -76,7 +76,8 @@ class HistoryActivity(TurnActivity):
         self.built = False
         self.loading = False
         self.toggle.is_terminal = record.get("terminal", True)
-        self.toggle.step_count = record.get("count", len(record.get("activities", [])))
+        self.background_results.update(record.get("backgroundResults", ()))
+        self.toggle.step_count = record.get("count", len(record.get("activities", []))) - len(self.background_results)
         for kind in record["kinds"]:
             self.toggle.record_activity(kind)
         if record.get("metadata"):
@@ -122,7 +123,7 @@ class HistoryActivity(TurnActivity):
         for activity in record["activities"]:
             if was_ai_refused(activity):
                 self.add_refusal(ManualApprovalView(activity, self.group_id, lazy="activityIndex" in activity))
-            if "activityIndex" in activity and activity.get("toolName") != "read":
+            if "activityIndex" in activity and not compact_read(activity):
                 widgets.append(HistoryReasoning(self.group_id, activity) if activity["kind"] == "reasoning"
                                else HistoryToolView(self.group_id, activity))
                 continue
@@ -132,7 +133,7 @@ class HistoryActivity(TurnActivity):
                                                collapsed_symbol="▸", expanded_symbol="▾"))
                 continue
             name = activity["toolName"]
-            widget = (ReadView(activity.get("callId", ""), activity["arguments"]) if name == "read"
+            widget = (ReadView(activity.get("callId", ""), activity["arguments"]) if compact_read(activity)
                       else ToolView(activity.get("callId", ""), name, activity["arguments"],
                                     skill_script=activity.get("skill_script"), skill_script_path=activity.get("skill_script_path"),
                                     user_skill=activity.get("user_skill")))

@@ -17,6 +17,7 @@ RUN cmake -S . -B build-ai -G Ninja -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPIL
 # Release builds export this stage early and supply it as a named build context.
 FROM scratch AS daemon-binary
 COPY --from=build /src/build-ai/bin/sosd /src/build-ai/bin/sos-desktop-mcp /src/build-ai/bin/sos-desktop.sh /
+COPY --from=build /src/build-ai/tree-sitter-notices.txt /
 
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -24,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --user-group --home-dir /data/home sos
 COPY --from=daemon-binary --chmod=755 /sosd /sos-desktop-mcp /sos-desktop.sh /usr/local/bin/
+COPY --from=daemon-binary /tree-sitter-notices.txt /usr/share/doc/sos/
 COPY deployment/k8s/daemon/bridge.py deployment/k8s/daemon/launch.py /usr/local/lib/sos/
 ENV HOME=/data/home TMPDIR=/tmp PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 ENV PATH="${PATH}:${HOME}/.local/bin"

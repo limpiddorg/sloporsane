@@ -24,6 +24,7 @@
   import PermissionCard from './lib/PermissionCard.svelte';
   import AttachmentDialog from './lib/AttachmentDialog.svelte';
   import FileViewer from './lib/FileViewer.svelte';
+  import type { TurnPreview } from './lib/turnFiles';
   import RetryStatus from './lib/RetryStatus.svelte';
   import StatusBox from './lib/StatusBox.svelte';
   import WaitStatus from './lib/WaitStatus.svelte';
@@ -165,7 +166,7 @@
   let pace = $state(implementationDefaults().pace);
   let planWidth = $state<number | undefined>();
   let previewWidth = $state<number | undefined>();
-  let filePreview = $state.raw<{ path: string; trigger: HTMLElement; sessionId: string; workspace: string; fileKey: string }>();
+  let filePreview = $state.raw<TurnPreview & { sessionId: string; workspace: string; fileKey: string }>();
   let implementationSettings = $state(false);
   let settings = $state(false);
   let settingsSection = $state('general');
@@ -382,9 +383,12 @@
     desktop.close();
     if (!editable(document.activeElement)) void tick().then(() => desktopTrigger?.focus({ preventScroll: true }));
   }
-  function viewFile(path: string, trigger: HTMLElement) {
+  function viewFile(preview: TurnPreview) {
     desktop.close();
-    if (fileKey && live.session) filePreview = { path, trigger, sessionId: live.session.id, workspace, fileKey };
+    if (fileKey && live.session) filePreview = { ...preview, sessionId: live.session.id, workspace, fileKey };
+  }
+  function selectFile(index: number) {
+    if (filePreview?.files[index]) filePreview = { ...filePreview, index };
   }
   function closePreview() {
     const trigger = filePreview?.trigger;
@@ -1096,7 +1100,7 @@
     if (target.closest('.session-sidebar') && event.key === 'Enter') return;
     if (filePreview && event.key === 'Escape') { event.preventDefault(); closePreview(); return; }
     if (desktop.expanded && event.key === 'Escape') { event.preventDefault(); closeDesktop(); return; }
-    if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-preview]'))) return;
+    if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-preview], [data-open-screenshot]'))) return;
     if (child) {
       if (event.key === 'Escape') { event.preventDefault(); backToParent(); }
       else if (event.key === 'PageUp' || event.key === 'PageDown') {
@@ -1638,8 +1642,11 @@
         {#if desktop.expanded}
           <DesktopViewer id={desktopPanelId} frame={desktop.frame} compact={workspaceWidth <= 700} bind:width={previewWidth} onclose={closeDesktop} />
         {:else if filePreview}
-          {#key filePreview}
-            <FileViewer {connection} path={filePreview.path} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId} compact={workspaceWidth <= 700}
+          {#key filePreview.files}
+            {@const file = filePreview.files[filePreview.index]}
+            <FileViewer {connection} path={file.path} screenshot={file.screenshot} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
+              compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.screenshot)}
+              index={filePreview.index} count={filePreview.files.length} onNavigate={selectFile}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}
         {:else if implementing && tab === 'implement' && live.info.implementation_plan}

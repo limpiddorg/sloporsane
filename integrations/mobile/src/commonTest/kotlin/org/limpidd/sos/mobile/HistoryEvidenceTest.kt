@@ -44,7 +44,13 @@ class HistoryEvidenceTest {
         val pending = active.withShellEvents(listOf(results, more))
         assertEquals("job_1", pending.values.single().job)
         assertEquals(bash.label, pending.values.single().label)
-        val completion = textRecord("background_job_1", "system", "Never display this raw output")
+        val opaque = textRecord("background_job_1", "system", "Never display this raw output")
+        assertTrue(pending.withShellEvents(listOf(opaque)).isEmpty())
+        assertEquals("Background command finished", (project(listOf(opaque)).single() as MessageRow).text)
+        val completion = Record(opaque + ("background_result" to obj(
+            "callId" to "build", "toolName" to "bash", "arguments" to calls.items("content").first().obj("arguments"),
+            "metadata" to obj("background_result" to true, "exit" to 1, "timedOut" to false, "truncated" to false),
+            "isError" to false)))
         assertTrue(pending.withShellEvents(listOf(completion)).isEmpty())
         val projection = TimelineProjection()
         val start = listOf(user, calls)
@@ -287,6 +293,24 @@ class HistoryEvidenceTest {
         assertNull(timeout.exit)
         assertEquals("bash · Not run", toolTitle("bash", result(obj("cancelled" to true)), emptyRecord, emptyList()).prefix.text)
         assertEquals("read", toolTitle("read", obj("result" to obj("isError" to false)), emptyRecord, emptyList()).prefix.text)
+    }
+
+    @Test
+    fun outlineUsesTheSameReadTitleForLiveAndLazyRecordsWithoutSyntaxSpans() {
+        val args = obj("filePath" to "app.py", "outline" to true)
+        val text = "3-40  class App\n  16-21  def open(self)\nOutline truncated. Read source with offset=22."
+        val display = obj("type" to "file", "path" to "app.py", "outline" to true, "text" to text)
+        val full = obj("result" to obj("isError" to false, "metadata" to obj("display" to display)))
+        val brief = obj("activityIndex" to 0, "result" to obj("isError" to false))
+        for (item in listOf(full, brief)) {
+            val title = toolTitle("read", item, args, emptyList())
+            assertEquals("read · Outline · app.py", title.prefix.text + title.label)
+        }
+        val plain = codeLine(text, diff = false, plain = true)
+        assertEquals(text, plain.text)
+        assertEquals(0, plain.spanStyles.size)
+        val grep = toolTitle("grep", brief, obj("pattern" to "open", "structural" to "call"), emptyList())
+        assertEquals(" • open", grep.label)
     }
 
     @Test

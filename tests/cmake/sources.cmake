@@ -10,6 +10,9 @@ set(AGENT_RUNTIME_TEST_SOURCES
     agent_test.cpp
     openrouter_provider_test.cpp
     read_tool_test.cpp
+    outline_grammar_test.cpp
+    outline_read_test.cpp
+    grep_structural_test.cpp
     filesystem_tools_test.cpp
     diff_test.cpp
     common_tools_test.cpp

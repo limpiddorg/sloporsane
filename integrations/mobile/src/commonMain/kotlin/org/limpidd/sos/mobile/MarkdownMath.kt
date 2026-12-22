@@ -35,6 +35,7 @@ internal data class Formula(val range: IntRange, val latex: String, val display:
 private val mathStart = Regex("$LinkOrCode|\\\\.|\\$\\$?")
 
 internal fun formulas(text: String): List<Formula> = buildList {
+    if ('$' !in text && '\\' !in text) return@buildList
     var offset = 0
     while (offset < text.length) {
         val match = mathStart.find(text, offset) ?: break
@@ -72,33 +73,35 @@ private fun Formula.typeset(size: Float): MathItem? = runCatching {
     MathItem(line, line.width + 1, line.ascent + line.descent + 1, latex)
 }.getOrNull()
 
+internal fun markdownInline(text: String, offset: Int, math: List<Formula>, files: MutableList<WorkspaceLink>? = null,
+                            openFile: ((WorkspaceLink) -> Unit)? = null) =
+    if (math.isEmpty()) inlineText(text, offset, files, openFile) else buildAnnotatedString {
+        var start = 0
+        math.forEachIndexed { index, formula ->
+            append(inlineText(text.substring(start, formula.range.first), offset + start, files, openFile))
+            if (formula.display && length > 0 && text[formula.range.first - 1] != '\n') append('\n')
+            // A Compose placeholder cannot span paragraph boundaries.
+            appendInlineContent(index.toString(), text.substring(formula.range).replace('\n', ' '))
+            start = formula.range.last + 1
+            if (formula.display && start < text.length && text[start] != '\n') append('\n')
+        }
+        append(inlineText(text.substring(start), offset + start, files, openFile))
+    }
+
 @Composable
-internal fun MarkdownText(text: String, openFile: ((String) -> Unit)?, style: TextStyle = LocalTextStyle.current,
+internal fun MarkdownText(text: String, offset: Int, openFile: ((WorkspaceLink) -> Unit)?, style: TextStyle = LocalTextStyle.current,
                           color: Color = LocalContentColor.current) {
-    val math = remember(text) { if ('$' in text || '\\' in text) formulas(text) else emptyList() }
+    val math = remember(text) { formulas(text) }
+    // Keep the original source for selection, accessibility and failed parses.
+    val annotated = remember(text, offset, openFile) { markdownInline(text, offset, math, openFile = openFile) }
     if (math.isEmpty()) {
-        Text(remember(text, openFile) { inlineText(text, openFile) }, color = color, style = style)
+        Text(annotated, color = color, style = style)
         return
     }
     val density = LocalDensity.current
     val items = remember(math, density, style.fontSize) {
         val size = with(density) { style.fontSize.toPx() }
         math.map { it.typeset(size) }
-    }
-    // Keep the original source for selection, accessibility and failed parses.
-    val annotated = remember(text, math, openFile) {
-        buildAnnotatedString {
-            var start = 0
-            math.forEachIndexed { index, formula ->
-                append(inlineText(text.substring(start, formula.range.first), openFile))
-                if (formula.display && length > 0 && text[formula.range.first - 1] != '\n') append('\n')
-                // A Compose placeholder cannot span paragraph boundaries.
-                appendInlineContent(index.toString(), text.substring(formula.range).replace('\n', ' '))
-                start = formula.range.last + 1
-                if (formula.display && start < text.length && text[start] != '\n') append('\n')
-            }
-            append(inlineText(text.substring(start), openFile))
-        }
     }
     BoxWithConstraints {
         val content = remember(items, constraints.maxWidth, color, density) {

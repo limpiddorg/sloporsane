@@ -179,6 +179,10 @@ std::string summarizeBounded(std::string input, const std::string& instructions,
 
 std::uint64_t estimateMessage(const Message& message, bool replayPortable = false) {
     auto brief = message;
+    if (brief.backgroundResult) {
+        brief.backgroundResult.reset();
+        brief.elapsedMs.reset();
+    }
     if (brief.providerText) {
         brief.content = {TextContent{*brief.providerText}};
         brief.providerText.reset();
