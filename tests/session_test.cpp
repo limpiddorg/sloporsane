@@ -463,9 +463,14 @@ TEST_F(SessionTest, StopSubsessionOnlyTargetsDirectChildrenAndJoinsTheirDescenda
     ASSERT_EQ(leaf->entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
     const auto leafId = work.summary().at("items").at(1).at("id");
     const auto other = json::parse(start.execute({{"name", "Sibling"}, {"message", "Review"}}, context).output);
+    EXPECT_TRUE(work.liveAgent(leafId));
+    EXPECT_TRUE(work.liveAgent(other.at("id")));
+    EXPECT_NE(work.liveAgent(leafId), work.liveAgent(other.at("id")));
     EXPECT_THROW(stop.execute({{"id", leafId}}, context), std::invalid_argument);
     EXPECT_THROW(stop.execute({{"id", "sub_999"}}, context), std::logic_error);
     stop.execute({{"id", "sub_1"}}, context);
+    EXPECT_FALSE(work.liveAgent(leafId));
+    EXPECT_TRUE(work.liveAgent(other.at("id")));
     const auto summary = work.summary();
     EXPECT_EQ(summary.at("items").at(0).at("running"), false);
     EXPECT_EQ(summary.at("items").at(1).at("running"), false);

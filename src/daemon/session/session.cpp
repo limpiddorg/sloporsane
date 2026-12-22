@@ -909,6 +909,11 @@ nlohmann::json Session::subsessionSummary(const std::string& message, bool conti
     return journal->subsessionSummary(turn);
 }
 
+std::shared_ptr<Agent> Session::liveSubsession(const std::string& turn, const std::string& id) const {
+    if (!subsessions || subsessions->turn != turn) return {};
+    return subsessions->liveAgent(id);
+}
+
 std::vector<Message> Session::subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const {
     return journal->subsessionHistory(turn, id, offset);
 }

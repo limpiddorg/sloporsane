@@ -127,4 +127,5 @@ fi
 "$2" <&0 &
 controller=$!
 wait -n "$controller" "$session" "$xserver" || true
+rm -f "$XDG_RUNTIME_DIR/display"
 kill "$controller" "$session" "$xserver" 2>/dev/null || true

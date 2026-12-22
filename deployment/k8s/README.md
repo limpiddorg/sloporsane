@@ -204,8 +204,9 @@ to keep in the workspace before stopping. The desktop also closes at the end of
 the agent's turn or after 10 minutes without a desktop MCP call, even with the
 viewer open. The desktop retains the VM user's
 filesystem access, network and privileges; it is **not a sandbox**. Keep
-secrets off screen: captures go to the model and session history. Web users can
-open **View desktop** from the composer and take control. No VNC port or public
+secrets off screen: agent captures go to the model and session history. Web and
+mobile users can select **Desktop is open** in the conversation to watch without
+taking control. Live frames stay out of chat and history. No VNC port or public
 viewer URL is exposed. See [desktop MCP lifecycle](../../docs/mcp.md#agent-desktop).
 
 ## Release publishing

@@ -11,12 +11,13 @@
 // One binding per agent. A screen never outlives its owning turn.
 class Desktop : public std::enable_shared_from_this<Desktop> {
 public:
+    static bool supported();
     static std::shared_ptr<Desktop> available(asio::io_context& io,
         std::chrono::milliseconds idleTimeout = std::chrono::minutes(10));
     void endTurn();
     void appendTools(std::vector<std::unique_ptr<Tool>>& tools, core::CancellationCheck cancelled);
-    nlohmann::json view(const std::shared_ptr<void>& peer, const std::string& action,
-                        const std::string& tool = {}, const nlohmann::json& args = {});
+    std::string activeId(const std::filesystem::path& workspace);
+    nlohmann::json frame(const std::string& id);
 private:
     Desktop(asio::io_context& io, std::chrono::milliseconds idleTimeout) : io(io), idleTimeout(idleTimeout) {}
     class Lifecycle;

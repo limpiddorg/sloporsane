@@ -2671,6 +2671,113 @@ class MobileControllerTest {
     }
 
     @Test
+    fun desktopIsOnlyAvailableOnTheCurrentLivePageWithExplicitSupport() {
+        val info = obj("desktop_view" to true)
+        val state = MobileState(Endpoints(), connected = true, session = session("s1"), info = info)
+        assertNotNull(state.desktopTarget(null))
+        for (hidden in listOf(state.copy(info = emptyRecord), state.copy(info = obj("desktop_view" to "true")),
+            state.copy(session = emptyRecord), state.copy(connected = false), state.copy(restoring = true),
+            state.copy(page = bounds("older", newer = true)), state.copy(historyBusy = true),
+            state.copy(info = Record(info + obj("implementation_archive" to true))),
+            state.copy(session = obj("id" to "s1", "frozen" to true)))) assertNull(hidden.desktopTarget(null))
+    }
+
+    @Test
+    fun desktopPollsSequentiallyAndRejectsLateOrReplacedFrames() = runTest {
+        withController { controller, (wire) ->
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("s1"), listOf(textRecord("u", "user", "Request")),
+                info = obj("desktop_view" to true))
+            runCurrent()
+            wire.finishBtwList()
+            controller.editDraft("Keep this")
+            val viewer = DesktopViewer()
+            val target = assertNotNull(controller.state.value.desktopTarget(null))
+            val watch = controller.task { viewer.watch(controller, target) }
+            fun status(): Record = wire.take("desktop.view").also {
+                assertEquals("status", it.str("action"))
+                assertEquals("s1", it.str("sessionId"))
+                assertFalse("desktopId" in it || "anchor" in it || "groupId" in it)
+            }
+            fun active(request: Record, id: String = "desk") {
+                wire.reply(request, "desktop.view", "sessionId" to "s1", "active" to true, "desktopId" to id)
+                runCurrent()
+            }
+            runCurrent()
+            active(status())
+            assertTrue(viewer.active)
+            assertFalse(viewer.expanded)
+            advanceTimeBy(1500)
+            wire.assertNoRequest()
+            runCurrent()
+            active(status())
+            viewer.toggle()
+            runCurrent()
+            val frame = wire.take("desktop.view")
+            assertEquals("frame", frame.str("action"))
+            assertEquals("desk", frame.str("desktopId"))
+            advanceTimeBy(2_000)
+            viewer.toggle()
+            runCurrent()
+            wire.assertNoRequest()
+            active(frame, "stale")
+            active(status())
+            assertFalse(viewer.expanded)
+            viewer.toggle()
+            runCurrent()
+            active(wire.take("desktop.view"), "replacement")
+            assertFalse(viewer.active)
+            assertNull(viewer.frame)
+            advanceTimeBy(1501)
+            active(status(), "replacement")
+            assertTrue(viewer.active)
+            assertFalse(viewer.expanded)
+            controller.foreground(false)
+            advanceTimeBy(1600)
+            wire.assertNoRequest()
+            assertFalse(viewer.active)
+            assertEquals("Keep this", controller.state.value.draft.text)
+            assertEquals(1, controller.state.value.records.size)
+            watch.cancel()
+        }
+    }
+
+    @Test
+    fun desktopReaderRequiresBothEchoesAndDropsHistoryAfterFollowUp() = runTest {
+        withController { controller, (wire) ->
+            val summary = obj("turn" to "u", "items" to listOf(obj("id" to "child")))
+            val user = Record(textRecord("u", "user", "Request") + obj("subsessions" to summary))
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("s1"), listOf(user), info = obj("desktop_view" to true))
+            runCurrent()
+            wire.finishBtwList()
+            val target = assertNotNull(controller.state.value.desktopTarget("u" to "child"))
+            for (desktop in listOf(null, "screen")) {
+                val read = async { controller.desktopView(target, desktop) }
+                runCurrent()
+                val request = wire.take("desktop.view")
+                assertEquals("u", request.str("anchor"))
+                assertEquals("child", request.str("groupId"))
+                assertEquals(if (desktop == null) "status" else "frame", request.str("action"))
+                wire.reply(request, "desktop.view", "sessionId" to "s1", "anchor" to "u", "groupId" to "other",
+                    "desktopId" to "screen", "active" to true)
+                assertNull(read.await())
+            }
+            val pending = async { controller.desktopView(target, null) }
+            runCurrent()
+            val request = wire.take("desktop.view")
+            wire.emit("harness.message_arrived", "messages" to listOf(textRecord("next", "user", "Follow up")))
+            wire.reply(request, "desktop.view", "sessionId" to "s1", "anchor" to "u", "groupId" to "child",
+                "desktopId" to "screen", "active" to true)
+            assertNull(pending.await())
+            assertNull(controller.desktopView(target, null))
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun savedScreenshotLoadsTheRequestedPngWithoutAnActiveDesktop() = runTest {
         withController { controller, (wire) ->
             connectSession(controller, wire)

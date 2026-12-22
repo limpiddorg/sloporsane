@@ -53,6 +53,7 @@ public:
     void returnToDiscussion();
     bool agentReady() const;
     const Agent* discussionAgent() const { return state.discussionAgent.get(); }
+    std::shared_ptr<Agent> liveSubsession(const std::string& turn, const std::string& id) const;
     asio::awaitable<bool> prepareAgent(core::CancellationCheck cancelled);
     SessionHistoryService& history();
     nlohmann::json subsessionSummary(const std::string& message, bool continuation = false) const;

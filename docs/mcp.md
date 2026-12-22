@@ -137,6 +137,13 @@ already shared in the conversation remain available. A subsequent `start`, even
 in the same turn after expiry, creates a fresh desktop. Replaying history never
 starts one.
 
+While open, **Desktop is open** at the end of the web or mobile conversation
+opens a view-only display. This includes the cursor and does not require the
+agent to share a screenshot. Each requested frame uses a separate private
+connection to that agent's display. No spectator input reaches MCP and no live
+frames are added to the journal or sent to the model. The same applies in a
+live subsession's **Read** view, independently of its parent's desktop.
+
 Start accepts optional paired `width` and `height` (800–1920 by 600–1200,
 default 1440 × 900). `status` and screenshots report the actual root size;
 coordinates are zero-based pixels from the top left. `status` also includes the

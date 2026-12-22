@@ -1,11 +1,13 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import LiveConversation from './LiveConversation.svelte';
   import type { TurnPreview } from './turnFiles';
   import ReadingPane from './ReadingPane.svelte';
   import LoadingBuoy from './ui/LoadingBuoy.svelte';
   import type { DaemonConnection, Payload, RecordMessage } from './daemon';
 
-  let { connection, sessionId, turn, item, info, fileKey, onpreview, attention }: {
+  let { connection, sessionId, turn, item, info, fileKey, onpreview, attention, desktopRow }: {
+    desktopRow: Snippet;
     connection: DaemonConnection; sessionId: string; turn: string; item: Payload; info: Payload;
     fileKey?: string; onpreview?: (preview: TurnPreview) => void; attention: boolean;
   } = $props();
@@ -34,6 +36,7 @@
       info={{ model: info.execution_model || info.model, reasoning: info.execution_reasoning || info.reasoning }}
       child readonly groupAssistant bundleActivities generating={item.running} />
     {#if error}<p role="alert">{error}</p>{:else if loading && !records.length}<p>Loading…</p>{/if}
+    {@render desktopRow()}
   </ReadingPane>
   {#if attention}<p role="status">Return to the parent conversation to respond to a pending request.</p>{/if}
   {#if item.running}<div class="running" role="status" aria-label="Subsession running"><LoadingBuoy dialog /></div>{/if}
