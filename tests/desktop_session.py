@@ -14,7 +14,8 @@ import tempfile
 from threading import Thread
 import time
 
-from daemon_recovery_test import daemon, receive, send, wait_for_socket
+from daemon_recovery_test import daemon, free_port, receive, send, wait_for_socket
+from daemon_service_test import TOKEN, receive_message, send_message, upgrade
 
 
 def live_processes():
@@ -55,6 +56,38 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def spectate(port, session, desktop_id):
+    with socket.create_connection(('127.0.0.1', port), timeout=10) as client, client.makefile('rb') as stream:
+        assert upgrade(port, client, stream, TOKEN) == 101
+        assert receive_message(stream)['info']['desktop_view']
+
+        def request(action, expected='desktop.view', **fields):
+            send_message(client, dict(type='desktop.view', requestId='watch', sessionId=session, action=action, **fields))
+            reply = receive_message(stream)
+            assert reply['type'] == expected and reply['requestId'] == 'watch', reply['type']
+            return reply
+
+        request('status', 'request.failed')  # Knowing the id does not attach this peer.
+        send_message(client, dict(type='session.attach', requestId='join', sessionId=session))
+        while True:
+            reply = receive_message(stream)
+            assert reply['type'] != 'request.failed', reply.get('error')
+            assert desktop_id not in json.dumps(reply), reply['type']
+            if reply['type'] == 'session.attached':
+                break
+        assert request('status')['desktopId'] == desktop_id
+        assert not request('status', anchor='past', groupId='sub_1')['active']
+        assert not request('frame', desktopId='stale')['active']
+        for action in ('take', 'input', 'release', 'start', 'stop'):
+            request(action, 'request.failed')
+        request('frame', 'request.failed', desktopId=desktop_id, tool='key', arguments={'chord': 'Return'})
+        frame = request('frame', desktopId=desktop_id)
+        assert frame['sessionId'] == session and frame['desktopId'] == desktop_id and frame['active']
+        assert frame['data'].startswith('iVBOR') and 'control' not in frame
+        assert (frame['width'], frame['height']) == (1440, 900)
+        assert 'data' not in request('status')
+
+
 def run(root, stack):
     workspace = root / 'workspace'
     workspace.mkdir()
@@ -70,40 +103,57 @@ def run(root, stack):
     env = dict(os.environ, HOME=str(root), NO_PROXY='127.0.0.1', **{f'XDG_{key}_HOME': str(root / key.lower())
                for key in ('CONFIG', 'DATA', 'CACHE', 'STATE')})
     path = Path('daemon.sock')
-    process = stack.enter_context(daemon([path, 'sessions'], env))
+    tokens = root / 'data/sos/daemon-token-digests'
+    tokens.parent.mkdir(parents=True)
+    tokens.touch(mode=0o600)
+    tokens.write_text(hashlib.sha256(TOKEN.encode()).hexdigest() + '\n')
+    port = free_port()
+    process = stack.enter_context(daemon(['--remote-port', port, '--workspace', workspace, path, 'sessions'], env))
     wait_for_socket(path, process)
-    client = stack.enter_context(socket.socket(socket.AF_UNIX))
-    client.settimeout(20)
-    client.connect(path.name)
-    stream = stack.enter_context(client.makefile('rwb', buffering=0))
-    receive(stream, 'daemon.ready')
-    send(stream, 'integration.configure', workspace=str(workspace), mode='slop')
-    receive(stream, 'integration.configured')
-    send(stream, 'message.send', requestId='first', text='Inspect the desktop', mode='slop', workspace=str(workspace))
-    session = receive(stream, 'session.created')['session']['id']
 
-    def view(action='frame'):
-        send(stream, 'desktop.view', sessionId=session, action=action)
+    def begin():
+        client = stack.enter_context(socket.socket(socket.AF_UNIX))
+        client.settimeout(20)
+        client.connect(path.name)
+        stream = stack.enter_context(client.makefile('rwb', buffering=0))
+        assert receive(stream, 'daemon.ready')['info']['desktop_view']
+        send(stream, 'integration.configure', workspace=str(workspace), mode='slop')
+        receive(stream, 'integration.configured')
+        send(stream, 'message.send', requestId='first', text='Inspect the desktop', mode='slop', workspace=str(workspace))
+        return stream, receive(stream, 'session.created')['session']['id']
+
+    stream, session = begin()
+
+    def view(action='status', **fields):
+        send(stream, 'desktop.view', sessionId=session, action=action, **fields)
         return receive(stream, 'desktop.view')
 
     def check_closed():
         assert view()['active'] is False
         assert not any((root / 'cache/sos/desktops').iterdir())
 
-    def start():
+    def start(**geometry):
         tools = server.catalogues.get(timeout=20)
         assert 'desktop' in tools and not any(name.startswith('mcp_desktop_') for name in tools)
-        server.replies.put([('desktop', {'action': 'start'})])
+        server.replies.put([('desktop', {'action': 'start', **geometry})])
         permission = receive(stream, 'permission.requested')
+        assert not view()['active']
         send(stream, 'permission.reply', permissionId=permission['permissionId'], decision='yes')
         result = receive(stream, 'harness.message_arrived')['messages'][0]['content'][0]
         assert not result['isError'], result
         tools = server.catalogues.get(timeout=20)
-        frame = view()
-        assert frame['active'] and frame['control'] == 'agent' and frame['data'].startswith('iVBOR')
+        status = view()
+        assert status['active'] and 'data' not in status
+        frame = view('frame', desktopId=status['desktopId'])
+        assert frame['active'] and 'control' not in frame and frame['data'].startswith('iVBOR')
         return tools
 
     first = start()
+    desktop_id = view()['desktopId']
+    send(stream, 'desktop.view', sessionId='0' * 32, action='frame', desktopId=desktop_id)
+    assert json.loads(stream.readline())['type'] == 'request.failed'
+    for _ in range(2):  # Disconnect and reconnect while the agent still owns the screen.
+        spectate(port, session, desktop_id)
     record = next(name for name in first if name.startswith('mcp_desktop_record_'))
     server.replies.put([(record, {'action': 'start', 'format': 'mp4'}),
                         (record, {'action': 'stop', 'savePath': 'finished.mp4'}),
@@ -114,8 +164,7 @@ def run(root, stack):
         result = receive(stream, 'harness.message_arrived')['messages'][0]['content'][0]
         assert not result['isError'], result
     assert record in server.catalogues.get(timeout=20)
-    frame = view('take')
-    assert frame['control'] == 'mine' and frame['recording']
+    assert view('frame', desktopId=desktop_id)['active']
     group = next(group for parent, group, name in live_processes()
                  if parent == process.pid and name.startswith(b'dbus-run-session'[:15]))
     assert {b'Xtigervnc', b'xfce4-session', b'ffmpeg'} <= {name for _, pg, name in live_processes() if pg == group}
@@ -134,6 +183,7 @@ def run(root, stack):
     assert not list(workspace.glob('*.gif'))
 
     second = start()
+    assert not view('frame', desktopId=desktop_id)['active']
     assert record not in second
     shot = next(name for name in second if name.startswith('mcp_desktop_screenshot_'))
     server.replies.put([(shot, {})])
@@ -146,8 +196,6 @@ def run(root, stack):
     receive(stream, 'message.accepted')
     capture = next(name for name in start() if name.startswith('mcp_desktop_screenshot_'))
     assert capture != shot
-    assert view('take')['control'] == 'mine'
-    assert view('release')['control'] == 'agent'
     # This provider has no vision declaration. The next generation fails
     # image preflight after the complete screenshot batch has been journaled.
     server.replies.put([(capture, {}), (capture, {'share': True, 'savePath': '../invalid.png'}),
@@ -187,6 +235,28 @@ def run(root, stack):
     for sid, identifier in [(session, results[0]['images'][0]['id']), ('0' * 32, image_id)]:
         send(stream, 'desktop.image', sessionId=sid, id=identifier)
         assert json.loads(stream.readline())['type'] == 'request.failed'
+
+    # Hold both turns at a permission prompt so both desktops remain live.
+    screens = []
+    for width in (960, 1280):
+        stream, session = begin()
+        tools = start(width=width, height=720)
+        shot = next(name for name in tools if name.startswith('mcp_desktop_screenshot_'))
+        server.replies.put([(shot, {})])
+        receive(stream, 'permission.requested')
+        screens.append((stream, session, view()['desktopId'], width))
+    for index, (stream, session, screen, width) in enumerate(screens):
+        other = screens[1 - index]
+        send(stream, 'desktop.view', sessionId=other[1], action='frame', desktopId=other[2])
+        assert json.loads(stream.readline())['type'] == 'request.failed'
+        send(stream, 'desktop.view', sessionId=session, action='frame', desktopId=other[2])
+        assert not receive(stream, 'desktop.view')['active']
+        send(stream, 'desktop.view', sessionId=session, action='frame', desktopId=screen)
+        assert receive(stream, 'desktop.view')['width'] == width
+    for stream, session, _, _ in screens:
+        send(stream, 'execution.cancel')
+        receive(stream, 'execution.cancelled')
+    check_closed()
 
 
 if __name__ == '__main__':

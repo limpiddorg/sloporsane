@@ -173,6 +173,7 @@ private fun MobileContent(controller: MobileController) {
         var root by remember { mutableStateOf<LayoutCoordinates?>(null) }
         var focused by remember { mutableStateOf<LayoutCoordinates?>(null) }
         var modeButton by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        var desktopButton by remember { mutableStateOf<LayoutCoordinates?>(null) }
         ModalNavigationDrawer(
             modifier = Modifier.onGloballyPositioned { root = it }.onFocusedBoundsChanged { focused = it }
                 .pointerInput(focus) {
@@ -183,6 +184,7 @@ private fun MobileContent(controller: MobileController) {
                         val point = root?.localToRoot(down.position) ?: return@awaitEachGesture
                         if (point in field.boundsInRoot()) return@awaitEachGesture
                         if (drawer.isClosed && modeButton?.let { it.isAttached && point in it.boundsInRoot() } == true) return@awaitEachGesture
+                        if (drawer.isClosed && desktopButton?.let { it.isAttached && point in it.boundsInRoot() } == true) return@awaitEachGesture
                         while (true) {
                             val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
                             if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
@@ -255,8 +257,9 @@ private fun MobileContent(controller: MobileController) {
                                     DiscussionScreen(state, controller, ::invoke, onParent = { go(Screen.PARENT) }, onSide = { id -> sideId = id; go(Screen.BTW) },
                                         onPickSkills = { go(Screen.SKILLS) }, onConnect = ::openDaemon, onSessions = ::openDrawer, incomingSkill = insertSkill,
                                         consumeSkill = { insertSkill = "" }, locate = locate, consumeLocate = { locate = null },
-                                        animateWaves = !drawerVisible && !state.connecting && !state.restoring && state.connectionError.isEmpty(),
+                                        chatVisible = !drawerVisible && !state.connecting && !state.restoring && state.connectionError.isEmpty(),
                                         waveAtlas = waveAtlas, reading = reading,
+                                        desktopModifier = Modifier.onGloballyPositioned { desktopButton = it },
                                         onFlow = { go(Screen.FLOWS); initialFlow = it }, onOpenRun = { openSession(it.sessionId) },
                                         currentDraft = { draft }, currentRecords = { records }, onWorktrees = { go(Screen.WORKTREES) }, onFolders = { go(Screen.FOLDERS) },
                                         modeModifier = Modifier.onGloballyPositioned { modeButton = it })

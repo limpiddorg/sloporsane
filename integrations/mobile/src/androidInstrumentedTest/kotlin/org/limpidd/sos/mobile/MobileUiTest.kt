@@ -532,6 +532,57 @@ class MobileUiTest {
     }
 
     @Test
+    fun liveDesktopFollowsMessagesAndExitsFullScreenBackToThePreview() {
+        val wire = FixtureWire(obj("desktop_view" to true))
+        val controller = wire.controller
+        val png = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR4nGN4eSSLJMQwqmFQaAAAjQ4tAP4pe/sAAAAASUVORK5CYII="
+        try {
+            compose.runOnIdle {
+                controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+            }
+            compose.waitUntil(5_000) { controller.state.value.connected }
+            compose.runOnIdle {
+                controller.editDraft("Start")
+                controller.submit()
+                assertEquals("message.send", wire.request.kind)
+                wire.replies.trySend(obj("type" to "message.accepted", "requestId" to wire.request.str("requestId"),
+                    "session" to obj("id" to "s1")))
+                compose.activity.setContent {
+                    CompositionLocalProvider(LocalReducedMotion provides true) { MobileApp(controller) }
+                }
+            }
+            fun reply(action: String) = compose.runOnIdle {
+                assertEquals("desktop.view", wire.request.kind)
+                assertEquals(action, wire.request.str("action"))
+                wire.replies.trySend(obj("type" to "desktop.view", "requestId" to wire.request.str("requestId"),
+                    "sessionId" to "s1", "active" to true, "desktopId" to "desk", "width" to 16, "height" to 9, "data" to png))
+            }
+            reply("status")
+            val row = compose.onNodeWithText("Desktop is open")
+            row.assertIsDisplayed().assert(withStatus("Collapsed"))
+            compose.runOnIdle {
+                controller.editDraft("Keep this")
+                wire.replies.trySend(obj("type" to "harness.message_arrived", "messages" to listOf("First", "Second").map {
+                    obj("id" to it, "role" to "assistant", "content" to listOf(obj("type" to "text", "text" to it)))
+                }))
+            }
+            compose.onAllNodesWithText("Desktop is open").assertCountEquals(1)
+            assertTrue(row.getUnclippedBoundsInRoot().top >= compose.onNodeWithText("Second").getUnclippedBoundsInRoot().bottom)
+            row.performClick()
+            reply("frame")
+            compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Live desktop").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Full screen").performClick()
+            compose.onNodeWithContentDescription("Exit full screen").performClick()
+            compose.onNodeWithContentDescription("Live desktop").assertIsDisplayed()
+            row.performClick()
+            compose.onNodeWithContentDescription("Live desktop").assertDoesNotExist()
+            compose.runOnIdle { assertEquals("Keep this", controller.state.value.draft.text) }
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
+    }
+
+    @Test
     fun tappingSharedScreenshotOpensTheDownloadedPngWithoutAnotherRequest() {
         val pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII="
         val rows = project(listOf(obj("id" to "group", "role" to "activity", "count" to 1, "desktopImages" to listOf("first"))))

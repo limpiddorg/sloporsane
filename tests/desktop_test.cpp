@@ -115,6 +115,13 @@ TEST_F(DesktopTest, PrivateControlsExistOnlyWhileActive) {
     EXPECT_EQ(catalogue(second).size(), 1);
     catalogue(second).front()->execute({{"action", "start"}}, context);
     EXPECT_NE(control(catalogue(second), "screenshot").getDefinition().id, id);
+    const auto firstId = agent->activeId(home), secondId = second->activeId(home);
+    ASSERT_FALSE(firstId.empty());
+    ASSERT_FALSE(secondId.empty());
+    EXPECT_NE(firstId, secondId);
+    EXPECT_TRUE(agent->activeId(home / "other").empty());
+    EXPECT_FALSE(agent->frame(secondId).contains("data"));
+    EXPECT_FALSE(second->frame(firstId).contains("data"));
     std::set<std::string> displays;
     for (auto& dir : fs::directory_iterator(root)) {
         std::string display;
@@ -123,12 +130,16 @@ TEST_F(DesktopTest, PrivateControlsExistOnlyWhileActive) {
     }
     EXPECT_EQ(displays.size(), 2);
     power("stop");
+    EXPECT_TRUE(agent->activeId(home).empty());
+    EXPECT_TRUE(second->frame(secondId).contains("data"));
     EXPECT_EQ(catalogue(agent).size(), 1);
     EXPECT_THROW(screenshot.execute(Json::object(), context), std::runtime_error);
     EXPECT_EQ(control(catalogue(second), "screenshot").execute(Json::object(), context).images.size(), 1);
     second.reset();
     EXPECT_TRUE(fs::is_empty(root));
     power("start");
+    EXPECT_NE(agent->activeId(home), firstId);
+    EXPECT_FALSE(agent->frame(firstId).contains("data"));
     EXPECT_NE(control(catalogue(agent), "screenshot").getDefinition().id, id);
     EXPECT_THROW(screenshot.execute(Json::object(), context), std::runtime_error);
 }
@@ -136,18 +147,18 @@ TEST_F(DesktopTest, PrivateControlsExistOnlyWhileActive) {
 TEST_F(DesktopTest, OnlyAgentMcpUseRenewsIdleDeadline) {
     agent = Desktop::available(io, 1s);
     const auto root = PathResolution::cacheDirectory() / "desktops";
-    const auto viewer = std::make_shared<int>(0);
     power("start");
+    const auto id = agent->activeId(context.directory);
     const auto tools = catalogue(agent);
     const auto& status = control(tools, "status");
     io.run_for(600ms);
     status.execute(Json::object(), context);
     io.run_for(600ms); // Past the initial deadline, but not the renewed one.
-    ASSERT_TRUE(agent->view(viewer, "frame").at("active").get<bool>());
+    ASSERT_TRUE(agent->frame(id).at("active").get<bool>());
     power("start"); // Includes discovery and a private status probe, not agent MCP use.
     io.run_for(700ms);
     EXPECT_TRUE(fs::is_empty(root)); // Cleanup does not require the next viewer or tool call.
-    EXPECT_FALSE(agent->view(viewer, "frame").at("active").get<bool>());
+    EXPECT_FALSE(agent->frame(id).at("active").get<bool>());
     EXPECT_EQ(catalogue(agent).size(), 1);
     power("start");
     EXPECT_NE(control(catalogue(agent), "status").getDefinition().id, status.getDefinition().id);
@@ -165,7 +176,7 @@ TEST_F(DesktopTest, IdleTimeoutWaitsForAnInFlightCallAndStartsAgainOnReturn) {
                  std::runtime_error);
     EXPECT_GE(std::chrono::steady_clock::now() - started, 900ms);
     EXPECT_EQ(expiry.wait_for(150ms), std::future_status::timeout);
-    EXPECT_TRUE(agent->view(std::make_shared<int>(0), "frame").at("active").get<bool>());
+    EXPECT_TRUE(agent->frame(agent->activeId(context.directory)).at("active").get<bool>());
     expiry.get();
     EXPECT_TRUE(fs::is_empty(PathResolution::cacheDirectory() / "desktops"));
 }
@@ -271,39 +282,32 @@ TEST_F(DesktopTest, SharesOnlyValidatedExportsAndOpensPngAfterStop) {
     EXPECT_EQ(SessionJournal(home).readDesktopImage(image.id).data, image.data);
 }
 
-TEST_F(DesktopTest, TakeoverStopsBatchUntilExplicitHandback) {
+TEST_F(DesktopTest, SpectatingDoesNotInterruptAgentOrLeaveAnObserverRunning) {
     using namespace std::chrono_literals;
-    auto viewer = std::make_shared<int>(0), second = std::make_shared<int>(0);
-    EXPECT_FALSE(agent->view(viewer, "frame").at("active").get<bool>());
+    EXPECT_TRUE(agent->activeId(home).empty());
+    EXPECT_FALSE(agent->frame("missing").at("active").get<bool>());
     power("start");
+    const auto id = agent->activeId(home);
+    ASSERT_FALSE(id.empty());
     auto tools = catalogue(agent);
     Json actions = Json::array();
     for (int i = 0; i < 32; ++i) actions.push_back({{"move", {{"x", 100 + i}, {"y", 42}}}});
     auto batch = std::async(std::launch::async, [&] {
-        try { control(tools, "actions").execute({{"actions", actions}}, context); }
-        catch (const std::runtime_error& error) { return std::string(error.what()); }
-        return std::string();
+        control(tools, "actions").execute({{"actions", actions}}, context);
     });
     std::this_thread::sleep_for(400ms);
-    auto frame = agent->view(viewer, "frame");
-    EXPECT_TRUE(frame.contains("data"));
-    EXPECT_EQ(agent->view(viewer, "take").at("control"), "mine");
-    const auto interruption = Json::parse(batch.get());
-    EXPECT_GT(interruption.at("failedStep").get<int>(), 1);
-    EXPECT_EQ(agent->view(second, "frame").at("control"), "other");
-    EXPECT_THROW(agent->view(second, "take"), std::runtime_error);
-    EXPECT_THROW(control(tools, "key").execute({{"chord", "Return"}}, context), std::runtime_error);
-    EXPECT_THROW(power("stop"), std::runtime_error);
-    viewer.reset();
-    EXPECT_EQ(agent->view(second, "frame").at("control"), "paused");
-    agent->view(second, "take");
-    EXPECT_THROW(agent->view(second, "input", "record", {{"action", "start"}}), std::invalid_argument);
-    agent->view(second, "input", "move", {{"x", 50}, {"y", 80}});
-    EXPECT_EQ(agent->view(second, "release").at("control"), "agent");
+    auto frame = agent->frame(id);
+    ASSERT_TRUE(frame.contains("data"));
+    EXPECT_EQ(frame.at("desktopId"), id);
+    EXPECT_FALSE(frame.contains("control"));
+    EXPECT_NO_THROW(batch.get());
+    control(tools, "move").execute({{"x", 50}, {"y", 80}}, context);
     const auto state = Json::parse(control(tools, "status").execute(Json::object(), context).output);
     EXPECT_EQ(state.at("pointer"), Json({{"x", 50}, {"y", 80}}));
+    EXPECT_NE(agent->frame(id).at("data"), frame.at("data"));
     power("stop");
-    EXPECT_FALSE(agent->view(second, "frame").at("active").get<bool>());
+    EXPECT_FALSE(agent->frame(id).at("active").get<bool>());
+    EXPECT_TRUE(fs::is_empty(PathResolution::cacheDirectory() / "desktops"));
 }
 
 TEST_F(DesktopTest, WaitCanBeCancelledAndSessionCleanedUp) {

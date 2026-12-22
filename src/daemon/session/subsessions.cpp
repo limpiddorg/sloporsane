@@ -324,6 +324,13 @@ Json TurnSubsessions::summary() const {
     return snapshot(Clock::now());
 }
 
+std::shared_ptr<Agent> TurnSubsessions::liveAgent(const std::string& id) const {
+    std::lock_guard lock(tree->mutex);
+    const auto child = tree->children.find(id);
+    if (child == tree->children.end() || !child->second.timer.start) return {};
+    return child->second.agent.lock();
+}
+
 void TurnSubsessions::save(Clock::time_point now) const {
     Statement save(*tree->db, "INSERT OR REPLACE INTO subsession_turns(turn,summary) VALUES(?,?)");
     save.bind(1, turn); save.bind(2, snapshot(now, true).dump()); save.step();
@@ -479,7 +486,7 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
     auto selection = info;
     selection.mode = ExecutionMode::SLOP;
     selection.executionWorkspace = context.directory;
-    auto agent = factory(selection);
+    std::shared_ptr<Agent> agent = factory(selection);
     // The child runs without planning tools, but inherits its parent's editing scope.
     agent->setFileEditingAvailable(info.mode == ExecutionMode::SLOP);
     agent->setSessionId(info.id + "_" + id);
@@ -499,6 +506,7 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
     agent->append(Message{prefix + "_instructions", MessageRole::SYSTEM, {TextContent{prompts::executionModeAnnouncement(selection.mode)}}});
     lock.lock();
     auto& child = children[id];
+    child.agent = agent;
     tail = SessionHistoryIndex(*db).lastRecordId();
     child.id = id; child.name = name; child.owner = owner; child.answer.clear();
     child.report = SubsessionReport{context.directory};

@@ -56,7 +56,7 @@ public:
     std::optional<int> lastCodexRemaining;
     bool pingDue() const { return due; }
     std::weak_ptr<Integration> owner;
-    std::shared_ptr<void> desktopViewer;
+    bool readingDesktop = false;
     asio::awaitable<std::optional<nlohmann::json>> receive() { return channel->receive(); }
     asio::awaitable<void> send(nlohmann::json message) {
         // WebSocket writes already have a deadline. An unread Unix socket must

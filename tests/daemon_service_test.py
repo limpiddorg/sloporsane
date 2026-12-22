@@ -61,20 +61,29 @@ def upgrade(port, client, stream, token):
 
 
 def receive_frame(stream):
-    first, length = stream.read(2)
-    assert not length & 128, "server sent a masked frame"
-    if length == 126:
-        length = struct.unpack("!H", stream.read(2))[0]
-    elif length == 127:
-        length = struct.unpack("!Q", stream.read(8))[0]
-    return first & 15, stream.read(length)
+    # Beast fragments large replies, including desktop frames.
+    parts = []
+    while True:
+        first, length = stream.read(2)
+        assert not length & 128, "server sent a masked frame"
+        if not parts:
+            opcode = first & 15
+        else:
+            assert first & 15 == 0, "expected continuation"
+        if length == 126:
+            length = struct.unpack("!H", stream.read(2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", stream.read(8))[0]
+        parts.append(stream.read(length))
+        if first & 128:
+            return opcode, b''.join(parts)
 
 
 def send_message(client, message):
     data = json.dumps(message).encode()
     mask = os.urandom(4)
-    assert len(data) < 126
-    client.sendall(bytes((0x81, 0x80 | len(data))) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+    header = bytes((0x81, 0x80 | len(data))) if len(data) < 126 else struct.pack('!BBH', 0x81, 0xfe, len(data))
+    client.sendall(header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
 
 
 def receive_message(stream):

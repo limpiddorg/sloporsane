@@ -28,6 +28,7 @@ differences rather than letting the two implementations drift.
 | Conversation, outgoing messages and turn actions | `lib/LiveConversation.svelte`, `LiveApp.svelte` | `Timeline.kt`, `DiscussionScreen.kt`, `MobileController.kt` |
 | Agent flows, trigger navigation and per-agent results | `lib/flows/`, `lib/LiveConversation.svelte` | `FlowsScreen.kt`, `FlowEditor.kt`, `FlowRunDiscussion.kt`, `Timeline.kt` |
 | Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
+| Live, view-only desktop | `lib/DesktopViewer.svelte` | `DesktopView.kt`, `DiscussionScreen.kt`, `Subsessions.kt` |
 | Colors, typography and Markdown | `tokens.css`, `typography.css`, `components.css` | `MobileDesign.kt`, `Widgets.kt` |
 
 Use the same labels, colors, hierarchy and availability rules. Adapt the layout
@@ -169,6 +170,14 @@ The app uses the daemon's file paths and diffs, not the model's edit commands.
 Ordinary reads keep their compact row. Expand a ranged read to see each saved
 section with its original line numbers. Search results show file paths without
 the version tags used by the model.
+
+On a daemon advertising `desktop_view`, tap **Desktop is open** at the end of
+the live chat to watch that agent’s screen and cursor. In a subsession’s **Read**
+view, only that child’s desktop is available. The preview starts collapsed.
+Choose **Full screen** to pinch to zoom and pan locally, including in landscape.
+Exit full screen to return to the inline preview. Collapse the row to stop
+receiving images. Neither action affects the desktop or the agent. Live frames
+are never saved in history. Shared screenshots remain separate.
 
 To check parity, open the same Discussion on both clients. Compare an outgoing
 message, a completed command with a nonzero exit, and a long workspace path.

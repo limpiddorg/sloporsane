@@ -1,4 +1,5 @@
 #include "integration.hpp"
+#include "../desktop/desktop.hpp"
 #include "../flows/flow_store.hpp"
 #include "../transport/await_future.hpp"
 #include "../session/history_chunks.hpp"
@@ -128,6 +129,8 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["permission_confidence"] = providers ? providers->permissionConfidence() : 80;
     result["permission_check_version"] = 1;
     result["session_watch"] = true;
+    static const bool desktopView = Desktop::supported();
+    if (desktopView) result["desktop_view"] = true;
     result["agent_flows"] = true;
     result["flow_model_selection"] = true;
     result["flow_triggers"] = true;
@@ -231,7 +234,6 @@ void Integration::cancelClientOperations() {
 }
 
 void Integration::releasePeer(const std::shared_ptr<IntegrationPeer>& source) {
-    source->desktopViewer.reset();
     std::erase(peers, source);
     if (peer == source) peer.reset();
     if (providerAuthOwner.lock() == source) {
@@ -1846,6 +1848,10 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
         if (auto client = response->source.lock()) co_await sendTo(client, std::move(response->reply));
         co_return nullptr;
     }
+    if (auto* frame = std::get_if<DesktopFrame>(&event)) {
+        co_await sendDesktopFrame(*frame);
+        co_return nullptr;
+    }
     if (const auto* change = std::get_if<WorkspaceChanged>(&event)) {
         for (const auto clients = peers; const auto& client : clients)
             co_await sendTo(client, {{"type", change->reset ? "session.reset" : "session.updated"}, {"workspace", currentWorkspace().string()}});
@@ -2000,7 +2006,7 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
 
 asio::awaitable<void> Integration::sendTo(std::shared_ptr<IntegrationPeer> destination, nlohmann::json reply) {
     if (destination->owner.lock().get() != this) co_return;
-    if (reply["type"] != "sessions.changed" && reply["type"] != "message.watched")
+    if (reply["type"] != "sessions.changed" && reply["type"] != "message.watched" && reply["type"] != "desktop.view")
         reply["info"] = runtimeInfo(destination, reply.value("type", ""));
     if (reply["type"] == "flow.state" && reply.dump().size() >= HistoryChunks::MAX_FRAME_BYTES) {
         // Never turn an accepted submission into a rejection just because its history grew.

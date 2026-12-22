@@ -170,7 +170,7 @@ private fun SubsessionRows(group: SubsessionGroup, items: List<Record>, depth: I
 @Composable
 internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<String, SubsessionGroup>, state: MobileState,
                               controller: MobileController, session: String, onSessions: () -> Unit,
-                              workspaceFiles: Boolean = false, back: () -> Unit) {
+                              workspaceFiles: Boolean = false, desktop: DesktopViewer? = null, back: () -> Unit) {
     val (turn, id) = selection
     val group = groups.values.firstOrNull { group ->
         group.summary.str("turn") == turn && group.summary.items("items").any { it.str("id") == id }
@@ -192,13 +192,12 @@ internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<Strin
         snapshotFlow { revision }.collect {
             load.run {
                 records = records + controller.subsession(session, turn, id, records.size)
-                val rows = projection.update(records)
-                if (!list.canScrollForward) list.requestScrollToItem(rows.size + 1)
-                rows
+                projection.update(records)
             }
         }
     }
     val rows = load.value.orEmpty()
+    FollowLatest(list, true, rows.lastOrNull()?.key, rows.size + 2 + (desktop?.rowCount ?: 0))
     val background = MaterialTheme.colorScheme.background
     val fade = remember(background) { Brush.verticalGradient(0f to background, .7f to background, 1f to background.copy(alpha = 0f)) }
     val markdown = remember(selection) { MarkdownCache() }
@@ -225,6 +224,8 @@ internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<Strin
                     ActivityRow("pending:activity", mode = rows.lastOrNull()?.mode.orEmpty()), state, controller,
                     mutable = false, active = true, turnStart = started)
             }
+            if (desktop != null) desktopRows(desktop, rows.lastOrNull()?.mode.orEmpty())
+            item(key = "history-end") { Spacer(Modifier.height(0.dp)) }
         }
         Column(Modifier.widthIn(max = 832.dp).fillMaxWidth().height(headerHeight).background(fade).padding(top = 4.dp)) {
             Row(Modifier.padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {

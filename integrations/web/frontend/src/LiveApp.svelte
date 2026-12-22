@@ -3,6 +3,8 @@
   import Button from './lib/Button.svelte';
   import WorkspaceWaves from './lib/WorkspaceWaves.svelte';
   import DesktopViewer from './lib/DesktopViewer.svelte';
+  import Spyglass from './lib/Spyglass.svelte';
+  import { watchDesktop } from './lib/desktop.svelte';
   import ModelPicker from './lib/ModelPicker.svelte';
   import ModelLabel from './lib/ModelLabel.svelte';
   import WorktreeDialog from './lib/WorktreeDialog.svelte';
@@ -366,7 +368,24 @@
     return () => { active = false; };
   });
   const fileKey = $derived(live.connected && !live.restoring && !live.navigating && live.session && !implementing && !archived ? live.fileKey : undefined);
+  const desktopPanelId = 'agent-desktop';
+  let desktopTrigger = $state<HTMLButtonElement>();
+  let visible = $state(!document.hidden);
+  // A historical Read is capped at its parent turn, even if the child has since been reused.
+  const latestTurn = $derived(live.messages.filter(record => record.role === 'user' && !record.id.startsWith('steer_')).at(-1)?.id
+    ?? live.messages[0]?.subsessions?.turn);
+  const desktopSession = $derived(visible && live.connected && !live.restoring && !live.recovery && !live.navigating &&
+    !switchingSession && flowId === null && !implementing && !archived && !page.hasNewer && live.info.desktop_view === true &&
+    (!reading || (child && reading.turn === latestTurn)) ? discussionId : '');
+  const desktop = watchDesktop(connection, () => desktopSession ? {
+    sessionId: desktopSession, ...(reading && { anchor: reading.turn, groupId: reading.id }),
+  } : undefined);
+  function closeDesktop() {
+    desktop.close();
+    if (!editable(document.activeElement)) void tick().then(() => desktopTrigger?.focus({ preventScroll: true }));
+  }
   function viewFile(preview: TurnPreview) {
+    desktop.close();
     if (fileKey && live.session) filePreview = { ...preview, sessionId: live.session.id, workspace, fileKey };
   }
   function selectFile(index: number) {
@@ -401,7 +420,7 @@
     (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question && !waiting.length);
   let canSend = $derived(ready && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
-    filePreview && !suggestionsOpen ? [['Esc', 'Close preview']] :
+    (filePreview || desktop.expanded) && !suggestionsOpen ? [['Esc', 'Close preview']] :
     child ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Back']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
@@ -549,7 +568,6 @@
     else if (next.recovery === 'released' || switchingSession || id !== joinedSession) joinedSession = null;
     // The bridge can finish a switch while disconnected, without navigate() completing here.
     if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
-    if (feature === 'desktop' && (id !== live.session?.id || next.info.implementation_archive)) feature = '';
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
         id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
     // A refused attachment can still be retried here, but must not trap a reload.
@@ -578,7 +596,10 @@
       Object.values(reviewDrafts).some(Boolean) || Object.values(btwDrafts).some(Boolean);
   }
   function start() { error = ''; connection.connect(identity, remoteDaemon, updateBlocked ? '' : savedSession); }
-  function foreground() { if (!document.hidden && !switchingDaemon && !daemonConnecting) connection.foreground(); }
+  function foreground() {
+    visible = !document.hidden;
+    if (visible && !switchingDaemon && !daemonConnecting) connection.foreground();
+  }
   function retryConnection() {
     if (managedView && live.recovery === 'expired') { location.assign('/webapp/'); return; }
     if (live.connected && live.sessionLost) { error = ''; connection.resumeSession(); }
@@ -1079,6 +1100,7 @@
     }
     if (target.closest('.session-sidebar') && event.key === 'Enter') return;
     if (filePreview && event.key === 'Escape') { event.preventDefault(); closePreview(); return; }
+    if (desktop.expanded && event.key === 'Escape') { event.preventDefault(); closeDesktop(); return; }
     if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-preview], [data-open-screenshot]'))) return;
     if (child) {
       if (event.key === 'Escape') { event.preventDefault(); backToParent(); }
@@ -1208,10 +1230,6 @@
     </form>
   </ConnectionDialog>
   {#if feature === 'mcps'}<McpsDialog {connection} initialAuth={live.mcpAuth} onclose={() => feature = ''} />
-  {:else if feature === 'desktop' && live.session}
-    <DesktopViewer {connection} sessionId={live.session.id} allowInput={!implementing && mode === 'slop'}
-      connected={live.connected && !live.restoring && !live.recovery && !live.navigating}
-      onclose={() => feature = ''} />
   {:else if feature === 'model' || feature === 'context'}<ModelsDialog {connection} info={live.info} editContext={feature === 'context'} onclose={() => feature = ''} />
   {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
@@ -1472,7 +1490,7 @@
       {:else}
         {#if reading && child}
           {#key reading}
-            <SubsessionReader {connection} sessionId={discussionId} turn={reading.turn} item={child} info={live.info}
+            <SubsessionReader {connection} sessionId={discussionId} turn={reading.turn} item={child} info={live.info} {desktopRow}
               fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined} attention={!!live.permission || !!live.question} />
           {/key}
         {/if}
@@ -1498,7 +1516,8 @@
                readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
                 turnActions={!run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
                 retract={!implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
-                onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
+                 onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
+             {#if !child}{@render desktopRow()}{/if}
           </ReadingPane>{/if}
           {#if Object.keys(live.threads).length && !frozenDiscussion}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
           {#snippet jobModel()}
@@ -1595,7 +1614,6 @@
                   <IconMenu class="attach-control" label="Add to conversation" side="top" disabled={!ready} items={[
                     { label: 'Add files', disabled: readingFiles, onselect: () => fileInput?.click() },
                     { label: 'MCP servers', onselect: () => feature = 'mcps' },
-                    { label: 'View desktop', disabled: !live.session, onselect: () => feature = 'desktop' },
                   ]}><Icon name="plus" size="lg" /></IconMenu>
                   <ModePicker mode={implementing ? 'sane' : mode} disabled={!ready || live.running || implementing} selecting={!!modeChange} onselect={changeMode} />
                   </div>
@@ -1635,7 +1653,9 @@
             </div>
           {:else}{@render status()}<p class="secondary">{archived ? 'Historical implementation · read-only.' : 'Finish implementation before sending a Discussion message.'}</p>{/if}
         </div>
-        {#if filePreview}
+        {#if desktop.expanded}
+          <DesktopViewer id={desktopPanelId} frame={desktop.frame} compact={workspaceWidth <= 700} bind:width={previewWidth} onclose={closeDesktop} />
+        {:else if filePreview}
           {#key filePreview.files}
             {@const file = filePreview.files[filePreview.index]}
             <FileViewer {connection} path={file.path} screenshot={file.screenshot} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
@@ -1656,6 +1676,18 @@
     {/if}
   </div>
 </main>
+{#snippet desktopRow()}
+  {#if desktop.available}
+    <div class="live-desktop">
+      <button bind:this={desktopTrigger} type="button" class="ds-disclosure-toggle" aria-expanded={desktop.expanded}
+        aria-controls={desktop.expanded ? desktopPanelId : undefined}
+        onclick={() => { filePreview = undefined; if (desktop.expanded) desktop.close(); else desktop.open(); }}>
+        <Spyglass /><span class="disclosure-title">Desktop is open</span>
+        <span class="disclosure-chevron" class:expanded={desktop.expanded}><Icon name="chevronRight" size="sm" /></span>
+      </button>
+    </div>
+  {/if}
+{/snippet}
 {#snippet recoveryPill()}
   {#if inlineRecovery && (showBuoy || recoveryFailed)}
     <div class="recovery-pill" role="status" transition:appear={{ kind: 'status' }}>
