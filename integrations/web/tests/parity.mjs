@@ -17,6 +17,27 @@ const { statistics, aggregateModelCalls } = await load('statistics');
 const { activityRows, activityEntries, visibleActivity, activityKinds, toolStatus, permissionSegments,
   changeFiles, changePath, projectedEdit } = await load('activity');
 const { RecapIdle } = await load('recap-idle');
+const { subsessionDrawers, subsessionItem } = await load('subsessionDrawers');
+
+test('principal and subsession flows can reuse a node ID without sharing a job or adding a child row', () => {
+  const child = { id: 'sub_1', name: 'Documentation', running: true };
+  const primary = { id: 'job_1', name: 'Review', running: true };
+  const nested = { ...primary, id: 'job_2', parentId: child.id };
+  const flow = (id, job) => ({ id, after: 'a', running: true, nodes: [{ id: 'review', dependsOn: [], job }] });
+  const summary = { turn: 'u', items: [child], drawers: [{ after: 'a', ids: [child.id], running: true }],
+    flows: [flow('once_1', primary), flow('once_2', nested)] };
+  const activity = { record: { id: 'a', role: 'activity', subsessions: summary }, activity: true, sources: [] };
+  const tail = { record: { id: 'b', role: 'assistant' }, message: true };
+  for (const live of [true, false]) {
+    const { drawers, flows } = subsessionDrawers([activity, tail], live);
+    const anchor = live ? tail : activity;
+    assert.deepEqual(drawers.get(anchor).items, [{ ...child, children: [] }]);
+    assert.deepEqual(flows.get(anchor).map(({ turn, flow }) => [turn, flow.id, flow.nodes[0].job.id]),
+      [['u', 'once_1', 'job_1'], ['u', 'once_2', 'job_2']]);
+  }
+  assert.equal(subsessionItem(summary, 'job_2'), nested);
+  assert.equal(subsessionItem(summary, 'sub_1'), child);
+});
 
 test('recap requires five continuous idle minutes and never retries a consumed period', () => {
   const idle = new RecapIdle();

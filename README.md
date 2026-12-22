@@ -81,6 +81,11 @@ SOS has two modes:
   </tr>
 </table>
 
+In Sane or Slop Discussion, agents can delegate independent work to subsessions or use a
+[one-off flow](docs/product-contracts.md#one-off-flows) for tasks with dependencies.
+By default only the main agent can delegate. Raising the subsession depth lets
+subsessions coordinate their own flows, still read-only in Sane Discussion.
+
 ## Exploring source
 
 Agents can request `read` with `outline: true` to see signatures and original

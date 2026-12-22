@@ -76,7 +76,7 @@ export interface DiscussionNode {
   dependsOn: string[];
   status: 'waiting' | 'running' | 'blocked' | 'success' | 'error' | 'cancelled';
   preview: string;
-  job?: { id: string; name: string; running: boolean; duration_ms: number; messages: number; revision: number };
+  job?: { id: string; parentId?: string; name: string; running: boolean; duration_ms: number; messages: number; revision: number };
 }
 
 export interface DiscussionFlow {

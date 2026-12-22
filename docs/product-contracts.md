@@ -131,19 +131,27 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 
 ## One-off flows
 
-- Only a principal Discussion agent with delegation enabled may start a temporary
-  graph. Respect the user's limits. Small tasks belong to the principal and
-  independent work to subsessions. Use dependencies only when they earn their
-  coordination cost, for example an independent review of finished code or a
-  contract feeding two implementations that must converge. Never replace an
-  explicitly requested permanent flow with a one-off.
-- Run at most one job per node, only after all dependencies succeed. Jobs share
-  the turn's delegate limit, permission policy, workspace and read-only Sane
-  restrictions. No recursive delegation. A blocked job reports to the principal,
-  not the user. An explicit answer continues the same history; unaffected work
-  can progress. Errors and cancellations are not blockers. The principal verifies
-  the outcome and answers normally. Ending the turn stops outstanding work.
-- In all three chats, show a collapsed `Flow • CSV export • 2/5 jobs • 1m 24s`
+- In regular Sane or Slop Discussion, the principal and any subsession still
+  allowed to delegate may start a temporary graph. Apply the same enablement
+  and depth settings as for subsessions. Exclude BTW, Implement, permanent flow
+  runs and their descendants. Do not extend access to permanent flow tools.
+- Respect the user's limits. Handle small tasks directly and independent work
+  with subsessions. Use dependencies only when they earn their coordination
+  cost, for example an independent review of finished code or a contract feeding
+  two implementations that must converge. Never replace an explicitly requested
+  permanent flow with a one-off.
+- Run at most one job per node, only after all dependencies succeed. Jobs count
+  against the caller's eight direct delegates, share its workspace and permission
+  limits (read-only in Sane), and cannot delegate.
+- Only the caller controls its graphs and inspects their jobs through tools.
+  Deliver blockers and final reports automatically to that caller, not to an
+  ancestor, sibling or the user. An explicit answer continues the same job
+  history; unaffected work can progress. Errors and cancellations are not
+  blockers. The caller verifies the outcome and answers normally.
+- Ending or stopping a caller stops unfinished graphs and jobs throughout its
+  branch, including paused work, without cancelling sibling branches.
+- In all three chats, show each graph in the Discussion turn, regardless of
+  caller, as a collapsed `Flow • CSV export • 2/5 jobs • 1m 24s`
   peer of Activity and Subsessions, with the usual live indicator, `Paused at Mobile`
   when blocked, and explicit error or cancellation states. Follow the turn tail
   while unfinished, then freeze the position and duration before verification.

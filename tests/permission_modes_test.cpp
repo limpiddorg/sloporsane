@@ -241,6 +241,14 @@ TEST(ImplementationPhasePromptTest, ExecutionAndReviewAnnounceDifferentAuthority
     EXPECT_NE(review.find("Do not modify files"), std::string::npos);
 }
 
+TEST(DiscussionPromptTest, OneOffFlowResponsibilityStaysWithTheCaller) {
+    const std::string discussion = prompts::DISCUSSION_SYSTEM_PROMPT;
+    EXPECT_TRUE(discussion.contains("`run_flow` in a Discussion subsession"));
+    EXPECT_TRUE(discussion.contains("One-off jobs cannot delegate"));
+    EXPECT_TRUE(discussion.contains("Only you control the one-off flows you start"));
+    EXPECT_TRUE(discussion.contains("You automatically receive blockers and final results"));
+}
+
 TEST(ImplementationPhasePromptTest, GeneratedUiContentUsesEnglishRegardlessOfUserLanguage) {
     const std::string discussion = prompts::DISCUSSION_SYSTEM_PROMPT;
     EXPECT_NE(discussion.find("Write generated UI content in English"), std::string::npos);
