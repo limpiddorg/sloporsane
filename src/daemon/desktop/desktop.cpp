@@ -2,8 +2,12 @@
 #include "../mcp/fingerprint.hpp"
 #include "../mcp/stdio_transport.hpp"
 #include "../mcp/tool_adapter.hpp"
+#include "../transport/await_future.hpp"
 #include <agent-runtime/common/path_resolution.hpp>
 #include <agent-runtime/tools/fs/common.hpp>
+#include <asio/co_spawn.hpp>
+#include <asio/detached.hpp>
+#include <asio/steady_timer.hpp>
 #include <atomic>
 #include <cstdlib>
 #include <fstream>
@@ -32,24 +36,29 @@ const Json& checked(const Json& response) {
 }
 }
 
-std::shared_ptr<Desktop> Desktop::available() {
+std::shared_ptr<Desktop> Desktop::available(asio::io_context& io, std::chrono::milliseconds idleTimeout) {
 #ifdef SOS_DESKTOP_ENABLED
     const auto controller = PathResolution::desktopController();
     if (controller.empty() || access(controller.c_str(), X_OK) || access(launcher().c_str(), R_OK)) return {};
     for (const auto* command : {"/usr/bin/Xtigervnc", "/usr/bin/xauth", "/usr/bin/mcookie", "/usr/bin/dbus-run-session",
                                 "/usr/bin/dbus-update-activation-environment", "/usr/bin/xfce4-session", "/usr/bin/xfce4-terminal"})
         if (access(command, X_OK)) return {};
-    return std::make_shared<Desktop>();
+    return std::shared_ptr<Desktop>(new Desktop(io, idleTimeout));
 #else
     return {};
 #endif
 }
 
 struct Desktop::Screen {
+    explicit Screen(asio::io_context& io) : idle(io) {}
+    ~Screen() { shutdown(); }
+
     fs::path runtime, workspace;
     std::unique_ptr<mcp::Client> client, observer;
     std::mutex input, viewing;
-    std::atomic_bool paused = false, closed = false, recording = false;
+    asio::steady_timer idle;
+    std::atomic_bool paused = false, recording = false;
+    bool closed = false; // Read with input or viewing held; write with both.
     std::weak_ptr<void> owner;
     Json click;
     Clock::time_point clickUntil{};
@@ -69,12 +78,16 @@ struct Desktop::Screen {
         });
     }
 
-    ~Screen() {
+    void shutdown() {
+        if (closed) return;
+        closed = true;
         observer.reset();
         client.reset(); // Stop the whole stdio process group before removing its X authority.
         std::error_code ignored;
         if (!runtime.empty()) fs::remove_all(runtime, ignored);
     }
+
+    bool expired() const { return idle.expiry() <= Clock::now(); } // Requires input.
 
     // Called with input held. Never retry even if the transport dies after injection.
     Json send(const std::string& tool, const Json& args, core::CancellationCheck cancelled) {
@@ -90,10 +103,12 @@ struct Desktop::Screen {
         return response;
     }
 
-    Json agentCall(const std::string& tool, const Json& args, core::CancellationCheck cancelled) {
-        std::lock_guard lock(input);
+    void requireAgent() const {
         if (closed) throw std::runtime_error("This desktop is no longer active");
         if (paused) throw std::runtime_error("Desktop paused by the user. Wait for explicit handback; do not retry inputs.");
+    }
+
+    Json agentCall(const std::string& tool, const Json& args, core::CancellationCheck cancelled) {
         if (tool != "actions" && tool != "wait" && !args.value("waitForStableScreen", false))
             return send(tool, args, cancelled);
         // Drain this response before propagating cancellation. Closing the MCP
@@ -150,9 +165,41 @@ std::shared_ptr<Desktop::Screen> Desktop::currentScreen() {
     return screen;
 }
 
-void Desktop::setScreen(std::shared_ptr<Screen> next) {
-    std::lock_guard lock(screenMutex);
-    screen.swap(next); // Release the previous screen after unlocking.
+void Desktop::close(const std::shared_ptr<Screen>& active, CloseReason reason) {
+    if (!active) return;
+    // Drain both channels before releasing the processes, even if a pending
+    // request still holds a screen reference.
+    std::scoped_lock channels(active->viewing, active->input);
+    if (active->closed || (reason == CloseReason::IDLE && !active->expired())) return;
+    if (reason == CloseReason::STOP && active->paused) throw std::runtime_error("Desktop paused by the user");
+    {
+        std::lock_guard lock(screenMutex);
+        if (screen != active) return;
+        screen.reset();
+    }
+    active->shutdown();
+}
+
+void Desktop::endTurn() {
+    close(currentScreen(), CloseReason::TURN_END);
+}
+
+// Re-arm under input, after an actual MCP call. A timeout already queued on
+// the daemon loop must also acquire input and recheck the renewed deadline.
+void Desktop::armIdle(const std::shared_ptr<Screen>& active) {
+    active->idle.expires_after(idleTimeout);
+    active->idle.async_wait([owner = weak_from_this(), target = std::weak_ptr(active)](const asio::error_code& error) {
+        if (error) return;
+        auto desktop = owner.lock();
+        if (!desktop) return;
+        // Draining input and reaping the process group must not block the daemon loop.
+        asio::co_spawn(desktop->io, [desktop, target]() -> asio::awaitable<void> {
+            auto job = std::async(std::launch::async, [desktop, target] {
+                desktop->close(target.lock(), CloseReason::IDLE);
+            });
+            co_await awaitFuture(job);
+        }, asio::detached);
+    });
 }
 
 Json Desktop::view(const std::shared_ptr<void>& peer, const std::string& action, const std::string& tool, const Json& args) {
@@ -196,7 +243,9 @@ public:
         return {"desktop", "Start or stop your own temporary Linux desktop for GUI tests. Default 1440x900. Start only when needed. "
             "After start use the desktop MCP tools in the next response. Inspect a screenshot before typing. "
             "Only share:true makes a screenshot visible in chat. The desktop shares your files and privileges. Never enter secrets. "
-            "Stop closes apps and discards the desktop profile and unfinished recordings.",
+            "Stop closes apps and discards the desktop profile and unfinished recordings. "
+            "The desktop is temporary. It automatically closes when your current turn ends or after 10 minutes of desktop tool inactivity. "
+            "Save any needed files, screenshots and recordings before finishing your turn. Never assume desktop state persists across turns.",
             {{"type", "object"}, {"properties", {{"action", {{"type", "string"}, {"enum", {"start", "stop"}}}},
               {"width", {{"type", "integer"}, {"minimum", 800}, {"maximum", 1920}}},
               {"height", {{"type", "integer"}, {"minimum", 600}, {"maximum", 1200}}}}},
@@ -215,27 +264,35 @@ public:
         const auto geometry = std::to_string(args.value("width", 1440)) + "x" + std::to_string(args.value("height", 900));
         context.ask({"desktop", {action}, {}});
         if (context.checkCancelled) context.checkCancelled();
-        auto active = owner->currentScreen();
         if (action == "stop") {
-            if (active) {
-                std::lock_guard guard(active->viewing);
-                if (active->paused) throw std::runtime_error("Desktop paused by the user");
-                active->closed = true;
-                owner->setScreen(nullptr);
-            }
+            owner->close(owner->currentScreen(), CloseReason::STOP);
             return {"Desktop", "Desktop stopped. Its MCP controls are disconnected."};
         }
-        if (!active) {
-            active = std::make_shared<Screen>();
-            fs_tools::mutate(context, {}, [&] { active->start(context, geometry); });
-        }
-        const auto status = checked(active->agentCall("status", Json::object(), {}));
+        const auto status = start(context, geometry);
         const auto actual = status.at("width").dump() + "x" + status.at("height").dump();
-        owner->setScreen(active);
         return {"Desktop", "Desktop running at " + actual + (custom && geometry != actual ? "; requested mode not applied. Stop and start to change size." : ".") +
             " The terminal starts in the launch workspace. Use the desktop MCP screenshot next.", status};
     }
 private:
+    Json start(const ToolContext& context, const std::string& geometry) const {
+        if (auto active = owner->currentScreen()) {
+            std::unique_lock input(active->input);
+            if (!active->closed && !active->expired()) {
+                active->requireAgent();
+                return checked(active->send("status", Json::object(), {}));
+            }
+            input.unlock();
+            owner->close(active, CloseReason::IDLE);
+        }
+        auto active = std::make_shared<Screen>(owner->io);
+        fs_tools::mutate(context, {}, [&] { active->start(context, geometry); });
+        std::lock_guard input(active->input);
+        auto status = checked(active->send("status", Json::object(), {}));
+        owner->armIdle(active);
+        std::lock_guard guard(owner->screenMutex);
+        owner->screen = active;
+        return status;
+    }
     std::shared_ptr<Desktop> owner;
 };
 
@@ -243,13 +300,24 @@ private:
 // A configured MCP named 'desktop' cannot manufacture attachment grants.
 class Desktop::Control final : public Tool {
 public:
-    Control(const std::shared_ptr<Screen>& active, const std::string& identity, mcp::ToolDefinition definition)
+    Control(std::weak_ptr<Desktop> owner, const std::shared_ptr<Screen>& active, const std::string& identity, mcp::ToolDefinition definition)
         : workspace(active->workspace), screenshot(definition.name == "screenshot"),
           adapter("desktop", identity, std::move(definition),
-            [weak = std::weak_ptr(active)](const mcp::ToolDefinition& tool, const Json& args, auto check) {
+            [owner, weak = std::weak_ptr(active)](const mcp::ToolDefinition& tool, const Json& args, auto check) {
+                auto desktop = owner.lock();
                 auto screen = weak.lock();
-                if (!screen) throw std::runtime_error("This desktop is no longer active");
-                return screen->agentCall(tool.name, args, check);
+                if (!screen || !desktop) throw std::runtime_error("This desktop is no longer active");
+                std::lock_guard lock(screen->input);
+                screen->requireAgent();
+                if (screen->expired()) throw std::runtime_error("This desktop is no longer active");
+                Json result;
+                try { result = screen->agentCall(tool.name, args, check); }
+                catch (...) {
+                    desktop->armIdle(screen);
+                    throw;
+                }
+                desktop->armIdle(screen);
+                return result;
             }) {}
     ToolDefinition getDefinition() const override { return adapter.getDefinition(); }
     ToolResult execute(const Json& args, const ToolContext& context) const override {
@@ -291,14 +359,16 @@ void Desktop::appendTools(std::vector<std::unique_ptr<Tool>>& tools, core::Cance
     if (!active) return;
     std::vector<mcp::ToolDefinition> controls;
     try {
+        std::lock_guard lock(active->input);
+        if (active->closed || active->expired()) return;
         controls = active->client->tools(cancelled);
     } catch (const core::Cancelled&) {
-        setScreen(nullptr);
+        close(active, CloseReason::DISCONNECTED);
         throw;
     } catch (const std::exception&) {
-        setScreen(nullptr);
+        close(active, CloseReason::DISCONNECTED);
         return;
     }
     const auto identity = mcp::fingerprint(active->runtime.string());
-    for (auto& control : controls) tools.push_back(std::make_unique<Control>(active, identity, std::move(control)));
+    for (auto& control : controls) tools.push_back(std::make_unique<Control>(weak_from_this(), active, identity, std::move(control)));
 }

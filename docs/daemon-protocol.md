@@ -116,12 +116,14 @@ requesting peer. There is no background subscription, public endpoint or replay.
   cursor. Responses include `active` and, when true, `width`, `height`, base64
   PNG `data`, `recording`, optional recent `click` and `control` (`agent`,
   `mine`, `other`, `paused`). Web polls while the user has opened the viewer.
+  Viewer requests do not extend the [desktop lifetime](mcp.md#agent-desktop).
+  After stop, turn end or idle expiry, `frame` returns `active: false` until a new start.
 - `take` interrupts pending batches/waits and waits for in-flight input before
   granting exclusive control. Only that peer may `release` to the agent or send
   `input` with a `tool` (`move`, `click`, `drag`, `scroll`, `key`, `type`) and
   its MCP `arguments` in Slop. Coordinates refer to the unscaled root. Closing
   the viewer never implies release. A disconnected owner's desktop stays paused
-  until another explicit take and release. A new desktop starts agent-owned.
+  until another explicit take and release or automatic closure. A new desktop starts agent-owned.
 
 ### Workspace controls
 
