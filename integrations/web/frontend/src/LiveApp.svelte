@@ -4,6 +4,7 @@
   import WorkspaceWaves from './lib/WorkspaceWaves.svelte';
   import DesktopViewer from './lib/DesktopViewer.svelte';
   import ModelPicker from './lib/ModelPicker.svelte';
+  import ModelLabel from './lib/ModelLabel.svelte';
   import WorktreeDialog from './lib/WorktreeDialog.svelte';
   import FolderDialog from './lib/FolderDialog.svelte';
   import buoy from './assets/logo-white.png';
@@ -1445,7 +1446,8 @@
   </Sidebar>
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
     {#if flowId !== null && live.info.agent_flows}
-      <FlowPanel state={live.flows} {flowId} triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
+      <FlowPanel state={live.flows} {flowId} {connection} modelSelection={live.info.flow_model_selection === true}
+        triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
         onRequest={flowRequest} onOpenRun={openRun} onSelect={selectFlow} onMenu={() => sidebarOpen = !sidebarOpen} />
     {:else}
     <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>
@@ -1499,6 +1501,13 @@
                 onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
           </ReadingPane>{/if}
           {#if Object.keys(live.threads).length && !frozenDiscussion}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
+          {#snippet jobModel()}
+            {#if (live.info.model || live.info.reasoning) && (!live.info.discussion_id || live.info.discussion_id === run?.sessionId)}
+              <div class="composer-model" role="group" aria-label="Job model and thinking" title={live.info.model}>
+                <ModelLabel model={live.info.model} reasoning={live.info.reasoning} />
+              </div>
+            {/if}
+          {/snippet}
           {#if run && live.question?.type !== 'bash_prompt.requested'}
             <div class="composer-notices">
               {@render status()}
@@ -1520,11 +1529,15 @@
                     placeholder={canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
                     bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
                   {@render sendTimer()}
+                  {@render jobModel()}
                   <button type="submit" class="icon-control send-control" aria-label={action} title="{action} (Enter) · New line (Shift+Enter)"
                     disabled={!canSend} aria-disabled={!!sendWait || !canSend}><Icon name="arrowUp" size="lg" /></button>
                 </form>
-              {:else if !working && composer.text.trim()}
-                <StatusBox title="Unsent draft"><p class="plain-message run-draft">{composer.text}</p></StatusBox>
+              {:else}
+                {#if !working && composer.text.trim()}
+                  <StatusBox title="Unsent draft"><p class="plain-message run-draft">{composer.text}</p></StatusBox>
+                {/if}
+                {@render jobModel()}
               {/if}
             </div>
           {:else if !frozenDiscussion && !archived}
@@ -1544,6 +1557,7 @@
                 {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
                   {#key `${live.question.sessionId}/${live.question.questionId}`}
                     <BashPrompt bind:this={bashPrompt} prompt={live.question} {connection} disabled={!ready} />
+                    {#if run}{@render jobModel()}{/if}
                   {/key}
                 {:else}
                 <form class="chat-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
@@ -1715,6 +1729,9 @@
    .composer-notices { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); margin-bottom: var(--space-2); }
   .composer-notices:not(:has(:global(*))) { display: none; }
   .run-composer { display: flex; align-items: center; gap: var(--space-2); --composer-min-height: var(--control-height); }
+  .run-composer textarea { min-width: 0; }
+  .run-composer .composer-model { flex: none; max-width: 40%; }
+  .composer-model { width: fit-content; margin-left: auto; }
   .run-draft { max-height: 20dvh; overflow: auto; }
   @media (max-width: 700px) { .composer-notices { padding-inline: var(--space-3); } }
 </style>

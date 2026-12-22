@@ -210,57 +210,65 @@ internal fun ProvidersScreen(state: MobileState, controller: MobileController, d
     confirm?.let { next -> Confirm(next.title, next.body, next.accept, { confirm = null }, next.run) }
 }
 
+private fun Record.sessionSelection() = ModelSelection(str("provider"), str("model"), long("context_limit"), str("reasoning"))
+
 @Composable
 private fun ReasoningPicker(state: MobileState, controller: MobileController, saving: LoadState<Record>) {
-    val info = state.info
-    val provider = info.str("provider")
-    val model = info.str("model")
-    if (model.isEmpty() || provider.isEmpty()) return
-
-    val load = remember(state.endpoint, state.sessionId, provider, model) { LoadState<Record>() }
-    val cached = info["reasoning_levels"] is JsonArray
-    LaunchedEffect(load, state.sessionReady, cached) {
-        if (state.sessionReady && !cached) load.run {
-            controller.ask("reasoning.list").also {
-                check(it.kind == "reasoning.listed" && it.str("provider") == provider && it.str("model") == model) {
-                    "Could not load reasoning levels for this model."
-                }
-            }
+    val selection = state.info.sessionSelection()
+    if (selection.model.isEmpty() || selection.provider.isEmpty()) return
+    val cached = if (state.info["reasoning_levels"] is JsonArray) state.info.words("reasoning_levels") else null
+    key(state.endpoint, state.sessionId) {
+        ReasoningPicker(controller, selection, state.sessionReady, !state.archive, cached = cached, saving = saving) {
+            saving.run { controller.selectReasoning(state, it) }
         }
     }
-    val levels = if (cached) info.words("reasoning_levels") else load.value?.words("levels").orEmpty()
-    if (levels.isEmpty()) {
+}
+
+@Composable
+private fun ReasoningPicker(controller: MobileController, selection: ModelSelection, online: Boolean, editable: Boolean,
+                            forFlow: Boolean = false, cached: List<String>? = null, saving: LoadState<Record>? = null,
+                            onChoose: suspend (String) -> Unit) {
+    val load = remember(selection.provider, selection.model) { LoadState<List<String>>() }
+    LaunchedEffect(load, online, cached) {
+        if (online && cached == null) load.run { controller.reasoningLevels(selection, forFlow) }
+    }
+    val available = cached ?: load.value
+    if (available.isNullOrEmpty()) {
         when {
-            !cached && load.error.isNotEmpty() -> Failure(load.error)
-            !cached && load.value == null -> Progress("Loading reasoning levels…")
+            available == null && load.error.isNotEmpty() -> Failure(load.error)
+            available == null -> Progress("Loading reasoning levels…")
+            forFlow && selection.reasoning == null -> Muted("No reasoning levels available. Inherit from task.")
             else -> Muted("No reasoning levels available.")
         }
         return
     }
 
+    val levels = if (forFlow) listOf("") + available else available
+    fun labelOf(level: String) = reasoningLabel(level).ifEmpty { if (forFlow) "Inherit from task" else "Default" }
     val scope = rememberCoroutineScope()
-    val enabled = state.sessionReady && !state.archive && !saving.busy && levels.size > 1
-    val current = info.str("reasoning")
+    val busy = saving?.busy == true
+    val enabled = online && editable && !busy && levels.size > 1
+    val current = selection.reasoning.orEmpty()
     var preview by remember(load, levels, current) { mutableStateOf<String?>(null) }
     fun choose(level: String) {
         if (!enabled || level == current) { preview = null; return }
         scope.launch {
-            saving.run { controller.selectReasoning(state, level) }
+            onChoose(level)
             // On success, remember resets the preview when the confirmed level reaches Compose.
-            if (saving.error.isNotEmpty()) preview = null
+            if (!saving?.error.isNullOrEmpty()) preview = null
         }
     }
     val selected = preview ?: current
-    val label = reasoningLabel(selected).ifEmpty { "Default" }
+    val label = labelOf(selected)
     val colors = SliderDefaults.colors(inactiveTrackColor = SelectedSurface)
     // Lock input without flashing the disabled palette or resizing the bottom sheet.
-    val sliderColors = if (saving.busy) colors.copy(
+    val sliderColors = if (busy) colors.copy(
         disabledThumbColor = colors.thumbColor, disabledActiveTrackColor = colors.activeTrackColor,
         disabledInactiveTrackColor = colors.inactiveTrackColor, disabledActiveTickColor = colors.activeTickColor,
         disabledInactiveTickColor = colors.inactiveTickColor,
     ) else colors
-    var showSaving by remember(saving.busy) { mutableStateOf(false) }
-    if (saving.busy) LaunchedEffect(Unit) { delay(400); showSaving = true }
+    var showSaving by remember(busy) { mutableStateOf(false) }
+    if (busy) LaunchedEffect(Unit) { delay(400); showSaving = true }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (showSaving) Progress("Saving…", modifier = Modifier.size(14.dp))
@@ -274,8 +282,8 @@ private fun ReasoningPicker(state: MobileState, controller: MobileController, sa
             onValueChange = { preview = levels[it.roundToInt()] },
             onValueChangeFinished = { preview?.let { choose(it) } })
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Muted(reasoningLabel(levels.first()))
-            if (levels.size > 1) Muted(reasoningLabel(levels.last()))
+            Muted(labelOf(levels.first()))
+            if (levels.size > 1) Muted(labelOf(levels.last()))
         }
     }
 }
@@ -332,7 +340,10 @@ internal fun ModelSettingsSheet(state: MobileState, controller: MobileController
     val saving = remember { LoadState<Record>() }
     var choosing by remember { mutableStateOf(false) }
     if (choosing) {
-        ModelPicker(state, controller, back = { choosing = false }, close = close)
+        ModelPicker(controller, state.info.sessionSelection(), state.sessionReady && !state.archive,
+            back = { choosing = false }, close = close) { model, tokens ->
+            controller.selectModel(state, model, tokens)
+        }
         return
     }
     SettingsPanel("Model & reasoning", close, canClose = { !saving.busy }) {
@@ -348,7 +359,29 @@ internal fun ModelSettingsSheet(state: MobileState, controller: MobileController
     }
 }
 
-private fun Record.sameModel(other: Record) = str("provider") == other.str("provider") && str("model") == other.str("model")
+@Composable
+internal fun FlowModelSettings(controller: MobileController, selection: ModelSelection?, enabled: Boolean, change: (ModelSelection?) -> Unit) {
+    var choosing by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Muted("Model & reasoning", Modifier.weight(1f))
+        if (selection != null) TextButton(onClick = { change(null) }, enabled = enabled) { Text("Use task settings") }
+    }
+    SettingsGroup {
+        val detail = if (selection == null) "Choose a model" else {
+            val provider = providerNames[selection.provider] ?: selection.provider
+            provider + selection.contextLimit?.let { " · $it tokens" }.orEmpty()
+        }
+        SettingsRow(selection?.model ?: "Inherit from task", detail,
+            Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClickLabel = "Change model") { choosing = true })
+    }
+    if (selection != null) ReasoningPicker(controller, selection, online = true, editable = enabled, forFlow = true) {
+        change(selection.copy(reasoning = it.ifBlank { null }))
+    }
+    if (choosing) ModelPicker(controller, selection, enabled, back = { choosing = false }, close = { choosing = false }) { model, tokens ->
+        val reasoning = selection?.takeIf { it.matches(model) }?.reasoning
+        change(ModelSelection(model.str("provider"), model.str("model"), tokens, reasoning))
+    }
+}
 
 @Composable
 private fun rememberModelCatalogue(controller: MobileController, reload: Int): LoadState<Record> {
@@ -369,20 +402,29 @@ private fun rememberModelCatalogue(controller: MobileController, reload: Int): L
 @Composable
 internal fun ContextBudgetDialog(state: MobileState, controller: MobileController, picked: Record? = null,
                                  close: () -> Unit, saved: () -> Unit = close) {
-    val saving = remember { LoadState<Record>() }
+    ContextBudgetDialog(controller, state.info.sessionSelection(), picked, state.sessionReady && !state.archive, close) { model, tokens ->
+        controller.selectModel(state, model, tokens)
+        saved()
+    }
+}
+
+@Composable
+private fun ContextBudgetDialog(controller: MobileController, current: ModelSelection?, picked: Record?, enabled: Boolean,
+                                close: () -> Unit, save: suspend (Record, Long?) -> Unit) {
+    val saving = remember { LoadState<Unit>() }
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
     // The daemon validates overrides against a catalogue listed on this connection.
     val list = if (picked == null) rememberModelCatalogue(controller, reload) else null
-    val model = picked ?: list?.value?.items("models")?.firstOrNull { it.sameModel(state.info) }
+    val model = picked ?: list?.value?.items("models")?.firstOrNull { current?.matches(it) == true }
     val maximum = model?.long("max_context")
     var limit by remember(model) {
-        val previous = if (model?.sameModel(state.info) == true) state.info.long("context_limit") else null
+        val previous = current?.takeIf { model != null && it.matches(model) }?.contextLimit
         mutableStateOf((previous ?: maximum?.takeIf { it >= MinimumContextTokens })?.toString().orEmpty())
     }
     val tokens = limit.toLongOrNull()
     val valid = limit.isEmpty() || (tokens != null && tokens >= MinimumContextTokens && (maximum == null || tokens <= maximum))
-    val editable = state.sessionReady && !state.archive && !saving.busy
+    val editable = enabled && !saving.busy
     SettingsDialog("Context budget", onDismissRequest = { if (!saving.busy) close() }, text = {
         when {
             model != null -> {
@@ -406,7 +448,7 @@ internal fun ContextBudgetDialog(state: MobileState, controller: MobileControlle
             }
             list?.busy == true || (list?.value == null && list?.error.isNullOrEmpty()) -> Progress("Loading model catalogue…")
             else -> {
-                val failure = list?.value?.items("errors")?.firstOrNull { it.str("provider") == state.info.str("provider") }
+                val failure = list?.value?.items("errors")?.firstOrNull { it.str("provider") == current?.provider }
                 Failure(list?.error?.takeIf { it.isNotBlank() } ?: failure?.str("error") ?: "The current model is not in the catalogue.")
                 TextButton(onClick = { reload++ }) { Text("Reload catalogue") }
             }
@@ -414,14 +456,14 @@ internal fun ContextBudgetDialog(state: MobileState, controller: MobileControlle
         if (saving.busy) Progress("Saving…")
         Failure(saving.error)
     }, confirmButton = {
-        if (model != null) Button(onClick = { scope.launch { saving.run {
-            controller.selectModel(state, model, tokens).also { saved() }
-        } } }, enabled = editable && valid) { Text("Save") }
+        if (model != null) Button(onClick = { scope.launch { saving.run { save(model, tokens) } } },
+            enabled = editable && valid) { Text("Save") }
     }, dismissButton = { TextButton(onClick = close, enabled = !saving.busy) { Text("Cancel") } })
 }
 
 @Composable
-private fun ModelPicker(state: MobileState, controller: MobileController, back: () -> Unit, close: () -> Unit) {
+private fun ModelPicker(controller: MobileController, current: ModelSelection?, enabled: Boolean, back: () -> Unit,
+                        close: () -> Unit, select: suspend (Record, Long?) -> Unit) {
     var reload by remember { mutableIntStateOf(0) }
     val list = rememberModelCatalogue(controller, reload)
     var query by remember { mutableStateOf("") }
@@ -445,7 +487,7 @@ private fun ModelPicker(state: MobileState, controller: MobileController, back: 
                 for (error in errors) item { Failure("${error.str("provider")}: ${error.str("error")}") }
                 if (list.value != null && matches.isEmpty()) item { Muted("No matching models. Connect a provider if the catalogue is empty.") }
                 items(matches, key = { "${it.str("provider")}:${it.str("model")}" }) { row ->
-                    val selected = row.sameModel(state.info)
+                    val selected = current?.matches(row) == true
                     ListItem(
                         headlineContent = { Text(row.str("model")) },
                         supportingContent = { Muted(row.str("provider_name").ifBlank { row.str("provider") } + " · " + authenticationLabel(row.str("auth_method"))) },
@@ -457,7 +499,10 @@ private fun ModelPicker(state: MobileState, controller: MobileController, back: 
         }
     }
     picked?.let { model ->
-        ContextBudgetDialog(state, controller, model, close = { picked = null }, saved = close)
+        ContextBudgetDialog(controller, current, model, enabled, close = { picked = null }) { row, tokens ->
+            select(row, tokens)
+            close()
+        }
     }
 }
 

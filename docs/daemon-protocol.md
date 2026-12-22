@@ -825,8 +825,37 @@ to previously saved definitions and frozen revisions without editing the flow.
 Each new agent defaults to Slop in the editor.
 Clients save an explicit mode per agent. Each run uses its agent's mode from the
 task's frozen definition, never the submitting conversation's mode or a parent's
-mode. Sane remains read-only and Slop follows normal permission checks. Tasks
-retain their model selection. Notification settings apply immediately.
+mode. Sane remains read-only and Slop follows normal permission checks.
+Notification settings apply immediately.
+
+With `info.flow_model_selection`, an agent (never an input) may also have a
+`selection` object. For example:
+
+```json
+{"selection":{"provider":"openai","model":"gpt-5.4","reasoning":"high","contextLimit":65536}}
+```
+
+`provider` and `model` are required together. Use `model.list` and the normal
+context budget rules (`contextLimit` is optional, at least 32768 and at most
+the known catalog maximum). The agent's budget replaces the task's budget;
+omitting it uses the chosen model's own limits. `reasoning` is optional: omit
+it to use the task's effort. Use `reasoning.list` with this provider and model
+to discover selectable efforts. Never use `model.select` or `reasoning.set` to
+edit a node: those commands change the conversation and global defaults.
+
+Omit `selection` to inherit the entire task selection, including its context
+budget. Both `flow.submit` and `submit_flow_task` capture that selection at
+submission. Changing or removing an override creates a flow revision. Every
+launch and resume resolves the agent against the task's frozen revision, not
+against a parent's selection or the latest flow. Batch grouping still uses the
+task provider. Overrides are checked against the connected provider's catalog
+and reasoning capabilities at execution. Unavailable models, excessive budgets
+and unsupported efforts fail the job rather than selecting a different model.
+If the provider offers no selectable levels, leave `reasoning` absent.
+
+Show the job's model and effort read-only below its messages, using the attached
+session's `info.model` and `info.reasoning` as in Discussion. Do not infer missing
+metadata from the current flow, task defaults or a previous attachment.
 
 **When to trigger.** Require `info.flow_triggers: true` before creating an
 explicit `trigger` on a non-input graph agent. Its `rules` still describe
@@ -2635,6 +2664,10 @@ change and never deletes workspace files, worktrees or independent forks.
 ```
 
 `reasoning.listed` returns `provider`, `model` and `levels` in increasing order.
+Without arguments `reasoning.list` queries the current selection. With
+`info.flow_model_selection`, pass both `provider` and `model` to preview a
+different model without selecting it. Read `levels` from the reply itself;
+its `info` still describes the current conversation.
 `info.reasoning_levels` is null until capabilities are cached, or an empty array
 when no selectable levels are known. The daemon loads provider capabilities on a
 cache miss and keeps them in memory and under `$XDG_CACHE_HOME/sos/` across restarts.

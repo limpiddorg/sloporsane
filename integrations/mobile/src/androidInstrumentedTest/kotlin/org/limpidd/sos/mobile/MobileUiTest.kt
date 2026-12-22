@@ -910,6 +910,62 @@ class MobileUiTest {
     }
 
     @Test
+    fun agentModelAndThinkingStayInTheDraftUntilTheFlowIsSaved() {
+        val info = obj("agent_flows" to true, "flow_model_selection" to true, "provider" to "openai",
+            "model" to "shared", "reasoning" to "low", "reasoning_levels" to listOf("low"))
+        val wire = FixtureWire(info)
+        val controller = wire.controller
+        val flow = Flow(name = "Delivery", stages = listOf(listOf(FlowAgent(id = "a", name = "Build", instructions = "Build it."))))
+        var saved: Flow? = null
+        try {
+            compose.runOnIdle {
+                controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+                compose.activity.setContent {
+                    SosTheme { FlowEditor(flow, emptyList(), false, true, null, { saved = it }, {}, flowTriggers = false,
+                        modelController = controller) }
+                }
+            }
+            compose.onNodeWithText("Input").performClick()
+            compose.onNodeWithText("Model & reasoning").assertDoesNotExist()
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithText("Build").performClick()
+            compose.onNodeWithText("Inherit from task").performClick()
+            compose.runOnIdle {
+                assertEquals("model.list", wire.request.kind)
+                wire.replies.trySend(obj("type" to "model.listed", "requestId" to wire.request.str("requestId"),
+                    "models" to listOf(obj("provider" to "custom-fixture", "model" to "shared", "max_context" to 65_536))))
+            }
+            compose.onNodeWithText("shared").performClick()
+            compose.onNodeWithText("65536").performTextReplacement("50000")
+            compose.onNodeWithText("Save").performClick()
+            compose.runOnIdle {
+                assertEquals("reasoning.list", wire.request.kind)
+                assertEquals("custom-fixture", wire.request.str("provider"))
+                assertEquals("shared", wire.request.str("model"))
+                wire.replies.trySend(obj("type" to "reasoning.listed", "requestId" to wire.request.str("requestId"),
+                    "provider" to "custom-fixture", "model" to "shared", "levels" to listOf("none", "high")))
+            }
+            compose.onNodeWithContentDescription("Thinking").performScrollTo().performTouchInput { click(center) }
+            compose.onNodeWithText("No reasoning").assertIsDisplayed()
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithText("Save flow").performClick()
+            compose.runOnIdle {
+                assertEquals(ModelSelection("custom-fixture", "shared", 50_000, "none"), saved?.stages?.single()?.last()?.selection)
+                assertEquals("reasoning.list", wire.request.kind)
+                assertEquals(info, controller.state.value.info)
+            }
+            compose.onNodeWithText("Build").performClick()
+            compose.onNodeWithText("Use task settings").performClick()
+            compose.onNodeWithText("Inherit from task").assertIsDisplayed()
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithText("Save flow").performClick()
+            compose.runOnIdle { assertNull(requireNotNull(saved).stages.single().last().selection) }
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
+    }
+
+    @Test
     fun newFlowRequiresManualWiringAndSettingsNeverOfferTypeConversion() {
         val initial = mutableStateOf(Flow(name = "Delivery"))
         var saved: Flow? = null
@@ -1630,6 +1686,29 @@ class MobileUiTest {
         flowNode("Input").performClick()
         compose.onNodeWithText("Jobs 1").assertIsDisplayed()
         compose.onNodeWithText("No jobs").assertIsDisplayed()
+    }
+
+    @Test
+    fun jobFooterUsesOnlyTheAttachedModelAndReasoningAndHasNoAction() {
+        val run = FlowRun(id = "tests", agentName = "Tests", sessionId = "s2", status = "running")
+        val node = FlowAgent(id = "a", selection = ModelSelection("other", "edited-model", reasoning = "low"))
+        val flow = Flow(stages = listOf(listOf(node)))
+        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "s2"), agentFlows = true,
+            flowState = FlowState(flows = listOf(flow), runs = listOf(run)), work = Work.RUNNING,
+            info = obj("model" to "job-model", "reasoning" to "none"))
+        for (job in listOf(state, state.copy(work = Work.IDLE, flowState = state.flowState.copy(runs = listOf(run.copy(status = "success")))))) {
+            showDiscussion(job)
+            val model = compose.onNodeWithText("job-model").assertIsDisplayed().assertHasNoClickAction().getUnclippedBoundsInRoot()
+            val effort = compose.onNodeWithText("No reasoning").assertIsDisplayed().assertHasNoClickAction().getUnclippedBoundsInRoot()
+            val bounds = compose.onRoot().getUnclippedBoundsInRoot()
+            assertTrue(model.top > bounds.bottom / 2 && model.left > bounds.right / 2 && effort.top >= model.bottom)
+            compose.onNodeWithText("edited-model").assertDoesNotExist()
+        }
+        showDiscussion(state.copy(info = emptyRecord))
+        compose.onNodeWithText("job-model").assertDoesNotExist()
+        compose.onNodeWithText("edited-model").assertDoesNotExist()
+        compose.onNodeWithText("No model").assertDoesNotExist()
+        compose.onNodeWithText("Default").assertDoesNotExist()
     }
 
     @Test

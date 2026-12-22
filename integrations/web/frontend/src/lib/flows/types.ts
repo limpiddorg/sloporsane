@@ -31,6 +31,7 @@ export interface Agent {
   input?: boolean;
   name: string;
   mode: Mode;
+  selection?: { provider: string; model: string; contextLimit?: number; reasoning?: string };
   icon: string;
   color: string;
   instructions: string;

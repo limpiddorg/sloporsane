@@ -137,7 +137,8 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                 editing = null
                 nodeId = ""
             }
-        }, ::back, flowTriggers = state.flowTriggers, flowTimers = state.flowTimers)
+        }, ::back, flowTriggers = state.flowTriggers, flowTimers = state.flowTimers,
+            modelController = controller.takeIf { state.flowModelSelection })
         return
     }
     val graph = remember(current) { current?.asGraph() }

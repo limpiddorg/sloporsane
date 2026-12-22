@@ -2,9 +2,11 @@ package org.limpidd.sos.mobile
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -13,6 +15,18 @@ internal data class FlowRule(
     val match: String = "", val required: Boolean = false,
 ) {
     fun payload() = obj("agentId" to agentId, "event" to event, "count" to count, "match" to match, "required" to required)
+}
+
+internal data class ModelSelection(
+    val provider: String, val model: String, val contextLimit: Long? = null, val reasoning: String? = null,
+) {
+    fun matches(row: Record) = provider == row.str("provider") && model == row.str("model")
+    fun payload() = buildJsonObject {
+        put("provider", provider)
+        put("model", model)
+        contextLimit?.let { put("contextLimit", it) }
+        reasoning?.let { put("reasoning", it) }
+    }
 }
 
 internal data class FlowAgent(
@@ -25,6 +39,7 @@ internal data class FlowAgent(
     val policy: String = "all", val minimum: Int = 1, val rules: List<FlowRule> = emptyList(),
     val input: Boolean = false,
     val trigger: TriggerGroup? = null,
+    val selection: ModelSelection? = null,
 ) {
     val outputs get() = if (input) listOf("input") else listOf("success", "failure")
     val verdictRules get() = rules.filterNot { it.event == "input" }
@@ -32,7 +47,11 @@ internal data class FlowAgent(
         "criterion" to criterion, "onSuccess" to onSuccess, "onFailure" to onFailure, "notify" to notify,
         "notifySuccess" to notifySuccess, "notifyFailure" to notifyFailure, "scope" to "flow", "policy" to policy,
         "minimum" to minimum, "rules" to rules.map { it.payload() }).let { fields ->
-            if (trigger == null) fields else Record(fields + ("trigger" to trigger.payload()))
+            buildJsonObject {
+                fields.forEach { (key, value) -> put(key, value) }
+                trigger?.let { put("trigger", it.payload()) }
+                if (!input) selection?.let { put("selection", it.payload()) }
+            }
         }
 }
 
@@ -81,6 +100,9 @@ private fun Record.flowAgent() = FlowAgent(
     items("rules").map { FlowRule(it.str("agentId"), it.str("event"), it.int("count") ?: 1, it.str("match"), it.flag("required")) },
     input = flag("input"),
     trigger = get("trigger")?.jsonObject?.triggerGroup(),
+    selection = get("selection")?.jsonObject?.let {
+        ModelSelection(it.str("provider"), it.str("model"), it.long("contextLimit"), it.str("reasoning").ifBlank { null })
+    },
 )
 
 private fun Record.flowVersion(key: String) =
