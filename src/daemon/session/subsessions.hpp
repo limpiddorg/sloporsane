@@ -19,6 +19,7 @@ public:
     void stop() override;
     void advance();
     nlohmann::json summary() const;
+    std::shared_ptr<Agent> liveAgent(const std::string& id) const;
     const std::string turn;
 private:
     using Clock = std::chrono::steady_clock;
@@ -29,6 +30,7 @@ private:
         void finish(Clock::time_point now);
     };
     struct Child {
+        std::weak_ptr<Agent> agent;
         std::string id, name, owner, answer, after;
         SubsessionReport report;
         std::vector<std::pair<std::int64_t, std::int64_t>> intervals;
@@ -37,7 +39,7 @@ private:
         bool cancelled = false;
     };
     struct Job {
-        std::unique_ptr<Agent> agent;
+        std::shared_ptr<Agent> agent;
         std::shared_future<void> completion;
         Child* child = nullptr;
     };

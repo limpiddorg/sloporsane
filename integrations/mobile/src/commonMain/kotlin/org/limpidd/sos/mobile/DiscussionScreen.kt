@@ -101,11 +101,12 @@ internal fun DiscussionScreen(
     consumeSkill: () -> Unit,
     locate: Pair<String, String>?,
     consumeLocate: () -> Unit,
-    animateWaves: Boolean = true,
+    chatVisible: Boolean = true,
     waveAtlas: WaveAtlas = rememberWaveAtlas(),
     onWorktrees: () -> Unit = {},
     onFolders: () -> Unit = {},
     modeModifier: Modifier = Modifier,
+    desktopModifier: Modifier = Modifier,
     currentDraft: () -> Draft = { state.draft },
     currentRecords: () -> List<Record> = { state.records },
     reading: MutableState<Pair<String, String>?> = remember { mutableStateOf(null) },
@@ -164,9 +165,11 @@ internal fun DiscussionScreen(
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
     val backgroundOnly = state.latest && (!generating || rows.lastOrNull() !is ActivityRow) && state.liveShells.values.any { it.job.isNotEmpty() }
     val extras = if (state.uncertainSend || backgroundOnly) 1 else 0
-    val emptyChat = state.unavailableSession.isEmpty() && !state.implementationView &&
+    val desktop = rememberDesktop(controller, if (chatVisible) state.desktopTarget(reading.value, currentRecords()) else null)
+    val parentDesktop = desktop.takeIf { reading.value == null }
+    val emptyChat = parentDesktop == null && state.unavailableSession.isEmpty() && !state.implementationView &&
         !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
-    val endIndex = 1 + rows.size + extras + if (liveCompaction) 1 else 0
+    val endIndex = 1 + rows.size + extras + (parentDesktop?.rowCount ?: 0) + if (liveCompaction) 1 else 0
     // Measure the last viewport straight away instead of composing the oldest messages and then jumping.
     val list = key(state.sessionId) { rememberLazyListState(initialFirstVisibleItemIndex = if (state.latest) endIndex else 0) }
     FollowLatest(list, state.latest, if (liveCompaction) "pending:compaction" else rows.lastOrNull()?.key, endIndex, forceJump)
@@ -240,7 +243,7 @@ internal fun DiscussionScreen(
     }
     val parentHistory = rememberSaveableStateHolder()
     reading.value?.let { selection ->
-        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, openFile) { reading.value = null }
+        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, openFile, desktop) { reading.value = null }
         return
     }
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -353,6 +356,7 @@ internal fun DiscussionScreen(
                         if (backgroundOnly) ShellProgress(state.liveShells, state.mode, backgroundOnly = true)
                     }
                 }
+                if (parentDesktop != null) desktopRows(parentDesktop, state.mode, desktopModifier)
                 // Scrolling to a message aligns its start, which can leave several screens below it.
                 if (state.latest) item(key = "history-end") { Spacer(Modifier.height(0.dp)) }
                 else item(key = "later") {
@@ -381,7 +385,7 @@ internal fun DiscussionScreen(
                         controller.task { controller.forkFlow(run) }
                     }
                 }
-                if (run == null) ReplyWatchAnchor(state, controller, animateWaves, Modifier.align(Alignment.TopEnd).padding(end = 6.dp))
+                if (run == null) ReplyWatchAnchor(state, controller, chatVisible, Modifier.align(Alignment.TopEnd).padding(end = 6.dp))
                 if (run == null && state.historyBusy && !state.restoring) {
                     var showBuoy by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) { kotlinx.coroutines.delay(300); showBuoy = true }
@@ -421,7 +425,7 @@ internal fun DiscussionScreen(
         }
         // Keep the wave layer visible, but never let scrolling messages show through below the fade.
         Box(Modifier.fillMaxWidth().background(WorkspaceBottom)) {
-            if (!state.archive && (run == null || prompt != null)) WorkspaceWaves(Modifier.matchParentSize(), animateWaves && prompt == null && !expandDraft && !showStop && !showDefaults, waveAtlas)
+            if (!state.archive && (run == null || prompt != null)) WorkspaceWaves(Modifier.matchParentSize(), chatVisible && prompt == null && !expandDraft && !showStop && !showDefaults, waveAtlas)
             Column(Modifier.widthIn(max = 832.dp).fillMaxWidth().align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
                 if (state.archive) Box(Modifier.padding(16.dp)) { Muted("Archived implementation · Read only") }
@@ -435,7 +439,7 @@ internal fun DiscussionScreen(
                     val queue = state.flowQueueActive
                     val draft = currentDraft()
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        ReplyWatchAnchor(state, controller, animateWaves, Modifier.padding(start = 6.dp))
+                        ReplyWatchAnchor(state, controller, chatVisible, Modifier.padding(start = 6.dp))
                         FlowRunStatus(run, state) { showStop = true }
                     }
                     if (queue) state.pending?.let { pending ->

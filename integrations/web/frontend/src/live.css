@@ -245,7 +245,8 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 .activity-dot[data-kind='skill'] { background: var(--color-skill); }
 .activity-dot[data-kind='refused'] { background: var(--color-refused); }
 .live-activity .ds-disclosure-toggle { min-height: var(--activity-row-height); padding-block: var(--space-1); font-size: var(--text-description); line-height: var(--leading-description); }
-:is(.live-activity, .live-compaction) > .ds-disclosure-toggle { min-height: var(--activity-row-height); padding-block: 0; padding-inline-start: var(--activity-indent, 0px); font-size: var(--text-subsection); line-height: var(--leading-subsection); }
+:is(.live-activity, .live-compaction, .live-desktop) > .ds-disclosure-toggle { min-height: var(--activity-row-height); padding-block: 0; padding-inline-start: var(--activity-indent, 0px); font-size: var(--text-subsection); line-height: var(--leading-subsection); }
+.live-desktop > .ds-disclosure-toggle { color: var(--color-attention); }
 /* Account for the empty space before the chevron stroke in its SVG. */
 :is(.live-activity, .live-compaction) > .ds-disclosure-toggle > .disclosure-chevron { margin-inline-start: calc(var(--icon-sm) / -3); }
 .live-compaction > .ds-disclosure-toggle { color: var(--color-slop); font-weight: var(--font-weight-semibold); }
@@ -383,7 +384,7 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 }
 .mobile-toolbar, .mobile-sidebar-close { display: none; }
 @media (pointer: coarse) {
-  :is(.live-activity, .live-compaction) > .ds-disclosure-toggle, .live-activity .ds-code .control { min-height: var(--touch-target); }
+  :is(.live-activity, .live-compaction, .live-desktop) > .ds-disclosure-toggle, .live-activity .ds-code .control { min-height: var(--touch-target); }
   .live-activity .ds-disclosure-body .ds-disclosure-toggle { min-height: 36px; }
 }
 @container composer (max-width: 330px) {

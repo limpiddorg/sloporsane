@@ -112,16 +112,26 @@ requesting peer. There is no background subscription, public endpoint or replay.
   The daemon verifies explicit sharing in the active journal before loading
   pixels. Stopping the desktop does not remove shared images. An unshared tool
   result, another session, an undone share or a fork does not grant access.
-- `desktop.view` with `action: frame` samples the live desktop including the
-  cursor. Responses include `active` and, when true, `width`, `height`, base64
-  PNG `data`, `recording`, optional recent `click` and `control` (`agent`,
-  `mine`, `other`, `paused`). Web polls while the user has opened the viewer.
-- `take` interrupts pending batches/waits and waits for in-flight input before
-  granting exclusive control. Only that peer may `release` to the agent or send
-  `input` with a `tool` (`move`, `click`, `drag`, `scroll`, `key`, `type`) and
-  its MCP `arguments` in Slop. Coordinates refer to the unscaled root. Closing
-  the viewer never implies release. A disconnected owner's desktop stays paused
-  until another explicit take and release. A new desktop starts agent-owned.
+- Only use `desktop.view` when `info.desktop_view` is true. `action: status`
+  returns `active` and, only while open, an opaque `desktopId` for this screen
+  lifetime. No pixels are sampled. This is live state, not session metadata;
+  it does not depend on execution status or on the presence of a tool result.
+- `action: frame` requires that `desktopId`. A matching live screen returns
+  `active: true`, `desktopId`, `width`, `height` and base64 PNG `data` with the
+  native cursor. A closed or replaced screen returns `active: false`, never a
+  frame from its replacement. These replies omit the general `info` envelope.
+  The viewer permits neither tool arguments nor human input, including in Slop.
+  The previous `take`, `input` and `release` actions are rejected.
+- Both actions default to the attached agent. To watch a live subsession, include
+  **both** `anchor` (parent turn ID) and `groupId` (child ID); both are echoed.
+  Only the in-memory child of that turn qualifies, never a journal reader,
+  another turn's follow-up or a fallback to the parent. The account's daemon
+  checks the peer's attachment, workspace and agent again before sending pixels.
+- Web and mobile periodically query status in the current conversation. Request
+  frames instead, one at a time, only while viewing. Stop requesting frames on
+  collapse, switch or disconnect. Drop stale replies and clear the image on loss
+  of connection. Recheck status after reconnect. Closing a viewer never starts,
+  stops, pauses or resumes an agent or desktop. The TUI needs no live viewer.
 
 ### Workspace controls
 

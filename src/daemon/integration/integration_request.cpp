@@ -38,8 +38,12 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         if (request.type == "desktop.image") json.at("id").get_to(request.desktopImage);
         else {
             json.at("action").get_to(request.desktopAction);
-            request.desktopTool = json.value("tool", "");
-            request.desktopArguments = json.value("arguments", nlohmann::json::object());
+            request.desktopId = json.value("desktopId", "");
+            request.anchor = json.value("anchor", "");
+            request.groupId = json.value("groupId", "");
+            if (json.contains("tool") || json.contains("arguments") ||
+                ((json.contains("anchor") || json.contains("groupId")) && (request.anchor.empty() || request.groupId.empty())))
+                request.desktopAction.clear();
         }
     } else if (request.type == "workspace.file") {
         json.at("sessionId").get_to(request.sessionId);

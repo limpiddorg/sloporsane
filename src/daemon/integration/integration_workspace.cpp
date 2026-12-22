@@ -49,6 +49,31 @@ nlohmann::json readWorkspaceChunk(const std::filesystem::path& root, const std::
 }
 }
 
+std::shared_ptr<Desktop> Integration::liveDesktop(const DesktopFrame& target) const {
+    const auto client = target.source.lock();
+    if (!client || client->owner.lock().get() != this || !session || session->getInfo().id != target.sessionId ||
+        session->getInfo().frozen || viewingArchive || !pendingWorkspace.empty() || !mcps ||
+        currentWorkspace() != executionPermissionRoot(client)) return {};
+    if (target.groupId.empty()) return mcps->desktopFor(session->discussionAgent());
+    const auto child = session->liveSubsession(target.anchor, target.groupId);
+    return child ? mcps->desktopFor(child.get()) : nullptr;
+}
+
+asio::awaitable<void> Integration::sendDesktopFrame(DesktopFrame& frame) {
+    const auto client = frame.source.lock();
+    if (!client || client->owner.lock().get() != this) co_return;
+    // The agent, screen or attached conversation may have changed during capture.
+    const auto desktop = liveDesktop(frame);
+    if (!desktop || desktop->activeId(currentWorkspace()) != frame.desktopId) frame.image = {{"active", false}};
+    if (frame.image.is_null()) {
+        co_await sendTo(client, {{"type", "request.failed"}, {"requestId", frame.requestId}, {"error", "Desktop unavailable"}});
+        co_return;
+    }
+    frame.image.update({{"type", "desktop.view"}, {"requestId", frame.requestId}, {"sessionId", frame.sessionId}});
+    if (!frame.groupId.empty()) frame.image.update({{"anchor", frame.anchor}, {"groupId", frame.groupId}});
+    co_await sendTo(client, std::move(frame.image));
+}
+
 asio::awaitable<json> Integration::desktopRequest(const IntegrationRequest& request) {
     if (!session || !peer || session->getInfo().id != request.sessionId)
         throw std::invalid_argument("Attach to this conversation first");
@@ -66,19 +91,32 @@ asio::awaitable<json> Integration::desktopRequest(const IntegrationRequest& requ
         co_await awaitFuture(job);
         result = {{"image", job.get()}};
     } else {
-        if (session->getInfo().frozen || !pendingWorkspace.empty() || currentWorkspace() != executionPermissionRoot(peer))
-            throw std::invalid_argument("No live desktop in this workspace");
-        if (request.desktopAction == "input" && peer->mode != ExecutionMode::SLOP)
-            throw std::invalid_argument("Switch to Slop to control the live desktop");
-        const auto desktop = mcps ? mcps->desktopFor(session->discussionAgent()) : nullptr;
-        if (!desktop) result = {{"active", false}};
-        else {
-            if (!peer->desktopViewer) peer->desktopViewer = std::make_shared<int>(0);
-            auto job = std::async(std::launch::async, &Desktop::view, desktop, peer->desktopViewer,
-                                  request.desktopAction, request.desktopTool, request.desktopArguments);
-            co_await awaitFuture(job);
-            result = job.get();
+        const bool capture = request.desktopAction == "frame";
+        if (request.requestId.empty() || (capture ? request.desktopId.empty() : request.desktopAction != "status"))
+            throw std::invalid_argument("Desktop viewing is read-only. Request status or a frame for the current desktop.");
+        DesktopFrame target{peer, request.requestId, request.sessionId, request.anchor, request.groupId, request.desktopId};
+        auto desktop = liveDesktop(target);
+        const auto id = desktop ? desktop->activeId(currentWorkspace()) : std::string{};
+        if (capture && id == request.desktopId) {
+            // Keep the session mailbox free for messages, cancellation and agent tool results.
+            if (peer->readingDesktop) throw std::logic_error("Desktop frame already requested");
+            asio::co_spawn(io, [desktop, id]() -> asio::awaitable<json> {
+                auto job = std::async(std::launch::async, &Desktop::frame, desktop, id);
+                co_await awaitFuture(job);
+                co_return job.get();
+            }, [weak = weak_from_this(), target = std::move(target)](std::exception_ptr error, json image) mutable {
+                if (auto client = target.source.lock()) client->readingDesktop = false;
+                if (auto self = weak.lock()) {
+                    if (!error) target.image = std::move(image);
+                    self->events->push(std::move(target));
+                }
+            });
+            peer->readingDesktop = true;
+            co_return nullptr;
         }
+        result = {{"active", !capture && !id.empty()}};
+        if (!capture && !id.empty()) result["desktopId"] = id;
+        if (!request.groupId.empty()) result.update({{"anchor", request.anchor}, {"groupId", request.groupId}});
     }
     result["sessionId"] = request.sessionId;
     result["type"] = request.type;

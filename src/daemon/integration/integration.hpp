@@ -22,6 +22,7 @@
 #include <future>
 #include <map>
 struct FlowLaunch;
+class Desktop;
 struct IntegrationRequest {
     std::string type;
     std::string requestId;
@@ -45,8 +46,7 @@ struct IntegrationRequest {
     std::string implementationPace;
     std::string repositoryTree, repositoryPath;
     std::uint64_t fileOffset = 0;
-    std::string desktopAction, desktopTool, desktopImage;
-    nlohmann::json desktopArguments;
+    std::string desktopAction, desktopId, desktopImage;
     std::size_t subsessionOffset = 0;
     std::optional<bool> subsessionsEnabled;
     std::optional<std::uint64_t> maxSubsessionDepth;
@@ -148,6 +148,11 @@ private:
     struct SessionsChanged {};
     struct WorkspaceChanged { bool reset; };
     struct WorktreeReply { std::weak_ptr<IntegrationPeer> source; nlohmann::json reply; };
+    struct DesktopFrame {
+        std::weak_ptr<IntegrationPeer> source;
+        std::string requestId, sessionId, anchor, groupId, desktopId;
+        nlohmann::json image;
+    };
     struct Reattach { std::weak_ptr<IntegrationPeer> source; IntegrationRequest request; bool live; };
     struct Ping { std::weak_ptr<IntegrationPeer> source; };
     struct CodexQuotaReady {};
@@ -170,7 +175,7 @@ private:
         nlohmann::json arguments;
         std::shared_ptr<std::promise<nlohmann::json>> result;
     };
-    using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, WorkspaceChanged, Ping, CodexQuotaReady, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, WorktreeReply>;
+    using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, WorkspaceChanged, Ping, CodexQuotaReady, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, WorktreeReply, DesktopFrame>;
     bool dispatching = false;
     asio::awaitable<nlohmann::json> workspaceBrowser(const IntegrationRequest& request);
     void readWorktrees(const IntegrationRequest& request);
@@ -183,6 +188,8 @@ private:
     asio::awaitable<void> recoverMissingWorktree();
     asio::awaitable<nlohmann::json> workspaceFile(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> desktopRequest(const IntegrationRequest& request);
+    std::shared_ptr<Desktop> liveDesktop(const DesktopFrame& target) const;
+    asio::awaitable<void> sendDesktopFrame(DesktopFrame& frame);
     asio::awaitable<nlohmann::json> autoPlan(const IntegrationRequest& request);
     asio::awaitable<void> finishAutoPlan(const AgentEvent& event);
     void acceptImplementationPlan(const std::string& pace);

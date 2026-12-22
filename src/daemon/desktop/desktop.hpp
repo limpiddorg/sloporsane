@@ -10,9 +10,10 @@
 class Desktop : public std::enable_shared_from_this<Desktop> {
 public:
     static std::shared_ptr<Desktop> available();
+    static bool supported();
     void appendTools(std::vector<std::unique_ptr<Tool>>& tools, core::CancellationCheck cancelled);
-    nlohmann::json view(const std::shared_ptr<void>& peer, const std::string& action,
-                        const std::string& tool = {}, const nlohmann::json& args = {});
+    std::string activeId(const std::filesystem::path& workspace);
+    nlohmann::json frame(const std::string& id);
 private:
     class Lifecycle;
     class Control;
