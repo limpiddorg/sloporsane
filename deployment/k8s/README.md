@@ -200,7 +200,9 @@ The XFCE panel offers the terminal, Thunar, Firefox (HTTP, HTTPS and HTML),
 Mousepad (text), Ristretto (images) and Atril (PDFs). The desktop gets a
 temporary home, XDG directories and Firefox profile. Welcome prompts and data
 submission are disabled without recording consent to terms. Save files you want
-to keep in the workspace before stopping. The desktop retains the VM user's
+to keep in the workspace before stopping. The desktop also closes at the end of
+the agent's turn or after 10 minutes without a desktop MCP call, even with the
+viewer open. The desktop retains the VM user's
 filesystem access, network and privileges; it is **not a sandbox**. Keep
 secrets off screen: captures go to the model and session history. Web users can
 open **View desktop** from the composer and take control. No VNC port or public

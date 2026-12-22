@@ -97,7 +97,8 @@ asio::awaitable<void> acceptConnections(asio::io_context& io, Server& server,
     }
 }
 
-std::unique_ptr<Agent> createAgent(const SessionInfo& info, const ProviderConnections& providers, mcp::Connections& mcps) {
+std::unique_ptr<Agent> createAgent(const SessionInfo& info, const ProviderConnections& providers, mcp::Connections& mcps,
+        asio::io_context& io) {
     auto provider = providers.create(info.provider);
     const auto ripgrep = core::ensureRipgrep();
     ToolRegistry tools;
@@ -117,7 +118,7 @@ std::unique_ptr<Agent> createAgent(const SessionInfo& info, const ProviderConnec
     auto agent = std::make_unique<Agent>(std::move(provider), info.model,
         std::move(tools), std::move(context), info.reasoning);
     agent->enableProjectContext(info.executionDirectory(), info.configurationDirectory());
-    mcps.bind(*agent, info.configurationDirectory(), Desktop::available());
+    mcps.bind(*agent, info.configurationDirectory(), Desktop::available(io));
     return agent;
 }
 }
@@ -157,7 +158,7 @@ int main(int argc, char* argv[]) {
         auto providers = std::make_shared<ProviderConnections>();
         auto mcps = std::make_shared<mcp::Connections>();
         SessionRegistry registry(argc > first + 1 ? std::filesystem::path(argv[first + 1]) : PathResolution::sessionsDirectory(),
-            [providers, mcps](const SessionInfo& info) { return createAgent(info, *providers, *mcps); });
+            [providers, mcps, &io](const SessionInfo& info) { return createAgent(info, *providers, *mcps, io); });
         Connections connections;
         server.listen();
         std::cout << "[sosd] Listening on " << socketPath.string() << std::endl;

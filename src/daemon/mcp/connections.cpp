@@ -22,14 +22,14 @@ void Connections::bind(Agent& agent, const std::filesystem::path& workspace, std
         desktops[&agent] = desktop;
     }
     // The workspace manager is shared. A screen must belong to just this agent.
-    agent.setToolSource([this, workspace, manager = forWorkspace(workspace), desktop = std::move(desktop)](core::CancellationCheck cancelled) {
+    agent.setToolSource([this, workspace, manager = forWorkspace(workspace), desktop](core::CancellationCheck cancelled) {
         waitForRestore(workspace, cancelled);
         manager->prepare(cancelled);
         core::checkCancellation(cancelled);
         auto tools = makeTools(manager);
         if (desktop) desktop->appendTools(tools, cancelled);
         return tools;
-    });
+    }, [desktop] { if (desktop) desktop->endTurn(); });
 }
 
 std::shared_ptr<Desktop> Connections::desktopFor(const Agent* agent) {

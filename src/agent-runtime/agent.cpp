@@ -543,11 +543,12 @@ void Agent::setContextPreparation(ContextPreparation prepare) {
     prepareContext = std::move(prepare);
 }
 
-void Agent::setToolSource(ToolSource source) {
+void Agent::setToolSource(ToolSource source, std::function<void()> finishTurn) {
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Cannot replace tool source while running");
     tools.replaceDynamic({});
     toolSource = std::move(source);
+    finishToolTurn = std::move(finishTurn);
 }
 
 void Agent::setSubsessions(std::shared_ptr<Subsessions> sessions) {
@@ -728,6 +729,10 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 notify(std::move(event));
             };
             try {
+                struct ToolTurn {
+                    const std::function<void()>& finish;
+                    ~ToolTurn() { if (finish) finish(); }
+                } toolTurn{finishToolTurn};
                 checkCancelled();
                 bool projectAllowed = false;
                 const auto refreshProjectContext = [&] {

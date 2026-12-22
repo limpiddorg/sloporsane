@@ -119,9 +119,23 @@ The optional Linux build (`-DSOS_BUILD_DESKTOP_MCP=ON`) ships a separate
 phases. Start launches a private Xvnc display, D-Bus session, XFCE and the
 controller over stdio. Only this live agent gets the discovered tools on its
 next generation. There is no `/mcps` preference, background restore or connection
-sharing, even for agents in the same workspace. Repeated start keeps the display.
-Stop invalidates bindings immediately; the next generation drops the controls.
-Destroying the agent also closes the desktop. Replaying history never starts it.
+sharing, even for agents in the same workspace.
+
+The desktop closes when its agent's current turn completes, fails or is cancelled,
+or after 10 consecutive minutes without a desktop MCP call, whichever comes first.
+Tool batches, intermediate model responses and automatic compaction are part of
+the same turn. Keeping the client connected or queuing a follow-up does not keep
+the desktop alive. The idle clock starts on successful `start` and restarts when
+each agent desktop MCP call returns, never interrupting a call in progress.
+Repeated `start` keeps the current display without extending the deadline. Tool
+discovery, other tools and viewer traffic do not count as desktop MCP use.
+
+Like explicit `stop`, automatic closure invalidates controls, stops applications,
+discards the private profile and abandons unfinished recordings. It saves and
+shares nothing automatically. Workspace files, finished exports and screenshots
+already shared in the conversation remain available. A subsequent `start`, even
+in the same turn after expiry, creates a fresh desktop. Replaying history never
+starts one.
 
 Start accepts optional paired `width` and `height` (800–1920 by 600–1200,
 default 1440 × 900). `status` and screenshots report the actual root size;
