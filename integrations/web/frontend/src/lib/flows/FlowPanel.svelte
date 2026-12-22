@@ -12,14 +12,15 @@
   import FlowSignals from './FlowSignals.svelte';
   import { flowVersionLabel, isUnreadResult, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
-  let { state: live, flowId, initialAgentId, connection, modelSelection, triggers, timers, humanValidation, onRequest, onOpenRun, onSelect, onMenu, error }: {
+  let { state: live, flowId, initialAgentId, inbox, connection, modelSelection, triggers, timers, humanValidation, onRequest, onOpenRun, onSelect, onMenu, error }: {
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
-    state: FlowState; flowId: string; triggers: boolean; timers: boolean; error: string;
+    state: FlowState; flowId: string | null; inbox?: { flow: Flow; alerts: FlowRun[] }[];
+    triggers: boolean; timers: boolean; error: string;
     onRequest: (type: string, fields: Record<string, unknown>) => Promise<boolean>;
-    onOpenRun: (run: FlowRun) => void; onSelect: (flowId: string | null) => void; onMenu: () => void;
+    onOpenRun: (run: FlowRun) => void; onSelect: (flowId: string | null, agentId?: string) => void; onMenu: () => void;
   } = $props();
 
-  let editing = $state(false), adding = $state(false), inbox = $state(false);
+  let editing = $state(false), adding = $state(false);
   let agentId = $state(''), request = $state(''), busy = $state(false);
   let selecting = $state(false), deleting = $state(false);
   let marked = $state<string[]>([]);
@@ -31,8 +32,8 @@
   const selectedAgentId = $derived(selected?.id);
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
   const runs = $derived(live.runs.filter(run => run.flowId === flowId).reverse());
-  const alerts = $derived(runs.filter(isUnreadResult));
   const pendingDecision = $derived(runs.some(run => run.awaitingDecision));
+  const headerUnread = $derived(runs.some(run => run.humanValidation) && runs.some(isUnreadResult));
   const notifyRunning = $derived(runs.some(run => run.status === 'running' && agents.get(run.agentId)?.notify));
   const agentRuns = $derived(selected ? runs.filter(run => run.agentId === selected.id)
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')) : []);
@@ -74,8 +75,8 @@
     for (const { sourceId, runIds } of pending) sources.set(sourceId, runIds);
     return [...sources];
   });
-  const requests = $derived(new Map(tasks.map(task => [task.id, task.request])));
-  const byId = $derived(new Map(runs.map(run => [run.id, run])));
+  const requests = $derived(new Map(live.tasks.map(task => [task.id, task.request])));
+  const byId = $derived(new Map(live.runs.map(run => [run.id, run])));
   const chosen = $derived(marked.map(id => byId.get(id)).filter((run): run is FlowRun =>
     !!run?.canDelete && run.agentId === selectedAgentId));
   const runsByTask = $derived.by(() => {
@@ -87,7 +88,7 @@
     return byTask;
   });
 
-  $effect.pre(() => { flowId; editing = adding = inbox = false; agentId = initialAgentId; request = ''; confirming = undefined; });
+  $effect.pre(() => { flowId; editing = adding = false; agentId = initialAgentId; request = ''; confirming = undefined; });
   $effect.pre(() => { selectedAgentId; editing; cancelSelection(); });
   $effect.pre(() => {
     if (chosen.length !== marked.length) marked = chosen.map(run => run.id);
@@ -112,7 +113,7 @@
     try { return await onRequest(type, fields); }
     finally { busy = false; }
   }
-  async function clearNotifications() {
+  async function clearNotifications(alerts: FlowRun[]) {
     // Iterate the inbox snapshot, not results arriving while we clear it.
     for (const run of alerts) {
       const current = byId.get(run.id);
@@ -183,30 +184,39 @@
 {#key flowId}
   <section class="flow-panel" aria-label="Flow">
     {#if (error || selectionError) && !adding && !deleting && !confirming}<Notice title={error || selectionError} tone="error" />{/if}
-    {#if !flowId || (flow && editing)}
-      <FlowEditor flow={flow ?? null} {runs} {agentId} {connection} {modelSelection} {triggers} {timers} {humanValidation}
-        onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
-    {:else if flow && inbox}
+    {#if inbox}
+      {@const back = flowId === null ? 'Back to chat' : 'Back to flow'}
       <header>
-        <button type="button" class="icon-control" aria-label="Back to flow" title="Back to flow" onclick={() => inbox = false}><Icon name="chevronLeft" /></button>
-        <h1 class="type-section">Inbox <span class="secondary clip">{flow.name}</span></h1>
+        <button type="button" class="icon-control" aria-label={back} title={back} onclick={() => onSelect(flowId, initialAgentId)}><Icon name="chevronLeft" /></button>
+        <h1 class="type-section">Inbox</h1>
       </header>
       <div class="activity">
-        {#if alerts.length}
-          <Button disabled={busy} onclick={clearNotifications}>Clear all notifications</Button>
-        {/if}
-        {#each alerts as run (run.id)}
-          <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} disabled={busy} onclick={() => openJob(run)}>
-            <FlowSignals {run} />
-            <span class="summary">
-              <span class="name"><span class="clip">{run.agentName}</span><strong class:pending={run.awaitingDecision} class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</strong></span>
-              <span class="clip sub">{runSummary(run)}</span>
-            </span>
-            <Icon name="chevronRight" />
-          </Button>
+        {#each inbox as { flow: source, alerts } (source.id)}
+          <section aria-label={source.name}>
+            <div class="activity-heading">
+              <h2 class="type-subsection clip" title={source.name}>{source.name}</h2>
+              <Button disabled={busy} onclick={() => clearNotifications(alerts)}>Clear all notifications</Button>
+            </div>
+            {#each alerts as run (run.id)}
+              <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} disabled={busy} onclick={() => openJob(run)}>
+                <FlowSignals {run} />
+                <span class="summary">
+                  <span class="name"><span class="clip">{run.agentName}</span><strong class:pending={run.awaitingDecision} class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</strong></span>
+                  <span class="clip sub">{runSummary(run)}</span>
+                </span>
+                <Icon name="chevronRight" />
+              </Button>
+            {/each}
+          </section>
         {:else}<p class="empty-list" role="status">No notifications.</p>{/each}
       </div>
-    {:else if flow}
+    {/if}
+    {#if flowId === '' || (flow && editing)}
+      <div hidden={!!inbox}>
+        <FlowEditor flow={flow ?? null} {runs} {agentId} {connection} {modelSelection} {triggers} {timers} {humanValidation}
+          onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
+      </div>
+    {:else if !inbox && flow}
       {@const version = flowVersionLabel(flow.version)}
       <span hidden id="unread-result">Unread result</span>
       <header>
@@ -214,11 +224,8 @@
         <h1 class="type-section">
           <span class="clip" title={flow.name}>{flow.name}</span>
           {#if version}<span class="secondary">{version}</span>{/if}
-          <FlowSignals running={notifyRunning} pending={pendingDecision} unread={pendingDecision && alerts.length > 0} />
+          <FlowSignals running={notifyRunning} pending={pendingDecision} unread={headerUnread} />
         </h1>
-        {#if alerts.length}
-          <Button aria-label="Inbox" onclick={() => inbox = true}>{#if !pendingDecision}<FlowSignals unread />{/if}Inbox</Button>
-        {/if}
         <Button disabled={busy} onclick={() => editing = true}><Icon name="pencil" size="sm" />Edit flow</Button>
         {#if !selected}
           <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
@@ -392,7 +399,7 @@
           {/snippet}
         </FeatureDialog>
       {/if}
-    {:else}
+    {:else if !inbox}
       <header>{@render menu()}<h1 class="type-section">Flow unavailable</h1><Button onclick={() => onSelect(null)}>Back</Button></header>
     {/if}
   </section>

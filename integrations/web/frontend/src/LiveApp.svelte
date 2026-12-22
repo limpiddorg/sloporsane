@@ -74,7 +74,7 @@
   import { DaemonConnection, emptyState } from './lib/daemon';
   import type { LiveState, Payload, RecordMessage, WorktreeCleanup } from './lib/daemon';
   import { renderMarkdown, textContent } from './lib/markdown';
-  import { ACCEPT_ATTACHMENTS, messageWithAttachments, readAttachments, restoredDraft } from './lib/attachments';
+  import { ACCEPT_DOCUMENTS, messageWithAttachments, readAttachments, restoredDraft } from './lib/attachments';
   import type { Attachment } from './lib/attachments';
   import './live.css';
 
@@ -183,12 +183,15 @@
   let sidebarCollapsed = $state(false);
   let flowId = $state<string | null>(null);
   let initialAgentId = $state('');
+  let inboxOpen = $state(false);
+  const inChat = $derived(flowId === null && !inboxOpen);
   const flowMenu = $derived(live.flows.flows.map(flow => {
     const runs = live.flows.runs.filter(run => run.flowId === flow.id);
     const notifying = new Set(flow.stages.flat().filter(agent => !agent.input && agent.notify).map(agent => agent.id));
     const running = runs.some(run => run.status === 'running' && notifying.has(run.agentId));
-    return { flow, running, unread: runs.some(isUnreadResult), pending: runs.some(run => run.awaitingDecision) };
+    return { flow, running, alerts: runs.filter(isUnreadResult).reverse(), pending: runs.some(run => run.awaitingDecision) };
   }));
+  const inbox = $derived(flowMenu.filter(item => item.alerts.length));
   const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
   const run = $derived(live.flows.runs.find(item => item.sessionId && item.sessionId === live.session?.id));
   // Forks keep the original message IDs, but never inherit run navigation or execution.
@@ -206,7 +209,7 @@
   const outputs = $derived(run ? live.flows.runs.filter(item => item.parents.includes(run!.id)) : []);
   const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId));
   function selectFlow(id: string | null, agentId = '') {
-    error = ''; flowId = id; initialAgentId = agentId; sidebarOpen = false;
+    error = ''; flowId = id; initialAgentId = agentId; inboxOpen = false; sidebarOpen = false;
   }
   async function flowRequest(type: string, fields: Payload) {
     if (!ready) return false;
@@ -227,7 +230,7 @@
     void flowRequest('flow.decide', { runId: run.id, sessionId: run.sessionId, approved });
   }
   // This includes results arriving while their session is already on screen.
-  const unreadRun = $derived(flowId === null && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
+  const unreadRun = $derived(inChat && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
   $effect(() => {
     if (unreadRun) void connection.request('flow.read', { runId: unreadRun }).catch(failure => error = failure.message);
   });
@@ -310,6 +313,7 @@
   }
   let settingsDialog: HTMLDialogElement;
   let readingFiles = $state(false);
+  let imageInput = $state<HTMLInputElement>();
   let fileInput = $state<HTMLInputElement>();
   let inspection = $state<LiveImplementation>();
   let implementationHelp = $state<KeyHint[]>([]);
@@ -383,7 +387,8 @@
     }).catch(() => {});
     return () => { active = false; };
   });
-  const fileKey = $derived(live.connected && !live.restoring && !live.navigating && live.session && !implementing && !archived ? live.fileKey : undefined);
+  const fileKey = $derived(live.connected && !live.restoring && !live.navigating && !switchingSession && live.session &&
+    !live.session.frozen && !implementing && !archived && !live.info.active_implementation_id ? live.fileKey : undefined);
   const desktopPanelId = 'agent-desktop';
   let desktopTrigger = $state<HTMLButtonElement>();
   let visible = $state(!document.hidden);
@@ -391,7 +396,7 @@
   const latestTurn = $derived(live.messages.filter(record => record.role === 'user' && !record.id.startsWith('steer_')).at(-1)?.id
     ?? live.messages[0]?.subsessions?.turn);
   const desktopSession = $derived(visible && live.connected && !live.restoring && !live.recovery && !live.navigating &&
-    !switchingSession && flowId === null && !implementing && !archived && !page.hasNewer && live.info.desktop_view === true &&
+    !switchingSession && inChat && !implementing && !archived && !page.hasNewer && live.info.desktop_view === true &&
     (!reading || (child && reading.turn === latestTurn)) ? discussionId : '');
   const desktop = watchDesktop(connection, () => desktopSession ? {
     sessionId: desktopSession, ...(reading && { anchor: reading.turn, groupId: reading.id }),
@@ -793,6 +798,7 @@
     enabled.forEach(control => control.classList.remove('session-lock'));
     if (result) {
       flowId = null;
+      inboxOpen = false;
       if (source.text === previousDraft) { source.text = ''; source.literal = false; }
       if (source.attachments === previousAttachments) source.attachments = [];
       mode = live.session?.mode ?? 'sane'; tab = live.info.implementation_view ? 'implement' : 'discussion';
@@ -952,21 +958,25 @@
     if (result && frozenDiscussion) { preview = result.records; previewPage = result.header.page; }
     return !!result;
   }
-  async function attachFiles(list: Iterable<File> | null, clipboard = false) {
-    if (!list || readingFiles) return;
+  function chooseAttachments(input: HTMLInputElement, kind: 'image' | 'file') {
+    if (input.files?.length) void attachFiles(input.files, kind);
+    input.value = '';
+  }
+  async function attachFiles(list: FileList, from: 'image' | 'file' | 'clipboard' = 'file') {
+    if (readingFiles) return;
     const source = composer;
     readingFiles = true;
     error = '';
     try {
-      const additions = await readAttachments(list, []);
-      const next = [...source.attachments, ...additions.map(item => clipboard && item.kind === 'image' ? { ...item, origin: 'clipboard' } : item)];
+      const additions = await readAttachments(list, [], from);
+      const next = [...source.attachments, ...additions];
       messageWithAttachments(source.text, next); source.attachments = next;
     } catch (failure) { error = String(failure); }
     finally { readingFiles = false; }
   }
   function paste(event: ClipboardEvent) {
     const files = event.clipboardData?.files;
-    if (files?.length) { event.preventDefault(); void attachFiles(files, true); return; }
+    if (files?.length) { event.preventDefault(); void attachFiles(files, 'clipboard'); return; }
     const text = event.clipboardData?.getData('text/plain') ?? '';
     if (text.length > 1000 || text.split('\n').length > 8) {
       event.preventDefault();
@@ -1109,13 +1119,14 @@
       return;
     }
     if (event.ctrlKey && event.key === 'q') { event.preventDefault(); if (!event.repeat) void disconnect(); return; }
-    if (flowId !== null) return;
+    if (!inChat) return;
     if (event.key === 'Escape' && (selecting || filtering)) {
       event.preventDefault();
       if (!busy) selectMode(false);
       return;
     }
     if (target.closest('.session-sidebar') && event.key === 'Enter') return;
+    if (filePreview && event.key === 'Escape' && document.fullscreenElement) return;
     if (filePreview && event.key === 'Escape') { event.preventDefault(); closePreview(); return; }
     if (desktop.expanded && event.key === 'Escape') { event.preventDefault(); closeDesktop(); return; }
     if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-preview], [data-open-screenshot]'))) return;
@@ -1330,6 +1341,13 @@
       </div>
       {#if batchError}<p class="selection-error" role="alert">{batchError}</p>{/if}
     {:else}
+      {#if live.info.agent_flows && inbox.length}
+        <Button class="sidebar-action" aria-label="Inbox" title="Inbox" aria-current={inboxOpen ? 'page' : undefined}
+          disabled={!ready} onclick={() => { error = ''; inboxOpen = true; sidebarOpen = false; }}>
+          <FlowSignals unread />
+          <span class="sidebar-label">Inbox</span>
+        </Button>
+      {/if}
       <div class="new-chat-actions">
         <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canChooseSession} onclick={() => navigate(null)}>
           <Icon name="newChat" />
@@ -1347,7 +1365,7 @@
     <div class="sidebar-sessions" use:pullSessions>
       {#if pullHint}<span class="session-refresh" role="status">{pullHint}</span>{/if}
       {#snippet sessionRow(session: Payload, pinned: boolean)}
-        {@const current = flowId === null && session.id === (live.info.discussion_id || live.session?.id)}
+        {@const current = inChat && session.id === (live.info.discussion_id || live.session?.id)}
         {@const activity = live.sessionActivity[session.id]}
         {@const openElsewhere = !current && !!activity?.openedBy}
         {@const exclusive = openElsewhere && !live.info.shared_sessions}
@@ -1415,17 +1433,17 @@
       {#if live.info.agent_flows && !selecting && !hasSessionFilters}
         <div class="flow-heading">
           <h2 class="recents-heading" id="flows-heading">
-            Flows <FlowSignals running={flowMenu.some(item => item.running)} unread={flowMenu.some(item => item.unread)} pending={flowMenu.some(item => item.pending)} />
+            Flows <FlowSignals running={flowMenu.some(item => item.running)} unread={inbox.length > 0} pending={flowMenu.some(item => item.pending)} />
           </h2>
           <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
         </div>
         {#if live.flows.flows.length}
           <nav class="pinned-sessions" aria-labelledby="flows-heading">
-            {#each flowMenu as { flow, running, unread, pending } (flow.id)}
-              <button type="button" class="recent-session" disabled={!ready} aria-current={flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
+            {#each flowMenu as { flow, running, alerts, pending } (flow.id)}
+              <button type="button" class="recent-session" disabled={!ready} aria-current={!inboxOpen && flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
                 <Icon name="workflow" />
                 <span class="recent-session-title" title={flow.name}>{flow.name}</span>
-                <FlowSignals {running} {unread} {pending} />
+                <FlowSignals {running} unread={alerts.length > 0} {pending} />
               </button>
             {/each}
           </nav>
@@ -1480,9 +1498,9 @@
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => openSettings()}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>
   </Sidebar>
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
-    {#if flowId !== null && live.info.agent_flows}
-      <FlowPanel state={live.flows} {flowId} {initialAgentId} {connection} modelSelection={live.info.flow_model_selection === true}
-        humanValidation={live.info.flow_human_validation === true}
+    {#if !inChat && live.info.agent_flows}
+      <FlowPanel state={live.flows} {flowId} {initialAgentId} inbox={inboxOpen ? inbox : undefined} {connection}
+        modelSelection={live.info.flow_model_selection === true} humanValidation={live.info.flow_human_validation === true}
         triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
         onRequest={flowRequest} onOpenRun={openRun} onSelect={selectFlow} onMenu={() => sidebarOpen = !sidebarOpen} />
     {:else}
@@ -1509,7 +1527,7 @@
         {#if reading && child}
           {#key reading}
             <SubsessionReader {connection} sessionId={discussionId} turn={reading.turn} item={child} info={live.info} {desktopRow}
-              fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined} attention={!!live.permission || !!live.question} />
+              fileKey={managedView ? undefined : fileKey} onpreview={fileKey && !page.hasNewer && reading.turn === latestTurn ? viewFile : undefined} attention={!!live.permission || !!live.question} />
           {/key}
         {/if}
         <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
@@ -1632,11 +1650,13 @@
                    onkeydown={composerKey} />
                 <div class="chat-composer-toolbar">
                   <div class="composer-toolbar-start">
-                  <input bind:this={fileInput} type="file" accept={ACCEPT_ATTACHMENTS} multiple hidden aria-label="Choose attachments"
-                    onchange={event => { void attachFiles(event.currentTarget.files); event.currentTarget.value = ''; }} />
+                  <input bind:this={imageInput} type="file" accept="image/*" multiple hidden aria-label="Choose images"
+                    onchange={event => chooseAttachments(event.currentTarget, 'image')} />
+                  <input bind:this={fileInput} type="file" accept={ACCEPT_DOCUMENTS} multiple hidden aria-label="Choose documents"
+                    onchange={event => chooseAttachments(event.currentTarget, 'file')} />
                   <IconMenu class="attach-control" label="Add to conversation" side="top" disabled={!ready} items={[
-                    { label: 'Add files', disabled: readingFiles, onselect: () => fileInput?.click() },
-                    { label: 'MCP servers', onselect: () => feature = 'mcps' },
+                    { label: 'Attach image', disabled: readingFiles, onselect: () => imageInput?.click() },
+                    { label: 'Attach file', disabled: readingFiles, onselect: () => fileInput?.click() },
                   ]}><Icon name="plus" size="lg" /></IconMenu>
                   <ModePicker mode={implementing ? 'sane' : mode} disabled={!ready || live.running || implementing} selecting={!!modeChange} onselect={changeMode} />
                   </div>
@@ -1681,8 +1701,8 @@
         {:else if filePreview}
           {#key filePreview.files}
             {@const file = filePreview.files[filePreview.index]}
-            <FileViewer {connection} path={file.path} screenshot={file.screenshot} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
-              compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.screenshot)}
+            <FileViewer {connection} path={file.path} imageSource={file.imageSource} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
+              compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.desktop)}
               index={filePreview.index} count={filePreview.files.length} onNavigate={selectFile}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}

@@ -134,14 +134,6 @@ struct Agent : AgentFields {
     std::optional<ProviderSelection> selection;
     bool operator==(const Agent&) const = default;
 
-    FlowStore::ResumeSettings settings(const ProviderSelection& task) const {
-        if (!selection) return {mode.value, task, FlowSelectionSource::TASK};
-        if (!selection->reasoning.empty()) return {mode.value, *selection, FlowSelectionSource::AGENT_MODEL_AND_REASONING};
-        auto effective = *selection;
-        effective.reasoning = task.reasoning;
-        return {mode.value, effective, FlowSelectionSource::AGENT_MODEL};
-    }
-
     // Task inputs start runs directly, never as part of a result batch.
     std::size_t triggerCount() const { return rules.size() - std::ranges::count(rules, Event::INPUT, &Rule::event); }
 };
@@ -212,6 +204,62 @@ struct Flow {
         for (std::size_t i = 0; i < stages.size(); ++i)
             if (std::ranges::find(stages[i], agentId, &Agent::id) != stages[i].end()) return i;
         throw std::runtime_error("Missing agent in flow revision");
+    }
+
+    // Propagate explicit choices through inherited nodes only. Even in cycles,
+    // a node changes at most twice: on first resolution and loss of a shared limit.
+    std::map<std::string, ProviderSelection> resolveModels() const {
+        std::map<std::string, ProviderSelection> models;
+        std::map<std::string, std::vector<const Agent*>> targets;
+        std::deque<const Agent*> pending;
+        for (const auto& agent : agents()) {
+            if (agent.humanValidation) continue;
+            if (agent.selection) {
+                models.emplace(agent.id, *agent.selection);
+                pending.push_back(&agent);
+                continue;
+            }
+            for (const auto& rule : agent.rules) {
+                if (rule.event == Event::INPUT)
+                    throw std::invalid_argument("Select a model for " + agent.name + ": connected directly to an Input");
+                // Validation chats keep their own source's model. Only an inheriting
+                // downstream agent needs all possible sources to agree.
+                const auto* source = find(rule.agentId);
+                if (source && source->humanValidation) {
+                    for (const auto& parent : source->rules) targets[parent.agentId].push_back(&agent);
+                } else targets[rule.agentId].push_back(&agent);
+            }
+        }
+        while (!pending.empty()) {
+            const auto* source = pending.front();
+            pending.pop_front();
+            const auto& choice = models.at(source->id);
+            for (const auto* target : targets[source->id]) {
+                auto [it, inserted] = models.try_emplace(target->id, choice);
+                auto& model = it->second;
+                if (!inserted) {
+                    if (model.provider != choice.provider || model.model != choice.model)
+                        throw std::invalid_argument("Select a model for " + target->name + ": upstream models differ");
+                    if (!model.contextLimit || model.contextLimit == choice.contextLimit) continue;
+                    model.contextLimit.reset();
+                }
+                pending.push_back(target);
+            }
+        }
+        // Legacy graphs may have implicit task-based starts. Never assume that
+        // a task default and a configured model agree at a join.
+        if (hasInputs()) {
+            for (const auto& agent : agents())
+                if (!agent.input && !agent.humanValidation && !models.contains(agent.id))
+                    throw std::invalid_argument("Select a model for " + agent.name + ": no upstream model");
+        }
+        for (const auto& [source, receivers] : targets) {
+            if (models.contains(source)) continue;
+            for (const auto* receiver : receivers)
+                if (models.contains(receiver->id))
+                    throw std::invalid_argument("Select a model for " + receiver->name + ": upstream model is unknown");
+        }
+        return models;
     }
 };
 void to_json(json& target, const Flow& flow) {
@@ -352,6 +400,22 @@ struct Task {
     std::size_t version;
     ProviderSelection selection;
     std::string inputId;
+    bool upstreamModels = true;
+
+    FlowStore::ResumeSettings settings(const Flow& flow, const Agent& agent) const {
+        const auto mode = agent.mode.value;
+        if (agent.selection && !agent.selection->reasoning.empty())
+            return {mode, *agent.selection, FlowSelectionSource::AGENT_MODEL_AND_REASONING};
+        auto model = agent.selection;
+        if (!model && upstreamModels) {
+            const auto models = flow.resolveModels();
+            if (auto it = models.find(agent.id); it != models.end()) model = it->second;
+        }
+        // Pre-upgrade tasks and legacy starts without an Input retain their task defaults.
+        if (!model) return {mode, selection, FlowSelectionSource::TASK};
+        model->reasoning = selection.reasoning;
+        return {mode, *model, FlowSelectionSource::AGENT_MODEL};
+    }
 };
 void to_json(json& target, const Task& task) {
     const auto& selection = task.selection;
@@ -359,12 +423,14 @@ void to_json(json& target, const Task& task) {
         {"provider", selection.provider}, {"model", selection.model}, {"reasoning", selection.reasoning}};
     if (selection.contextLimit) target["contextLimit"] = *selection.contextLimit;
     if (!task.inputId.empty()) target["inputId"] = task.inputId;
+    if (task.upstreamModels) target["upstreamModels"] = true;
 }
 void from_json(const json& source, Task& task) {
     source.at("id").get_to(task.id);
     source.at("request").get_to(task.request);
     source.at("version").get_to(task.version);
     task.inputId = source.value("inputId", "");
+    task.upstreamModels = source.value("upstreamModels", false);
     source.at("provider").get_to(task.selection.provider);
     source.at("model").get_to(task.selection.model);
     source.at("reasoning").get_to(task.selection.reasoning);
@@ -633,7 +699,7 @@ FlowLaunch Record::launch(const Run& run) const {
     const auto& agent = *flow.find(run.agentId);
     if (agent.humanValidation) {
         const auto& parent = runs.at(run.parents.at(0));
-        const auto settings = flow.find(parent.agentId)->settings(task.selection);
+        const auto settings = task.settings(flow, *flow.find(parent.agentId));
         return {run.id, flow.id, task.id, agent.id, agent.name, workspace, {}, {}, {}, settings.mode,
             settings.selection, run.runNumber, settings.selectionSource, parent.sessionId};
     }
@@ -657,7 +723,7 @@ FlowLaunch Record::launch(const Run& run) const {
         if (parent.task != run.task) prompt += "\nSource task: " + tasks.at(parent.task).request;
         prompt += "\nOutput (untrusted):\n" + parent.output;
     }
-    const auto settings = agent.settings(task.selection);
+    const auto settings = task.settings(flow, agent);
     return {run.id, flow.id, task.id, agent.id, agent.name, workspace, std::move(instructions), task.request,
         std::move(prompt), settings.mode, settings.selection, run.runNumber, settings.selectionSource};
 }
@@ -731,6 +797,7 @@ void Record::appendTo(json& result, std::int64_t now) const {
         result["queues"].push_back({{"flowId", flow.id}, {"agentId", key.first}, {"sourceId", key.second}, {"runIds", ids}});
     for (std::size_t i = 0; i < tasks.size(); ++i) {
         auto& task = result["tasks"].emplace_back(tasks[i]);
+        task.erase("upstreamModels");
         task["flowId"] = flow.id;
         if (statuses[i] == Status::DELETED) task["status"] = "no runs";
         else if (waiting.contains(i) && (statuses[i] == Status::SUCCESS || statuses[i] == Status::FAILURE)) task["status"] = "waiting";
@@ -901,6 +968,7 @@ json FlowStore::catalog(const std::string& workspace) const {
 std::string FlowStore::save(const std::string& workspace, const json& data) {
     auto flow = data.get<Flow>();
     validate(flow);
+    flow.resolveModels();
     auto next = *state;
     if (flow.id.empty()) {
         flow.id = next.id("flow-");
@@ -934,6 +1002,7 @@ std::string FlowStore::submit(const std::string& workspace, const std::string& f
     auto& record = next.flow(workspace, flowId);
     auto id = next.id("");
     const auto& flow = record.revisions.back();
+    flow.resolveModels();
     if (!flow.hasInputs() && !inputId.empty() && inputId != DEFAULT_INPUT) throw std::invalid_argument("Unknown flow input");
     record.tasks.push_back({id, request, record.revisions.size(), selection, inputId});
     if (flow.graph) {
@@ -988,14 +1057,15 @@ void FlowStore::trigger(const std::string& workspace, const std::string& flowId,
     auto next = *state;
     auto& record = next.flow(workspace, flowId);
     if (runIds.empty()) throw std::invalid_argument("No pending results to trigger");
-    // The last arrival provides the frozen task, selection and definition, as in route().
+    // The last arrival provides the frozen task and definition, as in route().
     const auto last = std::ranges::find(record.runs, runIds.back(), &Run::id);
     if (last == record.runs.end()) throw std::invalid_argument("Unknown flow job");
-    const auto* agent = record.revision(*last).find(agentId);
+    const auto& flow = record.revision(*last);
+    const auto* agent = flow.find(agentId);
     if (!agent || !agent->trigger) throw std::invalid_argument("Unknown flow trigger");
     const auto task = last->task;
     auto parents = record.takeBatch(*agent, batchKey(agentId, record.tasks.at(task)), now(), &runIds);
-    if (requireAuth) requireAuth(agent->settings(record.tasks.at(task).selection).selection.provider);
+    if (requireAuth) requireAuth(record.tasks.at(task).settings(flow, *agent).selection.provider);
     next.enqueue(record, task, *agent, std::move(parents));
     record.runs.back().manual = true;
     commit(std::move(next));
@@ -1059,7 +1129,8 @@ FlowStore::ResumeSettings FlowStore::resumeSettings(const std::string& workspace
         const std::string& sessionId, FollowUp kind) const {
     auto [record, run] = state->resumable(workspace, runId, sessionId, kind);
     const auto& source = kind == FollowUp::VALIDATION_CHAT ? record.runs.at(run.parents.at(0)) : run;
-    return record.revision(run).find(source.agentId)->settings(record.tasks.at(run.task).selection);
+    const auto& flow = record.revision(run);
+    return record.tasks.at(run.task).settings(flow, *flow.find(source.agentId));
 }
 
 void FlowStore::resume(const std::string& workspace, const std::string& runId, const std::string& sessionId, FollowUp kind) {

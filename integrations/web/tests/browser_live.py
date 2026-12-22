@@ -2,6 +2,8 @@
 
 import asyncio
 import argparse
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -166,8 +168,9 @@ async def smoke(packaged=False, docker_image=None):
         messages[44]['metadata'] = {'mode': 'sane'}
         messages[46]['metadata'] = {'mode': 'slop'}
         messages[-1]['content'][0]['text'] += '\n\n<script>window.pwned = true</script>'
-        image = {'id': 'img-audit', 'mime': 'image/png', 'name': 'screenshot.png', 'origin': 'file',
-                 'data': 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='}
+        image = {'mime': 'image/png', 'name': 'screenshot.png', 'origin': 'file',
+                 'data': 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='}
+        image['id'] = 'img_' + hashlib.sha256(base64.b64decode(image['data'])).hexdigest()
         messages[-4].update(content=[], images=[image])
         messages[-3]['images'] = [dict(image, id='img-audit-html', name='<img src=https://invalid.example/audit>')]
         seed.write_text(json.dumps({'id': session_id, 'title': 'Shared browser smoke', 'workspace': str(project), 'messages': messages}))
@@ -374,7 +377,8 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(page.locator('[data-message-id="m48"] .mode-glyph')).to_have_count(0)
                     await expect(page.locator('[data-message-id="m49"] .mode-glyph')).to_have_count(0)
                     await expect(page.locator('[data-message-id="m47"]')).to_contain_text('<img src=https://invalid.example/audit>')
-                    await expect(page.locator('.conversation-record img')).to_have_count(0)
+                    await expect(image_only.get_by_alt_text('screenshot.png')).to_have_js_property('naturalWidth', 1)
+                    await expect(page.locator('.conversation-record img')).to_have_count(1)
                     assert not await page.evaluate('window.pwned === true')
                     history = page.get_by_role('region', name='Conversation history', exact=True)
                     # A reader away from the latest message stays put when content grows.
@@ -406,7 +410,7 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(page.get_by_text('Saved message 48', exact=True)).to_be_visible()
                     await page.get_by_role('button', name='Add to conversation', exact=True).click()
                     async with page.expect_file_chooser() as picker:
-                        await page.get_by_role('menuitem', name='Add files', exact=True).click()
+                        await page.get_by_role('menuitem', name='Attach file', exact=True).click()
                     await (await picker.value).set_files([{'name': 'notes.md', 'mimeType': 'text/markdown', 'buffer': b'Attachment content, sent only on submit.'}])
                     await expect(page.get_by_role('button', name='Remove notes.md', exact=True)).to_be_visible()
                     assert not any(item['type'] == 'message.send' for item in sent)
@@ -424,6 +428,10 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(image_only.get_by_role('list', name='Image attachments')).to_contain_text('screenshot.png')
                     await expect(page.locator('[role="alert"]')).to_have_count(0)
                     await image_only.scroll_into_view_if_needed()
+                    await expect(image_only.get_by_alt_text('screenshot.png')).to_have_js_property('naturalWidth', 1)
+                    await image_only.get_by_role('button', name='screenshot.png').click()
+                    await expect(page.locator('.viewer img')).to_have_attribute('src', f"data:image/png;base64,{image['data']}")
+                    await page.keyboard.press('Escape')
                     await page.screenshot(path=str(artifacts / 'live-image-history.png'), full_page=True)
                     assert len([item for item in sent if item['type'] == 'message.send']) == 1
                     assert len([item for item in sent if item['type'] == 'session.attach']) == 1

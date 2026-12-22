@@ -30,8 +30,6 @@ import platform.UIKit.UIAccessibilityReduceMotionStatusDidChangeNotification
 import platform.UIKit.UIImage
 import platform.UIKit.UIViewController
 import platform.posix.memcpy
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 
 @Composable internal actual fun rememberMicrophone(): Microphone? = null
 
@@ -61,37 +59,51 @@ interface IosHost {
     fun writePreferences(value: String)
     fun readToken(endpoint: String): String?
     fun writeToken(endpoint: String, token: String?): Boolean
-    fun pickImage(result: IosImagePickerResult)
+    fun pickImage(result: IosAttachmentPickerResult)
+    fun pickFile(result: IosAttachmentPickerResult)
     fun pasteImage(): NSData?
     fun thumbnail(data: NSData, limit: Int): NSData?
     fun preview(data: NSData, mime: String, navigation: FileNavigation?): platform.UIKit.UIView
     fun pdfPreview(data: NSData, pages: PdfPages, navigation: FileNavigation?): platform.UIKit.UIView
+    fun videoPlayer(source: IosVideoSource): IosVideoPlayer
+    fun videoPoster(source: IosVideoSource, result: IosVideoPosterResult): IosVideoTask
     fun showPage(view: platform.UIKit.UIView, index: Int)
     fun exportFile(data: NSData, name: String): Boolean
 }
 
-class IosImagePickerResult internal constructor(private val complete: (NSData?, String?, String?) -> Unit) {
-    fun finish(data: NSData?, name: String?, problem: String?) = complete(data, name, problem)
+class IosAttachmentPickerResult internal constructor(private val complete: (NSData?, String?, String?, String?) -> Unit) {
+    val imageLimit get() = ImageLimit
+    val documentLimit get() = DocumentLimit
+
+    // A null document MIME selects the image path. An unknown document type uses an empty string.
+    fun finish(data: NSData?, name: String?, documentMime: String?, problem: String?) = complete(data, name, documentMime, problem)
 }
 
 internal val LocalIosHost = staticCompositionLocalOf<IosHost> { error("No iOS host") }
 
 @Composable
-internal actual fun rememberAttachments(result: (Result<ImageAsset>) -> Unit): AttachmentActions {
+internal actual fun rememberAttachments(result: (Result<DraftAttachment>) -> Unit): AttachmentActions {
     val native = LocalIosHost.current
     val callback = rememberUpdatedState(result)
     val scope = rememberCoroutineScope()
-    fun accept(data: NSData, name: String) {
+    fun accept(data: NSData, name: String, documentMime: String? = null) {
         scope.launch {
-            val image = withContext(Dispatchers.Default) { runCatching { capture(data, name) } }
-            callback.value(image)
+            val attachment = withContext(Dispatchers.Default) {
+                runCatching {
+                    if (documentMime == null) capture(data, name)
+                    else documentAsset(name, documentMime, data.toByteArray())
+                }
+            }
+            callback.value(attachment)
         }
     }
+    fun pickerResult() = IosAttachmentPickerResult { data, name, documentMime, problem ->
+        if (data != null) accept(data, name ?: "Photo", documentMime)
+        else if (problem != null) callback.value(Result.failure(IllegalArgumentException(problem)))
+    }
     return AttachmentActions(
-        pick = { native.pickImage(IosImagePickerResult { data, name, problem ->
-            if (data != null) accept(data, name ?: "Photo")
-            else if (problem != null) callback.value(Result.failure(IllegalArgumentException(problem)))
-        }) },
+        pickImage = { native.pickImage(pickerResult()) },
+        pickFile = { native.pickFile(pickerResult()) },
         paste = {
             val image = native.pasteImage()
             if (image != null) accept(image, "Pasted image")
@@ -101,29 +113,25 @@ internal actual fun rememberAttachments(result: (Result<ImageAsset>) -> Unit): A
 }
 
 private fun capture(data: NSData, name: String): ImageAsset {
-    require(data.length in 1uL..ImageLimit.toULong()) { "Images must be at most 5 MiB each." }
+    require(data.length > 0uL) { "Could not read the image." }
+    require(data.length <= ImageLimit.toULong()) { "Images must be at most 5 MiB each." }
     val image = requireNotNull(UIImage(data = data)) { "Could not read the image." }
     return image.size.useContents { imageAsset(name, data.toByteArray(), (width * image.scale).toInt(), (height * image.scale).toInt()) }
 }
 
-private fun NSData.toByteArray() = ByteArray(length.toInt()).also { bytes ->
-    bytes.usePinned { memcpy(it.addressOf(0), this.bytes, length) }
+internal fun NSData.toByteArray() = ByteArray(length.toInt()).also { bytes ->
+    if (bytes.isNotEmpty()) bytes.usePinned { memcpy(it.addressOf(0), this.bytes, length) }
 }
 
-@OptIn(ExperimentalEncodingApi::class)
 @Composable
-internal actual fun attachmentPreview(asset: ImageAsset): ImageBitmap? {
+internal actual fun thumbnailDecoder(): (ByteArray, Int) -> ImageBitmap? {
     val host = LocalIosHost.current
-    return produceState<ImageBitmap?>(null, asset) {
-        value = withContext(Dispatchers.Default) {
-            runCatching {
-                val bytes = Base64.decode(asset.base64)
-                val original = bytes.usePinned { NSData.create(bytes = it.addressOf(0), length = bytes.size.toULong()) }
-                val thumbnail = host.thumbnail(original, PreviewPixels) ?: return@runCatching null
-                Image.makeFromEncoded(thumbnail.toByteArray()).use { it.toComposeImageBitmap() }
-            }.getOrNull()
+    return { bytes, limit ->
+        val original = bytes.usePinned { NSData.create(bytes = it.addressOf(0), length = bytes.size.toULong()) }
+        host.thumbnail(original, limit)?.let { thumbnail ->
+            Image.makeFromEncoded(thumbnail.toByteArray()).use { it.toComposeImageBitmap() }
         }
-    }.value
+    }
 }
 
 fun mainViewController(host: IosHost): UIViewController = ComposeUIViewController {

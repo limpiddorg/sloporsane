@@ -46,6 +46,30 @@ export function withInput(agents: Agent[]) {
   })];
 }
 
+// Evaluate the draft as if this agent had no override, including when offering Reset.
+export function canInheritModel(agent: Agent, byId: ReadonlyMap<string, Agent>) {
+  const pending = [agent];
+  const seen = new Set([agent.id]);
+  let common: Agent['selection'];
+  for (const node of pending) {
+    if (!node.rules.length) return false;
+    for (const rule of node.rules) {
+      if (rule.event === 'input') return false;
+      if (seen.has(rule.agentId)) continue;
+      seen.add(rule.agentId);
+      const source = byId.get(rule.agentId);
+      if (!source || source.input) return false;
+      if (!source.selection) {
+        pending.push(source);
+        continue;
+      }
+      common ??= source.selection;
+      if (source.selection.provider !== common.provider || source.selection.model !== common.model) return false;
+    }
+  }
+  return !!common;
+}
+
 // Both verdicts share one rule and one queue. A text filter also listens to both verdicts.
 export function connects(rule: Rule, event: Output) {
   return rule.event === event || (event !== 'input' && (rule.event === 'finished' || rule.event === 'contains'));

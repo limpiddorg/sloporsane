@@ -102,7 +102,12 @@ internal data class FlowState(
     val flows: List<Flow> = emptyList(), val tasks: List<FlowTask> = emptyList(),
     val runs: List<FlowRun> = emptyList(), val queues: List<FlowQueue> = emptyList(),
     val batches: List<FlowBatch> = emptyList(),
-)
+) {
+    val inbox by lazy {
+        val unread = runs.asReversed().filter { it.unreadResult }.groupBy { it.flowId }
+        flows.mapNotNull { flow -> unread[flow.id]?.let { flow to it } }
+    }
+}
 
 private fun Record.flowAgent() = FlowAgent(
     str("id"), str("name"), str("icon"), str("color"),

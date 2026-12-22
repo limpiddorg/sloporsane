@@ -125,8 +125,7 @@ async def check_settings(page, url, artifacts):
     await slider.press('Escape')
     await expect(slider).not_to_be_visible()
     await page.get_by_role('button', name='Add to conversation', exact=True).click()
-    await page.get_by_role('menuitem', name='MCP servers', exact=True).click()
-    await expect(page.get_by_role('dialog', name='MCP servers', exact=True)).to_be_visible()
+    await expect(page.get_by_role('menuitem')).to_have_text(['Attach image', 'Attach file'])
     await page.keyboard.press('Escape')
 
     await trigger.click()

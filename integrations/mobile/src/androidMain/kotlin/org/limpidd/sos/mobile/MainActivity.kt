@@ -7,18 +7,21 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.ImageBitmap
@@ -105,64 +108,87 @@ internal actual fun transportFailure(error: Exception): ConnectionFailure {
 
 @Composable internal actual fun PlatformBack(enabled: Boolean, action: () -> Unit) = BackHandler(enabled, action)
 
+// AndroidX normally falls back to the document browser on devices without Photo Picker.
+private object GalleryPicker : PickVisualMedia() {
+    override fun createIntent(context: Context, input: PickVisualMediaRequest): Intent =
+        if (PickVisualMedia.isPhotoPickerAvailable(context)) super.createIntent(context, input)
+        else Intent(Intent.ACTION_PICK).setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
+}
+
 @Composable
-internal actual fun rememberAttachments(result: (Result<ImageAsset>) -> Unit): AttachmentActions {
+internal actual fun rememberAttachments(result: (Result<DraftAttachment>) -> Unit): AttachmentActions {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val current = rememberUpdatedState(result)
-    fun capture(uri: Uri) {
+    fun capture(uri: Uri, imageOnly: Boolean) {
         scope.launch {
-            val image = withContext(Dispatchers.IO) { runCatching { captureImage(context, uri) } }
-            current.value(image)
+            val attachment = withContext(Dispatchers.IO) {
+                runCatching { captureAttachment(context, uri, imageOnly) }.recoverCatching { error ->
+                    if (error is IllegalArgumentException) throw error
+                    throw IllegalStateException("Could not read the selected ${if (imageOnly) "image" else "file"}.", error)
+                }
+            }
+            current.value(attachment)
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(::capture) }
+    val gallery = rememberLauncherForActivityResult(GalleryPicker) { if (it != null) capture(it, imageOnly = true) }
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) capture(it, imageOnly = false) }
+    fun open(label: String, launch: () -> Unit) {
+        try { launch() } catch (_: Exception) {
+            current.value(Result.failure(IllegalStateException("Could not open the $label.")))
+        }
+    }
     return AttachmentActions(
-        pick = { picker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) },
+        pickImage = { open("photo gallery") { gallery.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) } },
+        pickFile = { open("file picker") { files.launch(arrayOf("*/*")) } },
         paste = {
             (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
-                ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri?.let(::capture)
+                ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri?.let { capture(it, imageOnly = true) }
                 ?: current.value(Result.failure(IllegalArgumentException("No image is available on the clipboard.")))
         },
     )
 }
 
-private fun captureImage(context: Context, uri: Uri): ImageAsset {
+private fun captureAttachment(context: Context, uri: Uri, imageOnly: Boolean): DraftAttachment {
     val resolver = context.contentResolver
     val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) it.getString(0) else null
-    }.orEmpty().ifBlank { "Image" }
-    val bytes = requireNotNull(resolver.openInputStream(uri)) { "Could not open the image." }.use { input ->
+    }.orEmpty().ifBlank { uri.lastPathSegment?.substringAfterLast('/').orEmpty() }
+        .ifBlank { if (imageOnly) "Image" else "File" }
+    val mime = if (imageOnly) "" else resolver.getType(uri)
+        ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase()).orEmpty()
+    val image = imageOnly || mime in setOf("image/png", "image/jpeg", "image/webp")
+    // Read one byte past the budget so shared validation rejects rather than truncates.
+    val limit = (if (image) ImageLimit else DocumentLimit) + 1
+    val bytes = requireNotNull(resolver.openInputStream(uri)) { "Could not open $name." }.use { input ->
         val result = ByteArrayOutputStream()
         val buffer = ByteArray(16_384)
-        while (true) {
-            val read = input.read(buffer)
+        while (result.size() < limit) {
+            val read = input.read(buffer, 0, minOf(buffer.size, limit - result.size()))
             if (read < 0) break
-            require(result.size() + read <= ImageLimit) { "Images must be at most 5 MiB each." }
             result.write(buffer, 0, read)
         }
         result.toByteArray()
     }
+    if (!image) return documentAsset(name, mime, bytes)
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     return imageAsset(name, bytes, bounds.outWidth, bounds.outHeight)
 }
 
 @Composable
-internal actual fun attachmentPreview(asset: ImageAsset): ImageBitmap? = produceState<ImageBitmap?>(null, asset) {
-    value = withContext(Dispatchers.IO) {
-        runCatching {
-            val data = Base64.decode(asset.base64, Base64.NO_WRAP)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
-            if (bounds.outWidth < 1 || bounds.outHeight < 1) return@runCatching null
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > PreviewPixels) sample *= 2
-            val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            BitmapFactory.decodeByteArray(data, 0, data.size, options)?.asImageBitmap()
-        }.getOrNull()
+internal actual fun thumbnailDecoder(): (ByteArray, Int) -> ImageBitmap? = { data, limit ->
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+    if (bounds.outWidth !in 1..16_384 || bounds.outHeight !in 1..16_384 ||
+        bounds.outWidth.toLong() * bounds.outHeight > 40_000_000L) null
+    else {
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) > limit * sample) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeByteArray(data, 0, data.size, options)?.asImageBitmap()
     }
-}.value
+}
 
 internal class AndroidStorage(context: Context) : MobileStorage {
     override val push by lazy { AndroidPush(context.applicationContext, this) }

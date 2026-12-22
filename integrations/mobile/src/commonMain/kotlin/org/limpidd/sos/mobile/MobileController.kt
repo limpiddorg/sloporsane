@@ -18,7 +18,7 @@ import kotlin.time.TimeSource
 internal class MobileController(
     private val storage: MobileStorage,
     private val client: HttpClient = daemonHttpClient(),
-    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val dial: suspend (String, String) -> WireConnection = { url, token -> openWire(client, url, token) },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -434,7 +434,7 @@ internal class MobileController(
     fun queueFlow(run: FlowRun) {
         if (s.flowRun?.id != run.id || s.sessionId != run.sessionId || !s.canQueue || s.sendDeadline?.hasNotPassedNow() == true) return
         val draft = s.draft.copy(commands = false)
-        if (draft.text.isBlank() || draft.images.isNotEmpty() || !s.queued?.images.isNullOrEmpty()) return
+        if (draft.text.isBlank() || draft.attachments.isNotEmpty() || !s.queued?.attachments.isNullOrEmpty()) return
         changeQueue(s.queued?.followedBy(draft) ?: draft)
     }
 
@@ -458,7 +458,7 @@ internal class MobileController(
         if (quick && (attached.status != "error" || s.uncertainSend)) return@task
         // The shortcut never consumes a draft or restores its own label on rejection.
         val draft = s.draft.takeUnless { quick }
-        if (draft != null && (draft.text.isBlank() || draft.images.isNotEmpty())) return@task
+        if (draft != null && (draft.text.isBlank() || draft.attachments.isNotEmpty())) return@task
         sendTurn(draft, consumeDraft = !quick) { request ->
             transmit(request, if (chat) "flow.chat" else "flow.resume",
                 arrayOf("runId" to run.id, "sessionId" to run.sessionId, "text" to (draft?.text ?: "Resume")))
@@ -757,6 +757,24 @@ internal class MobileController(
             return withTimeoutOrNull(if (kind == "changes.explain") 610_000L else 120_000L) { deferred.await() }
                 ?: throw ConnectionFailure("The daemon did not confirm the request. Check the current state before retrying.")
         } finally { replies.remove(id) }
+    }
+
+    fun workspaceFiles(target: WorkspaceTarget): ConversationFiles {
+        val source = connection
+        fun checkTarget() = check(source != null && source === connection && s.workspaceTarget == target) {
+            "The workspace changed."
+        }
+        return ConversationFiles(workspace = { path, offset ->
+            // Native video reads come from decoder threads. Keep request IDs and replies on our dispatcher.
+            withContext(dispatcher) {
+                checkTarget()
+                ask("workspace.file", "sessionId" to target.session, "path" to path, "offset" to offset).also { checkTarget() }
+            }
+        }, attachment = { reference ->
+            checkTarget()
+            val reply = ask("message.image", "sessionId" to target.session, "messageId" to reference.message, "id" to reference.id)
+            withContext(Dispatchers.Default) { reference.bytes(target.session, reply) }.also { checkTarget() }
+        })
     }
 
     suspend fun dictate(target: MobileState, draft: Draft, review: ReviewDraftTarget?, localTranscription: suspend () -> String): String = coroutineScope {
@@ -1074,12 +1092,14 @@ internal class MobileController(
     fun editReviewDraft(target: ReviewDraftTarget, draft: Draft) {
         reviewInput.update { if (draft.text.isEmpty()) it - target else it + (target to draft) }
     }
-    fun addImage(asset: ImageAsset) {
-        val draft = s.draft.copy(images = s.draft.images + asset)
-        try { draft.checkBudget(); update { it.copy(draft = draft) } }
+    fun addAttachment(asset: DraftAttachment) {
+        val draft = s.draft.copy(attachments = s.draft.attachments + asset)
+        try { draft.checkedMessageText(); update { it.copy(draft = draft) } }
         catch (e: IllegalArgumentException) { error(e.message.orEmpty()) }
     }
-    fun removeImage(index: Int) = update { it.copy(draft = it.draft.copy(images = it.draft.images.filterIndexed { i, _ -> i != index })) }
+    fun removeAttachment(index: Int) = update {
+        it.copy(draft = it.draft.copy(attachments = it.draft.attachments.filterIndexed { i, _ -> i != index }))
+    }
     private fun acceptedUndo(requestId: String, event: Record): RetractableSend? {
         val draft = s.unconfirmed ?: return null
         val remaining = event.long("retractMs")?.coerceAtMost(5_000) ?: return null
@@ -1198,12 +1218,13 @@ internal class MobileController(
     }
 
     private fun messageFields(draft: Draft): MutableList<Pair<String, Any?>> {
-        draft.checkBudget()
+        val text = draft.checkedMessageText()
         val skills = if (draft.commands) skillChain(draft.text, s.info.items("skills")) else emptyList()
         require(!draft.commands || !draft.text.trimStart().startsWith('/') || skills.isNotEmpty()) { "Unknown command or skill. Choose an action or send it as literal text." }
-        val fields = mutableListOf<Pair<String, Any?>>("text" to draft.text)
+        val fields = mutableListOf<Pair<String, Any?>>("text" to text)
         if (skills.isNotEmpty()) fields += "skills" to skills
-        if (draft.images.isNotEmpty()) fields += "images" to draft.images.map { it.payload() }
+        val images = draft.images
+        if (images.isNotEmpty()) fields += "images" to images.map { it.payload() }
         return fields
     }
 

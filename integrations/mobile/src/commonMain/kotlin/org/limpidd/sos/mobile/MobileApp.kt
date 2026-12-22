@@ -33,7 +33,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 
 internal enum class Screen(val title: String) {
-    HOME("Discussion"), FLOWS("Flows"),
+    HOME("Discussion"), INBOX("Inbox"), FLOWS("Flows"),
     PROVIDERS("Providers"), MODELS("Model & reasoning"), PERMISSIONS("Permissions"), MCPS("MCP servers"),
     WORKTREES("Worktrees"), FOLDERS("Choose workspace"), WALKTHROUGH("Walkthrough"),
     SKILLS("Skills"), BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),
@@ -63,6 +63,7 @@ private fun MobileContent(controller: MobileController) {
         }
     }
     var screen by remember { mutableStateOf(Screen.HOME) }
+    var inboxParent by remember(state.endpoint) { mutableStateOf(Screen.HOME) }
     var initialFlow by remember(state.endpoint) { mutableStateOf("") }
     val reading = remember(screen, state.endpoint, state.sessionId) { mutableStateOf<Pair<String, String>?>(null) }
     var confirm by remember { mutableStateOf<ActionConfirmation?>(null) }
@@ -80,8 +81,14 @@ private fun MobileContent(controller: MobileController) {
     var showDaemons by remember { mutableStateOf(false) }
     fun closeDrawer() { showDaemons = false; scope.launch { drawer.close() } }
     fun openDrawer() { focus.clearFocus(); scope.launch { drawer.open() } }
-    fun go(page: Screen) { controller.clearError(); initialFlow = ""; screen = page }
+    fun go(page: Screen) {
+        controller.clearError()
+        if (page == Screen.INBOX && screen != page) inboxParent = screen
+        initialFlow = ""
+        screen = page
+    }
     fun home() { go(Screen.HOME) }
+    fun back() { go(if (screen == Screen.INBOX) inboxParent else Screen.HOME) }
     fun openDaemon() { openDrawer(); showDaemons = true }
     fun switchConversation(action: () -> Unit) {
         if (controller.state.value.needsSwitchConfirmation) {
@@ -91,7 +98,7 @@ private fun MobileContent(controller: MobileController) {
     }
     fun showChat() {
         closeDrawer()
-        if (screen == Screen.FLOWS) home()
+        if (screen == Screen.FLOWS || screen == Screen.INBOX) home()
     }
     fun openNew(temporary: Boolean = false) {
         if (!state.connected && state.sessionId.isEmpty() && state.unavailableSession.isEmpty()) showChat()
@@ -109,7 +116,7 @@ private fun MobileContent(controller: MobileController) {
                 require(controller.state.value.endpoint == endpoint) { "The daemon connection changed. Choose a session again." }
                 closeDrawer()
                 controller.attach(id)
-                if (screen == Screen.FLOWS) home()
+                if (screen == Screen.FLOWS || screen == Screen.INBOX) home()
             }
         }
     }
@@ -124,7 +131,7 @@ private fun MobileContent(controller: MobileController) {
         val first = trimmed.takeWhile { !it.isWhitespace() }
         if (first !in nativeCommands) return false
         if (first != "/btw" && first != trimmed) { controller.error("This action does not accept arguments."); return true }
-        if (live.value.draft.images.isNotEmpty()) { controller.error("Remove the attachments before running a command, or use Actions to keep the draft."); return true }
+        if (live.value.draft.attachments.isNotEmpty()) { controller.error("Remove the attachments before running a command, or use Actions to keep the draft."); return true }
         controller.editDraft("")
         when (first) {
             "/daemon" -> openDaemon()
@@ -164,7 +171,7 @@ private fun MobileContent(controller: MobileController) {
         }
         LaunchedEffect(screen) { if (screen != Screen.BTW) { sideId = ""; sideText = "" } }
         PlatformBack(screen != Screen.HOME || drawerVisible || reading.value != null) {
-            if (drawerVisible) closeDrawer() else if (reading.value != null) reading.value = null else home()
+            if (drawerVisible) closeDrawer() else if (reading.value != null) reading.value = null else back()
         }
         LaunchedEffect(screen, drawerVisible) {
             if (!drawerVisible) showDaemons = false
@@ -230,7 +237,7 @@ private fun MobileContent(controller: MobileController) {
                             if (screen != Screen.HOME) Text(screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         },
                         navigationIcon = {
-                            if (settingsPage) IconButton(onClick = ::home, modifier = Modifier.semantics { contentDescription = "Back" }) {
+                            if (settingsPage || screen == Screen.INBOX) IconButton(onClick = ::back, modifier = Modifier.semantics { contentDescription = "Back" }) {
                                 ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
                             } else if (screen != Screen.HOME) TextButton(onClick = ::home) { Text(if (screen == Screen.FOLDERS) "Cancel" else "Back") }
                             else ConversationMenu(::openDrawer)
@@ -265,6 +272,7 @@ private fun MobileContent(controller: MobileController) {
                                         modeModifier = Modifier.onGloballyPositioned { modeButton = it })
                                 }
                             }
+                            Screen.INBOX -> FlowInbox(state, controller, ::openSession)
                             Screen.FLOWS -> key(state.endpoint) { FlowsScreen(state, controller, initialFlow, ::openDrawer, ::openSession) }
                             Screen.PROVIDERS -> ProvidersScreen(state, controller, ::home)
                             Screen.MODELS -> ModelsScreen(state, controller, ::home)

@@ -29,6 +29,7 @@ differences rather than letting the two implementations drift.
 | Agent flows, trigger navigation and per-agent results | `lib/flows/`, `lib/LiveConversation.svelte` | `FlowsScreen.kt`, `FlowEditor.kt`, `FlowRunDiscussion.kt`, `Timeline.kt` |
 | Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
 | Live, view-only desktop | `lib/DesktopViewer.svelte` | `DesktopView.kt`, `DiscussionScreen.kt`, `Subsessions.kt` |
+| Workspace video | `lib/videoPosters.ts`, `lib/VideoPlayer.svelte`, `lib/workspaceVideo.ts` | `ConversationVideo.kt`, `WorkspaceFile.kt`, `WorkspaceVideo.kt` |
 | Colors, typography and Markdown | `tokens.css`, `typography.css`, `components.css` | `MobileDesign.kt`, `Widgets.kt` |
 
 Use the same labels, colors, hierarchy and availability rules. Adapt the layout
@@ -66,18 +67,24 @@ and ask follow-up questions. Only **Approve** or **Reject** routes a result.
 After the decision, use **Back to jobs** to return to the node. Reopening the job
 shows its history and decision.
 
+With `flow_model_selection`, choose a model in **Node settings** for every agent
+linked directly to an **Input**, even if it also has other sources. Choose one
+when upstream providers or models differ, too. Otherwise **Same as input node**
+follows the upstream model unless you override it. Reasoning still defaults to
+**Inherit from task**. Editing an agent does not change chat or global defaults.
+
 Under **Notify me**, **Running** shows activity only. **Success** and **Failure**
 mark unread jobs with a yellow anchor and notify Android phones with notifications
 enabled. **Failure** includes execution errors. The agent, flow list and **Flows**
 menu keep their anchors until their last unread job is read.
 
-When a yellow anchor appears beside the flow name, tap **Inbox** to see unread
-jobs from all its nodes.
+When any flow has unread results, **Inbox** appears above **New chat** in the
+drawer. Tap it to see unread jobs grouped by flow, newest first in each group.
 Opening the inbox does not mark anything as read. Tap a job here, under **Input**
-or on its agent to read it, even if an error left it without a session.
-**Clear all notifications** marks only this flow's currently unread jobs as read.
-Results that arrive later stay in the inbox. Tap **Back** to return to the
-selected node.
+or on its node to read it, even if an error left it without a session.
+**Clear all notifications** marks only the currently unread jobs in that flow
+as read. Other flows and later results stay in the inbox. Tap **Back** to return
+to the previous screen.
 
 With `flow_triggers`, connect an agent's verdict output, then open the receiving
 node's **When to trigger** settings. Each connected agent contributes one
@@ -189,6 +196,14 @@ Choose **Full screen** to pinch to zoom and pan locally, including in landscape.
 Exit full screen to return to the inline preview. Collapse the row to stop
 receiving images. Neither action affects the desktop or the agent. Live frames
 are never saved in history. Shared screenshots remain separate.
+
+Tap a relative MP4 or WebM link in a live reply to open the video in the file
+viewer. Visible previews request a frame and duration without playing. The viewer
+streams the current workspace file (up to 10 MiB) through the authenticated
+connection. Android uses Media3 and iOS uses AVKit. Use the player's timeline,
+speed, sound and fullscreen controls, and the header arrows for other files in
+the turn. Format support depends on the device, especially for WebM on iOS.
+Use **Download** to save an authorized file even if the device cannot decode it.
 
 To check parity, open the same Discussion on both clients. Compare an outgoing
 message, a completed command with a nonzero exit, and a long workspace path.
@@ -333,6 +348,13 @@ slider when a maximum is available, enter an exact token count, or leave the fie
 blank for the provider default. **Save** applies the selection without sending the
 draft. The daemon remembers it for this conversation and as the default for new chats.
 Resuming another conversation restores its own choice without changing that default.
+
+Tap **+** and choose **Attach image** for the system photo library or **Attach file**
+for the document picker. Tap an attachment to preview or remove it. Up to eight
+files can be sent together. PNG, JPEG and WebP images are limited to 5 MiB each
+and 10 MiB total. UTF-8 documents are limited to 80 kB total and included in the
+message text (100 kB including document labels). The separate **Draft actions**
+ellipsis keeps image paste, quoting, full editing, skills and literal text available.
 
 An unsent draft and its attachments stay in memory for their original session.
 For up to five seconds after sending in Discussion, tap **Undo** beside your

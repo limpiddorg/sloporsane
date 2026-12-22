@@ -9,15 +9,18 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class FlowEditorTest {
-    private fun agent(name: String) = FlowAgent(id = name, name = name, instructions = "Report the $name verdict.")
+    private val model = ModelSelection("openai", "same")
+    private fun agent(name: String) = FlowAgent(id = name, name = name, instructions = "Report the $name verdict.", selection = model)
 
     @Test
-    fun agentSelectionRoundTripsIndependentlyOfModeAndResetsToTaskInheritance() {
-        val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Build"), agent("Review")))))
+    fun agentSelectionRoundTripsIndependentlyOfModeAndResetsToInputInheritance() {
+        val review = agent("Review").copy(rules = listOf(FlowRule("Build")), selection = null)
+        val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Build"), review))))
         val input = draft.agent
         val selection = ModelSelection("custom-provider", "same", 65_536, "none")
         assertFalse("selection" in input.copy(selection = selection).payload())
         draft.select("Review")
+        assertTrue(draft.canInheritModel)
         assertFalse("selection" in draft.agent.payload())
         draft.update(draft.agent.copy(selection = selection))
         draft.update(draft.agent.copy(mode = "sane"))
@@ -29,14 +32,93 @@ class FlowEditorTest {
         val reopened = FlowDraft(snapshot.flowState().flows.single())
         assertEquals(flow, reopened.prepareSave())
         reopened.select("Build")
-        assertNull(reopened.agent.selection)
+        assertEquals(model, reopened.agent.selection)
+        assertFalse(reopened.canInheritModel)
         reopened.select("Review")
+        assertTrue(reopened.canInheritModel)
         reopened.update(reopened.agent.copy(selection = ModelSelection("openai", "same")))
         assertEquals(obj("provider" to "openai", "model" to "same"), reopened.agent.payload().obj("selection"))
         reopened.update(reopened.agent.copy(selection = null))
         assertEquals("sane", reopened.agent.mode)
         assertFalse("selection" in reopened.agent.payload())
+        val saved = assertNotNull(reopened.prepareSave())
+        val reset = FlowDraft(saved)
+        reset.select("Review")
+        assertTrue(reset.canInheritModel)
+        assertNull(reset.agent.selection)
         assertEquals(selection, draft.agent.selection)
+    }
+
+    @Test
+    fun mixedInputsRequireAnExplicitModelAndPreserveItAfterDisconnectingTheInput() {
+        val review = agent("Review").copy(rules = listOf(FlowRule("Build")), selection = null)
+        val draft = FlowDraft(Flow("delivery", "Delivery", listOf(listOf(agent("Build"), review))))
+        val input = FlowOutput(draft.agent.id, "input")
+        draft.toggle(input, review.id)
+        assertFalse(draft.canInheritModel)
+        assertNull(draft.prepareSave())
+        assertEquals("Select a model for Review.", draft.focus?.message)
+        draft.toggle(input, review.id)
+        assertTrue(draft.canInheritModel)
+        assertNotNull(draft.prepareSave())
+        draft.toggle(input, review.id)
+        val choice = model.copy(model = "other", reasoning = "high")
+        draft.update(draft.agent.copy(selection = choice))
+        assertFalse(draft.canInheritModel)
+        assertNotNull(draft.prepareSave())
+        draft.toggle(input, review.id)
+        assertTrue(draft.canInheritModel)
+        assertEquals(choice, assertNotNull(draft.prepareSave()).stages.single().last().selection)
+    }
+
+    @Test
+    fun joinsCompareEffectiveProviderAndModelAfterEveryEdit() {
+        val build = agent("Build")
+        val tests = agent("Tests").copy(selection = null, rules = listOf(FlowRule(build.id)))
+        val review = agent("Review").copy(selection = model.copy(contextLimit = 65_536, reasoning = "high"))
+        val join = agent("Join").copy(selection = null, rules = listOf(FlowRule(tests.id, "failure"), FlowRule(review.id, "finished")))
+        val draft = FlowDraft(Flow("delivery", "Delivery", listOf(listOf(build, tests, review, join))))
+        draft.select(join.id)
+        assertTrue(draft.canInheritModel)
+        assertNotNull(draft.prepareSave())
+        for (different in listOf(model.copy(provider = "custom-provider"), model.copy(model = "other"))) {
+            draft.select(build.id)
+            val original = draft.agent
+            draft.update(original.copy(selection = different))
+            assertNull(draft.prepareSave())
+            assertEquals(join.id, draft.agent.id)
+            assertEquals("Model", draft.focus?.field)
+            assertFalse(draft.canInheritModel)
+            draft.update(original)
+            assertTrue(draft.canInheritModel)
+            assertNotNull(draft.prepareSave())
+        }
+        draft.select(review.id)
+        draft.update(draft.agent.copy(selection = model.copy(model = "other")))
+        assertNull(draft.prepareSave())
+        draft.select(review.id)
+        draft.remove()
+        draft.select(join.id)
+        assertTrue(draft.canInheritModel)
+        assertNotNull(draft.prepareSave())
+    }
+
+    @Test
+    fun feedbackCanInheritFromAnotherExplicitChoiceButNotItself() {
+        val review = agent("Review").copy(selection = null, rules = listOf(FlowRule("Build"), FlowRule("Fix")))
+        val fix = agent("Fix").copy(selection = null, rules = listOf(FlowRule("Review", "failure")))
+        val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Build"), review, fix))))
+        draft.select(review.id)
+        assertTrue(draft.canInheritModel)
+        assertNotNull(draft.prepareSave())
+        draft.toggle(FlowOutput("Build", "success"), review.id)
+        assertFalse(draft.canInheritModel)
+        assertNull(draft.prepareSave())
+        draft.update(draft.agent.copy(selection = model))
+        assertFalse(draft.canInheritModel)
+        assertNotNull(draft.prepareSave())
+        draft.select(fix.id)
+        assertTrue(draft.canInheritModel)
     }
 
     @Test
@@ -73,12 +155,17 @@ class FlowEditorTest {
         assertNull(draft.prepareSave())
         assertEquals("Graph", draft.focus?.field)
         draft.toggle(FlowOutput(input.id, "input"), agent.id)
+        assertNull(draft.prepareSave())
+        assertEquals("Model", draft.focus?.field)
+        assertFalse(draft.canInheritModel)
+        assertNotNull(draft.prepareSave(modelSelection = false))
+        draft.update(draft.agent.copy(selection = model))
         draft.insert(FlowNodeKind.AGENT)
-        draft.update(draft.agent.copy(name = "Tests"))
+        draft.update(draft.agent.copy(name = "Tests", selection = model))
         draft.insert(FlowNodeKind.AGENT)
-        draft.update(draft.agent.copy(name = "Review", instructions = "Review the changes.", mode = "sane"))
+        draft.update(draft.agent.copy(name = "Review", instructions = "Review the changes.", mode = "sane", selection = model))
         draft.insert(FlowNodeKind.AGENT)
-        draft.update(draft.agent.copy(name = "Handoff", instructions = "Report the result."))
+        draft.update(draft.agent.copy(name = "Handoff", instructions = "Report the result.", selection = model))
         assertNull(draft.prepareSave())
         assertEquals("Tests", draft.agent.name)
         assertEquals("Instructions", draft.focus?.field)
@@ -101,7 +188,7 @@ class FlowEditorTest {
         draft.select("Build")
         draft.update(draft.agent.copy(name = "Compile"))
         draft.insert(FlowNodeKind.AGENT)
-        draft.update(draft.agent.copy(name = "Build", instructions = "Build the app."))
+        draft.update(draft.agent.copy(name = "Build", instructions = "Build the app.", selection = model))
         val (_, renamed, added) = assertNotNull(draft.prepareSave()).stages.single()
         assertEquals("Build", renamed.id)
         assertTrue(added.id.isNotBlank() && added.id != renamed.id)
@@ -177,7 +264,7 @@ class FlowEditorTest {
         assertEquals(FlowAgent(agent.id, policy = "any"), agent)
         assertEquals(existing + input + agent, draft.flow.stages.single())
         assertEquals("Name", draft.focus?.field)
-        draft.update(agent.copy(name = "Tests", instructions = "Run tests", notify = true))
+        draft.update(agent.copy(name = "Tests", instructions = "Run tests", notify = true, selection = model))
         val tests = draft.agent
         val output = FlowOutput(input.id, "input")
         draft.update(input.copy(input = false))

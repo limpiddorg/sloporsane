@@ -23,6 +23,34 @@ test('image bytes use the existing multimodal protocol, never prompt text', asyn
   assert.deepEqual(messageWithAttachments('', items), { text: '', images: [{ name: 'image.png', mime: 'image/png', data: 'AAEC', origin: 'file' }] });
 });
 
+test('image picker rejects other formats atomically while files, drop and paste accept mixed files', async () => {
+  const image = new File(['pixels'], 'photo.jpg', { type: 'image/jpeg' });
+  const document = new File(['Café\n'], 'notes.txt');
+  const unsupported = new File(['pixels'], 'photo.heic', { type: 'image/heic' });
+  const draft = await readAttachments([document], [], 'file');
+  await assert.rejects(readAttachments([image, unsupported], draft, 'image'), /PNG, JPEG or WebP/);
+  await assert.rejects(readAttachments([document], draft, 'image'), /PNG, JPEG or WebP/);
+  assert.equal(draft.length, 1);
+  const retry = await readAttachments([image], draft, 'image');
+  const mixed = await readAttachments([document, image], []);
+  assert.deepEqual(messageWithAttachments('Draft', retry), messageWithAttachments('Draft', mixed));
+  assert.deepEqual(messageWithAttachments('Draft', retry), {
+    text: 'Draft\n\nAttached document "notes.txt":\nCafé\n',
+    images: [{ name: 'photo.jpg', mime: 'image/jpeg', data: btoa('pixels'), origin: 'file' }],
+  });
+  const pasted = await readAttachments([document, image], [], 'clipboard');
+  assert.equal(messageWithAttachments('Draft', pasted).images[0].origin, 'clipboard');
+});
+
+test('a read failure identifies the file and keeps earlier attachments', async () => {
+  const draft = await readAttachments([new File(['saved'], 'saved.txt')], []);
+  const missing = new File(['notes'], 'notes.txt');
+  missing.arrayBuffer = async () => { throw new Error('Unavailable'); };
+  await assert.rejects(readAttachments([missing], draft), /Could not read notes.txt/);
+  assert.equal(draft.length, 1);
+  assert.equal(draft[0].text, 'saved');
+});
+
 test('unsupported, binary and oversized documents fail without altering the draft', async () => {
   const current = await readAttachments([new File(['saved'], 'saved.txt')], []);
   for (const file of [new File(['%PDF'], 'file.pdf', { type: 'application/pdf' }),

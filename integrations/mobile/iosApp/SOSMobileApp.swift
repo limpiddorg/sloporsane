@@ -83,11 +83,11 @@ private final class DocumentPreview: PDFView {
     }
 }
 
-final class MobileHost: NSObject, IosHost, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, WKNavigationDelegate {
+final class MobileHost: NSObject, IosHost, PHPickerViewControllerDelegate, UIDocumentPickerDelegate,
+                        UIAdaptivePresentationControllerDelegate, WKNavigationDelegate {
     weak var presenter: UIViewController?
-    private var completion: IosImagePickerResult?
+    private var completion: IosAttachmentPickerResult?
     private let imageTypes: [UTType] = [.png, .jpeg, .webP]
-    private let imageLimit = 5 * 1024 * 1024
     private let preferencesKey = "daemon-connections"
     private let service = "org.limpidd.sos.mobile.daemon-token"
 
@@ -179,36 +179,38 @@ final class MobileHost: NSObject, IosHost, PHPickerViewControllerDelegate, UIDoc
         return SecItemAdd(query.merging(attributes) { _, value in value } as CFDictionary, nil) == errSecSuccess
     }
 
-    func pickImage(result: IosImagePickerResult) {
+    func pickImage(result: IosAttachmentPickerResult) {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = 1
+        config.preferredAssetRepresentationMode = .compatible
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = self
+        present(picker, result: result)
+    }
+
+    func pickFile(result: IosAttachmentPickerResult) {
+        // Some source and configuration extensions have no system text type.
+        let extraTypes = ["md", "markdown", "yaml", "yml", "log", "py", "js", "ts", "tsx", "jsx", "css", "toml"]
+            .compactMap { UTType(filenameExtension: $0) }
+        let types = imageTypes + [.text, .json] + extraTypes
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.delegate = self
+        present(picker, result: result)
+    }
+
+    private func present(_ picker: UIViewController, result: IosAttachmentPickerResult) {
         guard let presenter, presenter.presentedViewController == nil, completion == nil else {
-            result.finish(data: nil, name: nil, problem: "Could not open the image picker.")
+            result.finish(data: nil, name: nil, documentMime: nil, problem: "Could not open the attachment picker.")
             return
         }
         completion = result
-        let prompt = UIAlertController(title: "Attach image", message: nil, preferredStyle: .actionSheet)
-        prompt.addAction(UIAlertAction(title: "Photos", style: .default) { [weak self] _ in
-            guard let self else { return }
-            var config = PHPickerConfiguration()
-            config.filter = .images
-            config.selectionLimit = 1
-            config.preferredAssetRepresentationMode = .compatible
-            let picker = PHPickerViewController(configuration: config)
-            picker.delegate = self
-            presenter.present(picker, animated: true)
-        })
-        prompt.addAction(UIAlertAction(title: "Files", style: .default) { [weak self] _ in
-            guard let self else { return }
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: self.imageTypes, asCopy: true)
-            picker.delegate = self
-            presenter.present(picker, animated: true)
-        })
-        prompt.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in self?.finish() })
-        if let popover = prompt.popoverPresentationController {
-            popover.sourceView = presenter.view
-            popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
-            popover.permittedArrowDirections = []
-        }
-        presenter.present(prompt, animated: true)
+        presenter.present(picker, animated: true)
+        picker.presentationController?.delegate = self
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish()
     }
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
@@ -218,24 +220,28 @@ final class MobileHost: NSObject, IosHost, PHPickerViewControllerDelegate, UIDoc
             finish(problem: "Choose a PNG, JPEG, or WebP image.")
             return
         }
+        guard let limit = completion?.imageLimit else { return }
         provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { [weak self] url, _ in
             guard let self else { return }
             // PHPicker's temporary file is available only for the lifetime of this callback.
-            let data = url.flatMap(self.readImage)
+            let data = url.flatMap { Self.read($0, limit: limit) }
             DispatchQueue.main.async {
                 self.finish(data: data, name: provider.suggestedName ?? "Photo",
-                            problem: data == nil ? "Could not read the image. Choose a file no larger than 5 MiB." : nil)
+                            problem: data == nil ? "Could not read the image." : nil)
             }
         }
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else { finish(); return }
+        guard let url = urls.first, let result = completion else { finish(); return }
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let data = readImage(url)
-        finish(data: data, name: url.lastPathComponent,
-               problem: data == nil ? "Could not read the image. Choose a file no larger than 5 MiB." : nil)
+        let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType ?? UTType(filenameExtension: url.pathExtension)
+        let mime = type?.preferredMIMEType ?? ""
+        let image = imageTypes.contains { $0.preferredMIMEType == mime }
+        let data = Self.read(url, limit: image ? result.imageLimit : result.documentLimit)
+        finish(data: data, name: url.lastPathComponent, documentMime: image ? nil : mime,
+               problem: data == nil ? "Could not read the file." : nil)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish() }
@@ -252,6 +258,10 @@ final class MobileHost: NSObject, IosHost, PHPickerViewControllerDelegate, UIDoc
 
     func thumbnail(data: Data, limit: Int32) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (1...16_384).contains(width), (1...16_384).contains(height), width * height <= 40_000_000,
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
@@ -260,15 +270,23 @@ final class MobileHost: NSObject, IosHost, PHPickerViewControllerDelegate, UIDoc
         return UIImage(cgImage: image).pngData()
     }
 
-    private func readImage(_ url: URL) -> Data? {
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-              (1...imageLimit).contains(size) else { return nil }
-        return try? Data(contentsOf: url)
+    private static func read(_ url: URL, limit: Int32) -> Data? {
+        do {
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            // Read one byte past the budget so shared validation rejects rather than truncates.
+            let bound = Int(limit) + 1
+            var data = Data()
+            while data.count < bound, let chunk = try file.read(upToCount: bound - data.count), !chunk.isEmpty {
+                data.append(chunk)
+            }
+            return data
+        } catch { return nil }
     }
 
-    private func finish(data: Data? = nil, name: String? = nil, problem: String? = nil) {
+    private func finish(data: Data? = nil, name: String? = nil, documentMime: String? = nil, problem: String? = nil) {
         let result = completion
         completion = nil
-        result?.finish(data: data, name: name, problem: problem)
+        result?.finish(data: data, name: name, documentMime: documentMime, problem: problem)
     }
 }

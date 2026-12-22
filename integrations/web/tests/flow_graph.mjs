@@ -9,8 +9,8 @@ const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'
 const outfile = resolve(root, 'build-ai/web-unit/flow_graph.mjs');
 require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/flows/graph.ts')],
   outfile, platform: 'node', format: 'esm', bundle: true });
-const { canGroup, disconnect, groupBoth, hasTimer, layout, newHumanValidation, newNode, newTimer, outputLabel,
-  outputs, placeCondition, replacePolicy, toggleConnection, ungroup, withInput } = await import(pathToFileURL(outfile));
+const { canGroup, canInheritModel, disconnect, groupBoth, hasTimer, layout, newHumanValidation, newNode, newTimer,
+  outputLabel, outputs, placeCondition, replacePolicy, toggleConnection, ungroup, withInput } = await import(pathToFileURL(outfile));
 
 function connect(source, target, event = 'success') {
   toggleConnection(target, { source, event });
@@ -102,6 +102,50 @@ test('a cycle with no explicit input starts at the agent even if validation was 
   assert.deepEqual(check.rules, validation.rules);
   assert.equal(start.rules.at(-1).agentId, input.id);
   assert.equal(start.rules.at(-1).event, 'input');
+});
+
+test('joins compare upstream provider and model, not context or thinking, after each edit', () => {
+  const input = newNode(true), build = newNode(), tests = newNode(), review = newNode(), join = newNode();
+  const nodes = new Map([input, build, tests, review, join].map(node => [node.id, node]));
+  connect(input, build, 'input');
+  connect(input, review, 'input');
+  connect(build, tests);
+  connect(tests, join, 'failure');
+  connect(review, join);
+  const model = { provider: 'openai', model: 'same' };
+  review.selection = { ...model, reasoning: 'high', contextLimit: 65536 };
+  assert.equal(canInheritModel(join, nodes), false);
+  build.selection = model;
+  assert.equal(canInheritModel(build, nodes), false);
+  assert.equal(canInheritModel(join, nodes), true);
+  for (const change of [{ model: 'other' }, { provider: 'openrouter' }]) {
+    build.selection = { ...model, ...change };
+    assert.equal(canInheritModel(join, nodes), false);
+    build.selection = model;
+    assert.equal(canInheritModel(join, nodes), true);
+  }
+  connect(input, join, 'input');
+  assert.equal(canInheritModel(join, nodes), false);
+  disconnect(join, input.id);
+  assert.equal(canInheritModel(join, nodes), true);
+  disconnect(tests, build.id);
+  assert.equal(canInheritModel(tests, nodes), false);
+  assert.equal(canInheritModel(join, nodes), false);
+});
+
+test('feedback follows another explicit model but cannot inherit its own override', () => {
+  const build = newNode(), review = newNode(), fix = newNode();
+  const nodes = new Map([build, review, fix].map(node => [node.id, node]));
+  build.selection = { provider: 'openai', model: 'first' };
+  connect(build, review);
+  connect(review, fix, 'failure');
+  connect(fix, review);
+  assert.equal(canInheritModel(review, nodes), true);
+  disconnect(review, build.id);
+  assert.equal(canInheritModel(review, nodes), false);
+  review.selection = build.selection;
+  assert.equal(canInheritModel(review, nodes), false);
+  assert.equal(canInheritModel(fix, nodes), true);
 });
 
 test('legacy cycles and roots keep their starts and saved result policies', () => {

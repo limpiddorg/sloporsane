@@ -1296,6 +1296,7 @@ TEST_F(SessionTest, SlopDiscussionCreatesAFlowWithoutRunningItOrReplacingAnExist
         {"agents", json::array({
             {{"id", "build"}, {"name", "Build"}, {"mode", "slop"}, {"instructions", "Build the change"},
                 {"criterion", "Build passes"}, {"onSuccess", "Report changes"}, {"onFailure", "Report blockers"},
+                {"selection", {{"provider", "openai"}, {"model", "gpt-5.4"}}},
                 {"rules", json::array({{{"agentId", "brief"}, {"event", "input"}}})}},
             {{"id", "review"}, {"name", "Review"}, {"mode", "sane"}, {"instructions", "Review the changes"},
                 {"criterion", "No defects"}, {"onSuccess", "Approve"}, {"onFailure", "List defects"},
@@ -1310,9 +1311,10 @@ TEST_F(SessionTest, SlopDiscussionCreatesAFlowWithoutRunningItOrReplacingAnExist
         }
         if (call >= 3) {
             EXPECT_TRUE(json::parse(input.back().at("output").get<std::string>()).contains("error"));
-            if (call == 5) return reply("done", "Created one flow");
+            if (call == 6) return reply("done", "Created one flow");
             if (call == 3) args["agents"][1]["rules"][0]["agentId"] = "missing";
             if (call == 4) args["agents"][1]["trigger"] = "unsupported";
+            if (call == 5) args["agents"][0].erase("selection");
         }
         auto result = submitImplementation(args, call);
         result["output"][0]["name"] = "create_flow";
@@ -1322,7 +1324,7 @@ TEST_F(SessionTest, SlopDiscussionCreatesAFlowWithoutRunningItOrReplacingAnExist
         co_await approveSlopFlowTurn(client, directory.string(), "Create a build and review flow", "create_flow", "call-1");
         co_await client.send({{"type", "integration.close"}});
     });
-    ASSERT_EQ(provider->inputs.size(), 5u);
+    ASSERT_EQ(provider->inputs.size(), 6u);
     const auto state = FlowStore(directory / "sessions").list(directory.string());
     EXPECT_TRUE(state.at("tasks").empty());
     EXPECT_TRUE(state.at("runs").empty());
@@ -1339,6 +1341,8 @@ TEST_F(SessionTest, SlopDiscussionCreatesAFlowWithoutRunningItOrReplacingAnExist
     EXPECT_EQ(nodes[0].at("input"), true);
     EXPECT_EQ(nodes[0].at("id"), "brief");
     EXPECT_EQ(nodes[1].at("mode"), "slop");
+    EXPECT_EQ(nodes[1].at("selection"), definition.at("agents")[0].at("selection"));
+    EXPECT_FALSE(nodes[2].contains("selection"));
     EXPECT_EQ(nodes[1].at("rules").at(0).at("agentId"), "brief");
     EXPECT_EQ(nodes[1].at("rules").at(0).at("event"), "input");
     EXPECT_EQ(nodes[2].at("mode"), "sane");
@@ -1387,7 +1391,7 @@ TEST_F(SessionTest, FlowRunsUseFrozenModelsWithoutSelectingThemInTheSubmittingDi
             EXPECT_EQ(provider->reasoning, "high");
             EXPECT_EQ(ready.wait_for(std::chrono::seconds(3)), std::future_status::ready);
         } else {
-            EXPECT_EQ(provider->model, "A");
+            EXPECT_EQ(provider->model, "gpt-5.4");
             EXPECT_EQ(provider->reasoning, "medium");
         }
         return reply("verdict", R"({"success":true,"output":"Done"})");
@@ -1405,10 +1409,20 @@ TEST_F(SessionTest, FlowRunsUseFrozenModelsWithoutSelectingThemInTheSubmittingDi
         EXPECT_EQ(preview.at("levels"), json::array({"none", "low", "medium", "high", "xhigh"}));
         EXPECT_EQ(preview.at("info").at("model"), "A");
         auto flow = buildFlow("Build");
-        auto review = flow["stages"][0][0];
+        flow["graph"] = true;
+        auto& nodes = flow["stages"][0];
+        auto review = nodes[0];
         review.update({{"id", "review"}, {"name", "Review"}});
         review["rules"] = json::array({{{"agentId", "build"}, {"event", "success"}, {"count", 1}, {"match", ""}, {"required", false}}});
-        flow["stages"].push_back(json::array({review}));
+        auto report = review;
+        report.update({{"id", "report"}, {"name", "Report"}});
+        report["rules"][0]["agentId"] = "review";
+        auto input = nodes[0];
+        input.update({{"id", "start"}, {"name", "Input"}, {"input", true}});
+        nodes[0]["rules"] = json::array({{{"agentId", "start"}, {"event", "input"}, {"count", 1}, {"match", ""}, {"required", false}}});
+        nodes.push_back(review);
+        nodes.push_back(report);
+        nodes.push_back(input);
         const json choice{{"provider", "openai"}, {"model", "gpt-5.4"}, {"reasoning", "high"}, {"contextLimit", 65536}};
         flow["stages"][0][0]["selection"] = choice;
         co_await client.send({{"type", "flow.save"}, {"flow", flow}});
@@ -1421,8 +1435,7 @@ TEST_F(SessionTest, FlowRunsUseFrozenModelsWithoutSelectingThemInTheSubmittingDi
 
         co_await client.send({{"type", "model.select"}, {"provider", "openrouter"}, {"model", "C"}});
         co_await discussionEvent(client, "model.selected");
-        flow["stages"][0][0].erase("selection");
-        flow["stages"][1][0]["selection"] = choice;
+        flow["stages"][0][0]["selection"] = {{"provider", "openrouter"}, {"model", "C"}};
         co_await client.send({{"type", "flow.save"}, {"flow", flow}});
         co_await discussionEvent(client, "flow.state");
         co_await client.send({{"type", "session.attach"}, {"sessionId", buildId}});
@@ -1438,20 +1451,22 @@ TEST_F(SessionTest, FlowRunsUseFrozenModelsWithoutSelectingThemInTheSubmittingDi
             if (runs.back().at("status") != "running") break;
             co_await discussionEvent(client, "sessions.changed");
         }
-        EXPECT_EQ(runs.size(), 2u);
+        EXPECT_EQ(runs.size(), 3u);
         EXPECT_EQ(runs.at(1).at("flowVersion"), 1);
         EXPECT_EQ(runs.at(1).at("status"), "success");
-        for (const auto& id : {original, runs.at(1).at("sessionId"), buildId}) {
+        EXPECT_EQ(runs.at(2).at("flowVersion"), 1);
+        EXPECT_EQ(runs.at(2).at("status"), "success");
+        for (const auto& id : {original, runs.at(1).at("sessionId"), runs.at(2).at("sessionId"), buildId}) {
             co_await client.send({{"type", "session.attach"}, {"sessionId", id}});
             const auto info = (co_await discussionEvent(client, "session.attached")).at("info");
-            EXPECT_EQ(info.at("model"), id == original ? "C" : id == buildId ? "gpt-5.4" : "A");
+            EXPECT_EQ(info.at("model"), id == original ? "C" : "gpt-5.4");
             EXPECT_EQ(info.at("reasoning"), id == buildId ? "high" : "medium");
-            if (id != original) EXPECT_EQ(info.at("context_limit"), id == buildId ? 65536 : 131072);
+            if (id != original) EXPECT_EQ(info.at("context_limit"), 65536);
         }
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(6), std::chrono::milliseconds(1000), preferences);
     EXPECT_EQ(preferences->selection(), (ProviderSelection{"openrouter", "C", "medium"}));
-    EXPECT_EQ(provider->inputs.size(), 3u);
+    EXPECT_EQ(provider->inputs.size(), 4u);
 }
 
 TEST_F(SessionTest, UnavailableFlowModelFailsTheJobWithoutFallingBackToTheTask) {
@@ -1664,6 +1679,7 @@ json draftValidationFlow() {
     review.update({{"id", "review"}, {"name", "Review"}, {"instructions", "Verify the change"}, {"rules", from("validate", "success")}});
     auto revise = review;
     revise.update({{"id", "revise"}, {"name", "Revise"}, {"rules", from("validate", "failure")}});
+    implement["selection"] = {{"provider", "openai"}, {"model", "gpt-5.4"}};
     return {{"id", ""}, {"name", "Drafts"}, {"graph", true}, {"stages", json::array({json::array({input, implement, validation, review, revise})})}};
 }
 
@@ -7470,6 +7486,28 @@ TEST_F(SessionTest, ImageInputIsCheckedBeforeTitleAndSurvivesResumeWithoutPixelH
         auto attached = co_await receiveEvent(client);
         EXPECT_NE(attached.dump().find(image.id), std::string::npos);
         EXPECT_EQ(attached.dump().find(image.data), std::string::npos);
+        const auto messageId = attached.at("messages").at(0).at("id");
+        json request{{"type", "message.image"}, {"requestId", "preview"}, {"sessionId", id}, {"messageId", messageId}, {"id", image.id}};
+        co_await client.send(request);
+        const auto preview = co_await receiveEvent(client);
+        EXPECT_EQ(preview.at("type"), "message.image");
+        EXPECT_EQ(preview.at("requestId"), "preview");
+        EXPECT_EQ(preview.at("sessionId"), id);
+        EXPECT_EQ(preview.at("messageId"), messageId);
+        EXPECT_EQ(preview.at("image"), json(image));
+        for (const auto* key : {"sessionId", "messageId", "id", "requestId"}) {
+            auto invalid = request;
+            invalid[key] = std::string(key) == "requestId" ? "" : "wrong";
+            co_await client.send(invalid);
+            const auto failure = co_await receiveEvent(client);
+            EXPECT_EQ(failure.at("type"), "request.failed");
+            EXPECT_EQ(failure.at("requestId"), invalid.at("requestId"));
+            EXPECT_FALSE(failure.contains("image"));
+        }
+        co_await client.send({{"type", "session.new"}});
+        co_await receiveEvent(client);
+        co_await client.send(request);
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "request.failed");
         co_await client.send({{"type", "integration.close"}});
     }, [&](const std::string&, const std::string&, core::CancellationCheck) { ++titles; return "Image discussion"; },
         {}, std::chrono::seconds(5), std::chrono::milliseconds(500), preferences);

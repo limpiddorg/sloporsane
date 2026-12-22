@@ -281,7 +281,10 @@ std::shared_ptr<Session> SessionRegistry::createJournal(SessionInfo info, std::v
             if (message.metadata) message.metadata->explainChanges.clear();
             // Attachment publication belongs to the source conversation only.
             for (auto& part : message.content)
-                if (auto* tool = std::get_if<ToolResultContent>(&part)) tool->metadata.erase("desktop_image");
+                if (auto* tool = std::get_if<ToolResultContent>(&part)) {
+                    tool->metadata.erase("desktop_image");
+                    tool->metadata.erase("desktop_save_path");
+                }
         }
         if (validationSource) {
             // Keep flow-only tool restrictions after reattachment. The boundary also separates the

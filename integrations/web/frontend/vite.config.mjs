@@ -59,6 +59,7 @@ export default {
       generateBundle() {
         const packages = ['@fontsource-variable/dm-sans', '@lucide/svelte', 'highlight.js', 'katex', 'pdfjs-dist'];
         this.emitFile({ type: 'asset', fileName: 'assets/preview.html', source: readFileSync(join(frontend, 'assets/preview.html')) });
+        this.emitFile({ type: 'asset', fileName: 'sos-video.js', source: readFileSync(join(frontend, 'sos-video.js')) });
         this.emitFile({ type: 'asset', fileName: 'assets/design-system-licenses.txt',
           source: packages.map(name => `${name}\n\n${readFileSync(join(dependencies, name, 'LICENSE'), 'utf8')}`).join('\n\n') });
       },

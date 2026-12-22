@@ -12,12 +12,21 @@ class FlowIndicatorsTest {
     private val failure = running.copy(id = "failed", status = "failure", unread = true)
 
     @Test
-    fun inboxShowsOnlyUnreadResultsAcrossAgentsNewestFirst() {
+    fun inboxGroupsOnlyUnreadResultsByFlowNewestFirstWithinEachGroup() {
         val review = FlowAgent(id = "review")
         val delivery = flow.copy(stages = listOf(listOf(agent, review)))
         val error = failure.copy(id = "error", agentId = review.id, status = "error")
-        val jobs = listOf(success, queued, running, failure.copy(unread = false), error, failure.copy(id = "elsewhere", flowId = "other"))
-        assertEquals(listOf(error, success), FlowActivityIndex(FlowState(runs = jobs), delivery).unread)
+        val other = flow.copy(id = "other", name = "Other")
+        val elsewhere = failure.copy(id = "elsewhere", flowId = other.id)
+        val quiet = flow.copy(id = "quiet")
+        val jobs = listOf(success, queued, running, failure.copy(unread = false), error, elsewhere,
+            queued.copy(id = "queued", flowId = quiet.id), failure.copy(id = "unknown", flowId = "missing"))
+        val state = FlowState(flows = listOf(delivery, quiet, other), runs = jobs)
+        assertEquals(listOf(delivery to listOf(error, success), other to listOf(elsewhere)), state.inbox)
+        fun FlowState.clear(flow: Flow) = copy(runs = runs.map { if (it.flowId == flow.id) it.copy(unread = false) else it })
+        val cleared = state.clear(delivery)
+        assertEquals(listOf(other to listOf(elsewhere)), cleared.inbox)
+        assertEquals(emptyList(), cleared.clear(other).inbox)
     }
 
     @Test
@@ -43,9 +52,10 @@ class FlowIndicatorsTest {
         val chat = read.copy(id = "second", status = "running")
         val decided = read.copy(status = "success", awaitingDecision = false)
         val jobs = listOf(waiting, chat, running, failure)
-        val index = FlowActivityIndex(FlowState(runs = jobs), delivery)
+        val state = FlowState(flows = listOf(delivery), runs = jobs)
+        val index = FlowActivityIndex(state, delivery)
         assertEquals(listOf(chat, waiting), index.byAgent[validation.id])
-        assertEquals(listOf(failure, waiting), index.unread)
+        assertEquals(listOf(delivery to listOf(failure, waiting)), state.inbox)
         assertEquals(FlowIndicators(0, true, true), flowIndicators(index.byAgent.getValue(validation.id)))
         assertEquals(FlowIndicators(0, true, true), flowIndicators(listOf(waiting.copy(awaitingDecision = false)), listOf(delivery)))
         assertEquals(FlowIndicators(1, true, true), flowIndicators(jobs, listOf(delivery)))

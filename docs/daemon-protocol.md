@@ -97,8 +97,14 @@ a workspace-relative `path` and a nonnegative byte `offset`. It returns
 `workspace.file_chunk` with `requestId`, `size` (total bytes), `device`, `inode`,
 `mtime` and base64 `data` (at most 512 KiB before encoding). This reads an ordinary
 file in the current workspace, not a snapshot. Absolute paths, parent components,
-symlinks, frozen views and Implement branches are rejected. The web bridge issues
-these requests only for file navigations and does not forward chunks into chat.
+symlinks, frozen views and Implement branches are rejected. Web and mobile
+may request supported relative images in live Discussion replies as they
+approach the viewport, and up to three chunks per visible MP4/WebM poster.
+Other files require selection. Video players read at arbitrary offsets, including
+near EOF for media indexes, check file identity and size across reads and retain
+the 10 MiB preview limit. The web bridge keeps chunks private to file navigations
+and bounded `workspace.image`, `workspace.video` and `workspace.preview` replies
+on the attached tab's socket.
 
 ### Desktop viewer
 
@@ -112,6 +118,14 @@ requesting peer. There is no background subscription, public endpoint or replay.
   The daemon verifies explicit sharing in the active journal before loading
   pixels. Stopping the desktop does not remove shared images. An unshared tool
   result, another session, an undone share or a fork does not grant access.
+  When the same screenshot was also successfully exported, the result includes
+  `metadata.desktop_save_path`, the raw workspace-relative PNG path. Activity
+  summaries may include `desktopSavePaths`, indexed by the original `desktopImages`
+  positions (empty or missing means unknown). In viewers with interactive
+  thumbnails, render matching assistant links in that turn as text, not additional
+  file previews. Keep the link if the thumbnail fails or the association is
+  unknown. Never infer an export from a name, requested path or attachment.
+  These paths grant no access and are not needed to load the journal image.
 - Only use `desktop.view` when `info.desktop_view` is true. `action: status`
   returns `active` and, only while open, an opaque `desktopId` for this screen
   lifetime. No pixels are sampled. This is live state, not session metadata;
@@ -674,6 +688,7 @@ submits a task. Creation has no remembered approval scope. Example arguments:
   "inputs": [{"id": "brief", "name": "Brief"}],
   "agents": [{
     "id": "review", "name": "Reviewer", "mode": "sane",
+    "selection": {"provider": "openai", "model": "gpt-5.4"},
     "instructions": "Review the changes described in the brief.",
     "criterion": "No blocking defects remain.",
     "onSuccess": "Summarize what was checked.", "onFailure": "List blocking defects.",
@@ -686,13 +701,14 @@ Each agent needs at least one incoming rule. Use `input` for an input source,
 or `success`, `failure` or `finished` for an agent source. Verdicts are counted
 across tasks with a threshold of one per source and optional `policy` (`any` by default or
 `all`). Each agent's `notify`, `notifySuccess` and
-`notifyFailure` default to false. The daemon validates and publishes the graph
-as for `flow.save`.
+`notifyFailure` default to false. Use the same `selection` object and model
+rules as for `flow.save`, including an explicit model for every direct input
+destination. The daemon validates the graph before publishing it.
 
 `submit_flow_task` takes `flowId`, `inputId` and a nonblank `request`.
 Remembered approval covers only that flow and input. The
-daemon checks the current definition, uses the submitting turn's model selection
-and returns `{taskId, flowId, inputId}` on acceptance, not completion.
+daemon checks the current definition, captures the submitting turn's settings
+for task defaults and returns `{taskId, flowId, inputId}` on acceptance, not completion.
 No task is created for missing or disconnected inputs.
 
 | Request | Fields |
@@ -742,7 +758,9 @@ a downstream agent by itself.
 outputs: **Approved** (`success`) and **Rejected** (`failure`). It uses the
 usual node shape, with empty instructions, criterion and result descriptions,
 no model selection or trigger tree, `policy: "any"` and at least one incoming
-agent rule (`success`, `failure` or `finished`, `count: 1`). Each matching
+agent rule (`success`, `failure` or `finished`, `count: 1`). Each chat keeps
+its source model even when sources differ. An agent inheriting through the
+validation needs all those models to agree or must pick its own. Each matching
 verdict produces a separate job in the task's frozen revision. Neither task
 inputs nor other validations can supply a chat. Validation nodes never start
 a cycle or run autonomously. `notifyArrival` defaults to false and, like the
@@ -896,15 +914,29 @@ it to use the task's effort. Use `reasoning.list` with this provider and model
 to discover selectable efforts. Never use `model.select` or `reasoning.set` to
 edit a node: those commands change the conversation and global defaults.
 
-Omit `selection` to inherit the entire task selection, including its context
-budget. Both `flow.submit` and `submit_flow_task` capture that selection at
-submission. Changing or removing an override creates a flow revision. Every
-launch and resume resolves the agent against the task's frozen revision, not
-against a parent's selection or the latest flow. Batch grouping still uses the
-task provider. Overrides are checked against the connected provider's catalog
-and reasoning capabilities at execution. Unavailable models, excessive budgets
-and unsupported efforts fail the job rather than selecting a different model.
-If the provider offers no selectable levels, leave `reasoning` absent.
+An agent with **any** `event: "input"` rule needs an explicit `selection`,
+even if it also receives verdicts. An input itself has no model. Other agents
+can omit `selection` to use **Same as input node**: follow the direct incoming
+agent links through inherited choices to the nearest explicit choices. They
+must agree on both provider and model, or the receiving agent must select its
+own model. In graphs with inputs, an agent without any upstream model must
+select one too. Feedback links do not add a choice by themselves. Neither
+link order, trigger policy nor result arrival order chooses the model. A shared
+context limit follows the model; if limits differ, use the model's own limits.
+Thinking effort still defaults to **Inherit from task**, never a parent's effort.
+
+`flow.save` and new submissions reject missing required choices. Older definitions
+remain readable and editable. Tasks submitted before upstream inheritance keep
+their original selection semantics, including on resume. Legacy starts without
+input nodes or a configured model retain the task defaults. Both `flow.submit`
+and `submit_flow_task` capture the task settings at submission. Changing or
+removing an override creates a flow revision. Every launch, manual trigger and
+resume resolves the model against the task's frozen revision, not the latest
+flow. Batch grouping still uses the task provider. Explicit and inherited models
+are checked against the connected provider's catalog and reasoning capabilities
+at execution. Unavailable models, excessive budgets and unsupported efforts fail
+the job rather than selecting a different model. If the provider offers no
+selectable levels, leave `reasoning` absent.
 
 Show the job's model and effort read-only below its messages, using the attached
 session's `info.model` and `info.reasoning` as in Discussion. Do not infer missing
@@ -977,7 +1009,7 @@ An edit, including removal of a timer, affects only subsequent revisions.
 When the expression becomes true, the daemon enqueues **one** job with every
 routed result in that batch, including surplus, other branches and verdicts
 not counted. `parents` preserves arrival order. The last arrival supplies the
-task and model selection. Consumption and enqueue commit together, before
+task, not the receiving agent's model. Consumption and enqueue commit together, before
 dispatch; arrivals during execution form a fresh batch. Other receivers keep
 their results.
 
@@ -1311,6 +1343,16 @@ User messages and `view_image` tool-result messages carry an `images` array.
 SQLite stores pixels once per session by content; message references and pixels
 commit together. History pages and live display notifications contain references
 and metadata without `data`. Reopening a session hydrates only its active context.
+
+`message.image` takes `requestId`, the attached `sessionId`, the user
+`messageId` and an `id` from that message's `images` array. The private
+reply echoes `type`, `requestId`, `sessionId` and `messageId` and includes
+`image` with `id`, `mime`, `width`, `height` and base64 `data`. Only a
+matching user attachment in the active journal qualifies. An image ID
+alone, an undone message, a tool result or a shared desktop reference is
+not authorization. Web and mobile fetch these bytes near the viewport and
+reuse them in the viewer. Clients without this request can keep showing
+attachment metadata. This does not change `desktop.image` or `view_image`.
 
 Compaction does not send old image pixels to the summarizer. Retained recent
 messages keep pixels; summarized images keep IDs and metadata, and the original

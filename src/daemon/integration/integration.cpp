@@ -511,6 +511,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.type.starts_with("implementation.")) co_return co_await handleImplementation(request);
     if (request.type == "session.attach" || request.type == "session.new") co_return co_await attachSession(request);
     if (request.type == "session.fork") co_return co_await forkSession(request);
+    if (request.type == "message.image") co_return co_await messageImage(request);
     if (request.type == "session.history" || request.type == "session.activities" || request.type == "session.activity_detail" || request.type == "session.subsession") {
         auto source = session && session->getInfo().id == request.sessionId ? session :
             discussion && discussion->getInfo().id == request.sessionId ? discussion : nullptr;
@@ -1178,6 +1179,24 @@ asio::awaitable<nlohmann::json> Integration::forkSession(const IntegrationReques
     co_return nullptr;
 }
 
+std::optional<std::size_t> Integration::historyEnd(const std::string& sessionId) const {
+    return implementationRun && runSessionId == sessionId ? implementationRun->planHistoryEnd() : std::nullopt;
+}
+
+asio::awaitable<nlohmann::json> Integration::messageImage(const IntegrationRequest& request) {
+    if (!session || !peer || session->getInfo().id != request.sessionId)
+        throw std::invalid_argument("Attach to this conversation first");
+    if (request.requestId.empty() || request.messageId.empty() || request.imageId.size() != 68 || !request.imageId.starts_with("img_"))
+        throw std::invalid_argument("Invalid message image request");
+    auto job = std::async(std::launch::async, [directory = session->storageDirectory(), message = request.messageId,
+        id = request.imageId, start = session->getInfo().inheritedMessages, end = historyEnd(request.sessionId)] {
+        return SessionJournal(directory, {}, true).readMessageImage(message, id, start, end);
+    });
+    co_await awaitFuture(job);
+    co_return nlohmann::json{{"type", request.type}, {"requestId", request.requestId}, {"sessionId", request.sessionId},
+        {"messageId", request.messageId}, {"image", job.get()}};
+}
+
 asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request, const std::optional<Message>& draft,
     std::shared_ptr<Session> source, nlohmann::json live, const std::string& navigationWarning) {
     if (!source) source = session;
@@ -1187,8 +1206,7 @@ asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request
     const bool detail = request.type == "session.activity_detail";
     const bool activities = request.type == "session.activities" || detail;
     auto page = activities || child ? SessionHistoryService::Page{} : history.page(request.direction, request.anchor, request.clean,
-        source->getInfo().inheritedMessages,
-        implementationRun && runSessionId == source->getInfo().id ? implementationRun->planHistoryEnd() : std::nullopt,
+        source->getInfo().inheritedMessages, historyEnd(source->getInfo().id),
         source == session && source->isExecuting() && !implementationExecuting);
     // Resolve invalid groups before starting a transfer.
     auto group = detail ? history.detail(request.groupId, request.activityIndex) :

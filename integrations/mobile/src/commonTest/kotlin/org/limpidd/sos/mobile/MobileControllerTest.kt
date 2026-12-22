@@ -823,7 +823,7 @@ class MobileControllerTest {
         withController { controller, (wire) ->
             val previous = connectSession(controller, wire)
             val image = ImageAsset("first.png", "image/png", "AAAA", 3)
-            controller.addImage(image)
+            controller.addAttachment(image)
             val sent = firstMessage(controller, wire)
             assertTrue(sent.flag("retractable"))
             wire.reply(sent, "message.accepted", "session" to session("s1"), "retractMs" to 3500)
@@ -897,7 +897,7 @@ class MobileControllerTest {
             runCurrent()
             val image = ImageAsset("notes.png", "image/png", "AAAA", 3)
             controller.editDraft("Steer", commands = false)
-            controller.addImage(image)
+            controller.addAttachment(image)
             controller.submit()
             runCurrent()
             val queue = wire.take("message.queue")
@@ -1988,10 +1988,81 @@ class MobileControllerTest {
     }
 
     @Test
+    fun attachmentsStayEditableUntilSentAsTextAndImages() = runTest {
+        withController { controller, (wire) ->
+            val image = ImageAsset("fixture.png", "image/png", "AAAA", 3)
+            val notes = documentAsset("notes.txt", "application/octet-stream", "Café\n".encodeToByteArray())
+            controller.editDraft("Read these")
+            controller.addAttachment(image)
+            controller.addAttachment(notes)
+            val draft = Draft("Read these", listOf(image, notes))
+            assertEquals(draft, controller.state.value.draft)
+            controller.removeAttachment(0)
+            assertEquals(Draft("Read these", listOf(notes)), controller.state.value.draft)
+            controller.removeAttachment(0)
+            assertEquals(Draft("Read these"), controller.state.value.draft)
+            controller.addAttachment(image)
+            controller.addAttachment(notes)
+            runCurrent()
+            wire.assertNoRequest()
+            controller.submit()
+            runCurrent()
+            val sent = wire.take("message.send")
+            assertEquals("Read these\n\nAttached document \"notes.txt\":\nCafé\n", sent.str("text"))
+            assertEquals(listOf(image.payload()), sent.items("images"))
+            assertTrue(controller.state.value.draft.blank)
+            wire.reply(sent, "request.failed", "error" to "Rejected")
+            runCurrent()
+            assertEquals(draft, controller.state.value.draft)
+        }
+    }
+
+    @Test
+    fun textDocumentsMatchWebEncodingAndFormatRules() {
+        val notes = documentAsset("a\"b.MD", "", "\uFEFFHello\r\n".encodeToByteArray())
+        val draft = Draft(attachments = listOf(notes))
+        assertFalse(draft.blank)
+        assertEquals("Attached document \"a\\\"b.MD\":\nHello\r\n", draft.checkedMessageText())
+        assertEquals("", documentAsset("empty", "text/plain", byteArrayOf()).text)
+        assertFailsWith<IllegalArgumentException> { documentAsset("report.pdf", "application/pdf", "PDF".encodeToByteArray()) }
+        assertFailsWith<IllegalArgumentException> { documentAsset("notes.txt", "", byteArrayOf(-1)) }
+        assertFailsWith<IllegalArgumentException> { documentAsset("notes.txt", "", byteArrayOf(0)) }
+        assertFailsWith<IllegalArgumentException> { documentAsset("notes.txt", "", ByteArray(80_001)) }
+    }
+
+    @Test
+    fun attachmentBudgetsRejectAdditionsAndOversizedSendsWithoutClearingInput() = runTest {
+        withController { controller, (wire) ->
+            val notes = documentAsset("notes.txt", "text/plain", "é".repeat(40_000).encodeToByteArray())
+            controller.editDraft("Keep this")
+            controller.addAttachment(notes)
+            val original = Draft("Keep this", listOf(notes))
+            controller.addAttachment(documentAsset("one.md", "", byteArrayOf(65)))
+            assertContains(controller.state.value.failure, "80 kB")
+            assertEquals(original, controller.state.value.draft)
+            val tooLong = "é".repeat(10_000)
+            controller.editDraft(tooLong)
+            controller.submit()
+            runCurrent()
+            assertContains(controller.state.value.failure, "100 kB")
+            assertEquals(original.copy(text = tooLong), controller.state.value.draft)
+            wire.assertNoRequest()
+            controller.editDraft("")
+            val image = ImageAsset("large.png", "image/png", "AAAA", ImageLimit)
+            repeat(3) { controller.addAttachment(image) }
+            assertContains(controller.state.value.failure, "10 MiB")
+            assertEquals(listOf(image, image), controller.state.value.draft.images)
+            repeat(6) { controller.addAttachment(documentAsset("empty.txt", "", byteArrayOf())) }
+            assertContains(controller.state.value.failure, "8 files")
+            assertEquals(8, controller.state.value.draft.attachments.size)
+        }
+    }
+
+    @Test
     fun acknowledgedRejectionRestoresAttachmentsAndQueueInOrder() = runTest {
         withController { controller, (wire) ->
             val image = ImageAsset("fixture.png", "image/png", "AAAA", 3)
-            controller.addImage(image)
+            controller.addAttachment(image)
             val sent = firstMessage(controller, wire)
             assertEquals(listOf(image.payload()), sent.items("images"))
             controller.editDraft("Queued")
@@ -2022,7 +2093,7 @@ class MobileControllerTest {
         assertFalse(running.copy(draft = Draft("  \n")).needsSwitchConfirmation)
         assertTrue(running.copy(draft = Draft("Next message")).needsSwitchConfirmation)
         val image = ImageAsset("draft.png", "image/png", "AAAA", 3)
-        assertTrue(running.copy(draft = Draft(images = listOf(image))).needsSwitchConfirmation)
+        assertTrue(running.copy(draft = Draft(attachments = listOf(image))).needsSwitchConfirmation)
         assertFalse(running.copy(queueId = "q", queued = Draft("Queued")).needsSwitchConfirmation)
         assertTrue(running.copy(queueEdit = QueueEdit("q", Draft("Sending"))).needsSwitchConfirmation)
         assertTrue(running.copy(work = Work.SENDING, unconfirmed = Draft("Sending")).needsSwitchConfirmation)
@@ -2084,7 +2155,7 @@ class MobileControllerTest {
             runCurrent()
             val image = ImageAsset("queued.png", "image/png", "AAAA", 3)
             controller.editDraft("Queued follow-up")
-            controller.addImage(image)
+            controller.addAttachment(image)
             controller.submit()
             runCurrent()
             val queue = wire.take("message.queue")
@@ -2752,6 +2823,32 @@ class MobileControllerTest {
             runCurrent()
             assertTrue(controller.state.value.constructing)
             assertEquals("running", controller.state.value.implementation.str("status"))
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun workspaceVideoRejectsLateChunksAfterAWorktreeSwitch() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            val files = controller.workspaceFiles(assertNotNull(controller.state.value.workspaceTarget))
+            val open = async { files.video("out/demo.mp4") }
+            runCurrent()
+            fun reply(offset: Int) {
+                val request = wire.take("workspace.file")
+                assertEquals("s1", request.str("sessionId"))
+                assertEquals("out/demo.mp4", request.str("path"))
+                assertEquals(offset, request.int("offset"))
+                wire.reply(request, "workspace.file_chunk", "size" to 20, "data" to "YWI=", "device" to 1, "inode" to 3, "mtime" to 8)
+            }
+            reply(0)
+            val video = open.await()
+            val read = async { assertFailsWith<IllegalStateException> { video.read(18, 2) } }
+            runCurrent()
+            wire.emit("worktree.switched", "sessionId" to "s1", "workspace" to "/another")
+            reply(18)
+            read.await()
+            assertFailsWith<IllegalStateException> { video.download() }
             wire.assertNoRequest()
         }
     }

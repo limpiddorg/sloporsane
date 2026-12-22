@@ -341,8 +341,10 @@ internal const val LinkOrCode = "!?\\[([^\\]]*)]\\(([^\\s)]+)(?: \\\"[^\\\"]*\\\
 private val inlineParser by lazy { MarkdownParser(GFMFlavourDescriptor()) }
 
 internal data class WorkspaceLink(val path: String, val offset: Int)
+internal class WorkspaceLinks(val exports: Set<String> = emptySet(), val open: (WorkspaceLink) -> Unit)
 
 internal fun inlineText(text: String, offset: Int = 0, files: MutableList<WorkspaceLink>? = null,
+                        exports: Set<String> = emptySet(),
                         openFile: ((WorkspaceLink) -> Unit)? = null): AnnotatedString = buildAnnotatedString {
     fun ASTNode.raw() = text.substring(startOffset, endOffset)
     fun render(node: ASTNode, depth: Int) {
@@ -357,21 +359,23 @@ internal fun inlineText(text: String, offset: Int = 0, files: MutableList<Worksp
             MarkdownElementTypes.INLINE_LINK, MarkdownElementTypes.AUTOLINK, GFMTokenTypes.GFM_AUTOLINK -> {
                 val target = (node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_DESTINATION }?.raw() ?: node.raw()).removeSurrounding("<", ">")
                 val label = node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT }
-                fun title() {
+                fun title(destination: String = target) {
                     if (label == null) append(target)
-                    else if (label.raw().length == 2) append(target.substringAfterLast('/'))
+                    else if (label.raw().length == 2) append(destination.substringAfterLast('/'))
                     else render(label, depth + 1)
                 }
                 val style = TextLinkStyles(style = SpanStyle(color = SosColors.onSurface, textDecoration = TextDecoration.Underline))
                 val path = workspacePreviewPath(target)
                 when {
+                    // A nested image is its enclosing link's label, never a second file or automatic read.
+                    generateSequence(node.parent) { it.parent }.any { it.type == MarkdownElementTypes.LINK_TEXT } -> title()
+                    path?.isVideoPath() == true && node.parent?.type == MarkdownElementTypes.IMAGE -> title()
                     safeLink(target) -> withLink(LinkAnnotation.Url(target, style)) { title() }
+                    path != null && path in exports -> title(path)
                     path != null && (openFile != null || files != null) -> {
                         val file = WorkspaceLink(path, offset + node.startOffset)
                         files?.add(file)
-                        withLink(LinkAnnotation.Clickable(path, style) { openFile?.invoke(file) }) {
-                            if (label?.raw() == "[]") append(path.substringAfterLast('/')) else title()
-                        }
+                        withLink(LinkAnnotation.Clickable(path, style) { openFile?.invoke(file) }) { title(path) }
                     }
                     else -> title()
                 }
@@ -426,10 +430,28 @@ internal class MarkdownCache {
 }
 
 @Composable
-internal fun Markdown(text: String, cache: MarkdownCache? = null, openFile: ((WorkspaceLink) -> Unit)? = null) {
+internal fun Markdown(text: String, cache: MarkdownCache? = null, openFile: WorkspaceLinks? = null) {
     val ast = remember(text, cache) { runCatching { (cache ?: MarkdownCache()).parse(text) }.getOrNull() }
     if (ast == null) SelectionContainer { Text(text) }
-    else Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { ast.children.forEach { MarkdownBlock(it, text, openFile) } }
+    else Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        MarkdownChildren(ast.children, text, openFile) { _, child -> MarkdownBlock(child, text, openFile) }
+    }
+}
+
+@Composable
+private fun MarkdownChildren(nodes: List<ASTNode>, source: String, openFile: WorkspaceLinks?,
+                             content: @Composable (Int, ASTNode) -> Unit) {
+    val files = if (openFile != null) LocalConversationFiles.current else null
+    val groups = remember(nodes, source, openFile, files) {
+        if (files == null || nodes.size < 2 || '[' !in source) emptyMap() else imageGroups(nodes, source) { text, offset ->
+            markdownInline(text, offset, formulas(text), exports = openFile?.exports.orEmpty(), openFile = openFile?.open)
+        }
+    }
+    nodes.forEachIndexed { index, node ->
+        val links = groups[index]
+        if (files == null || links == null) content(index, node)
+        else if (links.isNotEmpty()) LinkedImages(files, links)
+    }
 }
 
 private val ASTNode.heading get() = type.toString().contains("ATX_") || type.toString().contains("SETEXT_")
@@ -443,11 +465,11 @@ private fun ASTNode.inlineSource(text: String) = when {
 private const val MaxMarkdownDepth = 12
 
 // Match the rendered blocks, including lazy table cells, without composing off-screen rows.
-internal fun MarkdownCache.workspaceLinks(source: String): List<WorkspaceLink> = buildList {
+internal fun MarkdownCache.workspaceLinks(source: String, exports: Set<String> = emptySet()): List<WorkspaceLink> = buildList {
     if ('[' !in source) return@buildList
     val root = runCatching { parse(source) }.getOrNull() ?: return@buildList
     fun collect(text: String, offset: Int) {
-        if ('[' in text) markdownInline(text, offset, formulas(text), files = this)
+        if ('[' in text) markdownInline(text, offset, formulas(text), files = this, exports = exports)
     }
     fun visit(node: ASTNode, depth: Int) {
         if (depth > MaxMarkdownDepth) return
@@ -470,7 +492,7 @@ internal fun MarkdownCache.workspaceLinks(source: String): List<WorkspaceLink> =
 }
 
 @Composable
-internal fun MarkdownBlock(node: ASTNode, source: String, openFile: ((WorkspaceLink) -> Unit)?, depth: Int = 0) {
+internal fun MarkdownBlock(node: ASTNode, source: String, openFile: WorkspaceLinks?, depth: Int = 0) {
     val text = remember(node, source) { source.substring(node.startOffset, node.endOffset).trimEnd() }
     if (text.isBlank()) return
     if (depth > MaxMarkdownDepth) { Text(text); return }
@@ -480,7 +502,7 @@ internal fun MarkdownBlock(node: ASTNode, source: String, openFile: ((WorkspaceL
             val entries = node.children.filter { it.type == MarkdownElementTypes.LIST_ITEM }
             val start = text.trimStart().takeWhile { it.isDigit() }.toIntOrNull() ?: 1
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                entries.forEachIndexed { index, entry ->
+                MarkdownChildren(entries, source, openFile.takeIf { depth < MaxMarkdownDepth }) { index, entry ->
                     val check = entry.children.firstOrNull { it.type == GFMTokenTypes.CHECK_BOX }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         when {

@@ -3,6 +3,7 @@ package org.limpidd.sos.mobile
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.InlineTextContent
@@ -16,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
@@ -74,26 +76,48 @@ private fun Formula.typeset(size: Float): MathItem? = runCatching {
 }.getOrNull()
 
 internal fun markdownInline(text: String, offset: Int, math: List<Formula>, files: MutableList<WorkspaceLink>? = null,
+                            exports: Set<String> = emptySet(),
                             openFile: ((WorkspaceLink) -> Unit)? = null) =
-    if (math.isEmpty()) inlineText(text, offset, files, openFile) else buildAnnotatedString {
+    if (math.isEmpty()) inlineText(text, offset, files, exports, openFile) else buildAnnotatedString {
         var start = 0
         math.forEachIndexed { index, formula ->
-            append(inlineText(text.substring(start, formula.range.first), offset + start, files, openFile))
+            append(inlineText(text.substring(start, formula.range.first), offset + start, files, exports, openFile))
             if (formula.display && length > 0 && text[formula.range.first - 1] != '\n') append('\n')
             // A Compose placeholder cannot span paragraph boundaries.
             appendInlineContent(index.toString(), text.substring(formula.range).replace('\n', ' '))
             start = formula.range.last + 1
             if (formula.display && start < text.length && text[start] != '\n') append('\n')
         }
-        append(inlineText(text.substring(start), offset + start, files, openFile))
+        append(inlineText(text.substring(start), offset + start, files, exports, openFile))
     }
 
 @Composable
-internal fun MarkdownText(text: String, offset: Int, openFile: ((WorkspaceLink) -> Unit)?, style: TextStyle = LocalTextStyle.current,
+internal fun MarkdownText(text: String, offset: Int, openFile: WorkspaceLinks?, style: TextStyle = LocalTextStyle.current,
                           color: Color = LocalContentColor.current) {
     val math = remember(text) { formulas(text) }
     // Keep the original source for selection, accessibility and failed parses.
-    val annotated = remember(text, offset, openFile) { markdownInline(text, offset, math, openFile = openFile) }
+    val annotated = remember(text, offset, openFile) {
+        markdownInline(text, offset, math, exports = openFile?.exports.orEmpty(), openFile = openFile?.open)
+    }
+    val files = if (openFile != null) LocalConversationFiles.current else null
+    val runs = remember(annotated, files) { if (files == null) emptyList() else annotated.mediaRuns() }
+    if (files == null || runs.isEmpty()) InlineContent(annotated, math, color, style)
+    else Column {
+        var start = 0
+        for (run in runs) {
+            val before = annotated.subSequence(start, run.start)
+            if (before.isNotBlank()) InlineContent(before, math, color, style)
+            val video = run.video
+            if (video != null) ConversationVideo(files, video.link, video.label) else LinkedImages(files, run.links)
+            start = run.end
+        }
+        val rest = annotated.subSequence(start, annotated.length)
+        if (rest.isNotBlank()) InlineContent(rest, math, color, style)
+    }
+}
+
+@Composable
+private fun InlineContent(annotated: AnnotatedString, math: List<Formula>, color: Color, style: TextStyle) {
     if (math.isEmpty()) {
         Text(annotated, color = color, style = style)
         return

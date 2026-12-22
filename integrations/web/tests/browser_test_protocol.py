@@ -90,6 +90,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                     await self.emit({'type': 'mode.updated', 'requestId': request_id, 'mode': request['mode']}, writer)
                 elif kind == 'worktree.list':
                     await self.emit({'type': 'worktree.listed', 'requestId': request_id, 'worktrees': self.worktrees}, writer)
+                elif kind == 'workspace.file' and hasattr(self, 'preview_png'):
+                    await self.emit(dict(type='workspace.file_chunk', requestId=request_id, data=self.preview_png,
+                                         size=len(base64.b64decode(self.preview_png)), device=1, inode=2, mtime=123), writer)
                 elif kind == 'workspace.info':
                     await self.emit({'type': kind, 'requestId': request_id, 'workspace': '/projects/main', 'repository': 'main', 'branch': 'main'}, writer)
                 elif kind == 'workspace.browse':
@@ -1382,10 +1385,110 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(previous).to_have_css('opacity', disabled_opacity)
 
     async def file_reply(self, path, data):
-        request = await self.next_request('workspace.file')
-        self.assertEqual(request['path'], path)
-        await self.emit(dict(type='workspace.file_chunk', requestId=request['requestId'], size=len(data),
-                             device=1, inode=2, mtime=123, data=base64.b64encode(data).decode()))
+        await self.file_replies({path: data})
+
+    async def file_replies(self, expected):
+        # Visible image and video previews can request their bytes in either order.
+        while expected:
+            request = await self.next_request('workspace.file')
+            self.assertIn(request['path'], expected)
+            data = expected.pop(request['path'])
+            await self.emit(dict(type='workspace.file_chunk', requestId=request['requestId'], size=len(data),
+                                 device=1, inode=2, mtime=123, data=base64.b64encode(data).decode()))
+
+    async def test_previews_follow_viewport_and_do_not_cross_workspace_or_session(self):
+        page = self.page
+        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        answer = dict(id='answer', role='assistant', content=[dict(type='text', text=(
+            '[Start](old.png)\n\n' + 'Long reply.\n\n' * 120 + '[End](current.png)'))])
+        await self.send_history('original', self.session, [answer], info={'workspace': '/one'})
+        pending = await self.next_request('workspace.file')
+        self.assertEqual(pending['path'], 'current.png')
+        await self.send_history('switch', self.session, [answer], info={'workspace': '/two'})
+        await self.emit(dict(type='workspace.file_chunk', requestId=pending['requestId'], size=len(base64.b64decode(data)),
+                             device=1, inode=2, mtime=123, data=data))
+        await self.file_reply('current.png', b'Invalid')
+        await expect(page.get_by_role('link', name='End')).to_have_attribute('data-status', 'Preview unavailable')
+        await expect(page.locator('.conversation img')).to_have_count(0)
+        await page.get_by_role('link', name='Start').scroll_into_view_if_needed()
+        await self.file_reply('old.png', base64.b64decode(data))
+        await expect(page.get_by_alt_text('Start')).to_be_visible()
+        await self.send_history('frozen', dict(self.session, id='b' * 32, frozen=True), [answer], info={'workspace': '/two'})
+        await expect(page.locator('.conversation-image')).to_have_count(0)
+        await expect(page.locator('.conversation')).to_contain_text('current.png')
+        self.assertEqual([r['path'] for r in self.requests if r['type'] == 'workspace.file'],
+                         ['current.png', 'current.png', 'old.png'])
+
+    async def test_stacked_conversation_images(self):
+        page = self.page
+        await page.set_viewport_size(dict(width=390, height=800))
+        self.history_records = [dict(id='reply', role='assistant', content=[dict(type='text', text=(
+            'Here: [Sunrise](one.png)\n\n![Noon](two%20pm.png) [Evening](three.png) and done.\n\n'
+            '`[Example](code.png)` private.png ![Remote](https://example.org/a.png)'))])]
+        await self.emit(dict(type='provider.message_arrived', messages=self.history_records))
+        cards = page.locator('.conversation-image')
+        for i, path in enumerate(['one.png', 'two pm.png', 'three.png']):
+            data = await page.evaluate('''color => {
+                const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
+                ctx.fillStyle = color; ctx.fillRect(0, 0, 300, 150);
+                return canvas.toDataURL().split(',')[1];
+            }''', ['#d88556', '#42788B', '#38305b'][i])
+            await self.file_reply(path, base64.b64decode(data))
+            await expect(cards.nth(i).locator('img')).to_have_attribute('src', f'data:image/png;base64,{data}')
+        await expect(cards.first).to_have_attribute('data-stack-count', '3')
+        await expect(page.locator('.rich-content a')).to_have_count(3)
+        await expect(page.get_by_alt_text('Noon')).to_be_visible()
+        await cards.first.scroll_into_view_if_needed()
+        await page.screenshot(path=str(ROOT / 'build-ai/conversation-stack.png'))
+        await cards.nth(1).click()
+        files = page.get_by_role('group', name='Files', exact=True)
+        await expect(files).to_have_text('2 / 3')
+        await expect(page.get_by_alt_text('two pm.png')).to_be_visible()
+        await page.keyboard.press('ArrowRight')
+        await expect(files).to_have_text('3 / 3')
+        await expect(page.get_by_alt_text('three.png')).to_be_visible()
+        await page.keyboard.press('Escape')
+        await expect(cards.nth(1)).to_be_focused()
+        self.assertEqual(len([r for r in self.requests if r['type'] == 'workspace.file']), 3)
+
+    async def test_message_image_and_mixed_turn(self):
+        page = self.page
+        await page.set_viewport_size(dict(width=1200, height=1400))
+        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        image = dict(id='user-pixels', mime='image/png', name='attached.png', width=300, height=150)
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='user', role='user', content=[], images=[image]),
+            dict(id='tool', role='tool', content=[], images=[dict(image, id='private')]),
+            dict(id='shot', role='activity', content=[], count=1, desktopImages=['one']),
+            dict(id='reply', role='assistant', content=[dict(type='text', text='- [Local](local.png)\n- [Doc](report.pdf)')])]))
+        async with asyncio.timeout(5):
+            seen = set()
+            while len(seen) < 3:
+                request = await self.events.get()
+                kind = request['type']
+                if kind == 'message.image':
+                    self.assertEqual((request['messageId'], request['id']), ('user', image['id']))
+                    await self.emit(dict(request, image=dict(image, data=data)))
+                elif kind == 'desktop.image':
+                    await self.emit(dict(request, image=dict(image, id='one', data=data)))
+                elif kind == 'workspace.file':
+                    self.assertEqual(request['path'], 'local.png')
+                    await self.emit(dict(type='workspace.file_chunk', requestId=request['requestId'],
+                                         size=len(base64.b64decode(data)), device=1, inode=2, mtime=123, data=data))
+                else:
+                    continue
+                seen.add(kind)
+        await expect(page.locator('.conversation img')).to_have_count(3)
+        await page.get_by_role('button', name='attached.png').click()
+        files = page.get_by_role('group', name='Files', exact=True)
+        await expect(files).to_have_text('1 / 4')
+        await page.keyboard.press('ArrowRight')
+        await expect(page.get_by_alt_text('Desktop screenshot.png')).to_be_visible()
+        await page.keyboard.press('ArrowRight')
+        await expect(page.get_by_alt_text('local.png')).to_be_visible()
+        await expect(files).to_have_text('3 / 4')
+        await page.keyboard.press('Escape')
+        self.assertEqual([r['id'] for r in self.requests if r['type'] == 'message.image'], ['user-pixels'])
 
     async def test_turn_files_in_dock_and_compact_viewer(self):
         page = self.page
@@ -1393,7 +1496,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             return dict(id=key, role=role, content=[dict(type='text', text=text)])
 
         await self.emit(dict(type='provider.message_arrived', messages=[
-            message('a', 'assistant', '[Older](older.png)'), message('b', 'user', '[Private](private.png)'),
+            message('a', 'assistant', '[Older](older.md)'), message('b', 'user', '[Private](private.png)'),
             message('c', 'assistant', '![Night](night.png) `[Hidden](code.md)` [Other](archive.zip)'),
             message('steer_1', 'user', 'And the coast?'),
             message('d', 'assistant', '[Sunset](sunset.png) [Coast](coast.pdf)'),
@@ -1407,6 +1510,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             ctx.fillStyle = '#42788B'; ctx.fillRect(0, 0, 300, 150);
             return canvas.toDataURL().split(',')[1];
         }'''))
+        await page.get_by_role('link', name='Night').scroll_into_view_if_needed()
+        await self.file_replies({'night.png': png, 'sunset.png': png})
+        await expect(page.locator('.conversation-image img')).to_have_count(2)
         cdp = await page.context.new_cdp_session(page)
         await cdp.send('Emulation.setTouchEmulationEnabled', dict(enabled=True))
 
@@ -1422,7 +1528,6 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         for width, selector in [(1280, '.image-dock'), (320, 'dialog[open]')]:
             await page.set_viewport_size(dict(width=width, height=710))
             await trigger.click()
-            await self.file_reply('sunset.png', png)
             viewer = page.locator(selector).filter(has=files)
             await expect(viewer.get_by_alt_text('sunset.png')).to_be_visible()
             await expect(files).to_have_text('2 / 3')
@@ -1449,18 +1554,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 return name.right <= files.left && files.right <= actions.left && actions.right <= innerWidth;
             }'''))
             await swipe(100)
-            await self.file_reply('sunset.png', png)
             await expect(files).to_have_text('2 / 3')
             await expect(pages).to_have_count(0)
             await files.get_by_role('button', name='Previous file').click()
-            await self.file_reply('night.png', png)
             await expect(files).to_have_text('1 / 3')
             await expect(files.get_by_role('button', name='Previous file')).to_be_disabled()
             await page.keyboard.press('ArrowLeft')
             await page.keyboard.press('ArrowRight')
-            await self.file_reply('sunset.png', png)
             await page.keyboard.press('ArrowLeft')
-            await self.file_reply('night.png', png)
             async with page.expect_download() as downloaded:
                 await viewer.get_by_role('link', name='Download image').click()
             self.assertEqual((await downloaded.value).suggested_filename, 'night.png')
@@ -1470,6 +1571,124 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.file_reply('alone.pdf', pdf)
         await expect(files).to_have_count(0)
         await expect(page.locator('header').get_by_role('group', name='PDF pages')).to_have_text('1 / 6')
+
+    async def test_shared_exports_have_one_turn_entry_live_and_after_reload(self):
+        page = self.page
+        paths = {'a': 'shots/sun rise.png', 'b': './shots/noon.png', 'c': 'shots/night%20sky.png'}
+        user = dict(id='u', role='user', content=[dict(type='text', text='Show the day')])
+        steer = dict(id='steer_1', role='user', content=[dict(type='text', text='Describe it')])
+        reply = dict(id='reply', role='assistant', content=[dict(type='text', text=(
+            'From [**sunrise**](./shots/sun%20rise.png) through ![noon](shots/noon.png) '
+            'to [night](shots/night%2520sky.png).'))])
+        await self.emit(dict(type='provider.message_arrived', messages=[user,
+            dict(id='calls', role='assistant', content=[dict(type='tool_call', toolName='desktop', callId=k) for k in paths]),
+            dict(id='results', role='tool', content=[dict(type='tool_result', callId=k,
+                 metadata=dict(desktop_image=k, desktop_save_path=v)) for k, v in paths.items()]), steer, reply]))
+        self.history_records = [user, dict(id='saved', role='activity', content=[], count=3, desktopImages=list(paths),
+                                          desktopSavePaths=list(paths.values())), steer, reply]
+        images = {}
+        for width, key in enumerate(paths, 100):
+            data = await page.evaluate('''width => {
+                const canvas = document.createElement('canvas'); canvas.width = width;
+                return canvas.toDataURL().split(',')[1];
+            }''', width)
+            images[key] = dict(id=key, mime='image/png', data=data, width=width, height=150)
+        shots = page.get_by_role('button', name='Open shared desktop screenshot')
+        files = page.get_by_role('group', name='Files', exact=True)
+
+        async def check_current(index):
+            await expect(files).to_have_text(f'{index + 1} / 3')
+            data = list(images.values())[index]['data']
+            await expect(page.get_by_alt_text('Desktop screenshot.png')).to_have_attribute('src', f'data:image/png;base64,{data}')
+
+        for stage in ('live', 'history'):
+            if stage == 'history':
+                await page.reload()
+            for _ in images:
+                request = await self.next_request('desktop.image')
+                await self.emit(dict(request, image=images[request['id']]))
+            await expect(shots).to_have_count(3)
+            text = page.locator('[data-message-id="reply"] .rich-content')
+            await expect(text).to_have_text('From sunrise through noon to night.')
+            await expect(text.locator('strong')).to_have_text('sunrise')
+            await expect(text.locator('a, button, [data-workspace-preview]')).to_have_count(0)
+            for index in range(3):
+                shot = shots.nth(index)
+                if index == 1:
+                    await shot.press('Enter')
+                else:
+                    await shot.click()
+                await check_current(index)
+                if index == 0:
+                    for direction, target in [('Right', 1), ('Right', 2), ('Left', 1), ('Left', 0)]:
+                        await page.keyboard.press('Arrow' + direction)
+                        await check_current(target)
+                await page.keyboard.press('Escape')
+                await expect(shot).to_be_focused()
+            self.assertFalse(any(r['type'] in ('workspace.file', 'session.activity_detail') for r in self.requests))
+
+    async def test_shared_exports_match_only_exact_successful_paths_in_the_same_turn(self):
+        page = self.page
+        await page.set_viewport_size(dict(width=1200, height=2000))
+        self.preview_png = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='u', role='user', content=[dict(type='text', text='Show')]),
+            dict(id='results', role='tool', content=[
+                dict(type='tool_result', callId='private', metadata=dict(desktop_save_path='private.png')),
+                dict(type='tool_result', callId='failed', isError=True,
+                     metadata=dict(desktop_image='failed', desktop_save_path='failed.png'))]),
+            dict(id='saved', role='activity', count=3, content=[], desktopImages=['one', '', False, 'one', 'two'],
+                 desktopSavePaths=['', 'invalid.png', 'invalid.png', 'first.png', 'a/pic.png', 'orphan.png']),
+            dict(id='reply', role='assistant', content=[dict(type='text', text=(
+                '[First](first.png) [Invalid](invalid.png) [Orphan](orphan.png) '
+                '[Image](a/pic.png) [Other](b/pic.png) [Again](b/pic.png) [Case](a/PIC.png) '
+                '[Private](private.png) [Failed](failed.png) [Report](report.pdf) [External](https://example.org/a/pic.png)'))]),
+            dict(id='next', role='user', content=[dict(type='text', text='Again')]),
+            dict(id='answer', role='assistant', content=[dict(type='text', text='[Later](a/pic.png)')])]))
+        links = page.locator('[data-workspace-preview]')
+        ordinary = ['Invalid', 'Orphan', 'Other', 'Again', 'Case', 'Private', 'Failed', 'Report', 'Later']
+        await expect(links).to_have_text(ordinary)
+        await expect(page.get_by_role('link', name='External')).to_have_attribute('href', 'https://example.org/a/pic.png')
+        data = self.preview_png
+        for _ in range(2):
+            request = await self.next_request('desktop.image')
+            if request['id'] == 'one':
+                await self.emit(dict(request, image=dict(id='one', mime='image/png', data=data, width=300, height=150)))
+            else:
+                self.assertEqual(request['id'], 'two')
+                await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Missing'))
+        fallback = page.get_by_role('link', name='Image', exact=True)
+        await expect(fallback).to_be_visible()
+        await expect(links).to_have_text(['Invalid', 'Orphan', 'Image', *ordinary[2:]])
+        await expect(fallback.locator('img')).to_be_visible()
+        self.assertNotIn('first.png', [r['path'] for r in self.requests if r['type'] == 'workspace.file'])
+        await fallback.click()
+        await expect(page.get_by_role('group', name='Files', exact=True)).to_have_text('4 / 10')
+        await page.keyboard.press('Escape')
+        await page.get_by_role('button', name='Retry', exact=True).click()
+        request = await self.next_request('desktop.image')
+        await self.emit(dict(request, image=dict(id='two', mime='image/png', data=data, width=300, height=150)))
+        await expect(page.get_by_role('button', name='Open shared desktop screenshot')).to_have_count(2)
+        await expect(links).to_have_text(ordinary)
+
+    async def test_shared_exports_ignore_malformed_or_non_png_paths_live_and_after_reload(self):
+        paths = ['x.jpg', 'x.PNG', 'x.pdf', '../x.png', '/x.png', 'x.png?d=.png', False, None, '']
+        ids = [f'id{i}' for i in range(len(paths))] + ['unknown']
+        reply = dict(id='reply', role='assistant', content=[dict(type='text', text=(
+            '[JPEG](x.jpg) [Upper](x.PNG) [Report](x.pdf) [Image](x.png) [Unknown](unknown.png)'))])
+        live = dict(id='results', role='tool', content=[dict(type='tool_result', callId=k,
+                    metadata=dict(desktop_image=k, desktop_save_path=v)) for k, v in zip(ids, paths)])
+        live['content'].append(dict(type='tool_result', callId='unknown', metadata=dict(desktop_image='unknown')))
+        self.history_records = [dict(id='saved', role='activity', count=len(ids), content=[],
+                                     desktopImages=ids, desktopSavePaths=paths), reply]
+        await self.emit(dict(type='provider.message_arrived', messages=[live, reply]))
+        for stage in ('live', 'history'):
+            if stage == 'history':
+                await self.page.reload()
+            await expect(self.page.locator('[data-desktop-preview]')).to_have_count(len(ids))
+            await expect(self.page.locator('[data-workspace-preview]')).to_have_text(['JPEG', 'Upper', 'Report', 'Image', 'Unknown'])
+            self.assertTrue(all(r['path'] in ('x.jpg', 'x.PNG', 'x.png', 'unknown.png')
+                                for r in self.requests if r['type'] == 'workspace.file'))
 
     async def test_mixed_screenshot_and_duplicate_links_ignore_stale_file(self):
         page = self.page
@@ -1515,6 +1734,94 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Close image viewer').click()
         await expect(shot).to_be_focused()
         self.assertEqual([r['path'] for r in self.requests if r['type'] == 'workspace.file'], ['same.md'] * 5)
+
+    async def test_video_poster_and_native_playback_share_one_turn_position(self):
+        # Two seconds of solid red (64x64 VP8, 1 fps). No external media or encoder needed.
+        movie = base64.b64decode('''
+            GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAH8EU2bdLpNu4tTq4QVSalmU6yBoU27i1Or
+            hBZUrmtTrIHGTbuMU6uEElTDZ1OsggEMTbuMU6uEHFO7a1OsggHm7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+            AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrX
+            sYMPQkBNgIRMYXZmV0GETGF2ZkSJiECfQAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCG
+            hVZfVlA4g4EBI+ODhDuaygDgibCBQLqBQJqBAhJUw2fQc3PNY8CLY8WIAAAAAAAAAAFnyJhFo4dFTkNPREVSRIeLTGF2YyBs
+            aWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAyLjAwMDAwMDAwMAAfQ7Z1QH/ngQCjxIEAAIDQAwCdASpAAEAAAEcIhYWI
+            mYSIAgICdaoD+AP6AgcaT8gtSEwBVjAA/v1u8//kb+PnRv/I4//8Sp7jieP//EaAo7SBA+gAcQIABRCsABgMUUqS25RwEPuo
+            W9UVAP7tTd/xpjz8D0A73/9b+S/t/Jf3AfzD1qAAHFO7a5G7j7OBALeK94EB8YIBYfCBAw==''')
+        page = self.page
+        await page.set_viewport_size(dict(width=1200, height=1400))
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='before', role='assistant', content=[dict(type='text', text='[Older](older.md)')]),
+            dict(id='u', role='user', content=[dict(type='text', text='Show')]),
+            dict(id='shot', role='activity', content=[], count=1, desktopImages=['one'], desktopSavePaths=['shared.png'])]))
+        request = await self.next_request('desktop.image')
+        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        await self.emit(dict(request, image=dict(id='one', mime='image/png', data=data, width=300, height=150)))
+        await self.emit(dict(type='provider.message_arrived', messages=[dict(id='reply', role='assistant',
+            content=[dict(type='text', text=(
+                '[Export](./shared.png) [Recording](clip.webm) [Image](pic.png) [Remote](https://example.org/a.mp4)'))])]))
+        await self.file_replies({'clip.webm': movie, 'pic.png': base64.b64decode(data)})
+        await expect(page.get_by_alt_text('Image', exact=True)).to_be_visible()
+        await expect(page.get_by_role('link', name='Export')).to_have_count(0)
+        poster = page.locator('.conversation-video')
+        await expect(poster.locator('canvas')).to_be_visible()
+        await expect(poster.locator('.video-duration')).to_have_text('0:02')
+        await expect(page.locator('video')).to_have_count(0)
+        await poster.press('Enter')
+        await self.file_reply('clip.webm', movie)
+        files = page.get_by_role('group', name='Files', exact=True)
+        await expect(files).to_have_text('2 / 3')
+        player = page.locator('.viewer video')
+        await expect(player).to_have_js_property('duration', 2)
+        await expect(player).to_have_js_property('controls', True)
+        await player.evaluate('v => { v.pause(); window.previous = v; }')
+        await page.get_by_label('Playback speed').select_option('1.5')
+        await expect(player).to_have_js_property('playbackRate', 1.5)
+        await page.get_by_label('Forward 10 seconds').click()
+        await expect(player).to_have_js_property('currentTime', 2)
+        async with page.expect_download() as downloaded:
+            await page.get_by_label('Download video').click()
+        self.assertEqual((await (await downloaded.value).path()).read_bytes(), movie)
+        await player.evaluate('v => v.play()')
+        await files.get_by_label('Previous file').click()
+        await expect(page.get_by_alt_text('Desktop screenshot.png')).to_be_visible()
+        self.assertTrue(await page.evaluate('previous.paused && !previous.src'))
+        await files.get_by_label('Next file').click()
+        await self.file_reply('clip.webm', b'not a video')
+        await expect(page.locator('.viewer [role=alert]')).to_be_visible()
+        await expect(page.get_by_label('Download video')).to_be_visible()
+        await files.get_by_label('Next file').click()
+        await expect(page.get_by_alt_text('pic.png')).to_be_visible()
+        await expect(files).to_have_text('3 / 3')
+        png_reads = [r['path'] for r in self.requests if r['type'] == 'workspace.file' and r['path'].endswith('.png')]
+        self.assertEqual(png_reads, ['pic.png'])
+        await page.keyboard.press('Escape')
+        await expect(poster).to_be_focused()
+        await poster.click()
+        await self.file_reply('clip.webm', movie)
+        await player.evaluate('v => { window.previous = v; return v.play(); }')
+        await self.emit(dict(type='session.created', session=dict(self.session, id='b' * 32)))
+        await expect(player).to_have_count(0)
+        self.assertTrue(await page.evaluate('previous.paused && !previous.src'))
+
+    async def test_video_posters_read_only_visible_live_links(self):
+        page = self.page
+        text = '[Offscreen](above.mp4)\n\n' + 'More text.\n\n' * 100 + '[Visible](here.mp4)'
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='u', role='user', content=[dict(type='text', text='Show')]),
+            dict(id='reply', role='assistant', content=[dict(type='text', text=text)])]))
+        await self.file_reply('here.mp4', b'corrupt')
+        trigger = page.locator('[data-workspace-preview="here.mp4"]')
+        await trigger.click()
+        request = await self.next_request('workspace.file')
+        self.assertEqual(request['path'], 'here.mp4')
+        await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Gone'))
+        await expect(page.locator('.viewer [role=alert]')).to_contain_text('unavailable')
+        await expect(page.get_by_label('Download video')).to_have_count(0)
+        await self.emit(dict(type='session.created', session=dict(self.session, id='b' * 32, frozen=True)))
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='history', role='assistant', content=[dict(type='text', text='Archived [Movie](history.mp4)')])]))
+        await expect(page.get_by_text('Archived', exact=False).first).to_be_visible()
+        await expect(page.locator('.conversation-video')).to_have_count(0)
+        self.assertEqual([r['path'] for r in self.requests if r['type'] == 'workspace.file'], ['here.mp4'] * 2)
 
     async def test_workspace_documents_use_private_reads_and_isolate_scripts(self):
         page = self.page
@@ -2561,7 +2868,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_text('Preserved conversation', exact=True)).to_be_visible()
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Send this only once')
-        await page.get_by_label('Choose attachments', exact=True).set_input_files(
+        await page.get_by_label('Choose documents', exact=True).set_input_files(
             {'name': 'notes.txt', 'mimeType': 'text/plain', 'buffer': b'Keep this attachment'})
         await page.get_by_role('button', name='Send', exact=True).click()
         await self.next_request('message.send')
@@ -2884,7 +3191,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'execution.completed'})
         await expect(page.get_by_text('Discussion history', exact=True)).to_be_visible()
         await page.get_by_label('Discussion draft', exact=True).fill('Unsent Discussion text')
-        await page.get_by_label('Choose attachments', exact=True).set_input_files(
+        await page.get_by_label('Choose documents', exact=True).set_input_files(
             {'name': 'discussion.txt', 'mimeType': 'text/plain', 'buffer': b'Discussion attachment'})
         branch = {'id': 'b' * 32, 'title': 'Planning session', 'mode': 'sane'}
         records = [{'id': 'plan-message', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Planning history'}]}]
@@ -2895,7 +3202,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(planning).to_have_value('')
         await expect(page.get_by_role('button', name='Remove discussion.txt', exact=True)).to_have_count(0)
         await planning.fill('Only the Planning text')
-        await page.get_by_label('Choose attachments', exact=True).set_input_files(
+        await page.get_by_label('Choose documents', exact=True).set_input_files(
             {'name': 'planning.txt', 'mimeType': 'text/plain', 'buffer': b'Planning attachment'})
         await self.emit({'type': 'execution.preparing'})
         await page.get_by_role('tab', name='Discussion', exact=True).click()
@@ -3059,7 +3366,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await expect(self.page.get_by_role('button', name='Send', exact=True)).to_be_disabled()
         await draft.fill('First message')
-        await self.page.get_by_label('Choose attachments', exact=True).set_input_files(
+        await self.page.get_by_label('Choose documents', exact=True).set_input_files(
             {'name': 'first.txt', 'mimeType': 'text/plain', 'buffer': b'First attachment'})
         await expect(self.page.get_by_role('button', name='Remove first.txt', exact=True)).to_be_enabled()
         await draft.press('Enter')
@@ -3147,9 +3454,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'session.reset', 'info': {'message_queue': True}})
         await expect(page).to_have_title('New session · SOS')
         draft = page.get_by_label('Discussion draft', exact=True)
-        files = page.get_by_label('Choose attachments', exact=True)
         await draft.fill('Initial request')
-        await files.set_input_files({'name': 'request.txt', 'mimeType': 'text/plain', 'buffer': b'Some context'})
+        await page.get_by_label('Choose documents', exact=True).set_input_files(
+            {'name': 'request.txt', 'mimeType': 'text/plain', 'buffer': b'Some context'})
         await expect(page.get_by_label('Remove request.txt')).to_be_enabled()
         await draft.press('Enter')
         sent = await self.next_request('message.send')
@@ -3162,7 +3469,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             {'id': 'saved', 'role': 'user', 'content': [{'type': 'text', 'text': sent['text']}]}]})
         await expect(page.locator('[data-message-id="saved"]')).to_contain_text('Undo ·')
         await draft.fill('Another instruction')
-        await files.set_input_files({'name': 'more.png', 'mimeType': 'image/png', 'buffer': b'image'})
+        await page.get_by_label('Choose images', exact=True).set_input_files(
+            {'name': 'more.png', 'mimeType': 'image/png', 'buffer': b'image'})
         await expect(page.get_by_label('Remove more.png')).to_be_enabled()
         await draft.press('Enter')
         queued = await self.next_request('message.queue')
@@ -3274,8 +3582,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         agent = dict(id='build', name='Build', mode='sane', icon='bot', color='mist', rules=[], instructions='Build',
                      criterion='Done', onSuccess='Ready', onFailure='Blocked', policy='any', minimum=1,
                      notify=False, notifySuccess=False, notifyFailure=False)
-        other = dict(agent, id='review', name='Review', selection=dict(provider='openai', model='first', reasoning='high'))
-        state = dict(flows=[dict(id='f', name='Delivery', stages=[[agent, other]])], runs=[], tasks=[], queues=[])
+        build_rule = dict(agentId='build', event='success', count=1, match='', required=False)
+        other = dict(agent, id='review', name='Review', rules=[build_rule],
+                     selection=dict(provider='openai', model='first', reasoning='high'))
+        join = dict(agent, id='ship', name='Ship', rules=[build_rule, dict(build_rule, agentId='review')])
+        state = dict(flows=[dict(id='f', name='Delivery', stages=[[agent, other, join]])], runs=[], tasks=[], queues=[])
         info = dict(agent_flows=True, provider='openai', model='chat', reasoning='low', reasoning_levels=['low'])
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
         await page.get_by_role('button', name='Delivery').click()
@@ -3284,12 +3595,15 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         settings = page.get_by_role('dialog', name='Node settings')
         choice = settings.get_by_role('button', name='Select model')
         done = settings.get_by_role('button', name='Done', exact=True)
+        save = page.get_by_role('button', name='Save flow')
+        reset = settings.get_by_role('button', name='Reset')
         await edit.click()
         await graph.get_by_role('button', name='Build', exact=True).click()
         await expect(choice).to_have_count(0)
         info['flow_model_selection'] = True
         await self.emit(dict(type='flow.state', flowRevision=2, state=state, info=info))
-        await expect(choice).to_have_text('Inherit from task')
+        await expect(choice).to_have_text('Select model')
+        await expect(reset).to_have_count(0)
         await done.click()
         await graph.get_by_role('button', name='Input', exact=True).click()
         await expect(choice).to_have_count(0)
@@ -3313,39 +3627,86 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.emit(dict(type='reasoning.listed', requestId=request['requestId'], provider=provider,
                                  model='first', levels=levels))
 
-        await graph.get_by_role('button', name='Build', exact=True).click()
+        await save.click()
+        await expect(settings.get_by_label('Name', exact=True)).to_have_value('Build')
+        await expect(choice).to_be_focused()
+        await expect(choice).to_have_accessible_description('Model required')
+        self.assertFalse(any(r['type'] == 'flow.save' for r in self.requests))
         await choose('openai', '48000', ['none', 'high'])
+        await expect(reset).to_have_count(0)
         slider = settings.get_by_role('slider', name='Thinking')
         await expect(slider).to_have_attribute('aria-valuetext', 'Inherit from task')
         await slider.press('End')
         await expect(slider).to_have_attribute('aria-valuetext', 'high')
+        await done.click()
+        await graph.get_by_role('button', name='Ship', exact=True).click()
+        await expect(choice).to_have_text('Same as input node')
+        await expect(settings.get_by_text('Model required')).to_have_count(0)
         await done.click()
         await graph.get_by_role('button', name='Review', exact=True).click()
         await respond('openai', ['none', 'high'])
         await choose('openrouter', '', [])
         await expect(settings.get_by_text('No reasoning levels available.')).to_be_visible()
         await done.click()
-        save = page.get_by_role('button', name='Save flow')
+        await save.click()
+        await expect(settings.get_by_label('Name', exact=True)).to_have_value('Ship')
+        await expect(choice).to_have_text('Select model')
+        await expect(choice).to_have_accessible_description('Model required')
+        self.assertFalse(any(r['type'] == 'flow.save' for r in self.requests))
+        await choose('openai', '', [])
+        await expect(reset).to_have_count(0)
+        await done.click()
         await save.click()
         request = await self.next_request('flow.save')
-        entry, build, review = request['flow']['stages'][0]
+        entry, build, review, ship = request['flow']['stages'][0]
         self.assertNotIn('selection', entry)
         self.assertEqual(build['mode'], 'sane')
         self.assertEqual(build['selection'], dict(provider='openai', model='first', contextLimit=48000, reasoning='high'))
         self.assertEqual(review['selection'], dict(provider='openrouter', model='first'))
+        self.assertEqual(ship['selection'], dict(provider='openai', model='first'))
         state['flows'] = [request['flow']]
         await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state))
         await edit.click()
         await graph.get_by_role('button', name='Build', exact=True).click()
         await respond('openai', ['none', 'high'])
         await expect(slider).to_have_attribute('aria-valuetext', 'high')
-        await settings.get_by_role('button', name='Reset').click()
-        await expect(choice).to_have_text('Inherit from task')
+        await expect(reset).to_have_count(0)
+        await done.click()
+        await graph.get_by_role('button', name='Review', exact=True).click()
+        await respond('openrouter', [])
+        await reset.click()
+        await expect(choice).to_have_text('Same as input node')
         await expect(slider).to_have_count(0)
         await done.click()
+        await graph.get_by_role('button', name='Ship', exact=True).click()
+        await respond('openai', [])
+        await expect(choice).to_have_text('first')
+        await reset.click()
+        await expect(choice).to_have_text('Same as input node')
+        await done.click()
+
+        async def toggle_direct_input():
+            await graph.get_by_role('button', name='Output from Input').click()
+            await graph.get_by_role('button', name='Input of Ship').click()
+
+        await toggle_direct_input()
+        await save.click()
+        await expect(settings.get_by_label('Name', exact=True)).to_have_value('Ship')
+        await expect(choice).to_have_text('Select model')
+        self.assertEqual(sum(r['type'] == 'flow.save' for r in self.requests), 1)
+        await done.click()
+        await toggle_direct_input()
         await save.click()
         request = await self.next_request('flow.save')
-        self.assertNotIn('selection', request['flow']['stages'][0][1])
+        _, root, review, ship = request['flow']['stages'][0]
+        self.assertEqual(root['selection'], build['selection'])
+        self.assertNotIn('selection', review)
+        self.assertNotIn('selection', ship)
+        state['flows'] = [request['flow']]
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=4, state=state))
+        await edit.click()
+        await graph.get_by_role('button', name='Ship', exact=True).click()
+        await expect(choice).to_have_text('Same as input node')
         self.assertFalse(any(r['type'] in ('model.select', 'reasoning.set', 'mode.set') for r in self.requests))
 
     async def test_flow_job_model_uses_attached_info_live_and_after_flow_changes(self):
@@ -3454,8 +3815,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_flow_human_validation_editor_has_only_agent_sources_and_individual_results(self):
         page = self.page
         agent = dict(id='impl', name='Implement', rules=[], instructions='Code', criterion='Done',
-                     onSuccess='Ready', onFailure='Blocked', mode='slop')
-        state = dict(flows=[dict(id='f', name='Delivery', stages=[[agent]])], runs=[], tasks=[], queues=[])
+                     onSuccess='Ready', onFailure='Blocked', mode='slop', selection=dict(provider='openai', model='first'))
+        review = dict(agent, id='review', name='Review', selection=dict(provider='openai', model='second'))
+        state = dict(flows=[dict(id='f', name='Delivery', stages=[[agent, review]])], runs=[], tasks=[], queues=[])
         info = dict(agent_flows=True, flow_model_selection=True, flow_triggers=True, flow_timers=True)
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
         await page.get_by_role('button', name='Delivery').click()
@@ -3479,8 +3841,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(inlet).to_have_count(0)
         await graph.get_by_role('button', name='Success from Implement').click()
         await inlet.click()
+        await graph.get_by_role('button', name='Failure from Review').click()
+        await inlet.click()
         await graph.get_by_role('button', name='Human validation', exact=True).click()
         await expect(settings).to_contain_text('Implement / Success')
+        await expect(settings).to_contain_text('Review / Failure')
         await expect(settings.get_by_role('checkbox')).to_be_checked()
         await settings.get_by_role('button', name='Done').click()
         await expect(graph.get_by_role('button', name='Approved from Human validation')).to_be_visible()
@@ -3489,9 +3854,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await graph.get_by_role('button', name='Input of Implement').click()
         await page.get_by_role('button', name='Save flow').click()
         request = await self.next_request('flow.save')
-        _, implement, validation = request['flow']['stages'][0]
+        _, implement, reviewer, validation = request['flow']['stages'][0]
+        self.assertEqual(implement['selection'], agent['selection'])
+        self.assertEqual(reviewer['selection'], review['selection'])
         self.assertTrue(validation['humanValidation'] and validation['notifyArrival'])
-        self.assertEqual(validation['rules'], [dict(agentId='impl', event='success', count=1, match='', required=False)])
+        self.assertEqual(validation['rules'], [dict(agentId='impl', event='success', count=1, match='', required=False),
+                                               dict(agentId='review', event='failure', count=1, match='', required=False)])
         self.assertEqual(validation['policy'], 'any')
         self.assertNotIn('selection', validation)
         self.assertNotIn('trigger', validation)
@@ -3623,6 +3991,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(reject).to_be_disabled()
         await self.emit(dict(type='request.failed', requestId=refused['requestId'], error='Decision refused'))
         await expect(page.get_by_text('Decision refused')).to_be_visible()
+        parent['unread'] = True
+        header = page.locator('.flow-panel header')
         for index, job in enumerate((run, other)):
             if index:
                 await jobs.last.click()
@@ -3641,6 +4011,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(jobs).to_have_count(2)
             await expect(jobs.nth(index)).to_contain_text('Rejected' if index else 'Approved')
             await expect(node.locator('.session-sprite')).to_have_count(1-index)
+            await expect(header.get_by_role('img', name='Awaiting decision')).to_have_count(1-index)
+            await expect(header.get_by_role('img', name='Unread results')).to_be_visible()
         await jobs.first.click()
         await expect(page.locator('.validation-bar')).to_contain_text('Approved')
         await expect(page.get_by_text('Fix it.')).to_be_visible()
@@ -3990,7 +4362,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await builder.click()
         await page.get_by_role('button', name='Empty', exact=True).click()
         await counts(0, 0)
-        await expect(inbox).to_have_count(0)
+        await expect(inbox).to_be_visible()  # Delivery still has an unread result.
         await expect(entry).to_have_attribute('aria-pressed', 'true')
         await expect(page.get_by_text('No tasks yet.')).to_be_visible()
         await builder.click()
@@ -4086,6 +4458,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         anchor = '.session-sprite.anchor'
         await expect(job).to_be_visible()
         await expect(page.locator(anchor)).to_have_count(0)
+        await expect(page.get_by_role('button', name='Inbox', exact=True)).to_have_count(0)
 
         failure['unread'] = success['unread'] = True
         await self.emit(dict(type='flow.state', flowRevision=2, state=state))
@@ -4094,7 +4467,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
         async def aggregates(unread):
             await expect(inbox).to_have_count(int(unread))
-            for scope in (page.locator('#flows-heading'), delivery, page.locator('.flow-panel header'), node):
+            await expect(inbox.locator(anchor)).to_have_count(int(unread))
+            await expect(page.locator('.flow-panel header .loading-buoy')).to_be_visible()
+            await expect(page.locator('.flow-panel header .anchor')).to_have_count(0)
+            for scope in (page.locator('#flows-heading'), delivery, node):
                 await expect(scope.locator('.loading-buoy')).to_be_visible()
                 await expect(scope.locator(anchor)).to_have_count(int(unread))
                 await expect(scope.locator('.job-flag')).to_have_count(0)
@@ -4192,8 +4568,6 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.assert_side_by_side(node, '.loading-buoy', '.anchor')
             await self.assert_side_by_side(job, '.job-flag:not(.success)', '.anchor')
             await expect(page.locator('.flow-panel h1 .loading-buoy')).to_be_visible()
-            await expect(page.get_by_role('button', name='Inbox').locator('.anchor')).to_be_visible()
-            await self.assert_side_by_side(page.locator('.flow-panel header'), '[aria-label="Inbox"]', '[aria-label="Inbox"] + button')
             self.assertTrue(await node.evaluate('''el => {
                 const text = el.querySelector('.name').getBoundingClientRect();
                 const pair = el.querySelector('.flow-signals').getBoundingClientRect();
@@ -4201,6 +4575,13 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 return text.width > 0 && text.bottom <= pair.top && pair.bottom <= port.top;
             }'''))
             self.assertTrue(await page.locator('.flow-panel').evaluate('el => el.scrollWidth <= el.clientWidth'))
+            if width == 360:
+                await page.get_by_role('button', name='Saved sessions').click()
+            inbox = page.locator('#session-sidebar').get_by_role('button', name='Inbox', exact=True)
+            await expect(inbox.locator('.anchor')).to_be_visible()
+            await expect(page.locator('#session-sidebar [aria-label="Inbox"] + .new-chat-actions')).to_be_visible()
+            self.assertTrue(await inbox.evaluate('''el => el.getBoundingClientRect().bottom <=
+                el.nextElementSibling.getBoundingClientRect().top'''))
         await page.get_by_role('button', name='Inbox').click()
         await expect(page.get_by_role('heading', name='Inbox')).to_be_visible()
         self.assertTrue(await page.locator('.flow-panel').evaluate('el => el.scrollWidth <= el.clientWidth'))
@@ -4210,6 +4591,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         error['unread'] = False
         await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state))
         await expect(page.get_by_text('No notifications.')).to_be_visible()
+        await expect(page.locator('#session-sidebar [aria-label="Inbox"]')).to_have_count(0)
         await page.get_by_role('button', name='Back to flow').click()
         await expect(job.locator('.anchor')).to_have_count(0)
         await expect(job.locator('.job-flag')).to_be_visible()
@@ -4231,13 +4613,30 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         runs = [success, elsewhere, error, review, other, dict(success, id='old', sessionId='s4', unread=False)]
         state = dict(flows=[flow, dict(flow, id='g', name='Other')], tasks=[], runs=runs, queues=[])
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        inbox = page.get_by_role('button', name='Inbox', exact=True)
+        await inbox.click()
+        delivery = page.get_by_role('region', name='Delivery')
+        other_group = page.get_by_role('region', name='Other')
+        await expect(other_group.locator('.result')).to_have_count(1)
+        await expect(delivery.locator('.result')).to_have_count(4)
+        await page.get_by_role('button', name='Back to chat').click()
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_be_visible()
+        self.assertFalse(any(request['type'] == 'flow.read' for request in self.requests))
+        await page.get_by_role('button', name='New flow').click()
+        name = page.get_by_label('Flow name', exact=True)
+        await name.fill('Draft')
+        await inbox.click()
+        await expect(name).to_be_hidden()
+        await page.get_by_role('button', name='Back to flow').click()
+        await expect(name).to_have_value('Draft')
+        await page.get_by_role('button', name='Cancel', exact=True).click()
         await page.get_by_role('button', name='Delivery').click()
         build = page.get_by_role('button', name='Show Build jobs')
         await build.click()
-        clear = page.get_by_role('button', name='Clear all notifications')
-        await expect(clear).to_have_count(0)
-        await page.get_by_role('button', name='Inbox').click()
-        alerts = page.locator('.flow-panel .result')
+        await expect(page.get_by_role('button', name='Clear all notifications')).to_have_count(0)
+        await inbox.click()
+        clear = delivery.get_by_role('button', name='Clear all notifications')
+        alerts = delivery.locator('.result')
         await expect(alerts).to_have_count(4)
         await expect(alerts.first).to_contain_text('Review')
         await clear.click()
@@ -4260,8 +4659,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         runs[-1]['unread'] = False
         await self.emit(dict(type='flow.state', flowRevision=5, requestId=request['requestId'], state=state))
         await expect(clear).to_have_count(0)
+        await expect(other_group.locator('.result')).to_have_count(1)
         await page.get_by_role('button', name='Back to flow').click()
-        await expect(page.get_by_role('button', name='Inbox')).to_have_count(0)
+        await expect(inbox).to_be_visible()
         await expect(build.locator('.session-sprite.anchor')).to_have_count(0)
         await expect(page.get_by_role('button', name='Show Review jobs').locator('.session-sprite.anchor')).to_have_count(0)
         await expect(page.get_by_role('button', name='Other').locator('.session-sprite.anchor')).to_be_visible()
@@ -5246,7 +5646,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(self.page.get_by_text('Last complete history', exact=True)).to_be_visible()
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Unsent recovery draft')
-        await self.page.get_by_label('Choose attachments', exact=True).set_input_files(
+        await self.page.get_by_label('Choose documents', exact=True).set_input_files(
             {'name': 'keep.txt', 'mimeType': 'text/plain', 'buffer': b'Keep this attachment'})
         for purpose in ('preview', 'page'):
             identity = 'failed-' + purpose
@@ -5274,7 +5674,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'execution.completed', 'info': {'can_redo': True}})
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await expect(draft).to_be_enabled()
-        await self.page.get_by_label('Choose attachments', exact=True).set_input_files(
+        await self.page.get_by_label('Choose documents', exact=True).set_input_files(
             {'name': 'keep.txt', 'mimeType': 'text/plain', 'buffer': b'Keep this attachment'})
         for direction in ('undo', 'redo'):
             for command in (False, True):

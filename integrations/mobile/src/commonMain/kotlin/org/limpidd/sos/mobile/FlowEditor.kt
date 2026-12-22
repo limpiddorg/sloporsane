@@ -78,12 +78,41 @@ internal fun FlowAgent.replacePolicy(): FlowAgent {
     return copy(rules = links, policy = "any", minimum = 1, trigger = TriggerGroup(children = conditions))
 }
 
+// Ignore the current override when deciding whether it can be cleared. Feedback
+// links only contribute models where they reach another explicit selection.
+private fun FlowAgent.canInheritModel(nodes: Map<String, FlowAgent>): Boolean {
+    val pending = ArrayDeque(listOf(this))
+    val seen = mutableSetOf(id)
+    var common: Pair<String, String>? = null
+    while (pending.isNotEmpty()) {
+        val node = pending.removeLast()
+        if (node.rules.isEmpty()) return false
+        for (rule in node.rules) {
+            if (rule.event == "input") return false
+            if (!seen.add(rule.agentId)) continue
+            val source = nodes[rule.agentId] ?: return false
+            if (source.input) return false
+            val selection = source.selection
+            if (selection == null) {
+                pending.add(source)
+            } else {
+                val model = selection.provider to selection.model
+                if (common != null && common != model) return false
+                common = model
+            }
+        }
+    }
+    return common != null
+}
+
 internal class FlowDraft(initial: Flow) {
     var flow by mutableStateOf(initial.asGraph())
         private set
     private val agents get() = flow.stages.single()
     private var selected by mutableStateOf(agents.first().id)
     val agent get() = agents.first { it.id == selected }
+    private val byId by derivedStateOf { agents.associateBy { it.id } }
+    val canInheritModel get() = agent.canInheritModel(byId)
     class Focus(val field: String, val message: String = "") {
         val onCanvas = field == "Flow name" || field == "Graph"
     }
@@ -154,7 +183,7 @@ internal class FlowDraft(initial: Flow) {
         select(target)
     }
 
-    fun prepareSave(): Flow? {
+    fun prepareSave(modelSelection: Boolean = true): Flow? {
         if (flow.name.isBlank()) {
             focus = Focus("Flow name", "Enter a flow name.")
             return null
@@ -177,6 +206,8 @@ internal class FlowDraft(initial: Flow) {
                 if (node.criterion.isBlank()) return invalid("What counts as success?", "Enter a success criterion for ${node.label}.")
                 if (node.onSuccess.isBlank()) return invalid("Output on success", "Describe the output on success for ${node.label}.")
                 if (node.onFailure.isBlank()) return invalid("Output on failure", "Describe the output on failure for ${node.label}.")
+                if (modelSelection && node.selection == null && !node.canInheritModel(byId))
+                    return invalid("Model", "Select a model for ${node.label}.")
             }
             node.copy(name = node.name.trim())
         }
@@ -198,7 +229,7 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
             Text(if (initial.id.isEmpty()) "New flow" else "Edit flow", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = onCancel, enabled = !busy) { Text("Cancel") }
             Button(onClick = {
-                val flow = draft.prepareSave()
+                val flow = draft.prepareSave(modelSelection = modelController != null)
                 if (flow != null) onSave(flow) else settings = draft.focus?.onCanvas == false
             }, enabled = canSave) { Text("Save flow") }
         }
@@ -305,7 +336,7 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
         }
     }
     Muted(if (agent.mode == "slop") "This agent can make changes, subject to your permissions." else "This agent has read-only access.")
-    if (modelController != null) FlowModelSettings(modelController, agent.selection, enabled) {
+    if (modelController != null) FlowModelSettings(modelController, agent.selection, draft.canInheritModel, enabled) {
         draft.update(agent.copy(selection = it))
     }
     draft.Input("Instructions", agent.instructions, enabled, 3) { draft.update(agent.copy(instructions = it)) }

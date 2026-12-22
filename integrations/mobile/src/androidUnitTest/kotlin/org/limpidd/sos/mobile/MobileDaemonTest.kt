@@ -389,15 +389,18 @@ class MobileDaemonTest {
                 !it.flowBusy && matches(it.flowState)
             }.flowState
         }
+        val model = controller.state.value.info.run { ModelSelection(str("provider"), str("model")) }
         val input = FlowAgent(id = "start", name = "Input", input = true)
         val extra = input.copy(id = "extra", name = "Extra")
         val tests = FlowAgent(id = "tests", name = "Tests", instructions = "Report the test results.",
+            selection = model,
             rules = listOf(FlowRule(input.id, "input"), FlowRule(extra.id, "input")))
         val review = FlowAgent(id = "review", name = "Review", mode = "sane", instructions = "Review this change.",
+            selection = model,
             rules = listOf(FlowRule(input.id, "input")))
         val handoff = FlowAgent(id = "handoff", name = "Handoff", mode = "sane", instructions = "Summarize both results.", notifyFailure = true,
             rules = listOf(FlowRule(tests.id, "finished"), FlowRule(review.id)))
-        val nodes = listOf(input, extra, tests, review, handoff, FlowAgent(id = "idle", instructions = "Stay idle."))
+        val nodes = listOf(input, extra, tests, review, handoff, FlowAgent(id = "idle", instructions = "Stay idle.", selection = model))
         controller.saveFlow(Flow(name = "Mobile fixture", stages = listOf(nodes), graph = true))
         val flow = snapshot { it.flows.isNotEmpty() }.flows.single()
         assertEquals(nodes, flow.stages.single())
@@ -474,6 +477,7 @@ class MobileDaemonTest {
 
         assertTrue(controller.state.value.flowHumanValidation)
         val implement = FlowAgent(id = "implement", name = "Implement", instructions = "Restore the draft.",
+            selection = model,
             rules = listOf(FlowRule(input.id, "input")))
         val validate = FlowAgent(id = "validate", name = "Human validation", icon = "user-round-check", policy = "any",
             humanValidation = true, notifyArrival = true, criterion = "", onSuccess = "", onFailure = "",

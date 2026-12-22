@@ -61,6 +61,64 @@ protected:
     }
 };
 
+TEST(HeadlessDesktopTest, OnlyControllerInitializationGetsOneMinute) {
+    using Clock = std::chrono::steady_clock;
+    // Compare simulated reply times with the actual deadline sent by the MCP client.
+    class Peer final : public mcp::Transport {
+    public:
+        Peer(std::chrono::seconds budget, std::chrono::seconds delay) : budget(budget), delay(delay) {}
+        void send(const Json& message, mcp::Deadline deadline, core::CancellationCheck) override {
+            if (message.at("method") == "notifications/initialized") {
+                EXPECT_EQ(deadline, initialization);
+                return;
+            }
+            if (message.at("method") == "initialize") {
+                initialization = deadline;
+                EXPECT_GE(deadline, started + budget);
+                EXPECT_LE(deadline, Clock::now() + budget);
+            } else {
+                EXPECT_EQ(message.at("method"), "tools/call");
+                EXPECT_GE(deadline, started + 45s);
+                EXPECT_LE(deadline, Clock::now() + 45s);
+            }
+        }
+        Json receive(mcp::Deadline deadline, core::CancellationCheck) override {
+            if (initialized) return {{"jsonrpc", "2.0"}, {"id", 2}, {"result", Json::object()}};
+            EXPECT_EQ(deadline, initialization);
+            if (Clock::now() + delay >= deadline) throw std::runtime_error("MCP request timed out");
+            initialized = true;
+            return {{"jsonrpc", "2.0"}, {"id", 1}, {"result", {{"protocolVersion", mcp::LATEST_PROTOCOL_VERSION},
+                {"capabilities", {{"tools", Json::object()}}}, {"serverInfo", Json::object()}}}};
+        }
+        void close() noexcept override {}
+    private:
+        const mcp::Deadline started = Clock::now();
+        mcp::Deadline initialization;
+        const std::chrono::seconds budget, delay;
+        bool initialized = false;
+    };
+    using enum Desktop::Channel;
+    auto controller = Desktop::connect(CONTROLLER, std::make_unique<Peer>(60s, 26s), {});
+    EXPECT_NO_THROW(controller->call("status", Json::object()));
+    EXPECT_THROW(Desktop::connect(CONTROLLER, std::make_unique<Peer>(60s, 61s), {}), std::runtime_error);
+    EXPECT_NO_THROW(Desktop::connect(VIEWER, std::make_unique<Peer>(10s, 0s), {}));
+}
+
+TEST_F(DesktopTest, CancelledInitializationDiscardsProfileAndAllowsRestart) {
+    const auto root = PathResolution::cacheDirectory() / "desktops";
+    context.checkCancelled = [&] {
+        // The first checkpoint after creating the profile is in the stdio handshake.
+        if (fs::exists(root) && !fs::is_empty(root)) throw core::Cancelled();
+    };
+    EXPECT_THROW(power("start"), core::Cancelled);
+    EXPECT_TRUE(fs::is_empty(root));
+    EXPECT_TRUE(agent->activeId(home).empty());
+    context.checkCancelled = {};
+    EXPECT_EQ(power("start").metadata.at("width"), 1440);
+    power("stop");
+    EXPECT_TRUE(fs::is_empty(root));
+}
+
 TEST_F(DesktopTest, AgentDiscoversControlsAndReceivesPixelsOnlyAfterStart) {
     EXPECT_TRUE(catalogue(agent).front()->getDefinition().description.contains(
         "The desktop is temporary. It automatically closes when your current turn ends or after 10 minutes of desktop tool inactivity. "
@@ -262,9 +320,23 @@ TEST_F(DesktopTest, SharesOnlyValidatedExportsAndOpensPngAfterStop) {
     EXPECT_EQ(image.width, 240);
     EXPECT_EQ(image.height, 180);
     EXPECT_EQ(result.metadata.at("desktop_image"), image.id);
-    EXPECT_EQ(Json::parse(result.output).at("imageId"), image.id);
-    EXPECT_EQ(Json::parse(result.output).at("sharing"), "shared");
+    EXPECT_EQ(result.metadata.at("desktop_save_path"), "shot.png");
+    const auto receipt = Json::parse(result.output);
+    EXPECT_EQ(receipt.at("imageId"), image.id);
+    EXPECT_EQ(receipt.at("sharing"), "shared");
+    EXPECT_EQ(receipt.at("savePath"), "shot.png");
+    EXPECT_FALSE(receipt.contains("link"));
     EXPECT_TRUE(fs::exists(home / "shot.png"));
+    const auto saved = shot.execute({{"region", region}, {"savePath", "save only.png"}}, context);
+    EXPECT_FALSE(saved.metadata.contains("desktop_image"));
+    EXPECT_FALSE(saved.metadata.contains("desktop_save_path"));
+    EXPECT_EQ(Json::parse(saved.output).at("link"), "[Desktop capture](save%20only.png)");
+    const auto shared = shot.execute({{"region", region}, {"share", true}}, context);
+    EXPECT_TRUE(shared.metadata.contains("desktop_image"));
+    EXPECT_FALSE(shared.metadata.contains("desktop_save_path"));
+    const auto automatic = shot.execute({{"region", region}, {"save", true}, {"share", true}}, context);
+    EXPECT_EQ(automatic.metadata.at("desktop_save_path"), Json::parse(automatic.output).at("savePath"));
+    EXPECT_FALSE(Json::parse(automatic.output).contains("link"));
     fs::create_directory_symlink(home, home / "alias");
     for (const auto* path : {"shot.png", "../escape.png", "/tmp/out.png", "alias/out.png", "wrong.txt"}) {
         args["savePath"] = path;

@@ -17,7 +17,7 @@ public:
     nlohmann::json windows(const nlohmann::json& args);
     nlohmann::json launch(const nlohmann::json& args);
     nlohmann::json record(const nlohmann::json& args);
-    static nlohmann::json savePng(const std::string& path, std::span<const unsigned char> png);
+    static nlohmann::json savePng(const std::string& path, std::span<const unsigned char> png, bool shared);
 private:
     const Screen& screen;
     struct Recording;

@@ -19,6 +19,10 @@ json agent(const std::string& id, std::vector<json> rules = {}) {
         {"notify", true}, {"notifySuccess", true}, {"notifyFailure", true}, {"scope", "flow"}, {"policy", "all"},
         {"minimum", 1}, {"rules", std::move(rules)}};
 }
+json withModel(json node) {
+    node["selection"] = {{"provider", "openai"}, {"model", "gpt-5.4"}};
+    return node;
+}
 json input(const std::string& id) {
     auto node = agent(id);
     node["input"] = true;
@@ -133,12 +137,37 @@ TEST_F(FlowStoreTest, ValidationWaitsThroughRepeatedChatAndRoutesOnceInItsFrozen
     const auto jobs = FlowStore(directory).readyTriggeredJobs();
     ASSERT_EQ(jobs.size(), 1);
     EXPECT_EQ(jobs.front().agentName, "Ship");
+    EXPECT_EQ(jobs.front().selection.model, "gpt-5");
     EXPECT_TRUE(jobs.front().prompt.contains("First fix\n\nAgent: Kept the draft"));
     const auto runs = reopened.list(ROOT).at("runs");
     EXPECT_EQ(runs[0].at("output"), "First fix");
     EXPECT_EQ(runs[1].at("awaitingDecision"), false);
     EXPECT_EQ(runs[2].at("flowVersion"), 1);
     EXPECT_EQ(runs[2].at("parents"), json::array({job.runId}));
+}
+
+TEST_F(FlowStoreTest, ValidationKeepsEachSourceModelButDownstreamInheritanceRequiresAgreement) {
+    FlowStore store(directory);
+    auto definition = validationGraph(false);
+    auto& nodes = definition["stages"][0];
+    nodes.push_back(withModel(agent("Other", {inputRule("New task")})));
+    nodes[2]["rules"].push_back(rule("Other"));
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    for (auto index : {3, 4}) nodes[index] = withModel(nodes[index]);
+    store.submit(ROOT, store.save(ROOT, definition), "Task");
+    const auto sources = store.ready(ROOT);
+    ASSERT_EQ(sources.size(), 2);
+    for (const auto& source : sources) complete(store, source);
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 2);
+    for (const auto& job : jobs) {
+        store.start(job.runId, job.runId);
+        const auto chat = store.resumeSettings(ROOT, job.runId, job.runId, FlowStore::FollowUp::VALIDATION_CHAT);
+        ASSERT_TRUE(job.validationSource);
+        const auto& source = *job.validationSource == "session-" + sources[0].runId ? sources[0] : sources[1];
+        EXPECT_EQ(chat.selection.model, source.selection.model);
+        EXPECT_EQ(chat.mode, source.mode);
+    }
 }
 
 TEST_F(FlowStoreTest, ValidationArrivalsAreIndependentFromReadingChatRecoveryAndRejection) {
@@ -215,7 +244,7 @@ TEST_F(FlowStoreTest, CatalogAndSubmissionUseOnlyTheSelectedInputOfTheCurrentRev
     check["name"] = "Check a change";
     auto first = rule("build-in", "input"), second = rule("check-in", "input");
     first["match"] = second["match"] = "";
-    auto definition = graph({{build, check, unused, agent("Build", {first}), agent("Check", {second, rule("Build")})}});
+    auto definition = graph({{build, check, unused, withModel(agent("Build", {first})), withModel(agent("Check", {second, rule("Build")}))}});
     definition["id"] = id;
     store.save(ROOT, definition);
     const auto catalog = store.catalog(ROOT);
@@ -250,57 +279,163 @@ TEST_F(FlowStoreTest, CatalogAndSubmissionUseOnlyTheSelectedInputOfTheCurrentRev
     EXPECT_EQ(store.ready(ROOT).front().agentId, "Check");
 }
 
-TEST_F(FlowStoreTest, FreezesAgentSelectionsIndependentlyOfTaskAndParentAcrossRestarts) {
-    auto definition = graph({{input("start"), agent("Build", {inputRule("start")}),
-        agent("Parallel", {inputRule("start")}), agent("Review", {rule("Build")})}});
-    const ProviderSelection task{"openrouter", "A", "medium", 131072};
-    const ProviderSelection build{"openai", "B", "high", 65536};
+TEST_F(FlowStoreTest, InheritsTheNearestFrozenModelButNotItsReasoningAcrossRestartsAndResume) {
+    auto definition = graph({{input("start"), withModel(agent("A", {inputRule("start")})),
+        agent("B", {rule("A")}), agent("C", {rule("B")})}});
     auto& nodes = definition["stages"][0];
-    {
-        FlowStore store(directory);
-        const auto id = store.save(ROOT, definition);
-        definition["id"] = id;
-        store.submit(ROOT, id, "Legacy flow", task);
-        for (const auto& job : store.ready(ROOT)) {
-            EXPECT_EQ(job.selection, task);
-            complete(store, job, false);
-        }
-        nodes[1]["selection"] = {{"provider", "openai"}, {"model", "B"}, {"reasoning", "high"}, {"contextLimit", 65536}};
-        nodes[2]["selection"] = {{"provider", "custom-test"}, {"model", "C"}};
-        store.save(ROOT, definition);
-        store.submit(ROOT, id, "Selected input", task, "start");
-    }
+    nodes[1]["selection"].update({{"reasoning", "high"}, {"contextLimit", 65536}});
+    const ProviderSelection task{"openrouter", "other", "medium", 131072};
+    const ProviderSelection inherited{"openai", "gpt-5.4", "medium", 65536};
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, definition);
+    definition["id"] = id;
+    initial.submit(ROOT, id, "First", task, "start");
+    const auto a = initial.ready(ROOT).at(0);
+    EXPECT_EQ(a.selection, (ProviderSelection{"openai", "gpt-5.4", "high", 65536}));
+    complete(initial, a);
+
     FlowStore store(directory);
     const auto saved = store.list(ROOT).at("flows").front();
-    EXPECT_EQ(saved.at("version"), 2);
     EXPECT_EQ(saved.at("stages")[0], nodes);
     store.save(ROOT, saved);
-    nodes[1].erase("selection");
-    nodes[2].erase("selection");
-    nodes[3]["selection"] = {{"provider", "openai"}, {"model", "D"}, {"reasoning", "none"}};
+    nodes[2]["selection"] = {{"provider", "custom-test"}, {"model", "Claude"}, {"reasoning", "low"}};
     store.save(ROOT, definition);
-    EXPECT_EQ(store.list(ROOT).at("flows")[0].at("version"), 3);
-    const auto jobs = store.ready(ROOT);
-    ASSERT_EQ(jobs.size(), 2);
-    EXPECT_EQ(jobs[0].selection, build);
-    EXPECT_EQ(jobs[1].selection, (ProviderSelection{"custom-test", "C", "medium"}));
-    complete(store, jobs[1]);
-    store.start(jobs[0].runId, "build");
-    store.setAnchor(jobs[0].runId, "work");
-    store.finish(jobs[0].runId, false, "Blocked");
-    EXPECT_EQ(store.resumeSettings(ROOT, jobs[0].runId, "build").selection, build);
-    store.resume(ROOT, jobs[0].runId, "build");
-    store.finish(jobs[0].runId, true, "Fixed");
-    const auto review = store.readyTriggeredJobs().at(0);
-    EXPECT_EQ(review.agentId, "Review");
-    EXPECT_EQ(review.selection, task);
-    complete(store, review);
+    EXPECT_EQ(store.list(ROOT).at("flows")[0].at("version"), 2);
+    const auto b = store.readyTriggeredJobs().at(0);
+    EXPECT_EQ(b.agentId, "B");
+    EXPECT_EQ(b.selection, inherited);
+    EXPECT_EQ(b.selectionSource, FlowSelectionSource::AGENT_MODEL);
+    store.start(b.runId, "session-b");
+    store.setAnchor(b.runId, "first");
+    store.finish(b.runId, false, "Blocked");
 
     FlowStore reopened(directory);
-    EXPECT_FALSE(reopened.list(ROOT).at("flows")[0].at("stages")[0][1].contains("selection"));
-    const ProviderSelection changed{"openai", "D", "low", 32768};
-    reopened.submit(ROOT, definition.at("id"), "Reset to inheritance", changed);
-    EXPECT_EQ(reopened.ready(ROOT).at(0).selection, changed);
+    EXPECT_EQ(reopened.resumeSettings(ROOT, b.runId, "session-b").selection, inherited);
+    reopened.resume(ROOT, b.runId, "session-b");
+    reopened.finish(b.runId, true, "Fixed");
+    const auto c = reopened.ready(ROOT).at(0);
+    EXPECT_EQ(c.agentId, "C");
+    EXPECT_EQ(c.selection, inherited);
+    complete(reopened, c);
+    reopened.submit(ROOT, id, "Second", task);
+    complete(reopened, reopened.ready(ROOT).at(0));
+    const auto secondB = reopened.ready(ROOT).at(0);
+    EXPECT_EQ(secondB.selection, (ProviderSelection{"custom-test", "Claude", "low"}));
+    complete(reopened, secondB);
+    EXPECT_EQ(reopened.ready(ROOT).at(0).selection, (ProviderSelection{"custom-test", "Claude", "medium"}));
+}
+
+TEST_F(FlowStoreTest, RequiresExplicitModelsForDirectAndMixedInputsAndConflictingUpstreamModels) {
+    FlowStore store(directory);
+    auto definition = graph({{input("start"), agent("A", {inputRule("start")}), agent("B", {rule("A")}),
+        withModel(agent("D", {inputRule("start")})), agent("C", {rule("B"), rule("D")})}});
+    auto& nodes = definition["stages"][0];
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    nodes[1] = withModel(nodes[1]);
+    nodes[1]["selection"].update({{"reasoning", "high"}, {"contextLimit", 65536}});
+    nodes[2]["rules"].push_back(inputRule("start"));
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    nodes[2]["rules"].erase(1);
+    const auto id = store.save(ROOT, definition);
+    definition["id"] = id;
+    store.submit(ROOT, id, "Same model", ProviderSelection{"openrouter", "other", "low"});
+    const auto jobs = store.ready(ROOT);
+    complete(store, jobs.at(1));
+    complete(store, jobs.at(0));
+    complete(store, store.ready(ROOT).at(0));
+    const auto c = store.ready(ROOT).at(0);
+    EXPECT_EQ(c.agentId, "C");
+    EXPECT_EQ(c.selection, (ProviderSelection{"openai", "gpt-5.4", "low"}));
+
+    nodes[3]["selection"]["provider"] = "openrouter";
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    nodes[3]["selection"] = {{"provider", "openai"}, {"model", "other"}};
+    std::swap(nodes[4]["rules"][0], nodes[4]["rules"][1]);
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    EXPECT_EQ(store.list(ROOT).at("flows")[0].at("version"), 1);
+    nodes[4]["selection"] = nodes[1]["selection"];
+    store.save(ROOT, definition);
+    nodes[4].erase("selection");
+    nodes[4]["rules"].erase(0);
+    store.save(ROOT, definition);
+    nodes[4]["rules"].push_back(rule("D"));
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    nodes[3] = withModel(nodes[3]);
+    EXPECT_NO_THROW(store.save(ROOT, definition));
+}
+
+TEST_F(FlowStoreTest, CannotAssumeImplicitLegacyStartsAgreeWithAnExplicitModel) {
+    FlowStore store(directory);
+    auto definition = flow({{agent("A"), withModel(agent("B"))}, {agent("C", {rule("A"), rule("B")})}});
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    definition["stages"][0][0] = withModel(agent("A"));
+    EXPECT_NO_THROW(store.save(ROOT, definition));
+}
+
+TEST_F(FlowStoreTest, FeedbackNeedsAReachableModelAndCanUseOneFromOutsideTheCycle) {
+    auto definition = graph({{input("start"), withModel(agent("A", {inputRule("start")})),
+        agent("B", {rule("C")}), agent("C", {rule("B")})}});
+    FlowStore store(directory);
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    auto& b = definition["stages"][0][2];
+    b["policy"] = "any";
+    b["rules"].push_back(rule("A"));
+    const auto id = store.save(ROOT, definition);
+    store.submit(ROOT, id, "Loop", ProviderSelection{"openrouter", "other", "medium"});
+    complete(store, store.ready(ROOT).at(0));
+    for (const auto* name : {"B", "C", "B"}) {
+        const auto run = store.ready(ROOT).at(0);
+        EXPECT_EQ(run.agentId, name);
+        EXPECT_EQ(run.selection.model, "gpt-5.4");
+        complete(store, run);
+    }
+}
+
+TEST_F(FlowStoreTest, LegacyTasksKeepTheirSelectionWhileAnInvalidDefinitionCanBeReadAndRepaired) {
+    auto definition = graph({{input("start"), withModel(agent("A", {inputRule("start")})),
+        withModel(agent("B", {rule("A")})), agent("C", {rule("B")})}});
+    const ProviderSelection task{"openrouter", "old", "medium"};
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, definition);
+    initial.submit(ROOT, id, "Old task", task);
+    const auto path = directory / "flows.json";
+    auto data = json::parse(std::ifstream(path));
+    auto& record = data["records"][0];
+    record["tasks"][0].erase("upstreamModels");
+    record["revisions"][0]["stages"][0][1].erase("selection");
+    std::ofstream(path) << data;
+
+    FlowStore store(directory);
+    const auto old = store.list(ROOT).at("flows")[0];
+    EXPECT_THROW(store.save(ROOT, old), std::invalid_argument);
+    EXPECT_THROW(store.submit(ROOT, id, "Invalid", task), std::invalid_argument);
+    definition["id"] = id;
+    store.save(ROOT, definition);
+    FlowStore reopened(directory);
+    EXPECT_EQ(reopened.ready(ROOT).at(0).selection, task);
+    complete(reopened, reopened.ready(ROOT).at(0));
+    EXPECT_EQ(reopened.ready(ROOT).at(0).selection.model, "gpt-5.4");
+    complete(reopened, reopened.ready(ROOT).at(0));
+    // C had no selection when old tasks inherited from the task rather than B.
+    EXPECT_EQ(reopened.ready(ROOT).at(0).selection, task);
+    EXPECT_EQ(reopened.list(ROOT).at("runs").back().at("flowVersion"), 1);
+}
+
+TEST_F(FlowStoreTest, ManualTriggerChecksTheInheritedProviderOfThePendingRevision) {
+    FlowStore store(directory);
+    auto definition = graph({{input("start"), withModel(agent("A", {inputRule("start")})),
+        receiver("B", {rule("A")}, group("or", {condition("A", "success", 2)}))}});
+    const auto id = store.save(ROOT, definition);
+    store.submit(ROOT, id, "Task", ProviderSelection{"openrouter", "other", "low"});
+    const auto a = store.ready(ROOT).at(0);
+    complete(store, a);
+    definition["id"] = id;
+    definition["stages"][0][1]["selection"]["provider"] = "custom-new";
+    store.save(ROOT, definition);
+    std::string checked;
+    store.trigger(ROOT, id, "B", {a.runId}, [&](const auto& provider) { checked = provider; });
+    EXPECT_EQ(checked, "openai");
+    EXPECT_EQ(store.ready(ROOT).at(0).selection.provider, checked);
 }
 
 TEST_F(FlowStoreTest, RejectsInvalidOverridesAndSelectionsOnInputs) {
@@ -309,6 +444,7 @@ TEST_F(FlowStoreTest, RejectsInvalidOverridesAndSelectionsOnInputs) {
     auto& nodes = definition["stages"][0];
     const json selection{{"provider", "openai"}, {"model", "B"}};
     nodes[0]["selection"] = selection;
+    nodes[1]["selection"] = selection;
     EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
     nodes[0].erase("selection");
     for (const auto& bad : json::array({{{"provider", "unknown"}}, {{"model", "bad model"}}, {{"reasoning", " "}},
@@ -564,8 +700,8 @@ TEST_F(FlowStoreTest, MinimumReservesMandatorySourcesAndEitherStartsForEachMatch
 
 TEST_F(FlowStoreTest, GraphInputsStartOnlyDirectTargetsOncePerTaskAcrossRestarts) {
     FlowStore initial(directory);
-    auto definition = graph({{agent("Idle"), agent("Build", {inputRule("Task"), inputRule("Other")}), input("Task")},
-        {input("Other"), agent("Review", {inputRule("Task")}), agent("Cycle", {rule("Cycle")}), input("Unused")}});
+    auto definition = graph({{withModel(agent("Idle")), withModel(agent("Build", {inputRule("Task"), inputRule("Other")})), input("Task")},
+        {input("Other"), withModel(agent("Review", {inputRule("Task")})), withModel(agent("Cycle", {rule("Cycle")})), input("Unused")}});
     const auto id = initial.save(ROOT, definition);
     initial.submit(ROOT, id, "First");
 
@@ -590,7 +726,7 @@ TEST_F(FlowStoreTest, GraphInputsStartOnlyDirectTargetsOncePerTaskAcrossRestarts
 
 TEST_F(FlowStoreTest, GraphInputsDoNotParticipateInResultJoinsOrLoops) {
     FlowStore store(directory);
-    const auto id = store.save(ROOT, graph({{input("Task"), agent("Build", {inputRule("Task"), rule("Check", "failure")}),
+    const auto id = store.save(ROOT, graph({{input("Task"), withModel(agent("Build", {inputRule("Task"), rule("Check", "failure")})),
         agent("Check", {rule("Build")})}}));
     const auto task = store.submit(ROOT, id, "Build it");
     const auto build = store.ready(ROOT).at(0);
@@ -610,7 +746,7 @@ TEST_F(FlowStoreTest, GraphInputsDoNotParticipateInResultJoinsOrLoops) {
 
 TEST_F(FlowStoreTest, GraphInputsRequireSourceOnlyNodesAndPlainTaskLinks) {
     FlowStore store(directory);
-    const auto start = agent("A", {inputRule("Task")});
+    const auto start = withModel(agent("A", {inputRule("Task")}));
     EXPECT_THROW(store.save(ROOT, flow({{input("Task")}, {start}})), std::invalid_argument);
     EXPECT_THROW(store.save(ROOT, graph({{input("Task"), agent("A")}})), std::invalid_argument);
     EXPECT_THROW(store.save(ROOT, graph({{agent("Task"), start}})), std::invalid_argument);
@@ -620,9 +756,9 @@ TEST_F(FlowStoreTest, GraphInputsRequireSourceOnlyNodesAndPlainTaskLinks) {
     for (const auto& invalid : {json{{"event", "success"}}, json{{"count", 2}}, json{{"required", true}}, json{{"match", "x"}}}) {
         auto link = inputRule("Task");
         link.update(invalid);
-        EXPECT_THROW(store.save(ROOT, graph({{input("Task"), agent("A", {link})}})), std::invalid_argument);
+        EXPECT_THROW(store.save(ROOT, graph({{input("Task"), withModel(agent("A", {link}))}})), std::invalid_argument);
     }
-    auto join = agent("Join", {inputRule("Task"), rule("A")});
+    auto join = withModel(agent("Join", {inputRule("Task"), rule("A")}));
     join["policy"] = "minimum";
     join["minimum"] = 2;
     EXPECT_THROW(store.save(ROOT, graph({{input("Task"), start, join}})), std::invalid_argument);
@@ -941,7 +1077,7 @@ TEST_F(FlowStoreTest, NestedHintAndManualTriggerRequireTheExactLiveBatchAndSucce
 TEST_F(FlowStoreTest, ThreeSuccessesAcrossTasksLaunchOnceAndTheFourthStartsAFreshBatch) {
     auto join = receiver("Join", {rule("A")}, group("or", {condition("A", "success", 3)}));
     join["scope"] = "task";
-    auto definition = graph({{input("Task"), agent("A", {inputRule("Task")}), join}});
+    auto definition = graph({{input("Task"), withModel(agent("A", {inputRule("Task")})), join}});
     FlowStore initial(directory);
     const auto id = initial.save(ROOT, definition);
     definition["id"] = id;
@@ -1062,7 +1198,7 @@ TEST_F(FlowStoreTest, TriggerBatchesCombineTasksButCannotMixProvidersOrRevisions
 
 TEST_F(FlowStoreTest, InputStartsBypassTriggersAndLoopsConsumeOnlyFreshRoutedVerdicts) {
     FlowStore store(directory);
-    auto build = receiver("Build", {inputRule("Task")}, group("and", {}));
+    auto build = withModel(receiver("Build", {inputRule("Task")}, group("and", {})));
     auto check = receiver("Check", {rule("Build"), rule("Check", "finished")},
         group("or", {condition("Build"), condition("Check", "finished")}));
     const auto id = store.save(ROOT, graph({{input("Task"), build, check}}));
@@ -1073,6 +1209,7 @@ TEST_F(FlowStoreTest, InputStartsBypassTriggersAndLoopsConsumeOnlyFreshRoutedVer
     complete(store, store.ready(ROOT).at(0));
     const auto first = store.ready(ROOT).at(0);
     ASSERT_EQ(first.agentId, "Check");
+    EXPECT_EQ(first.selection.model, "gpt-5.4");
     complete(store, first, false);
     const auto retry = store.ready(ROOT).at(0);
     EXPECT_EQ(retry.taskId, task);
@@ -1086,7 +1223,7 @@ TEST_F(FlowStoreTest, InputStartsBypassTriggersAndLoopsConsumeOnlyFreshRoutedVer
 
 TEST_F(FlowStoreTest, RejectsMalformedTriggersAndConditionsOutsideTheirConnectedVerdictPorts) {
     FlowStore store(directory);
-    const auto build = agent("Build", {inputRule("Task")});
+    const auto build = withModel(agent("Build", {inputRule("Task")}));
     for (const auto& trigger : {condition("Build"), group("xor", {condition("Build")}),
             group("and", {}), group("and", {condition("Build"), condition("Build")}),
             group("and", {group("or", {})}), group("and", {group("or", {condition("Build")})}),
@@ -1094,7 +1231,7 @@ TEST_F(FlowStoreTest, RejectsMalformedTriggersAndConditionsOutsideTheirConnected
             group("and", {condition("Build", "failure")}), group("and", {condition("Build", "finished")}),
             group("and", {condition("Task")}), group("and", {condition("Unlinked")})}) {
         SCOPED_TRACE(trigger.dump());
-        auto join = receiver("Join", {inputRule("Task"), rule("Build")}, trigger);
+        auto join = withModel(receiver("Join", {inputRule("Task"), rule("Build")}, trigger));
         EXPECT_THROW(store.save(ROOT, graph({{input("Task"), build, agent("Unlinked"), join}})), std::invalid_argument);
     }
     const auto single = group("or", {condition("Build")});

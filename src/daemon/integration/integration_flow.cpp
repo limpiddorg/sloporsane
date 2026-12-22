@@ -34,6 +34,7 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
             {"notify", agent.value("notify", false)}, {"notifySuccess", agent.value("notifySuccess", false)},
             {"notifyFailure", agent.value("notifyFailure", false)}, {"scope", "flow"}, {"policy", policy},
             {"minimum", 1}, {"rules", std::move(rules)}});
+        if (agent.contains("selection")) nodes.back()["selection"] = agent.at("selection");
     }
     return {{"id", ""}, {"name", creation.name}, {"graph", true},
         {"stages", json::array({std::move(nodes)})}};
