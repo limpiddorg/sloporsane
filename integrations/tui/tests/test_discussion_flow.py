@@ -213,21 +213,25 @@ class DiscussionFlowTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_flows_and_ordinary_subsessions_share_an_anchor_without_merging(self):
         app = SosApp()
-        with patch.object(app, 'listen'):
+        history = AsyncMock(return_value=dict(purpose='subsession', groupId='job_2', messages=[]))
+        with patch.object(app, 'listen'), patch.object(app.history_window, 'request', history):
             async with app.run_test(size=(80, 28)) as pilot:
                 app.session_id = app.history_window.session_id = 'main'
                 chat = app.query_one(HistoryViewport)
                 app.display_message(message('u', 'CSV export', 'user'))
                 summary = csv_summary()
-                summary['flows'].append(dict(summary['flows'][0], id='docs', name='Documentation'))
                 metrics = dict(messages=1, duration_ms=7000, running=True)
-                summary['items'].append(dict(metrics, id='independent', name='Other task'))
-                summary['drawers'].append(dict(metrics, ids=['independent'], after='u/activity/0'))
+                summary['items'].append(dict(metrics, id='sub_1', name='Documentation'))
+                summary['drawers'].append(dict(metrics, ids=['sub_1'], after='u/activity/0'))
+                job = dict(metrics, id='job_2', parentId='sub_1', name='Contract', revision=1)
+                node = dict(id='contract', name='Contract', dependsOn=[], status='running', job=job)
+                summary['flows'].append(dict(summary['flows'][0], id='docs', name='Documentation',
+                                             status='running', nodes=[node], completed=0))
                 chat.update_subsessions(summary)
                 await pilot.pause()
                 ordinary = chat.query_one(SubsessionDrawer)
                 csv, docs = chat.query(FlowDrawer)
-                self.assertEqual(ordinary.roots, ['independent'])
+                self.assertEqual(list(ordinary.rows), ['sub_1'])
                 self.assertEqual([csv.summary['id'], docs.summary['id']], ['csv', 'docs'])
                 app.display_message(message('progress', 'Reviewing tasks'))
                 await pilot.pause()
@@ -235,3 +239,8 @@ class DiscussionFlowTest(unittest.IsolatedAsyncioTestCase):
                 chat.update_subsessions(summary)
                 await pilot.pause()
                 self.assertEqual(list(chat.children)[-3:], [ordinary, csv, docs])
+                await pilot.click(docs.toggle)
+                await pilot.press('enter')
+                self.assertIsInstance(app.screen, SubsessionReader)
+                self.assertEqual(history.call_args.kwargs, dict(type='session.subsession', anchor='u',
+                                                                groupId='job_2', offset=0))

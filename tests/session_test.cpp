@@ -190,6 +190,7 @@ protected:
     std::optional<std::string> previousData, previousConfig;
     void exerciseReviewRework(const std::string& pace, bool revisePlan = false, bool activeSuccessor = false);
     void exerciseFailedFlowResume(bool removeWorktree);
+    void exerciseSubsessionFlow(ExecutionMode mode);
     void prepareImplementationRepository() {
         if (const auto* value = std::getenv("XDG_DATA_HOME")) previousData = value;
         implementationData = fs::current_path() / "build-ai" / ("wire-worktree-" + directory.filename().string());
@@ -582,10 +583,12 @@ TEST_F(SessionTest, FinishedDescendantsFollowTheirRunningSubsessionRoot) {
     const auto root = start(work, "Branch");
     provider = std::make_shared<ProviderState>();
     provider->release = releaseChild.get_future().share();
-    TurnSubsessions branch(work, root);
+    const auto rootAgent = work.liveAgent(root);
+    TurnSubsessions branch(work, root, *rootAgent);
     const auto child = start(branch, "Nested");
     provider = std::make_shared<ProviderState>();
-    TurnSubsessions nested(branch, child);
+    const auto childAgent = work.liveAgent(child);
+    TurnSubsessions nested(branch, child, *childAgent);
     const auto leaf = start(nested, "Leaf");
     EXPECT_EQ(nested.receive(true, [] {}).size(), 1u);
     releaseChild.set_value();
@@ -1338,6 +1341,323 @@ asio::awaitable<json> discussionEvent(ConnectionSocket& client, std::string type
         if (event.at("type") == "request.failed" || event.at("type") == "execution.failed" ||
             event.at("type") == "execution.cancelled" || event.at("type") == "permission.requested")
             throw std::runtime_error("Unexpected event waiting for " + type + ": " + event.dump());
+    }
+}
+
+json delegateCall(const std::string& tool, const json& args) {
+    return {{"id", "request_" + tool}, {"status", "completed"}, {"output", json::array({{
+        {"type", "function_call"}, {"id", "fc_" + tool}, {"call_id", tool}, {"name", tool}, {"arguments", args.dump()}}})}};
+}
+
+TEST_F(SessionTest, OneOffCommandsJobReadsAndReportsArePrivateToEachCaller) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    auto parent = factory()(info());
+    auto create = [&](const SessionInfo& selection) {
+        auto state = std::make_shared<ProviderState>();
+        state->respond = [](const json& input, std::size_t) {
+            const bool blocked = input.dump().contains("Check draft");
+            return reply("result", json{{"success", !blocked}, {"output", blocked ? "Private question" : "Private answer"}}.dump());
+        };
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(state), selection.model, ToolRegistry{}, context);
+    };
+    TurnSubsessions work(directory, info(), "turn", create, {}, {}, *parent, 2);
+    TurnSubsessions left(work, "sub_10", *parent), right(work, "sub_20", *parent);
+    ToolRegistry mainTools, a, b;
+    mainTools.replaceDynamic(work.tools());
+    a.replaceDynamic(left.tools());
+    b.replaceDynamic(right.tools());
+    auto graph = csvExportFlow();
+    graph["nodes"] = json::array({graph["nodes"][0]});
+    graph["nodes"][0]["message"] = "Check draft";
+    const auto first = json::parse(a.get("run_flow").execute(graph, context).output).at("id");
+    graph["nodes"][0]["message"] = "Check final";
+    const auto second = json::parse(b.get("run_flow").execute(graph, context).output).at("id");
+    EXPECT_NE(first, second);
+    const auto completed = right.receive(true, [] {});
+    ASSERT_EQ(completed.size(), 1u);
+    EXPECT_TRUE(std::get<TextContent>(completed.front().content.front()).text.contains("Private answer"));
+    EXPECT_FALSE(right.pending());
+    EXPECT_FALSE(work.pending());
+    EXPECT_TRUE(work.receive(false, [] {}).empty());
+    const auto blocked = left.receive(true, [] {});
+    ASSERT_EQ(blocked.size(), 1u);
+    EXPECT_TRUE(std::get<TextContent>(blocked.front().content.front()).text.contains("Private question"));
+    EXPECT_FALSE(left.canWait());
+    EXPECT_TRUE(left.pending());
+    const auto paused = json::parse(a.get("read_flow").execute({{"id", first}}, context).output);
+    const auto job = paused.at("nodes")[0].at("job").at("id");
+    for (auto* other : {&mainTools, &b}) {
+        for (const auto* tool : {"read_flow", "stop_flow", "resume_flow"})
+            EXPECT_THROW(other->get(tool).execute({{"id", first}, {"node", "contract"}, {"message", "Go"}}, context), std::invalid_argument);
+        EXPECT_THROW(other->get("read_subsession").execute({{"id", job}}, context), std::invalid_argument);
+        EXPECT_THROW(other->get("read_activity").execute({{"id", job}, {"activity_id", "activity_1"}}, context), std::invalid_argument);
+    }
+    EXPECT_TRUE(a.get("read_subsession").execute({{"id", job}}, context).output.contains("Private question"));
+    EXPECT_TRUE(a.get("stop_flow").execute({{"id", first}}, context).metadata.at("flow_stopped"));
+    EXPECT_FALSE(left.pending());
+    EXPECT_EQ(json::parse(b.get("read_flow").execute({{"id", second}}, context).output).at("status"), "success");
+    EXPECT_EQ(journal.subsessionSummary("turn"), work.summary());
+}
+
+TEST_F(SessionTest, StoppingASubsessionDrainsOnlyItsFlowAndRespectsEachParentsCapacity) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    auto parent = factory()(info());
+    auto graph = csvExportFlow();
+    graph["nodes"] = json::array();
+    for (int i = 0; i < 9; ++i) graph["nodes"].push_back({{"id", std::to_string(i)}, {"name", "Inspect"},
+        {"message", "Inspect the data"}, {"dependsOn", json::array()}});
+    provider->respond = [&](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("run_flow", graph);
+        return reply("wait", "Waiting for all nine jobs");
+    };
+    std::vector<std::shared_ptr<ProviderState>> jobs;
+    for (int i = 0; i < 9; ++i) {
+        jobs.push_back(std::make_shared<ProviderState>());
+        jobs.back()->waitForCancellation = true;
+    }
+    std::size_t next = 0;
+    auto create = [&](const SessionInfo& selection) {
+        auto state = next == 0 ? provider : jobs.at(next - 1);
+        ++next;
+        state->contextLimit = 131072;
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(state), selection.model, ToolRegistry{}, context);
+    };
+    auto allow = [](const ToolPermissionRequest&, const auto&) { return PermissionAnswer{}; };
+    TurnSubsessions work(directory, info(), "turn", create, allow, {}, *parent, 3);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    const auto owner = json::parse(tools.get("create_subsession").execute({{"name", "Branch"}, {"message", "Run checks"}}, context).output);
+    for (int i = 0; i < 8; ++i)
+        ASSERT_EQ(jobs[i]->entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready) << i;
+    // The branch is full but the principal can still start a job of its own.
+    const auto run = json::parse(tools.get("run_flow").execute(csvExportFlow(), context).output);
+    ASSERT_EQ(jobs.back()->entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    tools.get("stop_subsession").execute({{"id", owner.at("id")}}, context);
+    for (int i = 0; i < 8; ++i) EXPECT_TRUE(jobs[i]->cancellationObserved);
+    EXPECT_FALSE(jobs.back()->cancellationObserved);
+    EXPECT_TRUE(work.pending());
+    EXPECT_TRUE(work.receive(false, [] {}).empty());
+    tools.get("stop_flow").execute({{"id", run.at("id")}}, context);
+    EXPECT_TRUE(jobs.back()->cancellationObserved);
+    EXPECT_FALSE(work.pending());
+    EXPECT_EQ(next, jobs.size() + 1);
+    const auto summary = work.summary();
+    EXPECT_EQ(summary, journal.subsessionSummary("turn"));
+    ASSERT_EQ(summary.at("flows").size(), 2u);
+    for (const auto& flow : summary.at("flows")) {
+        EXPECT_EQ(flow.at("status"), "cancelled");
+        const auto& nodes = flow.at("nodes");
+        EXPECT_EQ(std::ranges::count_if(nodes, [](const auto& node) { return node.contains("job"); }), nodes.size() == 9 ? 8 : 1);
+        for (const auto& node : nodes) if (node.contains("job")) {
+            if (nodes.size() == 9) EXPECT_EQ(node.at("job").at("parentId"), owner.at("id"));
+            EXPECT_EQ(node.at("job").at("running"), false);
+        }
+    }
+}
+
+TEST_F(SessionTest, SaneDiscussionSubsessionResumesItsFlowWithoutGainingWriteAccess) {
+    exerciseSubsessionFlow(ExecutionMode::SANE);
+}
+
+TEST_F(SessionTest, SlopDiscussionSubsessionResumesItsFlowWithParentApproval) {
+    exerciseSubsessionFlow(ExecutionMode::SLOP);
+}
+
+void SessionTest::exerciseSubsessionFlow(ExecutionMode mode) {
+    const bool slop = mode == ExecutionMode::SLOP;
+    std::ofstream(directory / "fixture.csv") << "42,2026-01-01\n";
+    auto owner = std::make_shared<ProviderState>();
+    auto source = std::make_shared<ProviderState>();
+    auto blocked = std::make_shared<ProviderState>();
+    auto resumed = std::make_shared<ProviderState>();
+    const std::vector states{provider, owner, source, blocked, resumed};
+    auto create = [&](const SessionInfo& selection) {
+        auto state = states.at(constructed++);
+        state->contextLimit = 131072;
+        ToolRegistry tools;
+        tools.add(std::make_unique<ReadTool>());
+        tools.add(std::make_unique<WriteTool>());
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(state), selection.model,
+            std::move(tools), ToolContext{selection.executionDirectory(), selection.workspace});
+    };
+    provider->respond = [](const json& input, std::size_t call) {
+        if (call == 1) return delegateCall("create_subsession", {{"name", "Audit"}, {"message", "Coordinate the CSV audit"}});
+        if (input.back().value("type", "") == "function_call_output") return reply("waiting", "Waiting for the audit");
+        EXPECT_EQ(input.back().at("role"), "user");
+        EXPECT_TRUE(input.back().at("content").get<std::string>().contains("Audit verified"));
+        return reply("done", "Audit complete");
+    };
+    std::string flowId, firstJob, secondJob;
+    owner->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) return delegateCall("run_flow", json::parse(R"({"name":"CSV audit","nodes":[
+            {"id":"A","name":"Schema","message":"Identify the columns","dependsOn":[]},
+            {"id":"B","name":"Check","message":"Check the export","dependsOn":["A"]}
+        ]})"));
+        // A report may already follow the tool result in the very next generation.
+        if (call == 2) {
+            const auto result = std::ranges::find_if(input, [](const json& item) {
+                return item.value("type", "") == "function_call_output";
+            });
+            if (result == input.end()) throw std::runtime_error("Missing run_flow result");
+            const auto start = json::parse(result->at("output").get<std::string>());
+            EXPECT_EQ(start.at("status"), "running");
+            start.at("id").get_to(flowId);
+        }
+        const auto& last = input.back();
+        if (last.value("type", "") != "function_call_output") {
+            const auto report = last.at("content").get<std::string>();
+            EXPECT_EQ(last.at("role"), "user");
+            EXPECT_TRUE(report.starts_with("<subsession_reply>"));
+            EXPECT_TRUE(report.contains(flowId));
+            if (report.contains("Which timezone?")) return delegateCall("read_flow", {{"id", flowId}});
+            EXPECT_TRUE(report.contains("Export matches &lt;UTC&gt;"));
+            return reply("verified", "Audit verified");
+        }
+        const auto output = last.at("output").get<std::string>();
+        if (last.at("call_id") == "read_flow") {
+            const auto flow = json::parse(output);
+            EXPECT_EQ(flow.at("status"), "paused");
+            EXPECT_EQ(flow.at("completed"), 1);
+            const auto& nodes = flow.at("nodes");
+            EXPECT_EQ(nodes.at(0).at("status"), "success");
+            EXPECT_EQ(nodes.at(1).at("status"), "blocked");
+            nodes.at(0).at("job").at("id").get_to(firstJob);
+            nodes.at(1).at("job").at("id").get_to(secondJob);
+            return delegateCall("read_subsession", {{"id", firstJob}});
+        }
+        if (last.at("call_id") == "read_subsession") {
+            EXPECT_TRUE(output.contains("Columns: id,date"));
+            EXPECT_TRUE(output.contains("activity_1"));
+            return delegateCall("read_activity", {{"id", firstJob}, {"activity_id", "activity_1"}});
+        }
+        if (last.at("call_id") == "read_activity") {
+            EXPECT_EQ(output, "read fixture.csv");
+            return delegateCall("resume_flow", {{"id", flowId}, {"node", "B"}, {"message", "Use UTC"}});
+        }
+        return reply("waiting_" + std::to_string(call), "Waiting for the check");
+    };
+    source->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) return delegateCall("read", {{"filePath", (directory / "fixture.csv").string()}});
+        EXPECT_TRUE(input.back().at("output").get<std::string>().contains("42,2026-01-01"));
+        return reply("schema", R"({"success":true,"output":"Columns: id,date"})");
+    };
+    blocked->respond = [](const json& input, std::size_t) {
+        EXPECT_TRUE(input.dump().contains("Check the export"));
+        EXPECT_TRUE(input.dump().contains("Columns: id,date"));
+        return reply("question", R"({"success":false,"output":"Which timezone?"})");
+    };
+    resumed->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) {
+            EXPECT_TRUE(input.dump().contains("Which timezone?"));
+            EXPECT_EQ(input.back().at("content"), "Use UTC");
+            return delegateCall("write", {{"filePath", "audit.txt"}, {"content", "UTC"}});
+        }
+        EXPECT_EQ(input.back().at("output").get<std::string>().contains("Forbidden in Sane mode"), !slop);
+        return reply("checked", R"({"success":true,"output":"Export matches <UTC>"})");
+    };
+
+    auto auth = std::make_shared<AuthStore>(directory / "auth.json");
+    auth->set("openai", ProviderCredential{.key = "fake-key"});
+    auto settings = std::make_shared<ProviderConnections>(auth, directory / "config.json");
+    settings->select({"openai", "gpt-4.1", "medium", 131072});
+    settings->saveSubsessionSettings(true, 3);
+    std::string sessionId, permissionCall;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", executionModeName(mode)}});
+        co_await discussionEvent(client, "integration.configured");
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Audit CSV export"}});
+        sessionId = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        if (slop) {
+            const auto request = co_await discussionEvent(client, "permission.requested");
+            EXPECT_EQ(request.at("tool"), "write");
+            permissionCall = request.at("callId");
+            co_await client.send({{"type", "permission.reply"}, {"permissionId", request.at("permissionId")}, {"decision", "yes"}});
+        }
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), settings, {}, create);
+
+    ASSERT_EQ(constructed, states.size());
+    EXPECT_EQ(fs::exists(directory / "audit.txt"), slop);
+    if (slop) EXPECT_EQ(permissionCall, secondJob + "/write");
+    EXPECT_EQ(blocked->sessionId, resumed->sessionId);
+    EXPECT_EQ(std::ranges::count(provider->toolNames, "list_flows"), 1);
+    for (const auto* name : {"create_flow", "submit_flow_task"})
+        EXPECT_EQ(std::ranges::count(provider->toolNames, name), slop ? 1 : 0) << name;
+    for (const auto& state : {owner, source, blocked, resumed}) {
+        for (const auto* name : {"list_flows", "create_flow", "submit_flow_task"})
+            EXPECT_EQ(std::ranges::count(state->toolNames, name), 0) << name;
+        for (const auto* name : {"create_subsession", "send_message_to_subsession", "stop_subsession", "read_subsession",
+                "read_activity", "run_flow", "read_flow", "resume_flow", "stop_flow"})
+            EXPECT_EQ(std::ranges::count(state->toolNames, name), state == owner ? 1 : 0) << name;
+        EXPECT_EQ(std::ranges::count(state->toolNames, "write"), slop ? 1 : 0);
+    }
+    const auto parentInput = provider->inputs.back().dump();
+    EXPECT_TRUE(parentInput.contains("Audit verified"));
+    EXPECT_FALSE(parentInput.contains("Which timezone?"));
+    EXPECT_FALSE(parentInput.contains("Export matches"));
+    SessionRegistry restored(directory / "sessions", factory());
+    const auto session = restored.load(sessionId);
+    const auto history = session->getHistory();
+    const auto user = std::ranges::find(history, MessageRole::USER, &Message::role);
+    ASSERT_NE(user, history.end());
+    const auto summary = session->subsessionSummary(user->id);
+    ASSERT_EQ(summary.at("items").size(), 1u);
+    ASSERT_EQ(summary.at("flows").size(), 1u);
+    const auto& flow = summary.at("flows").front();
+    EXPECT_EQ(flow.at("id"), flowId);
+    EXPECT_EQ(flow.at("status"), "success");
+    EXPECT_EQ(flow.at("completed"), 2);
+    EXPECT_EQ(flow.at("nodes").at(0).at("job").at("id"), firstJob);
+    const auto& check = flow.at("nodes").at(1).at("job");
+    EXPECT_EQ(check.at("id"), secondJob);
+    EXPECT_EQ(check.at("messages"), 4);
+    EXPECT_EQ(check.at("parentId"), summary.at("items")[0].at("id"));
+    const auto transcript = session->subsessionHistory(user->id, secondJob, 0);
+    EXPECT_EQ(std::ranges::count(transcript, MessageRole::USER, &Message::role), 2);
+    EXPECT_TRUE(json(transcript).dump().contains("Use UTC"));
+    EXPECT_EQ(std::get<TextContent>(transcript.back().content.front()).text, "Export matches <UTC>");
+    const auto ownerHistory = session->subsessionHistory(user->id, check.at("parentId"), 0);
+    EXPECT_EQ(std::ranges::count(ownerHistory, MessageRole::SYSTEM, &Message::role), 0);
+    EXPECT_TRUE(json(ownerHistory).dump().contains("resume_flow"));
+}
+
+TEST_F(SessionTest, SubsessionFlowToolsRequireRemainingDepthAndARegularDiscussion) {
+    for (const auto& [depth, permanentRun] : {std::pair{0, false}, {1, false}, {2, false}, {2, true}}) {
+        SCOPED_TRACE(testing::Message() << "depth=" << depth << ", permanentRun=" << permanentRun);
+        auto child = std::make_shared<ProviderState>();
+        auto parent = std::make_shared<ProviderState>();
+        parent->respond = [&](const json& input, std::size_t call) {
+            if (depth && call == 1) return delegateCall("create_subsession", {{"name", "Check"}, {"message", "Inspect"}});
+            if (input.back().value("type", "") == "function_call_output") return reply("waiting", "Waiting for inspection");
+            return reply("done", permanentRun ? R"({"success":true,"output":"Done"})" : "Done");
+        };
+        constructed = 0;
+        SessionRegistry registry(directory / "sessions", [&](const SessionInfo& selection) {
+            auto state = constructed++ ? child : parent;
+            state->contextLimit = 131072;
+            return std::make_unique<Agent>(std::make_unique<TestProvider>(state), selection.model,
+                ToolRegistry{}, ToolContext{directory, directory});
+        });
+        auto session = registry.create(info(), permanentRun ? "Run the inspection" : "");
+        session->setPermissionHandler([](const auto&, const auto&) { return PermissionAnswer{}; }, directory);
+        session->setSubsessionDepth(depth);
+        std::vector<AgentEventType> events;
+        turn(*session, "Inspect", events, ExecutionMode::SANE, {}, false, false, ImplementationPhase::PLANNING,
+            {}, permanentRun ? "Inspect" : "");
+        ASSERT_EQ(events.back(), AgentEventType::EXECUTION_COMPLETED);
+        EXPECT_EQ(child->inputs.size(), depth ? 1u : 0u);
+        EXPECT_EQ(std::ranges::count(parent->toolNames, "create_subsession"), depth > 0 ? 1 : 0);
+        EXPECT_EQ(std::ranges::count(child->toolNames, "create_subsession"), depth > 1 ? 1 : 0);
+        for (const auto* name : {"run_flow", "read_flow", "resume_flow", "stop_flow"}) {
+            EXPECT_EQ(std::ranges::count(parent->toolNames, name), depth && !permanentRun ? 1 : 0) << name;
+            EXPECT_EQ(std::ranges::count(child->toolNames, name), depth > 1 && !permanentRun ? 1 : 0) << name;
+        }
     }
 }
 

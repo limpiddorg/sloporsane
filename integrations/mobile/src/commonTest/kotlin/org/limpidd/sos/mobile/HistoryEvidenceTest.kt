@@ -105,15 +105,20 @@ class HistoryEvidenceTest {
     fun discussionFlowsShareAnchorsWithoutBecomingSubsessionsOrLeakingAcrossPages() {
         val child = obj("id" to "sub_1", "name" to "Inspect")
         val drawer = obj("after" to "a", "ids" to listOf("sub_1"))
-        fun flow(id: String, status: String) = obj("id" to id, "status" to status, "after" to "a", "running" to (status == "running"))
+        val primary = obj("id" to "job_1", "name" to "Review")
+        val nested = obj("id" to "job_2", "name" to "Review", "parentId" to "sub_1")
+        fun flow(id: String, status: String, job: Record) = obj("id" to id, "status" to status, "after" to "a",
+            "running" to (status == "running"), "nodes" to listOf(obj("id" to "review", "status" to status, "job" to job)))
         val summary = obj("turn" to "u", "items" to listOf(child), "drawers" to listOf(drawer),
-            "flows" to listOf(flow("one", "error"), flow("two", "cancelled"), flow("three", "running")))
+            "flows" to listOf(flow("one", "error", primary), flow("two", "cancelled", nested),
+                flow("three", "running", obj("id" to "job_3"))))
         val activity = obj("id" to "a", "role" to "activity", "count" to 1, "subsessions" to summary)
         val steer = textRecord("steer_1", "user", "Continue")
         val rows = project(listOf(activity, steer, textRecord("b", "assistant", "Working")))
         assertEquals(listOf(child), subsessionGroups(rows).getValue("a").items("items"))
         val flows = discussionFlows(rows)
         assertEquals(listOf("one", "two"), flows.getValue("a").map { it.id })
+        assertEquals(listOf(primary, nested), flows.getValue("a").map { it.nodes.getValue("review").job })
         assertEquals("three", flows.getValue("b:0").single().id)
         assertEquals(3, discussionFlows(rows, latest = false).getValue("a").size)
         val history = HistoryWindow(listOf(activity, steer), emptyRecord).append((1..20).map { textRecord("m$it", "assistant", "Update") })

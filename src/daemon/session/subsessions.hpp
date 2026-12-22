@@ -14,8 +14,8 @@ class TurnSubsessions final : public Agent::Subsessions {
 public:
     TurnSubsessions(std::filesystem::path directory, SessionInfo info, std::string turn,
         SessionAgentFactory factory, ToolPermissionHandler permissions, AgentEventHandler emit, Agent& parent,
-        std::uint64_t depth = 1, bool principal = true);
-    TurnSubsessions(const TurnSubsessions& parent, std::string owner);
+        std::uint64_t depth = 1, bool allowFlows = true);
+    TurnSubsessions(const TurnSubsessions& branch, std::string owner, Agent& parent);
     ~TurnSubsessions() override;
     std::vector<std::unique_ptr<Tool>> tools() override;
     bool pending() const override;
@@ -61,7 +61,6 @@ private:
         std::string id, name, after, status = "running";
         Timer timer;
         std::vector<Node> nodes;
-        std::shared_future<void> worker;
         bool stopping = false, awaitingDecision = false;
         Node& node(const std::string& id);
     };
@@ -72,7 +71,7 @@ private:
     ToolResult flowTool(Lock& lock, const std::string& tool, const nlohmann::json& args, const ToolContext& context);
     void runFlow(Flow& flow, OneOffFlow& engine, const ToolContext& context);
     nlohmann::json flowSummary(const Flow& flow, Clock::time_point now) const;
-    bool activeFlows() const;
+    bool activeFlows(bool runnableOnly = false) const;
     ToolResult execute(const std::string& tool, const nlohmann::json& args, const ToolContext& context);
     void record(Child& child, AgentEvent event);
     nlohmann::json snapshot(Clock::time_point now, bool persist = false) const;
@@ -84,6 +83,7 @@ private:
     ToolPermissionHandler permissions;
     AgentEventHandler emit;
     Agent& parent;
+    Agent& root;
     struct Tree {
         std::mutex mutex;
         std::unique_ptr<SessionDatabase> db;
@@ -91,15 +91,18 @@ private:
         std::string tail;
         std::map<std::string, Child> children;
         std::condition_variable changed;
-        std::size_t directJobs = 0;
         std::map<std::string, Flow> flows;
-        std::vector<Message> reports;
         nlohmann::json archivedFlows = nlohmann::json::array();
     };
     std::shared_ptr<Tree> tree;
     std::uint64_t depth;
     std::string owner;
-    bool principal = false;
+    bool allowFlows;
+    // The tree keeps the display history. Only this caller controls its workers
+    // and receives their reports, even with other branches in the same turn.
+    std::map<std::string, std::shared_future<void>> flowWorkers;
+    std::vector<Message> reports;
+    std::size_t directJobs = 0;
     std::map<std::string, Job> jobs;
 };
 
