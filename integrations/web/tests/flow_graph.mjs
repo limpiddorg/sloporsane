@@ -9,13 +9,41 @@ const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'
 const outfile = resolve(root, 'build-ai/web-unit/flow_graph.mjs');
 require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/flows/graph.ts')],
   outfile, platform: 'node', format: 'esm', bundle: true });
-const { canGroup, canInheritModel, conditionName, disconnect, groupBoth, hasTimer, layout, newCondition, newHumanValidation,
+const { canGroup, canInheritModel, conditionName, disconnect, discussionAgents, groupBoth, hasTimer, layout, newCondition, newHumanValidation,
   newNode, newSwitch, newTimer, outputLabel, outputs, placeCondition, removeCondition, replacePolicy, toggleConnection,
   ungroup, withInput } = await import(pathToFileURL(outfile));
 
 function connect(source, target, event = 'success') {
   toggleConnection(target, { source, event });
 }
+
+test('CSV export uses the shared graph routes and joins both branches without adding an Input', () => {
+  const stages = [ ['Contract', []], ['Web', ['Contract']], ['Mobile', ['Contract']],
+    ['Integration', ['Web', 'Mobile']], ['Review', ['Integration']] ];
+  const agents = discussionAgents(stages.map(([id, dependsOn]) => ({ id, name: id, dependsOn })));
+  assert.ok(agents.every(agent => !agent.input));
+  assert.equal(agents[3].policy, 'all');
+  assert.deepEqual(agents[3].rules.map(rule => rule.agentId), ['Web', 'Mobile']);
+  for (const width of [348, 768]) {
+    const graph = layout(agents, width, true);
+    assert.equal(graph.vertical, width === 348);
+    assert.ok(graph.width <= width);
+    assert.deepEqual(graph.nodes.map(node => [node.agent.name, node.i]),
+      [['Contract', 0], ['Web', 1], ['Mobile', 1], ['Integration', 2], ['Review', 3]]);
+    assert.deepEqual(graph.lines.map(line => line.event), Array(5).fill('success'));
+    assert.equal(graph.nodes.at(-1).used.size, 0);
+  }
+});
+
+test('long Discussion flows scroll instead of shrinking nodes, and editor sizing is unchanged', () => {
+  const nodes = Array.from({ length: 5 }, (_, i) => ({ id: `${i}`, name: `Job ${i}`, dependsOn: i ? [`${i - 1}`] : [] }));
+  const agents = discussionAgents(nodes);
+  const graph = layout(agents, 790, true);
+  assert.ok(graph.width > 790);
+  assert.ok(graph.nodes.every(node => node.w >= 140));
+  assert.ok(layout(agents, 790).nodes.every(node => node.w === 174));
+  assert.deepEqual(layout(agents, 390, true), layout(agents, 390));
+});
 
 test('one input output can start several agents, with no incoming or implicit links', () => {
   const input = newNode(true), left = newNode(), right = newNode(), idle = newNode();

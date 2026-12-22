@@ -38,7 +38,7 @@ public:
     bool hasImages() const;
     void replaceConversation(Conversation replacement);
     std::shared_future<void> run(std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(),
-        bool flowTurn = false, nlohmann::json switchConditions = nullptr);
+        bool flowTurn = false, core::CancellationCheck parentCancelled = {}, nlohmann::json switchConditions = nullptr);
     bool isRunning() const;
     void setEventHandler(AgentEventHandler handler);
     void setContextPreparation(ContextPreparation prepare);
@@ -49,6 +49,8 @@ public:
         virtual ~Subsessions() = default;
         virtual std::vector<std::unique_ptr<Tool>> tools() = 0;
         virtual bool pending() const = 0;
+        // A paused flow still owns the workspace but cannot wake us without a decision.
+        virtual bool canWait() const { return pending(); }
         virtual std::vector<Message> receive(bool wait, const std::function<void()>& check) = 0;
         virtual void stop() = 0;
     };
@@ -56,6 +58,7 @@ public:
     // Installed while idle for the principal Discussion worker only.
     void setDiscussionInput(std::function<bool()> pending, std::function<std::vector<Message>()> take,
         std::chrono::steady_clock::time_point graceUntil);
+    bool cancelled() const { return cancellationRequested || (parentCancelled && parentCancelled()); }
     void setContextLimit(std::optional<std::uint64_t> limit);
     void cancel();
     bool cancelDuringGrace();
@@ -122,6 +125,7 @@ private:
     std::shared_future<void> execution;
     AgentEventHandler eventHandler;
     std::atomic<bool> cancellationRequested = false;
+    core::CancellationCheck parentCancelled;
     bool sanePlanning = false;
     bool implementationPlanning = false;
     bool implementationExecution = false;

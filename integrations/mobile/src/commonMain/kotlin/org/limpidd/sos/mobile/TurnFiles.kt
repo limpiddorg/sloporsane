@@ -23,8 +23,6 @@ internal fun rememberConversationFiles(state: MobileState, controller: MobileCon
     return remember(controller, target) { controller.workspaceFiles(target) }
 }
 
-private val TimelineRow.startsTurn get() = this is MessageRow && record.str("role") == "user" && !key.startsWith("steer_")
-
 private fun List<TimelineRow>.turnRange(at: Int): IntRange {
     var first = at
     while (first > 0 && !this[first].startsTurn) first--

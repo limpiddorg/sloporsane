@@ -129,6 +129,32 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   `Back` restores the parent's position, open drawer and branches, updated counters and draft.
   Historical readers stop at their parent turn, even after later follow-ups.
 
+## One-off flows
+
+- Only a principal Discussion agent with delegation enabled may start a temporary
+  graph. Respect the user's limits. Small tasks belong to the principal and
+  independent work to subsessions. Use dependencies only when they earn their
+  coordination cost, for example an independent review of finished code or a
+  contract feeding two implementations that must converge. Never replace an
+  explicitly requested permanent flow with a one-off.
+- Run at most one job per node, only after all dependencies succeed. Jobs share
+  the turn's delegate limit, permission policy, workspace and read-only Sane
+  restrictions. No recursive delegation. A blocked job reports to the principal,
+  not the user. An explicit answer continues the same history; unaffected work
+  can progress. Errors and cancellations are not blockers. The principal verifies
+  the outcome and answers normally. Ending the turn stops outstanding work.
+- In all three chats, show a collapsed `Flow • CSV export • 2/5 jobs • 1m 24s`
+  peer of Activity and Subsessions, with the usual live indicator, `Paused at Mobile`
+  when blocked, and explicit error or cancellation states. Follow the turn tail
+  while unfinished, then freeze the position and duration before verification.
+  Never show a catalog entry, unread marker, badge, push or flow notification.
+- Use the native permanent graph on web and mobile without editing, settings or
+  job selection. In Textual draw branches and joins, with Enter to expand, arrows
+  to select and preview, Enter to read and Escape to return, plus mouse access.
+  Identify states with more than color. A waiting dependency has no transcript.
+  Open the one job directly in the read-only conversation and Activity reader.
+  Preserve chat position and draft. Reopening never restarts execution.
+
 ## AI Check
 
 - `/permissions` offers Ask before, AI Check and Danger, independently of Sane/Slop.

@@ -956,14 +956,16 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
         });
     }
     if (factory && permissionHandler && state.info.discussionId.empty() && !state.info.flowSwitch && !userId.empty()) {
+        const auto& history = journal->summaries();
+        const bool principal = !flowTurn && (history.empty() || history.front().id != "flow_system_" + state.info.id);
         subsessions = subsessionDepth ? std::make_shared<TurnSubsessions>(directory, state.info, userId, factory,
-            permissionHandler, eventHandler, *state.discussionAgent, subsessionDepth) : nullptr;
+            permissionHandler, eventHandler, *state.discussionAgent, subsessionDepth, principal) : nullptr;
         state.discussionAgent->setSubsessions(subsessions);
     }
     executionReasoning = state.info.reasoning;
     if (!state.info.flowSwitch) prepareAutomaticCompaction();
     executionStartedAt = startedAt;
-    execution = state.discussionAgent->run(startedAt, flowTurn, std::move(switchConditions));
+    execution = state.discussionAgent->run(startedAt, flowTurn, {}, std::move(switchConditions));
     executing = true;
 }
 
@@ -1058,7 +1060,7 @@ std::optional<Message> Session::record(const AgentEvent& event) {
     if (pendingSelection) state.info.providerContextStart = messageCount() + pending.size();
     try {
         save(false);
-        if (subsessions && event.type == AgentEventType::PROVIDER_MESSAGE_ARRIVED) subsessions->advance();
+        if (subsessions && !event.messages.empty()) subsessions->advance();
     }
     catch (...) {
         if (event.persisted) event.persisted->set_exception(std::current_exception());

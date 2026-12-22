@@ -102,6 +102,53 @@ class HistoryEvidenceTest {
     }
 
     @Test
+    fun discussionFlowsShareAnchorsWithoutBecomingSubsessionsOrLeakingAcrossPages() {
+        val child = obj("id" to "sub_1", "name" to "Inspect")
+        val drawer = obj("after" to "a", "ids" to listOf("sub_1"))
+        fun flow(id: String, status: String) = obj("id" to id, "status" to status, "after" to "a", "running" to (status == "running"))
+        val summary = obj("turn" to "u", "items" to listOf(child), "drawers" to listOf(drawer),
+            "flows" to listOf(flow("one", "error"), flow("two", "cancelled"), flow("three", "running")))
+        val activity = obj("id" to "a", "role" to "activity", "count" to 1, "subsessions" to summary)
+        val steer = textRecord("steer_1", "user", "Continue")
+        val rows = project(listOf(activity, steer, textRecord("b", "assistant", "Working")))
+        assertEquals(listOf(child), subsessionGroups(rows).getValue("a").items("items"))
+        val flows = discussionFlows(rows)
+        assertEquals(listOf("one", "two"), flows.getValue("a").map { it.id })
+        assertEquals("three", flows.getValue("b:0").single().id)
+        assertEquals(3, discussionFlows(rows, latest = false).getValue("a").size)
+        val history = HistoryWindow(listOf(activity, steer), emptyRecord).append((1..20).map { textRecord("m$it", "assistant", "Update") })
+        val retained = project(history.records)
+        assertEquals("u", discussionFlows(retained).getValue("m20:0").single().turn)
+        assertTrue(discussionFlows(retained, latest = false).isEmpty())
+        assertTrue(subsessionGroups(retained).isEmpty())
+    }
+
+    @Test
+    fun flowEndSeparatesVerificationWithoutShowingTheReport() {
+        fun call(name: String) = obj("id" to name, "role" to "assistant", "content" to listOf(
+            obj("type" to "tool_call", "toolName" to name, "callId" to name)))
+        fun result(name: String, stopped: Boolean) = obj("role" to "tool", "content" to listOf(
+            obj("type" to "tool_result", "callId" to name, "metadata" to obj("flow_stopped" to stopped))))
+        val flow = obj("id" to "once_1", "after" to "u/activity/0", "running" to false)
+        val user = obj("role" to "user", "id" to "u", "subsessions" to obj("turn" to "u", "flows" to listOf(flow)))
+        val report = textRecord("subsession_reply_flow_end_u_once_1_1", "system", "Model only")
+        val history = project(listOf(user, obj("role" to "activity", "id" to "u/activity/0"),
+            obj("role" to "activity", "id" to "verify/activity/0")))
+        for ((tool, boundary) in listOf("run_flow" to report, "stop_flow" to result("stop_flow", true))) {
+            val timeline = TimelineProjection()
+            val records = listOf(user, call(tool), boundary)
+            assertEquals(2, timeline.update(records).size)
+            val live = timeline.update(records + call("verify"))
+            assertEquals(history.map { it.key }, live.map { it.key })
+            assertEquals(discussionFlows(history), discussionFlows(live))
+            assertEquals(listOf(tool, "verify"), live.filterIsInstance<ActivityRow>().map { it.items.single().str("toolName") })
+        }
+        val unchanged = project(listOf(user, call("stop_flow"), result("stop_flow", false),
+            textRecord("subsession_reply_other", "system", "Model only"), call("read"), result("read", true), call("verify")))
+        assertEquals(3, unchanged.filterIsInstance<ActivityRow>().single().items.size)
+    }
+
+    @Test
     fun outOfOrderResultsUpdateTheRightGroupWithoutChangingEarlierSnapshots() {
         val imported = obj("id" to "past", "role" to "activity", "activities" to listOf(obj("callId" to "old")))
         val calls = (1..200).map { obj("type" to "tool_call", "toolName" to "read", "callId" to "c$it") }

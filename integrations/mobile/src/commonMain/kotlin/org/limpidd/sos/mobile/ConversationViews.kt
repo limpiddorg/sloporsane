@@ -96,13 +96,13 @@ internal fun ParentScreen(state: MobileState, controller: MobileController, back
     }
     val result = page.value
     val rows = remember(result) { project(result?.messages.orEmpty()) }
-    val subsessions = rememberSubsessions(rows)
+    val bounds = result?.page ?: emptyRecord
+    val drawers = rememberTurnDrawers(rows, !bounds.flag("hasNewer"))
     val parent = rememberSaveableStateHolder()
     reading.value?.let { selection ->
-        SubsessionReader(selection, subsessions, state, controller, state.discussionId, onSessions) { reading.value = null }
+        SubsessionReader(selection, drawers, state, controller, state.discussionId, onSessions) { reading.value = null }
         return
     }
-    val bounds = result?.page ?: emptyRecord
     fun load(direction: String, cursor: String = "") {
         scope.launch {
             val anchor = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index in 1..rows.size }
@@ -139,7 +139,7 @@ internal fun ParentScreen(state: MobileState, controller: MobileController, back
                     })
                 }
             }
-            subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading.value = selection } }
+            drawers.After(row) { reading.value = it }
         }
         if (bounds.flag("hasNewer")) item(key = "preview-later") {
             FlowActions {

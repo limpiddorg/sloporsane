@@ -426,7 +426,7 @@ Agent::Agent(std::unique_ptr<Provider> provider, std::string model, ToolRegistry
       tools(std::move(tools)), toolContext(std::move(toolContext)) {
     if (this->model.empty()) throw std::invalid_argument("Agent requires a model");
     if (this->reasoningEffort.empty()) throw std::invalid_argument("Agent requires a reasoning effort");
-    this->provider->setCancellationCheck([this] { return cancellationRequested.load(); });
+    this->provider->setCancellationCheck([this] { return cancelled(); });
 }
 
 Agent::~Agent() {
@@ -695,7 +695,7 @@ void Agent::setGenerationSettings(std::string model, std::string effort, std::si
     conversation.rebuildProviderContext(portableBefore);
     if (replacement) {
         replacement->setSessionId(sessionId);
-        replacement->setCancellationCheck([this] { return cancellationRequested.load(); });
+        replacement->setCancellationCheck([this] { return cancelled(); });
         provider = std::move(replacement);
     }
     this->model = std::move(model);
@@ -726,7 +726,7 @@ bool Agent::applyPendingSettings() {
     conversation.rebuildProviderContext(conversation.getMessages().size());
     if (settings.provider) {
         settings.provider->setSessionId(sessionId);
-        settings.provider->setCancellationCheck([this] { return cancellationRequested.load(); });
+        settings.provider->setCancellationCheck([this] { return cancelled(); });
         provider = std::move(settings.provider);
     }
     model = std::move(settings.model);
@@ -778,7 +778,8 @@ bool Agent::isRunning() const {
     return running;
 }
 
-std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point startedAt, bool flowTurn, nlohmann::json switchConditions) {
+std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point startedAt, bool flowTurn,
+        core::CancellationCheck parentCancelled, nlohmann::json switchConditions) {
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Agent is already running");
     if (conversation.getMessages().empty()) throw std::logic_error("Conversation is empty");
@@ -786,6 +787,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
     running = true;
     activeReasoning = reasoningEffort;
     cancellationRequested = false;
+    this->parentCancelled = std::move(parentCancelled);
     try {
         execution = std::async(std::launch::async, [this, startedAt, flowTurn, reasoningEffort = reasoningEffort,
                 switchConditions = std::move(switchConditions)]() mutable {
@@ -802,7 +804,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 if (eventHandler) eventHandler(std::move(event));
             };
             const auto checkCancelled = [this] {
-                if (cancellationRequested) throw Cancelled();
+                    if (cancelled()) throw Cancelled();
             };
             const auto notifyRetry = [&](const GenerationRetryStatus& status) {
                 AgentEvent event{AgentEventType::EXECUTION_RETRY, {}, {}};
@@ -897,7 +899,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     firstGeneration = false;
                     if (!evaluating) refreshProjectContext();
                     if (!evaluating && toolSource) {
-                        auto replacement = toolSource([this] { return cancellationRequested.load(); });
+                        auto replacement = toolSource([this] { return cancelled(); });
                         checkCancelled();
                         tools.replaceDynamic(std::move(replacement));
                     }
@@ -922,7 +924,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     if (loadModelInfo) {
                         runWithRetry([&] {
                             modelInfo = provider->getModelInfo(model);
-                        }, [this] { return cancellationRequested.load(); }, notifyRetry);
+                        }, [this] { return cancelled(); }, notifyRetry);
                         if (contextLimit) {
                             const auto maximum = modelInfo.maxContextLimit ? modelInfo.maxContextLimit : modelInfo.contextLimit;
                             if (maximum && *contextLimit > *maximum)
@@ -949,7 +951,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     if (prepareContext) {
                         auto prepared = prepareContext({conversation, modelInfo, definitions,
                             contextUsage.lastTurnUsedContext, measuredMessages, reasoningEffort}, *provider,
-                            [this] { return cancellationRequested.load(); });
+                            [this] { return cancelled(); });
                         if (prepared) {
                             std::lock_guard contextLock(mutex);
                             conversation = std::move(*prepared);
@@ -962,7 +964,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     auto response = generateWithRetry([&] {
                         modelStarted = std::chrono::steady_clock::now();
                         return provider->generate(conversation.getProviderFormat(), model, definitions, reasoningEffort);
-                    }, [this] { return cancellationRequested.load(); }, notifyRetry);
+                    }, [this] { return cancelled(); }, notifyRetry);
                     const auto modelDuration = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - modelStarted).count();
                     std::vector<ToolCallContent> calls;
@@ -983,7 +985,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         if ((flowTurn || evaluating) && calls.empty()) arrived.flowResult = FlowResult::parse(message, switchConditions);
                         if (evaluating && calls.empty() && !arrived.flowResult)
                             throw std::runtime_error("Switch requires exactly one boolean decision and a nonblank reason for each condition.");
-                        waiting = calls.empty() && !arrived.flowResult && (shell.pending() || (subsessions && subsessions->pending()));
+                        waiting = calls.empty() && !arrived.flowResult && (shell.pending() || (subsessions && subsessions->canWait()));
                         if (calls.empty() && !waiting) {
                             finalMetadata = generationMetadata();
                             if (arrived.flowResult && !evaluating) finalMetadata->flowSuccess = arrived.flowResult->success;
@@ -1032,7 +1034,8 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                     !localRead(activeTools.get(call.toolName))) {
                                 waitForGrace();
                                 const bool targetedStop = activeTools.isBuiltin(call.toolName) &&
-                                    (call.toolName == "stop_background_job" || (subsessions && call.toolName == "stop_subsession"));
+                                    (call.toolName == "stop_background_job" || (subsessions &&
+                                        (call.toolName == "stop_subsession" || call.toolName == "stop_flow")));
                                 if (shell.pending() && !targetedStop)
                                     throw std::logic_error("Tool not executed: only independent local reads and targeted stops are available "
                                         "until the background command's result arrives. End your response without tools to wait.");
@@ -1117,7 +1120,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             // A denied, unknown or failed tool is a result the model can react to.
                             result.output = error.what();
                             result.isError = true;
-                            if (cancellationRequested) {
+                            if (cancelled()) {
                                 if (!dynamic_cast<const fs_tools::IncompleteMutation*>(&error))
                                     result.output = started
                                         ? "Tool interrupted. Its effects may be partial; inspect the current state before retrying."

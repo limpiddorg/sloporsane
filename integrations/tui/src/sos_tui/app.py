@@ -78,6 +78,7 @@ from .history_transfer import HistoryTransfer
 from .turn_navigation import TurnNavigation
 from .history_window import HistoryWindow
 from .subsessions import SubsessionReader, SubsessionSettings
+from .discussion_flow import FlowGraph, FlowToggle
 from .history_viewport import HistoryActivity, HistoryViewport, turn_outcome_widget
 from .permission_card import PermissionCard
 from .question_screen import QuestionScreen
@@ -157,7 +158,8 @@ class SosApp(App[None]):
     #tabs Tab.-active { background: $depth-md; color: $foreground; }
     .conversation-history { height: 1fr; min-height: 1; padding: 0; background: $background; }
     .conversation-history > * { margin-left: 1; margin-right: 1; }
-    .conversation-history > TurnActivity { margin-left: 0; margin-right: 0; }
+    .conversation-history > TurnActivity, .conversation-history > SubsessionDrawer,
+    .conversation-history > FlowDrawer { margin-left: 0; margin-right: 0; }
     .conversation-history > BtwPanel { margin-left: 3; }
     .conversation-history > BtwPanel.standalone { margin-left: 1; }
     .conversation-history > .chat-message { height: auto; margin-bottom: 1; }
@@ -507,6 +509,8 @@ class SosApp(App[None]):
             return
         if isinstance(self.focused, Button) and self.focused.has_class("explain-changes"):
             return
+        if isinstance(self.focused, (FlowGraph, FlowToggle)):
+            return
         workspace = self.query_one(ImplementationWorkspace)
         if workspace.display:
             proposal = workspace.proposal_card
@@ -576,6 +580,8 @@ class SosApp(App[None]):
         workspace = self.query_one(ImplementationWorkspace) if self.is_mounted else None
         inspecting = workspace is not None and workspace.display and not workspace.revision_page_visible and not isinstance(self.screen, ModalScreen)
         if action in ("request_cancel", "tab_key") and isinstance(self.screen, ImplementationSettings):
+            return False
+        if action == "request_cancel" and isinstance(self.focused, FlowGraph):
             return False
         if action == "request_cancel" and isinstance(self.screen, (UpdateScreen, DecisionModelScreen, VoiceScreen)):
             return False
@@ -691,6 +697,8 @@ class SosApp(App[None]):
         if direction < 0:
             if self.permission_card is not None and self.permission_card.owns_button_focus():
                 self.permission_card.action_previous_choice()
+            elif not isinstance(self.screen, ModalScreen) and self.screen.query(FlowToggle):
+                self.screen.focus_previous('FlowToggle, Button.explain-changes, #message')
             else:
                 self.screen.focus_previous()
             return
@@ -901,6 +909,9 @@ class SosApp(App[None]):
         self.active_info_bar().hide_confirmation("cancel")
 
     async def action_request_cancel(self) -> None:
+        if isinstance(self.focused, FlowToggle):
+            self.query_one(MessageInput).focus(scroll_visible=False)
+            return
         if isinstance(self.screen, SubsessionSettings):
             self.screen.dismiss()
             return
@@ -1519,6 +1530,9 @@ class SosApp(App[None]):
             key = message.get("id", "")
             if key.startswith("background_"):
                 self.display_background_result(key, message)
+            elif key.startswith("subsession_reply_flow_end_"):
+                # The report is private, but subsequent checks start a new Activity.
+                self.activity_after_text = True
             return
         self.query_one(HistoryViewport).prepare_live_update()
         self.activity_source = (message.get("id", ""), 0)
@@ -1593,6 +1607,8 @@ class SosApp(App[None]):
                     self.running_activity.toggle.set_process_waiting(key, True, self.background_jobs[key])
                 item = {"toolName": view.tool if isinstance(view, ToolView) else "read", "callId": content["callId"],
                         "arguments": view.arguments, "result": content}
+                if item['toolName'] == 'stop_flow' and metadata.get('flow_stopped') is True:
+                    self.activity_after_text = True
                 refused = was_ai_refused(item)
                 image_id = metadata.get("desktop_image") if not content.get("isError") else None
                 if refused or image_id:
@@ -2088,7 +2104,7 @@ class SosApp(App[None]):
                 self.call_later(self.sync_queued_message)
         elif kind == 'subsessions.updated' and event.get('sessionId') == self.session_id:
             summary = event.get('subsessions')
-            if summary and summary.get('items'):
+            if summary and (summary.get('items') or summary.get('flows')):
                 self.query_one(HistoryViewport).update_subsessions(summary)
                 for screen in self.screen_stack:
                     if isinstance(screen, SubsessionReader):
@@ -2134,7 +2150,7 @@ class SosApp(App[None]):
                         self.append_chat("Execution error", event.get("error") or kind, f"bold {SLOP_COLOR}",
                                          classes="generation-error")
             entry.disabled = not self.connected
-            if self.connected:
+            if self.connected and not isinstance(entry.screen.focused, (FlowGraph, FlowToggle)):
                 entry.focus()
             self.set_status("Ready")
             self.turn_request_id = ""

@@ -895,6 +895,41 @@ class MobileUiTest {
 
     private fun withStatus(label: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label)
 
+    @Test
+    fun discussionFlowOpensOneJobDirectlyAndReturnsToTheGraph() {
+        fun node(name: String, status: String, vararg sources: String) = obj("id" to name, "name" to name,
+            "status" to status, "dependsOn" to sources.toList(), "job" to if (status == "waiting") null else
+                obj("id" to "sub_$name", "name" to "$name export", "running" to (status == "running"), "revision" to 1))
+        val flow = obj("id" to "f", "name" to "CSV export", "after" to "a", "completed" to 1, "duration_ms" to 84000,
+            "running" to true, "status" to "paused", "nodes" to listOf(node("Contract", "success"),
+                node("Web", "running", "Contract"), node("Mobile", "blocked", "Contract"),
+                node("Integration", "waiting", "Web", "Mobile"), node("Review", "waiting", "Integration")))
+        val summary = obj("turn" to "u", "flows" to listOf(flow), "items" to emptyList<Record>(), "drawers" to emptyList<Record>())
+        val records = listOf(obj("role" to "user", "id" to "u", "subsessions" to summary),
+            obj("role" to "activity", "id" to "a", "count" to 1))
+        showDiscussion(MobileState(Endpoints(), connected = true, records = records), Modifier.requiredWidth(320.dp))
+        compose.onNodeWithText("Subsessions").assertDoesNotExist()
+        compose.onNodeWithText("Contract").assertDoesNotExist()
+        compose.onNodeWithText("Paused at Mobile", substring = true).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Add task").assertDoesNotExist()
+        compose.onNodeWithText("Jobs").assertDoesNotExist()
+        flowNode("Contract").assert(withStatus("Success"))
+        flowNode("Web").assert(withStatus("Running"))
+        flowNode("Integration").assert(withStatus("Waiting")).assertIsNotEnabled()
+        val mobile = flowNode("Mobile").assert(withStatus("Blocked")).performScrollTo()
+        val top = mobile.getUnclippedBoundsInRoot().top
+        mobile.performClick()
+        compose.onNodeWithText("Mobile export").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithText("Back").performClick()
+        assertEquals(top, mobile.assertIsSelected().assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        flowNode("Web").performClick()
+        compose.onNodeWithText("Web export").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Subsession running").assertIsDisplayed()
+        compose.onNodeWithText("Back").performClick()
+        flowNode("Review").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+    }
+
     private fun checkJobs(total: Int, running: Int) {
         compose.onNodeWithText("Jobs $total").assert(withStatus("$running running"))
         compose.onNodeWithText("running", substring = true, ignoreCase = true).assertDoesNotExist()

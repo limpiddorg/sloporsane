@@ -27,16 +27,29 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
-internal fun subsessionGroups(rows: List<TimelineRow>, latest: Boolean = true): Map<String, Record> = buildMap {
+internal inline fun forEachSubsessionTurn(rows: List<TimelineRow>, visit: (List<TimelineRow>, Record) -> Unit) {
     var start = 0
     for (end in 1..rows.size) {
         val next = rows.getOrNull(end)
-        if (next != null && !(next is MessageRow && next.record.str("role") == "user")) continue
+        if (next != null && !next.startsTurn) continue
         val turn = rows.subList(start, end)
         start = end
-        val summary = (turn.firstOrNull { it is MessageRow } as? MessageRow)?.record?.obj("subsessions") ?: continue
+        // A history page can start mid-turn, with the original summary on its first retained row.
+        val first = when (val row = turn.first()) {
+            is MessageRow -> row.record
+            is ActivityRow -> row.summary
+        }
+        if ("subsessions" in first) visit(turn, first.obj("subsessions"))
+    }
+}
+
+internal fun List<TimelineRow>.drawerTarget(after: String, follow: Boolean): String? =
+    if (follow) last().key else lastOrNull { it.key == after || it is MessageRow && it.record.str("id") == after }?.key
+
+internal fun subsessionGroups(rows: List<TimelineRow>, latest: Boolean = true): Map<String, Record> = buildMap {
+    forEachSubsessionTurn(rows) { turn, summary ->
         val items = summary.items("items").associateBy { it.str("id") }
-        if (items.values.none { it.str("parentId").isEmpty() }) continue
+        if (items.values.none { it.str("parentId").isEmpty() }) return@forEachSubsessionTurn
         val drawers = summary.items("drawers")
         if ("drawers" !in summary) {
             // Legacy journals did not record where a child finished.
@@ -52,10 +65,8 @@ internal fun subsessionGroups(rows: List<TimelineRow>, latest: Boolean = true): 
             if (roots.isEmpty()) continue
             // A finished descendant stays with its running root as the turn advances.
             val follow = latest && drawer.flag("running") && roots.all { it.flag("running") }
-            val target = if (follow) turn.last() else turn.lastOrNull {
-                it.key == after || it is MessageRow && it.record.str("id") == after
-            } ?: continue
-            put(target.key, JsonObject(drawer + obj("turn" to summary.str("turn"), "items" to children)))
+            val target = turn.drawerTarget(after, follow) ?: continue
+            put(target, JsonObject(drawer + obj("turn" to summary.str("turn"), "items" to children)))
         }
     }
 }
@@ -67,7 +78,6 @@ internal class SubsessionGroup(val summary: Record, val children: Map<String, Li
                                val branches: Map<String, MutableState<Boolean>>,
                                val received: TimeMark = TimeSource.Monotonic.markNow()) {
     val roots = children.getValue("")
-    fun started(item: Record) = received - (item.long("duration_ms") ?: 0L).milliseconds
 }
 
 private data class ExpansionKey(val turn: String, val id: String, val branch: Boolean)
@@ -168,20 +178,18 @@ private fun SubsessionRows(group: SubsessionGroup, items: List<Record>, depth: I
 }
 
 @Composable
-internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<String, SubsessionGroup>, state: MobileState,
+internal fun SubsessionReader(selection: Pair<String, String>, drawers: TurnDrawers, state: MobileState,
                               controller: MobileController, session: String, onSessions: () -> Unit,
                               workspaceFiles: Boolean = false, desktop: DesktopViewer? = null, back: () -> Unit) {
     val (turn, id) = selection
-    val group = groups.values.firstOrNull { group ->
-        group.summary.str("turn") == turn && group.summary.items("items").any { it.str("id") == id }
-    }
-    val item = group?.summary?.items("items")?.firstOrNull { it.str("id") == id }
-    if (item == null) {
+    val source = drawers.reader(turn, id)
+    if (source == null) {
         LaunchedEffect(Unit) { back() }
         return
     }
+    val (item, received) = source
     val running = item.flag("running")
-    val started = group.started(item)
+    val started = received - (item.long("duration_ms") ?: 0L).milliseconds
     val list = rememberLazyListState()
     val load = remember(selection) { LoadState<List<TimelineRow>>() }
     val revision by rememberUpdatedState(item.int("revision"))

@@ -123,7 +123,7 @@ function splitReply(record: RecordMessage): RecordMessage[] {
 }
 
 export function activityRows(records: RecordMessage[], bundle = false) {
-  const rows: { record: RecordMessage; bundled: boolean }[] = [];
+  const rows: { record: RecordMessage; bundled: boolean; endsFlow?: boolean }[] = [];
   let run: RecordMessage[] = [];
   function flush() {
     if (!run.length) return;
@@ -143,6 +143,11 @@ export function activityRows(records: RecordMessage[], bundle = false) {
       record.content.every(part => ['reasoning', 'tool_call', 'tool_result'].includes(part.type) || (part.type === 'text' && !part.text?.trim()));
     if (activityOnly) run.push(record);
     else { flush(); rows.push({ record, bundled: false }); }
+    // A successful stop has no separate flow-end report. Keep its result in this Activity.
+    if (record.content.some(part => part.type === 'tool_result' && part.metadata?.flow_stopped === true)) {
+      flush();
+      rows.at(-1)!.endsFlow = true;
+    }
   }
   flush();
   return rows;

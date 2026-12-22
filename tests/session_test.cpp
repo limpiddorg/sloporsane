@@ -707,6 +707,297 @@ TEST_F(SessionTest, SubsessionActivityReadsAreScopedPagedAndExcludeToolPayloads)
     EXPECT_THROW(read.execute(args, context), std::invalid_argument);
 }
 
+json csvExportFlow() {
+    return json::parse(R"({"name":"CSV export","nodes":[
+        {"id":"contract","name":"Contract","message":"Define CSV columns","dependsOn":[]},
+        {"id":"web","name":"Web","message":"Check web export","dependsOn":["contract"]},
+        {"id":"mobile","name":"Mobile","message":"Check mobile export","dependsOn":["contract"]},
+        {"id":"integration","name":"Integration","message":"Compare both exports","dependsOn":["web","mobile"]},
+        {"id":"review","name":"Review","message":"Review the comparison","dependsOn":["integration"]}
+    ]})");
+}
+
+TEST_F(SessionTest, DiscussionFlowResumesTheBlockedJobThenJoinsBothBranchesOnce) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Private parent transcript"}}}}, 1);
+    std::ofstream(directory / "fixture.csv") << "42,2026-01-01T12:00:00Z\n";
+    const ToolContext context{directory, directory};
+    auto selection = info();
+    selection.mode = ExecutionMode::SLOP;
+    auto parent = factory()(selection);
+    const std::string question = "Should CSV use local time or UTC?";
+    const std::string answer = "Use UTC for CSV only. Keep the local display unchanged and rerun the fixture test.";
+    std::promise<void> mobileStarted, webFinished;
+    auto mobileReady = mobileStarted.get_future();
+    auto webReady = webFinished.get_future();
+    const auto respond = [&](const json& input, std::size_t call) {
+        const auto text = input.dump();
+        EXPECT_FALSE(text.contains("Private parent transcript"));
+        const auto verdict = [](bool success, const std::string& output) {
+            return reply(success ? "passed" : "blocked", json{{"success", success}, {"output", output}}.dump());
+        };
+        if (text.contains("Define CSV columns")) return verdict(true, "Columns: id,timestamp");
+        if (text.contains("Check web export")) {
+            EXPECT_TRUE(text.contains("Columns: id,timestamp"));
+            EXPECT_EQ(mobileReady.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+            return verdict(true, "Web fixture passed");
+        }
+        if (text.contains("Check mobile export")) {
+            EXPECT_TRUE(text.contains("Columns: id,timestamp"));
+            if (text.contains(answer)) {
+                EXPECT_TRUE(text.contains(question));
+                if (input.back().value("type", "") == "function_call_output") {
+                    EXPECT_TRUE(input.back().at("output").get<std::string>().contains("verified fixture"));
+                    return verdict(true, "Mobile fixture passed with UTC");
+                }
+                auto result = reply("rerun", "Checking the UTC fixture");
+                const json args{{"command", "grep -Fxq '42,2026-01-01T12:00:00Z' fixture.csv && printf 'verified fixture'"},
+                    {"mainCommand", "grep"}};
+                result["output"].push_back({{"type", "function_call"}, {"id", "fc_check"}, {"call_id", "check"},
+                    {"name", "bash"}, {"arguments", args.dump()}});
+                return result;
+            }
+            if (call == 1) {
+                mobileStarted.set_value();
+                auto result = reply("inspect", "Reading the fixture");
+                const json args{{"filePath", (directory / "fixture.csv").string()}};
+                result["output"].push_back({{"type", "function_call"}, {"id", "fc_read"}, {"call_id", "read"},
+                    {"name", "read"}, {"arguments", args.dump()}});
+                return result;
+            }
+            EXPECT_EQ(webReady.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+            return verdict(false, question);
+        }
+        if (text.contains("Compare both exports")) {
+            EXPECT_TRUE(text.contains("Web fixture passed"));
+            EXPECT_TRUE(text.contains("Mobile fixture passed with UTC"));
+            EXPECT_FALSE(text.contains(question));
+            return verdict(true, "Both exports match");
+        }
+        EXPECT_TRUE(text.contains("Review the comparison"));
+        EXPECT_TRUE(text.contains("Both exports match"));
+        return verdict(true, "CSV review passed");
+    };
+    auto create = [&](const SessionInfo& child) {
+        auto state = std::make_shared<ProviderState>();
+        state->contextLimit = 100000;
+        state->respond = respond;
+        ToolRegistry tools;
+        tools.add(std::make_unique<ReadTool>());
+        tools.add(std::make_unique<BashTool>());
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(state), child.model, std::move(tools), context);
+    };
+    auto allow = [](const ToolPermissionRequest&, const auto&) { return PermissionAnswer{}; };
+    TurnSubsessions work(directory, selection, "turn", create, allow, {}, *parent);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    const auto start = json::parse(tools.get("run_flow").execute(csvExportFlow(), context).output);
+    // Web waits for Mobile to start; Mobile blocks only once Web has finished.
+    bool released = false;
+    const auto blocked = work.receive(true, [&] {
+        const auto web = work.summary().at("flows").at(0).at("nodes").at(1);
+        if (!released && web.contains("job") && !web.at("job").at("running")) {
+            webFinished.set_value();
+            released = true;
+        }
+    });
+    ASSERT_EQ(blocked.size(), 1u);
+    EXPECT_EQ(blocked[0].role, MessageRole::SYSTEM);
+    EXPECT_TRUE(blocked[0].id.starts_with("subsession_reply_"));
+    EXPECT_TRUE(std::get<TextContent>(blocked[0].content[0]).text.contains(question));
+    const auto paused = work.summary().at("flows").at(0);
+    EXPECT_EQ(paused.at("id"), start.at("id"));
+    EXPECT_EQ(paused.at("name"), "CSV export");
+    EXPECT_EQ(paused.at("status"), "paused");
+    EXPECT_EQ(paused.at("running"), true);
+    EXPECT_EQ(paused.at("completed"), 2);
+    EXPECT_TRUE(work.pending());
+    EXPECT_FALSE(work.canWait());
+    const auto& nodes = paused.at("nodes");
+    ASSERT_EQ(nodes.size(), 5u);
+    EXPECT_EQ(nodes[0].at("status"), "success");
+    EXPECT_EQ(nodes[1].at("status"), "success");
+    EXPECT_EQ(nodes[2].at("status"), "blocked");
+    EXPECT_EQ(nodes[2].at("preview"), question);
+    EXPECT_EQ(nodes[3].at("dependsOn"), json::array({"web", "mobile"}));
+    for (const auto index : {3, 4}) {
+        EXPECT_EQ(nodes[index].at("status"), "waiting");
+        EXPECT_FALSE(nodes[index].contains("job"));
+    }
+    const auto mobile = nodes[2].at("job").at("id").get<std::string>();
+    EXPECT_TRUE(tools.get("read_flow").execute({{"id", start.at("id")}}, context).output.contains(mobile));
+    const auto history = tools.get("read_subsession").execute({{"id", mobile}}, context).output;
+    EXPECT_TRUE(std::get<TextContent>(blocked[0].content[0]).text.contains(mobile));
+    EXPECT_TRUE(history.contains(question));
+    EXPECT_TRUE(history.contains("activity_1"));
+    EXPECT_EQ(tools.get("read_activity").execute({{"id", mobile}, {"activity_id", "activity_1"}}, context).output,
+        "read fixture.csv");
+    EXPECT_THROW(tools.get("send_message_to_subsession").execute({{"id", mobile}, {"message", answer}}, context),
+        std::invalid_argument);
+    const json resume{{"id", start.at("id")}, {"node", "mobile"}, {"message", answer}};
+    journal.append({blocked[0], {"progress", MessageRole::ASSISTANT, {TextContent{"Web is done."}}}}, 2);
+    work.advance();
+    EXPECT_EQ(work.summary().at("flows").at(0).at("after"), "progress");
+    journal.append({{"resume", MessageRole::ASSISTANT, {ToolCallContent{"resume", "resume_flow", resume}}},
+        {"accepted", MessageRole::TOOL, {ToolResultContent{"resume", "Accepted"}}}}, 3);
+    work.advance();
+    EXPECT_EQ(work.summary().at("flows").at(0).at("after"), "resume/activity/0");
+    tools.get("resume_flow").execute(resume, context);
+    const auto done = work.receive(true, [] {});
+    ASSERT_EQ(done.size(), 1u);
+    EXPECT_EQ(done[0].role, MessageRole::SYSTEM);
+    EXPECT_TRUE(done[0].id.starts_with("subsession_reply_"));
+    EXPECT_NE(done[0].id, blocked[0].id);
+    EXPECT_TRUE(std::get<TextContent>(done[0].content[0]).text.contains("CSV review passed"));
+    EXPECT_FALSE(work.pending());
+    EXPECT_TRUE(work.receive(false, [] {}).empty());
+    const auto summary = work.summary();
+    EXPECT_TRUE(summary.at("items").empty());
+    EXPECT_TRUE(summary.at("drawers").empty());
+    ASSERT_EQ(summary.at("flows").size(), 1u);
+    const auto& flow = summary.at("flows")[0];
+    EXPECT_EQ(flow.at("status"), "success");
+    EXPECT_EQ(flow.at("running"), false);
+    EXPECT_EQ(flow.at("completed"), 5);
+    EXPECT_EQ(flow.at("after"), "resume/activity/0");
+    journal.append({done[0], {"verify", MessageRole::ASSISTANT, {ToolCallContent{"verify", "read_flow", {{"id", start.at("id")}}}}}}, 4);
+    work.advance();
+    SessionDatabase db(directory / "session.sqlite");
+    EXPECT_EQ(SessionHistoryIndex(db).lastRecordId(), "verify/activity/0");
+    EXPECT_EQ(work.summary(), summary);
+    std::set<std::string> jobs;
+    for (const auto& node : flow.at("nodes")) {
+        EXPECT_EQ(node.at("status"), "success");
+        const auto& job = node.at("job");
+        jobs.insert(job.at("id").get<std::string>());
+        EXPECT_EQ(job.at("running"), false);
+        EXPECT_EQ(job.at("messages"), node.at("id") == "mobile" ? 4 : 2);
+    }
+    EXPECT_EQ(jobs.size(), 5u);
+    EXPECT_EQ(flow.at("nodes")[2].at("job").at("id"), mobile);
+    EXPECT_EQ(journal.subsessionSummary("turn"), summary);
+    const auto transcript = journal.subsessionHistory("turn", mobile, 0);
+    EXPECT_EQ(std::ranges::count_if(transcript, [](const auto& m) { return m.role == MessageRole::USER; }), 2);
+    EXPECT_TRUE(json(transcript).dump().contains(answer));
+
+    TurnSubsessions restored(directory, selection, "turn", factory(), {}, {}, *parent);
+    tools.replaceDynamic(restored.tools());
+    const auto read = tools.get("read_subsession").execute({{"id", mobile}}, context).output;
+    EXPECT_TRUE(read.starts_with(history));
+    EXPECT_TRUE(read.contains(answer));
+    EXPECT_TRUE(read.contains("Mobile fixture passed with UTC"));
+    EXPECT_EQ(tools.get("read_activity").execute({{"id", mobile}, {"activity_id", "activity_2"}}, context).output,
+        "bash grep");
+    EXPECT_FALSE(restored.pending());
+    EXPECT_TRUE(restored.receive(false, [] {}).empty());
+    EXPECT_EQ(constructed, 1);
+}
+
+TEST_F(SessionTest, StopDiscussionFlowCancelsTheActiveJobWithoutLaunchingDependents) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    provider->waitForCancellation = true;
+    auto parent = factory()(info());
+    TurnSubsessions work(directory, info(), "turn", factory(), {}, {}, *parent);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    const auto run = json::parse(tools.get("run_flow").execute(csvExportFlow(), context).output);
+    ASSERT_EQ(provider->entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_TRUE(tools.get("stop_flow").execute({{"id", run.at("id")}}, context).metadata.at("flow_stopped"));
+    EXPECT_TRUE(provider->cancellationObserved.load());
+    EXPECT_FALSE(work.pending());
+    const auto flow = journal.subsessionSummary("turn").at("flows").at(0);
+    EXPECT_EQ(flow.at("status"), "cancelled");
+    EXPECT_EQ(flow.at("running"), false);
+    EXPECT_EQ(flow.at("nodes")[0].at("job").at("running"), false);
+    for (const auto& node : flow.at("nodes")) {
+        EXPECT_EQ(node.at("status"), "cancelled");
+        if (node.at("id") != "contract") EXPECT_FALSE(node.contains("job"));
+    }
+    EXPECT_EQ(constructed, 2);
+}
+
+TEST_F(SessionTest, ParentCancellationInterruptsFlowBeforeTheParentDrainsItsTools) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    provider->waitForCancellation = true;
+    auto parent = factory()(info());
+    TurnSubsessions work(directory, info(), "turn", factory(), {}, {}, *parent);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    tools.get("run_flow").execute(csvExportFlow(), ToolContext{directory, directory});
+    ASSERT_EQ(provider->entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    parent->cancel();
+    EXPECT_TRUE(work.receive(true, [] {}).empty());
+    EXPECT_TRUE(provider->cancellationObserved.load());
+    EXPECT_FALSE(work.pending());
+    EXPECT_EQ(work.summary().at("flows").at(0).at("status"), "cancelled");
+    EXPECT_EQ(constructed, 2);
+}
+
+TEST_F(SessionTest, DiscussionFlowRejectsCyclesAndTreatsMalformedVerdictsAsErrorsNotBlockers) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    provider->responseText = R"({"success":"false","output":"Ambiguous result"})";
+    auto parent = factory()(info());
+    TurnSubsessions work(directory, info(), "turn", factory(), {}, {}, *parent);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    const auto& run = tools.get("run_flow");
+    auto cycle = csvExportFlow();
+    cycle["nodes"][0]["dependsOn"] = json::array({"review"});
+    EXPECT_THROW(run.execute(cycle, context), std::invalid_argument);
+    EXPECT_EQ(constructed, 1);
+    run.execute(csvExportFlow(), context);
+    ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+    EXPECT_FALSE(work.pending());
+    const auto flow = work.summary().at("flows").at(0);
+    EXPECT_EQ(flow.at("status"), "error");
+    EXPECT_EQ(flow.at("running"), false);
+    EXPECT_EQ(flow.at("nodes")[0].at("status"), "error");
+    EXPECT_EQ(constructed, 2);
+}
+
+TEST_F(SessionTest, SaneDiscussionFlowJobsCannotEditOrDelegateEvenWithDepthRemaining) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Inspect"}}}}, 1);
+    const ToolContext context{directory, directory};
+    provider->contextLimit = 100000;
+    provider->respond = [](const json& input, std::size_t call) {
+        if (call == 1) {
+            auto result = reply("attempt", "Trying to write");
+            result["output"].push_back({{"type", "function_call"}, {"id", "fc_write"}, {"call_id", "write"},
+                {"name", "write"}, {"arguments", R"({"filePath":"forbidden","content":"changed"})"}});
+            return result;
+        }
+        EXPECT_TRUE(input.back().at("output").get<std::string>().contains("Forbidden in Sane mode"));
+        return reply("done", R"({"success":true,"output":"Read-only check completed"})");
+    };
+    auto selection = info();
+    selection.mode = ExecutionMode::SANE;
+    auto parent = factory()(selection);
+    PermissionManager policy([](PermissionEvent) { ADD_FAILURE() << "Unexpected approval request"; });
+    policy.configure(directory, selection.mode);
+    auto permissions = [&](const ToolPermissionRequest& request, const auto& check) {
+        EXPECT_FALSE(request.subsession.empty());
+        return policy.ask(request, check);
+    };
+    TurnSubsessions work(directory, selection, "turn", editorFactory(), permissions, {}, *parent, 3);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    auto flow = csvExportFlow();
+    flow["nodes"] = json::array({flow["nodes"][0]});
+    tools.get("run_flow").execute(flow, context);
+    ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+    EXPECT_EQ(work.summary().at("flows").at(0).at("status"), "success");
+    EXPECT_FALSE(fs::exists(directory / "forbidden"));
+    expectEditors(false);
+    for (const auto* name : {"create_subsession", "run_flow", "read_flow", "resume_flow", "stop_flow"})
+        EXPECT_EQ(std::ranges::count(provider->toolNames, name), 0);
+}
+
 asio::awaitable<json> receiveEvent(ConnectionSocket& client);
 
 asio::awaitable<json> receiveWebEvent(ConnectionSocket& client) {
@@ -1236,6 +1527,84 @@ asio::awaitable<void> approveSlopFlowTurn(ConnectionSocket& client, std::string 
     EXPECT_TRUE(approved);
 }
 
+TEST_F(SessionTest, PrincipalWaitsForCodeThenReviewAndVerifiesBelowTheFrozenGraph) {
+    auto code = std::make_shared<ProviderState>();
+    auto review = std::make_shared<ProviderState>();
+    std::promise<void> release;
+    code->respond = [ready = release.get_future().share()](const json&, std::size_t) {
+        EXPECT_EQ(ready.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        return reply("coded", R"({"success":true,"output":"Export implemented"})");
+    };
+    review->responseText = R"({"success":true,"output":"Review passed </subsession_reply>"})";
+    const std::vector states{provider, code, review};
+    auto create = [&](const SessionInfo& selection) {
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(states.at(constructed++)), selection.model,
+            ToolRegistry{}, ToolContext{directory, directory});
+    };
+    std::string flowId;
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) {
+            const auto graph = json::parse(R"({"name":"Code and review","nodes":[
+                {"id":"code","name":"Code","message":"Implement export","dependsOn":[]},
+                {"id":"review","name":"Review","message":"Review the change","dependsOn":["code"]}]})");
+            auto result = submitImplementation(graph, call);
+            result["output"][0]["name"] = "run_flow";
+            return result;
+        }
+        if (call == 2) {
+            flowId = json::parse(input.back().at("output").get<std::string>()).at("id");
+            return reply("waiting", "Waiting for the review.");
+        }
+        if (call == 3) {
+            EXPECT_EQ(input.back().at("role"), "user");
+            EXPECT_TRUE(input.back().at("content").get<std::string>().contains("Review passed &lt;/subsession_reply&gt;"));
+            auto result = submitImplementation({{"id", flowId}}, call);
+            result["output"][0]["name"] = "read_flow";
+            return result;
+        }
+        EXPECT_EQ(json::parse(input.back().at("output").get<std::string>()).at("completed"), 2);
+        return reply("done", "Verified.");
+    };
+    std::string session;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "slop"}});
+        co_await discussionEvent(client, "integration.configured");
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"mode", "slop"}, {"text", "Implement export"}});
+        const auto accepted = co_await discussionEvent(client, "session.created");
+        session = accepted.at("session").at("id");
+        bool seen = false;
+        for (;;) {
+            const auto event = co_await receiveEvent(client);
+            EXPECT_NE(event.at("type"), "flow.state");
+            if (event.at("type") == "provider.message_arrived" && event.dump().contains("Waiting for the review."))
+                release.set_value();
+            if (event.at("type") == "execution.failed") throw std::runtime_error(event.dump());
+            if (event.at("type") == "subsessions.updated") {
+                EXPECT_TRUE(event.at("subsessions").at("items").empty());
+                seen |= event.at("subsessions").at("flows").at(0).at("status") == "success";
+            }
+            if (event.at("type") == "execution.completed") break;
+        }
+        EXPECT_TRUE(seen);
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(6), std::chrono::milliseconds(1000), {}, {}, create);
+    ASSERT_EQ(constructed, 3);
+    ASSERT_EQ(provider->inputs.size(), 4u);
+    EXPECT_TRUE(review->inputs.at(0).dump().contains("Export implemented"));
+    SessionRegistry restored(directory / "sessions", factory());
+    EXPECT_TRUE(restored.flows().catalog(directory.string()).at("flows").empty());
+    const auto chat = restored.load(session);
+    const auto page = chat->history().page();
+    ASSERT_EQ(page.count, 5u);
+    const auto flow = chat->subsessionSummary(page.record(0).at("id")).at("flows").at(0);
+    EXPECT_EQ(flow.at("after"), page.record(2).at("id"));
+    EXPECT_EQ(page.record(3).at("role"), "activity");
+    EXPECT_TRUE(page.record(4).dump().contains("Verified."));
+    EXPECT_FALSE(flow.at("running"));
+    EXPECT_TRUE(notifications.empty());
+}
+
 TEST_F(SessionTest, SlopDiscussionListsAndLaunchesTasksOnlyInItsOwnWorkspace) {
     const auto sessions = directory / "sessions";
     const auto local = FlowStore(sessions).save(directory.string(), buildFlow("Check the build"));
@@ -1252,6 +1621,8 @@ TEST_F(SessionTest, SlopDiscussionListsAndLaunchesTasksOnlyInItsOwnWorkspace) {
         EXPECT_EQ(std::count(tools.begin(), tools.end(), "list_flows"), 1);
         EXPECT_EQ(std::count(tools.begin(), tools.end(), "create_flow"), call <= 4 ? 1 : 0);
         EXPECT_EQ(std::count(tools.begin(), tools.end(), "submit_flow_task"), call <= 4 ? 1 : 0);
+        for (const auto* name : {"run_flow", "read_flow", "resume_flow", "stop_flow"})
+            EXPECT_EQ(std::ranges::count(tools, name), 1);
         if (call == 4) return reply("queued", "Queued the local build");
         if (call > 4) return reply("done", "Build flow");
         const auto args = call == 1 ? json::object() : json{{"flowId", call == 2 ? local : other},
@@ -1269,6 +1640,12 @@ TEST_F(SessionTest, SlopDiscussionListsAndLaunchesTasksOnlyInItsOwnWorkspace) {
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, {}, create);
     ASSERT_EQ(provider->inputs.size(), 5u);
+    const auto prompt = provider->inputs[0][0].at("content").get<std::string>();
+    EXPECT_TRUE(prompt.contains("dependency graph"));
+    EXPECT_TRUE(prompt.contains("direct execution for simple tasks"));
+    EXPECT_TRUE(prompt.contains("coordination, latency and token costs"));
+    for (const auto* name : {"run_flow", "read_flow", "resume_flow", "stop_flow"})
+        EXPECT_EQ(std::ranges::count(build->toolNames, name), 0);
     const auto listed = json::parse(provider->inputs[1].back().at("output").get<std::string>()).at("flows");
     ASSERT_EQ(listed.size(), 1u);
     EXPECT_EQ(listed[0].at("id"), local);

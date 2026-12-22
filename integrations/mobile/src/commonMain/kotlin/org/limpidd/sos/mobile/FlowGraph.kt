@@ -3,6 +3,7 @@ package org.limpidd.sos.mobile
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -55,7 +57,8 @@ private val Diamond = GenericShape { size, _ -> addPath(diamondPath(size)) }
 @Composable
 internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSelect: (String) -> Unit,
                        onConnect: ((FlowOutput, String) -> Unit)? = null, enabled: Boolean = true,
-                       pendingCounts: Map<String, Int> = emptyMap()) {
+                       pendingCounts: Map<String, Int> = emptyMap(), discussionNodes: Map<String, DiscussionNode> = emptyMap(),
+                       scroll: ScrollState = rememberScrollState()) {
     val graph = remember(flow.stages) { FlowGraphLayout(flow.stages.flatten()) }
     if (graph.rows.isEmpty()) return
     val activity = remember(flow.id, runs) { runs.filter { it.flowId == flow.id }.groupBy { it.agentId } }
@@ -76,7 +79,8 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
         val height = with(LocalDensity.current) {
             val title = maxOf(18.dp, type.titleSmall.lineHeight.toDp())
             val pendingLine = if (pendingCounts.isEmpty()) 0.dp else type.labelSmall.lineHeight.toDp()
-            16.dp + title + 24.dp + pendingLine + 6.dp + controls
+            val signals = if (discussionNodes.isEmpty()) 24.dp else maxOf(24.dp, type.labelMedium.lineHeight.toDp())
+            16.dp + title + signals + pendingLine + 6.dp + controls
         }
         val top = 40.dp
         val switchHeight = maxOf(112.dp, height - controls + 40.dp) + switchControls
@@ -108,11 +112,12 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
             }
             y += heights[i] + rowGap
         }
-        Box(Modifier.horizontalScroll(rememberScrollState()).size(canvasWidth, canvasHeight)) {
+        Box(Modifier.horizontalScroll(scroll).size(canvasWidth, canvasHeight)) {
             Canvas(Modifier.matchParentSize()) {
                 for (link in graph.links) {
                     val from = centers.getValue(link.output.source)
-                    val dx = widths.getValue(link.output.source) * graph.offsets.getValue(link.output)
+                    // A Discussion dependency has a single centered success port, not two verdicts.
+                    val dx = if (discussionNodes.isEmpty()) widths.getValue(link.output.source) * graph.offsets.getValue(link.output) else 0.dp
                     val start = DpOffset(from.x + dx, from.y + if (link.output.event == "condition") switchHeight else height)
                     val lane = graph.indirect[link]?.let { index ->
                         val inset = 5.dp + 8.dp * (abs(index) - 1)
@@ -135,7 +140,7 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
                 AgentCard(agent, if (agent.input) emptyList() else activity[agent.id].orEmpty(), pendingCounts[agent.id] ?: 0,
                     selected == agent.id, graph.outputs, target, source == null || agent.accepts(source), editing,
                     if (agent.switchNode) switchControls else controls, enabled,
-                    ::select, { pending = if (target == it) null else it },
+                    ::select, { pending = if (target == it) null else it }, discussionNodes,
                     Modifier.offset(center.x - cardWidth / 2, center.y - 24.dp).size(cardWidth, cardHeight + 48.dp))
             }
         }
@@ -180,15 +185,20 @@ private fun DrawScope.connection(start: DpOffset, end: DpOffset, color: Color, l
 @Composable
 private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, active: Boolean, outputs: Set<FlowOutput>, pending: FlowOutput?,
                       canSelect: Boolean, editing: Boolean, controls: Dp, enabled: Boolean, select: () -> Unit,
-                      choose: (FlowOutput) -> Unit, modifier: Modifier) {
+                      choose: (FlowOutput) -> Unit, nodes: Map<String, DiscussionNode>, modifier: Modifier) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val line = muted.copy(alpha = .24f)
+    val node = nodes[agent.id]
     Box(modifier) {
         val shape = if (agent.switchNode) Diamond else CompactShape
         val body = Modifier.fillMaxSize().padding(vertical = 24.dp)
         Column((if (agent.switchNode) body.padding(bottom = controls) else body).clip(shape)
             .background(if (active) SelectedSurface else Slate).border(1.dp, if (active) muted else line, shape)
-            .selectable(active, enabled && canSelect, role = Role.Button, onClick = select)
+            .selectable(active, enabled && canSelect && (node == null || node.job != null), role = Role.Button, onClick = select)
+            .then(if (node == null) Modifier else Modifier.semantics {
+                contentDescription = node.description(nodes)
+                stateDescription = node.statusLabel
+            })
             .then(if (agent.switchNode) Modifier else Modifier.padding(top = 16.dp, bottom = controls)),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.weight(1f).fillMaxWidth(if (agent.switchNode) .56f else 1f).padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -199,7 +209,12 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
                         if (!agent.switchNode) FlowAgentIcon(agent)
                         Text(agent.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    FlowSignals(runs)
+                    if (node == null) FlowSignals(runs)
+                }
+                if (node != null) Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    JobStatusSignal(node.status, node.statusLabel)
+                    Text(node.statusLabel, style = MaterialTheme.typography.labelMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (pendingCount > 0) Text("$pendingCount pending", style = MaterialTheme.typography.labelSmall, color = muted,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -209,7 +224,7 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
         val input = pending?.takeIf { canSelect }
         val linked = pending != null && agent.rules.any { it.agentId == pending.source && it.conditionId == pending.conditionId &&
             (it.event == pending.event || it.event == "finished" || it.event == "contains") }
-        if (!agent.input) Box(Modifier.align(Alignment.TopCenter).size(48.dp).then(if (input == null) Modifier else Modifier
+        if (!agent.input && (node == null || node.dependencies.isNotEmpty())) Box(Modifier.align(Alignment.TopCenter).size(48.dp).then(if (input == null) Modifier else Modifier
             .semantics { contentDescription = "Input to ${agent.label}" }
             .clickable(enabled, onClickLabel = if (linked) "Disconnect" else "Connect", role = Role.Button, onClick = select)),
             contentAlignment = Alignment.Center) {
@@ -219,6 +234,7 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
             for (output in agent.outputs) {
                 val label = agent.outputLabel(output)
                 val connected = output in outputs
+                if (node != null && !connected) continue
                 val click = if (!editing) Modifier else Modifier.semantics { contentDescription = "$label from ${agent.label}" }
                     .selectable(output == pending, enabled, role = Role.Button) { choose(output) }
                 Column(Modifier.weight(1f).then(click), horizontalAlignment = Alignment.CenterHorizontally) {

@@ -63,6 +63,7 @@
   import SafeContent from './lib/SafeContent.svelte';
   import LiveConversation from './lib/LiveConversation.svelte';
   import SubsessionReader from './lib/SubsessionReader.svelte';
+  import { subsessionItem } from './lib/subsessionDrawers';
   import LiveImplementation from './lib/LiveImplementation.svelte';
   import KeyboardHelp from './lib/KeyboardHelp.svelte';
   import CommandSuggestions from './lib/CommandSuggestions.svelte';
@@ -354,7 +355,7 @@
   const discussionId = $derived(frozenDiscussion ? live.info.discussion_id : live.session?.id ?? '');
   let reading = $state.raw<{ sessionId: string; turn: string; id: string; trigger: Element | null }>();
   const child = $derived(reading && reading.sessionId === discussionId && !inspecting ?
-    displayMessages.find(record => record.subsessions?.turn === reading?.turn)?.subsessions?.items.find((item: Payload) => item.id === reading?.id) : undefined);
+    subsessionItem(displayMessages.find(record => record.subsessions?.turn === reading?.turn)?.subsessions, reading.id) : undefined);
   const title = $derived(child?.name ?? live.session?.title);
   $effect(() => { if (reading && !child) reading = undefined; });
   function backToParent() {

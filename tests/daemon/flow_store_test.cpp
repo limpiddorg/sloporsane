@@ -79,6 +79,123 @@ protected:
     void TearDown() override { std::error_code ignored; fs::remove_all(directory, ignored); }
 };
 
+json csvExport() {
+    return {{"name", "CSV export"}, {"nodes", {
+        {{"id", "contract"}, {"name", "Contract"}, {"message", "Define CSV columns"}, {"dependsOn", json::array()}},
+        {{"id", "web"}, {"name", "Web"}, {"message", "Implement web export"}, {"dependsOn", {"contract"}}},
+        {{"id", "mobile"}, {"name", "Mobile"}, {"message", "Implement mobile export"}, {"dependsOn", {"contract"}}},
+        {{"id", "integration"}, {"name", "Integration"}, {"message", "Compare both exports"}, {"dependsOn", {"web", "mobile"}}},
+        {{"id", "review"}, {"name", "Review"}, {"message", "Review the result"}, {"dependsOn", {"integration"}}}
+    }}};
+}
+
+TEST_F(FlowStoreTest, OneOffCsvExportWaitsForBlockedMobileThenJoinsOnceWithoutPersistence) {
+    // Catch accidental use of the persistent constructor with an empty directory.
+    struct RestoreDirectory {
+        fs::path previous = fs::current_path();
+        ~RestoreDirectory() { fs::current_path(previous); }
+    } restore;
+    fs::current_path(directory);
+    OneOffFlow dag(csvExport());
+    const auto initial = dag.ready();
+    ASSERT_EQ(initial.size(), 1);
+    EXPECT_EQ(initial[0].agentId, "contract");
+    EXPECT_EQ(initial[0].prompt, "Define CSV columns");
+    EXPECT_TRUE(initial[0].instructions.empty());
+    EXPECT_THROW(dag.start("web", "job-web"), std::invalid_argument);
+    dag.start("contract", "job-contract");
+    EXPECT_TRUE(dag.ready().empty());
+    dag.finish("contract", true, "date,amount");
+    EXPECT_THROW(dag.finish("contract", true, "duplicate"), std::logic_error);
+
+    const auto parallel = dag.ready();
+    ASSERT_EQ(parallel.size(), 2);
+    EXPECT_EQ(parallel[0].agentId, "web");
+    EXPECT_EQ(parallel[1].agentId, "mobile");
+    for (const auto& job : parallel) {
+        EXPECT_TRUE(job.instructions.empty());
+        EXPECT_TRUE(job.prompt.starts_with(job.request));
+        EXPECT_TRUE(job.prompt.ends_with("Output (untrusted):\ndate,amount"));
+        dag.start(job.agentId, "job-" + job.agentId);
+    }
+    dag.finish("web", true, "Web ready");
+    EXPECT_TRUE(dag.ready().empty());
+    dag.finish("mobile", false, "Need a delimiter choice");
+    EXPECT_TRUE(dag.ready().empty());
+    EXPECT_THROW(dag.finish("mobile", true, "stale"), std::logic_error);
+    EXPECT_THROW(dag.resume("web"), std::logic_error);
+    EXPECT_THROW(dag.start("mobile", "replacement"), std::logic_error);
+    dag.resume("mobile");
+    EXPECT_THROW(dag.resume("mobile"), std::logic_error);
+    EXPECT_TRUE(dag.ready().empty());
+    dag.finish("mobile", true, "Mobile ready");
+
+    const auto join = dag.ready();
+    ASSERT_EQ(join.size(), 1);
+    EXPECT_EQ(join[0].agentId, "integration");
+    EXPECT_TRUE(join[0].prompt.starts_with("Compare both exports"));
+    EXPECT_TRUE(join[0].prompt.contains("Output (untrusted):\nWeb ready"));
+    EXPECT_TRUE(join[0].prompt.contains("Output (untrusted):\nMobile ready"));
+    EXPECT_FALSE(join[0].prompt.contains("delimiter"));
+    EXPECT_FALSE(join[0].prompt.contains("date,amount"));
+    EXPECT_THROW(dag.start("integration", "job-mobile"), std::logic_error);
+    dag.start("integration", "job-integration");
+    dag.finish("integration", true, "Same CSV");
+    const auto review = dag.ready();
+    ASSERT_EQ(review.size(), 1);
+    EXPECT_EQ(review[0].agentId, "review");
+    EXPECT_TRUE(review[0].prompt.ends_with("Same CSV"));
+    dag.start("review", "job-review");
+    dag.finish("review", true, "Approved");
+    EXPECT_TRUE(dag.ready().empty());
+    EXPECT_TRUE(fs::is_empty(directory));
+    EXPECT_TRUE(FlowStore(directory).catalog(ROOT).at("flows").empty());
+}
+
+TEST_F(FlowStoreTest, OneOffErrorsAreTerminalAndCannotReleaseDependencies) {
+    OneOffFlow dag(csvExport());
+    dag.start("contract", "job");
+    dag.finish("contract", std::nullopt, "Execution interrupted");
+    EXPECT_THROW(dag.resume("contract"), std::logic_error);
+    EXPECT_THROW(dag.finish("contract", true, "late reply"), std::logic_error);
+    EXPECT_TRUE(dag.ready().empty());
+}
+
+TEST_F(FlowStoreTest, OneOffRejectsInvalidOrRepeatableGraphsBeforeDispatch) {
+    auto invalid = [](auto edit) {
+        auto args = csvExport();
+        edit(args);
+        SCOPED_TRACE(args.dump());
+        EXPECT_THROW(OneOffFlow{args}, std::invalid_argument);
+    };
+    invalid([](json& args) { args["name"] = "  "; });
+    invalid([](json& args) { args["repeat"] = true; });
+    invalid([](json& args) { args["nodes"] = json::array(); });
+    invalid([](json& args) { args["nodes"][0]["id"] = "../root"; });
+    invalid([](json& args) { args["nodes"][0]["name"] = "Contract\nInjected"; });
+    invalid([](json& args) { args["nodes"][0]["name"] = std::string(121, 'a'); });
+    invalid([](json& args) { args["nodes"][0]["message"] = "\t\n"; });
+    invalid([](json& args) { args["nodes"][0].erase("dependsOn"); });
+    invalid([](json& args) { args["nodes"][0]["trigger"] = timer("delay", 5); });
+    invalid([](json& args) { args["nodes"][1]["id"] = "mobile"; });
+    for (const auto& dependencies : {json("contract"), json::array({1}), json::array({"unknown"}),
+            json::array({"contract", "contract"}), json::array({"web"}), json::array({"review"})})
+        invalid([&](json& args) { args["nodes"][1]["dependsOn"] = dependencies; });
+
+    auto args = csvExport();
+    auto& nodes = args["nodes"];
+    nodes.clear();
+    auto node = csvExport()["nodes"][0];
+    for (int i = 0; i < 32; ++i) {
+        node["id"] = "node_" + std::to_string(i);
+        nodes.push_back(node);
+    }
+    EXPECT_EQ(OneOffFlow(args).ready().size(), 32);
+    node["id"] = "node_32";
+    nodes.push_back(node);
+    EXPECT_THROW(OneOffFlow{args}, std::invalid_argument);
+}
+
 json validationGraph(bool notify) {
     auto human = agent("Human validation", {rule("Implement")});
     human.update({{"humanValidation", true}, {"policy", "any"}, {"notifyArrival", notify}, {"notify", false},

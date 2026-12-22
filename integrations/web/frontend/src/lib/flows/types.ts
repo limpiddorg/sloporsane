@@ -69,6 +69,31 @@ export interface Flow {
   stages: Agent[][];
 }
 
+// Discussion flows are turn-local summaries, not editable flows or catalog jobs.
+export interface DiscussionNode {
+  id: string;
+  name: string;
+  dependsOn: string[];
+  status: 'waiting' | 'running' | 'blocked' | 'success' | 'error' | 'cancelled';
+  preview: string;
+  job?: { id: string; name: string; running: boolean; duration_ms: number; messages: number; revision: number };
+}
+
+export interface DiscussionFlow {
+  id: string;
+  name: string;
+  after: string;
+  running: boolean;
+  duration_ms: number;
+  status: 'running' | 'paused' | 'success' | 'error' | 'cancelled';
+  completed: number;
+  nodes: DiscussionNode[];
+}
+
+export function statusLabel(status: DiscussionNode['status'] | DiscussionFlow['status'] | FlowRun['status']) {
+  return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
 export interface FlowRun {
   id: string;
   flowId: string;
@@ -116,7 +141,7 @@ export function runStatusLabel(run: FlowRun) {
     if (run.status === 'success') return 'Approved';
     if (run.status === 'failure') return 'Rejected';
   }
-  return run.status.charAt(0).toUpperCase() + run.status.slice(1);
+  return statusLabel(run.status);
 }
 
 export function isUnreadResult(run: FlowRun) {

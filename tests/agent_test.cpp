@@ -712,7 +712,7 @@ TEST(AgentTest, SwitchIsolatesInspectionFromOrdinaryToolsAndPublishesOnlyValidat
         }
     });
     agent.append({"initial", MessageRole::USER, {TextContent{"Evaluate tests"}}});
-    agent.run(std::chrono::steady_clock::now(), true, conditions).get();
+    agent.run(std::chrono::steady_clock::now(), true, {}, conditions).get();
     EXPECT_EQ(executions, 0);
     EXPECT_EQ(errors, (std::vector<bool>{false, true, true, true, true, true, true}));
     ASSERT_TRUE(evaluation);
