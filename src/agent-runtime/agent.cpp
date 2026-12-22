@@ -765,6 +765,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 bool loadModelInfo = true;
                 bool waiting = false;
                 bool firstGeneration = true;
+                BackgroundResult background;
                 BashJob shell([this] { return discussionPending(); }, [&](const std::string& callId) {
                     AgentEvent event{AgentEventType::COMMAND_SLOW};
                     event.slowCallId = callId;
@@ -798,8 +799,15 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                 deliver(std::move(message));
                             }
                         }
-                        if (shell.ready())
-                            deliver({"background_" + shell.id(), MessageRole::SYSTEM, {TextContent{shell.finish()}}});
+                        if (shell.ready()) {
+                            auto outcome = shell.finish();
+                            Message report{"background_" + shell.id(), MessageRole::SYSTEM, {TextContent{std::move(outcome.output)}}};
+                            background.metadata = std::move(outcome.metadata);
+                            background.isError = outcome.isError;
+                            report.backgroundResult = std::move(background);
+                            report.elapsedMs = generationMetadata().durationMs;
+                            deliver(std::move(report));
+                        }
                         if (waiting) std::this_thread::sleep_for(20ms);
                     } while (waiting);
                     firstGeneration = false;
@@ -981,6 +989,9 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                 context.bashJob = &shell;
                             started = true;
                             const auto output = tool.execute(call.arguments, context);
+                            // Only one process can be outstanding; a targeted stop has its own call ID.
+                            if (context.bashJob && output.metadata.contains("background_job") && output.metadata.at("background_job") == shell.id())
+                                background = {call.callId, call.toolName, call.arguments};
                             // If queued input was withdrawn before this batch closes,
                             // do not infer just because the shell yielded.
                             if (context.bashJob && shell.pending()) waiting = true;

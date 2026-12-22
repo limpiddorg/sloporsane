@@ -26,7 +26,12 @@ public:
     bool ready() const;
     const std::string& id() const { return jobId; }
     void requestStop(const std::string& id);
-    std::string finish();
+    struct Outcome {
+        std::string output;
+        nlohmann::json metadata;
+        bool isError = false;
+    };
+    Outcome finish();
 private:
     std::function<bool()> inputPending;
     std::function<void(const std::string&)> onSlow;

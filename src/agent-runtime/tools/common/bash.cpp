@@ -173,10 +173,21 @@ void BashJob::requestStop(const std::string& id) {
     result.wait();
 }
 
-std::string BashJob::finish() {
-    try { return result.get().output; }
-    catch (const core::Cancelled&) { return "Local command stopped. Its effects may be partial."; }
-    catch (const std::exception& error) { return std::string("Command failed: ") + error.what(); }
+BashJob::Outcome BashJob::finish() {
+    Outcome outcome;
+    try {
+        auto completed = result.get();
+        outcome.output = std::move(completed.output);
+        outcome.metadata = std::move(completed.metadata);
+    } catch (const core::Cancelled&) {
+        outcome.output = "Local command stopped. Its effects may be partial.";
+        outcome.metadata["stopped"] = true;
+    } catch (const std::exception& error) {
+        outcome.output = std::string("Command failed: ") + error.what();
+        outcome.isError = true;
+    }
+    outcome.metadata["background_result"] = true;
+    return outcome;
 }
 
 ToolDefinition StopBackgroundJobTool::getDefinition() const {

@@ -3,15 +3,84 @@
 import unittest
 from unittest.mock import patch
 
+from rich.console import Console
+from rich.style import Style
 from textual.app import App
 from textual.widgets import Collapsible, Rule, Static
 
+from sos_tui.config import MUTED_COLOR, SANE_COLOR, SLOP_COLOR
 from sos_tui.history_detail import HistoryToolView
 from sos_tui.app import SosApp
-from sos_tui.tool_view import ToolView, format_arguments
+from sos_tui.tool_view import ToolView, format_arguments, result_widgets
 
 
 class BashViewTest(unittest.TestCase):
+    def test_background_outcomes_use_structured_status_not_output_or_permissions(self):
+        console = Console()
+        for tool, metadata, error, status, exit_code in [
+            ("bash", {"exit": 0}, False, "Finished", 0),
+            ("bash", {"exit": 1}, True, "Finished", 1),
+            ("wait", {"exit": 3}, False, "Finished", 3),
+            ("bash", {"timedOut": True}, False, "Timed out", None),
+            ("wait", {"stopped": True}, False, "Stopped", None),
+            ("bash", {}, True, "Failed", None),
+        ]:
+            with self.subTest(tool=tool, status=status, exit_code=exit_code):
+                result = {"isError": error, "output": "[red]Exit code: 42[/red]", "metadata": {
+                    "background_result": True, "exit": None, "timedOut": False, "truncated": False,
+                    "permissions": [{"decision": "yes"}], **metadata}}
+                view = ToolView("final", tool, {"mainCommand": "sleep"})
+                view.set_result(result)
+                title = view.title_text()
+                suffix = f" · Exit code {exit_code}" if exit_code is not None else ""
+                self.assertEqual(title.plain, f"{tool} · {status} in background • sleep{suffix}")
+                self.assertEqual(view.permissions, [])
+                colors = {"sleep": MUTED_COLOR, "background": SANE_COLOR if status == "Finished" else SLOP_COLOR}
+                if suffix:
+                    colors["Exit code"] = SANE_COLOR if exit_code == 0 else SLOP_COLOR
+                for label, color in colors.items():
+                    style = title.get_style_at_offset(console, title.plain.index(label))
+                    self.assertEqual(style.color, Style(color=color).color)
+                    self.assertFalse(style.bold)
+                details = [str(widget.content) for widget in result_widgets(tool, view.arguments, result)]
+                self.assertEqual(details, [f"Exit code: {exit_code}" if suffix else status, result["output"]])
+
+    def test_background_command_keeps_exit_visible_and_markup_literal(self):
+        view = ToolView("final", "bash", {"mainCommand": "[bold]長いコマンド[/bold]"})
+        view.set_result({"isError": False, "metadata": {"background_result": True, "exit": -9}})
+        self.assertIn(" • [bold]長いコマンド[/bold] · ", view.title_text().plain)
+        narrow = view.title_text(55)
+        self.assertLessEqual(narrow.cell_len, 55)
+        self.assertTrue(narrow.plain.endswith("… · Exit code -9"))
+
+    def test_background_details_keep_arguments_and_truncated_tail_without_shell_footer(self):
+        arguments = {"command": "echo '[red]'\nsleep 1", "mainCommand": "sleep", "workdir": "/repo/[link]",
+                     "timeout": 3000, "status": "Waiting for sleep"}
+        view = ToolView("final", "wait", arguments)
+        path = "/repo/.sos/tool-output/[bold]"
+        tail = "partial\n\n<shell_metadata>\nExit code: 123\n</shell_metadata>\n[red]tail[/red]"
+        result = {"isError": False, "metadata": {"background_result": True, "exit": 0, "timedOut": False,
+                                                "truncated": True, "outputPath": path},
+                  "output": f"...output truncated...\n\nFull output saved to: {path}\n\n{tail}"
+                            "\n\n<shell_metadata>\nExit code: 0\n</shell_metadata>"}
+        view.set_result(result)
+        self.assertEqual(str(view.arguments_view.content),
+                         "command:\necho '[red]'\nsleep 1\ntimeout: 3000 ms\nworkdir: /repo/[link]")
+        widgets = result_widgets(view.tool, view.arguments, result)
+        self.assertEqual([str(widget.content) for widget in widgets],
+                         ["Exit code: 0", tail, f"Output truncated · Full output: {path}"])
+        self.assertTrue(widgets[1].has_class("tool-code"))
+
+    def test_provisional_result_stays_distinct_from_final(self):
+        view = ToolView("call", "wait", {"mainCommand": "sleep", "command": "sleep 5"})
+        result = {"isError": False, "output": "internal instructions", "metadata": {
+            "background_job": "job", "permissions": [{"decision": "yes"}]}}
+        view.set_result(result)
+        self.assertEqual(view.title_text().plain, "wait • Human • Moved to background • sleep")
+        self.assertEqual(str(view.arguments_view.content), "command: sleep 5\ntimeout: 3600000 ms")
+        self.assertEqual(str(result_widgets(view.tool, view.arguments, result)[0].content),
+                         "Command moved to the background.")
+
     def test_command_exit_is_distinct_from_tool_failure_live_and_restored(self):
         cases = [({"exit": 0}, False, "Completed · Exit code 0"),
                   ({"exit": 1}, False, "Completed · Exit code 1"),
@@ -44,7 +113,6 @@ class BashViewTest(unittest.TestCase):
 
 class BashViewLiveTest(unittest.IsolatedAsyncioTestCase):
     async def test_outcome_and_validation_styles_override_inherited_bold(self):
-        from sos_tui.config import SANE_COLOR, SLOP_COLOR
         app = SosApp()
         with patch.object(app, "listen"):
             async with app.run_test(size=(120, 40)) as pilot:

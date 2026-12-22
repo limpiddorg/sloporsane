@@ -2005,6 +2005,28 @@ A subsequent harness system message with ID `background_<jobId>` delivers the fi
 output as untrusted data. Do not display raw system content. Clear live indicators
 on completion or terminal interruption; never animate historical results.
 
+The system message may include a display-only `background_result` object with the
+original `callId`, `toolName` (`bash` or `wait`), `arguments`, `isError` and
+`metadata`. Its single text part remains the shell output, not a second tool result
+or human input. Only the provider receives the escaped `<background_result>` wrapper
+as an API `user` message. Without structured data, dismiss the indicator and leave
+the opaque body hidden. Do not infer status from the text.
+
+`metadata.background_result: true` identifies the definitive outcome. Normal shell
+metadata includes `exit`, `timedOut`, `truncated` and optional `outputPath`. Nonzero
+exit is still normal termination. A timeout has null `exit`; actual cancellation by
+targeted stop has `stopped: true`, and technical failure has `isError: true`, both
+without `exit`. A natural exit winning the stop race retains its own outcome.
+
+History projects that message into the current Activity (or
+`background_<jobId>/activity/0` after text) as a completed `kind: "tool"` row,
+not an outstanding call. `count` still sizes the indexed row list. The optional
+`backgroundResults` list contains the system message IDs of result-only rows;
+Textual uses it to discard overlapping live events and exclude those rows from the
+step count. Only the original call has permissions. The summary keeps the command
+label and outcome, not the command body, output or file path; `session.activity_detail`
+loads them on expansion. No schema migration or history rewrite is required.
+
 If the answer finishes first or steering is ineligible, on success the daemon starts
 the next turn with normal submission checks and the submitter's mode and permission root, including
 while detached. `execution.completed.continued` contains the dispatched request ID;

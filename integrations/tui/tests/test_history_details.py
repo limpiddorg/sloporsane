@@ -37,6 +37,39 @@ async def until(pilot, predicate):
 
 
 class HistoryDetailsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_background_result_restores_without_animation_or_extra_step_and_loads_output_lazily(self):
+        app = ViewportApp()
+        status = {"isError": False, "metadata": {"background_result": True, "exit": 1, "timedOut": False}}
+        row = {"kind": "tool", "activityIndex": 0, "toolName": "wait", "callId": "w",
+               "arguments": {"mainCommand": "pytest"}, "result": status}
+        group = {**record([row]), "count": 1, "kinds": ["tools"], "backgroundResults": ["background_123"]}
+        detail = {**row, "arguments": {"mainCommand": "pytest", "command": "pytest -v", "workdir": "tests"},
+                  "result": {**status, "output": "test failed\n\n<shell_metadata>\nExit code: 1\n</shell_metadata>"}}
+
+        async def send(request):
+            app.sent.append(request)
+            respond(app.window, request, {"messages": [record([detail])]}, "activity-detail", "g", 0)
+        app.send = send
+        async with app.run_test(size=(100, 40)) as pilot:
+            initial = page(0, 1)
+            initial["messages"].append(group)
+            await app.query_one(HistoryViewport).replace(initial)
+            activity = app.query_one(HistoryActivity)
+            self.assertEqual(activity.toggle.step_count, 0)
+            activity.toggle.action_toggle()
+            await until(pilot, lambda: activity.built)
+            view = app.query_one(HistoryToolView)
+            self.assertTrue(view.collapsed)
+            self.assertEqual(view.title_text().plain, "wait · Finished in background • pytest · Exit code 1")
+            self.assertFalse(app.sent)
+            view.collapsed = False
+            await until(pilot, lambda: view.rendered)
+            self.assertEqual([request["type"] for request in app.sent], ["session.activity_detail"])
+            self.assertEqual(str(view.arguments_view.content), "command: pytest -v\ntimeout: 3600000 ms\nworkdir: tests")
+            self.assertEqual([str(widget.content) for widget in view.results.children], ["Exit code: 1", "test failed"])
+            self.assertIsNone(activity.toggle.wait_timer)
+            self.assertFalse(activity.toggle.waiting_processes)
+
     async def test_resumed_intermediate_times_and_ai_decisions_are_visible(self):
         app = ViewportApp()
         async with app.run_test(size=(100, 40)) as pilot:

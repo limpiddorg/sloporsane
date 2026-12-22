@@ -72,7 +72,14 @@ void SessionHistoryView::update(const std::vector<Message>& history) {
             previousGroup.reset();
             continue;
         }
-        if (message.role == MessageRole::SYSTEM && !message.turnOutcome) continue;
+        if (message.role == MessageRole::SYSTEM && !message.turnOutcome) {
+            if (message.backgroundResult) {
+                auto& group = records[ensureGroup(message, indexed, 0)];
+                group.activities.push_back({{indexed, 0}, {}});
+                group.backgroundResults.push_back(message.id);
+            }
+            continue;
+        }
         if (message.role == MessageRole::USER) {
             if (message.startsTurn()) {
                 turnGroups.clear();
@@ -215,6 +222,13 @@ nlohmann::json SessionHistoryView::fileArguments(const std::string& tool, const 
     return result;
 }
 
+BackgroundResult SessionHistoryView::backgroundSummary(const BackgroundResult& result) {
+    auto metadata = nlohmann::json::object();
+    for (const auto* key : {"background_result", "exit", "timedOut", "stopped"})
+        if (result.metadata.contains(key)) metadata[key] = result.metadata.at(key);
+    return {result.callId, result.toolName, fileArguments(result.toolName, result.arguments), std::move(metadata), result.isError};
+}
+
 nlohmann::json SessionHistoryView::fileMetadata(const nlohmann::json& metadata) {
     auto result = nlohmann::json::object();
     if (metadata.contains("filepath")) result["filepath"] = metadata.at("filepath");
@@ -318,6 +332,14 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
     const auto sourceMessage = detail && read ? read(activity.source.message) : history[activity.source.message];
     const auto& source = sourceMessage.content.at(activity.source.part);
     nlohmann::json item{{"activityIndex", index}};
+    if (sourceMessage.backgroundResult) {
+        const auto& result = *sourceMessage.backgroundResult;
+        const auto& row = detail ? result : backgroundSummary(result);
+        item.update({{"kind", "tool"}, {"callId", row.callId}, {"toolName", row.toolName}, {"arguments", row.arguments},
+            {"result", {{"isError", row.isError}, {"metadata", row.metadata}}}});
+        if (detail) item["result"]["output"] = std::get<TextContent>(source).text;
+        return item;
+    }
     if (const auto* reasoning = std::get_if<ReasoningContent>(&source)) {
         item["kind"] = "reasoning";
         if (detail) item["text"] = reasoning->text.value_or("");
@@ -423,6 +445,7 @@ nlohmann::json SessionHistoryView::record(const std::vector<Message>& history, s
     if (reasoning) result["kinds"].push_back("reasoning");
     if (refused) result["kinds"].push_back("refused");
     if (!entry.desktopImages.empty()) result["desktopImages"] = entry.desktopImages;
+    if (!entry.backgroundResults.empty()) result["backgroundResults"] = entry.backgroundResults;
     if (entry.metadata) result["metadata"] = *history[*entry.metadata].metadata;
     if (entry.durationMs) result["duration_ms"] = *entry.durationMs;
     if (entry.startedMs) result["started_ms"] = *entry.startedMs;
