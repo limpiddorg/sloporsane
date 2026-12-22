@@ -5,7 +5,7 @@
   import Select from '../ui/Select.svelte';
   import AgentIcon from './AgentIcon.svelte';
   import TimerSelect from './TimerSelect.svelte';
-  import { canGroup, groupBoth, hasTimer, levels, newTimer, outputLabel, placeCondition, ungroup } from './graph';
+  import { canGroup, conditionName, groupBoth, hasTimer, levels, newTimer, outputLabel, placeCondition, ungroup } from './graph';
   import { clock, durationLabel, remainingSeconds } from './timers';
   import { dragCondition, type DragPreview } from './triggerDrag';
   import type { Agent, Rule, TriggerGroup, TriggerProgressGroup } from './types';
@@ -40,7 +40,11 @@
   }
 
   function edgeName(node: TriggerGroup['children'][number], first: boolean): string {
-    if ('agentId' in node) return agents?.get(node.agentId)?.name || 'Unnamed';
+    if ('agentId' in node) {
+      const source = agents?.get(node.agentId);
+      const name = source?.name.trim() || 'Unnamed';
+      return node.event === 'condition' ? `${name} / ${conditionName(source, node.conditionId)}` : name;
+    }
     if ('timerId' in node) return `Timer ${durationLabel(node.durationSeconds)}`;
     return edgeName(node.children[first ? 0 : node.children.length - 1], first);
   }
@@ -67,7 +71,7 @@
 
 {#snippet branch(level: TriggerGroup | TriggerProgressGroup, depth: number, parent?: TriggerGroup)}
   {@const op = level.op.toUpperCase()}
-  <div class="level" class:bracket={parent} role="group" aria-label={`${op} group${'satisfied' in level ? level.satisfied ? ', satisfied' : ', waiting' : ''}`}>
+  <div class="level" class:bracket={parent} role="group" aria-label={`${op} group${'satisfied' in level ? level.skipped ? ', skipped' : level.satisfied ? ', satisfied' : ', waiting' : ''}`}>
     {#each level.children as child, i (child)}
       {#if i}
         <div class="gap">
@@ -87,6 +91,7 @@
         {@const source = 'timerId' in child ? undefined : 'received' in child ? child : agents?.get(child.agentId)}
         {@const human = source?.humanValidation === true}
         {@const name = 'timerId' in child ? 'Timer' : source?.name.trim() || 'Unnamed'}
+        {@const label = 'agentId' in child && child.event === 'condition' ? edgeName(child, true) : name}
         <div class="condition" class:human class:jobs={!agents} class:lifted={child === drag?.row}
           style:--offset={child === drag?.row ? `${drag.offset}px` : undefined}>
           <span class="source" title={name}>
@@ -112,18 +117,22 @@
             <button type="button" class="trash icon-control" aria-label="Remove timer: {durationLabel(child.durationSeconds)}" title="Remove timer"
               onclick={() => group = placeCondition(group, child)}><Icon name="trash" /></button>
           {:else if 'received' in child}
-            <span class="secondary">{outputLabel(child.event, human)}</span>
+            <span class="secondary outcome">{child.event === 'condition' ? child.conditionName : outputLabel(child.event, human)}</span>
             <span class="progress" class:satisfied={child.satisfied}>
-              {child.received}/{child.count} · {child.satisfied ? 'Satisfied' : 'Waiting'}
+              {child.received}/{child.count} · {child.skipped ? 'Skipped' : child.satisfied ? 'Satisfied' : 'Waiting'}
             </span>
           {:else}
-            {@const port = rules?.find(rule => rule.agentId === child.agentId)?.event}
-            <Select label="Verdict from {name}: {outputLabel(child.event, human)}"
-              options={human ? decisions : verdicts} disabled={port !== 'finished'} bind:value={child.event} />
+            {#if child.event === 'condition'}
+              <span class="secondary outcome">{conditionName(agents?.get(child.agentId), child.conditionId)}</span>
+            {:else}
+              {@const port = rules?.find(rule => rule.agentId === child.agentId)?.event}
+              <Select label="Verdict from {name}: {outputLabel(child.event, human)}"
+                options={human ? decisions : verdicts} disabled={port !== 'finished'} bind:value={child.event} />
+            {/if}
             <div class="count">
-              <button type="button" class="icon-control" aria-label="Decrease results from {name}" disabled={child.count <= 1} onclick={() => child.count--}>−</button>
-              <output aria-label="Results from {name}">{child.count}</output>
-              <button type="button" class="icon-control" aria-label="Increase results from {name}" disabled={child.count >= 2_147_483_647} onclick={() => child.count++}>+</button>
+              <button type="button" class="icon-control" aria-label="Decrease results from {label}" disabled={child.count <= 1} onclick={() => child.count--}>−</button>
+              <output aria-label="Results from {label}">{child.count}</output>
+              <button type="button" class="icon-control" aria-label="Increase results from {label}" disabled={child.count >= 2_147_483_647} onclick={() => child.count++}>+</button>
             </div>
           {/if}
         </div>
@@ -155,6 +164,7 @@
   .source span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .condition :global(.ds-select > button) { padding-inline: var(--space-3); gap: var(--space-2); }
   .condition :global(.ds-select > button:disabled) { color: var(--color-text-secondary); opacity: 1; background: transparent; }
+  .outcome { overflow-wrap: anywhere; }
   .count { justify-content: space-between; border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm); }
   .count button { font-size: var(--text-body); }
   output, .progress, .timer-progress { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

@@ -25,7 +25,34 @@ internal data class FlowRunDiscussion(
     val workInputs: List<FlowRun>,
     val outputs: List<FlowRun>,
     val results: Map<String, FlowResult>,
-)
+) {
+    fun workInputLabel(input: FlowRun): String {
+        val work = if (source.humanValidation) inputs.singleOrNull() else source
+        return input.label + work?.conditionSuffix(input.id).orEmpty()
+    }
+
+    fun triggerLabel(link: FlowRun): String {
+        val suffix = if (link.id in source.parents) source.conditionSuffix(link.id) else link.conditionSuffix(source.id)
+        return link.label + suffix + if (link.switchNode) " · ${link.statusLabel}" else ""
+    }
+}
+
+private fun FlowRun.conditionSuffix(parentId: String): String {
+    val names = conditionSources.filter { it.runId == parentId }.joinToString { it.name }
+    return if (names.isEmpty()) "" else " / $names"
+}
+
+// Show only the daemon's validated results, never a provider reply or reasoning.
+// In a fork, subsequent turns remain ordinary conversation.
+internal fun FlowRunDiscussion.visibleRows(rows: List<TimelineRow>): List<TimelineRow> {
+    if (!source.switchNode) return rows
+    var evaluating = attached
+    return rows.filter { row ->
+        val user = row is MessageRow && row.record.str("role") == "user"
+        if (user) evaluating = attached || row.key == source.anchor
+        user || !evaluating
+    }
+}
 
 internal fun MobileState.runDiscussion(rows: List<TimelineRow>): FlowRunDiscussion? {
     val runs = flowState.runs
@@ -44,7 +71,7 @@ internal fun MobileState.runDiscussion(rows: List<TimelineRow>): FlowRunDiscussi
     val workInputs = if (source.humanValidation) inputs.singleOrNull()?.parents.orEmpty().mapNotNull(byId::get) else inputs
     return FlowRunDiscussion(source, attached != null, request, inputs, workInputs,
         if (attached != null) runs.filter { source.id in it.parents } else emptyList(),
-        source.results(messages, attached != null))
+        if (source.switchNode) emptyMap() else source.results(messages, attached != null))
 }
 
 private fun FlowRun.results(messages: List<MessageRow>, attached: Boolean) = buildMap {
@@ -105,7 +132,7 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
                     Muted(label, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     for (link in links) DropdownMenuItem(
                         leadingIcon = { JobSignal(link) },
-                        text = { Text(link.label) },
+                        text = { Text(discussion.triggerLabel(link)) },
                         enabled = enabled && link.sessionId.isNotBlank(),
                         onClick = { expanded = false; onOpen(link) },
                     )
@@ -160,10 +187,32 @@ internal fun FlowWorkMessage(discussion: FlowRunDiscussion, request: String) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(request, style = MaterialTheme.typography.bodyLarge)
             for (input in discussion.workInputs) Column {
-                FlowVerdict(input.statusLabel, input.label)
-                Text(input.output, style = MaterialTheme.typography.bodyLarge)
+                FlowVerdict(input.statusLabel, discussion.workInputLabel(input))
+                FlowJobOutput(input)
+            }
+            val run = discussion.source
+            if (run.switchNode) {
+                FlowVerdict(run.statusLabel, run.agentName)
+                // Attached errors already appear in FlowRunStatus below the conversation.
+                if (run.status != "error" || !discussion.attached) FlowJobOutput(run)
             }
         }
+    }
+}
+
+@Composable
+internal fun FlowJobOutput(run: FlowRun) {
+    if (!run.switchNode || run.status == "cancelled") {
+        Text(run.output, style = MaterialTheme.typography.bodyLarge)
+        return
+    }
+    if (run.status != "success") {
+        if (run.status == "error") Failure(run.output)
+        return
+    }
+    for (result in run.results) Column(Modifier.padding(vertical = 4.dp)) {
+        Text("${result.name} · ${if (result.satisfied) "Satisfied" else "Not satisfied"}", style = MaterialTheme.typography.titleSmall)
+        Text(result.reason, style = MaterialTheme.typography.bodyLarge)
     }
 }
 

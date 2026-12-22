@@ -38,7 +38,7 @@ public:
     bool hasImages() const;
     void replaceConversation(Conversation replacement);
     std::shared_future<void> run(std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(),
-        bool flowTurn = false, core::CancellationCheck parentCancelled = {});
+        bool flowTurn = false, core::CancellationCheck parentCancelled = {}, nlohmann::json switchConditions = nullptr);
     bool isRunning() const;
     void setEventHandler(AgentEventHandler handler);
     void setContextPreparation(ContextPreparation prepare);

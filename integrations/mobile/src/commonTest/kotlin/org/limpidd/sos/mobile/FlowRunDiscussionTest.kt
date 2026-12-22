@@ -38,6 +38,76 @@ class FlowRunDiscussionTest {
     }
 
     @Test
+    fun switchShowsOnlyFrozenFactsIncludingFalseAndNeverAnAgentVerdict() {
+        val results = listOf(obj("id" to "code", "name" to "Code", "satisfied" to true, "reason" to "Two files changed."),
+            obj("id" to "docs", "name" to "Docs", "satisfied" to false, "reason" to "No document changed."))
+        val job = obj("id" to "check", "anchor" to "work", "sessionId" to "s3", "switchNode" to true,
+            "status" to "success", "results" to results)
+        val flow = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(),
+            "queues" to emptyList<Record>(), "runs" to listOf(job)).flowState()
+        val run = flow.runs.single()
+        assertEquals("Evaluated", run.statusLabel)
+        assertEquals("Cancelled", run.copy(status = "cancelled").statusLabel)
+        assertEquals(listOf(SwitchResult("code", "Code", true, "Two files changed."),
+            SwitchResult("docs", "Docs", false, "No document changed.")), run.results)
+        val attached = state.copy(flowState = flow)
+        val history = project(listOf(work, tagged("hidden", true, "Unvalidated response"))) + ActivityRow("reasoning")
+        val discussion = assertNotNull(attached.runDiscussion(history))
+        assertTrue(discussion.results.isEmpty())
+        assertEquals(listOf("work"), discussion.visibleRows(history).map { it.key })
+        val later = project(listOf(textRecord("later", "user", "More?"), textRecord("answer", "assistant", "Yes.")))
+        val fork = assertNotNull(attached.copy(session = obj("id" to "fork")).runDiscussion(history + later))
+        assertEquals(listOf(history.first()) + later, fork.visibleRows(history + later))
+        val failed = run.copy(status = "error", canResume = true)
+        assertNull(attached.copy(flowState = FlowState(runs = listOf(failed))).resumableFlowRun)
+        val running = run.copy(status = "running")
+        assertFalse(attached.copy(work = Work.RUNNING, info = obj("flow_message_queue" to true),
+            flowState = FlowState(runs = listOf(running))).canQueue)
+    }
+
+    @Test
+    fun workAndTriggerLinksShowOnlyTheFrozenPortsUsedByEachChild() {
+        val route = obj("id" to "r", "agentName" to "Route", "runNumber" to 1, "sessionId" to "s1",
+            "switchNode" to true, "status" to "success", "results" to listOf(
+                obj("id" to "x", "name" to "Tests", "satisfied" to true),
+                obj("id" to "y", "name" to "Docs", "satisfied" to true)))
+        val build = obj("id" to "b", "agentName" to "Build", "runNumber" to 2, "sessionId" to "s2",
+            "parents" to listOf("r"), "conditionSources" to listOf(obj("runId" to "r", "conditionId" to "x", "name" to "Tests")))
+        val snapshot = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(),
+            "queues" to emptyList<Record>(), "runs" to listOf(route, build)).flowState()
+        val (parent, child) = snapshot.runs
+        assertEquals(listOf(ConditionSource("r", "x", "Tests")), child.conditionSources)
+        val linked = state.copy(flowState = snapshot)
+        val upstream = assertNotNull(linked.copy(session = obj("id" to "s1")).runDiscussion(emptyList()))
+        assertEquals("Build #2 / Tests", upstream.triggerLabel(upstream.outputs.single()))
+        val downstream = assertNotNull(linked.copy(session = obj("id" to "s2")).runDiscussion(emptyList()))
+        assertEquals("Route #1 / Tests · Evaluated", downstream.triggerLabel(downstream.inputs.single()))
+        assertEquals("Route #1 / Tests", downstream.workInputLabel(downstream.workInputs.single()))
+
+        val both = child.copy(conditionSources = child.conditionSources + ConditionSource("r", "y", "Docs") +
+            ConditionSource("other", "y", "Unrelated"))
+        val validation = handoff.copy(humanValidation = true, parents = listOf(child.id))
+        val approval = assertNotNull(state.copy(flowState = FlowState(runs = listOf(parent, both, validation))).runDiscussion(emptyList()))
+        assertEquals("Route #1 / Tests, Docs", approval.workInputLabel(approval.workInputs.single()))
+        assertEquals("Build #2", approval.triggerLabel(approval.inputs.single()))
+    }
+
+    @Test
+    fun switchProgressUsesHistoricalNameAndSkippedRatherThanWaiting() {
+        val leaf = obj("agentId" to "route", "event" to "condition", "conditionId" to "code", "count" to 2)
+        val progress = Record(leaf + obj("name" to "Route", "conditionName" to "Code", "skipped" to true))
+        val group = obj("op" to "or", "skipped" to true, "children" to listOf(progress)).triggerGroup()
+        assertTrue(group.skipped)
+        val condition = group.children.single() as TriggerCondition
+        assertEquals("Code", condition.conditionName)
+        assertTrue(condition.skipped)
+        assertEquals(leaf, condition.payload())
+        assertFailsWith<IllegalArgumentException> {
+            obj("op" to "or", "children" to listOf(Record(leaf - "conditionId"))).triggerGroup()
+        }
+    }
+
+    @Test
     fun validationUsesItsOwnAttachmentAndKeepsTheOriginalVerdictDistinctFromTheDecision() {
         val validation = handoff.copy(humanValidation = true, sourceName = "Implement", parents = listOf(review.id),
             awaitingDecision = true, status = "waiting", output = "", agentName = "Human validation")

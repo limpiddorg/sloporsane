@@ -23,10 +23,11 @@
   import { renderMarkdown, textContent, workspacePath } from './markdown';
   import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
   import type { Mode } from './protocol';
-  import { runNumberLabel, runStatusLabel, type FlowRun } from './flows/types';
+  import { conditionSuffix, runNumberLabel, runStatusLabel, type FlowRun } from './flows/types';
+  import JobOutput from './flows/JobOutput.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
     compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings, flowWork, onresume }: {
-    flowWork?: { run: FlowRun; inputs: FlowRun[]; request: string };
+    flowWork?: { run: FlowRun; inputs: FlowRun[]; sources?: FlowRun['conditionSources']; request: string };
     onresume?: () => void;
     child?: boolean;
     onread?: (turn: string, id: string) => void;
@@ -163,6 +164,8 @@
       if (record.role === 'user' && !record.id.startsWith('steer_')) { previewTurn++; shared = new Set<string>(); }
       // Only an attached run can continue past its anchor. Later fork turns are ordinary chat.
       if (flowWork && (runSession || turnId === flowWork.run.anchor)) {
+        // Only the daemon's validated results belong in the Switch history.
+        if (flowWork.run.switchNode && record.role !== 'user') return [];
         if (record.role === 'user') reply = undefined;
         if (record.role === 'assistant' && message && !record.compaction && !record.recap) {
           reply = record;
@@ -259,8 +262,8 @@
                 <p class="plain-message">{flowWork.run.humanValidation ? textContent(record) : flowWork.request}</p>
                 {#each flowWork.inputs as input (input.id)}
                   <div class="flow-input">
-                    <strong>{input.agentName} {runNumberLabel(input)}</strong> · <span class:failure={input.status === 'failure'}>{runStatusLabel(input)}</span>
-                    <p class="plain-message">{input.output}</p>
+                    <strong>{input.agentName} {runNumberLabel(input)}{conditionSuffix(flowWork.sources, input.id)}</strong> · <span class:failure={input.status === 'failure'}>{runStatusLabel(input)}</span>
+                    <JobOutput run={input} />
                   </div>
                 {/each}
               {:else if verdict}
@@ -289,6 +292,15 @@
               </ul>
             {/if}
           </article>
+          {#if work && flowWork?.run.switchNode}
+            <article class="conversation-message">
+              <strong>{flowWork.run.agentName} · {runStatusLabel(flowWork.run)}</strong>
+              {#if flowWork.run.status === 'success'}<JobOutput run={flowWork.run} />
+              {:else if flowWork.run.status === 'cancelled' || (!runSession && flowWork.run.status === 'error')}
+                <p class="plain-message">{flowWork.run.output}</p>
+              {/if}
+            </article>
+          {/if}
         {/if}
         {#if row.activity}
           {#if onresume && record === discussion.lastActivity}

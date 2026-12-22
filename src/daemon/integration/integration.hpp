@@ -311,8 +311,9 @@ private:
     void dispatchJobs(std::vector<FlowLaunch> jobs);
     void recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict, const std::string& output);
     asio::awaitable<void> launchFlowTurn();
-    void finishFlowTurn(std::string error);
+    void finishFlowTurn(std::string error, bool cancelled = false);
     std::string flowRunId, flowWorkspace, flowRequest, flowPrompt;
+    nlohmann::json switchConditions;
     FlowSelectionSource flowSelectionSource{};
     std::optional<FlowResult> flowResult;
     asio::awaitable<nlohmann::json> explainChanges(const IntegrationRequest& request);

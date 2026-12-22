@@ -1571,6 +1571,93 @@ class MobileUiTest {
     }
 
     @Test
+    fun switchEditorHasOnlyModelAndConditionsAndSupportsFourPortsOnANarrowScreen() {
+        val input = FlowAgent(id = "start", name = "Input", input = true)
+        val agent = FlowAgent(id = "build", name = "Build", instructions = "Build it.", selection = ModelSelection("openai", "build"))
+        val rows = listOf("Code", "Docs", "Tests", "Other").map { SwitchCondition(it, it, "Includes $it.") }
+        val node = FlowAgent(id = "route", name = "Route", switchNode = true, conditions = rows, mode = "sane", policy = "any",
+            rules = listOf(FlowRule(input.id, "input")), selection = ModelSelection("openai", "router"),
+            criterion = "", onSuccess = "", onFailure = "")
+        val flow = Flow("f", "Delivery", listOf(listOf(input, node, agent)), graph = true)
+        var saved: Flow? = null
+        compose.runOnIdle {
+            val controller = ViewModelProvider(compose.activity)[MobileViewModel::class.java].controller
+            compose.activity.setContent {
+                SosTheme {
+                    Box(Modifier.requiredWidth(320.dp)) {
+                        FlowEditor(flow, emptyList(), false, true, null, { saved = it }, {}, flowTriggers = true,
+                            flowTimers = true, modelController = controller, flowSwitch = true)
+                    }
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Success from Route").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Failure from Route").assertDoesNotExist()
+        fun toggle(name: String) {
+            val port = compose.onNodeWithContentDescription("$name from Route").performScrollTo().assertIsDisplayed()
+            assertTrue(port.getUnclippedBoundsInRoot().width >= 48.dp)
+            port.performClick().assertIsSelected()
+            compose.onNodeWithContentDescription("Input to Build").performScrollTo().performClick()
+        }
+        rows.forEach { toggle(it.name) }
+        toggle("Docs")
+        flowNode("Route").performScrollTo().performClick()
+        for (setting in listOf("Mode", "Model & reasoning", "Instructions", "What counts as success?", "Notify me", "When to trigger")) {
+            compose.onNodeWithText(setting).assertDoesNotExist()
+        }
+        compose.onNodeWithContentDescription("Choose icon and color").assertDoesNotExist()
+        compose.onNodeWithText("Model").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("router").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Conditions").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("4/4").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Increase conditions").assertIsNotEnabled()
+        compose.onAllNodesWithText("Satisfied when").assertCountEquals(4)
+        compose.onNodeWithContentDescription("Remove condition 3").performScrollTo().performClick()
+        compose.onNodeWithText("3/4").performScrollTo().assertIsDisplayed()
+        compose.onNode(hasSetTextAction() and hasText("Other")).performScrollTo().performTextReplacement("Misc")
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithContentDescription("Misc from Route").assertExists()
+        compose.onNodeWithText("Save flow").performClick()
+        compose.runOnIdle {
+            val destination = requireNotNull(saved).stages.single().last()
+            assertEquals(listOf("Code", "Other"), destination.rules.map { it.conditionId })
+        }
+    }
+
+    @Test
+    fun switchHistoryShowsFactsWithoutAssistantOrSuccessFlag() {
+        val run = FlowRun(id = "check", agentName = "Route", sessionId = "s", anchor = "work", status = "success", switchNode = true,
+            results = listOf(SwitchResult("a", "Code", true, "Two files changed."), SwitchResult("b", "Docs", false, "No document changed.")))
+        fun row(id: String, role: String, text: String) = obj("id" to id, "role" to role,
+            "content" to listOf(obj("type" to "text", "text" to text)))
+        showDiscussion(MobileState(Endpoints(), connected = true, session = obj("id" to "s"), agentFlows = true,
+            flowState = FlowState(runs = listOf(run)), records = listOf(row("work", "user", "Review this."),
+                row("reply", "assistant", "Provider response"))))
+        compose.onNodeWithText("Evaluated").assertIsDisplayed()
+        compose.onNodeWithText("Code · Satisfied").assertIsDisplayed()
+        compose.onNodeWithText("Docs · Not satisfied").assertIsDisplayed()
+        compose.onNodeWithText("No document changed.").assertIsDisplayed()
+        compose.onNodeWithText("Provider response").assertDoesNotExist()
+        compose.onNodeWithText("Success").assertDoesNotExist()
+        compose.onNode(withStatus("Success")).assertDoesNotExist()
+    }
+
+    @Test
+    fun interruptedSwitchShowsOnlyTheDaemonMessage() {
+        for ((status, message) in listOf("cancelled" to "Switch evaluation cancelled.", "error" to "Invalid or incomplete Switch evaluation.")) {
+            val run = FlowRun(id = "check", agentName = "Route", sessionId = "s", anchor = "work", status = status,
+                switchNode = true, output = message)
+            fun row(id: String, role: String, text: String) = obj("id" to id, "role" to role,
+                "content" to listOf(obj("type" to "text", "text" to text)))
+            showDiscussion(MobileState(Endpoints(), connected = true, session = obj("id" to "s"), agentFlows = true,
+                flowState = FlowState(runs = listOf(run)), records = listOf(row("work", "user", "Review this."),
+                    row("reply", "assistant", "Provider response"))))
+            compose.onNodeWithText(message).assertIsDisplayed()
+            compose.onNodeWithText("Provider response").assertDoesNotExist()
+        }
+    }
+
+    @Test
     fun validationEditorShowsItsSourceAndOnlyArrivalNotification() {
         val source = FlowAgent(id = "a", name = "Implement")
         val input = FlowAgent(id = "i", name = "Input", input = true)

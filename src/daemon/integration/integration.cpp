@@ -137,6 +137,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["flow_timers"] = true;
     result["flow_message_queue"] = true;
     result["flow_human_validation"] = true;
+    result["flow_switch"] = true;
     result["flow_push"] = true;
     result["session_tags"] = true;
     result["session_pins"] = true;
@@ -415,6 +416,13 @@ void Integration::subscribe() {
 asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& request) {
     using nlohmann::json;
     if (request.type == "flow.invalid") throw std::invalid_argument("Invalid human validation request");
+    if (session && session->getInfo().flowSwitch &&
+            (request.type == "message.send" || request.type == "message.queue" || request.type == "session.undo" ||
+             request.type == "session.redo" || request.type == "session.compact" || request.type == "session.recap" ||
+             request.type == "btw.send" || request.type == "implementation.open" || request.type == "permission.manual" ||
+             request.type == "model.select" || request.type == "reasoning.next" || request.type == "reasoning.set" ||
+             request.type == "workspace.switch" || request.type == "worktree.switch" || request.type == "worktree.create"))
+        throw std::logic_error("Switch jobs are read-only. Fork to chat to start a separate conversation.");
     if (session && ((request.type == "message.send" && !request.validationChat) || request.type == "message.queue" ||
             request.type == "session.undo" || request.type == "session.redo" || request.type == "implementation.open") &&
             session->isValidation())
@@ -1168,6 +1176,8 @@ asio::awaitable<nlohmann::json> Integration::forkSession(const IntegrationReques
         co_return co_await attachSession(attach);
     }
     auto lease = registry.claimAttachment(id, {}, peer ? peer->kind : "unknown");
+    // A viewer forking a completed Switch must not inherit its temporary directory grants.
+    if (session->getInfo().flowSwitch) permissionOwner.reset();
     detachSession();
     session = std::move(fork);
     attachment = std::move(lease);
@@ -1592,7 +1602,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     try {
         turn = session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
             request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING,
-            flowRunId.empty() ? registry.recoveryEpoch() : std::string{}, deadline, std::exchange(flowPrompt, {}));
+            flowRunId.empty() ? registry.recoveryEpoch() : std::string{}, deadline, std::exchange(flowPrompt, {}),
+            std::exchange(switchConditions, nullptr));
     } catch (const std::exception& error) {
         if (resumingFlow) finishFlowTurn(error.what());
         throw;
@@ -1798,11 +1809,13 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         reply = {{"type", eventName(event.type)}, {"sessionId", session->getInfo().id},
             {"messages", event.messages}, {"error", event.error}};
         if (!flowRunId.empty() && event.flowResult) {
-            // The journal retains the provider envelope for replay. Chat gets just the output.
+            // Ordinary verdicts keep their provider envelope in the journal. Switch messages are already projected.
             flowResult = event.flowResult;
-            auto& content = reply.at("messages").at(0).at("content").get_ref<nlohmann::json::array_t&>();
-            std::erase_if(content, [](const auto& part) { return part.at("type") == "text"; });
-            content.push_back({{"type", "text"}, {"text", flowResult->output}});
+            if (flowResult->switchResults.is_null()) {
+                auto& content = reply.at("messages").at(0).at("content").get_ref<nlohmann::json::array_t&>();
+                std::erase_if(content, [](const auto& part) { return part.at("type") == "text"; });
+                content.push_back({{"type", "text"}, {"text", flowResult->output}});
+            }
         }
         if (outcome) reply["messages"].push_back(*outcome);
         for (auto& message : reply["messages"]) {
@@ -1839,7 +1852,8 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         co_await session->finishExecution();
         if (!flowRunId.empty()) {
             turnRequestId.clear(); // A late queue must never start a normal chat after a flow verdict.
-            finishFlowTurn(turnCompleted && !closing ? "" : "Agent execution interrupted");
+            const auto failure = session->getInfo().flowSwitch && !event.error.empty() ? event.error : "Agent execution interrupted";
+            finishFlowTurn(turnCompleted && !closing ? "" : failure, event.type == AgentEventType::EXECUTION_CANCELLED);
         }
         if (retracting) co_return nullptr;
         if (turnCompleted && !closing)

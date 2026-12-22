@@ -87,7 +87,8 @@ public:
         std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(), std::vector<Image> images = {},
         std::vector<LoadedSkill> loadedSkills = {}, bool saneRequest = false, bool implementationRequest = false,
         ImplementationPhase phase = ImplementationPhase::PLANNING, const std::string& recoveryEpoch = {},
-        std::chrono::steady_clock::time_point graceUntil = {}, std::string flowPrompt = {});
+        std::chrono::steady_clock::time_point graceUntil = {}, std::string flowPrompt = {},
+        nlohmann::json switchConditions = nullptr);
     void setPendingInput(const std::string& text = {}, const std::vector<Image>& images = {},
         const std::vector<LoadedSkill>& skills = {});
     void acknowledgeInput();
@@ -122,7 +123,7 @@ public:
 private:
     std::string configureTurnTools(ExecutionMode mode, ImplementationPhase phase);
     void runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId,
-        std::chrono::steady_clock::time_point graceUntil = {}, bool flowTurn = false);
+        std::chrono::steady_clock::time_point graceUntil = {}, bool flowTurn = false, nlohmann::json switchConditions = nullptr);
     // The worker claims a revision exactly once. Until its event reaches the
     // session mailbox, neither recall nor replacement may succeed.
     struct DiscussionInput {

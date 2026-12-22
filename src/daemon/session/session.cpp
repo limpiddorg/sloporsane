@@ -99,6 +99,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     json["configuration_workspace"] = info.configurationWorkspace.string();
     if (info.unseenCompletion) json["unseenCompletion"] = true;
     if (info.ephemeral) json["ephemeral"] = true;
+    if (info.flowSwitch) json["flowSwitch"] = true;
     json["auto_plan_pace"] = info.autoPlanPace;
     json["auto_plan_error"] = info.autoPlanError;
     json["tags"] = info.tags;
@@ -128,6 +129,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     info.lastOpenedAt = json.value("lastOpenedAt", std::uint64_t{0});
     info.unseenCompletion = json.value("unseenCompletion", false);
     info.ephemeral = json.value("ephemeral", false);
+    info.flowSwitch = json.value("flowSwitch", false);
     for (const auto& opening : info.terminalOpenings)
         info.lastOpenedAt = std::max(info.lastOpenedAt, opening.lastOpenedAt);
     json.at("discussion_id").get_to(info.discussionId);
@@ -802,7 +804,10 @@ void Session::continueTurn() {
 
 Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mode, std::chrono::steady_clock::time_point startedAt,
     std::vector<Image> images, std::vector<LoadedSkill> loadedSkills, bool saneRequest, bool implementationRequest,
-    ImplementationPhase phase, const std::string& recoveryEpoch, std::chrono::steady_clock::time_point graceUntil, std::string flowPrompt) {
+    ImplementationPhase phase, const std::string& recoveryEpoch, std::chrono::steady_clock::time_point graceUntil,
+    std::string flowPrompt, nlohmann::json switchConditions) {
+    if (state.info.flowSwitch && (switchConditions.is_null() || flowPrompt.empty() || mode != ExecutionMode::SANE))
+        throw std::logic_error("Switch jobs only accept their initial read-only evaluation");
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
     if (!state.info.activeImplementationId.empty()) throw std::logic_error("Freeze the implementation branch before continuing Discussion");
     if (!state.info.discussionId.empty() && (mode != ExecutionMode::SANE || saneRequest))
@@ -892,7 +897,7 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
     try {
         state.discussionAgent->append(message);
         appendSkillCalls(message.id, loadedSkills);
-        runAgent(startedAt, message.id, graceUntil, flowTurn);
+        runAgent(startedAt, message.id, graceUntil, flowTurn, std::move(switchConditions));
     } catch (...) {
         cancel();
         throw;
@@ -920,8 +925,8 @@ std::vector<Message> Session::subsessionHistory(const std::string& turn, const s
 }
 
 void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId,
-        std::chrono::steady_clock::time_point graceUntil, bool flowTurn) {
-    if (state.info.discussionId.empty()) {
+        std::chrono::steady_clock::time_point graceUntil, bool flowTurn, nlohmann::json switchConditions) {
+    if (state.info.discussionId.empty() && !state.info.flowSwitch) {
         input = std::make_shared<DiscussionInput>();
         state.discussionAgent->setDiscussionInput([slot = input] {
             std::lock_guard lock(slot->mutex);
@@ -950,7 +955,7 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
             send(std::move(event));
         });
     }
-    if (factory && permissionHandler && state.info.discussionId.empty() && !userId.empty()) {
+    if (factory && permissionHandler && state.info.discussionId.empty() && !state.info.flowSwitch && !userId.empty()) {
         const auto& history = journal->summaries();
         const bool principal = !flowTurn && (history.empty() || history.front().id != "flow_system_" + state.info.id);
         subsessions = subsessionDepth ? std::make_shared<TurnSubsessions>(directory, state.info, userId, factory,
@@ -958,9 +963,9 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
         state.discussionAgent->setSubsessions(subsessions);
     }
     executionReasoning = state.info.reasoning;
-    prepareAutomaticCompaction();
+    if (!state.info.flowSwitch) prepareAutomaticCompaction();
     executionStartedAt = startedAt;
-    execution = state.discussionAgent->run(startedAt, flowTurn);
+    execution = state.discussionAgent->run(startedAt, flowTurn, {}, std::move(switchConditions));
     executing = true;
 }
 

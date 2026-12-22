@@ -24,6 +24,7 @@ struct FlowLaunch {
     FlowSelectionSource selectionSource;
     // Bind a continuation journal instead of launching an agent for this job.
     std::optional<std::string> validationSource;
+    nlohmann::json switchConditions;
 };
 
 // One owner on the daemon's io_context thread. The caller supplies the authorized workspace.
@@ -61,7 +62,10 @@ public:
     void setAnchor(const std::string& runId, const std::string& userId);
     // nullopt denotes an execution error, not a negative verdict from the agent.
     // Returns whether the committed result has an unread notification.
-    bool finish(const std::string& runId, std::optional<bool> success, const std::string& output);
+    bool finish(const std::string& runId, std::optional<bool> success, const std::string& output,
+        const std::string& resultWorkspace = {});
+    void finishSwitch(const std::string& runId, const nlohmann::json& results);
+    void cancelSwitch(const std::string& runId);
 
 private:
     friend class OneOffFlow;

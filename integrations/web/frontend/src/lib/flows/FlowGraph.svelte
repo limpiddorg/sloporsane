@@ -2,7 +2,7 @@
   import Icon from '../ui/Icon.svelte';
   import AgentIcon from './AgentIcon.svelte';
   import FlowSignals from './FlowSignals.svelte';
-  import { canConnect, connects, discussionAgents, layout, outputLabel, outputs, withInput, type Port } from './graph';
+  import { canConnect, conditionName, connects, discussionAgents, layout, outputLabel, withInput, type Port } from './graph';
   import { isUnreadResult, statusLabel, type DiscussionFlow, type Flow, type FlowRun } from './types';
 
   let { flow, selected, onSelect, onInput, onConnect, runs = [], pendingCounts }: {
@@ -55,7 +55,7 @@
     <svg aria-hidden="true"><g transform={graph.vertical ? 'matrix(0 1 1 0 0 0)' : undefined}>
       {#each graph.lines as line}<path d={line.d} class={line.event} />{/each}
     </g></svg>
-    {#each graph.nodes as { agent, left, top, used } (agent.id)}
+    {#each graph.nodes as { agent, left, top, used, ports, w, h } (agent.id)}
       {@const node = jobs?.get(agent.id)}
       {@const tally = agent.input ? undefined : activity.get(agent.id)}
       {@const running = tally?.running ?? 0}
@@ -66,19 +66,19 @@
       {@const failure = tally?.failure}
       {@const name = agent.name.trim() || 'Unnamed'}
       {@const available = active && canConnect(agent, active)}
-      {@const linked = active && agent.rules.some(rule => rule.agentId === active.source.id && connects(rule, active.event))}
+      {@const linked = active && agent.rules.some(rule => rule.agentId === active.source.id && connects(rule, active))}
       {@const dependencies = node?.dependsOn.map(id => jobs?.get(id)?.name).join(', ')}
       {@const title = node ? [node.job ? `Read ${name}` : name, statusLabel(node.status),
         dependencies && `Depends on ${dependencies}`, node.preview].filter(Boolean).join(' · ') :
         onConnect || agent.input ? [name, decisionLabel].filter(Boolean).join(' · ') :
         [`Show ${name} jobs`, agent.humanValidation ? decisionLabel : `${running} running`, count && `${count} pending`,
           success && `Unread success: ${success}`, failure && `Unread failure: ${failure}`].filter(Boolean).join(' · ')}
-      <div class="card" style:left="{left}px" style:top="{top}px" style:width="{graph.cardWidth}px" style:height="{graph.cardHeight}px">
+      <div class="card" class:diamond={agent.switchNode} style:left="{left}px" style:top="{top}px" style:width="{w}px" style:height="{h}px">
         <button type="button" class="node" title={agent.input && onInput ? 'Show tasks' : title} aria-label={title}
           disabled={node ? !node.job : !!active && !available} aria-pressed={selection === agent.id}
           onclick={() => agent.input && onInput ? onInput(agent.id) : select(agent.id)}>
           <span class="heading">
-            <span class="identity"><AgentIcon icon={agent.icon} color={agent.color} /><span class="name">{name}</span></span>
+            <span class="identity">{#if !agent.switchNode}<AgentIcon icon={agent.icon} color={agent.color} />{/if}<span class="name">{name}</span></span>
             {#if node || running || awaiting || tally?.unread || count}
               <span class="signals">
                 <FlowSignals {node} running={running > 0} pending={awaiting > 0} unread={tally?.unread} />
@@ -94,25 +94,28 @@
         </button>
         {#snippet input()}
           <span class="dot"><Icon name={linked ? 'close' : graph.vertical ? 'chevronDown' : 'chevronRight'} size="xs" /></span>
-          {#if !graph.vertical && !node}{linked ? 'Remove' : 'Input'}{/if}
+          {#if !graph.vertical && !agent.switchNode && !node}{linked ? 'Remove' : 'Input'}{/if}
         {/snippet}
         {#if available}
           <button type="button" class="inlet port" aria-label="Input of {name}" title={linked ? `Disconnect from ${name}` : `Connect to ${name}`}
             onclick={() => select(agent.id)}>{@render input()}</button>
         {:else if !agent.input && (!node || node.dependsOn.length)}<span class="inlet port" aria-hidden="true">{@render input()}</span>{/if}
-        {#each node ? used : outputs(agent) as event}
-          {@const pressed = active?.source === agent && active.event === event}
-          {@const label = outputLabel(event, agent.humanValidation)}
-          {@const glyph = event === 'input' ? (graph.vertical ? 'chevronDown' : 'chevronRight') : event === 'success' ? 'check' : 'close'}
+        {#each ports as port, index}
+          {@const { event, conditionId } = port}
+          {@const pressed = active?.source === agent && active.event === event && active.conditionId === conditionId}
+          {@const label = event === 'condition' ? conditionName(agent, conditionId) : outputLabel(event, agent.humanValidation)}
+          {@const filled = used.has(conditionId ?? event) || pressed}
+          {@const glyph = event === 'input' || event === 'condition' ? (graph.vertical ? 'chevronDown' : 'chevronRight') : event === 'success' ? 'check' : 'close'}
+          {@const position = `${100 * (index + .5) / ports.length}%`}
           {#snippet output()}
-            {#if !node}{label}{/if}<span class="dot" class:filled={used.has(event) || pressed}>
-              <Icon name={onConnect && !used.has(event) && !pressed ? 'plus' : glyph} size="xs" />
+            {#if !node}<span class="label">{label}</span>{/if}<span class="dot" class:filled>
+              <Icon name={onConnect && !filled ? 'plus' : glyph} size="xs" />
             </span>
           {/snippet}
           {#if onConnect}
-            <button type="button" class="port output {event}" aria-label="{label} from {name}" aria-pressed={pressed}
-              onclick={() => pending = pressed ? undefined : { source: agent, event }}>{@render output()}</button>
-          {:else}<span class="port output {event}" aria-hidden="true">{@render output()}</span>{/if}
+            <button type="button" class="port output {event}" aria-label="{label} from {name}" title={label} aria-pressed={pressed}
+              style:--position={position} style:--count={ports.length} onclick={() => pending = pressed ? undefined : port}>{@render output()}</button>
+          {:else if !node || filled}<span class="port output {event}" style:--position={position} style:--count={ports.length} title={label} aria-hidden="true">{@render output()}</span>{/if}
         {/each}
       </div>
     {/each}
@@ -164,6 +167,23 @@
   .vertical .success { left: 0; }
   .vertical .failure { left: 50%; }
   .vertical .output.input { left: 25%; }
+  .diamond .node { position: relative; width: 166px; height: 128px; display: block; top: 50%; transform: translateY(-50%);
+    border: 0; background: var(--border-strong); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+  .diamond .node::before { content: ''; position: absolute; inset: 2px; clip-path: inherit; background: var(--color-surface); }
+  .diamond .node:hover, .diamond .node[aria-pressed=true], .diamond .node:focus-visible { background: var(--border-focus); }
+  .diamond .node:hover::before { background: var(--color-hover); }
+  .diamond .node[aria-pressed=true]::before { background: var(--color-selected); }
+  .diamond .heading { inset: 50% 18% auto; transform: translateY(-50%); border: none; font-size: var(--text-control); }
+  .diamond .identity { justify-content: center; }
+  .diamond .inlet { top: calc(50% - 22px); }
+  .output.condition { top: calc(var(--position) - 22px); width: 134px; justify-content: flex-end; gap: var(--space-2); --accent: var(--color-text-secondary); }
+  .condition .dot { flex: none; }
+  .condition .label { display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    overflow-wrap: anywhere; font-size: var(--text-description); line-height: 1.25; }
+  .vertical .diamond .node { margin-inline: auto; top: 0; transform: none; height: 108px; }
+  .vertical .diamond .inlet { top: -22px; }
+  .vertical .output.condition { top: auto; width: calc(100% / var(--count)); left: var(--position); transform: translateX(-50%); height: 90px; padding-inline: 2px; text-align: center; }
+  .vertical .condition .label { line-clamp: 3; -webkit-line-clamp: 3; }
   @media (prefers-reduced-motion: no-preference) {
     .card { transition: top .22s ease, left .22s ease; }
     svg path { transition: d .22s ease; }

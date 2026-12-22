@@ -10,11 +10,21 @@ import kotlinx.serialization.json.put
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
+internal data class SwitchCondition(val id: String, val name: String = "", val criterion: String = "") {
+    fun payload() = obj("id" to id, "name" to name, "criterion" to criterion)
+}
+
+internal data class SwitchResult(val id: String, val name: String, val satisfied: Boolean, val reason: String)
+internal data class ConditionSource(val runId: String, val conditionId: String, val name: String)
+
+internal fun Record.withCondition(id: String) = if (id.isEmpty()) this else Record(this + obj("conditionId" to id))
+
 internal data class FlowRule(
     val agentId: String = "", val event: String = "success", val count: Int = 1,
-    val match: String = "", val required: Boolean = false,
+    val match: String = "", val required: Boolean = false, val conditionId: String = "",
 ) {
     fun payload() = obj("agentId" to agentId, "event" to event, "count" to count, "match" to match, "required" to required)
+        .withCondition(conditionId)
 }
 
 internal data class ModelSelection(
@@ -41,8 +51,13 @@ internal data class FlowAgent(
     val trigger: TriggerGroup? = null,
     val selection: ModelSelection? = null,
     val humanValidation: Boolean = false, val notifyArrival: Boolean = false,
+    val switchNode: Boolean = false, val conditions: List<SwitchCondition> = emptyList(),
 ) {
-    val outputs get() = if (input) listOf("input") else listOf("success", "failure")
+    val outputs get() = when {
+        input -> listOf(FlowOutput(id, "input"))
+        switchNode -> conditions.map { FlowOutput(id, "condition", it.id) }
+        else -> listOf(FlowOutput(id, "success"), FlowOutput(id, "failure"))
+    }
     val verdictRules get() = rules.filterNot { it.event == "input" }
     fun payload() = obj("id" to id, "name" to name, "icon" to icon, "color" to color, "input" to input, "mode" to mode, "instructions" to instructions,
         "criterion" to criterion, "onSuccess" to onSuccess, "onFailure" to onFailure, "notify" to notify,
@@ -54,7 +69,10 @@ internal data class FlowAgent(
                     put("humanValidation", true)
                     put("notifyArrival", notifyArrival)
                 } else {
-                    trigger?.let { put("trigger", it.payload()) }
+                    if (switchNode) {
+                        put("switchNode", true)
+                        put("conditions", JsonArray(conditions.map { it.payload() }))
+                    } else trigger?.let { put("trigger", it.payload()) }
                     if (!input) selection?.let { put("selection", it.payload()) }
                 }
             }
@@ -64,9 +82,13 @@ internal data class FlowAgent(
 internal data class Flow(
     val id: String = "", val name: String = "", val stages: List<List<FlowAgent>> = emptyList(),
     val graph: Boolean = false, val version: Long? = null,
+    // Keep the capability on the draft even if the last Switch is removed.
+    val switchSupport: Boolean = stages.any { stage -> stage.any { it.switchNode } },
 ) {
     fun payload() = obj("id" to id, "name" to name, "graph" to graph,
-        "stages" to stages.map { stage -> stage.map { it.payload() } })
+        "stages" to stages.map { stage -> stage.map { it.payload() } }).let {
+            if (switchSupport) Record(it + obj("switchSupport" to true)) else it
+        }
 }
 
 internal data class FlowRun(
@@ -77,11 +99,15 @@ internal data class FlowRun(
     val runNumber: Long? = null, val flowVersion: Long? = null,
     val manual: Boolean = false,
     val humanValidation: Boolean = false, val sourceName: String = "", val awaitingDecision: Boolean = false,
+    val switchNode: Boolean = false, val results: List<SwitchResult> = emptyList(),
+    val conditionSources: List<ConditionSource> = emptyList(),
 ) {
     val numberLabel get() = "#${runNumber ?: taskId}" + flowVersion?.let { " · Flow v$it" }.orEmpty() +
         if (manual) " · Manual" else ""
     val label get() = "$agentName $numberLabel"
     val statusLabel get() = when {
+        switchNode && status == "success" -> "Evaluated"
+        switchNode -> status.replaceFirstChar { it.uppercase() }
         !humanValidation -> status
         awaitingDecision -> "Awaiting decision"
         else -> verdictLabels(humanValidation)[status] ?: status.replaceFirstChar { it.uppercase() }
@@ -114,13 +140,16 @@ private fun Record.flowAgent() = FlowAgent(
     str("mode").also { require(it == "slop" || it == "sane") { "Invalid flow agent mode." } },
     str("instructions"), str("criterion"), str("onSuccess"), str("onFailure"),
     flag("notify"), flag("notifySuccess"), flag("notifyFailure"), str("policy"), int("minimum") ?: 1,
-    items("rules").map { FlowRule(it.str("agentId"), it.str("event"), it.int("count") ?: 1, it.str("match"), it.flag("required")) },
+    items("rules").map { FlowRule(it.str("agentId"), it.str("event"), it.int("count") ?: 1, it.str("match"), it.flag("required"),
+        it.str("conditionId")) },
     input = flag("input"),
     trigger = get("trigger")?.jsonObject?.triggerGroup(),
     selection = get("selection")?.jsonObject?.let {
         ModelSelection(it.str("provider"), it.str("model"), it.long("contextLimit"), it.str("reasoning").ifBlank { null })
     },
     humanValidation = this["humanValidation"] == JsonPrimitive(true), notifyArrival = flag("notifyArrival"),
+    switchNode = this["switchNode"] == JsonPrimitive(true),
+    conditions = items("conditions").map { SwitchCondition(it.str("id"), it.str("name"), it.str("criterion")) },
 )
 
 private fun Record.flowVersion(key: String) =
@@ -138,7 +167,14 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
             it.str("sessionId"), it.str("anchor"), it.words("parents"), it.str("status"), it.str("output"), it.flag("unread"),
             it["canResume"] == JsonPrimitive(true), it.flag("canDelete"), it.long("runNumber")?.takeIf { number -> number > 0 },
             it.flowVersion("flowVersion"), it.flag("manual"), it["humanValidation"] == JsonPrimitive(true),
-            it.str("sourceName"), it["awaitingDecision"] == JsonPrimitive(true)) },
+            it.str("sourceName"), it["awaitingDecision"] == JsonPrimitive(true), it["switchNode"] == JsonPrimitive(true),
+            it.items("results").map { result ->
+                val satisfied = result["satisfied"]
+                require(satisfied == JsonPrimitive(true) || satisfied == JsonPrimitive(false)) { "Invalid Switch result." }
+                SwitchResult(result.str("id"), result.str("name"), result.flag("satisfied"), result.str("reason"))
+            }, it.items("conditionSources").map { source ->
+                ConditionSource(source.str("runId"), source.str("conditionId"), source.str("name"))
+            }) },
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
         batches = if ("batches" !in this) emptyList() else rows("batches").map {
             FlowBatch(it.str("flowId"), it.str("agentId"), it.str("agentName"), requireNotNull(it.long("version")),

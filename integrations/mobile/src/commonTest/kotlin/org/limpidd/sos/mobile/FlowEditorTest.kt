@@ -223,8 +223,8 @@ class FlowEditorTest {
         val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Test"), agent("Review")))))
         val input = draft.flow.stages.single().first()
         val output = FlowOutput(input.id, "input")
-        assertEquals(listOf("input"), input.outputs)
-        assertEquals(listOf("success", "failure"), draft.flow.stages.single().last().outputs)
+        assertEquals(listOf(output), input.outputs)
+        assertEquals(listOf("success", "failure"), draft.flow.stages.single().last().outputs.map { it.event })
         val graph = FlowGraphLayout(draft.flow.stages.single())
         assertEquals(setOf(output), graph.outputs)
         assertEquals(listOf(FlowLink(output, "Test"), FlowLink(output, "Review")), graph.links)
@@ -279,6 +279,94 @@ class FlowEditorTest {
         assertEquals(existing + input + tests, assertNotNull(reopened.prepareSave()).stages.single())
         reopened.toggle(output, "Build")
         assertEquals(listOf(FlowRule("start", "input"), FlowRule(input.id, "input")), reopened.agent.rules)
+    }
+
+    @Test
+    fun switchRequiresOneToFourNamedCriteriaAndTheUsualModelSelection() {
+        val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Build")))))
+        assertFalse("switchSupport" in draft.flow.payload())
+        val input = draft.agent.outputs.single()
+        draft.insert(FlowNodeKind.SWITCH)
+        val node = draft.agent
+        assertTrue(node.switchNode)
+        assertEquals("sane", node.mode)
+        assertEquals("Switch", node.name)
+        val first = node.conditions.single()
+        draft.removeCondition(first.id)
+        assertEquals(node, draft.agent)
+        assertNull(draft.prepareSave())
+        assertEquals("Name:${first.id}", draft.focus?.field)
+        draft.update(node.copy(conditions = listOf(first.copy(name = "Review"))))
+        assertNull(draft.prepareSave())
+        assertEquals("Satisfied when:${first.id}", draft.focus?.field)
+        draft.update(node.copy(conditions = listOf(first.copy(name = " Review ", criterion = " Needs review. "))))
+        draft.toggle(FlowOutput("Build", "success"), node.id)
+        assertTrue(draft.canInheritModel)
+        assertNull(draft.agent.trigger)
+        draft.toggle(input, node.id)
+        assertFalse(draft.canInheritModel)
+        assertNull(draft.prepareSave())
+        assertEquals("Model", draft.focus?.field)
+        draft.update(draft.agent.copy(selection = model))
+        val saved = assertNotNull(draft.prepareSave()).stages.single().last()
+        assertEquals(listOf(SwitchCondition(first.id, "Review", "Needs review.")), saved.conditions)
+        assertEquals(model.payload(), saved.payload().obj("selection"))
+        assertFalse("trigger" in saved.payload())
+        repeat(5) { draft.addCondition() }
+        assertEquals(4, draft.agent.conditions.size)
+        assertEquals(4, draft.agent.conditions.map { it.id }.distinct().size)
+        assertEquals(listOf(-.375f, -.125f, .125f, .375f),
+            draft.agent.outputs.map { FlowGraphLayout(draft.flow.stages.single()).offsets.getValue(it) })
+    }
+
+    @Test
+    fun switchPortsRemainIndependentAcrossFanOutRenameUnlinkRemovalAndReload() {
+        val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Build"), agent("Review"), agent("Ship")))))
+        draft.insert(FlowNodeKind.SWITCH)
+        draft.addCondition()
+        val rows = draft.agent.conditions.mapIndexed { i, row -> row.copy(name = "Route $i", criterion = "Matches $i.") }
+        draft.update(draft.agent.copy(conditions = rows))
+        val node = draft.agent
+        val (left, right) = node.outputs
+        draft.toggle(FlowOutput("Build", "success"), node.id)
+        draft.toggle(FlowOutput(node.id, "success"), "Review")
+        draft.toggle(left.copy(conditionId = "missing"), "Review")
+        draft.toggle(left, "Review")
+        draft.toggle(right, "Review")
+        val trigger = assertNotNull(draft.agent.trigger)
+        val first = TriggerCondition(node.id, "condition", conditionId = rows[0].id)
+        val second = first.copy(conditionId = rows[1].id)
+        assertEquals(listOf(first, second), trigger.children)
+        draft.update(draft.agent.copy(trigger = trigger.replace(1, second.copy(count = 3)).group(0).addTimer()))
+        draft.toggle(left, "Ship")
+        val flow = assertNotNull(draft.prepareSave())
+        assertTrue(flow.payload().flag("switchSupport"))
+        val state = obj("flows" to listOf(flow.payload()), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
+        val reopened = FlowDraft(state.flows.single())
+        assertEquals(flow, reopened.prepareSave())
+        val links = FlowGraphLayout(reopened.flow.stages.single()).links
+        assertEquals(setOf("Review", "Ship"), links.filter { it.output == left }.map { it.target }.toSet())
+        reopened.toggle(left, "Review")
+        assertEquals(rows[1].id, reopened.agent.verdictRules.single().conditionId)
+        assertEquals(second.copy(count = 3), reopened.agent.trigger?.children?.first())
+        reopened.toggle(left, "Review")
+        reopened.select(node.id)
+        reopened.update(reopened.agent.copy(conditions = listOf(rows[0], rows[1].copy(name = "Renamed"))))
+        reopened.removeCondition(rows[0].id)
+        assertEquals(right, reopened.agent.outputs.single())
+        assertEquals("Renamed", reopened.agent.outputLabel(right))
+        reopened.select("Ship")
+        assertTrue(reopened.agent.verdictRules.isEmpty())
+        reopened.select("Review")
+        assertEquals(rows[1].id, reopened.agent.verdictRules.single().conditionId)
+        assertEquals(second.copy(count = 3), reopened.agent.trigger?.children?.first())
+        reopened.select(node.id)
+        reopened.remove()
+        reopened.select("Review")
+        assertTrue(reopened.agent.verdictRules.isEmpty())
+        assertTrue(reopened.agent.trigger?.children?.single() is TriggerTimer)
+        assertTrue(assertNotNull(reopened.prepareSave()).payload().flag("switchSupport"))
     }
 
     @Test

@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import { BookOpen, Bot, Brain, Bug, CodeXml, Files, FileText, FlaskConical, GitBranch, GitMerge,
+  import { BookOpen, Bot, Brain, Bug, CodeXml, Diamond, Files, FileText, FlaskConical, GitBranch, GitMerge,
     GitPullRequest, Layers, Lightbulb, ListChecks, MessageSquare, NotebookPen, PenTool, ScanSearch,
     ScrollText, Search, ShieldCheck, Sparkles, Terminal, UserRound, UserRoundCheck } from '@lucide/svelte';
 
@@ -20,7 +20,7 @@
 
 <script lang="ts">
   let { icon, color, size = 'md' }: { icon: string; color: string; size?: 'md' | 'lg' } = $props();
-  const Glyph = $derived(Object.hasOwn(glyphs, icon) ? glyphs[icon as keyof typeof glyphs] : Bot);
+  const Glyph = $derived(icon === 'diamond' ? Diamond : Object.hasOwn(glyphs, icon) ? glyphs[icon as keyof typeof glyphs] : Bot);
   const tint = $derived(Object.hasOwn(agentColors, color) ? agentColors[color as keyof typeof agentColors] : agentColors.mist);
 </script>
 

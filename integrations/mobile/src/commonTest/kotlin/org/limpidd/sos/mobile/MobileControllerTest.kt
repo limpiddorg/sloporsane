@@ -339,6 +339,40 @@ class MobileControllerTest {
     }
 
     @Test
+    fun switchSavesRequireTheDaemonCapabilityEvenWhenRemovingTheLastSwitch() = runTest {
+        val draft = FlowDraft(Flow(name = "Delivery"))
+        draft.insert(FlowNodeKind.SWITCH)
+        val flow = draft.flow
+        draft.remove()
+        for (supported in listOf(false, true)) {
+            val info = if (supported) Record(flowInfo + obj("flow_switch" to true)) else flowInfo
+            withController(info = info) { controller, (wire) ->
+                wire.take("session.list")
+                wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+                runCurrent()
+                wire.emit(obj("type" to "session.reset"))
+                runCurrent()
+                assertEquals(supported, controller.state.value.flowSwitch)
+                for ((i, edit) in listOf(flow, draft.flow).withIndex()) {
+                    controller.saveFlow(edit)
+                    runCurrent()
+                    if (supported) {
+                        val save = wire.take("flow.save")
+                        assertTrue(save.obj("flow").flag("switchSupport"))
+                        wire.reply(save, "flow.state", "state" to flowSnapshot, "flowRevision" to (i + 2))
+                        runCurrent()
+                    } else {
+                        wire.assertNoRequest()
+                        assertNotNull(controller.state.value.flowError)
+                    }
+                }
+                controller.disconnect().join()
+                assertFalse(controller.state.value.flowSwitch)
+            }
+        }
+    }
+
+    @Test
     fun timerSavesRequireTheSeparateTimerCapability() = runTest {
         val group = TriggerGroup(children = listOf(TriggerCondition("source", "success"))).addTimer().group(0)
         val flow = Flow(id = "f", graph = true, stages = listOf(listOf(FlowAgent(id = "agent", trigger = group))))

@@ -653,6 +653,72 @@ json toolBatch(const std::string& id, const std::vector<std::pair<std::string, j
     return {{"id", id}, {"status", "completed"}, {"output", output}};
 }
 
+TEST(AgentTest, SwitchRequiresExactlyOneCompleteDecisionPerFrozenCondition) {
+    const json conditions = json::array({{{"id", "a"}, {"name", "Build"}}, {{"id", "b"}, {"name", "Tests"}}});
+    const json build{{"id", "a"}, {"satisfied", true}, {"reason", "Compiled"}};
+    const json tests{{"id", "b"}, {"satisfied", false}, {"reason", "No report"}};
+    const auto summary = FlowResult::switchSummary(conditions, json::array({tests, build}));
+    EXPECT_EQ(summary, "- Build: Satisfied. Compiled\n- Tests: Not satisfied. No report");
+    EXPECT_TRUE(FlowResult::switchSummary(conditions, json::array({build})).empty());
+    EXPECT_TRUE(FlowResult::switchSummary(conditions, json::array({build, tests, tests})).empty());
+    for (const json& change : {json{{"id", "a"}}, json{{"id", "other"}}, json{{"id", 2}},
+            json{{"satisfied", "false"}}, json{{"reason", false}}, json{{"reason", " \n\t"}}, json{{"reasoning", "unexpected"}}}) {
+        auto invalid = tests;
+        invalid.update(change);
+        EXPECT_TRUE(FlowResult::switchSummary(conditions, json::array({build, invalid})).empty()) << change;
+    }
+}
+
+TEST(AgentTest, SwitchIsolatesInspectionFromOrdinaryToolsAndPublishesOnlyValidatedResults) {
+    const json conditions = json::array({{{"id", "t"}, {"name", "Tests"}, {"criterion", "Suite passes"}}});
+    const json results = json::array({{{"id", "t"}, {"satisfied", false}, {"reason", "No report"}}});
+    int executions = 0;
+    ToolRegistry tools;
+    for (const auto* id : {"read", "write", "bash", "desktop", "rerun_approved_action"})
+        tools.add(std::make_unique<CatalogTool>(id, executions));
+    auto provider = std::make_unique<FakeProvider>();
+    provider->generateTools = [&, first = true](const auto& definitions) mutable {
+        EXPECT_TRUE(std::ranges::all_of(definitions, [](const auto& tool) {
+            return tool.id == "read" || tool.id == "glob" || tool.id == "grep" || tool.id == "git_diff";
+        }));
+        EXPECT_EQ(std::ranges::count(definitions, "git_diff", &ToolDefinition::id), 1);
+        auto response = answer();
+        if (std::exchange(first, false)) {
+            response = toolBatch("inspect", {{"read", {{"filePath", "."}}}, {"read", {{"filePath", ".."}}},
+                {"git_diff", {{"workdir", ".."}}},
+                {"write", json::object()}, {"bash", json::object()}, {"desktop", json::object()}, {"rerun_approved_action", json::object()}});
+        } else response["output"][0]["content"][0]["text"] = json{{"results", results}}.dump();
+        response["output"].push_back({{"type", "reasoning"}, {"id", "r"}, {"summary", json::array()}, {"encrypted_content", "private"}});
+        return response;
+    };
+    const auto cwd = std::filesystem::current_path();
+    Agent agent(std::move(provider), "model", std::move(tools), {cwd, cwd});
+    agent.setToolSource([](auto) {
+        ADD_FAILURE() << "Switch must not prepare dynamic tools";
+        return std::vector<std::unique_ptr<Tool>>{};
+    });
+    std::vector<bool> errors;
+    std::optional<FlowResult> evaluation;
+    agent.setEventHandler([&](const auto& event) {
+        EXPECT_FALSE(json(event.messages).dump().contains("private"));
+        for (const auto& message : event.messages) {
+            if (message.role == MessageRole::TOOL) errors.push_back(std::get<ToolResultContent>(message.content.front()).isError);
+            if (event.flowResult) {
+                evaluation = event.flowResult;
+                ASSERT_TRUE(message.metadata);
+                EXPECT_FALSE(message.metadata->flowSuccess.has_value());
+                EXPECT_EQ(std::get<TextContent>(message.content.front()).text, "- Tests: Not satisfied. No report");
+            }
+        }
+    });
+    agent.append({"initial", MessageRole::USER, {TextContent{"Evaluate tests"}}});
+    agent.run(std::chrono::steady_clock::now(), true, {}, conditions).get();
+    EXPECT_EQ(executions, 0);
+    EXPECT_EQ(errors, (std::vector<bool>{false, true, true, true, true, true, true}));
+    ASSERT_TRUE(evaluation);
+    EXPECT_EQ(evaluation->switchResults, results);
+}
+
 TEST(AgentTest, DiscussionInputIsDeliveredAfterTheWholeBatchAndNeverBeforeFirstOrAfterFinalGeneration) {
     int executions = 0;
     ToolRegistry tools;

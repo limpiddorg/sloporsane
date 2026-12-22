@@ -1,14 +1,19 @@
 package org.limpidd.sos.mobile
 
-internal data class FlowOutput(val source: String, val event: String)
+internal data class FlowOutput(val source: String, val event: String, val conditionId: String = "")
 internal data class FlowLink(val output: FlowOutput, val target: String)
 
-internal fun FlowAgent.accepts(source: FlowAgent) = !input && (!humanValidation || !source.input && !source.humanValidation)
+internal fun FlowAgent.accepts(source: FlowAgent) = !input && (!humanValidation || !source.input && !source.humanValidation && !source.switchNode)
 
 private val agentVerdicts = mapOf("success" to "Success", "failure" to "Failure", "finished" to "Either")
 private val humanVerdicts = mapOf("success" to "Approved", "failure" to "Rejected", "finished" to "Either")
 internal fun verdictLabels(humanValidation: Boolean) = if (humanValidation) humanVerdicts else agentVerdicts
-internal fun FlowAgent.outputLabel(event: String) = if (input) "Output" else verdictLabels(humanValidation)[event] ?: event
+internal fun FlowAgent.outputLabel(output: FlowOutput): String {
+    if (input) return "Output"
+    if (!switchNode) return verdictLabels(humanValidation)[output.event] ?: output.event
+    val index = conditions.indexOfFirst { it.id == output.conditionId }
+    return conditions.getOrNull(index)?.name?.trim()?.ifBlank { "Condition ${index + 1}" } ?: "Condition"
+}
 
 internal class FlowGraphLayout(agents: List<FlowAgent>) {
     val links = agents.flatMap { target ->
@@ -18,10 +23,14 @@ internal class FlowGraphLayout(agents: List<FlowAgent>) {
                 "finished", "contains" -> listOf("success", "failure")
                 else -> listOf(rule.event)
             }
-            events.map { FlowLink(FlowOutput(rule.agentId, it), target.id) }
+            events.map { FlowLink(FlowOutput(rule.agentId, it, rule.conditionId), target.id) }
         }
     }
     val outputs = links.map { it.output }.toSet()
+    val offsets = agents.flatMap { agent ->
+        val ports = agent.outputs
+        ports.mapIndexed { index, port -> port to ((index + .5f) / ports.size - .5f) }
+    }.toMap()
     val rows: List<List<FlowAgent>>
     val single: Set<String>
     val indirect: Map<FlowLink, Int>
@@ -66,6 +75,7 @@ internal class FlowGraphLayout(agents: List<FlowAgent>) {
                     position + when (rule.event) {
                         "success" -> -.25
                         "failure" -> .25
+                        "condition" -> offsets[FlowOutput(rule.agentId, rule.event, rule.conditionId)]?.toDouble() ?: 0.0
                         else -> 0.0
                     }
                 }.average()

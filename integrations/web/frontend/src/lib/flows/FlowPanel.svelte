@@ -10,12 +10,13 @@
   import FlowGraph from './FlowGraph.svelte';
   import TriggerTree from './TriggerTree.svelte';
   import FlowSignals from './FlowSignals.svelte';
+  import JobOutput from './JobOutput.svelte';
   import { flowVersionLabel, isUnreadResult, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
-  let { state: live, flowId, initialAgentId, inbox, connection, modelSelection, triggers, timers, humanValidation, onRequest, onOpenRun, onSelect, onMenu, error }: {
+  let { state: live, flowId, initialAgentId, inbox, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onOpenRun, onSelect, onMenu, error }: {
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
     state: FlowState; flowId: string | null; inbox?: { flow: Flow; alerts: FlowRun[] }[];
-    triggers: boolean; timers: boolean; error: string;
+    triggers: boolean; timers: boolean; switchSupport: boolean; error: string;
     onRequest: (type: string, fields: Record<string, unknown>) => Promise<boolean>;
     onOpenRun: (run: FlowRun) => void; onSelect: (flowId: string | null, agentId?: string) => void; onMenu: () => void;
   } = $props();
@@ -173,7 +174,7 @@
         <FlowSignals run={item} />
         <span class="clip">{item.agentName}</span>
         <span class="secondary clip">{runNumberLabel(item)}{item.manual ? ' · Manual' : ''}</span>
-        {#if item.humanValidation || item.status === 'failure' || item.status === 'error'}
+        {#if item.humanValidation || item.switchNode || item.status === 'failure' || item.status === 'error'}
           <span class:failure={item.status === 'failure' || item.status === 'error'}>{runStatusLabel(item)}</span>
         {/if}
       </Button>
@@ -213,7 +214,7 @@
     {/if}
     {#if flowId === '' || (flow && editing)}
       <div hidden={!!inbox}>
-        <FlowEditor flow={flow ?? null} {runs} {agentId} {connection} {modelSelection} {triggers} {timers} {humanValidation}
+        <FlowEditor flow={flow ?? null} {runs} {agentId} {connection} {modelSelection} {triggers} {timers} {humanValidation} {switchSupport}
           onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
       </div>
     {:else if !inbox && flow}
@@ -278,7 +279,7 @@
                       <Button variant="ghost" title={runLabel(run)} aria-label="Open conversation: {runLabel(run)}"
                         disabled={!run.sessionId} onclick={() => onOpenRun(run)}>Conversation</Button>
                     {/snippet}
-                    <p class="plain-message">{run.output}</p>
+                    <JobOutput {run} />
                   </Disclosure>
                 {/if}
               {/each}
@@ -323,7 +324,7 @@
               {/each}
             </section>
           {/if}
-          <div class="row heading secondary"><span>{selected.humanValidation ? `${selected.name} / Task` : 'Agent / Task'}</span></div>
+          <div class="row heading secondary"><span>{selected.humanValidation || selected.switchNode ? `${selected.name} / Task` : 'Agent / Task'}</span></div>
           {#each agentRuns as run (run.id)}
             <div class="row">
               {#snippet content()}
@@ -337,7 +338,8 @@
                 {:else}
                   <span class="summary">
                     <span class="name"><span class="clip">{run.agentName}</span>
-                      {#if run.status === 'queued'}<span class="sub">Queued</span>{/if}
+                      {#if run.switchNode}<span class="sub">{runStatusLabel(run)}</span>
+                      {:else if run.status === 'queued'}<span class="sub">Queued</span>{/if}
                     </span>
                     <span class="clip sub">{runSummary(run)}</span>
                   </span>
@@ -356,7 +358,10 @@
                 </Button>
               {/if}
             </div>
-            {#if !run.sessionId && run.output}<Notice tone="error" title={run.output} />{/if}
+            {#if !run.sessionId}
+              {#if run.switchNode && run.results?.length}<JobOutput {run} />
+              {:else if run.output}<Notice tone="error" title={run.output} />{/if}
+            {/if}
           {:else}<p class="empty-list">No jobs yet.</p>{/each}
         {/if}
       </div>

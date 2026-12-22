@@ -375,6 +375,10 @@ internal class MobileController(
     }
 
     fun saveFlow(flow: Flow, onSaved: (String) -> Unit = {}) {
+        if (!s.flowSwitch && flow.switchSupport) {
+            update { it.copy(flowError = "Update the daemon to save Switch nodes.") }
+            return
+        }
         if (!s.flowHumanValidation && flow.stages.any { stage -> stage.any { it.humanValidation } }) {
             update { it.copy(flowError = "Update the daemon to save human validation nodes.") }
             return
@@ -631,6 +635,7 @@ internal class MobileController(
                 flowTimers = info.flag("agent_flows") && info.flag("flow_triggers") && info.flag("flow_timers"),
                 flowModelSelection = info.flag("agent_flows") && info["flow_model_selection"] == JsonPrimitive(true),
                 flowHumanValidation = info.flag("agent_flows") && info["flow_human_validation"] == JsonPrimitive(true),
+                flowSwitch = info.flag("agent_flows") && info["flow_switch"] == JsonPrimitive(true),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
             if (s.agentFlows) {
                 if (info.flag("session_watch")) {
@@ -726,7 +731,7 @@ internal class MobileController(
         flowPushEnabled = false
         flowPushRenewal = null
         if (s.agentFlows) update { it.copy(agentFlows = false, flowTriggers = false, flowTimers = false, flowModelSelection = false,
-            flowHumanValidation = false, flowState = FlowState(), flowOperation = "", flowError = null) }
+            flowHumanValidation = false, flowSwitch = false, flowState = FlowState(), flowOperation = "", flowError = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
         historyRequests.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -1407,7 +1412,7 @@ internal class MobileController(
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
             agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
-            flowHumanValidation = it.flowHumanValidation,
+            flowHumanValidation = it.flowHumanValidation, flowSwitch = it.flowSwitch,
             flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError,
             draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
             uncertainSend = input.uncertain, unavailableSession = unavailable) }

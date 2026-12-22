@@ -126,16 +126,18 @@ internal fun DiscussionScreen(
     val generating = running && !liveCompaction && prompt == null && state.retry.isEmpty()
     val turnStart = remember(state.sessionId, state.turnRequestId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
-    val projected = timeline.update(currentRecords())
+    val projectedHistory = timeline.update(currentRecords())
     val run = state.flowRun
     val validation = run?.humanValidation == true
+    val flow = remember(state.flowState, state.sessionId, projectedHistory) { state.runDiscussion(projectedHistory) }
+    val projected = remember(flow, projectedHistory) { flow?.visibleRows(projectedHistory) ?: projectedHistory }
     val resumeRun = state.resumableFlowRun
     val resumeActivity = if (resumeRun?.status == "error") projected.lastVisibleActivityIndex() else -1
-    val flow = remember(state.flowState, state.sessionId, projected) { state.runDiscussion(projected) }
     val drawers = rememberTurnDrawers(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
     val waiting = drawers.runningAfter(projected.lastOrNull()?.key)
-    val rows = remember(projected, generating, outgoing, state.mode, waiting) {
+    val rows = remember(projected, generating, outgoing, state.mode, waiting, run?.switchNode) {
+        if (run?.switchNode == true) return@remember projected
         if (outgoing == null && (!generating || waiting || projected.lastOrNull() is ActivityRow)) return@remember projected
         buildList(projected.size + 2) {
             addAll(projected)
@@ -507,7 +509,7 @@ internal fun DiscussionScreen(
                 })
                 if (run != null && !validation && state.info.str("model").isNotBlank()) {
                     Box(Modifier.align(Alignment.End).padding(horizontal = 16.dp, vertical = 7.dp)) {
-                        AgentContext(state.info, showUsage = false, showReasoning = state.info.str("reasoning").isNotBlank())
+                        AgentContext(state.info, showUsage = false, showReasoning = !run.switchNode && state.info.str("reasoning").isNotBlank())
                     }
                 }
                 if (run == null && prompt == null && state.unavailableSession.isEmpty()) {

@@ -6,8 +6,10 @@
 struct FlowResult {
     bool success;
     std::string output;
+    nlohmann::json switchResults;
 
-    static std::optional<FlowResult> parse(const Message& message);
+    static std::optional<FlowResult> parse(const Message& message, const nlohmann::json& switchConditions = nullptr);
+    static std::string switchSummary(const nlohmann::json& conditions, const nlohmann::json& results);
 };
 
 #endif // SOS_FLOW_RESULT_HPP

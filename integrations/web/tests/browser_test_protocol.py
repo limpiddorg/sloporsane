@@ -3979,6 +3979,125 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='Jobs Review')).to_be_visible()
         await expect(page.get_by_text('All Jobs')).to_have_count(0)
 
+    async def test_flow_switch_named_ports_and_minimal_editor(self):
+        page = self.page
+        agent = dict(id='impl', name='Implement', rules=[], instructions='Code', criterion='Done',
+                     notify=False, notifySuccess=False, notifyFailure=False, minimum=1, policy='any',
+                     onSuccess='Ready', onFailure='Blocked', mode='slop', selection=dict(provider='openai', model='first'))
+        state = dict(flows=[dict(id='f', name='Delivery', stages=[[agent]])], runs=[], tasks=[], queues=[])
+        info = dict(agent_flows=True, flow_model_selection=True, flow_triggers=True, flow_switch=True)
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
+        await page.get_by_role('button', name='Delivery').click()
+        edit = page.get_by_role('button', name='Edit flow')
+        await edit.click()
+        await page.get_by_role('button', name='Add node').click()
+        await page.get_by_role('menuitem', name='Switch').click()
+        settings = page.get_by_role('dialog', name='Node settings')
+        done = settings.get_by_role('button', name='Done')
+        add = settings.get_by_role('button', name='Increase conditions')
+        await expect(settings.get_by_role('button', name='Decrease conditions')).to_be_disabled()
+        await expect(settings.get_by_role('button', name='Remove condition')).to_have_count(0)
+        await settings.get_by_role('button', name='Select model').click()
+        request = await self.next_request('model.list')
+        await self.emit(dict(type='model.listed', requestId=request['requestId'], models=[agent['selection']]))
+        await page.get_by_role('dialog', name='Model catalog').get_by_role('button', name='first').click()
+        await expect(settings.get_by_role('button', name='Select model')).to_have_text('first')
+        await expect(settings).not_to_contain_text(re.compile(r'Mode\b|Instructions|Thinking|Notify me|When to trigger|Success|Failure'))
+        names = ['Code', 'Tests', 'Documentation', 'Needs clarification']
+        for i, name in enumerate(names, 1):
+            if i > 1:
+                await add.click()
+            await expect(settings.locator('output')).to_have_text(f'{i}/4')
+            row = settings.get_by_role('group', name=f'Condition {i}')
+            await row.get_by_label('Name', exact=True).fill(name)
+            await row.get_by_label('Satisfied when').fill(f'The task needs {name}.')
+        await expect(add).to_be_disabled()
+        await done.click()
+        graph = page.get_by_role('group', name='Flow nodes')
+        await expect(graph.get_by_role('button', name='Success from Switch')).to_have_count(0)
+        await graph.get_by_role('button', name='Output from Input').click()
+        await graph.get_by_role('button', name='Input of Switch').click()
+        await page.set_viewport_size(dict(width=320, height=800))
+        for name in names + [names[-1]]:
+            await graph.get_by_role('button', name=f'{name} from Switch').click()
+            await graph.get_by_role('button', name='Input of Implement').click()
+        await expect(graph.locator('path.condition')).to_have_count(3)
+        ports = graph.locator('.output.condition .dot')
+        for width, axis in ((320, 'top'), (1280, 'left')):
+            await page.set_viewport_size(dict(width=width, height=800))
+            await expect(graph.locator('.diagram.vertical')).to_have_count(1 if width == 320 else 0)
+            positions = await ports.evaluate_all('''(dots, axis) => dots.map(dot => {
+                const rect = dot.getBoundingClientRect();
+                return rect[axis] + (axis === 'top' ? rect.height : rect.width) / 2;
+            })''', axis)
+            self.assertLess(max(positions) - min(positions), 1)
+        await page.set_viewport_size(dict(width=320, height=800))
+        await graph.get_by_role('button', name='Implement', exact=True).click()
+        await settings.get_by_role('button', name='Increase results from Switch / Tests').click()
+        await done.click()
+        save = page.get_by_role('button', name='Save flow')
+        await save.click()
+        request = await self.next_request('flow.save')
+        flow = request['flow']
+        self.assertTrue(flow['switchSupport'])
+        _, target, switch = flow['stages'][0]
+        self.assertTrue(switch['switchNode'])
+        self.assertNotIn('trigger', switch)
+        self.assertEqual(switch['selection'], agent['selection'])
+        ids = [row['id'] for row in switch['conditions']]
+        self.assertEqual([row['conditionId'] for row in target['trigger']['children']], ids[:3])
+        self.assertEqual(target['trigger']['children'][1]['count'], 2)
+        state['flows'] = [flow]
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=2, state=state, info=info))
+        await edit.click()
+        await graph.get_by_role('button', name='Switch', exact=True).click()
+        await settings.get_by_role('button', name='Remove node').click()
+        await save.click()
+        saved = (await self.next_request('flow.save'))['flow']
+        self.assertTrue(saved['switchSupport'])
+        self.assertEqual(saved['stages'][0][1]['trigger']['children'], [])
+
+    async def test_flow_switch_history_shows_frozen_facts_not_the_provider_reply(self):
+        page = self.page
+        switch = dict(id='s', name='Switch', rules=[], switchNode=True,
+                      conditions=[dict(id='x', name='Renamed', criterion='New criterion')])
+        task = dict(id='9', flowId='f', request='Classify this task', status='success')
+        run = dict(id='r', flowId='f', taskId='9', agentId='s', agentName='Switch', runNumber=42,
+                   sessionId='evaluation', anchor='work', parents=[], status='success', switchNode=True, results=[
+                       dict(id='x', name='Tests', satisfied=True, reason='The request specifies unit tests.'),
+                       dict(id='z', name='Code', satisfied=True, reason='The task requires code.'),
+                       dict(id='y', name='Docs', satisfied=False, reason='No documentation was requested.')])
+        child = dict(id='child', flowId='f', taskId='9', agentId='agent', agentName='Review', runNumber=3,
+                     sessionId='review', anchor='review-input', parents=['r'], status='success',
+                     conditionSources=[dict(runId='r', conditionId='x', name='Tests')])
+        state = dict(flows=[dict(id='f', name='Delivery', stages=[[switch]])], runs=[run, child], tasks=[task], queues=[])
+        records = [dict(id='work', role='user', content=[dict(type='text', text='Internal instructions')]),
+                   dict(id='reply', role='assistant', content=[dict(type='text', text='Raw provider reply')])]
+        self.histories['evaluation'] = (dict(self.session, id='evaluation'), records)
+        self.histories['review'] = (dict(self.session, id='review'), [dict(records[0], id='review-input')])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True, flow_switch=True)))
+        await page.get_by_role('button', name='Delivery').click()
+        await page.get_by_role('button', name='Show Switch jobs').click()
+        await page.get_by_role('button', name=re.compile('Switch .*Evaluated')).click()
+        discussion = page.locator('.conversation')
+        await expect(discussion).to_contain_text('Tests · Satisfied')
+        await expect(discussion).to_contain_text('Docs · Not satisfied')
+        await expect(discussion).to_contain_text('No documentation was requested.')
+        await expect(discussion).not_to_contain_text(re.compile('Raw provider reply|Internal instructions|Renamed|Success'))
+        triggers = page.get_by_role('button', name='Triggers', exact=True)
+        await triggers.click()
+        await page.get_by_role('menuitem', name='Review #3 / Tests · success', exact=True).click()
+        await expect(discussion.locator('.flow-input > strong')).to_have_text('Switch #42 / Tests')
+        await triggers.click()
+        await page.get_by_role('menuitem', name='Switch #42 / Tests · Evaluated', exact=True).click()
+        await expect(discussion).to_contain_text('Switch · Evaluated')
+        for revision, status, message in [(2, 'cancelled', 'Switch evaluation cancelled.'),
+                                          (3, 'error', 'Invalid or incomplete Switch evaluation.')]:
+            run.update(status=status, output=message, results=[])
+            await self.emit(dict(type='flow.state', flowRevision=revision, state=state))
+            await expect(page.get_by_text(message, exact=True)).to_be_visible()
+            await expect(discussion).not_to_contain_text('Raw provider reply')
+
     async def test_flow_human_validation_editor_has_only_agent_sources_and_individual_results(self):
         page = self.page
         agent = dict(id='impl', name='Implement', rules=[], instructions='Code', criterion='Done',
