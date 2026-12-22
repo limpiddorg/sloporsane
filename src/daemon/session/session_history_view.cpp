@@ -192,8 +192,10 @@ nlohmann::json SessionHistoryView::fileArguments(const std::string& tool, const 
         result["mainCommand"] = arguments.at("mainCommand");
     if (tool == "wait" && arguments.contains("status") && arguments.at("status").is_string())
         result["status"] = arguments.at("status");
-    if ((tool == "write" || tool == "edit") && arguments.contains("filePath") && arguments.at("filePath").is_string())
+    if ((tool == "read" || tool == "write" || tool == "edit") && arguments.contains("filePath") && arguments.at("filePath").is_string())
         result["filePath"] = arguments.at("filePath");
+    if (tool == "read" && arguments.contains("outline") && arguments.at("outline") == true)
+        result["outline"] = true;
     if (tool != "apply_patch") return result;
     auto paths = nlohmann::json::array();
     const auto text = arguments.find("patchText");
@@ -331,8 +333,7 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
         read = call->toolName == "read";
         if (detail) item["arguments"] = call->arguments;
         else item["arguments"].update(fileArguments(call->toolName, call->arguments));
-        if (!detail && read && call->arguments.contains("filePath")) item["arguments"]["filePath"] = call->arguments["filePath"];
-        else if (!detail && call->toolName == "skill") {
+        if (!detail && call->toolName == "skill") {
             if (call->arguments.contains("name")) item["arguments"]["name"] = call->arguments["name"];
         }
     }
@@ -353,7 +354,7 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
         item["toolName"] = replay.at("tool");
         if (const auto script = skillScript(replay.at("tool"), arguments))
             item.update({{"skill_script", script->name}, {"skill_script_path", script->path}});
-        if (detail || replay.at("tool") == "read") item["arguments"] = arguments;
+        if (detail) item["arguments"] = arguments;
         else item["arguments"].update(fileArguments(replay.at("tool"), arguments));
     }
     item["callId"] = result->callId;

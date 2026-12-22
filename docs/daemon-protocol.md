@@ -2458,7 +2458,11 @@ An optional `activities` array contains lightweight rows with a stable, zero-bas
 `arguments`, and optional `result` status. File tools retain `filePath` for
 read/edit/write and display-only `filePaths` for apply_patch (move destinations
 replace their source in this list); no patch text or file content is included.
-Grep and glob rows retain `pattern` so their title is available without loading details.
+Read requests with `outline: true` also retain that flag, including approved
+replays. This identifies the requested mode, not the result format.
+Grep and glob rows retain `pattern` so their title is available without loading details,
+including structural grep. Its full arguments include `structural` and the result
+uses the ordinary text output, with inclusive line ranges for syntax matches.
 Bash rows retain `mainCommand`, a required short display-only label on new calls,
 including approved replays. It has no effect on shell execution or permissions.
 Textual displays it in muted gray between the status and any exit code, without
@@ -2512,7 +2516,15 @@ one activity record with exactly one complete item (arguments, result, metadata,
 attachments, or reasoning text). Unknown groups/indices are rejected before the
 transfer starts. The TUI validates both identifiers, caches details in the expanded
 widget, and discards them on purge or eviction; late replies cannot restore purged
-data. Read rows are not expandable and never request a successful read's contents.
+data. Ordinary read rows remain compact and never request a successful read's
+contents. Only `read · Outline · <path>` rows expand, using the same lazy detail
+request as other tools. For an outline, `result.metadata.display` has `type: "file"`,
+`path`, `outline: true` and plain `text` containing the inclusive line ranges,
+indentation and any partial or truncation notices. It has no `lineStart` or
+`lineEnd`: render the text verbatim without syntax highlighting, extra line
+numbers or a second truncation message. Text fallback uses the ordinary file
+display with a `notice` explaining why the outline was unavailable. Render the
+notice alongside the saved preview, without reading the current file.
 This projection applies to imported history; ordinary live agent events remain unchanged.
 
 The TUI separates `HistoryWindow` (records, bounds, in-flight requests and stale-reply

@@ -1057,6 +1057,41 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertAlmostEqual(centers[0], centers[1], delta=.1)
         self.assertFalse(any(item['type'] in ('session.activities', 'session.activity_detail') for item in self.requests))
 
+    async def test_outline_reads_keep_literal_ranges_and_lazy_fallback_notice(self):
+        args = {'filePath': 'app.py', 'outline': True}
+        saved = {'kind': 'tool', 'activityIndex': 0, 'toolName': 'read', 'callId': 'saved',
+                 'arguments': args, 'result': {'isError': False}}
+        group = {'id': 'group', 'role': 'activity', 'content': [], 'count': 1, 'kinds': ['read'], 'activities': [saved]}
+        await self.send_history('outline', self.session, [group])
+        text = '3-40  class App\n  16-21  def open(self)\nOutline truncated. Read source with offset=22.'
+        display = {'type': 'file', 'path': 'app.py', 'outline': True, 'text': text}
+        await self.emit({'type': 'provider.message_arrived', 'messages': [
+            {'id': 'call', 'role': 'assistant', 'content': [
+                {'type': 'tool_call', 'toolName': 'read', 'callId': 'live', 'arguments': args}]},
+            {'id': 'result', 'role': 'tool', 'content': [
+                {'type': 'tool_result', 'callId': 'live', 'isError': False, 'output': 'raw',
+                 'metadata': {'display': display, 'truncated': True}}]}]})
+        drawer = self.page.locator('.live-activity')
+        await drawer.get_by_role('button', name='Activity · 2 steps').click()
+        titles = drawer.get_by_role('button', name='read · Outline · app.py', exact=True)
+        await expect(titles).to_have_count(2)
+        await titles.last.click()
+        self.assertEqual(await drawer.locator('pre code').text_content(), text)
+        await expect(drawer.locator('.ds-code-line')).to_have_count(0)
+        await expect(drawer).not_to_contain_text('Lines ')
+        await expect(drawer).not_to_contain_text('Output truncated')
+        self.assertFalse(any(item['type'] == 'session.activity_detail' for item in self.requests))
+        await titles.first.click()
+        request = await self.next_request('session.activity_detail')
+        self.assertEqual((request['groupId'], request['activityIndex']), ('group', 0))
+        fallback = {'type': 'file', 'path': 'app.py', 'notice': 'Outline unavailable', 'text': 'pass',
+                    'lineStart': 1, 'lineEnd': 1, 'totalLines': 1}
+        detail = dict(saved, result={'isError': False, 'output': 'raw', 'metadata': {'display': fallback}})
+        await self.send_history(request['requestId'], self.session, [dict(group, activities=[detail])], purpose='activity-detail')
+        await expect(drawer.get_by_text('Outline unavailable')).to_be_visible()
+        await expect(drawer.get_by_text('Lines 1–1 · 1 total')).to_be_visible()
+        await expect(drawer.locator('.ds-code-line')).to_have_text('pass')
+
     async def test_adjacent_saved_and_live_activity_share_one_drawer_with_original_detail_indices(self):
         groups = [{'id': name, 'role': 'activity', 'content': [], 'count': 1, 'kinds': ['reasoning']}
                   for name in ('first', 'second')]

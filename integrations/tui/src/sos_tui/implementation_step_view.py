@@ -12,7 +12,7 @@ from .chat_collapsible import ChatCollapsible, CompactionDrawer, compaction_reco
 from .config import TITLE_MD, MISC_MD
 from .response_markdown import ResponseMarkdown
 from .scan_animation import validation_sweep
-from .tool_view import ReadView, ToolView
+from .tool_view import ReadView, ToolView, compact_read
 from .turn_activity import TurnActivity, format_duration
 
 
@@ -111,7 +111,7 @@ class SubstepActivity(TurnActivity):
         elif kind == "tool_call":
             if part["toolName"] in ("report_implementation_progress", "complete_implementation_step"):
                 return
-            view = ReadView(part["callId"], part["arguments"]) if part["toolName"] == "read" else ToolView(
+            view = ReadView(part["callId"], part["arguments"]) if compact_read(part) else ToolView(
                 part["callId"], part["toolName"], part["arguments"], lazy_arguments=True)
             self.tools[part["callId"]] = view
             self.append_detail(view)

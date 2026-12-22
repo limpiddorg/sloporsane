@@ -269,7 +269,7 @@ internal fun OpenLink(url: String, label: String = "Open in browser") {
 private fun safeLink(url: String) = (url.startsWith("https://", true) || url.startsWith("http://", true)) && url.none { it.isISOControl() }
 
 @Composable
-internal fun CodeBlock(text: String, language: String = "", diff: Boolean = false, numbered: Boolean = false) {
+internal fun CodeBlock(text: String, language: String = "", diff: Boolean = false, numbered: Boolean = false, plain: Boolean = false) {
     if (text.isEmpty()) return
     val typography = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 19.sp)
     Surface(color = Ink, shape = RoundedCornerShape(10.dp)) {
@@ -285,13 +285,13 @@ internal fun CodeBlock(text: String, language: String = "", diff: Boolean = fals
                             val line = lines[index]
                             Row {
                                 if (numbered) Text("${(index + 1).toString().padStart(lines.size.toString().length)}  ", style = typography, color = SosColors.onSurfaceVariant)
-                                Text(remember(line, diff) { codeLine(line, diff) }, style = typography, softWrap = false)
+                                Text(remember(line, diff, plain) { codeLine(line, diff, plain) }, style = typography, softWrap = false)
                             }
                         }
                     }
                 }
             } else {
-                val code = remember(text, diff) { buildAnnotatedString { lines.forEachIndexed { index, line -> if (index > 0) append('\n'); append(codeLine(line, diff)) } } }
+                val code = remember(text, diff, plain) { buildAnnotatedString { lines.forEachIndexed { index, line -> if (index > 0) append('\n'); append(codeLine(line, diff, plain)) } } }
                 SelectionContainer { Text(code, Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 10.dp), style = typography, softWrap = false) }
             }
         }
@@ -307,7 +307,11 @@ internal fun CodeViewport(height: Dp?, state: LazyListState = rememberLazyListSt
 }
 
 private val codeToken = Regex("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|//[^\\n]*|^\\s*#.*|\\b(?:fun|val|var|def|class|const|let|return|if|else|when|for|while|import|from|true|false|null|None|public|private|void|int|auto|using)\\b|\\b[0-9]+(?:\\.[0-9]+)?\\b")
-internal fun codeLine(line: String, diff: Boolean): AnnotatedString = buildAnnotatedString {
+internal fun codeLine(line: String, diff: Boolean, plain: Boolean = false): AnnotatedString = buildAnnotatedString {
+    if (plain) {
+        append(line)
+        return@buildAnnotatedString
+    }
     val fill = when {
         !diff -> Color.Unspecified
         line.startsWith("+++") || line.startsWith("---") -> Color(0xFF28374C)

@@ -10,6 +10,7 @@ web_source = Path(os.environ["SOS_WEB_SOURCE"])
 datas = [(str(source.parents[1] / "LICENSE"), "."),
          (str(web_source / "frontend/src/walkthrough/viewer.js"), "sos_tui"),
          (os.environ["SOS_WHISPER_LICENSE"], "licenses/whisper.cpp"),
+         (os.environ["SOS_TREE_SITTER_NOTICES"], "licenses"),
          (str(source.parent / "voice/catalog/whisper.json"), "sos_tui"),
          (os.environ["SOS_VERSION_FILE"], "sos_tui"),
          (os.environ["SOS_WEB_IMAGE_FILE"], "sos_web")] + copy_metadata("miniaudio")
