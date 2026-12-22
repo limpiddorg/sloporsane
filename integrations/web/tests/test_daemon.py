@@ -1,6 +1,7 @@
 """Exercise the native browser/TLS/Unix boundary without a model provider."""
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -263,13 +264,17 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requests[-1]['workspace'], self.directory)
         await socket.close()
 
-    async def test_image_preview_requires_the_attached_tab_session_and_a_stable_file(self):
+    async def attach_for_preview(self):
         socket = await self.connect()
         self.addAsyncCleanup(socket.close)
         ready = await self.until(socket, 'daemon.ready')
         await socket.send_json({'type': 'session.attach', 'requestId': 'attach', 'sessionId': self.session['id']})
         await self.until(socket, 'session.attached')
-        preview = {'type': 'workspace.image', 'fileKey': ready['fileKey'], 'sessionId': self.session['id'], 'path': 'preview.png'}
+        return socket, {'fileKey': ready['fileKey'], 'sessionId': self.session['id']}
+
+    async def test_image_preview_requires_the_attached_tab_session_and_a_stable_file(self):
+        socket, context = await self.attach_for_preview()
+        preview = dict(context, type='workspace.image', path='preview.png')
         for field in ({'fileKey': 'expired'}, {'sessionId': 'b' * 32}, {'path': 'notes.txt'}):
             await socket.send_json(dict(preview, requestId='invalid', **field))
             self.assertEqual((await self.until(socket, 'request.failed'))['requestId'], 'invalid')
@@ -285,6 +290,55 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         result = await socket.receive_json(timeout=2)
         self.assertEqual((result['type'], result['requestId']), ('request.failed', 'view'))
         self.assertNotIn('data', result)
+
+    async def test_video_preview_returns_only_the_requested_chunk_and_preserves_file_identity(self):
+        socket, context = await self.attach_for_preview()
+        size = 10 * 1024 * 1024
+        identity = [1, 2**53 + 1, 1720000000000000001]
+        for path, mime, offset, data in (
+            ('clips/first take.MP4', 'video/mp4', 0, 'YWJj'),
+            ('clip.webm', 'video/webm', size - 1, '/w=='),
+        ):
+            with self.subTest(path=path):
+                await socket.send_json(dict(context, type='workspace.video', requestId=path, path=path, offset=offset))
+                request = await self.wait_request('workspace.file')
+                self.assertTrue(request['requestId'].startswith('bridge:file:'))
+                self.assertEqual(request['sessionId'], context['sessionId'])
+                self.assertEqual((request['path'], request['offset']), (path, offset))
+                await self.emit(self.writers[0], {'type': 'workspace.file_chunk', 'requestId': request['requestId'],
+                    'size': size, 'device': identity[0], 'inode': identity[1], 'mtime': identity[2], 'data': data})
+                result = await socket.receive_json(timeout=2)
+                self.assertEqual(json.loads(result.pop('identity')), identity)
+                self.assertEqual(result, {'type': 'workspace.video', 'requestId': path, 'mime': mime, 'size': size, 'data': data})
+
+    async def test_video_preview_rejects_invalid_requests_before_reading_the_file(self):
+        socket, context = await self.attach_for_preview()
+        video = dict(context, type='workspace.video', requestId='video', path='clip.mp4', offset=0)
+        for change in ({'fileKey': 'expired'}, {'sessionId': 'b' * 32}, {'path': 'still.png'}, {'path': 'clip.mov'},
+                       {'path': 'x' * 4093 + '.mp4'}, {'offset': -1}, {'offset': 10 * 1024 * 1024},
+                       {'offset': 1.5}, {'offset': '0'}, {'offset': None}, {'offset': True},
+                       {'type': 'workspace.image'}, {'type': 'workspace.preview'}):
+            with self.subTest(change=change):
+                await socket.send_json(dict(video, **change))
+                self.assertEqual((await self.until(socket, 'request.failed'))['requestId'], 'video')
+        self.assertFalse(any(item['type'].startswith('workspace.') for item in self.requests))
+
+    async def test_video_preview_rejects_oversize_or_inconsistent_chunks_without_returning_bytes(self):
+        socket, context = await self.attach_for_preview()
+        limit = 10 * 1024 * 1024
+        large_chunk = base64.b64encode(bytes(512 * 1024 + 1)).decode()
+        for offset, size, data in ((0, limit + 1, 'YWJj'), (0, limit, large_chunk), (0, 3, ''),
+                                   (3, 3, 'YWJj'), (1, 3, 'YWJj')):
+            with self.subTest(offset=offset, size=size):
+                await socket.send_json(dict(context, type='workspace.video', requestId='view', path='clip.mp4', offset=offset))
+                request = await self.wait_request('workspace.file')
+                await self.emit(self.writers[0], {'type': 'workspace.file_chunk', 'requestId': request['requestId'],
+                    'size': size, 'device': 1, 'inode': 2, 'mtime': 123, 'data': data})
+                result = await socket.receive_json(timeout=2)
+                self.assertEqual((result['type'], result['requestId']), ('request.failed', 'view'))
+                self.assertNotIn('data', result)
+                if size > limit:
+                    self.assertIn('10 MiB', result['error'])
 
     async def test_explicit_release_closes_only_its_unix_integration(self):
         socket = await self.connect()

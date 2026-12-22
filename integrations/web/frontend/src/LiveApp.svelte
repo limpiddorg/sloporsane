@@ -367,7 +367,8 @@
     }).catch(() => {});
     return () => { active = false; };
   });
-  const fileKey = $derived(live.connected && !live.restoring && !live.navigating && live.session && !implementing && !archived ? live.fileKey : undefined);
+  const fileKey = $derived(live.connected && !live.restoring && !live.navigating && !switchingSession && live.session &&
+    !live.session.frozen && !live.info.active_implementation_id && !implementing && !archived ? live.fileKey : undefined);
   const desktopPanelId = 'agent-desktop';
   let desktopTrigger = $state<HTMLButtonElement>();
   let visible = $state(!document.hidden);
@@ -1099,6 +1100,7 @@
       return;
     }
     if (target.closest('.session-sidebar') && event.key === 'Enter') return;
+    if (filePreview && event.key === 'Escape' && document.fullscreenElement) return;
     if (filePreview && event.key === 'Escape') { event.preventDefault(); closePreview(); return; }
     if (desktop.expanded && event.key === 'Escape') { event.preventDefault(); closeDesktop(); return; }
     if (target.closest('.image-dock') || (event.key === 'Enter' && target.closest('[data-workspace-preview], [data-open-screenshot]'))) return;
@@ -1491,7 +1493,7 @@
         {#if reading && child}
           {#key reading}
             <SubsessionReader {connection} sessionId={discussionId} turn={reading.turn} item={child} info={live.info} {desktopRow}
-              fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined} attention={!!live.permission || !!live.question} />
+              fileKey={managedView ? undefined : fileKey} onpreview={fileKey && !page.hasNewer && reading.turn === latestTurn ? viewFile : undefined} attention={!!live.permission || !!live.question} />
           {/key}
         {/if}
         <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>

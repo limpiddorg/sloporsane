@@ -33,7 +33,7 @@
 <div class="discussion-column subsession-reader">
   <ReadingPane viewKey={item.id} {positions} label="Subsession history">
     <LiveConversation {records} {connection} {sessionId} {fileKey} {onpreview} {startedAt}
-      info={{ model: info.execution_model || info.model, reasoning: info.execution_reasoning || info.reasoning }}
+      info={{ workspace: info.workspace, model: info.execution_model || info.model, reasoning: info.execution_reasoning || info.reasoning }}
       child readonly groupAssistant bundleActivities generating={item.running} />
     {#if error}<p role="alert">{error}</p>{:else if loading && !records.length}<p>Loading…</p>{/if}
     {@render desktopRow()}

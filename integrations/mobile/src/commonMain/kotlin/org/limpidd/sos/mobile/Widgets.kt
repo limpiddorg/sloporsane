@@ -365,6 +365,9 @@ internal fun inlineText(text: String, offset: Int = 0, files: MutableList<Worksp
                 val style = TextLinkStyles(style = SpanStyle(color = SosColors.onSurface, textDecoration = TextDecoration.Underline))
                 val path = workspacePreviewPath(target)
                 when {
+                    // A nested image is its enclosing link's label, never a second file or automatic read.
+                    generateSequence(node.parent) { it.parent }.any { it.type == MarkdownElementTypes.LINK_TEXT } -> title()
+                    path?.isVideoPath() == true && node.parent?.type == MarkdownElementTypes.IMAGE -> title()
                     safeLink(target) -> withLink(LinkAnnotation.Url(target, style)) { title() }
                     path != null && (openFile != null || files != null) -> {
                         val file = WorkspaceLink(path, offset + node.startOffset)

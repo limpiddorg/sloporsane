@@ -2,8 +2,11 @@
   import { mount, unmount } from 'svelte';
   import CodeBlock from './ui/CodeBlock.svelte';
   // Only renderer output is allowed here. Never mount raw file or message HTML.
-  let { html }: { html: string } = $props();
+  let { html, posters }: { html: string; posters?: (root: HTMLElement) => () => void } = $props();
   let content: HTMLElement;
+  $effect(() => {
+    if (html.includes('class="conversation-video"')) return posters?.(content);
+  });
   $effect(() => {
     if (!html.includes('class="md-code"')) return;
     const blocks: ReturnType<typeof mount>[] = [];

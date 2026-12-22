@@ -237,10 +237,16 @@ internal fun DiscussionScreen(
     }
     val parentHistory = rememberSaveableStateHolder()
     reading.value?.let { selection ->
-        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, state.canPreviewWorkspaceFiles, desktop) { reading.value = null }
+        // A child read from an earlier parent turn is historical, even if its ID was reused.
+        val latestTurn = currentRecords().lastOrNull {
+            "subsessions" in it || it.str("role") == "user" && !it.str("id").startsWith("steer_")
+        }?.obj("subsessions")?.str("turn")
+        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions,
+            state.canPreviewWorkspaceFiles && state.latest && latestTurn == selection.first, desktop) { reading.value = null }
         return
     }
-    val open = turnFileViewer(state, controller, rows, markdown, flow)
+    val files = rememberConversationWorkspace(state, controller)
+    val open = turnFileViewer(state, controller, rows, markdown, flow, files = files)
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f).widthIn(max = 832.dp).fillMaxWidth().clipToBounds()) {
             parentHistory.ParentTimeline(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
@@ -290,6 +296,7 @@ internal fun DiscussionScreen(
                             val parent = !state.implementationView
                             val openFile: ((WorkspaceLink) -> Unit)? = if (state.canPreviewWorkspaceFiles) { link -> open(row.key, link.offset, null) } else null
                             if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile, flow = flow,
+                                videos = files.takeIf { chatVisible },
                                 explanation = state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
                                 val id = row.record.str("id")
                                 if (run == null && parent && !state.archive && !id.startsWith("steer_")) {

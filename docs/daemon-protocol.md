@@ -97,8 +97,12 @@ a workspace-relative `path` and a nonnegative byte `offset`. It returns
 `workspace.file_chunk` with `requestId`, `size` (total bytes), `device`, `inode`,
 `mtime` and base64 `data` (at most 512 KiB before encoding). This reads an ordinary
 file in the current workspace, not a snapshot. Absolute paths, parent components,
-symlinks, frozen views and Implement branches are rejected. The web bridge issues
-these requests only for file navigations and does not forward chunks into chat.
+symlinks, frozen views and Implement branches are rejected. The web bridge uses
+these private requests for navigation, previews and streaming, never forwarding
+daemon chunks into chat. For MP4/WebM the web and mobile players can read at
+arbitrary offsets, including near EOF for media indexes. They check file identity
+and size across reads and retain the 10 MiB preview limit. Visible video posters
+may request up to three chunks without a click. No new daemon endpoint is needed.
 
 ### Desktop viewer
 

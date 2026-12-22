@@ -278,6 +278,7 @@ internal val MessageRow.rendersWorkspaceLinks get() = record.str("role") == "ass
 @Composable
 internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openFile: ((WorkspaceLink) -> Unit)? = null,
                          child: Boolean = false, explanation: ChangeExplanation? = null, flow: FlowRunDiscussion? = null,
+                         videos: ConversationWorkspace? = null,
                          actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
@@ -336,7 +337,9 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
                 FlowVerdict(result.status, flow.source.agentName)
             } else if (record["implementation_plan"] is JsonObject) Muted("Implementation plan")
             else MessageAuthor("Assistant", row.mode)
-            Markdown(result?.output ?: row.text, markdown, openFile.takeIf { row.rendersWorkspaceLinks })
+            CompositionLocalProvider(LocalConversationVideos provides videos) {
+                Markdown(result?.output ?: row.text, markdown, openFile.takeIf { row.rendersWorkspaceLinks })
+            }
             if (row.lastPart && flow?.attached != true && result == null) {
                 MessageFooter(record.obj("metadata"), explanation)
                 objective()

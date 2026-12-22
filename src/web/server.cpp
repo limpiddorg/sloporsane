@@ -55,7 +55,7 @@ RemoteDaemon parseRemote(const Json& request) {
 }
 std::filesystem::path assetPath(const std::filesystem::path& root, std::string_view target) {
     if (target == "/") target = "/index.html";
-    else if (!target.starts_with("/assets/")) return {};
+    else if (target != "/sos-video.js" && !target.starts_with("/assets/")) return {};
     if (target.ends_with('/') || !std::all_of(target.begin(), target.end(), [](unsigned char ch) {
         return std::isalnum(ch) || ch == '/' || ch == '.' || ch == '-' || ch == '_';
     })) return {};
@@ -127,13 +127,25 @@ bool sameFile(const Json& first, const Json& next) {
     for (const auto field : {"size", "device", "inode", "mtime"}) if (first.at(field) != next.at(field)) return false;
     return true;
 }
+constexpr std::size_t MAX_PREVIEW_BYTES = 10 * 1024 * 1024;
 // The portal only forwards the attached tab's WebSocket. Keep workspace.file
-// private to the bridge and fit the whole preview, including base64, in one frame.
+// private to the bridge. Only videos can request a single chunk by offset.
 net::awaitable<Json> workspacePreview(std::shared_ptr<BrowserIntegration> integration, std::string key,
-                                      std::string sessionId, std::string path, std::string kind) {
-    constexpr std::size_t MAX_PREVIEW_BYTES = 10 * 1024 * 1024;
+                                      std::string sessionId, std::string path, std::string kind, std::uint64_t offset) {
     if (!integration->servesFiles(key) || path.empty() || path.size() > 4096) co_return nullptr;
     auto type = fileMime(path, {});
+    if (kind == "workspace.video") {
+        if (!type.starts_with("video/") || offset >= MAX_PREVIEW_BYTES) co_return nullptr;
+        auto chunk = co_await integration->fileChunk(sessionId, path, offset);
+        if (chunk.is_null() || !integration->servesFiles(key)) co_return nullptr;
+        const auto size = chunk.at("size").get<std::uint64_t>();
+        if (size > MAX_PREVIEW_BYTES) co_return Json{{"type", "request.failed"}, {"error", "Video exceeds the 10 MiB preview limit."}};
+        const auto bytes = fileBytes(chunk).size();
+        if (offset >= size || !bytes || bytes > size - offset || bytes > 512 * 1024) co_return nullptr;
+        // Preserve the full precision of the file identity across JavaScript reads.
+        const auto identity = Json::array({chunk.at("device"), chunk.at("inode"), chunk.at("mtime")}).dump();
+        co_return Json{{"type", kind}, {"mime", type}, {"size", size}, {"identity", identity}, {"data", std::move(chunk.at("data"))}};
+    }
     if (kind == "workspace.image") {
         if (!type.starts_with("image/")) co_return nullptr;
     } else {
@@ -456,10 +468,13 @@ net::awaitable<void> WebServer::handle(Tcp::socket socket) {
                     else throw std::invalid_argument("Invalid integration release");
                     break;
                 }
-                if (kind == "workspace.image" || kind == "workspace.preview") {
+                if (kind == "workspace.image" || kind == "workspace.preview" || kind == "workspace.video") {
                     const auto id = value.value("requestId", "");
                     if (id.empty() || id.size() > 128 || id.starts_with("bridge:")) throw std::invalid_argument("Invalid preview request");
-                    net::co_spawn(io, workspacePreview(integration, value.value("fileKey", ""), value.value("sessionId", ""), value.value("path", ""), kind),
+                    if (kind == "workspace.video" && (!value.contains("offset") || !value.at("offset").is_number_unsigned()))
+                        throw std::invalid_argument("Invalid video offset");
+                    const auto offset = kind == "workspace.video" ? value.at("offset").get<std::uint64_t>() : 0;
+                    net::co_spawn(io, workspacePreview(integration, value.value("fileKey", ""), value.value("sessionId", ""), value.value("path", ""), kind, offset),
                         [browser, id, kind](std::exception_ptr error, Json result) {
                             if (!browser->active()) return;
                             if (error || result.is_null()) result = {{"type", "request.failed"}, {"error", kind == "workspace.image" ? "Image unavailable in the current workspace." : "File unavailable in the current workspace."}};

@@ -6,13 +6,14 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const root = resolve(import.meta.dirname, '../../..');
 const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'));
-for (const name of ['split-diff', 'markdown']) require('esbuild').buildSync({
+for (const name of ['split-diff', 'markdown', 'turnFiles']) require('esbuild').buildSync({
   entryPoints: [resolve(root, `integrations/web/frontend/src/lib/${name}.ts`)],
   outfile: resolve(root, `build-ai/web-unit/${name}.mjs`), platform: 'node', format: 'esm', bundle: true,
   nodePaths: [resolve(root, 'build-ai/web-frontend/node_modules')],
 });
 const { splitDiff } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/split-diff.mjs')));
 const { plainMarkdown, renderMarkdown } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/markdown.mjs')));
+const { registerScreenshot, turnPreview } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/turnFiles.mjs')));
 const textPairs = result => result.rows.map(row => [row.before?.text, row.after?.text]);
 
 test('full snapshot context and replacement gaps retain original line numbers', () => {
@@ -102,6 +103,58 @@ test('only live replies expose document previews and portal buttons never contai
   assert.doesNotMatch(portal, /href=/);
   assert.match(renderMarkdown(source, { files: '/files/' }), /href="\/files\/a.PDF"/);
   assert.match(renderMarkdown('- [x] **done**\n  - [ ] later'), /disabled checked/);
+});
+
+test('live video links keep one native control, the label and a lazy poster slot', () => {
+  const source = '[**Demo** & notes](./clips/first%20take.MP4) [![Coast](still.png)](coast.webm) [](empty.mp4)';
+  assert.doesNotMatch(renderMarkdown(source), /data-workspace-preview|conversation-video/);
+  for (const workspace of [{}, { files: '/files/' }]) {
+    const html = renderMarkdown(source, workspace);
+    assert.equal(html.match(/data-workspace-preview=/g)?.length, 3);
+    assert.equal(html.match(/class="video-poster"/g)?.length, 3);
+    assert.equal(html.match(/<span class="sr-only">Play /g)?.length, 3);
+    assert.match(html, /data-workspace-preview="clips\/first take.MP4"/);
+    assert.match(html, /<strong>Demo<\/strong> &amp; notes/);
+    assert.match(html, /Coast/);
+    assert.match(html, />empty.mp4<\//);
+    assert.doesNotMatch(html, /<video|autoplay|src=|data-workspace-preview="still.png"/);
+    if (workspace.files) assert.match(html, /href="\/files\/clips\/first%20take.MP4"/);
+    else {
+      assert.equal(html.match(/<button type="button"/g)?.length, 3);
+      assert.doesNotMatch(html, /href=/);
+    }
+  }
+});
+
+test('external, invalid and literal video paths never become workspace previews', () => {
+  const source = '[Public](https://example.com/demo.mp4) [Outside](%2e%2e/a.mp4) [Absolute](/a.webm) ' +
+    '[Bad](a%3Ab.mp4) [Query](a.webm?x) [Fragment](a.mp4#t) [Other](a.mov) `[Code](a.mp4)`';
+  for (const workspace of [{}, { files: '/files/' }]) {
+    const html = renderMarkdown(source, workspace);
+    assert.doesNotMatch(html, /data-workspace-preview|conversation-video/);
+    assert.match(html, /href="https:\/\/example.com\/demo.mp4"/);
+  }
+});
+
+test('mixed turn navigation matches controls, including repeated videos and shared screenshots', t => {
+  globalThis.CSS = { escape: String };
+  t.after(() => { delete globalThis.CSS; });
+  const control = (workspacePreview, previewTurn = '2') => ({
+    dataset: { workspacePreview },
+    closest: selector => selector === '[data-preview-turn]' ? { dataset: { previewTurn } } : null,
+  });
+  const shot = control(undefined);
+  const load = async () => 'saved PNG';
+  const screenshot = registerScreenshot(shot, load);
+  const last = control('movie.mp4');
+  const conversation = { querySelectorAll: () => [control('movie.mp4'), shot, control('side.webm', ''), control('photo.png'), last, control('note.md')] };
+  const preview = turnPreview(conversation, last);
+  assert.equal(preview.index, 3);
+  assert.deepEqual(preview.files.map(file => file.path), ['movie.mp4', 'Desktop screenshot.png', 'photo.png', 'movie.mp4', 'note.md']);
+  assert.equal(preview.files[1].screenshot, load);
+  const button = { closest: selector => selector === '[data-desktop-preview]' ? shot : shot.closest(selector) };
+  assert.equal(turnPreview(conversation, button).index, 1);
+  screenshot.destroy();
 });
 
 test('math respects code, currency, escapes and untrusted input', () => {

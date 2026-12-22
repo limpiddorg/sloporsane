@@ -3,6 +3,7 @@ package org.limpidd.sos.mobile
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.InlineTextContent
@@ -16,6 +17,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
@@ -94,6 +97,24 @@ internal fun MarkdownText(text: String, offset: Int, openFile: ((WorkspaceLink) 
     val math = remember(text) { formulas(text) }
     // Keep the original source for selection, accessibility and failed parses.
     val annotated = remember(text, offset, openFile) { markdownInline(text, offset, math, openFile = openFile) }
+    val files = if (openFile != null) LocalConversationVideos.current else null
+    val videos = remember(annotated, files) { if (files == null) emptyList() else annotated.videoLinks() }
+    if (files == null || videos.isEmpty()) InlineContent(annotated, math, color, style)
+    else Column {
+        var start = 0
+        for (video in videos) {
+            val before = annotated.subSequence(start, video.start)
+            if (before.isNotBlank()) InlineContent(before, math, color, style)
+            ConversationVideo(files, video.item as LinkAnnotation.Clickable, annotated.text.substring(video.start, video.end))
+            start = video.end
+        }
+        val rest = annotated.subSequence(start, annotated.length)
+        if (rest.isNotBlank()) InlineContent(rest, math, color, style)
+    }
+}
+
+@Composable
+private fun InlineContent(annotated: AnnotatedString, math: List<Formula>, color: Color, style: TextStyle) {
     if (math.isEmpty()) {
         Text(annotated, color = color, style = style)
         return

@@ -66,6 +66,8 @@ interface IosHost {
     fun thumbnail(data: NSData, limit: Int): NSData?
     fun preview(data: NSData, mime: String, navigation: FileNavigation?): platform.UIKit.UIView
     fun pdfPreview(data: NSData, pages: PdfPages, navigation: FileNavigation?): platform.UIKit.UIView
+    fun videoPlayer(source: IosVideoSource): IosVideoPlayer
+    fun videoPoster(source: IosVideoSource, result: IosVideoPosterResult): IosVideoTask
     fun showPage(view: platform.UIKit.UIView, index: Int)
     fun exportFile(data: NSData, name: String): Boolean
 }
@@ -106,7 +108,7 @@ private fun capture(data: NSData, name: String): ImageAsset {
     return image.size.useContents { imageAsset(name, data.toByteArray(), (width * image.scale).toInt(), (height * image.scale).toInt()) }
 }
 
-private fun NSData.toByteArray() = ByteArray(length.toInt()).also { bytes ->
+internal fun NSData.toByteArray() = ByteArray(length.toInt()).also { bytes ->
     bytes.usePinned { memcpy(it.addressOf(0), this.bytes, length) }
 }
 

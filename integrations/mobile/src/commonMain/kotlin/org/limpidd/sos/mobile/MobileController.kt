@@ -18,7 +18,7 @@ import kotlin.time.TimeSource
 internal class MobileController(
     private val storage: MobileStorage,
     private val client: HttpClient = daemonHttpClient(),
-    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val dial: suspend (String, String) -> WireConnection = { url, token -> openWire(client, url, token) },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -739,6 +739,20 @@ internal class MobileController(
             return withTimeoutOrNull(if (kind == "changes.explain") 610_000L else 120_000L) { deferred.await() }
                 ?: throw ConnectionFailure("The daemon did not confirm the request. Check the current state before retrying.")
         } finally { replies.remove(id) }
+    }
+
+    fun workspaceFiles(target: WorkspaceTarget): ConversationWorkspace {
+        val source = connection
+        return ConversationWorkspace { path, offset ->
+            // Native video reads come from decoder threads. Keep request IDs and replies on our dispatcher.
+            withContext(dispatcher) {
+                fun checkTarget() = check(source != null && source === connection && s.workspaceTarget == target) {
+                    "The workspace changed."
+                }
+                checkTarget()
+                ask("workspace.file", "sessionId" to target.session, "path" to path, "offset" to offset).also { checkTarget() }
+            }
+        }
     }
 
     suspend fun dictate(target: MobileState, draft: Draft, review: ReviewDraftTarget?, localTranscription: suspend () -> String): String = coroutineScope {

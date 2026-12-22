@@ -15,7 +15,7 @@ import platform.Foundation.NSData
 import platform.Foundation.create
 import platform.WebKit.WKWebView
 
-private fun ByteArray.nativeData() = if (isEmpty()) NSData() else usePinned {
+internal fun ByteArray.nativeData() = if (isEmpty()) NSData() else usePinned {
     NSData.create(bytes = it.addressOf(0), length = size.toULong())
 }
 
