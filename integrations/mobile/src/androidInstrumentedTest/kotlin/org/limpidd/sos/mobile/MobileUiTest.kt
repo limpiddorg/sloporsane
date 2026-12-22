@@ -927,7 +927,9 @@ class MobileUiTest {
         compose.onNodeWithText("Web export").assertIsDisplayed()
         compose.onNodeWithContentDescription("Subsession running").assertIsDisplayed()
         compose.onNodeWithText("Back").performClick()
-        flowNode("Review").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+        // The graph scrolls horizontally; the parent timeline reveals the last row vertically.
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performTouchInput { swipeUp() }
+        flowNode("Review").assertIsDisplayed().assertIsNotEnabled()
     }
 
     private fun checkJobs(total: Int, running: Int) {
