@@ -25,6 +25,10 @@ from .turn_activity import ProcessWaiting
 SHELL_TOOLS = ("bash", "wait", "bash_prompt")
 
 
+def compact_read(item: dict[str, Any]) -> bool:
+    return item.get("toolName") == "read" and item.get("arguments", {}).get("outline") is not True
+
+
 def plain(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
 
@@ -158,7 +162,11 @@ def result_widgets(tool: str, arguments: dict[str, Any], result: dict[str, Any])
     elif tool == "read" and isinstance(metadata.get("display"), dict):
         display = metadata["display"]
         widgets.append(WorkspacePath(Text(display.get("path", ""), style=DEPTH_MD)))
-        if display.get("type") == "file":
+        if display.get("notice"):
+            widgets.append(Static(Text(display["notice"], style="dim")))
+        if display.get("outline") is True:
+            widgets.append(Static(Text(display["text"]), classes="tool-code"))
+        elif display.get("type") == "file":
             source = display.get("text", "")
             language = guess_language(source, display.get("path"))
             code = CodeFence.highlight(source, language)
@@ -228,7 +236,7 @@ def result_widgets(tool: str, arguments: dict[str, Any], result: dict[str, Any])
     else:
         widgets.append(Static(Text(output)))
 
-    if metadata.get("truncated"):
+    if metadata.get("truncated") and not (tool == "read" and metadata.get("display", {}).get("outline") is True):
         message = "Output truncated"
         if metadata.get("outputPath"):
             message += f" · Full output: {metadata['outputPath']}"
@@ -250,6 +258,8 @@ class ToolView(ChatCollapsible):
 
     @property
     def activity_kind(self) -> str:
+        if self.tool == "read":
+            return "read"
         return "skill" if self.tool == "skill" or self.skill_script is not None else "tools"
 
     @property
@@ -284,7 +294,7 @@ class ToolView(ChatCollapsible):
         self.permissions: list[dict[str, Any]] = []
         self.base_title = self.status_title("Pending")
         self.results = Vertical(Static("Waiting for result…", classes="tool-waiting"), classes="tool-results")
-        result_only = tool in ("apply_patch", "edit", "write")
+        result_only = tool == "read" or tool in FILE_TOOLS
         self.arguments_view = Static(format_arguments(arguments, tool) if self.arguments_rendered and not result_only else "", classes="tool-arguments")
         arguments_widgets = [Static(Text("Arguments", style=f"bold {TITLE_MD}")), self.arguments_view]
         result_widgets_header = [Rule(line_style="solid", classes="tool-separator")]
@@ -301,7 +311,7 @@ class ToolView(ChatCollapsible):
             title=self.base_title, collapsed=True, collapsed_symbol="▸", expanded_symbol="▾",
             classes="tool-call skill-call" if self.activity_kind == "skill" else "tool-call",
         )
-        if tool in FILE_TOOLS or tool in (*SHELL_TOOLS, "grep", "glob", "rerun_approved_action"):
+        if tool in FILE_TOOLS or tool in (*SHELL_TOOLS, "read", "grep", "glob", "rerun_approved_action"):
             self._title = ToolPathTitle(self)
         self.update_file_layout()
 
@@ -332,6 +342,8 @@ class ToolView(ChatCollapsible):
         return file_path(files[index]) if index < len(files) and (self.file_index is not None or len(files) == 1) else ""
 
     def title_text(self, width: int | None = None) -> Text:
+        if self.tool == "read":
+            return read_title(self.arguments, self.permissions, bool(self.result and self.result["isError"]), width)
         if self.tool in SHELL_TOOLS:
             return self.bash_title_text(width)
         text = styled_tool_title(self.authorized_title(), self.permissions)
@@ -372,7 +384,7 @@ class ToolView(ChatCollapsible):
         return text
 
     def update_file_layout(self) -> None:
-        if self.tool in FILE_TOOLS:
+        if self.tool == "read" or self.tool in FILE_TOOLS:
             for widget in self.call_headers:
                 widget.display = False
         self.multi_file = self.file_index is None and self.tool == "apply_patch" and len(tool_files(self.tool, self.arguments, self.result)) > 1
@@ -514,6 +526,22 @@ class ToolView(ChatCollapsible):
         self.rendered = True
 
 
+def read_title(arguments, permissions, failed, width):
+    text = Text("read", style=Style(color=TITLE_MD, bold=False), no_wrap=True, overflow="crop")
+    if arguments.get("outline") is True:
+        text.append(" · Outline")
+    text.append(styled_tool_title(permission_suffix(permissions), permissions))
+    if failed:
+        text.append(" · ")
+        text.append("Failed", style=Style(color=SLOP_COLOR, bold=False))
+    path = arguments.get("filePath")
+    if isinstance(path, str) and path:
+        return append_title_path(text, path, width, separator=" · ")
+    if width is not None:
+        text.truncate(width, overflow="ellipsis")
+    return text
+
+
 class ReadView(Static):
     """A read is summarized by its path rather than an expandable result."""
 
@@ -547,13 +575,4 @@ class ReadView(Static):
         self.refresh()
 
     def label_text(self, width: int | None = None) -> Text:
-        text = Text("read", style=Style(color=TITLE_MD, bold=False), no_wrap=True, overflow="crop")
-        text.append(styled_tool_title(permission_suffix(self.permissions), self.permissions))
-        if self.failed:
-            text.append(" · ")
-            text.append("Failed", style=Style(color=SLOP_COLOR, bold=False))
-        if self.path:
-            return append_title_path(text, self.path, width, separator=" · ")
-        if width is not None:
-            text.truncate(width, overflow="ellipsis")
-        return text
+        return read_title(self.arguments, self.permissions, self.failed, width)

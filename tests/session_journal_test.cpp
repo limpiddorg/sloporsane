@@ -118,6 +118,37 @@ TEST_F(SessionJournalTest, FileMutationPathsSurviveLazyHistoryWithoutLoadingDiff
     EXPECT_TRUE(SessionHistoryView::fileArguments("write", {{"filePath", Json::array()}}).empty());
 }
 
+TEST_F(SessionJournalTest, OutlineRequestsKeepOnlyPathAndFlagUntilExplicitDetailAfterReopen) {
+    const Json args = {{"filePath", "app.py"}, {"outline", true}};
+    const std::string payload(100000, 'x');
+    ToolResultContent outline{"read", payload, false};
+    outline.metadata = {{"display", {{"type", "file"}, {"outline", true}, {"text", payload}}}};
+    ToolResultContent replay{"replay", payload, false};
+    replay.metadata = {{"approved_action", {{"id", "approval"}, {"tool", "read"}, {"arguments", args}}},
+                       {"display", {{"type", "file"}, {"notice", "Outline unavailable"}, {"text", payload}}}};
+    {
+        SessionJournal journal(directory);
+        journal.append({text("user"),
+            {"calls", MessageRole::ASSISTANT, {ToolCallContent{"read", "read", args},
+                ToolCallContent{"replay", "rerun_approved_action", {{"id", "approval"}}},
+                ToolCallContent{"plain", "read", {{"filePath", "app.py"}, {"outline", false}}}}},
+            {"results", MessageRole::TOOL, {outline, replay}}}, 1);
+    }
+    SessionJournal journal(directory);
+    const auto items = journal.historyIndex().activity("user/activity/0", journal.reader()).at("activities");
+    ASSERT_EQ(items.size(), 3);
+    EXPECT_EQ(items[0].at("arguments"), args);
+    EXPECT_EQ(items[1].at("arguments"), args);
+    EXPECT_EQ(items[2].at("arguments"), Json({{"filePath", "app.py"}}));
+    EXPECT_EQ(journal.bytesRead(), 0);
+    EXPECT_LT(items.dump().size(), 1000);
+    for (int i = 0; i < 2; ++i) {
+        const auto detail = journal.historyIndex().detail("user/activity/0", i, journal.reader());
+        EXPECT_EQ(detail.at("activities")[0].at("result").at("metadata").at("display"),
+                  (i ? replay : outline).metadata.at("display"));
+    }
+}
+
 TEST_F(SessionJournalTest, GrepTitlesUseOnlyStoredSummariesWithoutLegacyBodyFallback) {
     ToolResultContent replayed{"replay", std::string(100000, 'x'), false};
     replayed.metadata = {{"approved_action", {{"id", "approval"}, {"tool", "grep"},

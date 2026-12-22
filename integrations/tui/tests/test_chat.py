@@ -1686,6 +1686,26 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(last.result["isError"])
             self.assertEqual(app.pending_tools, {})
 
+    async def test_outline_read_opens_as_literal_ranges_without_source_numbers(self):
+        app = SosApp(self.path)
+        async with app.run_test() as pilot:
+            await self.until(pilot, lambda: app.connected)
+            app.display_message({"role": "assistant", "content": [{"type": "tool_call", "callId": "r",
+                "toolName": "read", "arguments": {"filePath": "app.py", "outline": True}}]})
+            text = "3-40  class App\n  16-21  def open(self)\nOutline truncated. Read source with offset=22."
+            app.display_message({"role": "tool", "content": [{"type": "tool_result", "callId": "r",
+                "output": "<outline>" + text + "</outline>", "isError": False, "metadata": {"truncated": True,
+                "display": {"type": "file", "path": "app.py", "outline": True, "text": text}}}]})
+            await pilot.pause()
+            view = app.query_one(ToolView)
+            self.assertEqual(view.title_text().plain, "read · Outline · app.py")
+            self.assertEqual(view.activity_kind, "read")
+            self.assertFalse(view.rendered)
+            view.collapsed = False
+            await self.until(pilot, lambda: view.rendered)
+            self.assertEqual([str(child.content) for child in view.results.query(Static)], ["app.py", text])
+            self.assertFalse(view.results.query_one(".tool-code").content.spans)
+
     async def test_read_is_a_plain_path_and_keeps_errors_visible(self):
         app = SosApp(self.path)
         async with app.run_test() as pilot:

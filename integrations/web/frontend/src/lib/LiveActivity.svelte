@@ -114,10 +114,10 @@
     <hr /><h3 class="history-heading">History</h3>
   {/if}
   {#each items as { id, item, inline } (id)}
-    {#if item.toolName === 'read'}
+    {#if item.toolName === 'read' && item.arguments?.outline !== true}
       <div class="activity-read"><ToolTitle {item} /></div>
     {:else}
-      <Disclosure class={item.kind === 'reasoning' ? 'activity-reasoning' : item.toolName === 'skill' || item.skill_script ? 'activity-skill' : 'activity-tool'}
+      <Disclosure class={item.kind === 'reasoning' ? 'activity-reasoning' : item.toolName === 'read' ? 'activity-outline' : item.toolName === 'skill' || item.skill_script ? 'activity-skill' : 'activity-tool'}
         onchange={open => { if (open) void detail(id); }}>
         {#snippet title()}{#if item.kind === 'reasoning'}Reasoning{:else}<ToolTitle {item} />{/if}{/snippet}
         {#if inline || loaded[id]}

@@ -1,5 +1,6 @@
 #include "read.hpp"
 #include "common.hpp"
+#include "outline.hpp"
 
 #include <algorithm>
 #include <array>
@@ -144,17 +145,23 @@ void from_json(const nlohmann::json& json, ReadArguments& arguments) {
         throw std::invalid_argument("filePath must be a nonempty path without null bytes");
     arguments.offset = number(json, "offset");
     arguments.limit = number(json, "limit");
+    arguments.outline = json.value("outline", false);
+    if (arguments.outline && (arguments.offset || arguments.limit || json.contains("ranges")))
+        throw std::invalid_argument("outline cannot be combined with offset, limit or ranges");
 }
 
 ToolDefinition ReadTool::getDefinition() const {
     return {"read",
         "Read a file or directory from the local filesystem. filePath should be absolute. "
         "Text is returned with line numbers. offset is 1-indexed; limit defaults to 2000. "
+        "Prefer outline=true for large or unfamiliar source files: signatures with inclusive source line ranges, "
+        "or a bounded text preview if unavailable. Read the actual bodies with offset and limit before editing. "
         "Use offset and limit to continue reading large files. Lines longer than 2000 characters are truncated. "
         "Directories return sorted entries with / after subdirectories. "
         "Images (JPEG, PNG, GIF, WebP) and PDFs are returned as attachments. Other binary files are rejected.",
         {{"type", "object"}, {"properties", {
             {"filePath", {{"type", "string"}, {"description", "The absolute path to the file or directory to read"}}},
+            {"outline", {{"type", "boolean"}, {"description", "Whole-file syntax map instead of code. Omit offset, limit and ranges."}}},
             {"offset", {{"type", "integer"}, {"minimum", 0}, {"description", "Starting line number (1-indexed)"}}},
             {"limit", {{"type", "integer"}, {"minimum", 0}, {"description", "Maximum lines or entries (default 2000)"}}}
         }}, {"required", {"filePath"}}}};
@@ -168,10 +175,12 @@ ToolResult ReadTool::execute(const nlohmann::json& arguments, const ToolContext&
     if (!context.ask) throw std::invalid_argument("Tool context requires a permission handler");
     const auto path = (fs::path(params.filePath).is_absolute() ? fs::path(params.filePath) :
         context.directory / params.filePath).lexically_normal();
-    fs_tools::checkExternal(context, path, fs::is_directory(path));
+    const auto actual = fs::weakly_canonical(path);
+    fs_tools::checkExternal(context, actual, fs::is_directory(actual));
     const auto title = path.lexically_relative(context.worktree).generic_string();
     context.ask({"read", {title}, {"*"}, json::object()});
     checkpoint(context);
+    if (fs::weakly_canonical(path) != actual) throw std::runtime_error("File path changed. Read again.");
     if (!fs::exists(path)) missing(path);
     const auto offset = std::max<std::size_t>(1, params.offset.value_or(1));
     const auto limit = params.limit.value_or(DEFAULT_READ_LIMIT);
@@ -199,13 +208,34 @@ ToolResult ReadTool::execute(const nlohmann::json& arguments, const ToolContext&
             {{attachmentMime, "data:" + attachmentMime + ";base64," + base64(bytes)}}};
     }
     if (binary(path, sample)) throw std::runtime_error("Cannot read binary file: " + path.string());
+    std::string notice;
+    std::optional<std::istringstream> preview;
+    bool clipped = false;
+    if (params.outline) {
+        if (auto result = outline::read(file, path, title, context, notice)) return std::move(*result);
+        // Even a single generated line must not cause an unbounded getline on fallback.
+        file.clear();
+        file.seekg(0);
+        if (!file) throw std::runtime_error("Cannot seek file: " + path.string());
+        std::string prefix(MAX_BYTES + 1, '\0');
+        file.read(prefix.data(), prefix.size());
+        if (file.bad()) throw std::runtime_error("Failed to read file: " + path.string());
+        prefix.resize(file.gcount());
+        clipped = prefix.size() > MAX_BYTES;
+        if (clipped) {
+            const auto newline = prefix.rfind('\n', MAX_BYTES - 1);
+            if (newline != std::string::npos) prefix.resize(newline + 1);
+        }
+        preview.emplace(std::move(prefix));
+    }
     std::vector<std::string> lines;
     std::size_t count = 0;
     std::size_t bytes = 0;
     bool more = false;
     bool cut = false;
     std::string line;
-    while (std::getline(file, line)) {
+    std::istream& input = preview ? static_cast<std::istream&>(*preview) : file;
+    while (std::getline(input, line)) {
         checkpoint(context);
         ++count;
         if (count < offset) continue;
@@ -226,7 +256,7 @@ ToolResult ReadTool::execute(const nlohmann::json& arguments, const ToolContext&
         if (i) output += '\n';
         output += std::to_string(offset + i) + ": " + lines[i];
     }
-    if (cut)
+    if (cut || clipped)
         output += "\n\n(Output capped at 50 KB. Showing lines " + std::to_string(offset) + "-" +
             std::to_string(last) + ". Use offset=" + std::to_string(last + 1) + " to continue.)";
     else if (more)
@@ -234,7 +264,13 @@ ToolResult ReadTool::execute(const nlohmann::json& arguments, const ToolContext&
             std::to_string(count) + ". Use offset=" + std::to_string(last + 1) + " to continue.)";
     else output += "\n\n(End of file - total " + std::to_string(count) + " lines)";
     output += "\n</content>";
-    return {title, output, {{"preview", join(lines, 20)}, {"truncated", more || cut}, {"loaded", json::array()},
+    ToolResult result{title, std::move(output), {{"preview", join(lines, 20)}, {"truncated", more || cut || clipped}, {"loaded", json::array()},
         {"display", {{"type", "file"}, {"path", path.string()}, {"text", join(lines)}, {"lineStart", offset},
-                     {"lineEnd", last}, {"totalLines", count}, {"truncated", more || cut}}}}, {}};
+                     {"lineEnd", last}, {"totalLines", count}, {"truncated", more || cut || clipped}}}}, {}};
+    if (!notice.empty()) {
+        result.output = notice + "\n" + result.output;
+        result.metadata["display"]["notice"] = notice;
+        if (clipped) result.metadata["display"]["totalLines"] = "?";
+    }
+    return result;
 }

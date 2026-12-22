@@ -290,6 +290,24 @@ class HistoryEvidenceTest {
     }
 
     @Test
+    fun outlineUsesTheSameReadTitleForLiveAndLazyRecordsWithoutSyntaxSpans() {
+        val args = obj("filePath" to "app.py", "outline" to true)
+        val text = "3-40  class App\n  16-21  def open(self)\nOutline truncated. Read source with offset=22."
+        val display = obj("type" to "file", "path" to "app.py", "outline" to true, "text" to text)
+        val full = obj("result" to obj("isError" to false, "metadata" to obj("display" to display)))
+        val brief = obj("activityIndex" to 0, "result" to obj("isError" to false))
+        for (item in listOf(full, brief)) {
+            val title = toolTitle("read", item, args, emptyList())
+            assertEquals("read · Outline · app.py", title.prefix.text + title.label)
+        }
+        val plain = codeLine(text, diff = false, plain = true)
+        assertEquals(text, plain.text)
+        assertEquals(0, plain.spanStyles.size)
+        val grep = toolTitle("grep", brief, obj("pattern" to "open", "structural" to "call"), emptyList())
+        assertEquals(" • open", grep.label)
+    }
+
+    @Test
     fun activityMarkersCombineHistoryFlagsAndLiveEntriesWithoutDuplicates() {
         val summary = obj("kinds" to listOf("tools", "read"))
         val items = listOf(obj("toolName" to "read"), obj("kind" to "reasoning"), obj("toolName" to "skill"),

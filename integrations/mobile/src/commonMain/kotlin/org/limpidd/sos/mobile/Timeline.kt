@@ -520,12 +520,13 @@ private fun ToolItem(importedGroup: String?, item: Record, state: MobileState, l
         ?: replay.obj("details").obj("arguments").takeIf { it.isNotEmpty() } ?: item.obj("arguments")
     val votes = metadata.items("permissions").ifEmpty { item.items("permissions").ifEmpty { trace } }
     val title = toolTitle(tool, item, arguments, votes)
-    if (tool == "read") {
+    if (tool == "read" && !arguments.flag("outline")) {
         ToolHeading(title, Sand, Modifier.heightIn(min = ActivityEntryHeight).padding(horizontal = 8.dp))
         if (item.obj("result").flag("isError")) Failure(renderValue(item.obj("result")["output"]))
         return
     }
     val color = when {
+        tool == "read" -> Sand
         metadata.str("refused_message_id").isNotEmpty() -> SlopModeColor
         item.isSkillActivity(tool) -> Mint
         else -> Coral
@@ -535,9 +536,18 @@ private fun ToolItem(importedGroup: String?, item: Record, state: MobileState, l
         val args = detail.obj("arguments")
         val result = detail.obj("result")
         val meta = result.obj("metadata")
-        CodeBlock(pretty(args), "Arguments")
+        val display = meta.obj("display")
+        if (tool != "read") CodeBlock(pretty(args), "Arguments")
         when {
             result.flag("isError") -> Failure(if (meta.items("permissions").any { it.str("decision") == "ai_refused" }) "Action not executed: AI Check refused or was unavailable." else renderValue(result["output"]))
+            tool == "read" && display.str("type") == "file" -> {
+                display.str("notice").takeIf { it.isNotEmpty() }?.let { Muted(it) }
+                CodeBlock(display.str("text"), display.str("path"), plain = display.flag("outline"))
+                if (!display.flag("outline")) {
+                    Muted("Lines ${display.str("lineStart")}–${display.str("lineEnd")} · ${display.str("totalLines")} total")
+                    if (meta.flag("truncated")) Muted("Output truncated")
+                }
+            }
             tool == "write" && args.str("content").isNotEmpty() -> CodeBlock(args.str("content"), args.str("filePath"))
             meta.items("files").isNotEmpty() -> meta.items("files").forEach { file ->
                 Folding(file.str("filePath").ifEmpty { file.str("filepath") }, caption = file.kind.ifEmpty { file.str("type") }, compact = true) {
@@ -609,6 +619,7 @@ internal fun toolTitle(tool: String, item: Record, args: Record, votes: List<Rec
             else -> tool
         })
         if (tool == "skill") args.str("name").ifEmpty { item.str("skill_name") }.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+        if (tool == "read" && args.flag("outline")) append(" · Outline")
         for ((text, color) in permissions) {
             append(" • ")
             withStyle(SpanStyle(color = color)) { append(text) }

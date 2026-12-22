@@ -22,14 +22,17 @@
 {#if !result}<p class="secondary">No recorded result yet.</p>
 {:else if result.isError}<p class="refused">{refusal ? score(refusal.confidence) ? 'Action not executed: refused by AI verification.' : 'Action not executed: AI verification unavailable.' : output}</p>
 {:else if tool === 'write' && typeof args.content === 'string'}<CodeBlock label={metadata.filepath || args.filePath || 'Written file'} path={metadata.filepath || args.filePath} code={args.content} />
-{:else if tool === 'read' && display?.type === 'file'}<CodeBlock label={display.path} path={display.path} code={display.text ?? ''} /><p class="secondary">Lines {display.lineStart}–{display.lineEnd} · {display.totalLines} total</p>
+{:else if tool === 'read' && display?.type === 'file'}
+  {#if display.notice}<p class="secondary">{display.notice}</p>{/if}
+  <CodeBlock label={display.path} path={display.outline === true ? '' : display.path} code={display.text ?? ''} />
+  {#if display.outline !== true}<p class="secondary">Lines {display.lineStart}–{display.lineEnd} · {display.totalLines} total</p>{/if}
 {:else if tool === 'read' && display?.type === 'directory'}<CodeBlock label={display.path} code={(display.entries ?? []).join('\n')} /><p>{display.totalEntries} entries</p>
 {:else if tool === 'apply_patch' && metadata.files}
   {#each metadata.files as file}<CodeBlock label={file.filePath} code={file.patch ?? ''} path="change.diff" diff />{/each}
 {:else if tool === 'edit' && metadata.diff}<CodeBlock label={metadata.filepath || args.filePath || 'Recorded diff'} code={metadata.diff} path="change.diff" diff />
 {:else if tool === 'webfetch' && (args.format ?? 'markdown') === 'markdown'}<p>{metadata.url || args.url}</p><SafeContent html={renderMarkdown(output)} />
 {:else}<CodeBlock label="Result" code={shellTools.includes(tool) && metadata.exit != null ? output.replace(/\n\n<shell_metadata>[\s\S]*?<\/shell_metadata>$/, '') : output} path={tool === 'webfetch' && args.format === 'html' ? 'page.html' : ''} />{/if}
-{#if metadata.truncated}<p>Output truncated{metadata.outputPath ? ` · Full output: ${metadata.outputPath}` : ''}</p>{/if}
+{#if metadata.truncated && !(tool === 'read' && display?.outline === true)}<p>Output truncated{metadata.outputPath ? ` · Full output: ${metadata.outputPath}` : ''}</p>{/if}
 {#each result?.attachments ?? [] as attachment}<p class="secondary">Attachment · {attachment.mime}</p>{/each}
 {/if}
 <style>.accepted { color: var(--color-success); } .refused { color: var(--color-error); } pre { white-space: pre-wrap; overflow-wrap: anywhere; }</style>

@@ -66,7 +66,7 @@ from .mcps_screen import McpsScreen
 from .permissions_screen import PermissionsScreen
 from .decision_model_screen import DecisionModelScreen
 from .manual_approval import CompactActionButton, ManualApprovalView, was_ai_refused
-from .tool_view import ReadView, ToolView
+from .tool_view import ReadView, ToolView, compact_read
 from .turn_activity import ActivityToggle, ProcessWaiting, TurnActivity
 from .resume_screen import RenameSessionScreen, ResumeScreen
 from .worktree_screen import WorktreeScreen
@@ -1578,7 +1578,7 @@ class SosApp(App[None]):
                 else:
                     self.append_chat("", content["text"])
             elif kind == "tool_call":
-                view = (ReadView(content["callId"], content["arguments"]) if content["toolName"] == "read"
+                view = (ReadView(content["callId"], content["arguments"]) if compact_read(content)
                         else ToolView(content["callId"], content["toolName"], content["arguments"],
                                       skill_script=content.get("skill_script"), skill_script_path=content.get("skill_script_path"),
                                       user_skill=message.get("user_skill")))

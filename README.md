@@ -81,6 +81,14 @@ SOS has two modes:
   </tr>
 </table>
 
+## Exploring source
+
+Agents can request `read` with `outline: true` to see signatures and original
+line ranges before reading selected bodies. `grep` can find syntax candidates
+for definitions, methods and calls. The parsers run inside `sosd`, including
+on remote hosts. No project setup or language server is needed.
+See [source exploration](docs/outline.md) for examples and coverage.
+
 ## Contributing
 
 For building from source or contributing, see [CONTRIBUTING.md](CONTRIBUTING.md).
