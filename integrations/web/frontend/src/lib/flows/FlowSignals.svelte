@@ -3,29 +3,29 @@
   import LoadingBuoy from '../ui/LoadingBuoy.svelte';
   import { loop } from '../ui/motion';
   import UnreadAnchor from './UnreadAnchor.svelte';
-  import { isUnreadResult, runStatusLabel, type FlowRun } from './types';
+  import { isUnreadResult, runStatusLabel, statusLabel, type DiscussionNode, type FlowRun } from './types';
 
-  let { run, running = false, unread = false, pending = false, reserve = false }: {
-    run?: FlowRun; running?: boolean; unread?: boolean; pending?: boolean; reserve?: boolean;
+  let { run, node, running = false, unread = false, pending = false, reserve = false }: {
+    run?: FlowRun; node?: DiscussionNode; running?: boolean; unread?: boolean; pending?: boolean; reserve?: boolean;
   } = $props();
-  const showHand = $derived(run ? run.awaitingDecision || run.status === 'waiting' : pending);
-  const status = $derived(run ? (showHand ? undefined : run.status) : running ? 'running' : undefined);
+  const showHand = $derived(node ? node.status === 'blocked' : run ? run.awaitingDecision || run.status === 'waiting' : pending);
+  const status = $derived(node || run ? (showHand ? undefined : node?.status ?? run?.status) : running ? 'running' : undefined);
   const showAnchor = $derived(run ? isUnreadResult(run) : unread);
 </script>
 
 {#if status || showHand || showAnchor}
   <span class="flow-signals" class:reserve>
     {#if status && !(status === 'queued' && run?.humanValidation)}
-      <span class="session-signal" role="img" aria-label={run ? runStatusLabel(run) : 'Running'}>
+      <span class="session-signal" role="img" aria-label={run ? runStatusLabel(run) : statusLabel(status)}>
         {#if status === 'running'}<LoadingBuoy />
-        {:else if status === 'queued'}<Icon name="clock" />
+        {:else if status === 'queued' || status === 'waiting'}<Icon name="clock" />
         {:else}
           <span class="job-flag" class:success={status === 'success'} use:loop={{ kind: 'buoy', active: true }}></span>
         {/if}
       </span>
     {/if}
     {#if showHand}
-      <span class="session-signal" role="img" aria-label="Awaiting decision">
+      <span class="session-signal" role="img" aria-label={node ? 'Blocked' : 'Awaiting decision'}>
         <span class="session-sprite" use:loop={{ kind: 'buoy', active: true }}></span>
       </span>
     {/if}

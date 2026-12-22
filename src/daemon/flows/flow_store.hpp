@@ -64,11 +64,26 @@ public:
     bool finish(const std::string& runId, std::optional<bool> success, const std::string& output);
 
 private:
+    friend class OneOffFlow;
+    FlowStore(); // Private, memory-only store for a single Discussion graph.
     struct State;
     void commit(State&& next);
     std::filesystem::path path;
     Clock now;
     std::unique_ptr<State> state;
+};
+
+class OneOffFlow {
+public:
+    explicit OneOffFlow(const nlohmann::json& args);
+    std::vector<FlowLaunch> ready() const;
+    void start(const std::string& agentId, const std::string& jobId);
+    // Only a negative verdict is resumable. Technical errors are terminal.
+    void finish(const std::string& agentId, std::optional<bool> success, const std::string& output);
+    void resume(const std::string& agentId);
+
+private:
+    FlowStore store;
 };
 
 #endif // SOS_FLOW_STORE_HPP

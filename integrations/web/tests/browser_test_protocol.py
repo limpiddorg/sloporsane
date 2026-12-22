@@ -1290,6 +1290,169 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(drawers.locator('.loading-buoy')).to_have_count(0)
         await expect(drawers).to_have_count(2)
 
+    async def test_discussion_flow_moves_reads_one_job_and_freezes_after_reload(self):
+        page = self.page
+        user = dict(id='u', role='user', content=[dict(type='text', text='Add CSV export')])
+        activity = dict(id='u/activity/0', role='activity', count=1, content=[], kinds=['tools'])
+        progress = dict(id='progress', role='assistant', content=[dict(type='text', text='Web export is ready.')])
+        await self.send_history('original', self.session, [user, activity])
+
+        def node(name, dependencies, status='waiting'):
+            item = dict(id=name.lower(), name=name, dependsOn=dependencies, status=status, preview='')
+            if status != 'waiting':
+                item['job'] = dict(id='job-' + item['id'], name=name, duration_ms=7000,
+                                   messages=2, running=status == 'running', revision=1)
+            return item
+
+        mobile = node('Mobile', ['contract'], 'running')
+        nodes = [node('Contract', [], 'success'), node('Web', ['contract'], 'success'), mobile,
+                 node('Integration', ['web', 'mobile']), node('Review', ['integration'])]
+        flow = dict(id='csv', name='CSV export', after=activity['id'], running=True, duration_ms=84000,
+                    status='running', completed=2, nodes=nodes)
+        summary = dict(turn='u', items=[], drawers=[], flows=[flow])
+
+        async def update():
+            await self.emit(dict(type='subsessions.updated', sessionId=self.session['id'], subsessions=summary))
+
+        await update()
+        drawer = page.get_by_role('button', name=re.compile('^Flow • CSV export'))
+        await expect(drawer).to_have_attribute('aria-expanded', 'false')
+        await expect(drawer).to_contain_text('2/5 jobs • 1m')
+        await expect(drawer.locator('.loading-buoy')).to_be_visible()
+        await expect(page.locator('.subsessions')).to_have_count(0)
+        await drawer.click()
+        graph = page.get_by_role('group', name='Flow nodes')
+        await expect(graph.locator('button')).to_have_count(5)
+        await expect(graph.locator('svg > g > path.success')).to_have_count(5)
+        await expect(graph.get_by_role('button', name='Integration · Waiting · Depends on Web, Mobile')).to_be_disabled()
+        await expect(graph.get_by_role('button', name='Read Mobile · Running')).to_be_enabled()
+        self.assertFalse(any(r['type'] == 'session.subsession' for r in self.requests))
+
+        await self.emit(dict(type='provider.message_arrived', messages=[progress]))
+        anchored = page.locator('[data-message-id="progress"] .discussion-flow')
+        await expect(anchored.locator('.flow-graph')).to_be_visible()
+        flow.update(status='paused', after='progress')
+        mobile.update(status='blocked', preview='Which delimiter?')
+        mobile['job'].update(running=False, revision=2)
+        await update()
+        await expect(drawer).to_contain_text('Paused at Mobile')
+        button = graph.get_by_role('button', name='Read Mobile · Blocked · Depends on Contract · Which delimiter?')
+        for width in (390, 1280):
+            await page.set_viewport_size(dict(width=width, height=1120 if width == 390 else 920))
+            await expect(graph.locator('.diagram.vertical')).to_have_count(int(width == 390))
+            await button.scroll_into_view_if_needed()
+            await expect(button).to_be_in_viewport()
+            await page.screenshot(path=str(ROOT / f'build-ai/discussion-flow-{width}.png'), animations='disabled')
+            self.assertTrue(await graph.evaluate('el => el.scrollWidth <= el.clientWidth'))
+
+        await page.locator('#live-draft').fill('Keep this draft')
+        await page.set_viewport_size(dict(width=1000, height=920))
+        await page.wait_for_function('() => !document.getAnimations().some(a => a.effect.getTiming().iterations !== Infinity)')
+        self.assertEqual(await graph.evaluate('el => { el.scrollLeft = 32; return el.scrollLeft; }'), 32)
+        await button.click()
+        request = await self.next_request('session.subsession')
+        self.assertEqual((request['anchor'], request['groupId'], request['offset']), ('u', 'job-mobile', 0))
+        call = dict(type='tool_call', toolName='bash', callId='check', arguments=dict(mainCommand='gradle'))
+        records = [dict(user, id='request'), dict(id='call', role='assistant', content=[call]),
+                   dict(id='blocked', role='assistant', content=[dict(type='text', text='Which delimiter?')])]
+        await self.send_history(request['requestId'], self.session, records, purpose='subsession')
+        reader = page.get_by_role('region', name='Subsession history')
+        await expect(reader).to_contain_text('Which delimiter?')
+        await expect(page.locator('#live-draft')).not_to_be_visible()
+        await reader.get_by_role('button', name='Activity · 1 step').click()
+        await expect(reader.locator('.tool-title')).to_contain_text('gradle')
+        flow.update(status='running')
+        mobile.update(status='running', preview='')
+        mobile['job'].update(running=True, revision=3)
+        await update()
+        request = await self.next_request('session.subsession')
+        self.assertEqual((request['groupId'], request['offset']), ('job-mobile', len(records)))
+        await self.send_history(request['requestId'], self.session,
+                                [dict(user, id='answer', content=[dict(type='text', text='Use a comma.')])], purpose='subsession')
+        await expect(reader).to_contain_text('Use a comma.')
+        await expect(page.get_by_label('Subsession running')).to_be_visible()
+        await page.get_by_role('button', name='Back', exact=True).click()
+        await expect(page.locator('#live-draft')).to_have_value('Keep this draft')
+        await expect(graph.get_by_role('button', name='Read Mobile · Running')).to_have_attribute('aria-pressed', 'true')
+        await expect(graph.locator('.diagram.vertical')).to_have_count(0)
+        self.assertEqual(await graph.evaluate('el => el.scrollLeft'), 32)
+        await expect(drawer).not_to_contain_text('Paused')
+
+        flow.update(status='success', running=False, duration_ms=104000, completed=5,
+                    nodes=[node(item['name'], item['dependsOn'], 'success') for item in nodes])
+        await update()
+        await expect(anchored).to_contain_text('5/5 jobs • 1m 44s')
+        await expect(anchored.locator('.loading-buoy')).to_have_count(0)
+        final = dict(progress, id='answer', content=[dict(type='text', text='Finished.')])
+        self.history_records = [dict(user, subsessions=summary), activity, progress, final]
+        await self.emit(dict(type='execution.completed'))
+        await expect(page.get_by_text('Finished.')).to_be_visible()
+        await expect(anchored.locator('.flow-graph')).to_be_visible()
+        await page.reload()
+        await expect(anchored).to_contain_text('5/5 jobs • 1m 44s')
+        await expect(drawer).to_have_attribute('aria-expanded', 'false')
+        await drawer.click()
+        await expect(graph.locator('.job-status')).to_have_text(['Success'] * 5)
+
+    async def test_discussion_flow_separates_adjacent_activities_and_ordinary_subsessions(self):
+        page = self.page
+        user = dict(id='u', role='user', content=[dict(type='text', text='Check the export')])
+        call = dict(type='tool_call', toolName='run_flow', callId='run', arguments={})
+        start = dict(id='start', role='assistant', content=[call])
+        await self.emit(dict(type='provider.message_arrived', messages=[user, start]))
+        metrics = dict(running=False, duration_ms=7000, messages=2)
+        child = dict(metrics, id='sub_1', name='Documentation', revision=1)
+        first = dict(id='u/activity/0', role='activity', count=1, content=[])
+        flow = dict(id='once_1', name='CSV export', after=first['id'], running=False, duration_ms=5000,
+                    status='error', completed=0, nodes=[
+                        dict(id='web', name='Web', dependsOn=[], status='error', preview='Missing column',
+                             job=dict(child, id='job_1', name='Web')),
+                        dict(id='review', name='Review', dependsOn=['web'], status='cancelled', preview='')])
+        summary = dict(turn='u', items=[child], drawers=[dict(metrics, after=first['id'], ids=['sub_1'])], flows=[flow])
+        await self.emit(dict(type='subsessions.updated', sessionId=self.session['id'], subsessions=summary))
+        report = dict(id='subsession_reply_flow_end_u_once_1_1', role='system', content=[dict(type='text', text='Model only')])
+        await self.emit(dict(type='harness.message_arrived', messages=[report]))
+        check = dict(start, id='check', content=[dict(call, toolName='read', callId='read')])
+        await self.emit(dict(type='provider.message_arrived', messages=[check]))
+        await expect(page.locator('[data-message-id="check"] .live-activity')).to_be_visible()
+        await expect(page.get_by_text('Model only')).to_have_count(0)
+        await expect(page.locator('[data-message-id="start"] .subsessions')).to_contain_text('1 subsession')
+        drawer = page.locator('[data-message-id="start"] .discussion-flow')
+        await expect(drawer).to_contain_text('0/2 jobs • 5s • Error')
+        await drawer.locator('button').click()
+        await expect(drawer.get_by_role('button', name='Read Web · Error')).to_be_enabled()
+        await expect(drawer.get_by_role('button', name='Review · Cancelled')).to_be_disabled()
+
+        # A retained page can start at the anchor, without the original user message.
+        self.history_records = [dict(first, subsessions=summary), dict(first, id='check/activity/0')]
+        await self.emit(dict(type='execution.completed'))
+        await expect(page.locator('[data-message-id="u/activity/0"] .discussion-flow')).to_be_visible()
+        await expect(page.locator('[data-message-id="check/activity/0"] .live-activity')).to_be_visible()
+        await page.get_by_role('button', name='Read Web · Error').click()
+        request = await self.next_request('session.subsession')
+        self.assertEqual((request['anchor'], request['groupId']), ('u', 'job_1'))
+        await self.send_history(request['requestId'], self.session, [user], purpose='subsession')
+
+    async def test_stopped_discussion_flow_keeps_its_result_before_later_activity(self):
+        page = self.page
+        flow = dict(id='once_1', name='CSV export', after='u/activity/0', running=False, duration_ms=8000,
+                    status='cancelled', completed=0, nodes=[
+                        dict(id='review', name='Review', dependsOn=[], status='cancelled', preview='')])
+        summary = dict(turn='u', items=[], drawers=[], flows=[flow])
+        user = dict(id='u', role='user', content=[dict(type='text', text='Stop CSV export')], subsessions=summary)
+        call = dict(type='tool_call', toolName='stop_flow', callId='stop', arguments=dict(id='once_1'))
+        stop = dict(id='stop', role='assistant', content=[call])
+        result = dict(type='tool_result', callId='stop', isError=False, metadata=dict(flow_stopped=True))
+        check = dict(stop, id='check', content=[dict(call, toolName='read', callId='check')])
+        await self.emit(dict(type='provider.message_arrived', messages=[user, stop]))
+        await self.emit(dict(type='harness.message_arrived', messages=[dict(id='result', role='tool', content=[result])]))
+        await self.emit(dict(type='provider.message_arrived', messages=[check]))
+        await expect(page.locator('[data-message-id="check"] .live-activity')).to_be_visible()
+        parent = page.locator('[data-message-id="stop"]')
+        await expect(parent.locator('.discussion-flow')).to_contain_text('0/1 job • 8s • Cancelled')
+        await parent.get_by_role('button', name='Activity · 1 step').click()
+        await expect(parent.locator('.tool-title')).to_contain_text('Completed')
+
     async def test_long_activity_keeps_previous_messages_and_open_groups(self):
         user = {'id': 'user', 'role': 'user', 'content': [{'type': 'text', 'text': 'Original prompt'}]}
         first = {'id': 'first', 'role': 'assistant', 'content': [{'type': 'reasoning', 'text': 'Plan'}]}

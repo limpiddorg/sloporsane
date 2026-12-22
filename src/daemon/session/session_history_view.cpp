@@ -99,6 +99,7 @@ void SessionHistoryView::update(const std::vector<Message>& history) {
             continue;
         }
         if (message.role == MessageRole::SYSTEM && !message.turnOutcome) {
+            if (message.id.starts_with("subsession_reply_flow_end_")) currentGroup.reset();
             if (message.backgroundResult) {
                 auto& group = records[ensureGroup(message, indexed, 0)];
                 group.activities.push_back({{indexed, 0}, {}});
@@ -171,6 +172,7 @@ void SessionHistoryView::update(const std::vector<Message>& history) {
                 } else {
                     records[group].activities.push_back({{indexed, part}, {}});
                 }
+                if (result->metadata.contains("flow_stopped")) currentGroup.reset();
             } else if (const auto* call = std::get_if<ToolCallContent>(&content)) {
                 const auto group = ensureGroup(message, indexed, part);
                 calls[call->callId] = {group, records[group].activities.size()};

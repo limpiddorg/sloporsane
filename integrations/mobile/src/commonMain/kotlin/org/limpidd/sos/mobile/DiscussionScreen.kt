@@ -132,9 +132,9 @@ internal fun DiscussionScreen(
     val resumeRun = state.resumableFlowRun
     val resumeActivity = if (resumeRun?.status == "error") projected.lastVisibleActivityIndex() else -1
     val flow = remember(state.flowState, state.sessionId, projected) { state.runDiscussion(projected) }
-    val subsessions = rememberSubsessions(projected, state.latest)
+    val drawers = rememberTurnDrawers(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
-    val waiting = subsessions[projected.lastOrNull()?.key]?.summary?.flag("running") == true
+    val waiting = drawers.runningAfter(projected.lastOrNull()?.key)
     val rows = remember(projected, generating, outgoing, state.mode, waiting) {
         if (outgoing == null && (!generating || waiting || projected.lastOrNull() is ActivityRow)) return@remember projected
         buildList(projected.size + 2) {
@@ -242,9 +242,9 @@ internal fun DiscussionScreen(
     reading.value?.let { selection ->
         // A child read from an earlier parent turn is historical, even if its ID was reused.
         val latestTurn = currentRecords().lastOrNull {
-            "subsessions" in it || it.str("role") == "user" && !it.str("id").startsWith("steer_")
+            "subsessions" in it || it.startsTurn
         }?.obj("subsessions")?.str("turn")
-        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions,
+        SubsessionReader(selection, drawers, state, controller, state.sessionId, onSessions,
             state.canPreviewWorkspaceFiles && state.latest && latestTurn == selection.first, desktop) { reading.value = null }
         return
     }
@@ -366,7 +366,7 @@ internal fun DiscussionScreen(
                             if (index == rows.lastIndex && generating) ShellProgress(state.liveShells, row.mode)
                         }
                     }
-                    subsessions[row.key]?.let { SubsessionDrawer(row.mode, it) { selection -> reading.value = selection } }
+                    drawers.After(row) { reading.value = it }
                     if (row is MessageRow && row.lastPart) {
                         val anchor = row.record.str("id")
                         for (thread in state.threads.values.filter { !it.branch.flag("review") && it.branch.str("anchor") in listOf(row.key, anchor) }) {

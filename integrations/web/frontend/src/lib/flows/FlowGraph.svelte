@@ -2,19 +2,20 @@
   import Icon from '../ui/Icon.svelte';
   import AgentIcon from './AgentIcon.svelte';
   import FlowSignals from './FlowSignals.svelte';
-  import { canConnect, connects, layout, outputLabel, outputs, withInput, type Port } from './graph';
-  import { isUnreadResult, type Flow, type FlowRun } from './types';
+  import { canConnect, connects, discussionAgents, layout, outputLabel, outputs, withInput, type Port } from './graph';
+  import { isUnreadResult, statusLabel, type DiscussionFlow, type Flow, type FlowRun } from './types';
 
   let { flow, selected, onSelect, onInput, onConnect, runs = [], pendingCounts }: {
-    flow: Flow; selected: string; onSelect: (id: string) => void;
+    flow: Flow | DiscussionFlow; selected: string; onSelect: (id: string) => void;
     onInput?: (id: string) => void; onConnect?: (port: Port, target: string) => void; runs?: FlowRun[];
     pendingCounts?: Map<string, number>;
   } = $props();
   let diagram: HTMLDivElement;
   let width = $state(0);
   let pending = $state.raw<Port>();
-  const agents = $derived(onInput ? withInput(flow.stages.flat()) : flow.stages.flat());
-  const graph = $derived(layout(agents, width));
+  const jobs = $derived('nodes' in flow ? new Map(flow.nodes.map(node => [node.id, node])) : undefined);
+  const agents = $derived('nodes' in flow ? discussionAgents(flow.nodes) : onInput ? withInput(flow.stages.flat()) : flow.stages.flat());
+  const graph = $derived(layout(agents, width, !!jobs));
   const active = $derived(pending && agents.includes(pending.source) ? pending : undefined);
   const selection = $derived(agents.some(node => node.id === selected) ? selected : agents.find(node => node.input)?.id);
 
@@ -47,13 +48,15 @@
 
 <svelte:window onkeydown={e => { if (e.key === 'Escape') pending = undefined; }} />
 
-<div class="flow-graph" role="group" aria-label="Flow nodes" bind:clientWidth={width}>
+<!-- The parent conversation is hidden during Read. Keep its layout and horizontal position. -->
+<div class="flow-graph" role="group" aria-label="Flow nodes" bind:clientWidth={null, (next) => { if (next) width = next; }}>
   <div class="diagram" class:vertical={graph.vertical} class:connecting={!!active} bind:this={diagram}
     style:width="{graph.width}px" style:height="{graph.height}px" class:failure={active?.event === 'failure'}>
     <svg aria-hidden="true"><g transform={graph.vertical ? 'matrix(0 1 1 0 0 0)' : undefined}>
       {#each graph.lines as line}<path d={line.d} class={line.event} />{/each}
     </g></svg>
     {#each graph.nodes as { agent, left, top, used } (agent.id)}
+      {@const node = jobs?.get(agent.id)}
       {@const tally = agent.input ? undefined : activity.get(agent.id)}
       {@const running = tally?.running ?? 0}
       {@const awaiting = tally?.awaiting ?? 0}
@@ -64,37 +67,45 @@
       {@const name = agent.name.trim() || 'Unnamed'}
       {@const available = active && canConnect(agent, active)}
       {@const linked = active && agent.rules.some(rule => rule.agentId === active.source.id && connects(rule, active.event))}
-      {@const title = onConnect || agent.input ? [name, decisionLabel].filter(Boolean).join(' · ') :
+      {@const dependencies = node?.dependsOn.map(id => jobs?.get(id)?.name).join(', ')}
+      {@const title = node ? [node.job ? `Read ${name}` : name, statusLabel(node.status),
+        dependencies && `Depends on ${dependencies}`, node.preview].filter(Boolean).join(' · ') :
+        onConnect || agent.input ? [name, decisionLabel].filter(Boolean).join(' · ') :
         [`Show ${name} jobs`, agent.humanValidation ? decisionLabel : `${running} running`, count && `${count} pending`,
           success && `Unread success: ${success}`, failure && `Unread failure: ${failure}`].filter(Boolean).join(' · ')}
       <div class="card" style:left="{left}px" style:top="{top}px" style:width="{graph.cardWidth}px" style:height="{graph.cardHeight}px">
         <button type="button" class="node" title={agent.input && onInput ? 'Show tasks' : title} aria-label={title}
-          disabled={!!active && !available} aria-pressed={selection === agent.id}
+          disabled={node ? !node.job : !!active && !available} aria-pressed={selection === agent.id}
           onclick={() => agent.input && onInput ? onInput(agent.id) : select(agent.id)}>
           <span class="heading">
             <span class="identity"><AgentIcon icon={agent.icon} color={agent.color} /><span class="name">{name}</span></span>
-            {#if running || awaiting || tally?.unread || count}
+            {#if node || running || awaiting || tally?.unread || count}
               <span class="signals">
-                <FlowSignals running={running > 0} pending={awaiting > 0} unread={tally?.unread} />
+                <FlowSignals {node} running={running > 0} pending={awaiting > 0} unread={tally?.unread} />
                 {#if count}<span class="secondary">{count} pending</span>{/if}
               </span>
             {/if}
           </span>
+          {#if node}
+            <span class="job-status">{statusLabel(node.status)}
+              {#if node.preview && !graph.vertical}<span class="secondary">{node.preview}</span>{/if}
+            </span>
+          {/if}
         </button>
         {#snippet input()}
           <span class="dot"><Icon name={linked ? 'close' : graph.vertical ? 'chevronDown' : 'chevronRight'} size="xs" /></span>
-          {#if !graph.vertical}{linked ? 'Remove' : 'Input'}{/if}
+          {#if !graph.vertical && !node}{linked ? 'Remove' : 'Input'}{/if}
         {/snippet}
         {#if available}
           <button type="button" class="inlet port" aria-label="Input of {name}" title={linked ? `Disconnect from ${name}` : `Connect to ${name}`}
             onclick={() => select(agent.id)}>{@render input()}</button>
-        {:else if !agent.input}<span class="inlet port" aria-hidden="true">{@render input()}</span>{/if}
-        {#each outputs(agent) as event}
+        {:else if !agent.input && (!node || node.dependsOn.length)}<span class="inlet port" aria-hidden="true">{@render input()}</span>{/if}
+        {#each node ? used : outputs(agent) as event}
           {@const pressed = active?.source === agent && active.event === event}
           {@const label = outputLabel(event, agent.humanValidation)}
           {@const glyph = event === 'input' ? (graph.vertical ? 'chevronDown' : 'chevronRight') : event === 'success' ? 'check' : 'close'}
           {#snippet output()}
-            {label}<span class="dot" class:filled={used.has(event) || pressed}>
+            {#if !node}{label}{/if}<span class="dot" class:filled={used.has(event) || pressed}>
               <Icon name={onConnect && !used.has(event) && !pressed ? 'plus' : glyph} size="xs" />
             </span>
           {/snippet}
@@ -120,7 +131,11 @@
   .card, .port, .heading { position: absolute; }
   .node { width: 100%; height: 100%; background: var(--color-surface); border: 1px solid var(--border-strong);
     border-radius: var(--radius-md); color: inherit; font-weight: var(--font-weight-medium); padding: 0; }
-  .node:hover { background: var(--color-hover); border-color: var(--border-focus); }
+  .node:hover:not(:disabled) { background: var(--color-hover); border-color: var(--border-focus); }
+  .node:disabled:has(.job-status) { opacity: 1; color: var(--color-text-secondary); }
+  .job-status { position: absolute; inset: 62px var(--space-5) auto; font-size: var(--text-control); }
+  .job-status .secondary { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-top: var(--space-2); }
+  .vertical .job-status { top: 66px; }
   .node[aria-pressed=true] { background: var(--color-selected); border-color: var(--border-focus); }
   .heading, .identity, .signals, .port, .dot { display: flex; align-items: center; }
   .heading { inset: 0 var(--space-4) auto; flex-wrap: wrap; justify-content: center; align-content: center; column-gap: var(--space-2);

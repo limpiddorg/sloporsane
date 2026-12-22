@@ -69,6 +69,8 @@ internal fun ActivityRow.desktopImages(exports: MutableSet<String>? = null, unav
     }
 }
 
+internal val Record.startsTurn get() = str("role") == "user" && !str("id").startsWith("steer_")
+internal val TimelineRow.startsTurn get() = this is MessageRow && record.startsTurn
 internal val TimelineRow?.checkpoint get() = this is MessageRow && record["compaction"] is JsonObject
 internal val TimelineRow?.compactionStarted get() = this is MessageRow && key.startsWith("compaction-status-") && text.substringBefore('\n') == "started"
 private val TimelineRow.drawer get() = when (this) {
@@ -153,6 +155,8 @@ internal class TimelineProjection(private val offset: Int = 0) {
                     activity(id, record)
                 }
                 "system" -> when {
+                    // End the Activity without displaying the model-only report.
+                    id.startsWith("subsession_reply_flow_end_") -> group = -1
                     id.startsWith("background_") -> {
                         // The daemon supplies opaque model context, not a transcript for display.
                         rows += MessageRow(id, "Background command finished", record, mode = mode)
@@ -201,6 +205,7 @@ internal class TimelineProjection(private val offset: Int = 0) {
                                     val (rowIndex, itemIndex) = location
                                     val items = edit(rowIndex)
                                     items[itemIndex] = JsonObject(items[itemIndex] + ("result" to part))
+                                    if (items[itemIndex].str("toolName") == "stop_flow" && part.obj("metadata").flag("flow_stopped")) group = -1
                                 }
                             }
                         }

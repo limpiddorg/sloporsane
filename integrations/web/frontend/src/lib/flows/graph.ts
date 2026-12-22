@@ -1,4 +1,4 @@
-import type { Agent, Rule, TriggerCondition, TriggerGroup, TriggerLeaf, TriggerTimer } from './types';
+import type { Agent, DiscussionNode, Rule, TriggerCondition, TriggerGroup, TriggerLeaf, TriggerTimer } from './types';
 
 export type Output = 'input' | 'success' | 'failure';
 export type Port = { source: Agent; event: Output };
@@ -24,6 +24,14 @@ export function newNode(input = false, id: string = crypto.randomUUID()): Agent 
     notify: false, notifySuccess: false, notifyFailure: false,
     scope: 'flow', policy: 'any', minimum: 1, rules: [],
   };
+}
+
+// Discussion jobs wait for all dependencies, with no synthetic Input or failure routes.
+export function discussionAgents(nodes: DiscussionNode[]): Agent[] {
+  return nodes.map(({ id, name, dependsOn }) => ({
+    ...newNode(false, id), name, policy: 'all',
+    rules: dependsOn.map(agentId => ({ agentId, event: 'success', count: 1, match: '', required: true })),
+  }));
 }
 
 export function newHumanValidation(): Agent {
@@ -248,19 +256,21 @@ function ranks(agents: Agent[]) {
   return columns;
 }
 
-export function layout(agents: Agent[], width: number) {
+export function layout(agents: Agent[], width: number, discussion = false) {
   const vertical = width <= 680;
   const columns = ranks(agents);
   const rows = Math.max(...columns.map(column => column.length));
-  const gap = vertical ? 64 : 84, spacing = vertical ? 12 : 32;
+  // Read-only Discussion nodes have no outer ports or port labels. Keep four stages within chat.
+  const start = vertical ? 30 : discussion ? 12 : 42;
+  const gap = vertical ? 64 : discussion ? 54 : 84, spacing = vertical ? 12 : 32;
   const available = vertical ? (width - 56 - (rows - 1) * spacing) / rows
-    : (width - 84 - (columns.length - 1) * gap) / columns.length;
-  const cardWidth = vertical ? Math.max(140, Math.min(196, available)) : Math.max(174, Math.min(204, available));
+    : (width - 2 * start - (columns.length - 1) * gap) / columns.length;
+  const cardWidth = vertical ? Math.max(140, Math.min(196, available)) : Math.max(discussion ? 142 : 174, Math.min(204, available));
   const cardHeight = vertical ? 104 : 132;
   // Use flow-relative coordinates so both orientations share the same routing.
   const length = vertical ? cardHeight : cardWidth, size = vertical ? cardWidth : cardHeight;
   const span = rows * (size + spacing) - spacing;
-  const start = vertical ? 30 : 42, side = vertical ? Math.max(2, Math.min(24, (width - span) / 2)) : 28;
+  const side = vertical ? Math.max(2, Math.min(24, (width - span) / 2)) : 28;
   const nodes = columns.flatMap((column, i) => column.map((agent, j) => {
     const x = start + i * (length + gap);
     const y = side + (rows - column.length) * (size + spacing) / 2 + j * (size + spacing);
