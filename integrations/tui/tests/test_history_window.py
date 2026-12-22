@@ -515,7 +515,7 @@ class HistoryAppTest(unittest.IsolatedAsyncioTestCase):
                 viewport = app.query_one(HistoryViewport)
                 app.display_message({"id": "u", "role": "user", "content": [{"type": "text", "text": "Check"}]})
                 await pilot.pause()
-                for call, metadata in [("share", {"desktop_image": "shot-1"}), ("stop", {})]:
+                for call, metadata in [("share", {"desktop_image": "shot-1", "desktop_save_path": "shot.png"}), ("stop", {})]:
                     app.display_message({"id": call, "role": "assistant", "content": [
                         {"type": "tool_call", "toolName": "desktop", "callId": call, "arguments": {"action": call}}]})
                     app.display_message({"id": f"{call}-result", "role": "tool", "content": [
@@ -524,7 +524,7 @@ class HistoryAppTest(unittest.IsolatedAsyncioTestCase):
                 for restored in (False, True):
                     if restored:
                         result = page(count=1)
-                        result["messages"].append(dict(group(), desktopImages=["shot-1"]))
+                        result["messages"].append(dict(group(), desktopImages=["shot-1"], desktopSavePaths=["shot.png"]))
                         await viewport.replace(result)
                     await viewport.purge_activities()
                     await pilot.pause()

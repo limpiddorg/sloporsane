@@ -6,16 +6,18 @@
 	objects = {
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* SOSMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002; };
+		A10000000000000000000014 /* WorkspaceVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015; };
 /* End PBXBuildFile section */
 /* Begin PBXFileReference section */
 		A10000000000000000000002 /* SOSMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SOSMobileApp.swift; sourceTree = "<group>"; };
+		A10000000000000000000015 /* WorkspaceVideo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceVideo.swift; sourceTree = "<group>"; };
 		A10000000000000000000003 /* SOSMobileApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SOSMobileApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000013 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 /* Begin PBXGroup section */
 		A10000000000000000000004 = {
 			isa = PBXGroup;
-			children = (A10000000000000000000002, A10000000000000000000013, A10000000000000000000005);
+			children = (A10000000000000000000002, A10000000000000000000015, A10000000000000000000013, A10000000000000000000005);
 			sourceTree = "<group>";
 		};
 		A10000000000000000000005 /* Products */ = {
@@ -72,7 +74,7 @@
 		A10000000000000000000009 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (A10000000000000000000001);
+			files = (A10000000000000000000001, A10000000000000000000014);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */

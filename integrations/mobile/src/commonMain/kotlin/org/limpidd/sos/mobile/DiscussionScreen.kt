@@ -8,6 +8,8 @@ import org.limpidd.sos.mobile.resources.openai
 import org.limpidd.sos.mobile.resources.session_anchor
 import org.jetbrains.compose.resources.painterResource
 
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.CubicBezierEasing
@@ -237,10 +239,18 @@ internal fun DiscussionScreen(
     }
     val parentHistory = rememberSaveableStateHolder()
     reading.value?.let { selection ->
-        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions, state.canPreviewWorkspaceFiles, desktop) { reading.value = null }
+        // A child read from an earlier parent turn is historical, even if its ID was reused.
+        val latestTurn = currentRecords().lastOrNull {
+            "subsessions" in it || it.str("role") == "user" && !it.str("id").startsWith("steer_")
+        }?.obj("subsessions")?.str("turn")
+        SubsessionReader(selection, subsessions, state, controller, state.sessionId, onSessions,
+            state.canPreviewWorkspaceFiles && state.latest && latestTurn == selection.first, desktop) { reading.value = null }
         return
     }
-    val open = turnFileViewer(state, controller, rows, markdown, flow)
+    val files = rememberConversationFiles(state, controller)
+    var unavailable by remember(state.endpoint, state.sessionId) { mutableStateOf(emptySet<String>()) }
+    val open = turnFileViewer(state, controller, rows, markdown, flow, files = files, unavailable = unavailable)
+    val imageSlots = files?.slots ?: remember { Semaphore(2) }
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f).widthIn(max = 832.dp).fillMaxWidth().clipToBounds()) {
             parentHistory.ParentTimeline(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
@@ -288,8 +298,13 @@ internal fun DiscussionScreen(
                     when (row) {
                         is MessageRow -> {
                             val parent = !state.implementationView
-                            val openFile: ((WorkspaceLink) -> Unit)? = if (state.canPreviewWorkspaceFiles) { link -> open(row.key, link.offset, null) } else null
+                            val openFile = if (state.canPreviewWorkspaceFiles && row.rendersWorkspaceLinks) {
+                                remember(rows, index, unavailable, open) {
+                                    WorkspaceLinks(rows.turnExports(index, unavailable)) { link -> open(row.key, link.offset, null) }
+                                }
+                            } else null
                             if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile, flow = flow,
+                                files = files.takeIf { chatVisible }, openImage = { number -> open(row.key, number, null) },
                                 explanation = state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
                                 val id = row.record.str("id")
                                 if (run == null && parent && !state.archive && !id.startsWith("steer_")) {
@@ -325,11 +340,14 @@ internal fun DiscussionScreen(
                             }
                             ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
                                 details = controller::activity, turnStart = turnStart)
-                            val screenshots = remember(row) { row.desktopImages() }
-                            screenshots.forEachIndexed { number, id ->
-                                key(state.endpoint, state.sessionId, id) {
+                            val screenshots = remember(row) { row.desktopImages().toList() }
+                            ImageStack(screenshots.size) { number ->
+                                val id = screenshots[number]
+                                key(state.endpoint, state.sessionId, state.detailsEpoch, id) {
                                     SharedScreenshot(number + 1, state.sessionReady && !state.restoring && state.sessionId.isNotBlank(),
-                                        load = { controller.desktopImage(state.sessionId, id) }, open = { open(row.key, number, it) })
+                                        load = { imageSlots.withPermit { controller.desktopImage(state.sessionId, id) } },
+                                        onAvailability = { ok -> unavailable = if (ok) unavailable - id else unavailable + id },
+                                        open = { open(row.key, number, it) })
                                 }
                             }
                             if (index == rows.lastIndex && generating) ShellProgress(state.liveShells, row.mode)

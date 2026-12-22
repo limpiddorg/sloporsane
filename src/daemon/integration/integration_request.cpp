@@ -80,6 +80,10 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.branchId = json.value("branchId", "");
         request.objectiveId = json.value("objectiveId", "");
         if (request.type == "btw.send") json.at("text").get_to(request.text);
+    } else if (request.type == "message.image") {
+        if (json.contains("sessionId") && json.at("sessionId").is_string()) json.at("sessionId").get_to(request.sessionId);
+        if (json.contains("messageId") && json.at("messageId").is_string()) json.at("messageId").get_to(request.messageId);
+        if (json.contains("id") && json.at("id").is_string()) json.at("id").get_to(request.imageId);
     } else if (request.type == "message.watch") {
         // Reject malformed watch requests without logging credential-bearing input.
         if (json.contains("sessionId") && json.at("sessionId").is_string()) json.at("sessionId").get_to(request.sessionId);

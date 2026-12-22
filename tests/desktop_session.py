@@ -14,6 +14,7 @@ import tempfile
 from threading import Thread
 import time
 
+from daemon_edit_test import history
 from daemon_recovery_test import daemon, free_port, receive, send, wait_for_socket
 from daemon_service_test import TOKEN, receive_message, send_message, upgrade
 
@@ -224,10 +225,12 @@ def run(root, stack):
         result = message['content'][0]
         assert result['isError'] == (i == 1), result
         assert result['metadata'].get('desktop_image') == (image_id if i == 2 else None), result
+        assert result['metadata'].get('desktop_save_path') == ('shared.png' if i == 2 else None), result
     send(stream, 'session.new')
     receive(stream, 'session.reset')
-    send(stream, 'session.attach', sessionId=session)
-    receive(stream, 'session.attached')
+    records = history(stream, 'session.attach', sessionId=session)
+    shared, = [row for row in records if row.get('desktopImages')]
+    assert shared['desktopImages'] == [image_id] and shared['desktopSavePaths'] == ['shared.png']
     check_closed()
     send(stream, 'desktop.image', sessionId=session, id=image_id)
     image = receive(stream, 'desktop.image')['image']

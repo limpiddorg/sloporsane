@@ -7191,6 +7191,28 @@ TEST_F(SessionTest, ImageInputIsCheckedBeforeTitleAndSurvivesResumeWithoutPixelH
         auto attached = co_await receiveEvent(client);
         EXPECT_NE(attached.dump().find(image.id), std::string::npos);
         EXPECT_EQ(attached.dump().find(image.data), std::string::npos);
+        const auto messageId = attached.at("messages").at(0).at("id");
+        json request{{"type", "message.image"}, {"requestId", "preview"}, {"sessionId", id}, {"messageId", messageId}, {"id", image.id}};
+        co_await client.send(request);
+        const auto preview = co_await receiveEvent(client);
+        EXPECT_EQ(preview.at("type"), "message.image");
+        EXPECT_EQ(preview.at("requestId"), "preview");
+        EXPECT_EQ(preview.at("sessionId"), id);
+        EXPECT_EQ(preview.at("messageId"), messageId);
+        EXPECT_EQ(preview.at("image"), json(image));
+        for (const auto* key : {"sessionId", "messageId", "id", "requestId"}) {
+            auto invalid = request;
+            invalid[key] = std::string(key) == "requestId" ? "" : "wrong";
+            co_await client.send(invalid);
+            const auto failure = co_await receiveEvent(client);
+            EXPECT_EQ(failure.at("type"), "request.failed");
+            EXPECT_EQ(failure.at("requestId"), invalid.at("requestId"));
+            EXPECT_FALSE(failure.contains("image"));
+        }
+        co_await client.send({{"type", "session.new"}});
+        co_await receiveEvent(client);
+        co_await client.send(request);
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "request.failed");
         co_await client.send({{"type", "integration.close"}});
     }, [&](const std::string&, const std::string&, core::CancellationCheck) { ++titles; return "Image discussion"; },
         {}, std::chrono::seconds(5), std::chrono::milliseconds(500), preferences);

@@ -22,7 +22,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.ImageBitmap
@@ -178,20 +177,18 @@ private fun captureAttachment(context: Context, uri: Uri, imageOnly: Boolean): D
 }
 
 @Composable
-internal actual fun attachmentPreview(asset: ImageAsset): ImageBitmap? = produceState<ImageBitmap?>(null, asset) {
-    value = withContext(Dispatchers.IO) {
-        runCatching {
-            val data = Base64.decode(asset.base64, Base64.NO_WRAP)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
-            if (bounds.outWidth < 1 || bounds.outHeight < 1) return@runCatching null
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > PreviewPixels) sample *= 2
-            val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            BitmapFactory.decodeByteArray(data, 0, data.size, options)?.asImageBitmap()
-        }.getOrNull()
+internal actual fun thumbnailDecoder(): (ByteArray, Int) -> ImageBitmap? = { data, limit ->
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+    if (bounds.outWidth !in 1..16_384 || bounds.outHeight !in 1..16_384 ||
+        bounds.outWidth.toLong() * bounds.outHeight > 40_000_000L) null
+    else {
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) > limit * sample) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeByteArray(data, 0, data.size, options)?.asImageBitmap()
     }
-}.value
+}
 
 internal class AndroidStorage(context: Context) : MobileStorage {
     override val push by lazy { AndroidPush(context.applicationContext, this) }

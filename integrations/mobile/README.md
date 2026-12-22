@@ -29,6 +29,7 @@ differences rather than letting the two implementations drift.
 | Agent flows, trigger navigation and per-agent results | `lib/flows/`, `lib/LiveConversation.svelte` | `FlowsScreen.kt`, `FlowEditor.kt`, `FlowRunDiscussion.kt`, `Timeline.kt` |
 | Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
 | Live, view-only desktop | `lib/DesktopViewer.svelte` | `DesktopView.kt`, `DiscussionScreen.kt`, `Subsessions.kt` |
+| Workspace video | `lib/videoPosters.ts`, `lib/VideoPlayer.svelte`, `lib/workspaceVideo.ts` | `ConversationVideo.kt`, `WorkspaceFile.kt`, `WorkspaceVideo.kt` |
 | Colors, typography and Markdown | `tokens.css`, `typography.css`, `components.css` | `MobileDesign.kt`, `Widgets.kt` |
 
 Use the same labels, colors, hierarchy and availability rules. Adapt the layout
@@ -60,13 +61,13 @@ mark unread jobs with a yellow anchor and notify Android phones with notificatio
 enabled. **Failure** includes execution errors. The agent, flow list and **Flows**
 menu keep their anchors until their last unread job is read.
 
-When a flow has unread results, tap **Inbox** (the yellow anchor to the left of
-**Edit flow**) to see unread jobs from all its agents.
+When any flow has unread results, **Inbox** appears above **New chat** in the
+drawer. Tap it to see unread jobs grouped by flow, newest first in each group.
 Opening the inbox does not mark anything as read. Tap a job here, under **Input**
 or on its agent to read it, even if an error left it without a session.
-**Clear all notifications** marks only this flow's currently unread jobs as read.
-Results that arrive later stay in the inbox. Tap **Back** to return to the
-selected node.
+**Clear all notifications** marks only the currently unread jobs in that flow
+as read. Other flows and later results stay in the inbox. Tap **Back** to return
+to the previous screen.
 
 With `flow_triggers`, connect an agent's verdict output, then open the receiving
 node's **When to trigger** settings. Each connected agent contributes one
@@ -178,6 +179,14 @@ Choose **Full screen** to pinch to zoom and pan locally, including in landscape.
 Exit full screen to return to the inline preview. Collapse the row to stop
 receiving images. Neither action affects the desktop or the agent. Live frames
 are never saved in history. Shared screenshots remain separate.
+
+Tap a relative MP4 or WebM link in a live reply to open the video in the file
+viewer. Visible previews request a frame and duration without playing. The viewer
+streams the current workspace file (up to 10 MiB) through the authenticated
+connection. Android uses Media3 and iOS uses AVKit. Use the player's timeline,
+speed, sound and fullscreen controls, and the header arrows for other files in
+the turn. Format support depends on the device, especially for WebM on iOS.
+Use **Download** to save an authorized file even if the device cannot decode it.
 
 To check parity, open the same Discussion on both clients. Compare an outgoing
 message, a completed command with a nonzero exit, and a long workspace path.

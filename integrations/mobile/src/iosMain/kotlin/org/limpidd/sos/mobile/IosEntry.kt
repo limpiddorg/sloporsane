@@ -30,8 +30,6 @@ import platform.UIKit.UIAccessibilityReduceMotionStatusDidChangeNotification
 import platform.UIKit.UIImage
 import platform.UIKit.UIViewController
 import platform.posix.memcpy
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 
 @Composable internal actual fun rememberMicrophone(): Microphone? = null
 
@@ -67,6 +65,8 @@ interface IosHost {
     fun thumbnail(data: NSData, limit: Int): NSData?
     fun preview(data: NSData, mime: String, navigation: FileNavigation?): platform.UIKit.UIView
     fun pdfPreview(data: NSData, pages: PdfPages, navigation: FileNavigation?): platform.UIKit.UIView
+    fun videoPlayer(source: IosVideoSource): IosVideoPlayer
+    fun videoPoster(source: IosVideoSource, result: IosVideoPosterResult): IosVideoTask
     fun showPage(view: platform.UIKit.UIView, index: Int)
     fun exportFile(data: NSData, name: String): Boolean
 }
@@ -119,24 +119,19 @@ private fun capture(data: NSData, name: String): ImageAsset {
     return image.size.useContents { imageAsset(name, data.toByteArray(), (width * image.scale).toInt(), (height * image.scale).toInt()) }
 }
 
-private fun NSData.toByteArray() = ByteArray(length.toInt()).also { bytes ->
+internal fun NSData.toByteArray() = ByteArray(length.toInt()).also { bytes ->
     if (bytes.isNotEmpty()) bytes.usePinned { memcpy(it.addressOf(0), this.bytes, length) }
 }
 
-@OptIn(ExperimentalEncodingApi::class)
 @Composable
-internal actual fun attachmentPreview(asset: ImageAsset): ImageBitmap? {
+internal actual fun thumbnailDecoder(): (ByteArray, Int) -> ImageBitmap? {
     val host = LocalIosHost.current
-    return produceState<ImageBitmap?>(null, asset) {
-        value = withContext(Dispatchers.Default) {
-            runCatching {
-                val bytes = Base64.decode(asset.base64)
-                val original = bytes.usePinned { NSData.create(bytes = it.addressOf(0), length = bytes.size.toULong()) }
-                val thumbnail = host.thumbnail(original, PreviewPixels) ?: return@runCatching null
-                Image.makeFromEncoded(thumbnail.toByteArray()).use { it.toComposeImageBitmap() }
-            }.getOrNull()
+    return { bytes, limit ->
+        val original = bytes.usePinned { NSData.create(bytes = it.addressOf(0), length = bytes.size.toULong()) }
+        host.thumbnail(original, limit)?.let { thumbnail ->
+            Image.makeFromEncoded(thumbnail.toByteArray()).use { it.toComposeImageBitmap() }
         }
-    }.value
+    }
 }
 
 fun mainViewController(host: IosHost): UIViewController = ComposeUIViewController {
