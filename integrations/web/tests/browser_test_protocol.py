@@ -1137,7 +1137,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(drawer).to_contain_text('Subsessions')
         await expect(drawer.locator('.loading-buoy')).to_have_css('background-color', 'rgb(178, 191, 204)')
         await drawer.click()
-        await self.check_buoy(self.page.locator('.subsession'))
+        # Opening a drawer at the bottom edge can leave its row offscreen, where motion pauses.
+        row = self.page.locator('.subsession')
+        await row.scroll_into_view_if_needed()
+        await expect(row.locator('.loading-buoy')).to_be_in_viewport()
+        await self.check_buoy(row)
         for width in (390, 1280):
             await self.page.set_viewport_size({'width': width, 'height': 844})
             await expect(drawer.locator('.disclosure-title')).to_have_css('font-size', '15px')
