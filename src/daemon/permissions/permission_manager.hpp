@@ -36,6 +36,8 @@ public:
     using Verifier = std::function<std::optional<double>(const ToolPermissionRequest&, const std::function<void()>&)>;
     void setPermissionMode(PermissionMode mode, Verifier verifier = {}, int confidenceThreshold = 80);
     void setManualActions(std::vector<nlohmann::json> actions);
+    nlohmann::json remembered() const;
+    void forgetRemembered();
     PermissionAnswer ask(const ToolPermissionRequest& request, const std::function<void()>& checkCancelled);
     void reply(const std::string& id, PermissionDecision decision);
     void close();
@@ -50,6 +52,7 @@ private:
     void requireAllowed(const ToolPermissionRequest& request) const;
     bool approved(const ToolPermissionRequest& request) const;
     void remember(const ToolPermissionRequest& request);
+    void clearRemembered();
     PermissionAnswer waitForApproval(const ToolPermissionRequest& request,
         const std::function<void()>& checkCancelled, std::unique_lock<std::mutex>& lock,
         std::optional<double> confidence = {});

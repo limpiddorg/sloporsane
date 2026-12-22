@@ -56,22 +56,87 @@ ProviderConnections::ProviderConnections(std::shared_ptr<AuthStore> auth, std::f
     catch (const std::exception&) { /* A missing or unreadable cache does not prevent startup. */ }
 }
 
-static std::optional<int> loadCodexRemaining(std::shared_ptr<AuthStore> store, ProviderConnections::CodexUsageLoader load) {
+namespace {
+constexpr std::int64_t WEEK_SECONDS = 7 * 24 * 60 * 60;
+
+std::optional<std::int64_t> positiveSeconds(const nlohmann::json& object, const char* field) {
+    const auto value = object.find(field);
+    if (value == object.end() || !value->is_number_integer() || *value <= 0 || *value > 253402300799LL) return {};
+    return value->get<std::int64_t>();
+}
+
+std::optional<CodexWindow> codexWindow(const nlohmann::json& limits, const char* field) {
+    const auto window = limits.find(field);
+    if (window == limits.end()) return {};
+    const auto percent = window->find("used_percent");
+    if (percent == window->end() || !percent->is_number()) return {};
+    const double used = percent->get<double>();
+    if (!std::isfinite(used) || used < 0 || used > 100) return {};
+    return CodexWindow{static_cast<int>(std::round(100 - used)), positiveSeconds(*window, "reset_at"),
+        positiveSeconds(*window, "limit_window_seconds")};
+}
+
+// WHAM represents both balances and spend as decimal strings. Don't forward
+// arbitrary provider text or round fractional amounts to zero.
+std::optional<std::string> decimalAmount(const nlohmann::json& object, const char* field) {
+    const auto value = object.find(field);
+    if (value == object.end() || !value->is_string()) return {};
+    const auto& text = value->get_ref<const std::string&>();
+    if (text.empty() || text.size() > 32 || text.front() == '.' || text.back() == '.' ||
+        text.find_first_not_of("0123456789.") != std::string::npos || text.find('.') != text.rfind('.')) return {};
+    return text;
+}
+
+std::shared_ptr<const CodexReading> loadCodexQuota(std::shared_ptr<AuthStore> store,
+    ProviderConnections::CodexUsageLoader load, std::string account) {
     try {
         const auto authorization = OpenAIProviderAuth(store).authorize();
         if (!authorization.codex) return {};
         const auto usage = load ? load(authorization) :
             getProviderJson("https://chatgpt.com/backend-api/wham/usage", authorization, {}, "Codex usage");
-        const auto& percent = usage.at("rate_limit").at("primary_window").at("used_percent");
-        if (!percent.is_number()) return {};
-        const double used = percent.get<double>();
-        if (used >= 0 && used <= 100) return static_cast<int>(std::round(100 - used));
+        auto reading = std::make_shared<CodexReading>();
+        reading->account = std::move(account);
+        reading->measuredAt = oauthNow() / 1000;
+        if (const auto limits = usage.find("rate_limit"); limits != usage.end()) {
+            reading->primary = codexWindow(*limits, "primary_window");
+            reading->secondary = codexWindow(*limits, "secondary_window");
+            if (reading->secondary && reading->secondary->seconds != WEEK_SECONDS) reading->secondary.reset();
+        }
+        if (const auto credits = usage.find("credits"); credits != usage.end() &&
+            credits->contains("unlimited") && credits->at("unlimited") == false)
+            reading->credits = decimalAmount(*credits, "balance");
+        if (const auto spend = usage.find("spend_control"); spend != usage.end()) {
+            const auto limit = spend->find("individual_limit");
+            if (limit != spend->end() && limit->contains("unit") && limit->at("unit") == "usd") {
+                reading->spentUsd = decimalAmount(*limit, "used");
+                reading->spendResetAt = positiveSeconds(*limit, "reset_at");
+            }
+        }
+        if (reading->primary || reading->secondary || reading->spentUsd || reading->credits) return reading;
     } catch (const std::exception&) { /* Usage is optional, even when generation succeeds. */ }
     return {};
 }
+}
 
-CodexQuota ProviderConnections::codexQuota(const ProviderSelection& selection, bool afterTurn) {
-    if (selection.provider != "openai" || selection.model.empty()) return {};
+void to_json(nlohmann::json& json, const CodexReading& reading) {
+    json = {{"provider", "codex"}, {"account", reading.account}, {"measured_at", reading.measuredAt}};
+    for (const auto& window : {reading.secondary, reading.primary}) {
+        if (!window) continue;
+        auto& row = json[window->seconds == WEEK_SECONDS ? "weekly" : "current"];
+        row = {{"remaining_percent", window->remaining}};
+        if (window->seconds) row["seconds"] = *window->seconds;
+        if (window->resetAt) row["reset_at"] = *window->resetAt;
+    }
+    if (reading.credits) json["credits"] = *reading.credits;
+    if (reading.spentUsd) {
+        json["spend"] = {{"amount", *reading.spentUsd}, {"currency", "USD"}};
+        if (reading.spendResetAt) json["spend"]["reset_at"] = *reading.spendResetAt;
+    }
+}
+
+CodexQuota ProviderConnections::codexQuota(const ProviderSelection& selection, bool afterTurn, bool includeAccount) {
+    const bool selected = selection.provider == "openai" && !selection.model.empty();
+    if (!selected && !includeAccount) return {};
     std::lock_guard lock(modelMutex);
     try {
         const auto credential = auth->get("openai");
@@ -82,18 +147,26 @@ CodexQuota ProviderConnections::codexQuota(const ProviderSelection& selection, b
             quotaRequested.reset();
             quotaAccount = credential.accountId;
         }
-        if (!quotaRequested) quota.remaining.reset();
-        if (quota.pending.valid()) {
-            if (quota.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return quota;
-            if (quotaRequested) quota.remaining = quota.pending.get();
-            quota.pending = {};
+        if (!quotaRequested) quotaReading.reset();
+        if (quotaPending.valid() && quotaPending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            if (quotaRequested) quotaReading = quotaPending.get();
+            quotaPending = {};
         }
         const auto now = std::chrono::steady_clock::now();
         constexpr auto REFRESH_INTERVAL = std::chrono::minutes(1);
-        if (!afterTurn && quotaRequested && now - *quotaRequested < REFRESH_INTERVAL) return quota;
-        quotaRequested = now;
-        quota.pending = std::async(std::launch::async, loadCodexRemaining, auth, codexUsage).share();
-        return quota;
+        if (!quotaPending.valid() && (!quotaRequested || afterTurn || now - *quotaRequested >= REFRESH_INTERVAL)) {
+            if (!quotaRequested) {
+                // Identify a connection to an account without exposing or hashing a credential or account ID.
+                std::uint64_t tag;
+                if (RAND_bytes(reinterpret_cast<unsigned char*>(&tag), sizeof(tag)) != 1) return {};
+                quotaTag = std::to_string(tag);
+            }
+            quotaPending = std::async(std::launch::async, loadCodexQuota, auth, codexUsage, quotaTag).share();
+            quotaRequested = now;
+        }
+        const auto remaining = selected && quotaReading && quotaReading->primary ?
+            std::optional{quotaReading->primary->remaining} : std::nullopt;
+        return {remaining, quotaReading, quotaPending};
     } catch (const std::exception&) { return {}; }
 }
 

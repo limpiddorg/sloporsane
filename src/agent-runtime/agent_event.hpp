@@ -5,10 +5,12 @@
 #include "conversation/messages/flow_result.hpp"
 #include "context_usage.hpp"
 #include "providers/generation_retry.hpp"
+#include "providers/output_text.hpp"
 #include <functional>
 #include <future>
 
 enum class AgentEventType {
+    OUTPUT_TEXT_DELTA,
     PROVIDER_MESSAGE_ARRIVED,
     HARNESS_MESSAGE_ARRIVED,
     COMPACTION_STARTED,
@@ -37,6 +39,8 @@ struct AgentEvent {
     std::string subsessionTurn;
     std::string slowCallId;
     std::optional<FlowResult> flowResult;
+    std::size_t generationAttempt = 0;
+    std::optional<OutputTextDelta> delta;
 
     bool isTerminal() const;
 };

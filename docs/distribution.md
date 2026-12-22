@@ -41,18 +41,27 @@ Supported release targets:
 | Asset | Runner | Compatibility baseline |
 | --- | --- | --- |
 | `sos-macos-arm64.tar.gz` | `macos-15` (ARM64) | macOS 15 ARM64; older versions not guaranteed |
+| `sos-macos-arm64.dmg` (optional Finder app) | `macos-15` (ARM64) | macOS 15+ on Apple Silicon |
 | `sos-linux-x86_64.tar.gz` | `ubuntu-24.04` | glibc 2.39; older distributions not guaranteed |
 | `sos-android.apk` | `ubuntu-24.04` | Android 8 (API 26) or later; remote daemon required |
 
 There is no macOS Intel or Linux ARM64 asset. Bundles are not cross-compiled.
-macOS distributions are not Developer ID signed or notarized; Gatekeeper can
+The macOS CLI archive is not Developer ID signed or notarized; Gatekeeper can
 block downloaded software. Linux bundles are not static universal executables.
+
+CI selects the Mac app separately. Every release tag runs its hosted tests and
+verifies a development DMG. The one-day `mac-app-unsigned` artifact is never a
+draft asset. With the repository variable `SOS_MAC_RELEASE=true`, a separate job
+in the `macos-release` environment signs the app and DMG with Developer ID,
+notarizes and staples both, then verifies them. See the
+[Mac distribution guide](../integrations/macos/DISTRIBUTION.md) for signing
+setup and Sparkle updates.
 
 Alongside the host builds, read-only jobs build and test the versioned web images
 and compile the Kubernetes daemon natively on Linux AMD64 and ARM64. Linux Docker
-integration tests load the saved AMD64 image rather than rebuilding it. Only after
-all host and image checks, daemon builds and Android signing pass can jobs push
-to GHCR. Buildx uses the matching daemon binary from this run as the
+integration tests load the saved AMD64 image rather than rebuilding it. GHCR pushes
+require all host and image checks, daemon builds, Android signing and, when enabled,
+Mac signing to pass. Buildx uses the matching daemon binary from this run as the
 `daemon-binary` context when assembling each Kubernetes image. Both tested web
 images go to the same GHCR package using version/architecture tags. A versioned multiarchitecture manifest
 joins them. `scripts/bind_web_image.py` binds the tested host archives to that
@@ -77,12 +86,16 @@ After the image manifest is available, the release job creates a **draft** conta
 
 - Both archives, each containing the complete `sos/` directory.
 - The signed `sos-android.apk` (not the unsigned intermediate or a debug APK).
-- `SHA256SUMS`, covering both archives, the APK and the installer template.
+- With `SOS_MAC_RELEASE=true`, `sos-macos-arm64.dmg` and, on stable tags only,
+  the signed `sos-macos-appcast.xml`.
+- `SHA256SUMS`, covering both archives, the APK, the installer template and any
+  included Mac app assets.
 - `install.sh.in`, the backend-rendered installer template.
 - This distribution contract.
 
 Publish the draft manually in GitHub after reviewing the notes and assets.
-No release is created if a build, APK signing or an image check fails. Only the draft job has
+The draft job rejects missing or unexpected assets and verifies `SHA256SUMS`.
+No release is created if a build, signing step or image check fails. Only the draft job has
 `contents: write`; build jobs have read-only repository access. Existing releases
 are not overwritten on reruns. If a draft needs rebuilding, delete that draft
 explicitly before rerunning; do not replace already published version assets.

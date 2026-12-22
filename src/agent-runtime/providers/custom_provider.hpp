@@ -12,6 +12,8 @@ public:
     ProviderFormat getFormat() const override { return ProviderFormat::OPENAI_RESPONSES; }
     nlohmann::json generate(const nlohmann::json& input, const std::string& model,
         const std::vector<ToolDefinition>& tools = {}, const std::string& reasoningEffort = "medium") override;
+    nlohmann::json generateVisible(const nlohmann::json& input, const std::string& model,
+        const std::vector<ToolDefinition>& tools, const std::string& reasoningEffort, const OutputTextHandler& preview) override;
     std::optional<std::uint64_t> getUsedContext(const nlohmann::json& response) const override;
     static nlohmann::json prepareChatRequest(const nlohmann::json& input, const std::string& model,
         const std::vector<ToolDefinition>& tools);

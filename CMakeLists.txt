@@ -50,6 +50,7 @@ endif()
 
 option(SOS_WEB_ONLY "Build only the native web proxy and host relay" OFF)
 option(SOS_BUILD_TEXTUAL "Build and install the Python/Textual integration" ON)
+option(SOS_BUILD_VOICE "Expose the local dictation helper without the Textual integration" OFF)
 option(SOS_BUILD_DESKTOP_MCP "Build the optional Linux virtual desktop controller" OFF)
 # Only the packaged application and the web image need the native web transport.
 if(SOS_WEB_ONLY OR SOS_BUILD_TEXTUAL)
@@ -74,4 +75,6 @@ endif()
 
 if(SOS_BUILD_TEXTUAL)
     add_subdirectory(cmake/build-tui)
+elseif(SOS_BUILD_VOICE)
+    add_subdirectory(integrations/voice voice EXCLUDE_FROM_ALL)
 endif()

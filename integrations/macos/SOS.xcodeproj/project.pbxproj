@@ -1,0 +1,237 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000000000000000000010 /* Buoy */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010; };
+		A10000000000000000000011 /* Wordmark */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011; };
+		A10000000000000000000012 /* Sea */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012; };
+		A10000000000000000000013 /* Unread */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013; };
+		A10000000000000000000014 /* Waiting */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014; };
+		A10000000000000000000015 /* Success */ = {isa = PBXBuildFile; fileRef = A20000000000000000000015; };
+		A10000000000000000000016 /* Failure */ = {isa = PBXBuildFile; fileRef = A20000000000000000000016; };
+		A10000000000000000000009 /* Walkthrough viewer */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009; };
+		A10000000000000000000001 /* Helpers */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001; };
+		A10000000000000000000002 = {isa = PBXBuildFile; fileRef = A20000000000000000000003; };
+		A10000000000000000000003 = {isa = PBXBuildFile; fileRef = A20000000000000000000004; };
+		A10000000000000000000004 = {isa = PBXBuildFile; fileRef = A20000000000000000000005; };
+		A10000000000000000000005 = {isa = PBXBuildFile; fileRef = A20000000000000000000006; };
+		A10000000000000000000006 = {isa = PBXBuildFile; fileRef = A20000000000000000000007; };
+		A10000000000000000000007 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008; };
+		A10000000000000000000008 /* Embed Sparkle */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy,); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		B10000000000000000000002 = {isa = PBXContainerItemProxy; containerPortal = E00000000000000000000001; proxyType = 1; remoteGlobalIDString = D00000000000000000000001; remoteInfo = SOS; };
+		B10000000000000000000003 = {isa = PBXContainerItemProxy; containerPortal = E00000000000000000000001; proxyType = 1; remoteGlobalIDString = D00000000000000000000001; remoteInfo = SOS; };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C10000000000000000000001 /* Embed runtime */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents;
+			dstSubfolderSpec = 1;
+			files = (A10000000000000000000001 /* Helpers */,);
+			name = "Embed runtime";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C10000000000000000000002 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (A10000000000000000000008,);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		A20000000000000000000010 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "../web/frontend/src/assets/logo-white.png"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "../web/frontend/src/assets/logomark-white.png"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = file; path = "../web/frontend/src/assets/ascii-waves.webp"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "../web/frontend/src/assets/session_anchor.png"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "../web/frontend/src/assets/session_hand.png"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000015 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "../web/frontend/src/assets/job_success.png"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000016 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "../web/frontend/src/assets/job_torn.png"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "../web/frontend/src/walkthrough/viewer.js"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = folder; name = Helpers; path = "../../build-ai/macos/runtime/Helpers"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A20000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "../mobile/src/androidMain/res/drawable-nodpi/sos_buoy.png"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000004 = {isa = PBXFileReference; path = "../mobile/src/commonMain/composeResources/font/dm_sans.ttf"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000005 = {isa = PBXFileReference; path = "../mobile/src/commonMain/composeResources/font/dm_sans_italic.ttf"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = text; path = "../mobile/src/commonMain/composeResources/files/dm-sans-OFL.txt"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../voice/catalog/whisper.json"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Sparkle.framework; path = "../../build-ai/macos/sparkle/Sparkle.framework"; sourceTree = SOURCE_ROOT; };
+		A30000000000000000000001 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A30000000000000000000002 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = SOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A30000000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = SOSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		C30000000000000000000001 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000007,); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		A40000000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; path = SOS; sourceTree = "<group>"; };
+		A40000000000000000000002 = {isa = PBXFileSystemSynchronizedRootGroup; path = SOSTests; sourceTree = "<group>"; };
+		A40000000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; path = SOSUITests; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXGroup section */
+		A50000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A40000000000000000000001 /* SOS */,
+				A40000000000000000000002 /* SOSTests */,
+				A40000000000000000000003 /* SOSUITests */,
+				A20000000000000000000002 /* Info.plist */,
+				A20000000000000000000001 /* Helpers */,
+				A20000000000000000000003, A20000000000000000000004,
+				A20000000000000000000005, A20000000000000000000006,
+				A20000000000000000000009,
+				A20000000000000000000010, A20000000000000000000011, A20000000000000000000012,
+				A20000000000000000000013, A20000000000000000000014, A20000000000000000000015, A20000000000000000000016,
+				A20000000000000000000007, A20000000000000000000008,
+				A50000000000000000000002 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A50000000000000000000002 = {
+			isa = PBXGroup;
+			children = (A30000000000000000000001, A30000000000000000000002, A30000000000000000000003,);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		D00000000000000000000001 /* SOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F00000000000000000000001;
+			buildPhases = (C00000000000000000000001, C30000000000000000000001, C10000000000000000000001, C10000000000000000000002, C20000000000000000000001,);
+			dependencies = ();
+			fileSystemSynchronizedGroups = (A40000000000000000000001,);
+			name = SOS;
+			productReference = A30000000000000000000001;
+			productType = "com.apple.product-type.application";
+		};
+		D00000000000000000000002 /* SOSTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F00000000000000000000002;
+			buildPhases = (C00000000000000000000002,);
+			dependencies = (B00000000000000000000002,);
+			fileSystemSynchronizedGroups = (A40000000000000000000002,);
+			name = SOSTests;
+			productReference = A30000000000000000000002;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		D00000000000000000000003 /* SOSUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F00000000000000000000003;
+			buildPhases = (C00000000000000000000003,);
+			dependencies = (B00000000000000000000003,);
+			fileSystemSynchronizedGroups = (A40000000000000000000003,);
+			name = SOSUITests;
+			productReference = A30000000000000000000003;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		E00000000000000000000001 = {
+			isa = PBXProject;
+			attributes = {BuildIndependentTargetsInParallel = 1; LastSwiftUpdateCheck = 1600; };
+			buildConfigurationList = F00000000000000000000000;
+			developmentRegion = en;
+			knownRegions = (en, Base,);
+			mainGroup = A50000000000000000000001;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A50000000000000000000002;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (D00000000000000000000001, D00000000000000000000002, D00000000000000000000003,);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		C20000000000000000000001 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000002, A10000000000000000000003, A10000000000000000000004,
+				A10000000000000000000005, A10000000000000000000006, A10000000000000000000009,
+				A10000000000000000000010, A10000000000000000000011, A10000000000000000000012,
+				A10000000000000000000013, A10000000000000000000014, A10000000000000000000015, A10000000000000000000016,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		C00000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		C00000000000000000000002 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		C00000000000000000000003 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		B00000000000000000000002 = {isa = PBXTargetDependency; target = D00000000000000000000001; targetProxy = B10000000000000000000002; };
+		B00000000000000000000003 = {isa = PBXTargetDependency; target = D00000000000000000000001; targetProxy = B10000000000000000000003; };
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		F10000000000000000000000 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CODE_SIGN_IDENTITY = "-";
+				ENABLE_TESTABILITY = YES;
+				FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/../../build-ai/macos/sparkle",);
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks",);
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		F20000000000000000000000 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CODE_SIGN_IDENTITY = "-";
+				FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/../../build-ai/macos/sparkle",);
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks",);
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		F10000000000000000000001 = {isa = XCBuildConfiguration; buildSettings = {INFOPLIST_FILE = Info.plist; PRODUCT_BUNDLE_IDENTIFIER = org.limpidd.sos.mac; }; name = Debug; };
+		F20000000000000000000001 = {isa = XCBuildConfiguration; buildSettings = {INFOPLIST_FILE = Info.plist; PRODUCT_BUNDLE_IDENTIFIER = org.limpidd.sos.mac; }; name = Release; };
+		F10000000000000000000002 = {isa = XCBuildConfiguration; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = org.limpidd.sos.mac.tests; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SOS.app/Contents/MacOS/SOS"; }; name = Debug; };
+		F20000000000000000000002 = {isa = XCBuildConfiguration; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = org.limpidd.sos.mac.tests; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SOS.app/Contents/MacOS/SOS"; }; name = Release; };
+		F10000000000000000000003 = {isa = XCBuildConfiguration; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = org.limpidd.sos.mac.uitests; TEST_TARGET_NAME = SOS; }; name = Debug; };
+		F20000000000000000000003 = {isa = XCBuildConfiguration; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = org.limpidd.sos.mac.uitests; TEST_TARGET_NAME = SOS; }; name = Release; };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		F00000000000000000000000 = {isa = XCConfigurationList; buildConfigurations = (F10000000000000000000000, F20000000000000000000000,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		F00000000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (F10000000000000000000001, F20000000000000000000001,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		F00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (F10000000000000000000002, F20000000000000000000002,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		F00000000000000000000003 = {isa = XCConfigurationList; buildConfigurations = (F10000000000000000000003, F20000000000000000000003,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+/* End XCConfigurationList section */
+	};
+	rootObject = E00000000000000000000001;
+}

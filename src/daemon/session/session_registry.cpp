@@ -283,6 +283,7 @@ void SessionRegistry::freezeImplementation(Session& discussion, Session& impleme
         throw std::logic_error("Implementation is not the active branch of this Discussion");
     // Freeze first: an interruption between commits cannot leave a writable archive.
     implementation.freezeImplementation();
+    setPendingReview(discussion.getInfo().id, std::nullopt);
     discussion.returnToDiscussion();
 }
 
@@ -508,6 +509,7 @@ SessionInfo SessionRegistry::removeFamily(const std::string& id, bool automatic,
     for (const auto& branch : discussion.implementationIds) fs::remove_all(directory / branch);
     fs::remove_all(directory / id);
     expiryTimers.erase(id);
+    pendingReviews.erase(id);
     SessionJournal::invalidateCatalog();
     recoveredDrafts.erase(id);
     for (const auto& branch : discussion.implementationIds) recoveredDrafts.erase(branch);
@@ -745,11 +747,40 @@ nlohmann::json SessionRegistry::sessionActivity() const {
     return result;
 }
 
-void SessionRegistry::publishSessionActivity(bool catalogChanged) {
+void SessionRegistry::setPendingReview(const std::string& family, std::optional<PendingReview> review) {
+    if (review) {
+        const auto current = pendingReviews.find(family);
+        if (current != pendingReviews.end() && current->second == *review) return;
+        pendingReviews.insert_or_assign(family, std::move(*review));
+    } else if (!pendingReviews.erase(family)) return;
+    // Sample the worker state too: the principal may have just finished this step.
+    publishSessionActivity(false, true);
+}
+
+nlohmann::json SessionRegistry::sessionAttention() const {
+    auto result = nlohmann::json::object();
+    const auto now = Clock::now();
+    for (const auto& [id, review] : pendingReviews)
+        result[id] = {{"agents", 0}, {"reviewStep", review.step}, {"eventId", review.eventId}};
+    for (const auto& [id, state] : publishedAttention) {
+        auto& row = result[id];
+        row["agents"] = state.agents;
+        if (state.started) row["elapsedMs"] = std::chrono::duration_cast<std::chrono::milliseconds>(now - *state.started).count();
+        // A live decision takes priority over review. Its counter restarts with sosd.
+        if (!state.decisionId.empty()) row["eventId"] = catalogId + ":" + state.decisionId;
+    }
+    return result;
+}
+
+void SessionRegistry::publishSessionActivity(bool catalogChanged, bool reviewChanged) {
     auto activity = collectSessionActivity();
-    if (!catalogChanged && activity == publishedActivity) return;
+    const bool attentionOnly = !catalogChanged && activity == publishedActivity;
+    std::map<std::string, Attention> attention;
+    for (const auto& [key, context] : executions) context->collectAttention(attention);
+    if (attentionOnly && !reviewChanged && attention == publishedAttention) return;
+    publishedAttention = std::move(attention);
     publishedActivity = std::move(activity);
-    for (const auto& [key, context] : executions) context->notifySessionsChanged(catalogChanged);
+    for (const auto& [key, context] : executions) context->notifySessionsChanged(catalogChanged, attentionOnly);
 }
 
 std::string SessionRegistry::lastUserMessage(const std::string& id, core::CancellationCheck cancelled) const {

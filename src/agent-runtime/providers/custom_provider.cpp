@@ -134,14 +134,16 @@ Json CustomProvider::normalizeChatResponse(const Json& response) try {
 }
 
 Json CustomProvider::generate(const Json& input, const std::string& model,
-    const std::vector<ToolDefinition>& tools, const std::string&) {
+    const std::vector<ToolDefinition>& tools, const std::string& reasoning) {
+    return generateVisible(input, model, tools, reasoning, {});
+}
+
+Json CustomProvider::generateVisible(const Json& input, const std::string& model,
+    const std::vector<ToolDefinition>& tools, const std::string&, const OutputTextHandler& preview) {
     if (apiType == CustomProviderApiType::RESPONSES) {
         if (!input.is_array() || model.empty()) throw std::invalid_argument("Expected a model and Responses input items");
-        const auto text = postProviderResponse(baseUrl + "/responses", key, {{"Content-Type", "application/json"}},
-            ResponsesRequest{model, input, tools, std::nullopt}, cancellationCheck, name);
-        auto response = Json::parse(text, nullptr, false);
-        checkGenerationResponse(response, name);
-        return response;
+        return postResponses(baseUrl + "/responses", key, {{"Content-Type", "application/json"}},
+            ResponsesRequest{model, input, tools, std::nullopt}, cancellationCheck, name, {}, preview);
     }
     const auto text = postProviderResponse(baseUrl + "/chat/completions", key, {{"Content-Type", "application/json"}},
         prepareChatRequest(input, model, tools), cancellationCheck, name);

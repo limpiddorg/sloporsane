@@ -11,6 +11,10 @@ void require(bool condition, const char* message) {
 }
 }
 
+void ResponsesStreamAssembler::consumeData(std::string_view data) {
+    if (!data.empty() && data != "[DONE]") consume(Json::parse(data, nullptr, false));
+}
+
 void ResponsesStreamAssembler::consume(const Json& event) {
     try {
         require(state == State::READING, "OpenAI stream received an event after termination");
@@ -27,7 +31,23 @@ void ResponsesStreamAssembler::consume(const Json& event) {
                 throw RetryableGenerationError("OpenAI " + describeApiError(failure), true);
             throw std::runtime_error("OpenAI " + describeApiError(failure));
         }
-        if (event.contains("output_index")) expectedIndices.insert(outputIndex(event));
+        if (event.contains("output_index")) {
+            const auto index = outputIndex(event);
+            expectedIndices.insert(index);
+            if (preview && type == "response.output_item.added" && event.contains("item")) {
+                const auto& item = event.at("item");
+                if ((item.contains("type") && item.at("type") != "message") ||
+                    (item.contains("role") && item.at("role") != "assistant")) hiddenItems.insert(index);
+            }
+            // Never reconstruct text from done events, reasoning, refusals or tool arguments.
+            if (preview && type == "response.output_text.delta" && !hiddenItems.contains(index) &&
+                    !completedItems.contains(index) && event.contains("delta") && event.at("delta").is_string()) {
+                const auto& text = event.at("delta").get_ref<const std::string&>();
+                const auto part = event.find("content_index");
+                if (!text.empty() && (part == event.end() || (part->is_number_integer() && *part >= 0)))
+                    preview({index, part == event.end() ? 0 : part->get<std::size_t>(), text});
+            }
+        }
         if (type == "response.output_item.done") recordItem(event);
         else if (type == "response.completed") recordCompletion(event);
     } catch (...) {

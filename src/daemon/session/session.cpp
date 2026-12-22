@@ -952,7 +952,7 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
     executionReasoning = state.info.reasoning;
     prepareAutomaticCompaction();
     executionStartedAt = startedAt;
-    execution = state.discussionAgent->run(startedAt, flowTurn);
+    execution = state.discussionAgent->run(startedAt, flowTurn, !flowTurn && state.info.discussionId.empty());
     executing = true;
 }
 
@@ -1003,7 +1003,8 @@ void Session::acknowledgeInput() {
 }
 
 std::optional<Message> Session::record(const AgentEvent& event) {
-    if (event.type == AgentEventType::EXECUTION_RETRY || event.type == AgentEventType::COMPACTION_PROGRESS) return std::nullopt;
+    if (event.type == AgentEventType::OUTPUT_TEXT_DELTA || event.type == AgentEventType::EXECUTION_RETRY ||
+        event.type == AgentEventType::COMPACTION_PROGRESS) return std::nullopt;
     if (event.type == AgentEventType::COMPACTION_COMPLETED) {
         try {
             if (event.messages.size() != 1 || !event.messages.front().compaction)

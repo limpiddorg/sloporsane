@@ -20,6 +20,8 @@ public:
     const ResponsesWebSocket::Statistics& webSocketStatistics() const { return websocket.statistics(); }
     nlohmann::json generate(const nlohmann::json& input, const std::string& model,
         const std::vector<ToolDefinition>& tools = {}, const std::string& reasoningEffort = "medium") override;
+    nlohmann::json generateVisible(const nlohmann::json& input, const std::string& model,
+        const std::vector<ToolDefinition>& tools, const std::string& reasoningEffort, const OutputTextHandler& preview) override;
     std::vector<std::string> getReasoningEfforts(const std::string& model) override;
     // A network-free default for global preference initialization.
     static std::string defaultReasoningEffort(const std::string& model);
@@ -30,9 +32,7 @@ private:
     std::string resolveModel(const std::string& model);
     nlohmann::json prepareRequest(const nlohmann::json& input, const std::string& model,
         const std::vector<ToolDefinition>& tools, const std::string& reasoningEffort, bool codex);
-    std::string postRequest(const nlohmann::json& request, const ProviderAuthorization& authorization) const;
     cpr::Header requestHeaders(const ProviderAuthorization& authorization) const;
-    static nlohmann::json readResponse(const std::string& output, bool codex);
     std::shared_ptr<ProviderAuth> auth;
     std::string sessionId;
     ResponsesWebSocket websocket;

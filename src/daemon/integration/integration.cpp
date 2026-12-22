@@ -8,10 +8,12 @@
 #include <asio/post.hpp>
 #include <algorithm>
 #include <iostream>
+#include <mutex>
 
 namespace {
 const char* eventName(AgentEventType type) {
     switch (type) {
+        case AgentEventType::OUTPUT_TEXT_DELTA: return "provider.text_delta";
         case AgentEventType::PROVIDER_MESSAGE_ARRIVED: return "provider.message_arrived";
         case AgentEventType::HARNESS_MESSAGE_ARRIVED: return "harness.message_arrived";
         case AgentEventType::COMPACTION_STARTED: return "compaction.started";
@@ -79,9 +81,9 @@ std::filesystem::path Integration::configurationRoot(const std::shared_ptr<Integ
     return source->isRemote() ? session->getInfo().configurationDirectory() : source->launchWorkspace;
 }
 
-std::optional<int> Integration::codexRemaining(const ProviderSelection& selection, bool afterTurn) {
+CodexQuota Integration::codexQuota(const ProviderSelection& selection, bool afterTurn, bool includeAccount) {
     if (!providers) return {};
-    const auto quota = providers->codexQuota(selection, afterTurn);
+    const auto quota = providers->codexQuota(selection, afterTurn, includeAccount);
     if (quota.pending.valid() && !waitingForQuota) {
         waitingForQuota = true;
         asio::co_spawn(io, [pending = quota.pending]() -> asio::awaitable<void> {
@@ -93,7 +95,7 @@ std::optional<int> Integration::codexRemaining(const ProviderSelection& selectio
             }
         });
     }
-    return quota.remaining;
+    return quota;
 }
 
 nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& destination, std::string_view type) {
@@ -111,14 +113,17 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["model"] = selected.model;
     result["provider"] = selected.provider;
     if (viewer && viewer->wantsCodexQuota() && type != "daemon.ready") {
-        const auto remaining = codexRemaining(selected, type == "execution.completed" ||
-            type == "execution.failed" || type == "execution.cancelled");
-        result["codex_remaining_percent"] = remaining ? nlohmann::json(*remaining) : nlohmann::json(nullptr);
+        const auto quota = codexQuota(selected, false, viewer->providerQuota);
+        result["codex_remaining_percent"] = quota.remaining ? nlohmann::json(*quota.remaining) : nlohmann::json(nullptr);
+        if (viewer->providerQuota) result["quota"] = quota.reading ? nlohmann::json(*quota.reading) : nlohmann::json(nullptr);
         // Clients consume heartbeats below the UI layer. Relay changes made by
         // another conversation even when this conversation is idle.
         if (type == "integration.ping") {
-            if (remaining != viewer->lastCodexRemaining) events->push(CodexQuotaReady{});
-        } else viewer->lastCodexRemaining = remaining;
+            if (viewer->quotaChanged(quota.remaining, quota.reading)) events->push(CodexQuotaReady{});
+        } else {
+            viewer->lastCodexRemaining = quota.remaining;
+            if (viewer->providerQuota) viewer->lastQuota = quota.reading;
+        }
     }
     result["permission_mode"] = permissionModeName(providers ? providers->permissionMode() : PermissionMode::ASK);
     const auto delegation = providers ? providers->subsessionSettings() : SubsessionSettings{};
@@ -127,7 +132,9 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["has_permission_key"] = providers && providers->hasPermissionKey();
     result["permission_confidence"] = providers ? providers->permissionConfidence() : 80;
     result["permission_check_version"] = 1;
+    result["remembered_permissions"] = true;
     result["session_watch"] = true;
+    result["session_attention"] = true;
     result["agent_flows"] = true;
     result["flow_triggers"] = true;
     result["flow_timers"] = true;
@@ -141,6 +148,8 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["send_wait_ms"] = attachment ? registry.sendWait(attachment->family, viewer).count() : 0;
     result["message_queue"] = true;
     result["message_retract"] = true;
+    result["text_deltas"] = true;
+    result["provider_quota"] = true;
     result["permission_model"] = providers ? providers->permissionModelInfo() : nlohmann::json(nullptr);
     result["reasoning"] = selected.reasoning;
     const auto levels = cachedReasoningLevels(selected);
@@ -340,6 +349,59 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
     }
 }
 
+// One foreground worker owns this buffer. Only a weak wakeup crosses into the
+// mailbox, so a delayed flush cannot outlive its attempt or start another turn.
+struct Integration::TextBuffer {
+    using Clock = std::chrono::steady_clock;
+    using Part = std::pair<std::size_t, std::size_t>;
+    explicit TextBuffer(std::size_t attempt) : attempt(attempt) {}
+    const std::size_t attempt;
+    std::mutex mutex;
+    std::map<Part, std::string> pending;
+    std::size_t remaining = 256 * 1024, sequence = 0;
+    bool scheduled = false;
+    Clock::time_point next{};
+
+    std::optional<Clock::time_point> append(const OutputTextDelta& delta) {
+        std::lock_guard lock(mutex);
+        const Part key{delta.outputIndex, delta.contentIndex};
+        if (delta.text.size() > remaining || (!pending.contains(key) && pending.size() >= 64)) {
+            remaining = 0; // Stop at a complete fragment. Never truncate the authoritative message.
+            return {};
+        }
+        remaining -= delta.text.size();
+        pending[key] += delta.text;
+        if (std::exchange(scheduled, true)) return {};
+        return next;
+    }
+};
+
+asio::awaitable<void> Integration::sendText(const FlushText& pending) {
+    auto buffer = pending.lock();
+    if (!buffer || !session || !session->isExecuting() || retracting || closing || turnRequestId.empty()) co_return;
+    std::map<TextBuffer::Part, std::string> batch;
+    {
+        std::lock_guard lock(buffer->mutex);
+        buffer->pending.swap(batch);
+        buffer->scheduled = false;
+        buffer->next = TextBuffer::Clock::now() + std::chrono::milliseconds(32);
+    }
+    const auto sequence = buffer->sequence++;
+    auto parts = nlohmann::json::array();
+    for (auto& [key, text] : batch)
+        parts.push_back({{"outputIndex", key.first}, {"contentIndex", key.second}, {"delta", std::move(text)}});
+    const nlohmann::json frame{{"type", eventName(AgentEventType::OUTPUT_TEXT_DELTA)},
+        {"sessionId", session->getInfo().id}, {"turnRequestId", turnRequestId},
+        {"attempt", buffer->attempt}, {"sequence", sequence}, {"parts", std::move(parts)}};
+    buffer.reset();
+    for (const auto destinations = peers; const auto& client : destinations) {
+        if (client->textDeltas && !client->joining && client->owner.lock().get() == this) {
+            try { co_await client->send(frame); }
+            catch (...) { disconnectPeer(client); }
+        }
+    }
+}
+
 void Integration::subscribe() {
     permissions->setImplementationPhase(ImplementationPhase::PLANNING);
     if (!session->getInfo().discussionId.empty()) ensureImplementationRun();
@@ -371,7 +433,23 @@ void Integration::subscribe() {
         return policy->ask(request, check);
     }, root);
     session->setEventHandler([executor = io.get_executor(), queue = events, owner = std::weak_ptr(session),
-                              durable = !registry.recoveryEpoch().empty()](AgentEvent event) {
+                              durable = !registry.recoveryEpoch().empty(), text = std::shared_ptr<TextBuffer>{}](AgentEvent event) mutable {
+        if (event.type == AgentEventType::OUTPUT_TEXT_DELTA) {
+            if (!text || text->attempt != event.generationAttempt) text = std::make_shared<TextBuffer>(event.generationAttempt);
+            if (const auto due = text->append(*event.delta)) {
+                asio::post(executor, [executor, queue, due = *due, pending = FlushText(text)] {
+                    if (pending.expired()) return;
+                    if (due <= TextBuffer::Clock::now()) { queue->push(pending); return; }
+                    auto timer = std::make_shared<asio::steady_timer>(executor, due);
+                    timer->async_wait([timer, queue, pending](const asio::error_code& error) {
+                        if (!error && !pending.expired()) queue->push(pending);
+                    });
+                });
+            }
+            return;
+        }
+        if (event.subsessionTurn.empty() && (event.type == AgentEventType::EXECUTION_RETRY ||
+                event.type == AgentEventType::PROVIDER_MESSAGE_ARRIVED || event.isTerminal())) text.reset();
         // Agent::append runs on the IO thread. Commit the request and its
         // recovery marker before acknowledging it or starting the worker.
         const bool journaled = durable && event.subsessionTurn.empty() && executor.running_in_this_thread();
@@ -470,6 +548,15 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         co_return json{{"type", "permission.manual_updated"}, {"requestId", request.requestId},
             {"sessionId", request.sessionId}, {"states", session->manualApprovalStates()}};
     }
+    if (request.type == "permissions.remembered" || request.type == "permissions.forget") {
+        const bool owner = peer && permissionOwner.lock() == peer;
+        if (request.type == "permissions.forget") {
+            if (!owner) throw std::logic_error("No approvals belong to this connection");
+            permissions->forgetRemembered();
+        }
+        co_return json{{"type", "permissions.grants"}, {"requestId", request.requestId},
+            {"grants", owner ? permissions->remembered() : json::array()}};
+    }
     if (request.type == "permissions.get") {
         co_return nlohmann::json{{"type", "permissions.current"}, {"requestId", request.requestId},
             {"mode", permissionModeName(providers ? providers->permissionMode() : PermissionMode::ASK)},
@@ -553,11 +640,16 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     }
     if (request.type == "session.unwatch") {
         peer->watchSessions = false;
+        peer->watchAttention = false;
         co_return nullptr;
     }
     if (request.type == "session.list") {
-        if (request.watchSessions) peer->watchSessions = true;
+        if (request.watchSessions) {
+            peer->watchSessions = true;
+            peer->watchAttention = request.watchAttention;
+        }
         json result{{"type", "session.listed"}, {"requestId", request.requestId}, {"activity", registry.sessionActivity()}};
+        if (request.watchAttention) result["attention"] = registry.sessionAttention();
         // Sample before reading so a concurrent publication cannot be missed on the next check.
         if (peer->terminalSessionId.empty()) {
             const auto version = registry.catalogVersion();
@@ -714,6 +806,8 @@ nlohmann::json Integration::handlePermissions(const IntegrationRequest& request)
             if (!peer->isRemote()) peer->launchWorkspace = permissions->root();
             peer->mode = request.mode;
             peer->implementationSummaries = request.implementationSummaries;
+            peer->textDeltas = request.textDeltas;
+            peer->providerQuota = request.providerQuota;
             peer->kind = request.integrationKind;
         }
         return {{"type", "integration.configured"}, {"requestId", request.requestId},
@@ -1051,8 +1145,27 @@ std::string Integration::waitingFor() const {
     return {};
 }
 
-void Integration::notifySessionsChanged(bool catalogChanged) {
-    if (std::ranges::none_of(peers, [](const auto& client) { return client->wantsSessionUpdates(); })) return;
+void Integration::collectAttention(std::map<std::string, SessionRegistry::Attention>& result) const {
+    const auto family = workingSessionFamily();
+    if (family.empty() || viewingArchive || closing) return;
+    auto& summary = result[family];
+    if (session->isExecuting()) {
+        summary.agents = 1 + runningChildren;
+        summary.started = session->executionStart();
+    } else {
+        for (const auto& [id, run] : btwRuns)
+            if (!summary.started || run->started < *summary.started) summary.started = run->started;
+    }
+    summary.agents += btwRuns.size();
+    if (!pendingPermission.is_null()) summary.decisionId = "permission:" + pendingPermission.at("permissionId").get<std::string>();
+    else if (!pendingQuestion.is_null()) summary.decisionId = "question:" + pendingQuestion.at("questionId").get<std::string>();
+}
+
+void Integration::notifySessionsChanged(bool catalogChanged, bool onlyAttention) {
+    if (std::ranges::none_of(peers, [onlyAttention](const auto& client) {
+        return client->wantsSessionUpdates() && (!onlyAttention || client->watchAttention);
+    })) return;
+    attentionOnly &= onlyAttention;
     sessionCatalogChanged |= catalogChanged;
     if (sessionsChangedQueued) return;
     sessionsChangedQueued = true;
@@ -1719,8 +1832,13 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
     const auto& event = update.event;
     if (event.type == AgentEventType::COMMAND_SLOW)
         co_return nlohmann::json{{"type", eventName(event.type)}, {"sessionId", session->getInfo().id}, {"callId", event.slowCallId}};
-    if (!event.subsessionTurn.empty()) co_return nlohmann::json{{"type", "subsessions.updated"},
-        {"sessionId", session->getInfo().id}, {"subsessions", session->subsessionSummary(event.subsessionTurn)}};
+    if (!event.subsessionTurn.empty()) {
+        auto summary = session->subsessionSummary(event.subsessionTurn);
+        runningChildren = summary.contains("items") ? std::ranges::count_if(summary.at("items"),
+            [](const auto& child) { return child.value("running", false); }) : 0;
+        co_return nlohmann::json{{"type", "subsessions.updated"},
+            {"sessionId", session->getInfo().id}, {"subsessions", std::move(summary)}};
+    }
     nlohmann::json reply;
     try {
         std::optional<Message> outcome;
@@ -1752,6 +1870,10 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         }
         reply = {{"type", eventName(event.type)}, {"sessionId", session->getInfo().id},
             {"messages", event.messages}, {"error", event.error}};
+        if (event.type == AgentEventType::PROVIDER_MESSAGE_ARRIVED && event.generationAttempt && !turnRequestId.empty()) {
+            reply["turnRequestId"] = turnRequestId;
+            reply["attempt"] = event.generationAttempt;
+        }
         if (!flowRunId.empty() && event.flowResult) {
             // The journal retains the provider envelope for replay. Chat gets just the output.
             flowResult = event.flowResult;
@@ -1784,6 +1906,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         close();
     }
     if (event.isTerminal()) {
+        runningChildren = 0;
         auto watch = std::exchange(replyWatch, {});
         turnCompleted = event.type == AgentEventType::EXECUTION_COMPLETED;
         pendingQuestion = nullptr;
@@ -1811,6 +1934,10 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
 }
 
 asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
+    if (const auto* flush = std::get_if<FlushText>(&event)) {
+        co_await sendText(*flush);
+        co_return nullptr;
+    }
     if (const auto* request = std::get_if<IntegrationRequest>(&event))
         queuedRemoteRequestBytes -= request->remoteQueueCharge;
     if (const auto* attach = std::get_if<Reattach>(&event)) {
@@ -1838,9 +1965,10 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
         co_return nlohmann::json{{"type", "mcp.restored"}, {"errors", restored->errors}};
     }
     if (std::holds_alternative<CodexQuotaReady>(event)) {
-        const auto remaining = codexRemaining(providerConnection.selection());
+        const bool includeAccount = std::ranges::any_of(peers, &IntegrationPeer::providerQuota);
+        const auto quota = codexQuota(providerConnection.selection(), false, includeAccount);
         for (const auto clients = peers; const auto& client : clients)
-            if (!client->joining && client->wantsCodexQuota() && client->lastCodexRemaining != remaining)
+            if (!client->joining && client->wantsCodexQuota() && client->quotaChanged(quota.remaining, quota.reading))
                 co_await sendTo(client, {{"type", "session.updated"}});
         co_return nullptr;
     }
@@ -1852,11 +1980,14 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
     }
     if (std::holds_alternative<SessionsChanged>(event)) {
         sessionsChangedQueued = false;
+        const bool onlyAttention = std::exchange(attentionOnly, true);
         const bool catalogChanged = std::exchange(sessionCatalogChanged, false);
         nlohmann::json update{{"type", "sessions.changed"}, {"activity", registry.sessionActivity()},
             {"catalogChanged", catalogChanged}, {"flowRevision", registry.flowRevision()}};
         for (const auto clients = peers; const auto& client : clients) {
-            if (client->joining || !client->wantsSessionUpdates()) continue;
+            if (client->joining || !client->wantsSessionUpdates() || (onlyAttention && !client->watchAttention)) continue;
+            if (client->watchAttention) update["attention"] = registry.sessionAttention();
+            else update.erase("attention");
             if (catalogChanged) {
                 // Terminal opening times belong only to the requesting terminal.
                 update.erase("catalogVersion");
@@ -1939,6 +2070,10 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
         registry.publishSessionActivity(true);
     auto origin = peer;
     if (peers.empty()) co_return;
+    // Refresh once per turn, not once per recipient of its terminal event.
+    if ((type == "execution.completed" || type == "execution.failed" || type == "execution.cancelled") &&
+        std::ranges::any_of(peers, &IntegrationPeer::wantsCodexQuota))
+        codexQuota(providerConnection.selection(), true);
     if (peers.size() == 1 && peers.front() == origin) {
         co_await sendTo(origin, std::move(reply));
         co_return;
@@ -1980,6 +2115,10 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
 
 asio::awaitable<void> Integration::sendTo(std::shared_ptr<IntegrationPeer> destination, nlohmann::json reply) {
     if (destination->owner.lock().get() != this) co_return;
+    if (!destination->textDeltas && reply["type"] == "provider.message_arrived") {
+        reply.erase("turnRequestId");
+        reply.erase("attempt");
+    }
     if (reply["type"] != "sessions.changed" && reply["type"] != "message.watched")
         reply["info"] = runtimeInfo(destination, reply.value("type", ""));
     if (reply["type"] == "flow.state" && reply.dump().size() >= HistoryChunks::MAX_FRAME_BYTES) {
@@ -2047,7 +2186,7 @@ asio::awaitable<void> Integration::run(std::optional<SessionRegistry::Interrupte
             struct Reset { bool& flag; ~Reset() { flag = false; } } reset{dispatching};
             reply = co_await dispatch(event);
         }
-        registry.publishSessionActivity();
+        if (!std::holds_alternative<FlushText>(event)) registry.publishSessionActivity();
         co_await sendReply(std::move(reply));
     }
     saveSession();

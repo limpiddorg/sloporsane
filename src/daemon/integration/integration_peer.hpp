@@ -17,6 +17,7 @@ struct IntegrationHealthSettings {
 };
 
 class Integration;
+struct CodexReading;
 struct WorktreeSizeScan;
 
 // Transport lifetime is independent of the session worker and its mailbox.
@@ -32,6 +33,7 @@ public:
     bool newSessionsUseLaunchWorkspace() const { return isRemote() || kind == "web"; }
     std::filesystem::path launchWorkspace; // Follows this connection across session handoffs.
     bool implementationSummaries = false; // Wire preference follows this peer across session handoffs.
+    bool textDeltas = false;
     std::string kind = "unknown";
     std::string terminalSessionId;
     nlohmann::json worktreePreview;
@@ -51,9 +53,15 @@ public:
     ExecutionMode mode = ExecutionMode::SANE;
     bool joining = false;
     bool watchSessions = false;
+    bool watchAttention = false;
     bool wantsSessionUpdates() const { return kind == "web" || watchSessions; }
-    bool wantsCodexQuota() const { return kind == "web" || isRemote(); }
+    bool providerQuota = false;
+    bool wantsCodexQuota() const { return providerQuota || kind == "web" || isRemote(); }
     std::optional<int> lastCodexRemaining;
+    std::shared_ptr<const CodexReading> lastQuota;
+    bool quotaChanged(std::optional<int> remaining, const std::shared_ptr<const CodexReading>& reading) const {
+        return remaining != lastCodexRemaining || (providerQuota && reading != lastQuota);
+    }
     bool pingDue() const { return due; }
     std::weak_ptr<Integration> owner;
     std::shared_ptr<void> desktopViewer;

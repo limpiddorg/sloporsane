@@ -16,6 +16,7 @@ asio::awaitable<void> Integration::acceptImplementationRevision(const Integratio
         co_await stopExecution(); // Wait for a verified partial snapshot before any rollback.
     }
     const auto rollback = run.prepareRevision(request.revision);
+    publishPendingReview();
     const auto first = run.reviewIndex();
     co_await sendReply({{"type", "implementation.updated"}, {"sessionId", request.sessionId}, {"implementation", run.view(implementationSummaries())}});
     auto job = std::async(std::launch::async, [directory = session->storageDirectory(), first, token = request.revision, rollback] {

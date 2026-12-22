@@ -1,6 +1,9 @@
 #include "provider_http.hpp"
 #include "generation_retry.hpp"
+#include "responses_stream_assembler.hpp"
+#include "../common/sse_decoder.hpp"
 #include <cpr/cpr.h>
+#include <strings.h>
 
 std::string formatProviderTimeout(std::chrono::milliseconds duration) {
     auto value = duration.count();
@@ -20,21 +23,38 @@ void ProviderRequestTimeouts::validate() const {
         throw std::invalid_argument("Provider request timeouts must be positive");
 }
 
-std::string postProviderResponse(const std::string& url, const std::string& bearer, const cpr::Header& headers,
+static std::string postBody(const std::string& url, const std::string& bearer, const cpr::Header& headers,
     const nlohmann::json& request, core::CancellationCheck cancelled, const std::string& provider,
-    ProviderRequestTimeouts timeouts) {
+    ProviderRequestTimeouts timeouts, SseDecoder* decoder) {
     timeouts.validate();
     core::checkCancellation(cancelled);
     constexpr auto CONNECT_TIMEOUT = std::chrono::seconds(15);
     constexpr std::size_t MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
     std::string output;
     auto lastReceived = std::chrono::steady_clock::now();
-    bool monitorIdle = request.value("stream", false);
+    const bool requestedStream = request.value("stream", false);
+    bool monitorIdle = requestedStream;
     bool idleTimeout = false;
     bool oversized = false;
+    std::size_t received = 0;
+    bool success = false, sse = false, started = false;
+    std::exception_ptr decodeError;
     const auto post = [&](auto... credentials) {
         return cpr::Post(cpr::Url{url}, credentials..., headers, cpr::Body{request.dump()},
         cpr::ConnectTimeout{CONNECT_TIMEOUT}, cpr::Timeout{timeouts.total}, cpr::Redirect{false},
+        cpr::HeaderCallback{[&](std::string_view header, intptr_t) {
+            if (!decoder || received) return true;
+            if (header.starts_with("HTTP/")) {
+                const auto space = header.find(' ');
+                success = space != header.npos && header.substr(space).starts_with(" 2");
+                sse = requestedStream;
+            } else if (header.size() >= 13 && strncasecmp(header.data(), "content-type:", 13) == 0) {
+                const auto value = header.find_first_not_of(" \t", 13);
+                if (value != header.npos && header.find_first_of("; \t\r\n", value) - value == 17 &&
+                    strncasecmp(header.data() + value, "text/event-stream", 17) == 0) sse = true;
+            }
+            return true;
+        }},
         cpr::ProgressCallback{[&](auto, auto, auto, auto, intptr_t) {
             if (cancelled && cancelled()) return false;
             idleTimeout = monitorIdle && std::chrono::steady_clock::now() - lastReceived >= timeouts.idle;
@@ -45,13 +65,28 @@ std::string postProviderResponse(const std::string& url, const std::string& bear
                 lastReceived = std::chrono::steady_clock::now();
                 monitorIdle = true;
             }
-            if (output.size() + bytes.size() > MAX_RESPONSE_BYTES) { oversized = true; return false; }
-            output.append(bytes);
+            if (bytes.size() > MAX_RESPONSE_BYTES - received) { oversized = true; return false; }
+            // A JSON error (including a quota error) is not an event stream, even on HTTP 200.
+            received += bytes.size();
+            if (!started && sse) {
+                const auto first = bytes.find_first_not_of(" \t\r\n");
+                if (first == bytes.npos) return true;
+                started = true;
+                if (bytes[first] == '{') sse = false;
+            }
+            try {
+                if (decoder && success && sse) decoder->feed(bytes);
+                else output.append(bytes);
+            } catch (...) {
+                decodeError = std::current_exception();
+                return false;
+            }
             return true;
         }});
     };
     const auto response = bearer.empty() ? post() : post(cpr::Bearer{bearer});
     core::checkCancellation(cancelled);
+    if (decodeError) std::rethrow_exception(decodeError);
     if (oversized) throw std::runtime_error(provider + " response exceeds the size limit");
     if (idleTimeout)
         throw RetryableGenerationError(provider + " inactivity timeout: no response data received for " +
@@ -76,6 +111,29 @@ std::string postProviderResponse(const std::string& url, const std::string& bear
         throw std::runtime_error(provider + " HTTP error " + std::to_string(response.status_code) + detail);
     }
     return output;
+}
+
+std::string postProviderResponse(const std::string& url, const std::string& bearer, const cpr::Header& headers,
+    const nlohmann::json& request, core::CancellationCheck cancelled, const std::string& provider,
+    ProviderRequestTimeouts timeouts) {
+    return postBody(url, bearer, headers, request, std::move(cancelled), provider, timeouts, nullptr);
+}
+
+nlohmann::json postResponses(const std::string& url, const std::string& bearer, const cpr::Header& headers,
+    const nlohmann::json& request, core::CancellationCheck cancelled, const std::string& provider,
+    ProviderRequestTimeouts timeouts, const OutputTextHandler& preview) {
+    ResponsesStreamAssembler assembler(preview);
+    bool streamed = false;
+    SseDecoder decoder([&](std::string_view data) {
+        streamed = true;
+        assembler.consumeData(data);
+    });
+    const auto body = postBody(url, bearer, headers, request, std::move(cancelled), provider, timeouts, &decoder);
+    decoder.finish();
+    auto response = streamed || (body.empty() && request.value("stream", false))
+        ? assembler.finish() : nlohmann::json::parse(body, nullptr, false);
+    checkGenerationResponse(response, provider);
+    return response;
 }
 
 nlohmann::json getProviderJson(const std::string& url, const ProviderAuthorization& auth,

@@ -88,6 +88,63 @@ jobs:
       PLATFORM: macos-arm64
     timeout-minutes: 60
     steps: *package
+  mac-app:
+    needs: validate
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/mac-app
+  sign-mac-app:
+    needs: mac-app
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: macos-release
+    steps:
+      - if: vars.SOS_MAC_RELEASE != 'true'
+        run: echo '::notice::Mac distribution disabled. The development DMG is not a draft asset.'
+      - if: vars.SOS_MAC_RELEASE == 'true'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            integrations/macos
+      - if: vars.SOS_MAC_RELEASE == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: mac-app-unsigned
+          path: build-ai/macos
+      - if: vars.SOS_MAC_RELEASE == 'true'
+        run: bash integrations/macos/prepare-sparkle.sh
+      - name: Sign, notarize and staple the tested Mac app and disk image
+        if: vars.SOS_MAC_RELEASE == 'true'
+        env:
+          SOS_MAC_TAG: ${{ github.ref_name }}
+          SOS_MAC_BUILD: ${{ github.run_number }}
+          SOS_MAC_IDENTITY: ${{ vars.SOS_MAC_IDENTITY }}
+          SOS_MAC_SPARKLE_PUBLIC_KEY: ${{ vars.SOS_MAC_SPARKLE_PUBLIC_KEY }}
+          SOS_MAC_SPARKLE_PRIVATE_KEY: ${{ secrets.SOS_MAC_SPARKLE_PRIVATE_KEY }}
+          MAC_CERTIFICATE_BASE64: ${{ secrets.MAC_CERTIFICATE_BASE64 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          MAC_NOTARY_KEY_BASE64: ${{ secrets.MAC_NOTARY_KEY_BASE64 }}
+          MAC_NOTARY_KEY_ID: ${{ vars.MAC_NOTARY_KEY_ID }}
+          MAC_NOTARY_ISSUER: ${{ vars.MAC_NOTARY_ISSUER }}
+        run: bash .github/mac_sign.sh
+      - if: vars.SOS_MAC_RELEASE == 'true'
+        run: bash integrations/macos/verify-dmg.sh --signed
+      - if: vars.SOS_MAC_RELEASE == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-mac-app
+          path: |
+            build-ai/release/sos-macos-arm64.dmg
+            build-ai/release/sos-macos-appcast.xml
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
   design:
     needs: validate
     strategy: *hosts
@@ -338,6 +395,7 @@ jobs:
       - integration-docker
       - design
       - sign-android
+      - sign-mac-app
       - kubernetes-daemon
     strategy:
       fail-fast: false
@@ -518,6 +576,7 @@ jobs:
         shell: bash
         env:
           WEB_IMAGE: ${{ needs.web-manifest.outputs.image }}
+          MAC_APP: ${{ vars.SOS_MAC_RELEASE }}
         run: |
           test -f build-ai/release/sos-macos-arm64.tar.gz
           test -f build-ai/release/sos-linux-x86_64.tar.gz
@@ -525,7 +584,10 @@ jobs:
           uv run --no-project --python 3.12 python -B scripts/bind_web_image.py "$WEB_IMAGE" build-ai/release/sos-*.tar.gz
           cp scripts/install.sh.in build-ai/release/install.sh.in
           cp docs/distribution.md build-ai/release/distribution.md
-          (cd build-ai/release && sha256sum sos-*.tar.gz sos-android.apk install.sh.in > SHA256SUMS)
+          options=()
+          if [[ $MAC_APP == true ]]; then options+=(--mac-app); fi
+          python3 -B .github/draft_checksums.py build-ai/release "$GITHUB_REF_NAME" "${options[@]}"
+          (cd build-ai/release && sha256sum --check SHA256SUMS)
       - name: Create draft with all assets
         shell: bash
         env:

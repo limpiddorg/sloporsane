@@ -1,0 +1,28 @@
+name: Test and package SOS for Mac
+description: Check the hosted Swift suite and the standalone Apple Silicon release image without signing secrets.
+runs:
+  using: composite
+  steps:
+    - name: Build private runtime and run hosted tests
+      shell: bash
+      run: |
+        [[ $(uname -sm) == 'Darwin arm64' ]]
+        /opt/homebrew/bin/python3 -c 'import sys; assert sys.version_info >= (3, 11)'
+        bash integrations/macos/build-runtime.sh
+        options=(-project integrations/macos/SOS.xcodeproj -scheme SOS -destination 'platform=macOS,arch=arm64' -derivedDataPath build-ai/macos/Xcode)
+        # Hosted integration fixtures share the app's main actor. Keep their
+        # process setup and teardown from blocking other tests' deadlines.
+        xcodebuild "${options[@]}" -configuration Debug -only-testing:SOSTests -parallel-testing-enabled NO test
+        xcodebuild "${options[@]}" -configuration Release build
+    - name: Verify the relocatable development DMG
+      shell: bash
+      run: |
+        bash integrations/macos/package.sh --unsigned
+        bash integrations/macos/verify-dmg.sh --unsigned
+    - uses: actions/upload-artifact@v4
+      with:
+        name: mac-app-unsigned
+        path: build-ai/macos/sos-macos-arm64-unsigned.dmg
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1

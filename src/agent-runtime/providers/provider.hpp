@@ -6,6 +6,7 @@
 #include "../context_usage.hpp"
 #include "../core/cancellation.hpp"
 #include "model_info.hpp"
+#include "output_text.hpp"
 
 #include <nlohmann/json.hpp>
 #include <string>
@@ -22,6 +23,11 @@ public:
     // Blocking call, executed on the agent worker.
     virtual nlohmann::json generate(const nlohmann::json& input, const std::string& model,
         const std::vector<ToolDefinition>& tools = {}, const std::string& reasoningEffort = "medium") = 0;
+    // Only the foreground conversation supplies a callback. Never retain it across calls.
+    virtual nlohmann::json generateVisible(const nlohmann::json& input, const std::string& model,
+        const std::vector<ToolDefinition>& tools, const std::string& reasoningEffort, const OutputTextHandler&) {
+        return generate(input, model, tools, reasoningEffort);
+    }
     // Best-effort model metadata; unknown capabilities remain unset.
     virtual std::optional<std::uint64_t> getContextLimit(const std::string& model) { return std::nullopt; }
     virtual ModelInfo getModelInfo(const std::string& model) { return {model, getContextLimit(model), {}, {}}; }

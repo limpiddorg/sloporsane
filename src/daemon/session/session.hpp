@@ -95,6 +95,7 @@ public:
     bool isExecuting() const;
     const std::string& getExecutionReasoning() const;
     GenerationMetadata executionGeneration() const;
+    std::chrono::steady_clock::time_point executionStart() const { return executionStartedAt; }
     void cancel(bool restarting = false);
     void setReasoningEffort(const std::string& effort);
     void applySelection(const ProviderSelection& selection, std::unique_ptr<Provider> replacement = {});

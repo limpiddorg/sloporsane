@@ -230,6 +230,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         }
     } else if (request.type == "session.list") {
         request.watchSessions = json.value("watch", false);
+        request.watchAttention = json.value("attention", false);
         request.knownCatalogVersion = json.value("catalogVersion", "");
     } else if (request.type == "session.rename") {
         json.at("sessionId").get_to(request.sessionId);
@@ -276,6 +277,8 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.mode = parseExecutionMode(json.at("mode").get<std::string>());
         if (request.type == "integration.configure") {
             request.implementationSummaries = json.value("implementationSummaries", false);
+            request.textDeltas = json.value("textDeltas", false);
+            request.providerQuota = json.value("providerQuota", false);
             request.integrationKind = json.value("kind", "unknown");
             if (request.integrationKind.empty() || request.integrationKind.size() > 32 ||
                 request.integrationKind.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos)
@@ -311,7 +314,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
                 throw std::invalid_argument("Confidence must be an integer between 0 and 100");
             request.permissionConfidence = value.get<int>();
         }
-    } else if (request.type == "permissions.get") {
+    } else if (request.type == "permissions.get" || request.type == "permissions.remembered" || request.type == "permissions.forget") {
         // No credentials are returned by this request.
     } else if (request.type == "permission.manual") {
         json.at("sessionId").get_to(request.sessionId);

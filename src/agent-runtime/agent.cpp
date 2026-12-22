@@ -698,7 +698,7 @@ bool Agent::isRunning() const {
     return running;
 }
 
-std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point startedAt, bool flowTurn) {
+std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point startedAt, bool flowTurn, bool visibleDiscussion) {
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Agent is already running");
     if (conversation.getMessages().empty()) throw std::logic_error("Conversation is empty");
@@ -707,7 +707,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
     activeReasoning = reasoningEffort;
     cancellationRequested = false;
     try {
-        execution = std::async(std::launch::async, [this, startedAt, flowTurn, reasoningEffort = reasoningEffort]() mutable {
+        execution = std::async(std::launch::async, [this, startedAt, flowTurn, visibleDiscussion, reasoningEffort = reasoningEffort]() mutable {
             const auto generationMetadata = [this, startedAt, &reasoningEffort] {
                 const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - startedAt).count();
@@ -760,6 +760,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 bool loadModelInfo = true;
                 bool waiting = false;
                 bool firstGeneration = true;
+                std::size_t generationAttempt = 0;
                 BashJob shell([this] { return discussionPending(); }, [&](const std::string& callId) {
                     AgentEvent event{AgentEventType::COMMAND_SLOW};
                     event.slowCallId = callId;
@@ -859,13 +860,24 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     std::chrono::steady_clock::time_point modelStarted;
                     auto response = generateWithRetry([&] {
                         modelStarted = std::chrono::steady_clock::now();
-                        return provider->generate(conversation.getProviderFormat(), model, definitions, reasoningEffort);
+                        if (!visibleDiscussion || !eventHandler)
+                            return provider->generate(conversation.getProviderFormat(), model, definitions, reasoningEffort);
+                        ++generationAttempt;
+                        return provider->generateVisible(conversation.getProviderFormat(), model, definitions, reasoningEffort,
+                            [&](OutputTextDelta delta) {
+                                if (cancellationRequested) return;
+                                AgentEvent event{AgentEventType::OUTPUT_TEXT_DELTA};
+                                event.generationAttempt = generationAttempt;
+                                event.delta = std::move(delta);
+                                eventHandler(std::move(event));
+                            });
                     }, [this] { return cancellationRequested.load(); }, notifyRetry);
                     const auto modelDuration = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - modelStarted).count();
                     std::vector<ToolCallContent> calls;
                     std::string responseId;
                     AgentEvent arrived{AgentEventType::PROVIDER_MESSAGE_ARRIVED};
+                    arrived.generationAttempt = generationAttempt;
                     {
                         std::lock_guard responseLock(mutex);
                         contextUsage.lastTurnUsedContext = provider->getUsedContext(response);

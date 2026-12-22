@@ -33,7 +33,7 @@ protected:
     std::vector<PermissionEvent> events;
     std::unique_ptr<PermissionManager> policy;
     void SetUp() override {
-        std::string pattern = "/tmp/sos-permission-XXXXXX";
+        auto pattern = (fs::temp_directory_path() / "sos-permission-XXXXXX").string();
         ASSERT_NE(mkdtemp(pattern.data()), nullptr);
         directory = fs::canonical(pattern);
         fs::create_directory(directory / "workspace");
@@ -113,9 +113,16 @@ TEST_F(PermissionTest, BashAlwaysKeepsCommandScopesAndDoesNotApproveEdits) {
     policy->reply(nextRequest().id, PermissionDecision::ALWAYS);
     EXPECT_EQ(waiting.get().decision, PermissionDecision::ALWAYS);
     EXPECT_EQ(withoutPrompt(command).decision, PermissionDecision::ALWAYS);
+    const auto grants = policy->remembered();
+    ASSERT_EQ(grants.size(), 1u);
+    EXPECT_EQ(grants.front().at("scope"), "python script.py");
     command.patterns = command.always = {"python other.py"};
     EXPECT_THROW(withoutPrompt(command), std::runtime_error);
     EXPECT_THROW(withoutPrompt(edit()), std::runtime_error);
+    policy->forgetRemembered();
+    EXPECT_TRUE(policy->remembered().empty());
+    command.patterns = command.always = {"python script.py"};
+    EXPECT_THROW(withoutPrompt(command), std::runtime_error);
 }
 
 TEST_F(PermissionTest, FlowApprovalCoversOnlyOneInputAndNeverBypassesSane) {

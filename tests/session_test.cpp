@@ -107,6 +107,7 @@ struct ProviderState {
     std::uint64_t contextLimit = 4096;
     std::uint64_t usedContext = 120;
     std::function<json(const json&, std::size_t)> respond;
+    std::function<void(const OutputTextHandler&, std::size_t)> preview;
     bool fail = false;
     bool waitForCancellation = false;
     std::atomic<bool> cancellationObserved = false;
@@ -132,6 +133,11 @@ public:
         return {model, state->contextLimit, {}, {}, {}, state->imageSupport};
     }
     std::optional<std::uint64_t> getUsedContext(const json& response) const override { return response.value("test_used", state->usedContext); }
+    json generateVisible(const json& input, const std::string& model, const std::vector<ToolDefinition>& tools,
+        const std::string& reasoningEffort, const OutputTextHandler& preview) override {
+        if (state->preview) state->preview(preview, state->inputs.size() + 1);
+        return generate(input, model, tools, reasoningEffort);
+    }
     json generate(const json& input, const std::string& model, const std::vector<ToolDefinition>& tools,
         const std::string& reasoningEffort) override {
         state->inputs.push_back(input);
@@ -1005,6 +1011,11 @@ asio::awaitable<json> discussionEvent(ConnectionSocket& client, std::string type
             event.at("type") == "execution.cancelled" || event.at("type") == "permission.requested")
             throw std::runtime_error("Unexpected event waiting for " + type + ": " + event.dump());
     }
+}
+
+asio::awaitable<json> attentionSnapshot(ConnectionSocket& client, bool watch = false) {
+    co_await client.send({{"type", "session.list"}, {"attention", true}, {"watch", watch}});
+    co_return co_await discussionEvent(client, "session.listed");
 }
 
 TEST_F(SessionTest, RetractCompletedDiscussionRestoresThePrecedingConversationWithoutRedo) {
@@ -1894,6 +1905,11 @@ TEST_F(SessionTest, PendingWakesParentWaitingForThreeSubsessionsAndCanStopThemBy
             if (event.at("type") == "permission.requested") permission = true;
             if (event.at("type") == "provider.message_arrived" && event.at("messages").front().at("id") == "waiting") waiting = true;
         }
+        const auto pending = co_await attentionSnapshot(client);
+        const auto family = pending.at("sessions").front().at("id").get<std::string>();
+        EXPECT_EQ(pending.at("attention").at(family).at("agents"), 4);
+        EXPECT_EQ(pending.at("activity").at(family).at("waitingFor"), "permission");
+        EXPECT_FALSE(pending.at("attention").dump().contains("unapproved"));
         co_await client.send({{"type", "message.queue"}, {"requestId", "b"}, {"afterRequestId", "a"}, {"text", "Stop all checks"}});
         co_await discussionEvent(client, "message.queued");
         EXPECT_FALSE((co_await discussionEvent(client, "message.queue_changed")).contains("queued"));
@@ -1901,6 +1917,7 @@ TEST_F(SessionTest, PendingWakesParentWaitingForThreeSubsessionsAndCanStopThemBy
         EXPECT_TRUE(steering.at("messages").front().at("id").get<std::string>().starts_with("steer_"));
         co_await discussionEvent(client, "permission.dismissed");
         EXPECT_FALSE((co_await discussionEvent(client, "execution.completed")).contains("continued"));
+        EXPECT_TRUE((co_await attentionSnapshot(client)).at("attention").empty());
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(2), std::chrono::milliseconds(500), {}, {}, create);
     EXPECT_FALSE(fs::exists(directory / "unapproved"));
@@ -2345,6 +2362,18 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
         EXPECT_EQ(listed.at("activity").at(other).at("openedBy"), nullptr);
         EXPECT_TRUE(listed.at("activity").at(other).at("working"));
         EXPECT_EQ(listed.at("activity").at(other).at("waitingFor"), "permission");
+        EXPECT_FALSE(listed.contains("attention"));
+        co_await local.send({{"type", "session.list"}, {"attention", true}});
+        const auto monitored = co_await receiveWebEvent(local);
+        const auto& summary = monitored.at("attention").at(other);
+        EXPECT_EQ(summary.at("agents"), 1);
+        EXPECT_GE(summary.at("elapsedMs"), 0);
+        // The permission counter alone is not unique across daemon restarts.
+        const auto catalog = registry.catalogVersion();
+        EXPECT_TRUE(summary.at("eventId").get<std::string>().starts_with(catalog.substr(0, catalog.find(':')) + ":"));
+        EXPECT_EQ(summary.size(), 3u);
+        EXPECT_EQ(monitored.at("activity").at(other).at("openedBy"), nullptr);
+        EXPECT_FALSE(monitored.at("attention").dump().contains(target.string()));
         EXPECT_FALSE(fs::exists(target));
         co_await local.send({{"type", "session.attach"}, {"sessionId", other}});
         auto restored = co_await receiveEvent(local);
@@ -2352,6 +2381,9 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
         if (!restored.contains("live")) co_return;
         EXPECT_TRUE(restored.at("live").at("executing"));
         EXPECT_EQ(restored.at("live").at("permission").at("permissionId"), permission);
+        const auto reattached = co_await attentionSnapshot(local);
+        EXPECT_EQ(reattached.at("attention").at(other).at("eventId"), summary.at("eventId"));
+        EXPECT_GE(reattached.at("attention").at(other).at("elapsedMs"), summary.at("elapsedMs"));
         co_await local.send({{"type", "message.watch"}, {"requestId", "local"}, {"sessionId", other},
             {"replyWatchId", restored.at("live").at("replyWatchId")},
             {"replyPush", {{"delivery", std::string(64, 'c')}, {"reference", std::string(64, '3')}}}});
@@ -4538,13 +4570,18 @@ TEST_F(SessionTest, ImplementationReworkPreservesBaselineOwnershipAndRequiresFre
     const ImplementationCompletion completion{"Built", {{"Model"}, {"Wiring"}}};
     run.finish(first.boundary(), completion, first.diffs(first.boundary()), true);
     ASSERT_TRUE(run.canRework(0)); EXPECT_FALSE(run.canRework(1));
+    const auto originalReview = run.pendingReviewKey();
+    ASSERT_TRUE(originalReview);
     run.review(0, 0, true);
     const auto before = run.revisionVersion();
     run.proposeRework(0, before, "Replace the model implementation, keep the plan");
     EXPECT_THROW(run.acceptRework(before), std::logic_error);
     ImplementationRun restored(path);
     const auto version = restored.revisionVersion();
-    restored.acceptRework(version);
+    EXPECT_EQ(restored.pendingReviewKey(), originalReview);
+    restored.prepareRevision(version);
+    EXPECT_FALSE(restored.pendingReviewKey());
+    restored.commitRevision(version, "accepted-review-end");
     EXPECT_THROW(restored.acceptRework(version), std::logic_error);
     EXPECT_FALSE(restored.view()["steps"][0]["substeps"][0]["reviewed"]);
     EXPECT_FALSE(restored.view()["steps"][0]["whole"]["complete"]);
@@ -4577,6 +4614,9 @@ TEST_F(SessionTest, ImplementationReworkPreservesBaselineOwnershipAndRequiresFre
     EXPECT_TRUE(catalog[0]["lazy"]); EXPECT_FALSE(catalog[0].contains("steps"));
     const auto historical = restored.version(catalog[0]["revision"]);
     EXPECT_EQ(historical["plan"], archived[0]["plan"]);
+    EXPECT_EQ(archived[0]["steps"][0].at("review_end"), "accepted-review-end");
+    EXPECT_EQ(historical["steps"][0].at("review_end"), archived[0]["steps"][0]["review_end"]);
+    EXPECT_FALSE(historical["steps"][1].contains("review_end"));
     EXPECT_TRUE(historical["steps"][0]["substeps"][0]["diffs"][0]["lazy"]);
     const auto& historicalStep = historical["steps"][0];
     const json originalDiff = restored.diff(historical["revision"], 0, 0, historicalStep["substeps"][0]["diffs"][0]["path"],
@@ -4605,6 +4645,8 @@ TEST_F(SessionTest, ImplementationReworkPreservesBaselineOwnershipAndRequiresFre
     report(resumed.substepCombined(second.boundary()), {}, "finished", after);
     second.finish();
     resumed.finish(second.boundary(), completion, second.diffs(resumed.substepCombined(second.boundary())), true);
+    ASSERT_TRUE(resumed.pendingReviewKey());
+    EXPECT_NE(resumed.pendingReviewKey(), originalReview);
     const auto value = ImplementationRun(path).view();
     EXPECT_EQ(value["steps"][0]["substeps"][0]["diffs"][0]["before"], "base model\nbase wiring\n");
     EXPECT_EQ(value["steps"][0]["substeps"][0]["diffs"][0]["after"], "new model\nbase wiring\n");
@@ -5143,8 +5185,30 @@ TEST_F(SessionTest, ImplementationExecutesWholeStepInOneTurnThenWaitsForValidati
             const auto event = co_await receiveEvent(client);
             if (event.at("type") == "request.failed") break;
         }
+        const auto ready = co_await attentionSnapshot(client, true);
+        const auto& review = ready.at("attention").at(discussionId);
+        EXPECT_EQ(review.at("reviewStep"), 1);
+        EXPECT_EQ(review.at("agents"), 0);
+        EXPECT_FALSE(review.contains("elapsedMs"));
+        EXPECT_FALSE(review.at("eventId").get<std::string>().empty());
+        co_await client.send({{"type", "implementation.view"}, {"sessionId", discussionId}});
+        EXPECT_EQ((co_await discussionEvent(client, "session.attached")).at("sessionId"), discussionId);
+        EXPECT_EQ((co_await attentionSnapshot(client)).at("attention").at(discussionId), review);
+        co_await client.send({{"type", "session.new"}});
+        co_await discussionEvent(client, "session.reset");
+        const auto detached = co_await discussionEvent(client, "sessions.changed");
+        EXPECT_FALSE(detached.at("activity").contains(discussionId));
+        EXPECT_EQ(detached.at("attention").at(discussionId), review);
+        co_await client.send({{"type", "session.unwatch"}});
+        co_await client.send({{"type", "session.attach"}, {"sessionId", discussionId}});
+        EXPECT_EQ((co_await discussionEvent(client, "session.attached")).at("sessionId"), branchId);
+        EXPECT_EQ((co_await attentionSnapshot(client, true)).at("attention").at(discussionId), review);
         co_await client.send({{"type", "implementation.validate"}, {"sessionId", branchId}, {"step", 1}, {"substep", 1}});
         EXPECT_EQ((co_await receiveEvent(client)).at("type"), "implementation.updated");
+        const auto validated = co_await discussionEvent(client, "sessions.changed");
+        EXPECT_FALSE(validated.at("catalogChanged"));
+        EXPECT_TRUE(validated.at("attention").empty());
+        co_await client.send({{"type", "session.unwatch"}});
         co_await client.send({{"type", "implementation.close"}, {"sessionId", discussionId}});
         const auto closed = co_await receiveEvent(client);
         EXPECT_EQ(closed.at("type"), "session.attached");
@@ -6210,7 +6274,7 @@ TEST_F(SessionTest, BashPromptWaitsForItsOwnReplyAndKeepsHiddenValuesOutOfTheSes
         co_await client.send({{"type", "message.send"}, {"requestId", "send"}, {"workspace", directory.string()},
             {"text", "Check for a pattern"}, {"mode", "sane"}});
         bool prompted = false, badReplyRejected = false, resultReceived = false;
-        std::string promptId;
+        std::string promptId, firstEvent;
         std::string transcript;
         for (;;) {
             const auto event = co_await receiveEvent(client);
@@ -6225,6 +6289,10 @@ TEST_F(SessionTest, BashPromptWaitsForItsOwnReplyAndKeepsHiddenValuesOutOfTheSes
                 EXPECT_EQ(event.at("command"), command);
                 EXPECT_EQ(event.at("workdir"), fs::canonical(directory).string());
                 EXPECT_EQ(event.at("fields"), (json{{"PATTERN", true}}));
+                const auto snapshot = co_await attentionSnapshot(client);
+                EXPECT_EQ(snapshot.at("activity").at(sessionId).at("waitingFor"), "bash_prompt");
+                EXPECT_FALSE(snapshot.at("attention").dump().contains("PATTERN"));
+                firstEvent = snapshot.at("attention").at(sessionId).at("eventId").get<std::string>();
                 co_await client.send({{"type", "bash_prompt.reply"}, {"questionId", promptId},
                     {"values", {{"WRONG_FIELD", secret}}}, {"requestId", "bad"}});
             } else if (event.value("requestId", "") == "bad") {
@@ -6251,6 +6319,7 @@ TEST_F(SessionTest, BashPromptWaitsForItsOwnReplyAndKeepsHiddenValuesOutOfTheSes
             const auto type = event.at("type");
             if (type == "bash_prompt.requested") {
                 rejected = true;
+                EXPECT_NE((co_await attentionSnapshot(client)).at("attention").at(sessionId).at("eventId"), firstEvent);
                 co_await client.send({{"type", "bash_prompt.reject"}, {"questionId", event.at("questionId")},
                     {"requestId", "reject"}});
             }
@@ -6260,6 +6329,7 @@ TEST_F(SessionTest, BashPromptWaitsForItsOwnReplyAndKeepsHiddenValuesOutOfTheSes
             }
         }
         EXPECT_TRUE(rejected);
+        EXPECT_TRUE((co_await attentionSnapshot(client)).at("attention").empty());
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, {}, promptFactory);
     EXPECT_NE(std::find(provider->toolNames.begin(), provider->toolNames.end(), "bash_prompt"), provider->toolNames.end());
@@ -6490,8 +6560,12 @@ TEST_F(SessionTest, BtwRunsBesidePrincipalSurvivesItsCancellationAndContinuesAft
                 break;
             }
         }
+        EXPECT_EQ((co_await attentionSnapshot(client)).at("attention").at(sessionId).at("agents"), 2);
         co_await client.send({{"type", "execution.cancel"}});
         while ((co_await receiveEvent(client)).at("type") != "execution.cancelled") {}
+        const auto sideOnly = co_await attentionSnapshot(client);
+        EXPECT_EQ(sideOnly.at("attention").at(sessionId).at("agents"), 1);
+        EXPECT_GE(sideOnly.at("attention").at(sessionId).at("elapsedMs"), 0);
         release.set_value();
         for (;;) {
             const auto event = co_await receiveEvent(client);
@@ -6644,7 +6718,69 @@ TEST_F(SessionTest, DisconnectInterruptsAndPersistsAllParallelBtwBranches) {
     }
 }
 
+TEST_F(SessionTest, TextDeltasAreAttemptScopedAndNeverEnterHistory) {
+    std::promise<void> received[2];
+    provider->preview = [&](const OutputTextHandler& send, std::size_t attempt) {
+        if (attempt > 2) throw std::runtime_error("Unexpected attempt");
+        send({0, 1, attempt == 1 ? "truncated preview" : "new preview"});
+        if (received[attempt - 1].get_future().wait_for(std::chrono::seconds(2)) != std::future_status::ready)
+            throw std::runtime_error("Did not receive provisional text before completion");
+    };
+    provider->respond = [](const json&, std::size_t call) {
+        if (call == 1) throw RetryableGenerationError("Truncated response");
+        return reply("recovered", "Final answer");
+    };
+    std::string id;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        EXPECT_EQ((co_await receiveEvent(client)).at("info").at("text_deltas"), true);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"},
+            {"kind", "macos"}, {"textDeltas", true}});
+        EXPECT_EQ((co_await receiveEvent(client)).at("type"), "integration.configured");
+        co_await client.send({{"type", "message.send"}, {"text", "Hello"}, {"workspace", directory.string()}, {"requestId", "turn"}});
+        int previews = 0, answers = 0;
+        bool retry = false;
+        for (;;) {
+            const auto event = co_await receiveEvent(client);
+            const auto type = event.at("type");
+            if (type == "session.created") id = event.at("session").at("id");
+            if (type == "provider.text_delta") {
+                EXPECT_FALSE(event.contains("info") || event.contains("messages") || event.contains("requestId"));
+                EXPECT_EQ(event.at("sessionId"), id);
+                EXPECT_EQ(event.at("turnRequestId"), "turn");
+                EXPECT_EQ(event.at("sequence"), 0);
+                EXPECT_EQ(event.at("attempt"), previews + 1);
+                EXPECT_EQ(event.at("parts"), json::array({{{"outputIndex", 0}, {"contentIndex", 1},
+                    {"delta", retry ? "new preview" : "truncated preview"}}}));
+                if (previews < 2) received[previews].set_value();
+                ++previews;
+            }
+            if (type == "execution.retry" && event.at("retry").at("attempt") == 1) retry = true;
+            if (type == "provider.message_arrived") {
+                EXPECT_EQ(event.at("attempt"), 2);
+                EXPECT_EQ(event.at("turnRequestId"), "turn");
+                ++answers;
+            }
+            if (type == "execution.completed" || type == "execution.failed") break;
+        }
+        EXPECT_TRUE(retry);
+        EXPECT_EQ(previews, 2);
+        EXPECT_EQ(answers, 1);
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500));
+    SessionRegistry restored(directory / "sessions", factory());
+    const auto messages = restored.load(id)->getMessages();
+    EXPECT_EQ(messages.size(), 3); // Instructions, accepted user input and one complete response.
+    EXPECT_EQ(std::ranges::count_if(messages, [](const auto& m) { return m.role == MessageRole::ASSISTANT; }), 1);
+    const auto history = json(messages).dump();
+    EXPECT_TRUE(history.contains("Final answer"));
+    EXPECT_FALSE(history.contains("truncated preview"));
+    EXPECT_FALSE(history.contains("new preview"));
+    ASSERT_EQ(provider->inputs.size(), 2);
+    EXPECT_EQ(provider->inputs.front(), provider->inputs.back());
+}
+
 TEST_F(SessionTest, RetryEventsReachTheClientWithoutDuplicatingPersistedMessages) {
+    provider->preview = [](const OutputTextHandler& send, std::size_t) { send({0, 0, "not subscribed"}); };
     provider->respond = [](const json&, std::size_t call) {
         if (call == 1) throw RetryableGenerationError("OpenAI connection interrupted");
         return reply("recovered", "Recovered");
@@ -6658,6 +6794,9 @@ TEST_F(SessionTest, RetryEventsReachTheClientWithoutDuplicatingPersistedMessages
         std::vector<json> retries;
         for (;;) {
             const auto event = co_await receiveEvent(client);
+            EXPECT_NE(event.at("type"), "provider.text_delta");
+            if (event.at("type") == "provider.message_arrived")
+                EXPECT_FALSE(event.contains("attempt") || event.contains("turnRequestId"));
             if (event.at("type") == "execution.retry") {
                 retries.push_back(event.at("retry"));
                 EXPECT_TRUE(event.at("messages").empty());
@@ -9268,6 +9407,7 @@ TEST_F(SessionTest, CodexQuotaUpdatesTheComposerAndClearsWhenSwitchingProviderOr
         const auto update = co_await receiveEvent(client);
         EXPECT_EQ(update.at("type"), "session.updated");
         EXPECT_EQ(update.at("info").at("codex_remaining_percent"), 72);
+        EXPECT_FALSE(update.at("info").contains("quota"));
         EXPECT_EQ(update.dump().find("private-account"), std::string::npos);
         EXPECT_EQ(update.dump().find("fake-access"), std::string::npos);
         for (const auto& provider : {"openrouter", "openai"}) {
@@ -9285,6 +9425,55 @@ TEST_F(SessionTest, CodexQuotaUpdatesTheComposerAndClearsWhenSwitchingProviderOr
     }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), preferences);
 }
 
+TEST_F(SessionTest, CodexQuotaLocalOptInSharesTheAccountAndRefreshesAnUnchangedPrimary) {
+    auto auth = std::make_shared<AuthStore>(directory / "auth.json");
+    std::atomic<int> calls = 0;
+    auto preferences = std::make_shared<ProviderConnections>(auth, directory / "config.json",
+        ProviderConnections::OAuthStarter{}, ModelCatalog{}, ApiKeyValidator{}, [&](const ProviderAuthorization&) {
+            return json{{"rate_limit", {{"primary_window", {{"used_percent", 28}, {"limit_window_seconds", 18000}}},
+                {"secondary_window", {{"used_percent", ++calls}, {"limit_window_seconds", 604800}, {"reset_at", 4102444800LL}}}}}};
+        });
+    preferences->saveOAuth("openai", ProviderCredential{.kind = AuthKind::OAUTH, .access = "fake-access",
+        .refresh = "fake-refresh", .accountId = "private-account", .expires = 4102444800000, .method = AuthMethod::BROWSER});
+    preferences->select({"openai", "gpt-5.4", "high"});
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        const auto ready = co_await receiveEvent(client);
+        EXPECT_EQ(ready.at("info").at("provider_quota"), true);
+        EXPECT_FALSE(ready.at("info").contains("quota"));
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}, {"kind", "macos"}});
+        const auto legacy = co_await receiveEvent(client);
+        EXPECT_FALSE(legacy.at("info").contains("quota"));
+        EXPECT_FALSE(legacy.at("info").contains("codex_remaining_percent"));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), preferences);
+    EXPECT_EQ(calls, 0);
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()},
+            {"mode", "sane"}, {"kind", "macos"}, {"providerQuota", true}});
+        const auto configured = co_await receiveEvent(client);
+        EXPECT_TRUE(configured.at("info").at("quota").is_null());
+        const auto update = co_await receiveEvent(client);
+        EXPECT_EQ(update.at("type"), "session.updated");
+        EXPECT_EQ(update.at("info").at("codex_remaining_percent"), 72);
+        const auto& reading = update.at("info").at("quota");
+        EXPECT_GT(reading.at("measured_at").get<std::int64_t>(), 0);
+        EXPECT_EQ(reading.at("current").at("remaining_percent"), 72);
+        EXPECT_EQ(reading.at("weekly").at("remaining_percent"), 99);
+        EXPECT_EQ(update.dump().find("private-account"), std::string::npos);
+        EXPECT_EQ(update.dump().find("fake-access"), std::string::npos);
+        preferences->codexQuota({"openai", "gpt-5.4"}, true);
+        const auto refresh = co_await receiveEvent(client);
+        EXPECT_EQ(refresh.at("type"), "session.updated");
+        EXPECT_EQ(refresh.at("info").at("quota").at("weekly").at("remaining_percent"), 98);
+        preferences->saveApiKey("openai", "fake-key");
+        const auto cleared = co_await receiveEvent(client);
+        EXPECT_TRUE(cleared.at("info").at("quota").is_null());
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), preferences);
+    EXPECT_EQ(calls, 2);
+}
+
 TEST_F(SessionTest, RemoteComposerReceivesCodexQuotaWithoutConfiguringAWebWorkspace) {
     auto auth = std::make_shared<AuthStore>(directory / "auth.json");
     auto preferences = std::make_shared<ProviderConnections>(auth, directory / "config.json",
@@ -9299,6 +9488,7 @@ TEST_F(SessionTest, RemoteComposerReceivesCodexQuotaWithoutConfiguringAWebWorksp
         const auto update = co_await receiveEvent(client);
         EXPECT_EQ(update.at("type"), "session.updated");
         EXPECT_EQ(update.at("info").at("codex_remaining_percent"), 0);
+        EXPECT_FALSE(update.at("info").contains("quota"));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(3), std::chrono::milliseconds(500), preferences, {}, {}, true);
 }

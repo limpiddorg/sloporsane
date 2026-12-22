@@ -20,6 +20,8 @@ protected:
     std::vector<Json> requests;
     std::atomic<int> connections = 0;
     std::atomic<bool> missing = false, stall = false, fail = false;
+    std::atomic<bool> split = false;
+    std::promise<void> received;
     std::string url;
     const cpr::Header headers{{"session-id", "test"}};
     ProviderRequestTimeouts timeouts{2s, 1s};
@@ -38,6 +40,11 @@ protected:
                 number = requests.size();
             }
             if (stall) return;
+            if (split) {
+                socket.sendText(Json{{"type", "response.output_text.delta"}, {"output_index", 0},
+                    {"content_index", 0}, {"delta", "Ans"}}.dump());
+                if (received.get_future().wait_for(1s) != std::future_status::ready) { socket.close(); return; }
+            }
             if (fail) { socket.close(); return; }
             if (missing && payload.contains("previous_response_id")) {
                 socket.sendText(Json{{"type", "error"}, {"error", {{"code", "previous_response_not_found"}}}}.dump());
@@ -68,6 +75,31 @@ protected:
     }
     std::vector<Json> captured() { std::lock_guard lock(mutex); return requests; }
 };
+
+TEST_F(WebSocketFixture, ForwardsPartialTextBeforeCompletion) {
+    split = true;
+    auto answer = client.generate(url, headers, request, {}, timeouts, [&](const OutputTextDelta& delta) {
+        EXPECT_EQ(delta.text, "Ans");
+        received.set_value();
+    });
+    ASSERT_TRUE(answer);
+    EXPECT_EQ(answer->at("output").at(0).at("content").at(0).at("text"), "Answer");
+    EXPECT_EQ(captured().size(), 1);
+}
+
+TEST_F(WebSocketFixture, DroppedPreviewCannotBecomeContinuationState) {
+    split = fail = true;
+    std::string partial;
+    EXPECT_THROW(client.generate(url, headers, request, {}, timeouts, [&](const OutputTextDelta& delta) {
+        partial += delta.text;
+        received.set_value();
+    }), RetryableGenerationError);
+    EXPECT_EQ(partial, "Ans");
+    split = fail = false;
+    EXPECT_EQ(generate().at("id"), "response-2");
+    ASSERT_EQ(captured().size(), 2);
+    EXPECT_FALSE(captured().back().contains("previous_response_id"));
+}
 
 TEST_F(WebSocketFixture, ReusesConnectionAndSendsOnlyNewItemsForMatchingContext) {
     appendAnswer(generate());

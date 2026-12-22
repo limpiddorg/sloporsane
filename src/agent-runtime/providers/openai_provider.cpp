@@ -115,15 +115,17 @@ ModelInfo OpenAIProvider::getModelInfo(const std::string& model) {
 
 nlohmann::json completedResponsesEvent(const std::string& stream) {
     ResponsesStreamAssembler assembler;
-    forEachSseData(stream, [&](std::string_view data) {
-        if (data.empty() || data == "[DONE]") return;
-        assembler.consume(nlohmann::json::parse(data, nullptr, false));
-    });
+    forEachSseData(stream, [&](std::string_view data) { assembler.consumeData(data); });
     return assembler.finish();
 }
 
 nlohmann::json OpenAIProvider::generate(const nlohmann::json& input, const std::string& model,
     const std::vector<ToolDefinition>& tools, const std::string& reasoningEffort) {
+    return generateVisible(input, model, tools, reasoningEffort, {});
+}
+
+nlohmann::json OpenAIProvider::generateVisible(const nlohmann::json& input, const std::string& model,
+    const std::vector<ToolDefinition>& tools, const std::string& reasoningEffort, const OutputTextHandler& preview) {
     if (!input.is_array() || model.empty()) throw std::invalid_argument("Expected a model and Responses input items");
     const auto authorization = auth->authorize(cancellationCheck);
     const auto request = prepareRequest(input, model, tools, reasoningEffort, authorization.codex);
@@ -134,11 +136,12 @@ nlohmann::json OpenAIProvider::generate(const nlohmann::json& input, const std::
     if (authorization.codex && !sessionId.empty() && webSocketEnabled && !webSocketUnavailable && !proxy) {
         auto headers = requestHeaders(authorization);
         headers["Authorization"] = "Bearer " + authorization.bearer;
-        if (auto response = websocket.generate(codexEndpoint, headers, request, cancellationCheck, timeouts)) return *response;
+        if (auto response = websocket.generate(codexEndpoint, headers, request, cancellationCheck, timeouts, preview)) return *response;
         webSocketUnavailable = true;
     }
     if (!authorization.codex) websocket.reset();
-    return readResponse(postRequest(request, authorization), authorization.codex);
+    return postResponses(authorization.codex ? codexEndpoint : apiEndpoint,
+        authorization.bearer, requestHeaders(authorization), request, cancellationCheck, "OpenAI", timeouts, preview);
 }
 
 nlohmann::json OpenAIProvider::prepareRequest(const nlohmann::json& input, const std::string& model,
@@ -174,17 +177,6 @@ cpr::Header OpenAIProvider::requestHeaders(const ProviderAuthorization& authoriz
         headers["Accept"] = "text/event-stream";
     }
     return headers;
-}
-
-std::string OpenAIProvider::postRequest(const nlohmann::json& request, const ProviderAuthorization& authorization) const {
-    return postProviderResponse(authorization.codex ? codexEndpoint : apiEndpoint,
-        authorization.bearer, requestHeaders(authorization), request, cancellationCheck, "OpenAI", timeouts);
-}
-
-nlohmann::json OpenAIProvider::readResponse(const std::string& output, bool codex) {
-    auto result = codex ? completedResponsesEvent(output) : nlohmann::json::parse(output, nullptr, false);
-    checkGenerationResponse(result, "OpenAI");
-    return result;
 }
 
 std::string OpenAIProvider::resolveModel(const std::string& model) {

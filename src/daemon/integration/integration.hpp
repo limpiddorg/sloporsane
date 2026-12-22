@@ -57,7 +57,10 @@ struct IntegrationRequest {
     bool revisionProvided = false;
     bool historyAll = false;
     bool implementationSummaries = false;
+    bool textDeltas = false;
+    bool providerQuota = false;
     bool watchSessions = false;
+    bool watchAttention = false;
     std::vector<std::string> tags;
     bool pinned = false;
     bool pinIfUnset = false;
@@ -140,7 +143,8 @@ public:
     bool ownsFamily(const std::string& family) const;
     std::string workingSessionFamily() const;
     std::string waitingFor() const;
-    void notifySessionsChanged(bool catalogChanged);
+    void notifySessionsChanged(bool catalogChanged, bool attentionOnly = false);
+    void collectAttention(std::map<std::string, SessionRegistry::Attention>& result) const;
     void dispatchTriggeredJobs();
 
 private:
@@ -160,17 +164,20 @@ private:
         std::uint64_t reviewRevision = 0;
         std::optional<ImplementationRevisionProposal> reworkProposal;
         std::shared_future<void> execution;
+        SessionRegistry::Clock::time_point started;
         std::filesystem::path reviewDirectory;
         ~BtwRun() { if (!reviewDirectory.empty()) { std::error_code error; std::filesystem::remove_all(reviewDirectory, error); } }
     };
     struct BtwEvent { std::shared_ptr<BtwRun> run; AgentEvent event; };
     struct AgentUpdate { AgentEvent event; bool journaled; };
+    struct TextBuffer;
+    using FlushText = std::weak_ptr<TextBuffer>;
     struct ImplementationNext {};
     struct WorkspaceRequest {
         nlohmann::json arguments;
         std::shared_ptr<std::promise<nlohmann::json>> result;
     };
-    using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, WorkspaceChanged, Ping, CodexQuotaReady, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, WorktreeReply>;
+    using Event = std::variant<IntegrationRequest, AgentUpdate, FlushText, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, WorkspaceChanged, Ping, CodexQuotaReady, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, WorktreeReply>;
     bool dispatching = false;
     asio::awaitable<nlohmann::json> workspaceBrowser(const IntegrationRequest& request);
     void readWorktrees(const IntegrationRequest& request);
@@ -227,13 +234,14 @@ private:
     asio::awaitable<void> finishQueuedMessage(nlohmann::json& reply, bool success);
     bool pingPending() const { return peer && peer->pingDue(); }
     nlohmann::json runtimeInfo(const std::shared_ptr<IntegrationPeer>& destination = {}, std::string_view type = {});
-    std::optional<int> codexRemaining(const ProviderSelection& selection, bool afterTurn = false);
+    CodexQuota codexQuota(const ProviderSelection& selection, bool afterTurn = false, bool includeAccount = false);
     bool waitingForQuota = false;
     nlohmann::json queuedSnapshot() const;
     mutable nlohmann::json skillInfo = {{"skills", nlohmann::json::array()}, {"skill_errors", nlohmann::json::array()}};
     asio::awaitable<nlohmann::json> dispatch(Event& event);
     asio::awaitable<nlohmann::json> handleRequest(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> recordAgentEvent(const AgentUpdate& update);
+    asio::awaitable<void> sendText(const FlushText& pending);
     asio::awaitable<void> sendReply(nlohmann::json reply);
     asio::awaitable<void> sendTo(std::shared_ptr<IntegrationPeer> destination, nlohmann::json reply);
     asio::awaitable<nlohmann::json> handleProvider(const IntegrationRequest& request);
@@ -268,6 +276,7 @@ private:
     void configureImplementationEvidence(const ImplementationRun& run);
     asio::awaitable<void> finishImplementationStep(const AgentEvent& event);
     ImplementationRun& ensureImplementationRun();
+    void publishPendingReview() const;
     std::unique_ptr<ImplementationRun> implementationRun;
     std::string runSessionId;
     bool implementationExecuting = false, implementationStopping = false;
@@ -330,6 +339,8 @@ private:
     bool replacingView = false;
     bool reattaching = false;
     nlohmann::json pendingPermission = nullptr, pendingQuestion = nullptr;
+    std::size_t runningChildren = 0;
+    bool attentionOnly = true;
     std::size_t queuedRemoteRequestBytes = 0;
     SessionRegistry& registry;
     SessionTitleGenerator titleGenerator;

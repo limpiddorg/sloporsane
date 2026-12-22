@@ -96,8 +96,18 @@ ImplementationRun& Integration::ensureImplementationRun() {
         runSessionId = id;
         if (implementationRun->status == "running" && !session->isExecuting())
             implementationRun->recover(session->latestSnapshot());
+        publishPendingReview();
     }
     return *implementationRun;
+}
+
+void Integration::publishPendingReview() const {
+    const auto& branch = session->getInfo();
+    if (branch.frozen || !discussion || discussion->getInfo().activeImplementationId != branch.id) return;
+    std::optional<SessionRegistry::PendingReview> review;
+    if (const auto key = implementationRun->pendingReviewKey())
+        review = SessionRegistry::PendingReview{implementationRun->reviewIndex(), branch.id + ":" + *key};
+    registry.setPendingReview(branch.discussionId, std::move(review));
 }
 
 asio::awaitable<nlohmann::json> Integration::handleImplementation(const IntegrationRequest& request) {
@@ -190,6 +200,7 @@ asio::awaitable<nlohmann::json> Integration::handleImplementation(const Integrat
                 }
             }
             run.review(request.stepIndex, request.substepIndex, request.type == "implementation.validate");
+            publishPendingReview();
             // Publish the confirmed import before queuing any next-step preparation.
             co_await sendReply({{"type", "implementation.updated"}, {"requestId", request.requestId},
                 {"sessionId", request.sessionId}, {"implementation", run.view(implementationSummaries())}});
@@ -403,6 +414,7 @@ asio::awaitable<void> Integration::finishImplementationStep(const AgentEvent& ev
             co_await awaitFuture(seal); seal.get();
         }
     } catch (const std::exception& error) { run.stop(std::string("Cannot finalize implementation diff: ") + error.what()); }
+    publishPendingReview();
     co_await sendReply({{"type", "implementation.updated"}, {"sessionId", session->getInfo().id}, {"implementation", run.view(implementationSummaries())}});
     if (completed && run.next() && !closing) events->push(ImplementationNext{});
 }

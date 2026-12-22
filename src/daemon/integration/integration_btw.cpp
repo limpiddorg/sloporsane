@@ -318,7 +318,8 @@ std::shared_ptr<Integration::BtwRun> Integration::startBtw(const IntegrationRequ
             planning ? std::vector<std::string>{} : ensureImplementationRun().previousReviewBranches(request.stepIndex),
             selection, session->getInfo(), std::move(emit)));
     }
-    try { run->execution = run->agent->run(); }
+    run->started = SessionRegistry::Clock::now();
+    try { run->execution = run->agent->run(run->started); }
     catch (const std::exception& error) {
         run->branch.status = "failed";
         run->branch.error = error.what();

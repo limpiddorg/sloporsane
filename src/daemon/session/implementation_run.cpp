@@ -623,8 +623,10 @@ Json ImplementationRun::version(std::uint64_t wanted) const {
         if (archive.revision == wanted) {
             Json value{{"status", "archived"}, {"pace", pace}, {"plan", archive.plan}, {"steps", Json::array()},
                 {"revision", archive.revision}, {"accepted_plan_markdown", archive.plan.markdown()}, {"version_request", request}};
-            for (const auto& step : archive.steps) {
+            for (std::size_t i = 0; i < archive.steps.size(); ++i) {
+                const auto& step = archive.steps[i];
                 auto rendered = stepView(step, true);
+                if (i == archive.reworkedStep && !archive.reviewEnd.empty()) rendered["review_end"] = archive.reviewEnd;
                 rendered["correction_request"] = "";
                 for (const auto& previous : revisionArchive)
                     if (previous.revision == step.displayRevision) rendered["correction_request"] = previous.request;

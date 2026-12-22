@@ -79,7 +79,8 @@ struct ResponsesWebSocket::State {
         return opened && !closed;
     }
 
-    Json exchange(const Json& payload, const core::CancellationCheck& cancelled, ProviderRequestTimeouts timeouts) {
+    Json exchange(const Json& payload, const core::CancellationCheck& cancelled, ProviderRequestTimeouts timeouts,
+            const OutputTextHandler& preview) {
         const auto deadline = Clock::now() + timeouts.total;
         {
             std::lock_guard lock(mutex);
@@ -93,7 +94,8 @@ struct ResponsesWebSocket::State {
         core::checkCancellation(cancelled);
         if (!sent.success)
             throw RetryableGenerationError("OpenAI WebSocket send interrupted");
-        ResponsesStreamAssembler assembler;
+        ResponsesStreamAssembler assembler(preview);
+        bool outputStarted = false;
         for (;;) {
             core::checkCancellation(cancelled);
             if (Clock::now() >= deadline) throw RetryableGenerationError("OpenAI WebSocket request timeout");
@@ -113,10 +115,11 @@ struct ResponsesWebSocket::State {
             }
             const auto event = Json::parse(data, nullptr, false);
             // A rejected continuation has no output to replay. Retry once with full input.
-            if (event.is_object() && event.value("type", "") == "error" &&
+            if (!outputStarted && event.is_object() && event.value("type", "") == "error" &&
                 event.contains("error") && event["error"].is_object() &&
                 event["error"].value("code", "") == "previous_response_not_found") return {};
             assembler.consume(event);
+            if (event.contains("output_index")) outputStarted = true;
             if (event.value("type", "") == "response.completed") return assembler.finish();
         }
     }
@@ -127,7 +130,8 @@ ResponsesWebSocket::~ResponsesWebSocket() = default;
 void ResponsesWebSocket::reset() { state.reset(); }
 
 std::optional<Json> ResponsesWebSocket::generate(const std::string& url, const cpr::Header& headers,
-    const Json& request, core::CancellationCheck cancelled, ProviderRequestTimeouts timeouts) {
+    const Json& request, core::CancellationCheck cancelled, ProviderRequestTimeouts timeouts,
+    const OutputTextHandler& preview) {
     timeouts.validate();
     const auto deadline = Clock::now() + timeouts.total;
     try {
@@ -166,7 +170,7 @@ std::optional<Json> ResponsesWebSocket::generate(const std::string& url, const c
             counters.continuations += payload.contains("previous_response_id");
             counters.inputItems += payload.at("input").size();
             counters.requestBytes += payload.dump().size();
-            return state->exchange(payload, cancelled, remaining);
+            return state->exchange(payload, cancelled, remaining, preview);
         };
         auto response = exchange();
         if (response.is_null() && continuation) {

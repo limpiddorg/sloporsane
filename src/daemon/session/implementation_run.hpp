@@ -149,6 +149,11 @@ public:
     bool canRework(std::size_t step) const;
     std::uint64_t revisionVersion() const { return revision; }
     std::size_t reviewIndex() const { return reviewStep; }
+    std::optional<std::string> pendingReviewKey() const {
+        if (!canRework(reviewStep)) return {};
+        // A correction can retain the construction context but still needs fresh validation.
+        return reviewConstructionKey(reviewStep) + ":" + std::to_string(steps.at(reviewStep).displayRevision);
+    }
     void proposeRework(std::size_t step, std::uint64_t expected, const std::string& request);
     void proposeRevision(std::size_t step, std::uint64_t expected, ImplementationRevisionProposal proposal);
     bool hasRevisionProposal() const { return !proposedRework.empty(); }

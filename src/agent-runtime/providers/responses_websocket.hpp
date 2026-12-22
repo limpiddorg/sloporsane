@@ -17,7 +17,8 @@ public:
     ResponsesWebSocket& operator=(const ResponsesWebSocket&) = delete;
     // An unavailable handshake returns nullopt, before any generation is submitted.
     std::optional<nlohmann::json> generate(const std::string& url, const cpr::Header& headers,
-        const nlohmann::json& request, core::CancellationCheck cancelled, ProviderRequestTimeouts timeouts);
+        const nlohmann::json& request, core::CancellationCheck cancelled, ProviderRequestTimeouts timeouts,
+        const OutputTextHandler& preview = {});
     void reset();
 private:
     struct State;

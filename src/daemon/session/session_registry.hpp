@@ -70,8 +70,21 @@ public:
     std::shared_ptr<Attachment> claimAttachment(const std::string& sessionId,
         const std::shared_ptr<Attachment>& current = {}, const std::string& integrationKind = "unknown");
     nlohmann::json sessionActivity() const;
-    void publishSessionActivity(bool catalogChanged = false);
+    void publishSessionActivity(bool catalogChanged = false, bool reviewChanged = false);
     using Clock = std::chrono::steady_clock;
+    struct Attention {
+        std::size_t agents = 0;
+        std::optional<Clock::time_point> started;
+        std::string decisionId;
+        bool operator==(const Attention&) const = default;
+    };
+    struct PendingReview {
+        std::size_t step;
+        std::string eventId;
+        bool operator==(const PendingReview&) const = default;
+    };
+    void setPendingReview(const std::string& family, std::optional<PendingReview> review);
+    nlohmann::json sessionAttention() const;
     void recordSend(const std::string& family, const std::weak_ptr<IntegrationPeer>& sender, Clock::time_point now = Clock::now());
     std::chrono::milliseconds sendWait(const std::string& family, const std::shared_ptr<IntegrationPeer>& sender,
         Clock::time_point now = Clock::now()) const;
@@ -123,6 +136,9 @@ private:
     };
     std::map<std::string, SessionActivity> collectSessionActivity() const;
     std::map<std::string, SessionActivity> publishedActivity;
+    std::map<std::string, Attention> publishedAttention;
+    // Outlive detached executions, without retaining their agents, journals or prompts.
+    std::map<std::string, PendingReview> pendingReviews;
     std::set<std::string> loading;
     std::map<const void*, std::function<std::filesystem::path()>> workspaceObservers;
     std::set<std::filesystem::path> deletingWorktrees;

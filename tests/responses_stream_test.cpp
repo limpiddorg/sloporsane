@@ -1,5 +1,6 @@
 #include <agent-runtime/common/sse_decoder.hpp>
 #include <agent-runtime/providers/responses_stream_assembler.hpp>
+#include <agent-runtime/providers/generation_retry.hpp>
 #include <agent-runtime/providers/openai_provider.hpp>
 #include <agent-runtime/conversation/conversation.hpp>
 #include <gtest/gtest.h>
@@ -23,6 +24,29 @@ Json completed(Json output = Json::array()) {
 }
 
 std::string frame(const Json& event) { return "data: " + event.dump() + "\n\n"; }
+
+TEST(ResponsesStreamAssemblerTest, PublishesOnlyVisibleTextBeforeCompletionAndNeverReplaysIt) {
+    std::vector<OutputTextDelta> seen;
+    ResponsesStreamAssembler assembler([&](auto delta) { seen.push_back(std::move(delta)); });
+    SseDecoder decoder([&](auto data) { assembler.consumeData(data); });
+    const std::string stream = "\xEF\xBB\xBF: connected\r\n\r\n" +
+        frame({{"type", "response.output_item.added"}, {"output_index", 0}, {"item", {{"type", "reasoning"}}}}) +
+        frame({{"type", "response.reasoning_text.delta"}, {"output_index", 0}, {"delta", "private"}}) +
+        frame({{"type", "response.output_text.delta"}, {"output_index", 0}, {"delta", "hidden"}}) +
+        frame({{"type", "response.function_call_arguments.delta"}, {"output_index", 1}, {"delta", "arguments"}}) +
+        "data: {\"type\":\"response.output_text.delta\",\r\ndata: \"output_index\":1,\"content_index\":2,\"delta\":\"café\"}\r\n\r\n";
+    for (const char byte : stream) decoder.feed({&byte, 1});
+    ASSERT_EQ(seen.size(), 1);
+    EXPECT_EQ(seen.front().text, "café");
+    EXPECT_EQ(seen.front().outputIndex, 1);
+    EXPECT_EQ(seen.front().contentIndex, 2);
+    EXPECT_THROW(assembler.finish(), RetryableGenerationError);
+    const auto final = message("message", "Final text");
+    decoder.feed(frame(itemDone(0, {{"type", "reasoning"}, {"id", "r"}})) + frame(itemDone(1, final)) + frame(completed()));
+    decoder.finish();
+    EXPECT_EQ(assembler.finish().at("output").at(1), final);
+    EXPECT_EQ(seen.size(), 1);
+}
 
 TEST(ResponsesStreamAssemblerTest, ReconstructsRealCodexTitleShapeWithoutDuplicatingTextEvents) {
     const auto title = message("title", "Bouton de changement de thème");

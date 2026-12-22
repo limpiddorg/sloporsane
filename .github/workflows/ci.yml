@@ -22,6 +22,7 @@ jobs:
     outputs:
       linux: ${{ steps.select.outputs.linux }}
       macos: ${{ steps.select.outputs.macos }}
+      mac_app: ${{ steps.select.outputs.mac_app }}
       native: ${{ steps.select.outputs.native }}
       design: ${{ steps.select.outputs.design }}
       suites: ${{ steps.select.outputs.suites }}
@@ -44,6 +45,17 @@ jobs:
               --jq '.workflow_runs[0].head_sha // empty') || BASE=''
           fi
           python3 -B .github/ci.py "$BASE" | tee -a "$GITHUB_OUTPUT"
+
+  mac-app:
+    needs: changes
+    if: needs.changes.outputs.mac_app == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/mac-app
 
   macos:
     needs: changes

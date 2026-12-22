@@ -425,16 +425,30 @@ TEST(ProviderConnectionTest, CodexQuotaOnlyLoadsForSelectedOAuthModelsAndRejects
     const auto first = providers.codexQuota(selected);
     EXPECT_FALSE(first.remaining);
     EXPECT_EQ(entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
-    EXPECT_TRUE(providers.codexQuota(selected).pending.valid());
+    const ProviderSelection other{"openrouter", "openai/gpt-5.4-codex"};
+    const auto account = providers.codexQuota(other, false, true);
+    ASSERT_TRUE(account.pending.valid());
+    EXPECT_EQ(calls, 1);
     credential.accountId = "second";
     credential.method = AuthMethod::DEVICE;
     providers.saveOAuth("openai", credential);
+    EXPECT_FALSE(providers.codexQuota(other, false, true).reading);
     release.set_value();
-    EXPECT_EQ(first.pending.get(), 72);
+    const auto late = first.pending.get();
+    ASSERT_TRUE(late && late->primary);
+    EXPECT_EQ(late->primary->remaining, 72);
+    EXPECT_EQ(account.pending.get(), late);
     const auto second = providers.codexQuota(selected);
     EXPECT_FALSE(second.remaining);
-    EXPECT_EQ(second.pending.get(), 0);
+    EXPECT_FALSE(second.reading);
+    const auto current = second.pending.get();
+    ASSERT_TRUE(current && current->primary);
+    EXPECT_NE(current->account, late->account);
+    EXPECT_EQ(current->primary->remaining, 0);
     EXPECT_EQ(providers.codexQuota(selected).remaining, 0);
+    const auto pinned = providers.codexQuota(other, false, true);
+    EXPECT_EQ(pinned.reading, current);
+    EXPECT_FALSE(pinned.remaining);
     EXPECT_EQ(calls, 2);
     providers.saveApiKey("openai", "fake-key");
     EXPECT_FALSE(providers.codexQuota(selected).remaining);
@@ -454,16 +468,57 @@ TEST(ProviderConnectionTest, CodexQuotaRefreshesAfterTurnsAndHidesInvalidOrUnava
     providers.saveOAuth("openai", ProviderCredential{.kind = AuthKind::OAUTH, .access = "fake-access",
         .refresh = "fake-refresh", .expires = oauthNow() + 3600000, .method = AuthMethod::DEVICE});
     const ProviderSelection selected{"openai", "gpt-5.4"};
-    EXPECT_EQ(providers.codexQuota(selected).pending.get(), 100);
+    const auto first = providers.codexQuota(selected).pending.get();
+    ASSERT_TRUE(first && first->primary);
+    EXPECT_EQ(first->primary->remaining, 100);
+    EXPECT_FALSE(first->secondary); // A secondary window isn't necessarily weekly.
     const auto refreshing = providers.codexQuota(selected, true);
     EXPECT_EQ(refreshing.remaining, 100);
-    EXPECT_EQ(refreshing.pending.get(), 72);
+    const auto fresh = refreshing.pending.get();
+    ASSERT_TRUE(fresh && fresh->primary);
+    EXPECT_EQ(fresh->primary->remaining, 72);
+    EXPECT_EQ(fresh->account, first->account);
     EXPECT_EQ(providers.codexQuota(selected).remaining, 72);
     // Invalid fields followed by an unavailable endpoint must clear the cache.
     for (std::size_t i = 2; i <= usage.size(); ++i) {
         EXPECT_FALSE(providers.codexQuota(selected, true).pending.get());
         EXPECT_FALSE(providers.codexQuota(selected).remaining);
     }
+}
+
+TEST(ProviderConnectionTest, CodexQuotaKeepsOnlyMeasuredWindowsAndExplicitAmounts) {
+    TempAuth temp;
+    auto store = std::make_shared<AuthStore>(temp.directory / "auth.json");
+    Json usage = Json::parse(R"({
+        "rate_limit":{"primary_window":{"used_percent":100,"limit_window_seconds":604800,"reset_at":4102444800}},
+        "credits":{"balance":"0","unlimited":false},
+        "spend_control":{"individual_limit":{"unit":"usd","used":"0.001","reset_at":4102444801}}
+    })");
+    ProviderConnections providers(store, temp.directory / "config.json", {}, ModelCatalog{}, ApiKeyValidator{},
+        [&](const ProviderAuthorization&) { return usage; });
+    providers.saveOAuth("openai", ProviderCredential{.kind = AuthKind::OAUTH, .access = "fake-access",
+        .refresh = "fake-refresh", .expires = oauthNow() + 3600000, .method = AuthMethod::DEVICE});
+    const ProviderSelection selected{"openai", "gpt-5.4"};
+    const auto first = providers.codexQuota(selected).pending.get();
+    ASSERT_TRUE(first);
+    Json snapshot = *first;
+    EXPECT_EQ(providers.codexQuota(selected).remaining, 0);
+    EXPECT_FALSE(snapshot.contains("current"));
+    EXPECT_EQ(snapshot.at("weekly").at("remaining_percent"), 0);
+    EXPECT_EQ(snapshot.at("weekly").at("reset_at"), 4102444800LL);
+    EXPECT_EQ(snapshot.at("credits"), "0");
+    EXPECT_EQ(snapshot.at("spend"), Json::parse(R"({"currency":"USD","amount":"0.001","reset_at":4102444801})"));
+    usage["rate_limit"]["primary_window"] = {{"used_percent", 27}, {"reset_at", -1}};
+    usage["rate_limit"]["secondary_window"] = {{"used_percent", 50}, {"limit_window_seconds", 900}};
+    usage["spend_control"]["individual_limit"]["unit"] = "credit";
+    usage["credits"]["balance"] = "private-field";
+    const auto next = providers.codexQuota(selected, true).pending.get();
+    ASSERT_TRUE(next);
+    snapshot = *next;
+    EXPECT_EQ(snapshot.at("current"), Json::parse(R"({"remaining_percent":73})"));
+    EXPECT_FALSE(snapshot.contains("weekly"));
+    EXPECT_FALSE(snapshot.contains("credits"));
+    EXPECT_FALSE(snapshot.contains("spend"));
 }
 
 TEST(ModelCatalogTest, FiltersUnsupportedModelsAndPreservesProviderOrder) {

@@ -58,9 +58,25 @@ struct ConnectedModels {
     std::vector<ModelCatalogError> errors;
 };
 
+struct CodexWindow {
+    int remaining;
+    std::optional<std::int64_t> resetAt;
+    std::optional<std::int64_t> seconds;
+};
+
+struct CodexReading {
+    std::string account;
+    std::int64_t measuredAt;
+    std::optional<CodexWindow> primary, secondary;
+    std::optional<std::string> credits, spentUsd;
+    std::optional<std::int64_t> spendResetAt;
+};
+void to_json(nlohmann::json& json, const CodexReading& reading);
+
 struct CodexQuota {
-    std::optional<int> remaining;
-    std::shared_future<std::optional<int>> pending;
+    std::optional<int> remaining; // Primary only, for the selected OAuth model.
+    std::shared_ptr<const CodexReading> reading;
+    std::shared_future<std::shared_ptr<const CodexReading>> pending;
 };
 
 class ProviderConnections {
@@ -72,7 +88,7 @@ public:
         std::filesystem::path config = PathResolution::configFile(), OAuthStarter oauthStarter = {},
         ModelCatalog catalog = ModelCatalog{}, ApiKeyValidator keyValidator = ApiKeyValidator{},
         CodexUsageLoader codexUsage = {});
-    CodexQuota codexQuota(const ProviderSelection& selection, bool afterTurn = false);
+    CodexQuota codexQuota(const ProviderSelection& selection, bool afterTurn = false, bool includeAccount = false);
     ProviderSelection selection() const;
     std::string defaultReasoning(const ProviderSelection& selection) const;
     void select(const ProviderSelection& selection);
@@ -126,8 +142,9 @@ private:
     ModelCatalog catalog;
     ApiKeyValidator keyValidator;
     CodexUsageLoader codexUsage;
-    CodexQuota quota;
-    std::string quotaAccount;
+    std::shared_ptr<const CodexReading> quotaReading;
+    std::shared_future<std::shared_ptr<const CodexReading>> quotaPending;
+    std::string quotaAccount, quotaTag;
     std::optional<std::chrono::steady_clock::time_point> quotaRequested;
     mutable std::recursive_mutex permissionMutex;
     std::filesystem::path reasoningCache;

@@ -36,13 +36,9 @@ void PermissionManager::configure(const std::filesystem::path& root, ExecutionMo
     if (replace) {
         if (pending) throw std::logic_error("A permission decision is pending");
         executionRoot.clear();
-        directories.clear();
+        clearRemembered();
         callDirectories.clear();
-        shellCommands.clear();
-        mcpTools.clear();
-        flowInputs.clear();
         manualActions.clear();
-        editsApproved = false;
         verifier = {};
         ++policyVersion;
         changed.notify_all();
@@ -72,12 +68,8 @@ void PermissionManager::setImplementationPhase(ImplementationPhase phase) {
     if (implementationPhase == phase) return;
     implementationPhase = phase;
     // Grants made for a writable phase must not leak into a later phase.
-    directories.clear();
+    clearRemembered();
     callDirectories.clear();
-    shellCommands.clear();
-    mcpTools.clear();
-    flowInputs.clear();
-    editsApproved = false;
     ++policyVersion;
     changed.notify_all();
 }
@@ -86,12 +78,8 @@ void PermissionManager::setPermissionMode(PermissionMode mode, Verifier check, i
     if (threshold < 0 || threshold > 100) throw std::invalid_argument("Confidence must be between 0 and 100");
     std::lock_guard lock(mutex);
     if (permissionMode != mode) {
-        directories.clear();
+        clearRemembered();
         callDirectories.clear();
-        shellCommands.clear();
-        mcpTools.clear();
-        flowInputs.clear();
-        editsApproved = false;
     }
     permissionMode = mode;
     verifier = std::move(check);
@@ -137,6 +125,33 @@ bool PermissionManager::approved(const ToolPermissionRequest& request) const {
         return !request.always.empty() && std::all_of(request.always.begin(), request.always.end(),
             [&](const auto& command) { return shellCommands.contains(command); });
     return false;
+}
+
+nlohmann::json PermissionManager::remembered() const {
+    std::lock_guard lock(mutex);
+    auto grants = nlohmann::json::array();
+    const auto add = [&](const char* kind, const std::string& scope) {
+        grants.push_back({{"permission", kind}, {"scope", scope}});
+    };
+    if (editsApproved) add("edit", "*");
+    for (const auto& path : directories) add("external_directory", path.string());
+    for (const auto& command : shellCommands) add("bash", command);
+    for (const auto& tool : mcpTools) add("mcp", tool);
+    for (const auto& input : flowInputs) add("flow", input);
+    return grants;
+}
+
+void PermissionManager::clearRemembered() {
+    directories.clear();
+    shellCommands.clear();
+    mcpTools.clear();
+    flowInputs.clear();
+    editsApproved = false;
+}
+
+void PermissionManager::forgetRemembered() {
+    std::lock_guard lock(mutex);
+    clearRemembered();
 }
 
 void PermissionManager::remember(const ToolPermissionRequest& request) {

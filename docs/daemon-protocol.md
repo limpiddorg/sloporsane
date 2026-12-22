@@ -1241,12 +1241,12 @@ non-focusable SLOP notice, never as an error instruction sent to the model.
 
 ## Integration lifecycle
 
-The Codex provider receives Responses SSE internally. SSE framing is decoded
-separately from `ResponsesStreamAssembler`, which orders completed output items
+Responses SSE framing is decoded incrementally. Both HTTP SSE and Responses
+WebSocket events feed `ResponsesStreamAssembler`, which orders completed output items
 by `output_index`, reconciles final copies by item ID, and preserves final response
 metadata. A final `response.completed` with an empty `output` does not discard
-previously completed items. Failed/truncated streams and missing items are rejected;
-integrations still receive complete provider messages rather than streaming deltas.
+previously completed items. Failed/truncated streams and missing items are rejected.
+Optional [provisional text](#provisional-text) never supplies missing items.
 
 Each connected integration counts towards the daemon's lifetime, including one
 without a session. On normal exit it sends `{"type":"integration.close"}` and
@@ -1424,15 +1424,6 @@ catalogs remain usable. No credentials or raw HTTP error bodies are included.
 Loading runs on a cancellable worker; `model.cancel` or disconnect interrupts it.
 Listing and cancelling do not change the saved selection.
 
-After the handshake, web and remote `info` snapshots include
-`codex_remaining_percent`: an integer from 0 to 100 for the selected OpenAI
-model with Codex OAuth, or `null` when unavailable or inapplicable. It is the
-remaining share of the primary Codex usage window, not the context budget.
-The daemon shares the reading in memory, refreshing asynchronously after turns
-and at one-minute intervals on activity or heartbeat. Changes can arrive as
-`session.updated` without a request ID. Clients hide missing or null readings;
-the icon and percentage are part of the draft focus area, not the model button.
-
 The TUI `/model` dialog searches these rows locally by literal, case-insensitive
 substring in provider/model text. Selecting sends the exact provider/model pair.
 Before sending, the TUI opens a context-budget input, prefilled with the advertised
@@ -1458,6 +1449,42 @@ changes immediately while `info.execution_model` identifies the in-flight model.
 Historical messages retain their original metadata. Model commands do not require
 an idle session. The TUI waits for acknowledgement before closing the picker.
 
+### Provider quota
+
+After the handshake, web, remote and opted-in `info` snapshots include
+`codex_remaining_percent`: an integer from 0 to 100 for the selected OpenAI
+model with Codex OAuth, or `null` when unavailable or inapplicable. It is the
+remaining share of the primary Codex usage window, not the context budget.
+Web and mobile hide missing or null readings; the icon and percentage are
+part of the draft focus area, not the model button.
+
+If `daemon.ready.info.provider_quota` is true, `integration.configure` accepts
+`"providerQuota":true` (optional in protocol 7, default false, independent of
+`kind`). Only subscribers get `info.quota` starting with `integration.configured`.
+It is `null` while unavailable, including for API-key authentication. Otherwise
+it describes the daemon's connected Codex account even if the selected model
+uses another provider. Example:
+
+```json
+{"provider":"codex","account":"52617832","measured_at":1788000000,"current":{"remaining_percent":72,"seconds":18000,"reset_at":1788012000},"weekly":{"remaining_percent":0,"seconds":604800,"reset_at":1788500000},"credits":"12.5","spend":{"amount":"0.012","currency":"USD"}}
+```
+
+`account` is an opaque tag for this credential lifetime, not a provider ID.
+`measured_at` and optional `reset_at` values are Unix seconds. Windows and
+amounts are optional; missing does not mean zero. The same
+[Codex `/wham/usage` response](https://github.com/openai/codex/blob/main/codex-rs/backend-client/src/client.rs)
+supplies the primary window (`current`, unless weekly), `weekly` only
+for an explicit 604800-second primary or secondary window, a finite `credits.balance`
+and `spend_control.individual_limit.used` only for an explicit `usd` unit.
+Amounts are nonnegative decimal strings; spend may include its own `reset_at`.
+No costs are inferred from model, context or token counts.
+
+The daemon shares one in-memory load and cache, refreshing asynchronously
+after turns and at one-minute intervals on activity or heartbeat. Fresh samples
+and invalidation can arrive as `session.updated` without a request ID, even
+when only the timestamp or secondary window changed. Credential replacement
+invalidates pending results. Measurements never enter conversation history.
+
 ### Configure permissions and mode
 
 Before using a saved session, the integration identifies its launch workspace:
@@ -1478,6 +1505,11 @@ This root is immutable for the connection. A first `message.send` may establish
 it from its workspace if no explicit configuration was supplied. Attaching a
 saved session requires prior configuration and does not authorize that session's
 workspace implicitly.
+
+When `daemon.ready.info.text_deltas` is true, `integration.configure` accepts
+`"textDeltas":true` to subscribe this connection to provisional Discussion text.
+This is optional in protocol 7, defaults to false and is independent of `kind`.
+Without the capability, omit the field. Reconfigure on each new connection.
 
 ```json
 {"type":"mode.set","requestId":"mode-1","mode":"slop"}
@@ -1502,6 +1534,14 @@ Already performed effects are not rolled back. `/new` restores Sane while keepin
 the connection's root and remembered approvals.
 
 ### Permission policy selection
+
+With `info.remembered_permissions: true`, `permissions.remembered` returns a
+private `permissions.grants` reply (`requestId`, `grants: [{permission, scope}]`)
+for the requesting permission owner only. Other viewers see an empty list.
+`permissions.forget` clears all of that owner's in-memory Always grants and
+returns the same response shape; it rejects a non-owner. Neither operation
+answers a pending prompt, changes policy, affects manual replay approvals or
+copies grants to another connection. No grant list is sent on the watch stream.
 
 This policy is independent of the `sane` / `slop` execution mode:
 
@@ -2118,6 +2158,25 @@ and sends `session.unwatch` (no acknowledgement). The subscription follows the
 connection, not the conversation. The Status column shows work, pending input
 or the idle attachment state without changing the selected preview on updates.
 
+With `info.session_attention`, `session.list` accepts `attention: true`. Its
+optional `attention` object is keyed by Discussion family ID. Each entry
+includes `agents` (active foreground, parallel and BTW agents), and when known
+`elapsedMs` since foreground execution started (otherwise since the oldest
+running BTW started), `reviewStep` (zero-based pending human validation)
+and an opaque `eventId` for deduplication. A pending decision takes priority
+over review for `eventId`. Decision IDs are scoped to one daemon instance;
+review IDs survive reattachment but change when a corrected step is ready.
+The daemon retains pending review summaries after detachment until validation,
+correction, archival or deletion. After restart they are rediscovered only
+when the active branch is loaded, never by scanning histories.
+
+No prompt, response, file, command or permission grant is included in
+`attention`. `watch: true` with `attention: true` also opts this
+connection into replacement snapshots on `sessions.changed` until another
+watch request or `session.unwatch`. Legacy watchers do not receive these
+fields or attention-only updates. No session is opened or marked read.
+Reattach explicitly to confirm current decisions and review eligibility.
+
 The Textual picker places matching conversations first, ordered by
 `terminalLastOpenedAt`, under `Invoked from this terminal session`. Other
 conversations retain global activity order after a separator, without duplicates.
@@ -2673,7 +2732,7 @@ arrive before or after that event. The TUI keeps the unsent draft for retry.
 
 ## Notifications
 
-Each notification contains `type`, `sessionId`, `messages` (new messages only)
+Each of these notifications contains `type`, `sessionId`, `messages` (new messages only)
 and `error` (empty unless applicable):
 
 - `harness.message_arrived`: user/system messages or tool results;
@@ -2709,7 +2768,7 @@ error appears after Activity and stops the spinner, without restoring the sent
 message to the composer. These notices are live-only, like execution errors.
 
 Roles and content types distinguish text, reasoning, tool calls and tool results;
-the notification type only distinguishes the origin. There is no token streaming.
+the message notification type only distinguishes the origin.
 Provider requests ask for `reasoning.summary: "auto"` in addition to the selected
 effort and encrypted reasoning. When a reasoning item supplies both a readable
 summary and readable content, its display text contains `Summary` and `Reasoning`
@@ -2723,6 +2782,37 @@ integrations. They are not included in provider input: the model continues to
 receive only the normal output and supported attachments. Older saved results
 without `metadata` load with an empty object. Clients correlate calls and results
 using `callId` and select their rendering from the call's `toolName`.
+
+### Provisional text
+
+Only subscribed peers attached to the session can receive this live-only event:
+
+```json
+{"type":"provider.text_delta","sessionId":"s","turnRequestId":"turn","attempt":2,"sequence":0,"parts":[{"outputIndex":0,"contentIndex":1,"delta":"Hello"}]}
+```
+
+It has no `requestId`, `messages`, `error` or `info`. Match the attached session
+and active `turnRequestId`, not a local send acknowledgement. `attempt` starts
+at 1 and increases for each visible generation within the turn, including retries
+and new calls after tools. It is not the retry countdown. `sequence` starts at 0
+per attempt and counts batches. Append in sequence to each zero-based Responses
+`(outputIndex, contentIndex)` pair and display parts in index order. Ignore stale
+attempts and duplicates. On a gap, including a first sequence above 0 after joining,
+discard that attempt's preview and wait for complete messages.
+
+Only actual `response.output_text.delta` events from foreground Slop or Sane
+Discussion are eligible. No tool arguments, reasoning, internal generations,
+subsessions, Implement or Flow output are streamed here. The first batch can go
+out immediately; later batches coalesce over 32 ms, with at most 64 pending parts
+and 256 KiB of UTF-8 preview text per attempt. Previews are best-effort: a limit,
+fast completion, or a provider returning JSON may leave partial or no text.
+
+For subscribers, `provider.message_arrived` can include the matching
+`turnRequestId` and `attempt`. Discard that preview and use the complete records
+even when the text differs. Non-subscribers receive the existing complete messages
+without these extra fields. Clear provisional state on retry (positive retry
+attempt), cancellation, failure, retraction, turn change, disconnect or reattachment.
+Previews never enter the journal, history pages, `live` snapshots or catalog.
 
 ## Runtime information
 
@@ -2809,7 +2899,7 @@ not add the aggregate again.
 ### Model and context
 
 Daemon messages (including `daemon.ready`, replies and notifications) generally include
-an `info` object. `sessions.changed` and `message.watched` omit it.
+an `info` object. `sessions.changed`, `message.watched` and `provider.text_delta` omit it.
 Before attachment, it describes the defaults with unknown context.
 Once attached, it describes the session. Example values:
 

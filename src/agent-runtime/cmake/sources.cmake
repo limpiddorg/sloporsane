@@ -19,6 +19,7 @@ set(AGENT_RUNTIME_SOURCES
     conversation/compaction_context.hpp
     common/sse_decoder.hpp
     common/sse_decoder.cpp
+    providers/output_text.hpp
     providers/responses_stream_assembler.hpp
     providers/responses_stream_assembler.cpp
     providers/provider_http.hpp

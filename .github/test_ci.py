@@ -1,9 +1,51 @@
+import hashlib
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import ci
+from draft_checksums import checksums
 from run_shard import shard
+
+
+class DraftAssetsTest(unittest.TestCase):
+    def setUp(self):
+        build = Path('build-ai')
+        build.mkdir(exist_ok=True)
+        directory = tempfile.TemporaryDirectory(dir=build)
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.assets = ['sos-linux-x86_64.tar.gz', 'sos-macos-arm64.tar.gz', 'sos-android.apk', 'install.sh.in']
+        for name in [*self.assets, 'distribution.md']:
+            (self.root / name).write_bytes(name.encode())
+
+    def verify(self, tag, mac_app):
+        checksums(self.root, tag, mac_app)
+        lines = (self.root / 'SHA256SUMS').read_text().splitlines()
+        self.assertEqual(lines, [f'{hashlib.sha256(name.encode()).hexdigest()}  {name}' for name in self.assets])
+
+    def test_without_signing_does_not_replace_the_cli_or_accept_an_unsigned_dmg(self):
+        unsigned = self.root / 'sos-macos-arm64-unsigned.dmg'
+        unsigned.touch()
+        with self.assertRaises(ValueError):
+            checksums(self.root, 'v1.0.0', False)
+        unsigned.unlink()
+        self.verify('v1.0.0', False)
+
+    def test_stable_release_requires_both_dmg_and_appcast(self):
+        for name in ['sos-macos-arm64.dmg', 'sos-macos-appcast.xml']:
+            with self.assertRaises(ValueError):
+                checksums(self.root, 'v1.0.0', True)
+            self.assets.append(name)
+            (self.root / name).write_bytes(name.encode())
+        self.verify('v1.0.0', True)
+
+    def test_prerelease_has_no_stable_update_feed(self):
+        self.assets.append('sos-macos-arm64.dmg')
+        (self.root / self.assets[-1]).write_bytes(self.assets[-1].encode())
+        self.verify('v1.0.0-beta.1', True)
 
 
 class ChecksTest(unittest.TestCase):
@@ -12,6 +54,17 @@ class ChecksTest(unittest.TestCase):
             ('docs/images/banner.svg', set()),
             ('README.md', set()),
             ('integrations/mobile/build.gradle.kts', set()),
+            ('integrations/macos/README.md', set()),
+            ('integrations/macos/SOS/SOSApp.swift', {'mac_app'}),
+            ('integrations/macos/SOS.xcodeproj/project.pbxproj', {'mac_app'}),
+            ('integrations/macos/build-runtime.sh', {'mac_app'}),
+            ('integrations/macos/package.sh', {'mac_app'}),
+            ('integrations/web/frontend/src/assets/ascii-waves.webp', ci.WEB | {'mac_app'}),
+            ('.github/actions/mac-app/action.yml', {'mac_app'}),
+            ('integrations/mobile/src/commonMain/composeResources/font/dm_sans.ttf', {'mac_app'}),
+            ('integrations/mobile/src/androidMain/res/drawable-nodpi/sos_buoy.png', {'mac_app'}),
+            ('integrations/voice/terminal.cpp', {'tui', 'macos', 'mac_app'}),
+            ('tests/fixtures/mcp_stdio.py', {'native', 'macos', 'mac_app'}),
             ('integrations/tui/tests/test_chat.py', {'tui'}),
             ('integrations/tui/src/sos_tui/chat.py', {'tui', 'macos'}),
             ('integrations/web/tests/browser_live.py', ci.WEB),
@@ -29,13 +82,15 @@ class ChecksTest(unittest.TestCase):
     def test_shared_inputs(self):
         for path in ('src/daemon/main.cpp', 'CMakeLists.txt', '.github/workflows/ci.yml', 'unknown'):
             self.assertEqual(ci.checks(path), ci.ALL)
-        for path in ('integrations/tui/src/sos_tui/client.py', 'integrations/tui/src/sos_tui/visual_tokens.py',
-                     'integrations/web/frontend/src/walkthrough/viewer.js'):
+        for path in ('integrations/tui/src/sos_tui/client.py', 'integrations/tui/src/sos_tui/visual_tokens.py'):
             self.assertEqual(ci.checks(path), ci.WEB | {'tui', 'macos'})
+        for path in ('integrations/tui/src/sos_tui/daemon_startup.py', 'integrations/web/frontend/src/walkthrough/viewer.js'):
+            self.assertEqual(ci.checks(path), ci.WEB | {'tui', 'macos', 'mac_app'})
+        self.assertEqual(ci.checks('integrations/voice/catalog/whisper.json'), ci.ALL)
         self.assertEqual(ci.checks('tests/session_fixture.cpp'), ci.ALL)
 
     def test_integration_matrix_respects_path_selection(self):
-        self.assertEqual(ci.integration_jobs({'native', 'macos'}), [])
+        self.assertEqual(ci.integration_jobs({'native', 'macos', 'mac_app'}), [])
         for selected, expected in (({'tui'}, {'tui'}), ({'web'}, {'web', 'browser'}),
                                    (ci.ALL, {'web', 'browser', 'live', 'docker', 'tui'})):
             jobs = ci.integration_jobs(selected)
