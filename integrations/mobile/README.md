@@ -159,6 +159,18 @@ separation. Inside an expanded Activity, native read, reasoning and tool rows
 share a 24 dp minimum height and a 2 dp gap. The web app uses taller nested
 toggles on touch screens. Both clients display throughput in `tok/s`.
 
+A single `edit` can touch multiple files. Activity counts the call once and
+shows one drawer per file, with the same status and approval. Open a drawer to
+see the recorded diff, or the operation alone for a move without text changes.
+**Review** shows the daemon's proposed changes before approval. After an AI
+refusal the proposal is available under **Refused tools** when recorded, not
+as an applied diff. Older `edit` and `apply_patch` results remain readable.
+The app uses the daemon's file paths and diffs, not the model's edit commands.
+
+Ordinary reads keep their compact row. Expand a ranged read to see each saved
+section with its original line numbers. Search results show file paths without
+the version tags used by the model.
+
 On a daemon advertising `desktop_view`, tap **Desktop is open** at the end of
 the live chat to watch that agent’s screen and cursor. In a subsession’s **Read**
 view, only that child’s desktop is available. The preview starts collapsed.
@@ -340,7 +352,8 @@ python3 -u integrations/mobile/tests/verify_daemon.py --daemon build-ai/mobile-d
 The fixture starts the real daemon, a loopback TLS relay and a scripted provider
 in a temporary workspace. It generates its own credentials; no account or external
 daemon is needed. It runs the JVM suite, including TLS rejection, shared
-attachment, recovery from a dropped connection at an approval, undo/redo, and
+attachment, recovery from a dropped connection at a multi-file edit approval,
+lazy loading of the recorded diffs, undo/redo, and
 both Implement paces through human validation and archive reentry. Test reports
 are under `build-ai/mobile/test-results/`; the fixture logs are under
 `build-ai/mobile-daemon-test/`. The [mobile CI workflow](../../.github/workflows/mobile-ci.yml)

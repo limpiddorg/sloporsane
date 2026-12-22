@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { permissionSegments, shellTools, toolName, toolStatus } from './activity';
+  import { changePath, permissionSegments, shellTools, toolName, toolStatus, type ChangeFile } from './activity';
   import type { Payload } from './daemon';
-  let { item }: { item: Payload } = $props();
+  let { item, file }: { item: Payload; file?: ChangeFile } = $props();
   let tool = $derived(item.toolName ?? 'tool');
   let args = $derived(item.arguments ?? {});
   let metadata = $derived(item.result?.metadata ?? {});
@@ -9,13 +9,13 @@
   let permissions = $derived(permissionSegments(item.permissions ?? metadata.permissions));
   let skill = $derived(tool === 'skill' ? args.name || item.user_skill : '');
   let outcome = $derived(toolStatus(tool, item.result));
-  let label = $derived(String(shellTools.includes(tool) ? args.mainCommand ?? '' :
+  let label = $derived(String(file ? changePath(file) : shellTools.includes(tool) ? args.mainCommand ?? '' :
     ['grep', 'glob'].includes(tool) ? args.pattern ?? '' : metadata.filepath ?? args.filePath ??
     (metadata.files?.length === 1 ? metadata.files[0].filePath : '')).replace(/[\r\n]/g, ' ').trim());
 </script>
 
 <span class="tool-title">
-  <span>{skill ? `${name} · ${skill}` : name}{#if tool === 'read' && args.outline === true} · Outline{/if}</span>
+  <span>{skill ? `${name} · ${skill}` : name}{tool === 'read' && args.outline === true ? ' · Outline' : ''}</span>
   {#each permissions as { label, tone }}<span> • <span class={tone}>{label}</span></span>{/each}
   {#if tool !== 'read' || item.result?.isError}
     {@const status = tool === 'read' ? 'Failed' : outcome.status}

@@ -96,7 +96,7 @@ The outline stops at 24 KiB of rows; long signatures are shortened around 240
 UTF-8 bytes. Trees and parsers are released after each request. Recoverable errors
 yield a partial outline. A successful empty map says so. Unsupported languages,
 oversized input and unsuccessful parses return a marked text preview (at most
-50 KiB of input and 2,000 lines, with ordinary line clipping). Cancellation,
+50 KiB of numbered output and 2,000 lines, with ordinary line clipping). Cancellation,
 permission refusal and I/O errors do not trigger this fallback.
 
 ## Local verification
@@ -114,9 +114,8 @@ container with no commands on `PATH`. Directory search still uses ripgrep.
 
 ## Version integration
 
-This implementation uses ordinary `offset` and `limit`. When integrating the
-versioned reader, use its shared full-file version on the unmodified bytes in
-`outline::read` and structural grep's `searchFile`, never on a signature or
-summary. Keep the header out of `display.text` and Activity titles. Route text
-fallback through the versioned reader. Verify equal tags for outline, ranges
-and grep, then change a hidden body and verify stale edit rejection.
+Outline and structural grep use the same `[path#VERSION]` header as ordinary
+reads, `ranges` and text grep. The version covers the entire original source,
+not the signature or summary. A change to a hidden body invalidates the tag.
+Read the affected source lines before editing. Text previews use the versioned
+reader. Activity titles and displayed code omit the header.

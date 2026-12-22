@@ -262,6 +262,78 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   On failure, retain the previous launcher and show the error in the terminal.
   Reject any version different from the one confirmed.
 
+## Hashline
+
+When file changes are allowed, the model has two file-writing tools: `write`
+for independent creation or full replacement and `edit` for a targeted batch.
+Both require the existing permission checks. Sane Discussion, planning, review
+and BTW do not advertise either tool. A content version is not a permission.
+
+Text `read` starts with `[path#VERSION]`. A version is the first 128 bits of
+SHA-256 in uppercase hex over **all exact file bytes**, including the BOM, line
+endings and any undisplayed suffix. `grep` verifies the original matching lines
+while computing one version per file. Hits that cannot be verified require a
+fresh read. A version from a different file with identical bytes is identical.
+There is no language dependency. A signature or shortened line is not a substitute
+for reading the actual block before replacing it.
+
+`read` accepts `filePath` and the existing `offset`/`limit` pagination, or
+`ranges: [[10,30],[120,180],[350,370]]` instead of pagination. Ranges are
+1-based inclusive, sorted, disjoint, within the file and limited to 2,000 pairs.
+Adjacent ranges can display together. The ranges share a budget of 2,000 lines
+and 50 KiB of numbered output; truncation is explicit, including lines longer
+than 2,000 characters. Omissions do not renumber the source. Directories and
+attachments have neither range selection nor content tags.
+
+`edit` takes a single `edits` string, plus `explanation` during construction:
+
+```text
+[src/a.cpp#0123456789ABCDEF0123456789ABCDEF]
+PUT 4:6
++return answer;
+CUT 12
+AFTER 18
++// Keep this comment.
+MOVE src/answer.cpp
+[new notes.txt]
+ADD
++First line
++
+++Line beginning with a plus
+[config#ABCDEF0123456789ABCDEF0123456789]
+REPLACE_ALL ["old value","new value"]
+```
+
+- Separate commands with LF or CRLF, without blank separators. A trailing command
+  newline is optional. Paths are literal, relative to the execution directory or
+  absolute. Spaces, `#` and brackets inside the outer brackets are preserved;
+  the last `#` and 32 uppercase hex digits are reserved for the version. Paths
+  cannot contain CR, LF or NUL. Use one section per distinct file.
+- `PUT N` or `PUT N:M` replaces inclusive original lines. `CUT` uses the same
+  coordinates without a payload. `BEFORE N` and `AFTER N` insert at the two
+  boundaries of an existing line. Use `BEFORE 1` for an empty file. Coordinates
+  always refer to the read version, even if an earlier edit changes line counts.
+  Edits may be out of order but cannot overlap or share a start boundary.
+- Every replacement or insertion requires one or more `+` lines. Only the first
+  `+` is syntax. All remaining text, even whitespace or a command, is content.
+  Line edits preserve a UTF-8 BOM, untouched line endings and the presence or
+  absence of a final newline, except when an empty final line needs a terminator.
+  Supplied lines use CRLF if present in the file, otherwise LF.
+- `REPLACE_ALL ["literal","replacement"]` uses two JSON strings. Search is
+  nonempty, literal, non-overlapping and case sensitive, excluding the BOM. Use
+  escapes such as `\r\n` to match or insert exact line endings. Do not mix with
+  line commands. No match or no net content change is an error.
+- `MOVE destination` can accompany edits, or just rename a versioned file.
+  `DELETE` stands alone. `ADD` stands alone in an unversioned section, with
+  zero or more `+` lines (empty file or LF-terminated text). Neither creation
+  nor movement overwrites an existing destination. Every other operation needs
+  the current version. Aliases, ambiguous combinations and invalid commands
+  reject the batch before publication.
+- On success, use the returned header and updated coordinates for a follow-up
+  on displayed lines. Read again before changing an omitted area. On a conflict,
+  reread affected areas and rebuild the batch. Never guess a tag, automatically
+  retry a mutation or silently search for a shifted block.
+
 ## Construction and inspection
 
 - A step expands only once built. Clicking inspects, without Cancel or validation.
@@ -292,7 +364,7 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - In the web interface, always show the start of the diff explanation on one line.
   A labelled chevron button expands/collapses the full text. Do not offer a hide
   action, an `E` shortcut or its hint. Keep the preview visible during navigation.
-- During Implement execution, `edit`, `write` and `apply_patch` require a nonempty
+- During Implement execution, `edit` and `write` require a nonempty
   explanation captured with the mutation, without another tool or model call.
   The model may reuse suitable text for similar edits. After review, rewrite a
   summary of the entire current diff, including retained earlier changes. A

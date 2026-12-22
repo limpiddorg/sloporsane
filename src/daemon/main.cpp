@@ -14,7 +14,6 @@
 #include <agent-runtime/tools/fs/grep.hpp>
 #include <agent-runtime/tools/fs/write.hpp>
 #include <agent-runtime/tools/fs/edit.hpp>
-#include <agent-runtime/tools/fs/apply_patch.hpp>
 #include <agent-runtime/tools/common/bash.hpp>
 #include <agent-runtime/tools/common/webfetch.hpp>
 #include <cstdlib>
@@ -107,7 +106,6 @@ std::unique_ptr<Agent> createAgent(const SessionInfo& info, const ProviderConnec
     tools.add(std::make_unique<GrepTool>(ripgrep));
     tools.add(std::make_unique<WriteTool>());
     tools.add(std::make_unique<EditTool>());
-    tools.add(std::make_unique<ApplyPatchTool>());
     tools.add(std::make_unique<BashTool>());
     tools.add(std::make_unique<WaitTool>());
     tools.add(std::make_unique<WebFetchTool>());

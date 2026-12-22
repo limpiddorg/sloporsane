@@ -116,8 +116,17 @@ class MobileDaemonTest {
                     controller.submit()
                     val permission = await("remembered approval") { it.permission.isNotEmpty() }.permission
                     assertEquals(listOf("*"), permission.words("always"))
+                    assertEquals("edit", permission.str("tool"))
+                    val preview = permission.obj("details")
+                    val paths = listOf("remembered-first.txt", "remembered-extra.txt")
+                    assertEquals(paths, preview.obj("arguments").words("filePaths"))
+                    val changes = editFiles(preview.obj("arguments"), preview)
+                    assertEquals(paths, changes.map { it.label })
+                    assertContains(changes.first().patch, "+One")
+                    assertContains(changes.last().patch, "+Extra")
                     val remembered = current().sessionId
                     val rememberedFirst = root.resolve("workspace/remembered-first.txt")
+                    val extra = root.resolve("workspace/remembered-extra.txt")
                     val rememberedSecond = root.resolve("workspace/remembered-second.txt")
                     assertFalse(Files.exists(rememberedFirst))
                     daemonHttpClient().use { client ->
@@ -144,10 +153,13 @@ class MobileDaemonTest {
                     }
                     assertEquals(remembered, current().sessionId)
                     assertEquals("Draft during approval", current().draft.text)
+                    assertEquals(preview, current().permission.obj("details"))
+                    assertFalse(Files.exists(extra))
                     assertFalse(Files.exists(rememberedFirst))
                     controller.replyPermission(permission.str("permissionId"), "always").join()
-                    val question = await("Bash prompt after first write") { it.question.kind == "bash_prompt.requested" }.question
+                    val question = await("Bash prompt after edit") { it.question.kind == "bash_prompt.requested" }.question
                     assertTrue(Files.exists(rememberedFirst))
+                    assertEquals("Extra\n", extra.toFile().readText())
                     controller.disconnect().join()
                     controller.retry()
                     val restoredPrompt = await("reattach at Bash prompt") {
@@ -156,7 +168,7 @@ class MobileDaemonTest {
                     assertEquals(question.str("command"), restoredPrompt.str("command"))
                     assertEquals(question.obj("fields"), restoredPrompt.obj("fields"))
                     controller.replyQuestion(question.str("questionId"), values = obj("NEEDLE" to "One")).join()
-                    await("second write after a new socket") { s ->
+                    await("write after a new socket") { s ->
                         assertTrue(s.permission.isEmpty(), "The remembered approval was cleared by the reconnect.")
                         !s.busy && Files.exists(rememberedSecond)
                     }
@@ -171,16 +183,23 @@ class MobileDaemonTest {
                     assertEquals("Fixture response.", current().changeExplanations[turnId], current().failure)
                     assertEquals(beforeExplanation, current().records)
                     assertEquals(1, current().records.count { it.str("role") == "user" && it.text() == "Exercise remembered approval" })
-                    val writes = current().records.filter { it.str("role") == "activity" }.flatMap { row ->
-                        controller.activity(row.str("id")).items("activities")
-                    }.filter { it.str("toolName") == "write" }
-                    assertEquals(2, writes.size)
+                    val actions = current().records.filter { it.str("role") == "activity" }.flatMap { row ->
+                        controller.activity(row.str("id")).items("activities").map { row.str("id") to it }
+                    }
+                    assertEquals(listOf("edit", "bash_prompt", "write"), actions.map { it.second.str("toolName") })
+                    val (group, edit) = actions.first()
+                    assertEquals(paths, edit.obj("arguments").words("filePaths"))
+                    assertTrue(edit.obj("result").obj("metadata").items("files").all { "patch" !in it })
+                    val detail = controller.activity(group, edit.int("activityIndex"))
+                    assertEquals(changes, editFiles(detail.obj("arguments"), detail.obj("result").obj("metadata")))
                     controller.navigateTurn(redo = false)
                     assertFalse(Files.exists(rememberedFirst))
+                    assertFalse(Files.exists(extra))
                     assertFalse(Files.exists(rememberedSecond))
                     assertEquals("Exercise remembered approval\n\nDraft during approval", current().draft.text)
                     controller.navigateTurn(redo = true)
                     assertEquals("One\n", rememberedFirst.toFile().readText())
+                    assertEquals("Extra\n", extra.toFile().readText())
                     assertEquals("Two\n", rememberedSecond.toFile().readText())
                     assertTrue(current().draft.blank)
                     controller.freshSession()

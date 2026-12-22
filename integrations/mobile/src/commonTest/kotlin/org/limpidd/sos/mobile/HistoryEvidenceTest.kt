@@ -296,6 +296,67 @@ class HistoryEvidenceTest {
     }
 
     @Test
+    fun editDrawersShareOneCallThroughPermissionAndReattachment() {
+        val files = listOf(obj("filePath" to "old", "movePath" to "new", "type" to "move"),
+            obj("filePath" to "file", "type" to "update"))
+        val args = obj("files" to files, "filePaths" to listOf("new", "file"), "edits" to "Do not display or interpret")
+        val call = obj("type" to "tool_call", "toolName" to "edit", "callId" to "e", "arguments" to args)
+        val pending = project(listOf(obj("role" to "assistant", "content" to listOf(call)))).single() as ActivityRow
+        val item = pending.items.single()
+        val drawers = editFiles(item.obj("arguments"))
+        assertEquals(listOf("new", "file"), drawers.map { it.label })
+        assertEquals("move · old → new", drawers.first().description)
+        assertEquals("edit · Pending", toolTitle("edit", item, args, emptyList(), drawers.first()).prefix.text)
+        val permission = obj("decision" to "yes")
+        val summary = obj("id" to "g", "role" to "activity", "count" to 1, "activities" to listOf(
+            obj("activityIndex" to 0, "toolName" to "edit", "callId" to "e", "arguments" to args)))
+        val patch = "@@ -1 +1 @@\n-before\n+after"
+        val meta = obj("files" to listOf(files.first(), obj("filePath" to "/repo/file", "relativePath" to "file",
+            "type" to "update", "patch" to patch)), "permissions" to listOf(permission))
+        val result = obj("type" to "tool_result", "callId" to "e", "metadata" to meta)
+        val attached = project(listOf(summary, obj("role" to "tool", "content" to listOf(result)))).single() as ActivityRow
+        val completed = attached.items.single()
+        assertEquals(0, completed.int("activityIndex"))
+        val changes = editFiles(args, completed.obj("result").obj("metadata"))
+        assertEquals(listOf("", patch), changes.map { it.patch })
+        assertEquals(listOf(" · new", " · file"), changes.map {
+            val title = toolTitle("edit", completed, args, meta.items("permissions"), it)
+            assertEquals("edit • Human • Completed", title.prefix.text)
+            title.label
+        })
+    }
+
+    @Test
+    fun failedEditShowsRecordedPathsWithoutInterpretingArgumentsAsDiffs() {
+        val args = obj("edits" to "opaque", "files" to listOf(obj("type" to "delete", "filePath" to "x", "patch" to "fake")))
+        val failed = obj("result" to obj("isError" to true, "output" to "Version conflict"))
+        val file = editFiles(args).single()
+        assertEquals(EditFile("x", "delete · x", ""), file)
+        val refusal = obj("proposedFiles" to listOf(obj("filePath" to "x", "type" to "delete", "patch" to "-removed")))
+        assertEquals(file, editFiles(args, refusal).single())
+        assertEquals(file.copy(patch = "-removed"), editFiles(args, refusal, proposed = true).single())
+        assertEquals("edit • Human Refused • Failed", toolTitle("edit", failed, args, listOf(obj("decision" to "no")), file).prefix.text)
+        assertTrue(editFiles(obj("edits" to "malformed")).isEmpty())
+        assertFalse(obj("oldString" to "a", "newString" to "b").isBatchEdit())
+        assertEquals("legacy", editFiles(obj("filePaths" to listOf("legacy"))).single().label)
+    }
+
+    @Test
+    fun rangedReadsExpandAndGrepKeepsVersionLikeSourceText() {
+        val args = obj("ranges" to listOf(listOf(2, 3), listOf(9, 9)))
+        val display = obj("sections" to listOf(obj("lineStart" to 2, "lineEnd" to 3, "text" to "two\nthree"),
+            obj("lineStart" to 9, "lineEnd" to 9, "text" to "nine")))
+        assertTrue(rangedRead(args, emptyRecord))
+        assertTrue(rangedRead(obj("ranges" to emptyList<Record>()), emptyRecord))
+        assertTrue(rangedRead(emptyRecord, obj("metadata" to obj("display" to display))))
+        assertFalse(rangedRead(emptyRecord, obj("metadata" to obj("display" to obj("text" to "one")))))
+        assertFalse(rangedRead(args, obj("isError" to true)))
+        val header = "[some #file#0123456789ABCDEF0123456789ABCDEF]"
+        val hit = "  Line 7: $header"
+        assertEquals("some #file:\n$hit\nlegacy:\n", grepOutput("$header\n$hit\nlegacy:\n"))
+    }
+
+    @Test
     fun outlineUsesTheSameReadTitleForLiveAndLazyRecordsWithoutSyntaxSpans() {
         val args = obj("filePath" to "app.py", "outline" to true)
         val text = "3-40  class App\n  16-21  def open(self)\nOutline truncated. Read source with offset=22."

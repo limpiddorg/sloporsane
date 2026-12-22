@@ -636,7 +636,7 @@ TEST_F(PermissionModesTest, FileVerificationOmitsContentsAndDiffs) {
     }
 }
 
-TEST_F(PermissionModesTest, PatchVerificationRetainsEveryOperationAndResolvedTarget) {
+TEST_F(PermissionModesTest, BatchVerificationRetainsEveryOperationAndResolvedTarget) {
     const auto path = (directory / "file.cpp").string();
     const auto target = (directory / "moved.cpp").string();
     std::ofstream(path) << "existing file";
@@ -645,21 +645,23 @@ TEST_F(PermissionModesTest, PatchVerificationRetainsEveryOperationAndResolvedTar
     for (const auto* operation : {"add", "update", "delete", "move"})
         files.push_back({{"filePath", (directory / "link.cpp").string()}, {"type", operation},
             {"movePath", target}, {"patch", "PRIVATE_CODE"}, {"future_content_field", "PRIVATE_CODE"}});
-    ToolPermissionRequest request{"edit", {}, {}, {{"files", files}, {"diff", "PRIVATE_CODE"},
-        {"arguments", {{"patchText", "PRIVATE_CODE"}}}}, "c", "apply_patch"};
-    const auto state = PermissionVerifier::stateFor(request, directory.string(), "test");
-    ASSERT_EQ(state["details"]["files"].size(), 4);
-    for (std::size_t i = 0; i < files.size(); ++i)
-        EXPECT_EQ(state["details"]["files"][i], (json{{"filePath", path},
-            {"type", files[i]["type"]}, {"movePath", target}}));
-    EXPECT_EQ(state.dump().find("PRIVATE_CODE"), std::string::npos);
+    for (const std::string tool : {"edit", "apply_patch"}) {
+        ToolPermissionRequest request{"edit", {}, {}, {{"files", files}, {"diff", "PRIVATE_CODE"},
+            {"arguments", {{tool == "edit" ? "edits" : "patchText", "PRIVATE_CODE"}, {"explanation", "PRIVATE_CODE"}}}}, "c", tool};
+        const auto state = PermissionVerifier::stateFor(request, directory.string(), "test");
+        ASSERT_EQ(state["details"]["files"].size(), 4);
+        for (std::size_t i = 0; i < files.size(); ++i)
+            EXPECT_EQ(state["details"]["files"][i], (json{{"filePath", path},
+                {"type", files[i]["type"]}, {"movePath", target}}));
+        EXPECT_EQ(state.dump().find("PRIVATE_CODE"), std::string::npos);
+    }
 }
 
 TEST_F(PermissionModesTest, ExternalFileVerificationAlsoOmitsArguments) {
     for (const auto* tool : {"write", "edit", "apply_patch"}) {
         ToolPermissionRequest request{"external_directory", {}, {},
             {{"filepath", (directory / "file").string()}, {"parentDir", directory.string()},
-             {"arguments", {{"content", "PRIVATE_CODE"}, {"patchText", "PRIVATE_CODE"}}}}, "c", tool};
+             {"arguments", {{"content", "PRIVATE_CODE"}, {"patchText", "PRIVATE_CODE"}, {"edits", "PRIVATE_CODE"}}}}, "c", tool};
         const auto details = PermissionVerifier::stateFor(request, directory.string(), "test")["details"];
         EXPECT_EQ(details, (json{{"filepath", (directory / "file").string()},
             {"parentDir", directory.string()}, {"operation", "access_for_file_change"}}));

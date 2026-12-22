@@ -381,14 +381,26 @@ precomputed 25% blend of `#303A48` over `#181B1B`. `INPUT_BACKGROUND_COLOR` is
 reserved for the composer. User messages stay plain text. Reasoning drawers use
 the same Markdown renderer/palette as responses.
 
-`read` shows only a golden-sand `read · path` line (`TITLE_MD`), without drawer or
-detailed result; errors remain visible. Other tools have collapsed drawers with
+Ordinary `read` shows only a golden-sand `read · path` line (`TITLE_MD`), without
+a drawer. A `read` with `ranges` opens the recorded `metadata.display.sections`,
+each with its own original line numbers. On resume the lightweight `ranges: []`
+marker makes the drawer available without loading file contents. The daemon
+keeps model-only version tags out of `grep` headers while preserving the original
+match text. Other tools have collapsed drawers with
 coral titles on chat background. A drawer appears on call announcement, then its
 result completes it through `callId`. Sections are `Arguments` and `Results`.
 Results format on first expansion: paths/lines for `glob`/`grep`, output/exit code
 for `bash`, tool-supplied diffs for `write`/`edit`/`apply_patch`, requested-format
 rendering for `webfetch`. Errors use `SLOP_COLOR`. Old results without metadata
 and unknown tools remain readable as plain text. Defined in `src/sos_tui/tool_view.py`.
+
+A batch `edit` counts once in Activity and has one approval target. The daemon's
+`arguments.files` and `filePaths` name the affected files while pending, after a
+refusal and on resume. Each file opens independently, displaying only its saved
+`metadata.files` diff, move or empty-file operation. Approval cards show the
+operations and preview, never the model's edit language. Replays use the same
+drawers. Legacy `edit` diffs and `apply_patch` calls remain readable; history
+never consults the current checkout.
 
 Reasoning/tools group in Activity drawers, closed by default, following received
 content order. The first contains activity between user request and first response

@@ -1,5 +1,6 @@
 #include "implementation_run.hpp"
 #include "implementation_changes.hpp"
+#include "session_history_view.hpp"
 #include <algorithm>
 #include <numeric>
 #include <set>
@@ -238,7 +239,9 @@ Json ImplementationRun::history(std::optional<std::size_t> step) const {
     Json result = Json::array();
     if (step && *step >= steps.size()) return result;
     for (const auto& archive : revisionArchive) for (std::size_t i = 0; i < archive.steps.size(); ++i)
-        if ((!step || archive.steps[i].identity == steps[*step].identity) && archive.steps[i].whole.complete)
+        if ((!step || archive.steps[i].identity == steps[*step].identity) && archive.steps[i].whole.complete) {
             result.push_back({{"revision", archive.revision}, {"request", archive.request}, {"plan", archive.plan.steps[i]}, {"state", archive.steps[i]}});
+            SessionHistoryView::projectEditStep(result.back().at("state"));
+        }
     return result;
 }

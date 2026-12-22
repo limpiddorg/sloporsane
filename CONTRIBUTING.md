@@ -494,10 +494,10 @@ Decisions are displayed live and after resume; they are never accepted as human
 responses. The request is cancelable and limited to 30 seconds; the permission
 lock is not held during network access. Sane is rechecked after the call.
 
-The submitted context retains full Bash arguments. For `write`, `edit` and
-`apply_patch`, an allowlist retains only resolved paths and operations
-(creation/modification and existence for write/edit; addition, modification,
-deletion and movement for patches). Content, raw arguments and diffs are excluded,
+The submitted context retains full Bash arguments. For `write` and `edit`,
+an allowlist retains only resolved paths and operations (creation/modification
+and existence for write; addition, modification, deletion and both ends of
+each move for grouped edits). Content, raw arguments and diffs are excluded,
 including during checks outside the workspace. Jev evaluates targets, not the
 behavior of the code being written. Local diffs remain unchanged.
 The context includes the workspace and at most 2,000 UTF-8 bytes of the last
@@ -582,7 +582,7 @@ turn keeps its policy when detached. Before a different connection sends the
 next turn, the daemon clears temporary approvals and selects the new sender's
 authorized root. Unix resumption keeps the
 workspace configured by the TUI; remote resumption uses the session's workspace.
-In Sane, `write`, `edit`, `apply_patch` and mutating or
+In Sane Discussion, `write`, `edit` and mutating or
 unknown bash commands are refused. In Slop, these operations require confirmation.
 Detected external access requires confirmation in both modes.
 `webfetch` and internal reads/searches remain allowed.
@@ -597,7 +597,7 @@ tool error result. Decisions are saved in result metadata, never reusable
 authorizations.
 
 `Always yes` remembers, for this connection only, the directory and its
-descendants, the entire editing family (`write`, `edit`, `apply_patch`), or the
+descendants, the entire editing family (`write`, `edit`), or the
 displayed command scopes. Access to the launch workspace and its descendants
 is allowed from the start; this access right does not waive editing or bash
 command approval.
@@ -623,19 +623,21 @@ and uses `/usr/bin/tar` for extraction.
 Process calls are limited to 30 seconds and 8 MiB of output per stream.
 Search tests require `rg` in the `PATH`; they do not trigger network downloads.
 
-Tool contracts follow those of the OpenCode clone, without LSP integration or
-automatic formatting. `edit` applies an exact match, then a line-based fallback
-that ignores leading/trailing whitespace; other OpenCode heuristics are not
-reproduced. Permission previews and results from `write`, `edit` and `apply_patch`
+`read`, verified `grep` hits and `edit` use the same path-independent version
+of the exact bytes, defined in `tools/fs/version.hpp`. See the
+[Hashline contract](docs/product-contracts.md#hashline) for selection rules,
+batch syntax, conflicts and examples. There is no language parser, context
+matching, LSP integration or automatic formatting. `write` remains the tool for
+standalone creation and full replacements. Permission previews and results
 share a line-based unified diff, with three context lines and separate hunks
 for distant changes. The bidirectional Myers calculation retains two search
 frontiers, without a quadratic LCS table or an external executable dependency.
 Line endings, BOM and a missing final newline remain represented in the diff;
 preview calculation does not change the logic that applies changes.
-`apply_patch` prepares all changes before permission/writing, but is not a
-multi-file transaction in case of an I/O error during application.
-Existing add/move destinations and repeated paths within the same patch are
-rejected.
+`edit` prepares and revalidates all changes as a group. Staging and rollback
+reduce partial changes on ordinary errors but are not a crash transaction.
+The old `apply_patch` and string-based `edit` implementations exist only for
+exact historical approvals; neither is a model-facing editing format.
 
 ### Common tools
 

@@ -1,4 +1,5 @@
 #include "outline.hpp"
+#include "version.hpp"
 
 #include <algorithm>
 
@@ -12,7 +13,7 @@ std::optional<ToolResult> read(std::ifstream& file, const std::filesystem::path&
     if (!supports(path)) return fallback("unsupported language");
     const auto source = load(file, context);
     if (!source) return fallback("source exceeds 512 KiB");
-    if (source->contains('\0')) throw std::runtime_error("Cannot read binary file: " + path.string());
+    if (!fs_tools::editableText(*source)) throw std::runtime_error("Cannot read binary file: " + path.string());
     const auto result = analyze(path, *source, context);
     if (!result.unavailable.empty()) return fallback(result.unavailable);
 
@@ -36,9 +37,10 @@ std::optional<ToolResult> read(std::ifstream& file, const std::filesystem::path&
         text += "Outline truncated. Read source with offset=" + std::to_string(next) + " or narrow the search with grep.";
     } else text.pop_back();
     const auto total = std::count(source->begin(), source->end(), '\n') + (!source->empty() && source->back() != '\n');
-    const auto header = "<path>" + path.string() + "</path>\n";
+    const auto version = fs_tools::contentVersion(*source);
+    const auto header = "[" + path.string() + "#" + version + "]\n";
     return ToolResult{title, header + "<outline>\n" + text + "\n</outline>",
-        {{"preview", text.substr(0, text.find('\n'))}, {"truncated", truncated}, {"loaded", nlohmann::json::array()},
+        {{"preview", text.substr(0, text.find('\n'))}, {"version", version}, {"truncated", truncated}, {"loaded", nlohmann::json::array()},
          {"display", {{"type", "file"}, {"path", path.string()}, {"outline", true}, {"text", text},
                       {"totalLines", total}, {"truncated", truncated}}}}, {}};
 }

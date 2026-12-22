@@ -1,6 +1,7 @@
 #include "implementation_run.hpp"
 #include "../prompts.hpp"
 #include "implementation_changes.hpp"
+#include "session_history_view.hpp"
 #include "../snapshots/git_snapshot.hpp"
 #include <algorithm>
 #include <limits>
@@ -466,7 +467,7 @@ std::string ImplementationRun::instruction() const {
 
 std::string ImplementationRun::completionGuidance() const {
     std::string text = "\nTechnical validation is the final phase of building this step, not a read-only review or a stopping point. "
-        "Every edit, write and apply_patch requires an explanation for the diff panel: briefly describe what changes and why. "
+        "Every edit or write requires an explanation for the diff panel: briefly describe what changes and why. "
         "You may reuse the same explanation for similar edits, such as a variable rename. "
         "When correcting a reviewed diff, rewrite its complete current explanation, including earlier changes still present and the new correction, not only the latest delta. "
         "During construction, do not run tests, builds, linters or verification-only diff/status inspections, or repeatedly check whether everything is correct. Reserve those checks for Validating the step; reads needed to implement the current substep remain appropriate. "
@@ -581,6 +582,7 @@ Json ImplementationRun::view(bool light) const {
         }
         for (auto& part : step["substeps"]) part.erase("snapshot");
         step["validation"].erase("snapshot");
+        SessionHistoryView::projectEditStep(step);
     }
     return value;
 }
@@ -610,6 +612,7 @@ Json ImplementationRun::versions(bool light) const {
             for (auto& part : step["substeps"]) part.erase("snapshot");
             step["whole"].erase("snapshot");
             step["validation"].erase("snapshot");
+            SessionHistoryView::projectEditStep(step);
         }
         result.push_back(std::move(value));
         request = archive.request;
@@ -631,6 +634,7 @@ Json ImplementationRun::version(std::uint64_t wanted) const {
                 const auto& snapshot = step.substeps.front().snapshot;
                 rendered["repository_root"] = snapshot ? snapshot->root : "";
                 rendered["repository_tree"] = snapshot ? snapshot->before : "";
+                SessionHistoryView::projectEditStep(rendered);
                 value["steps"].push_back(std::move(rendered));
             }
             value["conclusion"] = !archive.steps.empty() && std::all_of(archive.steps.begin(), archive.steps.end(),

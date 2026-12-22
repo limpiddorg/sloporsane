@@ -113,9 +113,76 @@ TEST_F(SessionJournalTest, FileMutationPathsSurviveLazyHistoryWithoutLoadingDiff
     const auto detail = view.activityDetail(summaries, "user/activity/0", 0).at("activities")[0];
     EXPECT_EQ(detail.at("arguments").at("patchText"), patch);
     EXPECT_EQ(detail.at("result").at("metadata").at("files")[0].at("patch"), std::string(100000, 'd'));
+    EXPECT_EQ(view.activityDetail(summaries, "user/activity/0", 1).at("activities")[0].at("arguments").at("oldString"), "secret");
     EXPECT_GT(reads, 0);
     EXPECT_TRUE(SessionHistoryView::fileArguments("apply_patch", {{"patchText", 42}}).empty());
     EXPECT_TRUE(SessionHistoryView::fileArguments("write", {{"filePath", Json::array()}}).empty());
+}
+
+TEST_F(SessionJournalTest, NativeEditTargetsSurviveRefusalAndReplayWithoutLoadingOrReplacingTheOriginalCall) {
+    const Json arguments{{"edits", "[old.cpp#0123456789ABCDEF0123456789ABCDEF]\nMOVE new.cpp\n[tests.cpp]\nADD\n+"
+        + std::string(100000, 'x')}};
+    const Json action{{"tool", "edit"}, {"arguments", arguments}, {"working_directory", "/repo"}, {"workspace", "/repo"}};
+    ToolResultContent replayed{"replay", "Done", false};
+    replayed.metadata = {{"approved_action", {{"id", "approval-refused"}, {"tool", "edit"}, {"arguments", arguments}}},
+        {"files", Json::array({{{"filePath", "/repo/old.cpp"}, {"movePath", "/repo/new.cpp"}, {"type", "move"}, {"patch", "old diff"}},
+            {{"filePath", "/repo/tests.cpp"}, {"type", "add"}, {"patch", "+recorded"}}})}};
+    {
+        SessionJournal journal(directory);
+        journal.append({text("user"),
+            {"call", MessageRole::ASSISTANT, {ToolCallContent{"call-refused", "edit", arguments}}},
+            refused("refused", action), approval("approve", "refused", true),
+            {"calls", MessageRole::ASSISTANT, {
+                ToolCallContent{"replay", "rerun_approved_action", {{"id", "approval-refused"}}},
+                ToolCallContent{"failed", "edit", {{"edits", "[missing#0123456789ABCDEF0123456789ABCDEF]\nDELETE"}}},
+                ToolCallContent{"malformed", "edit", {{"edits", "invalid"}}}}},
+            {"results", MessageRole::TOOL, {replayed, ToolResultContent{"failed", "Not found", true}}}}, 1);
+    }
+    SessionJournal journal(directory);
+    const Json projected{{"filePaths", {"new.cpp", "tests.cpp"}}, {"files", Json::array({
+        {{"filePath", "old.cpp"}, {"movePath", "new.cpp"}, {"type", "move"}}, {{"filePath", "tests.cpp"}, {"type", "add"}}})}};
+    const auto group = journal.historyIndex().activity("user/activity/0", journal.reader());
+    EXPECT_EQ(group.at("count"), 4);
+    const auto& items = group.at("activities");
+    EXPECT_EQ(items.at(0).at("arguments"), projected);
+    EXPECT_EQ(items.at(0).at("result").at("metadata").at("refused_message_id"), "refused");
+    EXPECT_EQ(items.at(1).at("toolName"), "edit");
+    EXPECT_EQ(items.at(1).at("arguments"), projected);
+    EXPECT_FALSE(items.at(1).at("result").at("metadata").at("files")[1].contains("patch"));
+    EXPECT_EQ(items.at(2).at("arguments").at("filePath"), "missing");
+    EXPECT_TRUE(items.at(3).at("arguments").empty());
+    EXPECT_LT(group.dump().size(), 2500);
+    EXPECT_EQ(journal.bytesRead(), 0);
+    for (const auto i : {0, 1}) {
+        const auto detail = journal.historyIndex().detail("user/activity/0", i, journal.reader()).at("activities")[0];
+        EXPECT_EQ(detail.at("arguments"), projected);
+        const auto& meta = detail.at("result").at("metadata");
+        EXPECT_EQ(meta.at(i ? "approved_action" : "refused_action").at("arguments"), projected);
+        if (i) EXPECT_EQ(meta.at("files")[1].at("patch"), "+recorded");
+    }
+    EXPECT_EQ(journal.recovery().approvedReplay("approval-refused"), action);
+    EXPECT_EQ(std::get<ToolCallContent>(journal.reader()(1).content.at(0)).arguments, arguments);
+    EXPECT_EQ(std::get<ToolCallContent>(journal.reader()(4).content.at(0)).toolName, "rerun_approved_action");
+}
+
+TEST_F(SessionJournalTest, RangedReadIsDiscoverableWithoutLoadingTheExcerpt) {
+    const Json ranges = {{1, 1}, {100, 100}};
+    ToolResultContent result{"read", "[file#VERSION]\n1: first\n...\n100: last", false};
+    result.metadata = {{"version", "VERSION"}, {"display", {{"type", "file"}, {"sections", Json::array({
+        {{"lineStart", 1}, {"lineEnd", 1}, {"text", "first"}},
+        {{"lineStart", 100}, {"lineEnd", 100}, {"text", "last"}}})}}}};
+    SessionJournal journal(directory);
+    journal.append({text("user"), {"request", MessageRole::ASSISTANT, {ToolCallContent{"read", "read",
+        {{"filePath", "file"}, {"ranges", ranges}}}}}, {"reply", MessageRole::TOOL, {result}}}, 1);
+    const auto row = journal.historyIndex().activity("user/activity/0", journal.reader()).at("activities")[0];
+    EXPECT_EQ(row["arguments"]["ranges"], Json::array());
+    EXPECT_FALSE(row["result"].contains("output"));
+    EXPECT_FALSE(row["result"]["metadata"].contains("display"));
+    EXPECT_EQ(journal.bytesRead(), 0);
+    const auto detail = journal.historyIndex().detail("user/activity/0", 0, journal.reader()).at("activities")[0];
+    EXPECT_EQ(detail["arguments"]["ranges"], ranges);
+    EXPECT_EQ(detail["result"]["metadata"]["display"]["sections"][1]["lineStart"], 100);
+    EXPECT_EQ(detail["result"]["output"], "1: first\n...\n100: last");
 }
 
 TEST_F(SessionJournalTest, OutlineRequestsKeepOnlyPathAndFlagUntilExplicitDetailAfterReopen) {

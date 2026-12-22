@@ -4,6 +4,8 @@
 #include <agent-runtime/core/process.hpp>
 #include <agent-runtime/tools/fs/write.hpp>
 #include <agent-runtime/tools/fs/edit.hpp>
+#include <agent-runtime/tools/fs/version.hpp>
+#include <agent-runtime/tools/fs/batch_mutation.hpp>
 #include <agent-runtime/tools/fs/apply_patch.hpp>
 #include <agent-runtime/tools/fs/common.hpp>
 #include <agent-runtime/tools/common/bash.hpp>
@@ -73,7 +75,7 @@ TEST_F(TurnFilesTest, ExplicitJournalRestoresOnlyChangedPathsAcrossWorkspaces) {
     const auto ctx = context(files);
     WriteTool{}.execute({{"filePath", "unchanged"}, {"content", "same"}}, ctx);
     EXPECT_TRUE(SessionJournal(store).navigationTurn(false)->edits.empty());
-    ApplyPatchTool{}.execute({{"patchText", "*** Begin Patch\n*** Delete File: deleted\n*** Add File: added\n+new\n*** End Patch"}}, ctx);
+    EditTool{}.execute({{"edits", "[deleted#" + fs_tools::contentVersion("original\n") + "]\nDELETE\n[added]\nADD\n+new"}}, ctx);
     files.switchWorkspace(second, second);
     EXPECT_THROW(files.mutate({second / "added"}, [&] {
         const auto pending = SessionJournal(store).navigationTurn(false);
@@ -140,6 +142,37 @@ TEST_F(TurnFilesTest, ExplicitJournalKeepsBashOnlyTurnsNavigableWithoutRestoring
     EXPECT_EQ(read("bash-only"), "keep");
 }
 
+TEST_F(TurnFilesTest, PartialRollbackRecordsObservedOutcomeAndPreservesConcurrentWriter) {
+    write("first", "original");
+    TurnFiles files(store, TurnFiles::Policy::ExplicitFiles);
+    begin(files);
+    auto ctx = context(files);
+    bool interrupted = false;
+    ctx.checkCancelled = [&] {
+        if (!interrupted && read("first") == "staged") {
+            interrupted = true;
+            write("first", "concurrent edit");
+            throw std::runtime_error("Interrupted");
+        }
+    };
+    const auto edits = "[first#" + fs_tools::contentVersion("original") + "]\nPUT 1\n+staged\n[second]\nADD\n+another";
+    try { EditTool{}.execute({{"edits", edits}}, ctx); FAIL(); }
+    catch (const fs_tools::IncompleteMutation& error) {
+        EXPECT_TRUE(std::string(error.what()).contains("first"));
+        EXPECT_FALSE(std::string(error.what()).contains("No files were modified"));
+    }
+    files.finish();
+    const auto turn = SessionJournal(store).navigationTurn(false);
+    ASSERT_TRUE(turn);
+    ASSERT_EQ(turn->edits.size(), 1u);
+    EXPECT_TRUE(turn->edits.front().complete);
+    EXPECT_EQ(read("first"), "concurrent edit");
+    EXPECT_FALSE(fs::exists(workspace / "second"));
+    write("first", "later");
+    EXPECT_THROW(TurnFiles::navigate(store, false), std::runtime_error);
+    EXPECT_EQ(read("first"), "later");
+}
+
 TEST_F(TurnFilesTest, GitCurrentIsPersistedAfterEachEditingToolWithoutFinishingTurn) {
     gitInit();
     {
@@ -151,7 +184,7 @@ TEST_F(TurnFilesTest, GitCurrentIsPersistedAfterEachEditingToolWithoutFinishingT
         WriteTool{}.execute({{"filePath", "a"}, {"content", "first\n"}}, ctx);
         const auto written = *SessionJournal(store).navigationTurn(false);
         EXPECT_NE(written.after, initial.after);
-        EditTool{}.execute({{"filePath", "a"}, {"oldString", "first"}, {"newString", "second"}}, ctx);
+        EditTool{}.execute({{"edits", "[a#" + fs_tools::contentVersion("first\n") + "]\nPUT 1\n+second"}}, ctx);
         const auto edited = *SessionJournal(store).navigationTurn(false);
         EXPECT_NE(edited.after, written.after);
         ApplyPatchTool{}.execute({{"patchText", "*** Begin Patch\n*** Delete File: a\n*** Add File: b\n+third\n*** End Patch"}}, ctx);
@@ -322,8 +355,8 @@ TEST_F(TurnFilesTest, JournalsWriteEditAndPatchWithoutGitAndReplaysWithoutExecut
     begin(files);
     const auto ctx = context(files);
     WriteTool{}.execute({{"filePath", "a"}, {"content", "first\n"}}, ctx);
-    EditTool{}.execute({{"filePath", "a"}, {"oldString", "first"}, {"newString", "second"}}, ctx);
-    ApplyPatchTool{}.execute({{"patchText", "*** Begin Patch\n*** Update File: a\n*** Move to: moved\n@@\n-second\n+third\n*** Add File: new\n+created\n*** End Patch"}}, ctx);
+    EditTool{}.execute({{"edits", "[a#" + fs_tools::contentVersion("first\n") + "]\nPUT 1\n+second"}}, ctx);
+    EditTool{}.execute({{"edits", "[a#" + fs_tools::contentVersion("second\n") + "]\nMOVE moved\nPUT 1\n+third\n[new]\nADD\n+created"}}, ctx);
     files.finish();
     write("bash-only", "keep this");
     TurnFiles::navigate(store, false);

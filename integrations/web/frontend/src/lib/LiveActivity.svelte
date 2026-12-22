@@ -8,7 +8,7 @@
   import ToolDetails from './LiveToolDetails.svelte';
   import ToolTitle from './LiveToolTitle.svelte';
   import { aggregateModelCalls, statistics } from './statistics';
-  import { activityKinds, score, toolName, type ActivitySource } from './activity';
+  import { activityKinds, changeFiles, score, toolName, type ActivitySource } from './activity';
   import { renderMarkdown } from './markdown';
   import type { DaemonConnection, Payload } from './daemon';
   let { sources, connection, sessionId, readonly = false, active = false, startedAt = 0, open, onchange }: {
@@ -99,7 +99,7 @@
         title={`${toolName(item.toolName, metadata)} • ${percentage ? `Confidence ${percentage}` : 'Confidence unavailable'}${approved ? ' -> Manually approved' : ''}`}
         onchange={open => { if (open) void detail(id); }}>
         {#if inline || loaded[id]}
-          <ToolDetails tool={item.toolName} args={item.arguments} argumentsOnly />
+          <ToolDetails tool={item.toolName} args={item.arguments} result={item.result} argumentsOnly />
           {#if metadata.refused_action}
             <p class="secondary">Working directory: {metadata.refused_action.working_directory}<br />Permission workspace: {metadata.refused_action.workspace}</p>
           {/if}
@@ -114,17 +114,23 @@
     <hr /><h3 class="history-heading">History</h3>
   {/if}
   {#each items as { id, item, inline } (id)}
-    {#if item.toolName === 'read' && item.arguments?.outline !== true}
+    {@const outline = item.toolName === 'read' && item.arguments?.outline === true}
+    {#if item.toolName === 'read' && !outline && !item.arguments?.ranges && !item.result?.metadata?.display?.sections}
       <div class="activity-read"><ToolTitle {item} /></div>
     {:else}
-      <Disclosure class={item.kind === 'reasoning' ? 'activity-reasoning' : item.toolName === 'read' ? 'activity-outline' : item.toolName === 'skill' || item.skill_script ? 'activity-skill' : 'activity-tool'}
-        onchange={open => { if (open) void detail(id); }}>
-        {#snippet title()}{#if item.kind === 'reasoning'}Reasoning{:else}<ToolTitle {item} />{/if}{/snippet}
-        {#if inline || loaded[id]}
-          {#if item.kind === 'reasoning'}<SafeContent html={renderMarkdown(item.text ?? '')} />
-          {:else}<ToolDetails tool={item.toolName ?? 'tool'} args={item.arguments} result={item.result} />{/if}
-        {:else}{@render detailState(id)}{/if}
-      </Disclosure>
+      {@const files = changeFiles(item.toolName, item.arguments, item.result?.metadata)}
+      {#each files.length ? files : [undefined] as file}
+        <Disclosure class={item.kind === 'reasoning' ? 'activity-reasoning' :
+          outline ? 'activity-outline' : item.toolName === 'read' ? 'activity-ranges' :
+          item.toolName === 'skill' || item.skill_script ? 'activity-skill' : 'activity-tool'}
+          onchange={open => { if (open) void detail(id); }}>
+          {#snippet title()}{#if item.kind === 'reasoning'}Reasoning{:else}<ToolTitle {item} {file} />{/if}{/snippet}
+          {#if inline || loaded[id]}
+            {#if item.kind === 'reasoning'}<SafeContent html={renderMarkdown(item.text ?? '')} />
+            {:else}<ToolDetails tool={item.toolName ?? 'tool'} args={item.arguments} result={item.result} {file} />{/if}
+          {:else}{@render detailState(id)}{/if}
+        </Disclosure>
+      {/each}
     {/if}
   {/each}
 </Disclosure>

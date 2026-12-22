@@ -1198,6 +1198,7 @@ asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request
     for (std::size_t index = 0; index < count && peer; ++index) {
         auto record = child ? nlohmann::json(messages[index]) : draft && index == 0 ? nlohmann::json(*draft) : activities ? std::move(group) : page.record(index - (draft ? 1 : 0));
         if (child) {
+            SessionHistoryView::projectEditMessage(record);
             record.erase("images");
             for (auto& part : record["content"]) part.erase("providerData");
         } else if (record.value("role", "") == "user" || (page.hasOlder && index == (draft ? 1 : 0))) {
@@ -1778,13 +1779,15 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
             content.push_back({{"type", "text"}, {"text", flowResult->output}});
         }
         if (outcome) reply["messages"].push_back(*outcome);
-        for (auto& message : reply["messages"]) for (auto& part : message["content"]) {
-            if (part.value("type", "") != "tool_call") continue;
-            if (const auto script = SessionHistoryView::skillScript(part.at("toolName"), part.at("arguments")))
-                part.update({{"skill_script", script->name}, {"skill_script_path", script->path}});
-        }
-        for (auto& message : reply["messages"])
+        for (auto& message : reply["messages"]) {
+            SessionHistoryView::projectEditMessage(message);
+            for (auto& part : message["content"]) {
+                if (part.value("type", "") != "tool_call") continue;
+                if (const auto script = SessionHistoryView::skillScript(part.at("toolName"), part.at("arguments")))
+                    part.update({{"skill_script", script->name}, {"skill_script_path", script->path}});
+            }
             if (message.contains("images")) for (auto& image : message["images"]) image.erase("data");
+        }
         if (!event.errorCode.empty()) reply["code"] = event.errorCode;
         if (event.retry) reply["retry"] = {{"attempt", event.retry->attempt}, {"limit", 10},
             {"seconds", event.retry->seconds}, {"reason", event.retry->reason}, {"error", event.retry->error}};
@@ -1928,6 +1931,7 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
             session->cancel();
         }
         nlohmann::json reply = *permission;
+        SessionHistoryView::projectEditArguments(permission->request.toolName, reply.at("details"));
         if (session) reply["sessionId"] = session->getInfo().id;
         if (permission->type == PermissionEventType::REQUESTED) {
             if (session) session->setWaitingForInput(true);

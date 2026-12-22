@@ -1,6 +1,8 @@
 #include <agent-runtime/tools/fs/common.hpp>
+#include <agent-runtime/tools/fs/edit.hpp>
 #include <agent-runtime/tools/fs/grep.hpp>
 #include <agent-runtime/tools/fs/outline.hpp>
+#include <agent-runtime/tools/fs/read.hpp>
 
 #include <gtest/gtest.h>
 #include <cstdlib>
@@ -57,7 +59,8 @@ TEST_F(StructuralGrepTest, DistinguishesDefinitionsMethodsAndCallsFromText) {
                       "    worker.run(123)\n");
     const auto definition = grep.execute({{"pattern", "run"}, {"structural", "definition"}}, context);
     EXPECT_EQ(definition.metadata.at("matches"), 1);
-    EXPECT_NE(definition.output.find("example.py:"), std::string::npos);
+    EXPECT_NE(definition.output.find("example.py#"), std::string::npos);
+    EXPECT_TRUE(definition.metadata.at("displayOutput").get<std::string>().contains("example.py:"));
     EXPECT_NE(definition.output.find("Lines 2-3:"), std::string::npos);
     EXPECT_NE(definition.output.find("Worker.run"), std::string::npos);
     EXPECT_NE(definition.output.find("run(self, value)"), std::string::npos);
@@ -69,6 +72,21 @@ TEST_F(StructuralGrepTest, DistinguishesDefinitionsMethodsAndCallsFromText) {
     const auto calls = grep.execute({{"pattern", "run"}, {"structural", "call"}, {"path", "example.py"}}, context);
     EXPECT_EQ(calls.metadata.at("matches"), 1);
     EXPECT_NE(calls.output.find("Lines 10-10: call runner.run"), std::string::npos);
+}
+
+TEST_F(StructuralGrepTest, OutlineAndSearchUseTheVersionOfTheEntireSource) {
+    put("lib.py", "def compute():\r\n    return 42\r\n");
+    ReadTool read;
+    const auto outline = read.execute({{"filePath", "lib.py"}, {"outline", true}}, context);
+    const auto body = read.execute({{"filePath", "lib.py"}, {"ranges", {{2, 2}}}}, context);
+    const auto header = body.output.substr(0, body.output.find('\n'));
+    EXPECT_TRUE(outline.output.starts_with(header + "\n"));
+    EXPECT_FALSE(outline.output.contains("return 42"));
+    EXPECT_TRUE(grep.execute({{"pattern", "compute"}}, context).output.contains(header));
+    EXPECT_TRUE(grep.execute({{"pattern", "compute"}, {"structural", "definition"}}, context).output.contains(header));
+    put("lib.py", "def compute():\r\n    return 43\r\n");
+    EXPECT_THROW(EditTool{}.execute({{"edits", header + "\nPUT 2\n+    return 44"}}, context), std::runtime_error);
+    EXPECT_FALSE(read.execute({{"filePath", "lib.py"}, {"outline", true}}, context).output.starts_with(header));
 }
 
 TEST_F(StructuralGrepTest, AppliesPathIncludeAndIgnoreRulesBeforeParsing) {

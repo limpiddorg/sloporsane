@@ -1,5 +1,7 @@
 #include <agent-runtime/tools/common/rerun_approved_action.hpp>
 #include <agent-runtime/tools/common/bash.hpp>
+#include <agent-runtime/tools/fs/edit.hpp>
+#include <agent-runtime/tools/fs/version.hpp>
 #include <agent-runtime/tools/fs/write.hpp>
 #include <agent-runtime/tools/fs/read.hpp>
 #include <agent-runtime/conversation/messages/message_json.hpp>
@@ -17,6 +19,8 @@ namespace fs = std::filesystem;
 
 struct ReplayState {
     int calls = 0;
+    bool editing = true;
+    std::string tool = "rerun_approved_action";
     json arguments = {{"id", "replay-session/approval-refused"}};
     std::vector<json> inputs;
 };
@@ -28,10 +32,20 @@ public:
     json generate(const json& input, const std::string&, const std::vector<ToolDefinition>& tools, const std::string&) override {
         state->inputs.push_back(input);
         EXPECT_TRUE(std::any_of(tools.begin(), tools.end(), [](const auto& tool) { return tool.id == "rerun_approved_action"; }));
+        EXPECT_FALSE(std::any_of(tools.begin(), tools.end(), [](const auto& tool) { return tool.id == "apply_patch"; }));
+        const auto edit = std::find_if(tools.begin(), tools.end(), [](const auto& tool) { return tool.id == "edit"; });
+        EXPECT_EQ(edit != tools.end(), state->editing);
+        EXPECT_EQ(std::any_of(tools.begin(), tools.end(), [](const auto& tool) { return tool.id == "write"; }), state->editing);
+        if (edit != tools.end()) {
+            const auto& properties = edit->parameters.at("properties");
+            EXPECT_EQ(properties.at("edits").at("type"), "string");
+            EXPECT_FALSE(properties.contains("oldString"));
+            EXPECT_FALSE(properties.contains("newString"));
+        }
         const auto id = std::to_string(++state->calls);
         const auto output = state->calls % 2
             ? json::array({{{"type", "function_call"}, {"id", "fc" + id}, {"call_id", "call" + id},
-                {"name", "rerun_approved_action"}, {"arguments", state->arguments.dump()}}})
+                {"name", state->tool}, {"arguments", state->arguments.dump()}}})
             : json::array({{{"type", "message"}, {"role", "assistant"}, {"id", "message" + id},
                 {"content", json::array({{{"type", "output_text"}, {"text", "Done"}, {"annotations", json::array()}}})}}});
         return {{"id", "response" + id}, {"status", "completed"}, {"output", output}};
@@ -63,7 +77,8 @@ protected:
         refused.metadata = {{"refused_action", original}, {"refused_message_id", "refused"},
             {"permissions", json::array({{{"decision", "ai_refused"}, {"confidence", 0.02}}})}};
         SessionJournal(directory).save({
-            {"system", MessageRole::SYSTEM, {TextContent{"Instructions"}}},
+            {"system", MessageRole::SYSTEM, {TextContent{"Instructions\n- For modifying existing files, prefer edit or apply_patch.\n"
+                "- Replace oldString with newString.\nYour working directory is /workspace."}}},
             {"user", MessageRole::USER, {TextContent{"Please run this"}}},
             {"old", MessageRole::ASSISTANT, {ToolCallContent{"old-call", "bash", original.at("arguments")}}},
             {"refused", MessageRole::TOOL, {refused}}}, info);
@@ -78,6 +93,7 @@ protected:
         auto session = std::make_unique<Session>(*store->info(), directory, [state = state](const auto& info) {
             ToolRegistry tools;
             tools.add(std::make_unique<BashTool>());
+            tools.add(std::make_unique<EditTool>());
             tools.add(std::make_unique<WriteTool>());
             tools.add(std::make_unique<ReadTool>());
             return std::make_unique<Agent>(std::make_unique<ReplayProvider>(state), info.model,
@@ -88,6 +104,7 @@ protected:
     }
 
     ToolResultContent run(Session& session, ExecutionMode mode = ExecutionMode::SLOP) {
+        state->editing = mode == ExecutionMode::SLOP;
         std::vector<AgentEvent> events;
         session.setEventHandler([&](auto event) { events.push_back(std::move(event)); });
         session.sendMessage("It's approved, continue", mode);
@@ -106,6 +123,28 @@ protected:
         return result;
     }
 };
+
+TEST_F(ApprovedReplayTest, ResumeUpdatesOnlyActiveEditorGuidanceAndKeepsPreflightForHiddenCalls) {
+    auto session = load();
+    const auto originalPrompt = std::get<TextContent>(session->getMessages().front().content.front()).text;
+    ASSERT_TRUE(originalPrompt.contains("apply_patch"));
+    policy->setMode(ExecutionMode::SANE);
+    state->tool = "edit";
+    state->arguments = {{"edits", "[hidden]\nADD\n+forbidden"}};
+    const auto denied = run(*session, ExecutionMode::SANE);
+    EXPECT_TRUE(denied.isError);
+    EXPECT_TRUE(denied.output.get<std::string>().contains("Forbidden in Sane mode"));
+    EXPECT_FALSE(fs::exists(directory / "hidden"));
+    const auto active = state->inputs.front().front().at("content").get<std::string>();
+    EXPECT_TRUE(active.contains("Hashline"));
+    EXPECT_TRUE(active.contains("Your working directory is /workspace."));
+    for (const auto* name : {"apply_patch", "oldString", "newString"}) EXPECT_FALSE(active.contains(name));
+    EXPECT_EQ(std::get<TextContent>(session->getMessages().front().content.front()).text, originalPrompt);
+    policy->setMode(ExecutionMode::SLOP);
+    policy->setPermissionMode(PermissionMode::DANGER);
+    EXPECT_FALSE(run(*session).isError);
+    EXPECT_TRUE(fs::exists(directory / "hidden"));
+}
 
 TEST_F(ApprovedReplayTest, ExactActionRunsRepeatedlyWithoutJevAndSurvivesResume) {
     auto session = load();
@@ -241,6 +280,118 @@ TEST_F(ApprovedReplayTest, UnknownRevokedAndOverriddenActionsDoNotExecute) {
     EXPECT_FALSE(fs::exists(directory / "result.txt"));
     EXPECT_FALSE(fs::exists(directory / "wrong"));
     EXPECT_EQ(verified, 0);
+}
+
+TEST_F(ApprovedReplayTest, LegacyEditorsOnlyRunByExactApprovalIdAfterResume) {
+    const std::vector<std::pair<std::string, json>> historical{
+        {"edit", {{"filePath", "legacy.txt"}, {"oldString", ""}, {"newString", "exact"}}},
+        {"apply_patch", {{"patchText", "*** Begin Patch\n*** Add File: legacy.txt\n+exact\n*** End Patch"}}}
+    };
+    for (const auto& [tool, arguments] : historical) {
+        SCOPED_TRACE(tool);
+        const auto id = "legacy-" + tool;
+        auto action = original;
+        action["tool"] = tool;
+        action["arguments"] = arguments;
+        ToolResultContent refusal{id, "Refused", true};
+        refusal.metadata = {{"refused_action", action}, {"refused_message_id", id},
+            {"permissions", json::array({{{"decision", "ai_refused"}}})}};
+        SessionJournal(directory).save({
+            {"call-" + id, MessageRole::ASSISTANT, {ToolCallContent{id, tool, arguments}}},
+            {id, MessageRole::TOOL, {refusal}}}, info);
+        load()->setManualApproval(id, true);
+        auto session = load();
+        state->tool = tool;
+        state->arguments = arguments;
+        policy->setPermissionMode(PermissionMode::DANGER);
+        EXPECT_TRUE(run(*session).isError);
+        EXPECT_FALSE(fs::exists(directory / "legacy.txt"));
+
+        state->tool = "rerun_approved_action";
+        state->arguments = {{"id", "replay-session/approval-" + id}};
+        policy->setMode(ExecutionMode::SANE);
+        EXPECT_TRUE(run(*session, ExecutionMode::SANE).isError);
+        policy->setMode(ExecutionMode::SLOP);
+        policy->setImplementationPhase(ImplementationPhase::REVIEW);
+        EXPECT_TRUE(run(*session).isError);
+        EXPECT_FALSE(fs::exists(directory / "legacy.txt"));
+        policy->setImplementationPhase(ImplementationPhase::PLANNING);
+        const auto result = run(*session);
+        ASSERT_FALSE(result.isError) << result.output;
+        EXPECT_EQ(result.metadata.at("approved_action").at("arguments"), arguments);
+        EXPECT_EQ(result.metadata.at("approved_action").at("tool"), tool);
+        std::ifstream file(directory / "legacy.txt");
+        EXPECT_EQ(std::string(std::istreambuf_iterator<char>(file), {}), tool == "edit" ? "exact" : "exact\n");
+        fs::remove(directory / "legacy.txt");
+        session->setManualApproval(id, false);
+        EXPECT_TRUE(run(*session).isError);
+        EXPECT_FALSE(fs::exists(directory / "legacy.txt"));
+    }
+}
+
+TEST_F(ApprovedReplayTest, LegacyReplayRequiresTheCurrentImplementationExplanation) {
+    ToolRegistry tools;
+    tools.add(std::make_unique<EditTool>(true));
+    ToolContext context{directory, directory};
+    context.ask = [](const auto& request) { EXPECT_TRUE(request.manuallyApproved); };
+    ApprovedToolAction action{"id", "edit", {{"filePath", "file"}, {"oldString", ""}, {"newString", "exact"}}, directory, directory};
+    context.approvedAction = [&](const auto&) { return action; };
+    std::string captured;
+    context.mutateFiles = [&](const auto&, const auto& mutate, const auto& text) { captured = text; mutate(); };
+    RerunApprovedActionTool replay(tools, true);
+    EXPECT_THROW(replay.execute({{"id", "id"}}, context), std::invalid_argument);
+    EXPECT_FALSE(fs::exists(directory / "file"));
+    action.tool = "apply_patch";
+    action.arguments = {{"patchText", "*** Begin Patch\n*** Add File: file\n+exact\n*** End Patch"}};
+    EXPECT_THROW(replay.execute({{"id", "id"}}, context), std::invalid_argument);
+    EXPECT_FALSE(fs::exists(directory / "file"));
+    action.arguments["explanation"] = "Create the file";
+    replay.execute({{"id", "id"}}, context);
+    EXPECT_EQ(captured, "Create the file");
+    EXPECT_TRUE(fs::exists(directory / "file"));
+}
+
+TEST_F(ApprovedReplayTest, ApprovalDoesNotBypassHashlineVersionChecksOrFallbackToLegacy) {
+    std::ofstream(directory / "file") << "before\n";
+    ToolRegistry tools;
+    tools.add(std::make_unique<EditTool>());
+    RerunApprovedActionTool replay(tools);
+    ToolContext context{directory, directory};
+    context.ask = [](const auto& request) { EXPECT_TRUE(request.manuallyApproved); };
+    const auto edits = "[file#" + fs_tools::contentVersion("before\n") + "]\nPUT 1\n+after";
+    const ApprovedToolAction action{"id", "edit", {{"edits", edits}}, directory, directory};
+    context.approvedAction = [&](const auto&) { return action; };
+    const auto result = replay.execute({{"id", "id"}}, context);
+    EXPECT_EQ(result.metadata.at("approved_action").at("arguments"), action.arguments);
+    ASSERT_EQ(result.metadata.at("files").size(), 1);
+    EXPECT_THROW(replay.execute({{"id", "id"}}, context), std::exception);
+    std::ifstream file(directory / "file");
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(file), {}), "after\n");
+}
+
+TEST_F(ApprovedReplayTest, RefusedBatchKeepsItsPreviewSeparateFromTheExactReplayTarget) {
+    std::ofstream(directory / "file") << "before\n";
+    state->tool = "edit";
+    state->arguments = {{"edits", "[file#" + fs_tools::contentVersion("before\n") + "]\nPUT 1\n+after\n[second]\nADD"}};
+    auto session = load();
+    const auto refusal = run(*session);
+    ASSERT_TRUE(refusal.isError);
+    EXPECT_EQ(verified, 1);
+    EXPECT_FALSE(refusal.metadata.contains("files"));
+    const auto& preview = refusal.metadata.at("proposedFiles");
+    ASSERT_EQ(preview.size(), 2);
+    EXPECT_TRUE(preview[0].at("patch").get<std::string>().contains("+after"));
+    EXPECT_EQ(refusal.metadata.at("refused_action").at("arguments"), state->arguments);
+    const auto id = refusal.metadata.at("refused_message_id").get<std::string>();
+    session->setManualApproval(id, true);
+    state->arguments = {{"id", "replay-session/approval-" + id}};
+    state->tool = "rerun_approved_action";
+    std::ofstream(directory / "file") << "human\n";
+    auto conflict = run(*session);
+    EXPECT_TRUE(conflict.isError);
+    EXPECT_TRUE(conflict.output.get<std::string>().contains("Version conflict"));
+    EXPECT_FALSE(fs::exists(directory / "second"));
+    EXPECT_EQ(verified, 1);
 }
 
 TEST_F(ApprovedReplayTest, SaneStillRefusesAnApprovedModifyingCommand) {

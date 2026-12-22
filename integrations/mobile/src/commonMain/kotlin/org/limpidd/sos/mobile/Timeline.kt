@@ -484,7 +484,11 @@ private fun RefusalCard(importedGroup: String?, item: Record, state: MobileState
         val detail = toolDetail(importedGroup, item, state, loader)
         val action = detail?.obj("result")?.obj("metadata")?.obj("refused_action") ?: emptyRecord
         if (detail != null) {
-            CodeBlock(pretty(detail.obj("arguments")), "Exact arguments")
+            val arguments = detail.obj("arguments")
+            if (item.str("toolName") == "edit" && arguments.isBatchEdit()) {
+                val files = editFiles(arguments, detail.obj("result").obj("metadata"), proposed = true)
+                if (files.isEmpty()) Muted("No recorded file paths.") else EditPreview(files)
+            } else CodeBlock(pretty(arguments), "Exact arguments")
             if (action.isNotEmpty()) Muted("Working directory: ${action.str("working_directory")}\nPermission workspace: ${action.str("workspace")}")
         }
         if (id.isEmpty()) Muted("This older refusal has no saved authorization target.")
@@ -519,10 +523,10 @@ private fun ToolItem(importedGroup: String?, item: Record, state: MobileState, l
     val arguments = replay.obj("arguments").takeIf { it.isNotEmpty() }
         ?: replay.obj("details").obj("arguments").takeIf { it.isNotEmpty() } ?: item.obj("arguments")
     val votes = metadata.items("permissions").ifEmpty { item.items("permissions").ifEmpty { trace } }
-    val title = toolTitle(tool, item, arguments, votes)
-    if (tool == "read" && !arguments.flag("outline")) {
-        ToolHeading(title, Sand, Modifier.heightIn(min = ActivityEntryHeight).padding(horizontal = 8.dp))
-        if (item.obj("result").flag("isError")) Failure(renderValue(item.obj("result")["output"]))
+    val result = item.obj("result")
+    if (tool == "read" && !arguments.flag("outline") && !rangedRead(arguments, result)) {
+        ToolHeading(toolTitle(tool, item, arguments, votes), Sand, Modifier.heightIn(min = ActivityEntryHeight).padding(horizontal = 8.dp))
+        if (result.flag("isError")) Failure(renderValue(result["output"]))
         return
     }
     val color = when {
@@ -531,42 +535,51 @@ private fun ToolItem(importedGroup: String?, item: Record, state: MobileState, l
         item.isSkillActivity(tool) -> Mint
         else -> Coral
     }
-    Folding(title.prefix.text, color = color, compact = true, header = { ToolHeading(title, color, Modifier.weight(1f)) }) {
-        val detail = toolDetail(importedGroup, item, state, loader) ?: return@Folding
-        val args = detail.obj("arguments")
-        val result = detail.obj("result")
-        val meta = result.obj("metadata")
-        val display = meta.obj("display")
-        if (tool != "read") CodeBlock(pretty(args), "Arguments")
-        when {
-            result.flag("isError") -> Failure(if (meta.items("permissions").any { it.str("decision") == "ai_refused" }) "Action not executed: AI Check refused or was unavailable." else renderValue(result["output"]))
-            tool == "read" && display.str("type") == "file" -> {
-                display.str("notice").takeIf { it.isNotEmpty() }?.let { Muted(it) }
-                CodeBlock(display.str("text"), display.str("path"), plain = display.flag("outline"))
-                if (!display.flag("outline")) {
-                    Muted("Lines ${display.str("lineStart")}–${display.str("lineEnd")} · ${display.str("totalLines")} total")
-                    if (meta.flag("truncated")) Muted("Output truncated")
+    // Per-file drawers keep the same call ID, permission and lazy activity index.
+    val files = if (tool == "edit" || tool == "apply_patch") editFiles(arguments, metadata) else emptyList()
+    repeat(maxOf(1, files.size)) { index ->
+        val file = files.getOrNull(index)
+        val title = toolTitle(tool, item, arguments, votes, file)
+        Folding(title.prefix.text, color = color, compact = true, header = { ToolHeading(title, color, Modifier.weight(1f)) }) {
+            val detail = toolDetail(importedGroup, item, state, loader) ?: return@Folding
+            val args = if (replay.isEmpty()) detail.obj("arguments") else arguments
+            val recorded = detail.obj("result")
+            val meta = recorded.obj("metadata")
+            val display = meta.obj("display")
+            val change = if (file == null || detail === item) file else editFiles(args, meta).getOrNull(index) ?: file
+            if (change != null) Muted(change.description)
+            else if (tool != "read" && !(tool == "edit" && args.isBatchEdit())) CodeBlock(pretty(args), "Arguments")
+            when {
+                recorded.flag("isError") -> Failure(if (meta.items("permissions").any { it.str("decision") == "ai_refused" }) "Action not executed: AI Check refused or was unavailable." else renderValue(recorded["output"]))
+                tool == "read" && "sections" in display -> ReadSections(recorded)
+                tool == "read" && display.str("type") == "file" -> {
+                    display.str("notice").takeIf { it.isNotEmpty() }?.let { Muted(it) }
+                    CodeBlock(display.str("text"), display.str("path"), plain = display.flag("outline"))
+                    if (!display.flag("outline")) {
+                        Muted("Lines ${display.str("lineStart")}–${display.str("lineEnd")} · ${display.str("totalLines")} total")
+                        if (meta.flag("truncated")) Muted("Output truncated")
+                    }
                 }
+                tool == "grep" -> CodeBlock(grepOutput(renderValue(recorded["output"])), "Result")
+                change != null && change.patch.isNotEmpty() -> CodeBlock(change.patch, diff = true)
+                change != null -> if (recorded.isNotEmpty()) Muted("No textual changes")
+                tool == "write" && args.str("content").isNotEmpty() -> CodeBlock(args.str("content"), args.str("filePath"))
+                meta.items("files").isNotEmpty() -> EditPreview(editFiles(args, meta))
+                meta.str("diff").isNotEmpty() -> CodeBlock(meta.str("diff"), "Diff", diff = true)
+                tool == "webfetch" && args.str("format") == "markdown" -> Markdown(renderValue(recorded["output"]))
+                else -> CodeBlock(renderValue(recorded["output"]).substringBefore("\n\n<shell_metadata>"), "Result")
             }
-            tool == "write" && args.str("content").isNotEmpty() -> CodeBlock(args.str("content"), args.str("filePath"))
-            meta.items("files").isNotEmpty() -> meta.items("files").forEach { file ->
-                Folding(file.str("filePath").ifEmpty { file.str("filepath") }, caption = file.kind.ifEmpty { file.str("type") }, compact = true) {
-                    CodeBlock(file.str("patch"), "Diff", diff = true)
-                }
-            }
-            meta.str("diff").isNotEmpty() -> CodeBlock(meta.str("diff"), "Diff", diff = true)
-            tool == "webfetch" && args.str("format") == "markdown" -> Markdown(renderValue(result["output"]))
-            else -> CodeBlock(renderValue(result["output"]).substringBefore("\n\n<shell_metadata>"), "Result")
+            recorded.items("images").forEach { ImageEvidence(it) }
+            detail.items("images").forEach { ImageEvidence(it) }
         }
-        result.items("images").forEach { ImageEvidence(it) }
-        detail.items("images").forEach { ImageEvidence(it) }
     }
 }
 
 @Composable
 private fun toolDetail(importedGroup: String?, item: Record, state: MobileState, load: (suspend (String, Int?) -> Record)?): Record? {
     val index = item.int("activityIndex")
-    if (importedGroup == null || index == null || load == null) return item
+    // A reattached pending call can receive a full live result after a detail was cached.
+    if (importedGroup == null || index == null || load == null || item.obj("result").kind == "tool_result") return item
     state.itemDetails[importedGroup to index]?.let { return it }
     val detail = remember(importedGroup, index) { LoadState<Record>() }
     val scope = rememberCoroutineScope()
@@ -580,7 +593,7 @@ private fun toolDetail(importedGroup: String?, item: Record, state: MobileState,
 private val shells = setOf("bash", "bash_prompt", "wait")
 internal data class ToolTitle(val prefix: androidx.compose.ui.text.AnnotatedString, val label: String, val exit: Int?)
 
-internal fun toolTitle(tool: String, item: Record, args: Record, votes: List<Record>): ToolTitle {
+internal fun toolTitle(tool: String, item: Record, args: Record, votes: List<Record>, file: EditFile? = null): ToolTitle {
     val result = item.obj("result")
     val meta = result.obj("metadata")
     val shell = tool in shells
@@ -594,6 +607,7 @@ internal fun toolTitle(tool: String, item: Record, args: Record, votes: List<Rec
         else -> "Completed"
     }
     val label = when {
+        file != null -> file.label
         shell -> args.str("mainCommand")
         tool == "grep" || tool == "glob" -> args.str("pattern")
         else -> meta.str("filepath").ifEmpty { args.str("filePath") }.ifEmpty { meta.items("files").singleOrNull()?.str("filePath").orEmpty() }

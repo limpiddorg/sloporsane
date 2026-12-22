@@ -75,6 +75,8 @@ set(AGENT_RUNTIME_SOURCES
     tools/registry.cpp
     tools/fs/read.hpp
     tools/fs/read.cpp
+    tools/fs/version.hpp
+    tools/fs/version.cpp
     tools/fs/outline.hpp
     tools/fs/outline.cpp
     tools/fs/outline_rules.hpp
@@ -91,6 +93,12 @@ set(AGENT_RUNTIME_SOURCES
     tools/fs/write.cpp
     tools/fs/edit.hpp
     tools/fs/edit.cpp
+    tools/fs/hashline.hpp
+    tools/fs/hashline.cpp
+    tools/fs/batch_mutation.hpp
+    tools/fs/batch_mutation.cpp
+    tools/fs/legacy_edit.hpp
+    tools/fs/legacy_edit.cpp
     tools/fs/apply_patch.hpp
     tools/fs/apply_patch.cpp
     conversation/conversation.cpp

@@ -8,6 +8,8 @@ from textual.message import Message
 from textual.events import DescendantFocus
 from textual.widgets import Button, Static
 
+from .tool_file_paths import file_operation, tool_files
+
 
 class PermissionCard(Vertical):
     BINDINGS = [("left,up,shift+tab", "previous_choice", "Previous choice"),
@@ -97,10 +99,16 @@ class PermissionCard(Vertical):
         heading = "Allow access outside the workspace?" if external else f"Allow {request['tool']}?"
         details = request.get("details") or {}
         text = details.get("command") or details.get("filepath") or "\n".join(request.get("patterns", []))
+        diff = details.get("diff")
+        if not external and request["tool"] == "edit":
+            files = details.get("files") or tool_files("edit", details.get("arguments", {}))
+            if files:
+                text = "\n".join(file_operation(file) for file in files)
+                diff = diff or "".join(file.get("patch", "") for file in files)
         if details.get("workdir"):
             text += "\nWorking directory: " + details["workdir"]
-        if details.get("diff"):
-            text += "\n\n" + details["diff"]
+        if diff:
+            text += "\n\n" + diff
         yield Static("", classes="permission-band")
         with Vertical(classes="permission-content"):
             yield Static(Text(heading), classes="permission-heading")

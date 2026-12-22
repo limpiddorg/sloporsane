@@ -1,4 +1,5 @@
 #include <agent-runtime/tools/fs/read.hpp>
+#include <agent-runtime/tools/fs/version.hpp>
 #include <agent-runtime/tools/common/bash.hpp>
 #include <thread>
 #include <agent-runtime/tools/registry.hpp>
@@ -55,6 +56,43 @@ TEST_F(ReadToolTest, ReadsNumberedLinesAndUnterminatedLastLine) {
     EXPECT_EQ(permissions[0].patterns, (std::vector<std::string>{"file.txt"}));
 }
 
+TEST_F(ReadToolTest, DisjointReadsShareWholeFileVersionAndKeepOriginalCoordinates) {
+    const std::string source = "\xef\xbb\xbf" "α\r\n\r\nomitted\r\n四\r\nend";
+    write("file", source);
+    const auto full = tool.execute({{"filePath", "file"}}, context);
+    const auto page = tool.execute({{"filePath", "file"}, {"offset", 4}, {"limit", 1}}, context);
+    const auto parts = tool.execute({{"filePath", "file"}, {"ranges", {{1, 2}, {4, 5}}}}, context);
+    const auto tag = fs_tools::contentVersion(source);
+    EXPECT_EQ(fs_tools::contentVersion(""), "E3B0C44298FC1C149AFBF4C8996FB924");
+    for (const auto* result : {&full, &page, &parts}) {
+        EXPECT_EQ(result->metadata.at("version"), tag);
+        EXPECT_EQ(result->output.find(tag), result->output.rfind(tag));
+        EXPECT_TRUE(result->output.starts_with("[" + (context.directory / "file").string() + "#" + tag + "]\n"));
+        EXPECT_FALSE(result->metadata.at("display").dump().contains(tag));
+    }
+    EXPECT_TRUE(parts.output.contains("1: α\n2: \n... (lines omitted)\n4: 四\n5: end"));
+    const auto& sections = parts.metadata.at("display").at("sections");
+    ASSERT_EQ(sections.size(), 2);
+    EXPECT_EQ(sections[0]["text"], "α\n");
+    EXPECT_EQ(sections[1]["lineStart"], 4);
+    EXPECT_EQ(sections[1]["text"], "四\nend");
+}
+
+TEST_F(ReadToolTest, RejectsInvalidRangesAndNonTextSelections) {
+    write("file", "one\ntwo\n");
+    for (const auto* bad : {"null", "[]", "[[0,1]]", "[[1.5,2]]", "[[1,2,3]]", "[[2,1]]", "[[1,2],[2,2]]",
+                           "[[2,2],[1,1]]", "[[1,1],[1,1]]", "[[1]]", "[[1,\"1\"]]"})
+        EXPECT_THROW(tool.execute({{"filePath", "file"}, {"ranges", json::parse(bad)}}, context), std::invalid_argument);
+    for (const auto* key : {"offset", "limit"})
+        EXPECT_THROW(tool.execute({{"filePath", "file"}, {"ranges", {{1, 1}}}, {key, 0}}, context), std::invalid_argument);
+    EXPECT_THROW(tool.execute({{"filePath", "file"}, {"ranges", {{1, 3}}}}, context), std::out_of_range);
+    write("document", "%PDF-1.7\n");
+    for (const auto* name : {".", "document"}) {
+        EXPECT_THROW(tool.execute({{"filePath", name}, {"ranges", {{1, 1}}}}, context), std::invalid_argument);
+        EXPECT_FALSE(tool.execute({{"filePath", name}}, context).metadata.contains("version"));
+    }
+}
+
 TEST_F(ReadToolTest, SupportsPaginationAndAbsolutePaths) {
     write("file.txt", "a\nb\nc\nd\n");
     const auto result = tool.execute({{"filePath", (context.directory / "file.txt").string()}, {"offset", 2}, {"limit", 2}}, context);
@@ -97,6 +135,14 @@ TEST_F(ReadToolTest, CapsLinesAndOutputBytes) {
     write("bytes.txt", content);
     const auto bytes = tool.execute({{"filePath", "bytes.txt"}}, context);
     EXPECT_EQ(bytes.metadata["display"]["lineEnd"], 25);
+    EXPECT_EQ(bytes.metadata["display"]["totalLines"], 100);
+    EXPECT_EQ(bytes.metadata["version"], fs_tools::contentVersion(content));
+    content.back() = 'z';
+    write("bytes.txt", content);
+    const auto partial = tool.execute({{"filePath", "bytes.txt"}, {"ranges", {{1, 20}, {31, 90}}}}, context);
+    EXPECT_EQ(partial.metadata["display"]["sections"][1]["lineEnd"], 35);
+    EXPECT_NE(partial.metadata["version"], bytes.metadata["version"]);
+    EXPECT_EQ(partial.metadata["version"], fs_tools::contentVersion(content));
     EXPECT_NE(bytes.output.find("Output capped at 50 KB"), std::string::npos);
 }
 
@@ -105,6 +151,7 @@ TEST_F(ReadToolTest, TruncatesLongUtf8LinesWithoutSplittingCharacters) {
     for (int i = 0; i < 2001; ++i) text += "é";
     write("utf8.txt", text);
     const auto result = tool.execute({{"filePath", "utf8.txt"}}, context);
+    EXPECT_EQ(result.metadata["truncated"], true);
     EXPECT_EQ(result.metadata["display"]["text"], text.substr(0, 4000) + "... (line truncated to 2000 chars)");
     EXPECT_NO_THROW(result.metadata.dump());
 }
@@ -118,6 +165,10 @@ TEST_F(ReadToolTest, RejectsInvalidArgumentsAndBinaryFiles) {
     EXPECT_THROW(tool.execute({{"filePath", "binary"}}, context), std::runtime_error);
     write("object.o", "printable");
     EXPECT_THROW(tool.execute({{"filePath", "object.o"}}, context), std::runtime_error);
+    write("split", std::string(4095, 'x') + "四\nend");
+    EXPECT_TRUE(tool.execute({{"filePath", "split"}, {"offset", 2}}, context).output.contains("2: end"));
+    write("split", std::string(4095, 'x') + "\xf0\x80");
+    EXPECT_THROW(tool.execute({{"filePath", "split"}}, context), std::runtime_error);
 }
 
 TEST_F(ReadToolTest, ReportsMissingFilesWithSuggestions) {

@@ -1727,7 +1727,7 @@ Sane denials return tool errors without asking. Decisions are persisted as
 `decision`. Display metadata remain excluded from model input.
 
 Remembered `always` approvals live only in the connection's `PermissionManager`: external
-directory and descendants, the whole editing family (`write`, `edit`, `apply_patch`),
+directory and descendants, the whole editing family (`write`, `edit`),
 or the displayed bash scopes. The launch workspace and its descendants already
 have directory access without a prompt; edit and bash approvals remain separate.
 Sane restrictions override them. A once-approved external directory is reused
@@ -2518,10 +2518,33 @@ Activity records use `role: "activity"`, `content: []`, a stable `id`, `count`,
 An optional `activities` array contains lightweight rows with a stable, zero-based
 `activityIndex`. Tool rows contain `kind: "tool"`, `callId`, `toolName`, lightweight
 `arguments`, and optional `result` status. File tools retain `filePath` for
-read/edit/write and display-only `filePaths` for apply_patch (move destinations
-replace their source in this list); no patch text or file content is included.
+single targets. Multi-file `edit` and historical `apply_patch` use display-only
+`filePaths` (move destinations replace their source in this list). No patch
+text or file content is included.
+
+For [Hashline](product-contracts.md#hashline), live calls, permissions and
+Activity rows project `arguments.edits` as `filePaths` and `files` with
+`filePath`, `type` (`add`, `update`, `move`, `delete`) and optional `movePath`.
+One file also sets `filePath`. These are presentation fields, never executable
+arguments or a new approval target. The original invocation stays in storage.
+Permissions and full results carry `metadata.files` (permission `details.files`)
+with resolved paths, `relativePath` and the real per-file `patch`, plus the
+combined `diff`. A type remains meaningful with an empty patch. Clients draw
+one entry per file but retain one call, activity index, count and decision.
+When AI Check refuses a prepared edit, `metadata.proposedFiles` in full details
+provides the preview for manual approval. It is not an applied change. External
+directory refusals precede inspection and cannot include a preview.
+Legacy `edit` arguments with `oldString` and `newString` and `apply_patch`
+with `patchText` remain readable as recorded, without conversion or execution.
+
+Lightweight `read` arguments include `ranges: []` as a presence marker for a
+range selection. Full details include requested pairs and `metadata.display.sections`
+with `{lineStart, lineEnd, text}` for each contiguous excerpt. Historical display
+fields describe the first section only. Display text and titles omit version
+headers; clients never compute versions or parse edit commands.
 Read requests with `outline: true` also retain that flag, including approved
 replays. This identifies the requested mode, not the result format.
+
 Grep and glob rows retain `pattern` so their title is available without loading details,
 including structural grep. Its full arguments include `structural` and the result
 uses the ordinary text output, with inclusive line ranges for syntax matches.

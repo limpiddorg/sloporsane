@@ -9,6 +9,7 @@ from textual.widgets import Collapsible, Static
 from .config import SLOP_COLOR
 from .chat_collapsible import ChatCollapsible
 from .response_markdown import ResponseMarkdown
+from .tool_file_paths import FILE_TOOLS, PATCH_TOOLS
 from .tool_view import ToolView, format_arguments
 
 
@@ -44,10 +45,18 @@ class HistoryToolView(ToolView):
 
     def new_file_view(self, index: int) -> ToolView:
         view = HistoryToolView(self.group_id,
-            {**self.history_item, "arguments": self.arguments, **({"result": self.result} if self.result is not None else {})},
+            {**self.history_item, "toolName": self.tool, "arguments": self.arguments,
+             **({"result": self.result} if self.result is not None else {})},
             file_index=index)
         view.details_loaded = self.details_loaded
         return view
+
+    def set_result(self, result: dict[str, Any]) -> None:
+        # After reattachment a pending call can finish live. Its full patch
+        # result already contains everything needed to open any file drawer.
+        if "output" in result and self.tool in PATCH_TOOLS:
+            self.details_loaded = True
+        super().set_result(result)
 
     def render_result(self):
         # A summary can contain status metadata but deliberately no output.
@@ -63,7 +72,7 @@ class HistoryToolView(ToolView):
         if "result" in item and (not isinstance(result, dict) or "output" not in result or type(result.get("isError")) is not bool):
             raise ValueError("Invalid tool result")
         self.arguments = item["arguments"]
-        if self.tool not in ("read", "edit", "apply_patch", "write"):
+        if self.tool not in FILE_TOOLS:
             self.arguments_view.update(format_arguments(self.arguments, self.tool))
         self.details_loaded = True
         if "result" in item:
@@ -75,7 +84,7 @@ class HistoryToolView(ToolView):
         self.show_detail_status(Text(f"Could not load details: {error}. Close and reopen to retry.", style=SLOP_COLOR))
 
     def show_detail_status(self, text) -> None:
-        target = self.results.query_one(Static) if self.tool in ("read", "edit", "apply_patch", "write") else self.arguments_view
+        target = self.results.query_one(Static) if self.tool in FILE_TOOLS else self.arguments_view
         target.update(text)
 
 

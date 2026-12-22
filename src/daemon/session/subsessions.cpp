@@ -487,6 +487,8 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
     selection.mode = ExecutionMode::SLOP;
     selection.executionWorkspace = context.directory;
     std::shared_ptr<Agent> agent = factory(selection);
+    // The child runs without planning tools, but inherits its parent's editing scope.
+    agent->setFileEditingAvailable(info.mode == ExecutionMode::SLOP);
     agent->setSessionId(info.id + "_" + id);
     agent->setContextLimit(info.contextLimit);
     agent->setFileMutationHandler(context.mutateFiles);

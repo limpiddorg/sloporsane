@@ -9,7 +9,6 @@ from rich.text import Text
 from rich.style import Style
 from textual import work
 from textual.containers import Vertical
-from textual.highlight import guess_language
 from textual.widget import Widget
 from textual.widgets import Collapsible, Rule, Static
 
@@ -18,7 +17,8 @@ from .chat_collapsible import ChatCollapsible
 from .response_markdown import CodeFence, ResponseMarkdown
 from .patch_diff import patch_widgets
 from .code_colors import highlighted_lines
-from .tool_file_paths import FILE_TOOLS, ToolPathTitle, append_title_path, file_path, file_result, tool_files
+from .tool_file_paths import (FILE_TOOLS, PATCH_TOOLS, ToolPathTitle, append_title_path,
+                              file_operation, file_path, file_result, tool_files)
 from .workspace_path import WorkspacePath
 from .turn_activity import ProcessWaiting
 
@@ -26,7 +26,9 @@ SHELL_TOOLS = ("bash", "wait", "bash_prompt")
 
 
 def compact_read(item: dict[str, Any]) -> bool:
-    return item.get("toolName") == "read" and item.get("arguments", {}).get("outline") is not True
+    """Ordinary reads stay on one line. Outlines and ranged reads expand."""
+    arguments = item.get("arguments", {})
+    return item.get("toolName") == "read" and arguments.get("outline") is not True and "ranges" not in arguments
 
 
 def plain(value: Any) -> str:
@@ -102,6 +104,9 @@ def skill_arguments(arguments: dict[str, Any], metadata: dict[str, Any]) -> Text
 
 def format_arguments(arguments: dict[str, Any], tool: str | None = None,
                      metadata: dict[str, Any] | None = None) -> Text:
+    if tool == "edit" and ("edits" in arguments or "files" in arguments or "filePaths" in arguments):
+        targets = "\n".join(file_operation(file) for file in tool_files(tool, arguments))
+        return Text(targets or "Edit targets unavailable", style=DEPTH_MD)
     if tool == "skill":
         return skill_arguments(arguments, metadata or {})
     if tool in ("grep", "glob"):
@@ -126,6 +131,22 @@ def format_arguments(arguments: dict[str, Any], tool: str | None = None,
     if not arguments:
         text.append("No arguments", style="dim")
     return text
+
+
+def read_section(display: dict[str, Any], section: dict[str, Any]) -> list[Widget]:
+    source = section.get("text", "")
+    start = section.get("lineStart", 1)
+    end = section.get("lineEnd", 0)
+    lines = highlighted_lines(display.get("path"), source) if source or end >= start else []
+    width = len(str(start + max(0, len(lines) - 1)))
+    numbered = Text()
+    for offset, line in enumerate(lines):
+        numbered.append(f"{start + offset:>{width}}  ", style=DEPTH_MD)
+        numbered.append_text(line)
+        if offset < len(lines) - 1:
+            numbered.append("\n")
+    return [Static(numbered if lines else Text("Empty file", style="dim"), classes="tool-code"),
+            Static(Text(f"Lines {start}–{end} · {display.get('totalLines', '?')} total", style="dim"))]
 
 
 def shell_outcome(tool: str, result: dict[str, Any]) -> tuple[str | None, bool]:
@@ -163,14 +184,14 @@ def result_widgets(tool: str, arguments: dict[str, Any], result: dict[str, Any])
         widgets.append(WorkspacePath(Text(path, style=DEPTH_MD)))
         widgets.append(Static(Text("\n").join(highlighted_lines(path, arguments["content"])),
                               classes="tool-code"))
-    elif tool == "apply_patch" and metadata.get("files"):
+    elif tool in PATCH_TOOLS and metadata.get("files"):
         widgets.extend(patch_widgets(metadata))
     elif tool == "edit" and isinstance(metadata.get("diff"), str) and metadata["diff"]:
         widgets.extend(patch_widgets({"files": [{
             "filePath": metadata.get("filepath") or arguments.get("filePath", "Unknown file"),
             "type": "edit", "patch": metadata["diff"],
         }]}))
-    elif tool in ("write", "edit", "apply_patch"):
+    elif tool in PATCH_TOOLS or tool == "write":
         widgets.append(Static(Text(output)))
         if metadata.get("filepath"):
             widgets.append(WorkspacePath(Text(metadata["filepath"], style=DEPTH_MD)))
@@ -185,22 +206,8 @@ def result_widgets(tool: str, arguments: dict[str, Any], result: dict[str, Any])
         if display.get("outline") is True:
             widgets.append(Static(Text(display["text"]), classes="tool-code"))
         elif display.get("type") == "file":
-            source = display.get("text", "")
-            language = guess_language(source, display.get("path"))
-            code = CodeFence.highlight(source, language)
-            start = display.get("lineStart", 1)
-            lines = code.split("\n") if source else []
-            width = len(str(start + max(0, len(lines) - 1)))
-            numbered = Text()
-            for offset, line in enumerate(lines):
-                numbered.append(f"{start + offset:>{width}}  ", style=DEPTH_MD)
-                # Resolve our explicit syntax styles into Rich spans.
-                for segment in line.render_segments():
-                    numbered.append(segment.text, style=segment.style)
-                if offset < len(lines) - 1:
-                    numbered.append("\n")
-            widgets.append(Static(numbered if source else Text("Empty file", style="dim"), classes="tool-code"))
-            widgets.append(Static(Text(f"Lines {display.get('lineStart', 1)}–{display.get('lineEnd', 0)} · {display.get('totalLines', '?')} total", style="dim")))
+            for section in display.get("sections") or [display]:
+                widgets.extend(read_section(display, section))
         elif display.get("type") == "directory":
             entries = Text()
             for entry in display.get("entries", []):
@@ -317,7 +324,7 @@ class ToolView(ChatCollapsible):
         self.permissions: list[dict[str, Any]] = []
         self.base_title = self.status_title("Pending")
         self.results = Vertical(Static("Waiting for result…", classes="tool-waiting"), classes="tool-results")
-        result_only = tool == "read" or tool in FILE_TOOLS
+        result_only = tool in FILE_TOOLS
         self.arguments_view = Static(format_arguments(arguments, tool) if self.arguments_rendered and not result_only else "", classes="tool-arguments")
         arguments_widgets = [Static(Text("Arguments", style=f"bold {TITLE_MD}")), self.arguments_view]
         result_widgets_header = [Rule(line_style="solid", classes="tool-separator")]
@@ -334,7 +341,7 @@ class ToolView(ChatCollapsible):
             title=self.base_title, collapsed=True, collapsed_symbol="▸", expanded_symbol="▾",
             classes="tool-call skill-call" if self.activity_kind == "skill" else "tool-call",
         )
-        if tool in FILE_TOOLS or tool in (*SHELL_TOOLS, "read", "grep", "glob", "rerun_approved_action"):
+        if tool in FILE_TOOLS or tool in (*SHELL_TOOLS, "grep", "glob", "rerun_approved_action"):
             self._title = ToolPathTitle(self)
         self.update_file_layout()
 
@@ -342,7 +349,7 @@ class ToolView(ChatCollapsible):
         yield from super().compose()
         # File drawers are siblings of Contents, never inside an outer drawer.
         # Closing or restoring that drawer must not hide or indent the files.
-        if self.tool in ("apply_patch", "rerun_approved_action"):
+        if self.tool in PATCH_TOOLS or self.tool == "rerun_approved_action":
             yield self.file_rows
 
     def on_mount(self) -> None:
@@ -365,11 +372,13 @@ class ToolView(ChatCollapsible):
         return file_path(files[index]) if index < len(files) and (self.file_index is not None or len(files) == 1) else ""
 
     def title_text(self, width: int | None = None) -> Text:
-        if self.tool == "read":
+        if self.tool == "read" and self.arguments.get("outline") is True:
             return read_title(self.arguments, self.permissions, bool(self.result and self.result["isError"]), width)
         if self.tool in SHELL_TOOLS:
             return self.bash_title_text(width)
         text = styled_tool_title(self.authorized_title(), self.permissions)
+        if self.tool == "read":
+            text.stylize(TITLE_MD, 0, len("read"))
         if self.tool in ("grep", "glob"):
             pattern = Text(str(self.arguments.get("pattern", "")).replace("\n", " "),
                            style=Style(color=MUTED_COLOR, bold=False))
@@ -407,10 +416,11 @@ class ToolView(ChatCollapsible):
         return text
 
     def update_file_layout(self) -> None:
-        if self.tool == "read" or self.tool in FILE_TOOLS:
+        if self.tool in FILE_TOOLS:
             for widget in self.call_headers:
                 widget.display = False
-        self.multi_file = self.file_index is None and self.tool == "apply_patch" and len(tool_files(self.tool, self.arguments, self.result)) > 1
+        self.multi_file = (self.file_index is None and self.tool in PATCH_TOOLS
+                           and len(tool_files(self.tool, self.arguments, self.result)) > 1)
         self.set_class(self.multi_file, "multi-file-patch")
         self._title.display = not self.multi_file
         self.file_rows.display = self.multi_file
