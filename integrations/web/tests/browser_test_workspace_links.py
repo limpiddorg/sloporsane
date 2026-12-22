@@ -87,7 +87,9 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
         await expect(external).to_have_attribute('href', 'https://example.org/doc')
         await expect(external).to_have_attribute('rel', 'noopener noreferrer')
         self.assertEqual(requests, [])
-        await page.get_by_role('link', name='Diagram', exact=True).scroll_into_view_if_needed()
+        # Hover scrolls into view and re-resolves the link if the final render replaces it.
+        diagram = page.get_by_role('link', name='Diagram', exact=True)
+        await diagram.hover()
         await expect(page.get_by_alt_text('Diagram')).to_have_js_property('naturalWidth', 40)
         self.assertFalse(await page.evaluate('window.previewRan'))
         self.assertTrue(all(json.loads(event)['path'] in {'diagram.svg', 'linked.gif', 'test é.GIF',
@@ -182,8 +184,7 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
                                                          'Sec-Fetch-User': '?1', 'Sec-Fetch-Dest': 'document'})
         self.assertEqual(stale.status, 404)
 
-        diagram = page.get_by_role('link', name='Diagram', exact=True)
-        await diagram.scroll_into_view_if_needed()
+        await diagram.hover()
         history = page.get_by_role('region', name='Conversation history')
         position = await history.evaluate('pane => pane.scrollTop')
         self.assertGreater(position, 0)
