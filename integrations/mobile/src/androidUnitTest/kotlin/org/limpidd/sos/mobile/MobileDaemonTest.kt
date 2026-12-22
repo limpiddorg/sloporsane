@@ -497,10 +497,20 @@ class MobileDaemonTest {
         for ((prompt, answer) in listOf("Why did sending fail?" to "Network timeout.",
             "Keep the draft until success." to "Draft retained.")) {
             controller.editDraft(prompt, commands = false)
-            controller.chatFlow(assertNotNull(controller.state.value.waitingValidation))
             withTimeout(12_000) {
+                controller.chatFlow(assertNotNull(controller.state.value.waitingValidation)).join()
+                assertTrue(controller.state.value.draft.blank, "Validation chat was not sent: $prompt")
                 controller.state.first { state ->
+                    assertNull(state.flowError)
+                    assertTrue(state.failure.isEmpty(), state.failure)
                     !state.flowBusy && state.waitingValidation != null && state.records.any { it.text() == answer }
+                }
+                // The reply can arrive before the dashboard refresh. Drain it before the next chat or decision.
+                controller.ask("session.list")
+                yield()
+                controller.state.first { state ->
+                    assertNull(state.flowError)
+                    !state.flowBusy && state.waitingValidation?.id == arrival.id
                 }
             }
             assertTrue(controller.state.value.draft.blank)
