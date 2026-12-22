@@ -1,6 +1,7 @@
 export interface PreviewFile {
   path: string;
-  screenshot?: () => Promise<string>;
+  imageSource?: () => Promise<string>;
+  desktop?: boolean;
 }
 
 export interface TurnPreview {
@@ -9,11 +10,11 @@ export interface TurnPreview {
   trigger: HTMLElement;
 }
 
-// Keep lazy journal reads with their thumbnail, never turn an image ID into a workspace path.
-const screenshots = new WeakMap<HTMLElement, () => Promise<string>>();
+// Keep lazy reads with the control, including controls not yet in view.
+export const imageFiles = new WeakMap<HTMLElement, PreviewFile>();
 export function registerScreenshot(node: HTMLElement, load: () => Promise<string>) {
-  screenshots.set(node, load);
-  return { destroy: () => screenshots.delete(node) };
+  imageFiles.set(node, { path: 'Desktop screenshot.png', imageSource: load, desktop: true });
+  return { destroy: () => imageFiles.delete(node) };
 }
 
 // Snapshot the rendered controls, not raw Markdown or hidden Activity results. Match by
@@ -22,12 +23,8 @@ export function turnPreview(conversation: HTMLElement, trigger: HTMLElement): Tu
   const turn = trigger.closest<HTMLElement>('[data-preview-turn]')?.dataset.previewTurn;
   const selected = trigger.closest<HTMLElement>('[data-desktop-preview]') ?? trigger;
   const controls = turn ? [...conversation.querySelectorAll<HTMLElement>(
-    `[data-preview-turn="${CSS.escape(turn)}"] :is([data-workspace-preview], [data-desktop-preview])`
+    `[data-preview-turn="${CSS.escape(turn)}"] :is([data-workspace-preview], [data-desktop-preview], [data-attachment])`
   )].filter(node => node.closest<HTMLElement>('[data-preview-turn]')?.dataset.previewTurn === turn) : [selected];
-  const files = controls.map(node => node.dataset.workspacePreview !== undefined
-    ? { path: node.dataset.workspacePreview }
-    : { path: 'Desktop screenshot.png', screenshot: screenshots.get(node) ?? unavailable });
+  const files = controls.map(node => imageFiles.get(node) ?? { path: node.dataset.workspacePreview ?? node.dataset.name ?? 'Image.png' });
   return { files, index: controls.indexOf(selected), trigger };
 }
-
-async function unavailable(): Promise<string> { throw new Error('Shared screenshot unavailable.'); }

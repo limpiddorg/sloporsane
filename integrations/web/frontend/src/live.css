@@ -191,6 +191,45 @@ button.composer-model:hover, .composer-model[aria-expanded='true'] { background:
 .attachment-loading { font-size: var(--text-description); color: var(--color-text-secondary); }
 .message-images { display: grid; gap: var(--space-2); list-style: none; padding: 0; margin-top: var(--space-3); }
 .message-images > li { display: flex; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm); font-size: var(--text-description); overflow-wrap: anywhere; }
+.message-images > li:has(.conversation-image) { padding: 0; border: 0; min-width: 0; }
+.conversation .conversation-image {
+  display: block; position: relative; width: min(100%, 28rem); margin-block: var(--space-3);
+  padding: 0 0 var(--space-2); overflow: hidden; overflow-wrap: anywhere; cursor: zoom-in;
+  color: var(--color-text-secondary); background: var(--color-background); text-align: center;
+  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm);
+  font: inherit; font-size: var(--text-description); text-decoration: none;
+}
+.conversation .conversation-image > img, .conversation .conversation-image:not(:has(img))::before {
+  content: attr(data-status); display: grid; place-items: center; margin-bottom: var(--space-2);
+  width: 100%; aspect-ratio: 14 / 9; max-height: 18rem; object-fit: contain; background: var(--color-code);
+}
+.conversation :is(.conversation-image, [data-desktop-preview]) { position: relative; max-width: min(100%, 28rem); }
+.conversation [data-desktop-preview]:not([data-stacked]) :is(button, img, [role="status"]) {
+  display: grid; place-items: center; width: 100%; aspect-ratio: 14 / 9; object-fit: contain; background: var(--color-code);
+}
+.conversation [data-stack-count] { z-index: 1; box-shadow: var(--shadow-md); border-radius: var(--radius-sm); }
+.conversation [data-stack-count]::after {
+  content: attr(data-stack-count) ' images'; pointer-events: none; position: absolute; top: var(--space-3); right: var(--space-3);
+  background: var(--color-background); color: var(--color-text-primary); font-size: var(--text-description);
+  padding: var(--space-1) var(--space-3); border-radius: var(--radius-sm);
+}
+/* Leave a clickable strip of each card exposed beneath the first. */
+.conversation [data-stacked] {
+  --inset: var(--space-5);
+  margin: calc(-1 * var(--space-5)) 0 var(--space-2) var(--inset); padding: var(--space-4) var(--space-3) var(--space-2);
+  width: min(calc(100% - var(--inset)), 28rem); border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-sm); background: var(--color-surface); box-shadow: var(--shadow-sm);
+}
+.conversation [data-stacked="2"] { --inset: var(--space-3); }
+.conversation [data-stacked] button { width: 100%; color: var(--color-text-secondary); font-size: var(--text-description); }
+.conversation [data-stacked] button::after { content: 'Shared desktop screenshot'; }
+.conversation [data-stacked].conversation-image, .conversation [data-stacked] button {
+  display: flex; align-items: center; gap: var(--space-3); text-align: left;
+}
+.conversation [data-stacked] img, .conversation [data-stacked].conversation-image:not(:has(img))::before {
+  flex: none; width: 5rem; height: 3rem; margin: 0; object-fit: contain; font-size: var(--text-description);
+}
+.conversation .conversation-image:is(:hover, :focus-visible) { border-color: var(--color-text-secondary); }
 .live-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding-block: var(--space-2); }
 .live-controls:empty { display: none; }
 .live-controls .control, .substep-review-action { min-height: var(--control-height-compact); font-size: var(--text-description); color: var(--color-text-secondary); font-weight: var(--font-weight-regular); }

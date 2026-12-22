@@ -22,6 +22,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -287,6 +289,7 @@ internal val MessageRow.rendersWorkspaceLinks get() = record.str("role") == "ass
 @Composable
 internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openFile: WorkspaceLinks? = null,
                          child: Boolean = false, explanation: ChangeExplanation? = null, flow: FlowRunDiscussion? = null,
+                         files: ConversationFiles? = null, openImage: ((Int) -> Unit)? = null,
                          actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
@@ -335,7 +338,13 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
                         }
                     }, style = MaterialTheme.typography.bodyLarge)
                 }
-                record.items("images").forEach { image -> ImageEvidence(image) }
+                val attachments = remember(row) { row.userImages() }
+                if (files != null && openImage != null && attachments.isNotEmpty()) {
+                    ImageStack(attachments.size) { number ->
+                        val reference = attachments[number]
+                        ConversationThumbnail(files, reference, reference.name, load = { files.image(reference) }) { openImage(number) }
+                    }
+                } else record.items("images").forEach { image -> ImageEvidence(image) }
             }
         }
         else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -345,7 +354,9 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
                 FlowVerdict(result.status, flow.source.agentName)
             } else if (record["implementation_plan"] is JsonObject) Muted("Implementation plan")
             else MessageAuthor("Assistant", row.mode)
-            Markdown(result?.output ?: row.text, markdown, openFile.takeIf { row.rendersWorkspaceLinks })
+            CompositionLocalProvider(LocalConversationFiles provides files) {
+                Markdown(result?.output ?: row.text, markdown, openFile.takeIf { row.rendersWorkspaceLinks })
+            }
             if (row.lastPart && flow?.attached != true && result == null) {
                 MessageFooter(record.obj("metadata"), explanation)
                 objective()
@@ -367,22 +378,33 @@ internal fun SharedScreenshot(number: Int, enabled: Boolean, load: suspend () ->
                               onAvailability: (Boolean) -> Unit = {}, open: (ImageAsset) -> Unit) {
     val image = remember { LoadState<ImageAsset>() }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(enabled) { if (enabled && image.value == null) image.run(load) }
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(enabled, visible) {
+        if (enabled && visible && image.value == null) image.run(load)
+        if (!enabled || !visible) image.value = null
+    }
     val asset = image.value
     LaunchedEffect(asset, image.error) {
         if (asset != null || image.error.isNotEmpty()) onAvailability(asset != null)
     }
-    when {
-        asset != null -> Column(Modifier.clickable(role = Role.Button) { open(asset) }.padding(vertical = 8.dp)) {
-            attachmentPreview(asset)?.let { Image(it, null, Modifier.fillMaxWidth().heightIn(max = 280.dp)) }
-            Text("Open screenshot $number", color = Sky, style = MaterialTheme.typography.labelLarge,
-                textDecoration = TextDecoration.Underline, modifier = Modifier.padding(vertical = 8.dp))
+    Box(Modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }) {
+        val label = when {
+            !enabled -> "Shared screenshot $number"
+            image.error.isNotEmpty() -> "Retry screenshot $number"
+            else -> "Open screenshot $number"
         }
-        !enabled -> Muted("Shared screenshot $number")
-        image.error.isEmpty() -> Progress("Loading shared screenshot…")
-        else -> {
-            Failure("Shared screenshot unavailable.")
-            TextButton(onClick = { scope.launch { image.run(load) } }) { Text("Retry screenshot $number") }
+        val action: (() -> Unit)? = when {
+            !enabled -> null
+            asset != null -> { { open(asset) } }
+            image.error.isNotEmpty() -> { { scope.launch { image.run(load) } } }
+            else -> null
+        }
+        ImageCard(label, action) {
+            when {
+                enabled && asset != null -> attachmentPreview(asset, 512)?.let { Image(it, null, Modifier.fillMaxSize()) }
+                image.error.isNotEmpty() -> Muted("Shared screenshot unavailable.")
+                visible && enabled -> LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }

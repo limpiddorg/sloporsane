@@ -97,8 +97,11 @@ a workspace-relative `path` and a nonnegative byte `offset`. It returns
 `workspace.file_chunk` with `requestId`, `size` (total bytes), `device`, `inode`,
 `mtime` and base64 `data` (at most 512 KiB before encoding). This reads an ordinary
 file in the current workspace, not a snapshot. Absolute paths, parent components,
-symlinks, frozen views and Implement branches are rejected. The web bridge issues
-these requests only for file navigations and does not forward chunks into chat.
+symlinks, frozen views and Implement branches are rejected. Web and mobile
+may request supported relative images in live Discussion replies as they
+approach the viewport. Other files still require selection. The web bridge
+keeps chunks private to file navigations and bounded `workspace.image` and
+`workspace.preview` replies on the attached tab's socket.
 
 ### Desktop viewer
 
@@ -1274,6 +1277,16 @@ User messages and `view_image` tool-result messages carry an `images` array.
 SQLite stores pixels once per session by content; message references and pixels
 commit together. History pages and live display notifications contain references
 and metadata without `data`. Reopening a session hydrates only its active context.
+
+`message.image` takes `requestId`, the attached `sessionId`, the user
+`messageId` and an `id` from that message's `images` array. The private
+reply echoes `type`, `requestId`, `sessionId` and `messageId` and includes
+`image` with `id`, `mime`, `width`, `height` and base64 `data`. Only a
+matching user attachment in the active journal qualifies. An image ID
+alone, an undone message, a tool result or a shared desktop reference is
+not authorization. Web and mobile fetch these bytes near the viewport and
+reuse them in the viewer. Clients without this request can keep showing
+attachment metadata. This does not change `desktop.image` or `view_image`.
 
 Compaction does not send old image pixels to the summarizer. Retained recent
 messages keep pixels; summarized images keep IDs and metadata, and the original

@@ -3,6 +3,7 @@ package org.limpidd.sos.mobile
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.InlineTextContent
@@ -16,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
@@ -97,6 +99,24 @@ internal fun MarkdownText(text: String, offset: Int, openFile: WorkspaceLinks?, 
     val annotated = remember(text, offset, openFile) {
         markdownInline(text, offset, math, exports = openFile?.exports.orEmpty(), openFile = openFile?.open)
     }
+    val files = if (openFile != null) LocalConversationFiles.current else null
+    val runs = remember(annotated, files) { if (files == null) emptyList() else annotated.imageRuns() }
+    if (files == null || runs.isEmpty()) InlineContent(annotated, math, color, style)
+    else Column {
+        var start = 0
+        for (run in runs) {
+            val before = annotated.subSequence(start, run.start)
+            if (before.isNotBlank()) InlineContent(before, math, color, style)
+            LinkedImages(files, run.links)
+            start = run.end
+        }
+        val rest = annotated.subSequence(start, annotated.length)
+        if (rest.isNotBlank()) InlineContent(rest, math, color, style)
+    }
+}
+
+@Composable
+private fun InlineContent(annotated: AnnotatedString, math: List<Formula>, color: Color, style: TextStyle) {
     if (math.isEmpty()) {
         Text(annotated, color = color, style = style)
         return

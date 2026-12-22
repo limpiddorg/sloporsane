@@ -370,7 +370,8 @@
     }).catch(() => {});
     return () => { active = false; };
   });
-  const fileKey = $derived(live.connected && !live.restoring && !live.navigating && live.session && !implementing && !archived ? live.fileKey : undefined);
+  const fileKey = $derived(live.connected && !live.restoring && !live.navigating && !switchingSession && live.session &&
+    !live.session.frozen && !implementing && !archived && !live.info.active_implementation_id ? live.fileKey : undefined);
   const desktopPanelId = 'agent-desktop';
   let desktopTrigger = $state<HTMLButtonElement>();
   let visible = $state(!document.hidden);
@@ -1502,7 +1503,7 @@
         {#if reading && child}
           {#key reading}
             <SubsessionReader {connection} sessionId={discussionId} turn={reading.turn} item={child} info={live.info} {desktopRow}
-              fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined} attention={!!live.permission || !!live.question} />
+              fileKey={managedView ? undefined : fileKey} onpreview={fileKey && !page.hasNewer && reading.turn === latestTurn ? viewFile : undefined} attention={!!live.permission || !!live.question} />
           {/key}
         {/if}
         <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
@@ -1669,8 +1670,8 @@
         {:else if filePreview}
           {#key filePreview.files}
             {@const file = filePreview.files[filePreview.index]}
-            <FileViewer {connection} path={file.path} screenshot={file.screenshot} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
-              compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.screenshot)}
+            <FileViewer {connection} path={file.path} imageSource={file.imageSource} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
+              compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.desktop)}
               index={filePreview.index} count={filePreview.files.length} onNavigate={selectFile}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}

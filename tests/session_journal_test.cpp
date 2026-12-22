@@ -339,6 +339,39 @@ TEST_F(SessionJournalTest, ImagesAreDeduplicatedTransactionalAndLoadedOnlyForCon
     EXPECT_FALSE(page.record(0)["images"][0].contains("data"));
 }
 
+TEST_F(SessionJournalTest, MessageImagesRequireAVisibleUserAttachmentInTheActiveJournal) {
+    auto image = validateImage({"", "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII=", 0, 0, "private.png", "desktop"});
+    const auto other = validateImage({"", "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"});
+    SessionJournal journal(directory);
+    std::vector<Message> history{text("system", MessageRole::SYSTEM), text("assistant", MessageRole::ASSISTANT),
+        {"tool", MessageRole::TOOL, {ToolResultContent{"call", "Captured"}}}, text("another")};
+    for (auto& message : history) message.images = {image};
+    history.back().images = {other};
+    journal.append(history, 1);
+    for (const auto& message : history)
+        EXPECT_THROW(journal.readMessageImage(message.id, image.id), std::invalid_argument);
+
+    auto turn = journal.beginTurn({.start = journal.count()});
+    auto user = text("request");
+    image.name = "attachment.png";
+    image.origin = "clipboard";
+    user.images = {other, image};
+    turn.messages = {user};
+    journal.append(turn.messages, 2);
+    EXPECT_THROW(journal.readMessageImage(user.id, image.id, turn.start + 1), std::invalid_argument);
+    EXPECT_THROW(journal.readMessageImage(user.id, image.id, 0, turn.start), std::invalid_argument);
+    EXPECT_EQ(journal.bytesRead(), 0);
+    EXPECT_EQ(Json(journal.readMessageImage(user.id, image.id, turn.start)), Json(image));
+    EXPECT_EQ(journal.bytesRead(), Json(history.front().images.front()).dump().size());
+
+    turn.undone = true;
+    journal.navigate(turn, {});
+    EXPECT_THROW(journal.readMessageImage(user.id, image.id), std::invalid_argument);
+    turn.undone = false;
+    journal.navigate(turn, {});
+    EXPECT_EQ(Json(SessionJournal(directory).readMessageImage(user.id, image.id)), Json(image));
+}
+
 TEST_F(SessionJournalTest, DesktopImageAccessRequiresASuccessfulShareInActiveHistory) {
     auto image = validateImage({"", "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6a0AAAAASUVORK5CYII=", 0, 0, "pixel.png", "clipboard"});
     auto user = text("original");

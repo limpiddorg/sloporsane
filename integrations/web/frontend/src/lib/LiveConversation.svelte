@@ -5,6 +5,7 @@
   import ChangeExplanation from './ChangeExplanation.svelte';
   import DesktopImage from './DesktopImage.svelte';
   import { turnPreview, type TurnPreview } from './turnFiles';
+  import { attachmentName, observeImages } from './conversationImages';
   import LiveActivity from './LiveActivity.svelte';
   import Subsessions from './Subsessions.svelte';
   import { subsessionDrawers } from './subsessionDrawers';
@@ -90,8 +91,15 @@
     }
     return end;
   }
+  let conversation: HTMLDivElement;
+  const root = $derived(info.workspace);
+  $effect(() => {
+    // Drop old pixels and in-flight reads even when a workspace switch keeps the session ID.
+    root;
+    if (onpreview && sessionId) return observeImages(conversation, connection, sessionId, fileKey ?? connection.state.fileKey);
+  });
   function viewFile(event: MouseEvent) {
-    const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-preview], [data-open-screenshot]');
+    const trigger = (event.target as Element).closest<HTMLElement>('[data-workspace-preview], [data-open-screenshot], [data-attachment]');
     if (!trigger || !onpreview || event.defaultPrevented) return;
     if (trigger instanceof HTMLAnchorElement && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return;
     event.preventDefault();
@@ -114,7 +122,7 @@
       const history = record.role === 'activity';
       const entries = history ? [] : activityEntries(record.content, results, permissions);
       const activity = history ? record.count !== 0 || !!record.activities?.length : entries.length > 0;
-      const message = !history && !!(textContent(record) || record.images?.length);
+      const message = !history && !!(textContent(record) || (record.role !== 'tool' && record.images?.length));
       // Join adjacent drawers, not their data: each saved group owns its lazy detail indices.
       const source = { record, inline: history ? undefined : entries, measured: history || row.bundled };
       const boundary = message || record.role === 'user' || record.backgroundDone || record.compaction || record.recap ||
@@ -192,7 +200,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Delegate clicks from native links and buttons in rendered Markdown.) -->
-<div class="conversation" onclick={viewFile}>
+<div class="conversation" bind:this={conversation} onclick={viewFile}>
   {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${recordKey(row.record)}`)}
     {@const record = row.record}
     {@const work = flowWork && record.id === flowWork.run.anchor}
@@ -252,11 +260,20 @@
                 <p class="plain-message">{#if end}<span class="skill-name">{text.slice(0, end)}</span>{/if}{text.slice(end)}</p>
               {:else}<SafeContent html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined, row.shared)} />{/if}
             {/if}
-            {#if record.images?.length}
+            {#if record.role !== 'tool' && record.images?.length}
               <ul class="message-images" aria-label="Image attachments">
-                {#each record.images as image}<li><span>Image · {image.name || image.id || 'Attached image'}</span>
-                  {#if image.mime}<span class="secondary">{image.mime}</span>{/if}
-                </li>{/each}
+                {#each record.images as image}
+                  {@const name = onpreview && !child && record.role === 'user' && attachmentName(image)}
+                  <li>
+                    {#if name}
+                      <button type="button" class="conversation-image" data-attachment={image.id} data-mime={image.mime}
+                        data-name={name} data-message={record.id}>{image.name || name}</button>
+                    {:else}
+                      <span>Image · {image.name || image.id || 'Attached image'}</span>
+                      {#if image.mime}<span class="secondary">{image.mime}</span>{/if}
+                    {/if}
+                  </li>
+                {/each}
               </ul>
             {/if}
           </article>
@@ -328,8 +345,7 @@
   .flow-turn.turn-has-mode { --activity-indent: calc(.95 * var(--text-conversation)); }
   .resume-run { display: flex; justify-content: end; padding-block: var(--space-1); }
   .flow-turn :global(.mode-glyph) { width: .6em; height: .6em; vertical-align: .025em; }
-  .conversation :global([data-workspace-preview]) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
-  .conversation :global([data-workspace-preview] > svg) { width: var(--icon-sm); height: var(--icon-sm); vertical-align: -0.1em; margin-right: var(--space-2); stroke-width: var(--icon-stroke-width); }
+  .conversation :global([data-workspace-preview]:not(.conversation-image)) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
   .btw-nested { margin-inline-start: var(--space-6); }
   .has-turn-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .has-turn-actions > p, .has-turn-actions > ul, .has-turn-actions > .flow-input { grid-column: 1 / -1; }

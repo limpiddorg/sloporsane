@@ -154,7 +154,7 @@ state. Never enter real credentials in a fixture.
 - Pin a conversation to move it from Conversations to Pinned above it. Click its filled pin to move it back. Search filters both lists, each ordered by the most recent user message. Pinned is hidden when empty. Pins and tags are shared across clients of the same daemon. Existing browser pins are imported unless the daemon already has a pin or unpin saved. The three-dot menu offers Rename, Tags and Delete, with confirmation before deletion.
 - Resume real sessions from single-line Recents, Resume session or `/resume`, with workspace grouping, last-activity dates, search and a read-only last-request preview. The collapsed sidebar keeps only icons; the active session title appears in a padded pill above the workspace. History windows load at scroll boundaries, preserving the visible message across overlapping pages. Create a session on the first accepted message and select Sane/Slop.
 - Start from a quiet mode-specific home line and bottom composer over a restrained animated ASCII sea. Enter sends; Shift+Enter inserts a newline. During execution, the send control becomes Cancel. The colored text-only Sane/Slop button is the toggle, with Click/Enter/Space support; it waits for daemon acknowledgement before updating. Mode changes stay disabled during execution and Implement.
-- Add UTF-8 text documents and PNG/JPEG/WebP images through the `+` control, file drop or clipboard image paste. Large pasted text folds into an inspectable attachment without interpreting its leading slash as a command. Attachment details show local text or image bytes before sending. Saved images remain filename/type labels in history, without fetching remote images or checkout files. Rejected drafts and files remain editable; acknowledgement never clears subsequent typing.
+- Add UTF-8 text documents and PNG/JPEG/WebP images through the `+` control, file drop or clipboard image paste. Large pasted text folds into an inspectable attachment without interpreting its leading slash as a command. Attachment details show local text or image bytes before sending. In the attached Discussion, user images load from the saved message, not a local filename or remote URL. Rejected drafts and files remain editable; acknowledgement never clears subsequent typing.
 - After sending an idle Discussion message, the sender can select **Undo** beside it for up to five seconds, even after a quick reply. Confirmation restores the original text and attachments ahead of pending input and any newer draft. This is separate from navigating saved turns.
 - During generation, Enter queues one follow-up with the daemon. Further submissions merge text and attachments within the usual limits. Switching chats or reconnecting leaves it with the original session. The follow-up appears in chat when integrated into the running turn. While pending it can be recalled with **Restore pending draft**, and failure or cancellation restores it. Unsubmitted drafts remain local. Older daemons and manual summaries use a local queue.
 - Live waits show the requested status immediately. After ten seconds a running Bash command shows the same animation with its short command name. If a follow-up moves a command into the background, its status continues until completion.
@@ -321,14 +321,20 @@ shutdown, with a limit of 32 retained integrations.
 
 Origin and Host are checked before WebSocket upgrade or daemon connection. CSP
 disallows model HTML scripts, external scripts, framing and evaluation. External
-links are HTTP(S)-only. Markdown never loads images automatically.
+links are HTTP(S)-only. Remote images, code samples and bare filenames do not
+trigger file or network reads.
 
 In both `sos web` and the managed portal, `[Preview](build-ai/wake.gif)` and
-`![Preview](build-ai/wake.gif)` in assistant replies open the **current** workspace
-image only when clicked. The resizable viewer opens beside the conversation or
+`![Preview](build-ai/wake.gif)` in live assistant replies show the **current**
+workspace image near the viewport. Use `%20` or angle brackets for spaces.
+Consecutive images form a stack with the first on top; each exposed card
+opens its own position in the turn. Click, tap or press Enter to reuse the
+preview bytes in the viewer. A failed preview keeps its caption and can be
+retried by opening it. The resizable viewer opens beside the conversation or
 fills the screen on narrow layouts. Scroll over the image to zoom, drag to pan,
 or click another image to replace it. Download saves the displayed bytes. The
-viewer supports PNG, JPEG, GIF, WebP, AVIF and SVG up to 10 MiB each.
+viewer supports PNG, JPEG, GIF, WebP, AVIF and SVG up to 10 MiB each. SVG
+is shown only as an image. Document links still load only on selection.
 
 Relative links such as `[Report](report.pdf)`, `[Demo](demo.html)`, `[Guide](README.md)`
 and `[Source](src/main.cpp)` use the same viewer and transfer limit. PDFs have

@@ -104,6 +104,20 @@ test('only live replies expose document previews and portal buttons never contai
   assert.match(renderMarkdown('- [x] **done**\n  - [ ] later'), /disabled checked/);
 });
 
+test('only authorized image controls become conversation thumbnails', () => {
+  const source = 'Before [**Photo**](<a b.jpeg>) ![Map](map.svg) after\n\n' +
+    '- [GIF](c.gif) [WebP](d.webp) [AVIF](e.AVIF) [![Alt](f.png)](f.png) [PDF](file.pdf)\n\n' +
+    'plain.png `[Code](code.png)` [Up](%2e%2e/file.png) ![URL](https://example.org/a.png)\n\n```\n![Example](example.png)\n```';
+  assert.doesNotMatch(renderMarkdown(source), /conversation-image|<img/);
+  for (const workspace of [{}, { files: '/files/' }]) {
+    const html = renderMarkdown(source, workspace);
+    assert.equal(html.match(/class="conversation-image"/g)?.length, 6);
+    assert.equal(html.match(/data-workspace-preview=/g)?.length, 7);
+    assert.match(html, /data-workspace-preview="a b.jpeg"/);
+    assert.doesNotMatch(html, /<img|data-workspace-preview="(?:plain|code|example|https|\.\.)/);
+  }
+});
+
 test('math respects code, currency, escapes and untrusted input', () => {
   const html = renderMarkdown('`$x$` \\$5 to $10 and $20\n\n```tex\n\\(x\\)\n```');
   assert.doesNotMatch(html, /katex/);
