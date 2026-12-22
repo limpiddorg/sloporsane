@@ -185,9 +185,12 @@ class MobileUiTest {
 
     @Test
     fun groupedViewerKeepsFileAndPageNavigationIndependentAcrossFailuresAndCancelledReads() {
-        val report = PdfDocument().use { pdf ->
+        val pdf = PdfDocument()
+        val report = try {
             for (page in 1..2) pdf.finishPage(pdf.startPage(PdfDocument.PageInfo.Builder(100, 300, page).create()))
             ByteArrayOutputStream().also { pdf.writeTo(it) }.toByteArray()
+        } finally {
+            pdf.close()
         }
         var cancelled = false
         val files = listOf(
