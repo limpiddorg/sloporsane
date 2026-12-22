@@ -294,6 +294,7 @@ public:
             const auto& id = result.images.front().id;
             result.metadata["desktop_image"] = id;
             auto receipt = Json::parse(result.output);
+            if (save) result.metadata["desktop_save_path"] = receipt.at("savePath");
             receipt.update({{"sharing", "shared"}, {"scope", "this conversation"}, {"imageId", id}});
             result.output = receipt.dump();
         }

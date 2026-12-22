@@ -1471,6 +1471,121 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(files).to_have_count(0)
         await expect(page.locator('header').get_by_role('group', name='PDF pages')).to_have_text('1 / 6')
 
+    async def test_shared_exports_have_one_turn_entry_live_and_after_reload(self):
+        page = self.page
+        paths = {'a': 'shots/sun rise.png', 'b': './shots/noon.png', 'c': 'shots/night%20sky.png'}
+        user = dict(id='u', role='user', content=[dict(type='text', text='Show the day')])
+        steer = dict(id='steer_1', role='user', content=[dict(type='text', text='Describe it')])
+        reply = dict(id='reply', role='assistant', content=[dict(type='text', text=(
+            'From [**sunrise**](./shots/sun%20rise.png) through ![noon](shots/noon.png) '
+            'to [night](shots/night%2520sky.png).'))])
+        await self.emit(dict(type='provider.message_arrived', messages=[user,
+            dict(id='calls', role='assistant', content=[dict(type='tool_call', toolName='desktop', callId=k) for k in paths]),
+            dict(id='results', role='tool', content=[dict(type='tool_result', callId=k,
+                 metadata=dict(desktop_image=k, desktop_save_path=v)) for k, v in paths.items()]), steer, reply]))
+        self.history_records = [user, dict(id='saved', role='activity', content=[], count=3, desktopImages=list(paths),
+                                          desktopSavePaths=list(paths.values())), steer, reply]
+        images = {}
+        for width, key in enumerate(paths, 100):
+            data = await page.evaluate('''width => {
+                const canvas = document.createElement('canvas'); canvas.width = width;
+                return canvas.toDataURL().split(',')[1];
+            }''', width)
+            images[key] = dict(id=key, mime='image/png', data=data, width=width, height=150)
+        shots = page.get_by_role('button', name='Open shared desktop screenshot')
+        files = page.get_by_role('group', name='Files', exact=True)
+
+        async def check_current(index):
+            await expect(files).to_have_text(f'{index + 1} / 3')
+            data = list(images.values())[index]['data']
+            await expect(page.get_by_alt_text('Desktop screenshot.png')).to_have_attribute('src', f'data:image/png;base64,{data}')
+
+        for stage in ('live', 'history'):
+            if stage == 'history':
+                await page.reload()
+            for _ in images:
+                request = await self.next_request('desktop.image')
+                await self.emit(dict(request, image=images[request['id']]))
+            await expect(shots).to_have_count(3)
+            text = page.locator('[data-message-id="reply"] .rich-content')
+            await expect(text).to_have_text('From sunrise through noon to night.')
+            await expect(text.locator('strong')).to_have_text('sunrise')
+            await expect(text.locator('a, button, [data-workspace-preview]')).to_have_count(0)
+            for index in range(3):
+                shot = shots.nth(index)
+                if index == 1:
+                    await shot.press('Enter')
+                else:
+                    await shot.click()
+                await check_current(index)
+                if index == 0:
+                    for direction, target in [('Right', 1), ('Right', 2), ('Left', 1), ('Left', 0)]:
+                        await page.keyboard.press('Arrow' + direction)
+                        await check_current(target)
+                await page.keyboard.press('Escape')
+                await expect(shot).to_be_focused()
+            self.assertFalse(any(r['type'] in ('workspace.file', 'session.activity_detail') for r in self.requests))
+
+    async def test_shared_exports_match_only_exact_successful_paths_in_the_same_turn(self):
+        page = self.page
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='u', role='user', content=[dict(type='text', text='Show')]),
+            dict(id='results', role='tool', content=[
+                dict(type='tool_result', callId='private', metadata=dict(desktop_save_path='private.png')),
+                dict(type='tool_result', callId='failed', isError=True,
+                     metadata=dict(desktop_image='failed', desktop_save_path='failed.png'))]),
+            dict(id='saved', role='activity', count=3, content=[], desktopImages=['one', '', False, 'one', 'two'],
+                 desktopSavePaths=['', 'invalid.png', 'invalid.png', 'first.png', 'a/pic.png', 'orphan.png']),
+            dict(id='reply', role='assistant', content=[dict(type='text', text=(
+                '[First](first.png) [Invalid](invalid.png) [Orphan](orphan.png) '
+                '[Image](a/pic.png) [Other](b/pic.png) [Again](b/pic.png) [Case](a/PIC.png) '
+                '[Private](private.png) [Failed](failed.png) [Report](report.pdf) [External](https://example.org/a/pic.png)'))]),
+            dict(id='next', role='user', content=[dict(type='text', text='Again')]),
+            dict(id='answer', role='assistant', content=[dict(type='text', text='[Later](a/pic.png)')])]))
+        links = page.locator('[data-workspace-preview]')
+        ordinary = ['Invalid', 'Orphan', 'Other', 'Again', 'Case', 'Private', 'Failed', 'Report', 'Later']
+        await expect(links).to_have_text(ordinary)
+        await expect(page.get_by_role('link', name='External')).to_have_attribute('href', 'https://example.org/a/pic.png')
+        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        for _ in range(2):
+            request = await self.next_request('desktop.image')
+            if request['id'] == 'one':
+                await self.emit(dict(request, image=dict(id='one', mime='image/png', data=data, width=300, height=150)))
+            else:
+                self.assertEqual(request['id'], 'two')
+                await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Missing'))
+        fallback = page.get_by_role('link', name='Image', exact=True)
+        await expect(fallback).to_be_visible()
+        await expect(links).to_have_text(['Invalid', 'Orphan', 'Image', *ordinary[2:]])
+        self.assertFalse(any(r['type'] == 'workspace.file' for r in self.requests))
+        await fallback.click()
+        await self.file_reply('a/pic.png', base64.b64decode(data))
+        await expect(page.get_by_role('group', name='Files', exact=True)).to_have_text('4 / 10')
+        await page.keyboard.press('Escape')
+        await page.get_by_role('button', name='Retry', exact=True).click()
+        request = await self.next_request('desktop.image')
+        await self.emit(dict(request, image=dict(id='two', mime='image/png', data=data, width=300, height=150)))
+        await expect(page.get_by_role('button', name='Open shared desktop screenshot')).to_have_count(2)
+        await expect(links).to_have_text(ordinary)
+
+    async def test_shared_exports_ignore_malformed_or_non_png_paths_live_and_after_reload(self):
+        paths = ['x.jpg', 'x.PNG', 'x.pdf', '../x.png', '/x.png', 'x.png?d=.png', False, None, '']
+        ids = [f'id{i}' for i in range(len(paths))] + ['unknown']
+        reply = dict(id='reply', role='assistant', content=[dict(type='text', text=(
+            '[JPEG](x.jpg) [Upper](x.PNG) [Report](x.pdf) [Image](x.png) [Unknown](unknown.png)'))])
+        live = dict(id='results', role='tool', content=[dict(type='tool_result', callId=k,
+                    metadata=dict(desktop_image=k, desktop_save_path=v)) for k, v in zip(ids, paths)])
+        live['content'].append(dict(type='tool_result', callId='unknown', metadata=dict(desktop_image='unknown')))
+        self.history_records = [dict(id='saved', role='activity', count=len(ids), content=[],
+                                     desktopImages=ids, desktopSavePaths=paths), reply]
+        await self.emit(dict(type='provider.message_arrived', messages=[live, reply]))
+        for stage in ('live', 'history'):
+            if stage == 'history':
+                await self.page.reload()
+            await expect(self.page.locator('[data-desktop-preview]')).to_have_count(len(ids))
+            await expect(self.page.locator('[data-workspace-preview]')).to_have_text(['JPEG', 'Upper', 'Report', 'Image', 'Unknown'])
+            self.assertFalse(any(r['type'] == 'workspace.file' for r in self.requests))
+
     async def test_mixed_screenshot_and_duplicate_links_ignore_stale_file(self):
         page = self.page
         await self.emit(dict(type='provider.message_arrived', messages=[

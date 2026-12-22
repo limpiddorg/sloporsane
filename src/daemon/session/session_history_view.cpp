@@ -164,7 +164,7 @@ void SessionHistoryView::update(const std::vector<Message>& history) {
             } else if (const auto* result = std::get_if<ToolResultContent>(&content)) {
                 const auto found = calls.find(result->callId);
                 const auto group = found != calls.end() ? found->second.first : ensureGroup(message, indexed, part);
-                if (const auto image = desktopImage(message, *result)) records[group].desktopImages.push_back(*image);
+                if (const auto image = desktopImage(message, *result)) records[group].addDesktopImage(*image);
                 if (found != calls.end()) {
                     records[group].activities[found->second.second].result = Reference{indexed, part};
                     calls.erase(found);
@@ -303,13 +303,30 @@ nlohmann::json SessionHistoryView::fileMetadata(const nlohmann::json& metadata) 
     return result;
 }
 
-std::optional<std::string> SessionHistoryView::desktopImage(const Message& message, const ToolResultContent& result) {
+void SessionHistoryView::DesktopImage::project(nlohmann::json& metadata) const {
+    metadata["desktop_image"] = id;
+    if (!savePath.empty()) metadata["desktop_save_path"] = savePath;
+}
+
+void SessionHistoryView::Record::addDesktopImage(const DesktopImage& image) {
+    desktopImages.push_back(image.id);
+    if (!image.savePath.empty()) {
+        // Preserve the image ordinal even when earlier shares have no known export.
+        desktopSavePaths.resize(desktopImages.size());
+        desktopSavePaths.back() = image.savePath;
+    }
+}
+
+std::optional<SessionHistoryView::DesktopImage> SessionHistoryView::desktopImage(const Message& message, const ToolResultContent& result) {
     if (message.role != MessageRole::TOOL || result.isError) return std::nullopt;
     const auto marker = result.metadata.find("desktop_image");
     if (marker == result.metadata.end() || !marker->is_string()) return std::nullopt;
     const auto& id = marker->get_ref<const std::string&>();
     if (id.empty() || std::ranges::find(message.images, id, &Image::id) == message.images.end()) return std::nullopt;
-    return id;
+    DesktopImage image{id, {}};
+    const auto path = result.metadata.find("desktop_save_path");
+    if (path != result.metadata.end() && path->is_string()) image.savePath = *path;
+    return image;
 }
 
 std::optional<std::string> SessionHistoryView::skillScriptCommand(const std::string& tool, const nlohmann::json& arguments) {
@@ -446,7 +463,7 @@ nlohmann::json SessionHistoryView::activityItem(const std::vector<Message>& hist
     item["callId"] = result->callId;
     if (!detail) {
         metadata.update(fileMetadata(result->metadata));
-        if (const auto image = desktopImage(resultMessage ? *resultMessage : sourceMessage, *result)) metadata["desktop_image"] = *image;
+        if (const auto image = desktopImage(resultMessage ? *resultMessage : sourceMessage, *result)) image->project(metadata);
         for (const auto* key : {"exit", "timedOut", "background_job", "cancelled", "started", "refused_message_id", "mcp_server", "mcp_tool"})
             if (result->metadata.contains(key)) metadata[key] = result->metadata[key];
         const auto permissions = result->metadata.find("permissions");
@@ -508,6 +525,7 @@ nlohmann::json SessionHistoryView::record(const std::vector<Message>& history, s
     if (reasoning) result["kinds"].push_back("reasoning");
     if (refused) result["kinds"].push_back("refused");
     if (!entry.desktopImages.empty()) result["desktopImages"] = entry.desktopImages;
+    if (!entry.desktopSavePaths.empty()) result["desktopSavePaths"] = entry.desktopSavePaths;
     if (!entry.backgroundResults.empty()) result["backgroundResults"] = entry.backgroundResults;
     if (entry.metadata) result["metadata"] = *history[*entry.metadata].metadata;
     if (entry.durationMs) result["duration_ms"] = *entry.durationMs;

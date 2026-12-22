@@ -17,7 +17,7 @@
   import { statistics } from './statistics';
   import { activityEntries, activityRows, type ActivitySource } from './activity';
   import { appear } from './ui/motion';
-  import { renderMarkdown, textContent } from './markdown';
+  import { renderMarkdown, textContent, workspacePath } from './markdown';
   import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
   import type { Mode } from './protocol';
   import { runNumberLabel, type FlowRun } from './flows/types';
@@ -53,10 +53,33 @@
   const runSession = $derived(sessionId === flowWork?.run.sessionId);
   const clockStart = $derived(generating ? startedAt || Date.now() : 0);
   const workspace = $derived(onpreview && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
-  function sharedImages(sources: ActivitySource[]) {
-    const ids = sources.flatMap(({ record }) => record.role === 'activity' ? (Array.isArray(record.desktopImages) ? record.desktopImages : []) :
-      record.content.filter(part => part.type === 'tool_result' && !part.isError).map(part => part.metadata?.desktop_image));
-    return new Set(ids.filter((id): id is string => typeof id === 'string' && !!id.trim()));
+  const unavailable = new SvelteSet<string>();
+  function markUnavailable(id: string) {
+    unavailable.add(id);
+    return () => { unavailable.delete(id); };
+  }
+  function sharedImages(sources: ActivitySource[], shared: Set<string>) {
+    const images = new Set<string>();
+    function include(id: unknown, raw: unknown) {
+      if (typeof id !== 'string' || !id.trim()) return;
+      images.add(id);
+      if (typeof raw !== 'string' || !raw.endsWith('.png') || unavailable.has(id)) return;
+      const path = workspacePath(raw);
+      if (path) shared.add(path);
+    }
+    for (const { record } of sources) {
+      if (record.role === 'activity') {
+        if (!Array.isArray(record.desktopImages)) continue;
+        // Paths use the original positions, including unexported and repeated images.
+        const paths = Array.isArray(record.desktopSavePaths) ? record.desktopSavePaths : [];
+        record.desktopImages.forEach((id: unknown, index: number) => include(id, paths[index]));
+        continue;
+      }
+      for (const part of record.content) {
+        if (part.type === 'tool_result' && !part.isError) include(part.metadata?.desktop_image, part.metadata?.desktop_save_path);
+      }
+    }
+    return images;
   }
   function invokedPrefix(text: string, names: string[] = []) {
     let end = 0;
@@ -80,6 +103,8 @@
     let headed = false;
     let activeId = '';
     let turnId = '', group = 0, previewTurn = 0;
+    // Collect export paths after merging adjacent drawers, sharing the set across the whole turn.
+    let shared = new Set<string>();
     let lastActivity: RecordMessage | undefined;
     let adjacent: ActivitySource[] | undefined;
     let reply: RecordMessage | undefined;
@@ -116,7 +141,7 @@
       // Match the same Activity by its position within the user's turn.
       if (record.role === 'user') { turnId = record.id; group = 0; }
       // Steering splits the Activity, but does not start another execution turn.
-      if (record.role === 'user' && !record.id.startsWith('steer_')) previewTurn++;
+      if (record.role === 'user' && !record.id.startsWith('steer_')) { previewTurn++; shared = new Set<string>(); }
       // Only an attached run can continue past its anchor. Later fork turns are ordinary chat.
       if (flowWork && (runSession || turnId === flowWork.run.anchor)) {
         if (record.role === 'user') reply = undefined;
@@ -129,15 +154,15 @@
       }
       const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
       const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
-      return [{ ...row, turnId, previewTurn, mode, heading, activity, message, assistant, sources, activityKey, footer }];
-    });
+      return [{ ...row, turnId, previewTurn, shared, mode, heading, activity, message, assistant, sources, activityKey, footer }];
+    }).map(row => ({ ...row, images: sharedImages(row.sources, row.shared) }));
     const drawers = subsessionDrawers(rows, generating);
     const liveFooter = generating && !rows.at(-1)?.footer;
     // Reserve the next inline drawer before its first entry, without a history source.
     if (generating && !activeId && !drawers.get(rows[rows.length - 1])?.running) {
       activeId = 'pending:activity';
       rows.push({ record: { id: activeId, role: 'activity', content: [] }, bundled: false,
-        turnId, previewTurn, mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
+        turnId, previewTurn, shared, images: new Set<string>(), mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
     if (flowWork && reply && matchesLegacyResult(reply, flowWork.run)) {
@@ -220,12 +245,12 @@
                 {/each}
               {:else if verdict}
                 {#if !row.assistant || row.heading} · {/if}<strong class:failure={!verdict.success}>{verdict.success ? 'Success' : 'Failure'}</strong>
-                <SafeContent html={renderMarkdown(verdict.output, workspace)} />
+                <SafeContent html={renderMarkdown(verdict.output, workspace, row.shared)} />
               {:else if record.role === 'user'}
                 {@const text = textContent(record)}
                 {@const end = invokedPrefix(text, record.metadata?.invoked_skills)}
                 <p class="plain-message">{#if end}<span class="skill-name">{text.slice(0, end)}</span>{/if}{text.slice(end)}</p>
-              {:else}<SafeContent html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined)} />{/if}
+              {:else}<SafeContent html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined, row.shared)} />{/if}
             {/if}
             {#if record.images?.length}
               <ul class="message-images" aria-label="Image attachments">
@@ -242,8 +267,8 @@
           {/if}
           <LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt} {...expansion} />
         {/if}
-        {#each sharedImages(row.sources) as id (id)}
-          <DesktopImage {id} {sessionId} {connection} grouped={!!onpreview} />
+        {#each row.images as id (id)}
+          <DesktopImage {id} {sessionId} {connection} grouped={!!onpreview} onunavailable={markUnavailable} />
         {/each}
         {#if !runSession && record.model_call && !row.bundled && record.role !== 'activity'}<p class="secondary statistics">{statistics(undefined, record.model_call)}</p>{/if}
         {#if plan}

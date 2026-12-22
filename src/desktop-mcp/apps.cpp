@@ -135,8 +135,9 @@ public:
             bytes = bytes.subspan(count);
         }
     }
-    Json finish() {
+    Json finish(bool includeLink = true) {
         if (close(std::exchange(output, -1))) throw std::runtime_error("Cannot finish desktop capture");
+        if (!includeLink) return {{"savePath", path}};
         std::string link;
         constexpr char HEX[] = "0123456789ABCDEF";
         for (unsigned char ch : path) {
@@ -282,8 +283,8 @@ Json Apps::record(const Json& args) {
     return result;
 }
 
-Json Apps::savePng(const std::string& path, std::span<const unsigned char> png) {
+Json Apps::savePng(const std::string& path, std::span<const unsigned char> png, bool shared) {
     Capture output(path, "png");
     output.append(png);
-    return output.finish();
+    return output.finish(!shared);
 }

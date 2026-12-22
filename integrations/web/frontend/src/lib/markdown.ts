@@ -74,13 +74,16 @@ markdown.renderer.rules.image = (tokens, index) => markdown.utils.escapeHtml(`[I
 
 // Only live conversation replies opt into workspace links. Never render a raw
 // relative URL as an app route or fetch an image as a side effect of parsing.
-function workspacePath(value: string) {
+// Export receipts already contain filenames. Only Markdown targets are URL-encoded.
+export function workspacePath(raw: string) {
+  const path = raw.replace(/^(?:\.\/)+/, '');
+  if (/[\\:?#\x00-\x1f\x7f]/.test(path) || path.split('/').some(part => !part || part === '..' || part === '.')) return;
+  return path;
+}
+function workspaceTarget(value: string) {
   if (!value || /^[a-z][a-z\d+.-]*:/i.test(value) || /[?#]/.test(value)) return;
-  try {
-    const path = decodeURIComponent(value).replace(/^(?:\.\/)+/, '');
-    if (/[\\:?#\x00-\x1f\x7f]/.test(path) || path.split('/').some(part => !part || part === '..' || part === '.')) return;
-    return path;
-  } catch { return; }
+  try { return workspacePath(decodeURIComponent(value)); }
+  catch { return; }
 }
 export const imagePath = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 const documentPath = /\.(?:pdf|html?|md|markdown|txt|log|json|xml|ya?ml|toml|ini|css|jsx?|tsx?|svelte|py|java|kts?|swift|c|h|cpp|hpp|rs|go|rb|sh|bash|sql|diff|patch)$/i;
@@ -96,15 +99,19 @@ function previewOpen(path: string, files?: string) {
 function conversationMarkdown(previewsOnly: boolean) {
   const parser = new MarkdownIt(markdown.options).use(math).use(richBlocks);
   parser.validateLink = value => {
-    const path = workspacePath(value);
+    const path = workspaceTarget(value);
     return path ? !previewsOnly || imagePath.test(path) || documentPath.test(path) : markdown.validateLink(value);
   };
   parser.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
     const token = tokens[index];
-    const path = workspacePath(token.attrGet('href') ?? '');
-    env.inLink = true;
+    const path = workspaceTarget(token.attrGet('href') ?? '');
+    env.linkClose = '</a>';
+    if (path && env.shared?.has(path)) {
+      env.linkClose = '';
+      return '';
+    }
     if (path && (imagePath.test(path) || documentPath.test(path))) {
-      env.previewButton = !env.files;
+      if (!env.files) env.linkClose = '</button>';
       return previewOpen(path, env.files);
     }
     if (path) {
@@ -114,24 +121,25 @@ function conversationMarkdown(previewsOnly: boolean) {
     return markdown.renderer.rules.link_open!(tokens, index, options, env, renderer);
   };
   parser.renderer.rules.link_close = (_tokens, _index, _options, env) => {
-    const close = env.previewButton ? '</button>' : '</a>';
-    env.inLink = env.previewButton = false;
+    const close = env.linkClose;
+    env.linkClose = undefined;
     return close;
   };
   parser.renderer.rules.image = (tokens, index, options, env, renderer) => {
     const token = tokens[index];
-    const path = workspacePath(token.attrGet('src') ?? '');
+    const path = workspaceTarget(token.attrGet('src') ?? '');
     // An image inside a Markdown link is its label, not a second interactive control.
-    if (env.inLink || !path || !imagePath.test(path)) return markdown.renderer.rules.image!(tokens, index, options, env, renderer);
-    return previewOpen(path, env.files) + markdown.utils.escapeHtml(token.content || path.split('/').at(-1)!) + (env.files ? '</a>' : '</button>');
+    if (env.linkClose !== undefined || !path || !imagePath.test(path)) return markdown.renderer.rules.image!(tokens, index, options, env, renderer);
+    const label = markdown.utils.escapeHtml(token.content || path.split('/').at(-1)!);
+    return env.shared?.has(path) ? label : previewOpen(path, env.files) + label + (env.files ? '</a>' : '</button>');
   };
   return parser;
 }
 const conversation = conversationMarkdown(false);
 const portal = conversationMarkdown(true);
-export function renderMarkdown(text: string, workspace?: { files?: string }): string {
+export function renderMarkdown(text: string, workspace?: { files?: string }, shared?: ReadonlySet<string>): string {
   if (!workspace) return markdown.render(text);
-  return (workspace.files ? conversation : portal).render(text, { files: workspace.files });
+  return (workspace.files ? conversation : portal).render(text, { files: workspace.files, shared });
 }
 export function plainMarkdown(text: string): string {
   return markdown.parse(text, {}).filter(token => ['inline', 'fence', 'code_block'].includes(token.type)).map(token =>

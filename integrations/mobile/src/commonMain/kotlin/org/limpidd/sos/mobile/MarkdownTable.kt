@@ -42,7 +42,7 @@ internal fun tableData(node: ASTNode, source: String): TableData {
 }
 
 @Composable
-internal fun MarkdownTable(node: ASTNode, source: String, openFile: ((WorkspaceLink) -> Unit)?) {
+internal fun MarkdownTable(node: ASTNode, source: String, openFile: WorkspaceLinks?) {
     val data = remember(node, source) { tableData(node, source) }
     // Avoid unbounded Compose layout constraints for pathological wide tables.
     if (data.sourceOnly) {
@@ -65,7 +65,7 @@ internal fun MarkdownTable(node: ASTNode, source: String, openFile: ((WorkspaceL
 }
 
 @Composable
-private fun TableGrid(data: TableData, openFile: ((WorkspaceLink) -> Unit)?, expanded: Boolean) {
+private fun TableGrid(data: TableData, openFile: WorkspaceLinks?, expanded: Boolean) {
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
     val body = MaterialTheme.typography.bodyMedium

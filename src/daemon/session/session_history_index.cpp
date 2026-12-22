@@ -65,6 +65,7 @@ SessionHistoryIndex::Group SessionHistoryIndex::group(std::int64_t id) const {
     record.modelCall = optionalValue<ModelCallMetadata>(data, "model_call");
     record.missingModelCall = data.at("missing_call");
     record.desktopImages = data.value("desktop_images", std::vector<std::string>{});
+    record.desktopSavePaths = data.value("desktop_save_paths", std::vector<std::string>{});
     record.backgroundResults = data.value("background_results", std::vector<std::string>{});
     result.count = data.at("count");
     result.kinds = data.at("kinds");
@@ -80,7 +81,8 @@ void SessionHistoryIndex::saveGroup(std::int64_t id, const Group& value) const {
     query.bind(3, Json{{"terminal", record.terminal}, {"started", optionalJson(record.startedMs)},
         {"duration", optionalJson(record.durationMs)}, {"generation", optionalJson(record.generation)},
         {"model_call", optionalJson(record.modelCall)}, {"missing_call", record.missingModelCall},
-        {"desktop_images", record.desktopImages}, {"background_results", record.backgroundResults},
+        {"desktop_images", record.desktopImages}, {"desktop_save_paths", record.desktopSavePaths},
+        {"background_results", record.backgroundResults},
         {"count", value.count}, {"kinds", value.kinds}, {"turn", value.turn}, {"metadata", optionalJson(value.metadata)}}.dump());
     query.step();
 }
@@ -179,7 +181,7 @@ void SessionHistoryIndex::appendItem(State& state, const Message& message, std::
             if (isRefused || image) {
                 auto value = group(id);
                 if (isRefused) value.kinds |= REFUSED;
-                if (image) value.record.desktopImages.push_back(*image);
+                if (image) value.record.addDesktopImage(*image);
                 saveGroup(id, value);
             }
             return;
@@ -202,7 +204,7 @@ void SessionHistoryIndex::appendItem(State& state, const Message& message, std::
         pending.step();
     } else value.kinds |= message.userSkill ? SKILLS : std::holds_alternative<ReasoningContent>(content) ? REASONING : TOOLS;
     if (result && refused(*result)) value.kinds |= REFUSED;
-    if (image) value.record.desktopImages.push_back(*image);
+    if (image) value.record.addDesktopImage(*image);
     if (message.backgroundResult) value.record.backgroundResults.push_back(message.id);
     ++value.count;
     saveGroup(id, value);
