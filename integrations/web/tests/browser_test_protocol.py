@@ -90,6 +90,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                     await self.emit({'type': 'mode.updated', 'requestId': request_id, 'mode': request['mode']}, writer)
                 elif kind == 'worktree.list':
                     await self.emit({'type': 'worktree.listed', 'requestId': request_id, 'worktrees': self.worktrees}, writer)
+                elif kind == 'workspace.file' and hasattr(self, 'preview_png'):
+                    await self.emit(dict(type='workspace.file_chunk', requestId=request_id, data=self.preview_png,
+                                         size=len(base64.b64decode(self.preview_png)), device=1, inode=2, mtime=123), writer)
                 elif kind == 'workspace.info':
                     await self.emit({'type': kind, 'requestId': request_id, 'workspace': '/projects/main', 'repository': 'main', 'branch': 'main'}, writer)
                 elif kind == 'workspace.browse':
@@ -1383,9 +1386,106 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def file_reply(self, path, data):
         request = await self.next_request('workspace.file')
-        self.assertEqual(request['path'], path)
+        if isinstance(path, set):
+            path.remove(request['path'])
+        else:
+            self.assertEqual(request['path'], path)
         await self.emit(dict(type='workspace.file_chunk', requestId=request['requestId'], size=len(data),
                              device=1, inode=2, mtime=123, data=base64.b64encode(data).decode()))
+
+    async def test_previews_follow_viewport_and_do_not_cross_workspace_or_session(self):
+        page = self.page
+        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        answer = dict(id='answer', role='assistant', content=[dict(type='text', text=(
+            '[Start](old.png)\n\n' + 'Long reply.\n\n' * 120 + '[End](current.png)'))])
+        await self.send_history('original', self.session, [answer], info={'workspace': '/one'})
+        pending = await self.next_request('workspace.file')
+        self.assertEqual(pending['path'], 'current.png')
+        await self.send_history('switch', self.session, [answer], info={'workspace': '/two'})
+        await self.emit(dict(type='workspace.file_chunk', requestId=pending['requestId'], size=len(base64.b64decode(data)),
+                             device=1, inode=2, mtime=123, data=data))
+        await self.file_reply('current.png', b'Invalid')
+        await expect(page.get_by_role('link', name='End')).to_have_attribute('data-status', 'Preview unavailable')
+        await expect(page.locator('.conversation img')).to_have_count(0)
+        await page.get_by_role('link', name='Start').scroll_into_view_if_needed()
+        await self.file_reply('old.png', base64.b64decode(data))
+        await expect(page.get_by_alt_text('Start')).to_be_visible()
+        await self.send_history('frozen', dict(self.session, id='b' * 32, frozen=True), [answer], info={'workspace': '/two'})
+        await expect(page.locator('.conversation-image')).to_have_count(0)
+        await expect(page.locator('.conversation')).to_contain_text('current.png')
+        self.assertEqual([r['path'] for r in self.requests if r['type'] == 'workspace.file'],
+                         ['current.png', 'current.png', 'old.png'])
+
+    async def test_stacked_conversation_images(self):
+        page = self.page
+        await page.set_viewport_size(dict(width=390, height=800))
+        self.history_records = [dict(id='reply', role='assistant', content=[dict(type='text', text=(
+            'Here: [Sunrise](one.png)\n\n![Noon](two%20pm.png) [Evening](three.png) and done.\n\n'
+            '`[Example](code.png)` private.png ![Remote](https://example.org/a.png)'))])]
+        await self.emit(dict(type='provider.message_arrived', messages=self.history_records))
+        cards = page.locator('.conversation-image')
+        for i, path in enumerate(['one.png', 'two pm.png', 'three.png']):
+            data = await page.evaluate('''color => {
+                const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
+                ctx.fillStyle = color; ctx.fillRect(0, 0, 300, 150);
+                return canvas.toDataURL().split(',')[1];
+            }''', ['#d88556', '#42788B', '#38305b'][i])
+            await self.file_reply(path, base64.b64decode(data))
+            await expect(cards.nth(i).locator('img')).to_have_attribute('src', f'data:image/png;base64,{data}')
+        await expect(cards.first).to_have_attribute('data-stack-count', '3')
+        await expect(page.locator('.rich-content a')).to_have_count(3)
+        await expect(page.get_by_alt_text('Noon')).to_be_visible()
+        await cards.first.scroll_into_view_if_needed()
+        await page.screenshot(path=str(ROOT / 'build-ai/conversation-stack.png'))
+        await cards.nth(1).click()
+        files = page.get_by_role('group', name='Files', exact=True)
+        await expect(files).to_have_text('2 / 3')
+        await expect(page.get_by_alt_text('two pm.png')).to_be_visible()
+        await page.keyboard.press('ArrowRight')
+        await expect(files).to_have_text('3 / 3')
+        await expect(page.get_by_alt_text('three.png')).to_be_visible()
+        await page.keyboard.press('Escape')
+        await expect(cards.nth(1)).to_be_focused()
+        self.assertEqual(len([r for r in self.requests if r['type'] == 'workspace.file']), 3)
+
+    async def test_message_image_and_mixed_turn(self):
+        page = self.page
+        await page.set_viewport_size(dict(width=1200, height=1400))
+        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        image = dict(id='user-pixels', mime='image/png', name='attached.png', width=300, height=150)
+        await self.emit(dict(type='provider.message_arrived', messages=[
+            dict(id='user', role='user', content=[], images=[image]),
+            dict(id='tool', role='tool', content=[], images=[dict(image, id='private')]),
+            dict(id='shot', role='activity', content=[], count=1, desktopImages=['one']),
+            dict(id='reply', role='assistant', content=[dict(type='text', text='- [Local](local.png)\n- [Doc](report.pdf)')])]))
+        async with asyncio.timeout(5):
+            seen = set()
+            while len(seen) < 3:
+                request = await self.events.get()
+                kind = request['type']
+                if kind == 'message.image':
+                    self.assertEqual((request['messageId'], request['id']), ('user', image['id']))
+                    await self.emit(dict(request, image=dict(image, data=data)))
+                elif kind == 'desktop.image':
+                    await self.emit(dict(request, image=dict(image, id='one', data=data)))
+                elif kind == 'workspace.file':
+                    self.assertEqual(request['path'], 'local.png')
+                    await self.emit(dict(type='workspace.file_chunk', requestId=request['requestId'],
+                                         size=len(base64.b64decode(data)), device=1, inode=2, mtime=123, data=data))
+                else:
+                    continue
+                seen.add(kind)
+        await expect(page.locator('.conversation img')).to_have_count(3)
+        await page.get_by_role('button', name='attached.png').click()
+        files = page.get_by_role('group', name='Files', exact=True)
+        await expect(files).to_have_text('1 / 4')
+        await page.keyboard.press('ArrowRight')
+        await expect(page.get_by_alt_text('Desktop screenshot.png')).to_be_visible()
+        await page.keyboard.press('ArrowRight')
+        await expect(page.get_by_alt_text('local.png')).to_be_visible()
+        await expect(files).to_have_text('3 / 4')
+        await page.keyboard.press('Escape')
+        self.assertEqual([r['id'] for r in self.requests if r['type'] == 'message.image'], ['user-pixels'])
 
     async def test_turn_files_in_dock_and_compact_viewer(self):
         page = self.page
@@ -1393,7 +1493,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             return dict(id=key, role=role, content=[dict(type='text', text=text)])
 
         await self.emit(dict(type='provider.message_arrived', messages=[
-            message('a', 'assistant', '[Older](older.png)'), message('b', 'user', '[Private](private.png)'),
+            message('a', 'assistant', '[Older](older.md)'), message('b', 'user', '[Private](private.png)'),
             message('c', 'assistant', '![Night](night.png) `[Hidden](code.md)` [Other](archive.zip)'),
             message('steer_1', 'user', 'And the coast?'),
             message('d', 'assistant', '[Sunset](sunset.png) [Coast](coast.pdf)'),
@@ -1407,6 +1507,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             ctx.fillStyle = '#42788B'; ctx.fillRect(0, 0, 300, 150);
             return canvas.toDataURL().split(',')[1];
         }'''))
+        expected = {'night.png', 'sunset.png'}
+        await page.get_by_role('link', name='Night').scroll_into_view_if_needed()
+        while expected:
+            await self.file_reply(expected, png)
+        await expect(page.locator('.conversation-image img')).to_have_count(2)
         cdp = await page.context.new_cdp_session(page)
         await cdp.send('Emulation.setTouchEmulationEnabled', dict(enabled=True))
 
@@ -1422,7 +1527,6 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         for width, selector in [(1280, '.image-dock'), (320, 'dialog[open]')]:
             await page.set_viewport_size(dict(width=width, height=710))
             await trigger.click()
-            await self.file_reply('sunset.png', png)
             viewer = page.locator(selector).filter(has=files)
             await expect(viewer.get_by_alt_text('sunset.png')).to_be_visible()
             await expect(files).to_have_text('2 / 3')
@@ -1449,18 +1553,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 return name.right <= files.left && files.right <= actions.left && actions.right <= innerWidth;
             }'''))
             await swipe(100)
-            await self.file_reply('sunset.png', png)
             await expect(files).to_have_text('2 / 3')
             await expect(pages).to_have_count(0)
             await files.get_by_role('button', name='Previous file').click()
-            await self.file_reply('night.png', png)
             await expect(files).to_have_text('1 / 3')
             await expect(files.get_by_role('button', name='Previous file')).to_be_disabled()
             await page.keyboard.press('ArrowLeft')
             await page.keyboard.press('ArrowRight')
-            await self.file_reply('sunset.png', png)
             await page.keyboard.press('ArrowLeft')
-            await self.file_reply('night.png', png)
             async with page.expect_download() as downloaded:
                 await viewer.get_by_role('link', name='Download image').click()
             self.assertEqual((await downloaded.value).suggested_filename, 'night.png')
@@ -1528,6 +1628,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_shared_exports_match_only_exact_successful_paths_in_the_same_turn(self):
         page = self.page
+        await page.set_viewport_size(dict(width=1200, height=2000))
+        self.preview_png = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
         await self.emit(dict(type='provider.message_arrived', messages=[
             dict(id='u', role='user', content=[dict(type='text', text='Show')]),
             dict(id='results', role='tool', content=[
@@ -1546,7 +1648,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         ordinary = ['Invalid', 'Orphan', 'Other', 'Again', 'Case', 'Private', 'Failed', 'Report', 'Later']
         await expect(links).to_have_text(ordinary)
         await expect(page.get_by_role('link', name='External')).to_have_attribute('href', 'https://example.org/a/pic.png')
-        data = await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]")
+        data = self.preview_png
         for _ in range(2):
             request = await self.next_request('desktop.image')
             if request['id'] == 'one':
@@ -1557,9 +1659,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         fallback = page.get_by_role('link', name='Image', exact=True)
         await expect(fallback).to_be_visible()
         await expect(links).to_have_text(['Invalid', 'Orphan', 'Image', *ordinary[2:]])
-        self.assertFalse(any(r['type'] == 'workspace.file' for r in self.requests))
+        await expect(fallback.locator('img')).to_be_visible()
+        self.assertNotIn('first.png', [r['path'] for r in self.requests if r['type'] == 'workspace.file'])
         await fallback.click()
-        await self.file_reply('a/pic.png', base64.b64decode(data))
         await expect(page.get_by_role('group', name='Files', exact=True)).to_have_text('4 / 10')
         await page.keyboard.press('Escape')
         await page.get_by_role('button', name='Retry', exact=True).click()
@@ -1584,7 +1686,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await self.page.reload()
             await expect(self.page.locator('[data-desktop-preview]')).to_have_count(len(ids))
             await expect(self.page.locator('[data-workspace-preview]')).to_have_text(['JPEG', 'Upper', 'Report', 'Image', 'Unknown'])
-            self.assertFalse(any(r['type'] == 'workspace.file' for r in self.requests))
+            self.assertTrue(all(r['path'] in ('x.jpg', 'x.PNG', 'x.png', 'unknown.png')
+                                for r in self.requests if r['type'] == 'workspace.file'))
 
     async def test_mixed_screenshot_and_duplicate_links_ignore_stale_file(self):
         page = self.page

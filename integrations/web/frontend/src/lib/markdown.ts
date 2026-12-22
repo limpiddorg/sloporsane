@@ -87,14 +87,14 @@ function workspaceTarget(value: string) {
 }
 export const imagePath = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 const documentPath = /\.(?:pdf|html?|md|markdown|txt|log|json|xml|ya?ml|toml|ini|css|jsx?|tsx?|svelte|py|java|kts?|swift|c|h|cpp|hpp|rs|go|rb|sh|bash|sql|diff|patch)$/i;
-const imageIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>';
 function fileUrl(files: string, path: string) {
   return files + path.split('/').map(encodeURIComponent).join('/');
 }
 function previewOpen(path: string, files?: string) {
   const escaped = markdown.utils.escapeHtml(path);
   const tag = files ? `a target="_blank" rel="noopener noreferrer" href="${markdown.utils.escapeHtml(fileUrl(files, path))}"` : 'button type="button"';
-  return `<${tag} data-workspace-preview="${escaped}" title="View current workspace file: ${escaped}">${imagePath.test(path) ? imageIcon : ''}`;
+  const thumbnail = imagePath.test(path) ? ' class="conversation-image"' : '';
+  return `<${tag} data-workspace-preview="${escaped}"${thumbnail} title="View current workspace file: ${escaped}">`;
 }
 function conversationMarkdown(previewsOnly: boolean) {
   const parser = new MarkdownIt(markdown.options).use(math).use(richBlocks);

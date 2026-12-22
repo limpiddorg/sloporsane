@@ -63,7 +63,7 @@
       <img src={source} alt="Shared desktop screenshot" onerror={() => failed = true} />
     </button>
     {#if open}
-      <FileViewer {connection} {sessionId} compact path="Desktop screenshot.png" screenshot={source} onclose={() => open = false} />
+      <FileViewer {connection} {sessionId} compact path="Desktop screenshot.png" imageSource={source} onclose={() => open = false} />
     {/if}
   {:else}<span class="secondary" role="status">Loading shared screenshot…</span>{/if}
 </div>

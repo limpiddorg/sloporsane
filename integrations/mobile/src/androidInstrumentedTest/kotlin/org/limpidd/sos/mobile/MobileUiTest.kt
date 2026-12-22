@@ -517,6 +517,59 @@ class MobileUiTest {
     }
 
     @Test
+    fun conversationStackOpensSecondOfThreeWithoutExtraReadOrDuplicateLinks() {
+        val wire = FixtureWire(obj("workspace" to "/fixture"))
+        val controller = wire.controller
+        val pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        val paths = mutableListOf<String>()
+        val text = "Before [One](one.png) ![Two](two.png) [Three](three.png) After"
+        try {
+            compose.runOnIdle {
+                controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+            }
+            compose.waitUntil(5_000) { controller.state.value.connected }
+            compose.runOnIdle {
+                controller.editDraft("Start")
+                controller.submit()
+                wire.replies.trySend(obj("type" to "message.accepted", "requestId" to wire.request.str("requestId"),
+                    "session" to obj("id" to "s1")))
+                val reply = obj("id" to "reply", "role" to "assistant", "content" to listOf(obj("type" to "text", "text" to text)))
+                wire.replies.trySend(obj("type" to "harness.message_arrived", "messages" to listOf(reply)))
+                wire.respond = { request ->
+                    if (request.kind == "workspace.file") {
+                        assertEquals("s1", request.str("sessionId"))
+                        paths += request.str("path")
+                        wire.replies.trySend(obj("type" to "workspace.file_chunk", "requestId" to request.str("requestId"),
+                            "size" to 68, "device" to 1, "inode" to 2, "mtime" to 3, "data" to pixel))
+                    }
+                }
+                compose.activity.setContent {
+                    CompositionLocalProvider(LocalReducedMotion provides true) { MobileApp(controller) }
+                }
+            }
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText("Two") and hasContentDescription("Image preview")).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onAllNodesWithText("Two").assertCountEquals(1)
+            compose.onNodeWithText("2 of 3").assertIsDisplayed()
+            val first = compose.onNodeWithText("One").getUnclippedBoundsInRoot()
+            val second = compose.onNodeWithText("Two").getUnclippedBoundsInRoot()
+            assertTrue(first.top < second.top && first.bottom > second.top)
+            assertTrue(compose.onNodeWithText("Before", substring = true).getUnclippedBoundsInRoot().bottom <= first.top)
+            assertTrue(compose.onNodeWithText("After", substring = true).getUnclippedBoundsInRoot().top > second.bottom)
+            compose.onNodeWithText("Two").performClick()
+            compose.onNodeWithText("two.png").assertIsDisplayed()
+            compose.onNodeWithText("2 / 3").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Next file").performClick()
+            compose.onNodeWithText("3 / 3").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Close file viewer").performClick()
+            compose.runOnIdle { assertEquals(1, paths.count { it == "two.png" }) }
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
+    }
+
+    @Test
     fun pendingPreviewExpandsAboveTheDraftAndHasASeparateRecallAction() {
         val image = ImageAsset("layout.png", "image/png", "AAAA", 3)
         val queued = Draft("Check landscape mode too.", listOf(image))
@@ -2186,7 +2239,8 @@ class MobileUiTest {
         val replies = Channel<Record>(Channel.UNLIMITED)
         var request = emptyRecord
         override suspend fun receive() = replies.receive()
-        override suspend fun send(payload: Record) { request = payload }
+        var respond: (Record) -> Unit = {}
+        override suspend fun send(payload: Record) { request = payload; respond(payload) }
         override suspend fun close(notify: Boolean) { replies.close() }
         val controller = MobileController(storage, dial = { _, _ -> this })
         init { replies.trySend(obj("type" to "daemon.ready", "protocolVersion" to 7, "info" to info)) }

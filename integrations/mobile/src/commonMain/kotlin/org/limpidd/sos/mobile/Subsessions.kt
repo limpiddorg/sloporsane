@@ -201,7 +201,8 @@ internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<Strin
     val background = MaterialTheme.colorScheme.background
     val fade = remember(background) { Brush.verticalGradient(0f to background, .7f to background, 1f to background.copy(alpha = 0f)) }
     val markdown = remember(selection) { MarkdownCache() }
-    val open = if (workspaceFiles) turnFileViewer(state, controller, rows, markdown, child = true) else null
+    val files = if (workspaceFiles) rememberConversationFiles(state, controller) else null
+    val open = if (files != null) turnFileViewer(state, controller, rows, markdown, child = true, files = files) else null
     val headerHeight = 104.dp
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(background, WorkspaceBottom)))
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)), contentAlignment = Alignment.TopCenter) {
@@ -214,7 +215,9 @@ internal fun SubsessionReader(selection: Pair<String, String>, groups: Map<Strin
             itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
                 TimelineGap(rows.getOrNull(index - 1), row)
                 when (row) {
-                    is MessageRow -> MessageCard(row, markdown, open?.let { show -> WorkspaceLinks { link -> show(row.key, link.offset, null) } }, child = true)
+                    is MessageRow -> MessageCard(row, markdown, open?.let { show ->
+                        WorkspaceLinks { link -> show(row.key, link.offset, null) }
+                    }, child = true, files = files)
                     is ActivityRow -> ActivityCard(row, state, controller, mutable = false,
                         active = index == rows.lastIndex && running, turnStart = started)
                 }

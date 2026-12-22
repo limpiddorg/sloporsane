@@ -9,7 +9,34 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 internal data class ViewerFile(val name: String, val load: suspend () -> ByteArray)
 internal data class ViewerSelection(val files: List<ViewerFile>, val index: Int)
 
-internal val MobileState.canPreviewWorkspaceFiles get() = sessionReady && !restoring && !archive && !implementationView && sessionId.isNotBlank()
+internal val MobileState.canPreviewWorkspaceFiles get() = sessionReady && !restoring && !connecting && !archive &&
+    !implementationView && !session.flag("frozen") && sessionId.isNotBlank() && info.str("active_implementation_id").isEmpty()
+
+@Composable
+internal fun rememberConversationFiles(state: MobileState, controller: MobileController): ConversationFiles? {
+    if (!state.canPreviewWorkspaceFiles) return null
+    val endpoint = state.endpoint
+    val session = state.sessionId
+    val workspace = state.info.str("workspace")
+    val epoch = state.detailsEpoch
+    return remember(controller, endpoint, session, workspace, epoch) {
+        fun checkTarget() {
+            val current = controller.state.value
+            check(current.canPreviewWorkspaceFiles && current.endpoint == endpoint && current.sessionId == session &&
+                current.info.str("workspace") == workspace && current.detailsEpoch == epoch) { "The conversation changed." }
+        }
+        ConversationFiles(workspace = { path ->
+            loadWorkspaceFile { offset ->
+                checkTarget()
+                controller.ask("workspace.file", "sessionId" to session, "path" to path, "offset" to offset)
+            }.also { checkTarget() }
+        }, attachment = { reference ->
+            checkTarget()
+            val reply = controller.ask("message.image", "sessionId" to session, "messageId" to reference.message, "id" to reference.id)
+            withContext(Dispatchers.Default) { reference.bytes(session, reply) }.also { checkTarget() }
+        })
+    }
+}
 
 private val TimelineRow.startsTurn get() = this is MessageRow && record.str("role") == "user" && !key.startsWith("steer_")
 
@@ -31,7 +58,7 @@ internal fun List<TimelineRow>.turnExports(at: Int, unavailable: Set<String> = e
 internal fun List<TimelineRow>.turnSelection(
     rowKey: String, position: Int, markdown: MarkdownCache, flow: FlowRunDiscussion? = null,
     workspace: (suspend (String) -> ByteArray)? = null, screenshot: (suspend (String) -> ImageAsset)? = null,
-    preview: ImageAsset? = null, unavailable: Set<String> = emptySet(),
+    preview: ImageAsset? = null, unavailable: Set<String> = emptySet(), attachment: (suspend (UserImage) -> ByteArray)? = null,
 ): ViewerSelection? {
     val rowIndex = indexOfFirst { it.key == rowKey }
     if (rowIndex < 0) return null
@@ -42,6 +69,10 @@ internal fun List<TimelineRow>.turnSelection(
         val row = this[index]
         when (row) {
             is MessageRow -> {
+                if (attachment != null) row.userImages().forEachIndexed { number, reference ->
+                    if (index == rowIndex && position == number) selected = files.size
+                    files += ViewerFile(reference.name) { attachment(reference) }
+                }
                 if (workspace == null || !row.rendersWorkspaceLinks) continue
                 val text = flow?.results?.get(row.key)?.output ?: row.text
                 for (link in markdown.workspaceLinks(text, exports)) {
@@ -66,23 +97,17 @@ internal fun List<TimelineRow>.turnSelection(
 @Composable
 internal fun turnFileViewer(state: MobileState, controller: MobileController, rows: List<TimelineRow>,
                             markdown: MarkdownCache, flow: FlowRunDiscussion? = null, child: Boolean = false,
-                            unavailable: Set<String> = emptySet()): (String, Int, ImageAsset?) -> Unit {
+                            unavailable: Set<String> = emptySet(),
+                            files: ConversationFiles? = rememberConversationFiles(state, controller)): (String, Int, ImageAsset?) -> Unit {
     val endpoint = state.endpoint
     val session = state.sessionId
-    val workspace = state.info.str("workspace").takeIf { state.canPreviewWorkspaceFiles }
-    val open = key(endpoint, session, workspace) { fileViewer() }
+    val open = key(endpoint, session, state.sessionReady, state.restoring, files) { fileViewer() }
     val currentRows by rememberUpdatedState(rows)
     val currentFlow by rememberUpdatedState(flow)
     val failed by rememberUpdatedState(unavailable)
     return remember(open, controller, markdown, child) {
-        val loadFile: (suspend (String) -> ByteArray)? = if (workspace == null) null else { path ->
-            loadWorkspaceFile { offset ->
-                val current = controller.state.value
-                check(current.canPreviewWorkspaceFiles && current.endpoint == endpoint && current.sessionId == session &&
-                    current.info.str("workspace") == workspace) { "The workspace changed." }
-                controller.ask("workspace.file", "sessionId" to session, "path" to path, "offset" to offset)
-            }
-        }
+        val loadFile: (suspend (String) -> ByteArray)? = files?.let { it::file }
+        val attachment: (suspend (UserImage) -> ByteArray)? = if (files == null || child) null else files::image
         // The child reader displays assistant links, but does not render screenshot previews.
         val loadImage: (suspend (String) -> ImageAsset)? = if (child) null else { id ->
             val current = controller.state.value
@@ -92,7 +117,7 @@ internal fun turnFileViewer(state: MobileState, controller: MobileController, ro
             controller.desktopImage(session, id)
         }
         return@remember { row: String, position: Int, image: ImageAsset? ->
-            currentRows.turnSelection(row, position, markdown, currentFlow, loadFile, loadImage, image, failed)?.let(open)
+            currentRows.turnSelection(row, position, markdown, currentFlow, loadFile, loadImage, image, failed, attachment)?.let(open)
         }
     }
 }

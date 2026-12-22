@@ -430,7 +430,25 @@ internal class MarkdownCache {
 internal fun Markdown(text: String, cache: MarkdownCache? = null, openFile: WorkspaceLinks? = null) {
     val ast = remember(text, cache) { runCatching { (cache ?: MarkdownCache()).parse(text) }.getOrNull() }
     if (ast == null) SelectionContainer { Text(text) }
-    else Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { ast.children.forEach { MarkdownBlock(it, text, openFile) } }
+    else Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        MarkdownChildren(ast.children, text, openFile) { _, child -> MarkdownBlock(child, text, openFile) }
+    }
+}
+
+@Composable
+private fun MarkdownChildren(nodes: List<ASTNode>, source: String, openFile: WorkspaceLinks?,
+                             content: @Composable (Int, ASTNode) -> Unit) {
+    val files = if (openFile != null) LocalConversationFiles.current else null
+    val groups = remember(nodes, source, openFile, files) {
+        if (files == null || nodes.size < 2 || '[' !in source) emptyMap() else imageGroups(nodes, source) { text, offset ->
+            markdownInline(text, offset, formulas(text), exports = openFile?.exports.orEmpty(), openFile = openFile?.open)
+        }
+    }
+    nodes.forEachIndexed { index, node ->
+        val links = groups[index]
+        if (files == null || links == null) content(index, node)
+        else if (links.isNotEmpty()) LinkedImages(files, links)
+    }
 }
 
 private val ASTNode.heading get() = type.toString().contains("ATX_") || type.toString().contains("SETEXT_")
@@ -481,7 +499,7 @@ internal fun MarkdownBlock(node: ASTNode, source: String, openFile: WorkspaceLin
             val entries = node.children.filter { it.type == MarkdownElementTypes.LIST_ITEM }
             val start = text.trimStart().takeWhile { it.isDigit() }.toIntOrNull() ?: 1
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                entries.forEachIndexed { index, entry ->
+                MarkdownChildren(entries, source, openFile.takeIf { depth < MaxMarkdownDepth }) { index, entry ->
                     val check = entry.children.firstOrNull { it.type == GFMTokenTypes.CHECK_BOX }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         when {

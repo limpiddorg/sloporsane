@@ -295,6 +295,25 @@ Image SessionJournal::readImage(const std::string& id) const {
     return Json::parse(body).get<Image>();
 }
 
+Image SessionJournal::readMessageImage(const std::string& messageId, const std::string& id,
+    std::size_t minimumSource, std::optional<std::size_t> maximumSource) const {
+    Statement attachment(db, "SELECT image.value FROM messages m JOIN history_visible v ON v.id=m.id, "
+        "json_each(m.summary,'$.images') image WHERE m.id=? AND m.role=? AND m.position>=? AND m.position<? "
+        "AND json_extract(image.value,'$.id')=? LIMIT 1");
+    attachment.bind(1, messageId);
+    attachment.bind(2, static_cast<std::int64_t>(MessageRole::USER));
+    attachment.bind(3, minimumSource);
+    attachment.bind(4, maximumSource.value_or(INT64_MAX));
+    attachment.bind(5, id);
+    if (!attachment.step()) throw std::invalid_argument("Image is not attached to this user message");
+    // Only the pixels are shared: the first stored copy may have a private name or origin.
+    auto image = Json::parse(attachment.text(0)).get<Image>();
+    image.data = readImage(id).data;
+    image = validateImage(std::move(image));
+    if (image.id != id) throw std::invalid_argument("Message image is unavailable");
+    return image;
+}
+
 Image SessionJournal::readDesktopImage(const std::string& id) const {
     // Pixels are deduplicated. Only a share in the active journal grants access,
     // not the origin of the first copy or an image retained for redo.
