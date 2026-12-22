@@ -4,7 +4,6 @@
   import Notice from '../Notice.svelte';
   import Disclosure from '../ui/Disclosure.svelte';
   import Icon from '../ui/Icon.svelte';
-  import IconMenu from '../ui/IconMenu.svelte';
   import AgentIcon from './AgentIcon.svelte';
   import FlowEditor from './FlowEditor.svelte';
   import FlowGraph from './FlowGraph.svelte';
@@ -121,7 +120,7 @@
     else if (isUnreadResult(run)) void send('flow.read', { runId: run.id });
   }
   function cancelSelection() { selecting = deleting = false; marked = []; selectionError = ''; }
-  function closeDelete() { deleting = false; if (!selecting) marked = []; }
+  function closeDelete() { deleting = false; }
   async function deleteJobs() {
     // Each reply refreshes the flow. Keep only the remaining jobs on failure.
     selectionError = '';
@@ -310,7 +309,7 @@
           {/if}
           <div class="row heading secondary"><span>Agent / Task</span></div>
           {#each agentRuns as run (run.id)}
-            <div class="row" class:selecting>
+            <div class="row">
               {#snippet content()}
                 <FlowSignals {run} reserve />
                 <span class="summary">
@@ -331,10 +330,6 @@
                   disabled={!canOpenJob(run)} onclick={() => openJob(run)}>
                   {@render content()}
                 </Button>
-                <IconMenu class="more-run" label={`More actions: ${runLabel(run)}`} title="Job actions" align="end"
-                  disabled={busy || !run.canDelete} items={[
-                    { label: 'Delete job', icon: 'trash', danger: true, onselect: () => { marked = [run.id]; deleting = true; } },
-                  ]}><Icon name="more" /></IconMenu>
               {/if}
             </div>
             {#if !run.sessionId && run.output}<Notice tone="error" title={run.output} />{/if}
@@ -402,10 +397,10 @@
   .failure, .activity :global(.result strong.failure) { color: var(--color-error); }
   .activity-heading { margin-block: var(--space-5) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
   .count { margin-left: auto; flex: none; }
-  .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
+  .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
   .activity-heading :global(.select-jobs), .row label.run:has(:checked) { background: var(--color-selected); }
-  .row.selecting label { grid-column: 1 / -1; cursor: pointer; }
-  .row.selecting label:has(:disabled) { cursor: not-allowed; }
+  .row label.run { cursor: pointer; }
+  .row label.run:has(:disabled) { cursor: not-allowed; }
   .row input[type=checkbox] { margin: 0; flex: none; width: 1rem; height: 1rem; accent-color: var(--color-text-primary); }
   .trash.icon-control { color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
   .trash.icon-control:hover:not(:disabled) { color: var(--color-slop); background: color-mix(in srgb, currentColor 22%, transparent); }
@@ -433,7 +428,8 @@
     h1 { font-size: var(--text-conversation); }
     header :global(.control) { padding-inline: var(--space-2); gap: var(--space-2); }
     .activity { margin-top: var(--space-2); padding-inline: var(--space-4); }
-    .row, .row.tasks { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); padding-block: var(--space-3); }
+    .row { gap: var(--space-2); padding-block: var(--space-3); }
+    .row.tasks { grid-template-columns: minmax(0, 1fr) auto; }
     .related, .fifo { grid-column: 1 / -1; }
     .heading, .related.empty { display: none; }
     .related { padding-left: var(--space-3); }
