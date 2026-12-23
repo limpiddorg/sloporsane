@@ -40,11 +40,12 @@
   import AgentStatus from './lib/ui/AgentStatus.svelte';
   import LoadingBuoy from './lib/ui/LoadingBuoy.svelte';
   import FlowPanel from './lib/flows/FlowPanel.svelte';
+  import FeatureDialog from './lib/FeatureDialog.svelte';
   import Notice from './lib/Notice.svelte';
   import RunHeader from './lib/flows/RunHeader.svelte';
   import FlowSignals from './lib/flows/FlowSignals.svelte';
   import ValidationBar from './lib/flows/ValidationBar.svelte';
-  import { isUnreadResult, type FlowRun } from './lib/flows/types';
+  import { isUnreadResult, type Flow, type FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
   import Disclosure from './lib/ui/Disclosure.svelte';
@@ -185,6 +186,8 @@
   let flowId = $state<string | null>(null);
   let initialAgentId = $state('');
   let inboxOpen = $state(false);
+  let removingFlowId = $state('');
+  const removingFlow = $derived(live.flows.flows.find(flow => flow.id === removingFlowId));
   const inChat = $derived(flowId === null && !inboxOpen);
   const flowMenu = $derived(live.flows.flows.map(flow => {
     const runs = live.flows.runs.filter(run => run.flowId === flow.id);
@@ -212,6 +215,22 @@
   const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId));
   function selectFlow(id: string | null, agentId = '') {
     error = ''; flowId = id; initialAgentId = agentId; inboxOpen = false; sidebarOpen = false;
+  }
+  // Both local removals and changes from another client arrive as full snapshots.
+  $effect.pre(() => {
+    if (removingFlowId && !removingFlow) removingFlowId = '';
+    if (flowId && !live.flows.flows.some(flow => flow.id === flowId)) {
+      flowId = live.flows.flows[0]?.id ?? null;
+      initialAgentId = '';
+    }
+  });
+  function removalBlock(flow: Flow) {
+    if (flow.canDelete === true) return '';
+    return flow.canDelete === false ? 'Wait for queued or running jobs to finish and resolve any pending human validations.'
+      : 'Update the daemon to delete flows.';
+  }
+  function removeFlow() {
+    if (removingFlow?.canDelete === true) void flowRequest('flow.remove', { flowId: removingFlow.id });
   }
   async function flowRequest(type: string, fields: Payload) {
     if (!ready) return false;
@@ -1179,6 +1198,18 @@
 <main class="native-shell live-shell" class:switching-session={switchingSession}
   class:sidebar-busy={live.connected && !updateBlocked && (!ready || readingFiles)}>
   <ConfirmDialog />
+  {#if removingFlow}
+    <FeatureDialog title="Delete flow?" {busy} showClose={false} onclose={() => removingFlowId = ''}>
+      <p>This permanently deletes “{removingFlow.name}” and all its jobs, tasks and pending triggers. Conversations are kept.</p>
+      {#if !busy && removalBlock(removingFlow)}<p role="alert">{removalBlock(removingFlow)}</p>{/if}
+      {#if error}<Notice title={error} tone="error" />{/if}
+      {#snippet actions()}
+        <Button disabled={busy} onclick={() => removingFlowId = ''}>Cancel</Button>
+        <button type="button" class="icon-control trash" aria-label="Delete flow" title="Delete flow"
+          disabled={!ready || removingFlow.canDelete !== true} onclick={removeFlow}><Icon name="trash" /></button>
+      {/snippet}
+    </FeatureDialog>
+  {/if}
   {#if batchNotice}
     <div class="selection-notice"><Toast message={batchNotice} onclose={() => batchNotice = ''} /></div>
   {/if}
@@ -1442,11 +1473,17 @@
         {#if live.flows.flows.length}
           <nav class="pinned-sessions" aria-labelledby="flows-heading">
             {#each flowMenu as { flow, running, alerts, pending } (flow.id)}
-              <button type="button" class="recent-session" disabled={!ready} aria-current={!inboxOpen && flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
-                <Icon name="workflow" />
-                <span class="recent-session-title" title={flow.name}>{flow.name}</span>
-                <FlowSignals {running} unread={alerts.length > 0} {pending} />
-              </button>
+              {@const blocked = removalBlock(flow)}
+              <div class="recent-session-row">
+                <button type="button" class="recent-session" disabled={!ready} aria-current={!inboxOpen && flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
+                  <Icon name="workflow" />
+                  <span class="recent-session-title" title={flow.name}>{flow.name}</span>
+                  <FlowSignals {running} unread={alerts.length > 0} {pending} />
+                </button>
+                <button type="button" class="icon-control trash" aria-label="Delete flow" aria-haspopup="dialog"
+                  title={blocked ? `${flow.name}: ${blocked}` : `Delete flow: ${flow.name}`} disabled={!ready || !!blocked}
+                  onclick={() => { error = ''; removingFlowId = flow.id; }}><Icon name="trash" /></button>
+              </div>
             {/each}
           </nav>
         {/if}

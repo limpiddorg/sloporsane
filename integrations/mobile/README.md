@@ -123,6 +123,10 @@ The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is t
 agent's job number and `v1` is the flow version when the task was submitted.
 Editing the flow does not change it for existing jobs.
 
+In **Flows**, tap the red trash icon beside a flow to review and confirm deletion.
+This removes the flow, all its jobs, tasks and pending triggers, but keeps conversations.
+Wait for queued and running jobs to finish and resolve any pending human validations first.
+
 On an agent, tap **Select** beside **Jobs**, then tap jobs to mark them
 without opening their conversations. Locked jobs cannot be deleted. **Cancel**
 clears the selection. Use the red trash icon to review and confirm removal from

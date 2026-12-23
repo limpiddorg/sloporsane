@@ -433,8 +433,6 @@
   .row label.run { cursor: pointer; }
   .row label.run:has(:disabled) { cursor: not-allowed; }
   .row input[type=checkbox] { margin: 0; flex: none; width: 1rem; height: 1rem; accent-color: var(--color-text-primary); }
-  .trash.icon-control { color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
-  .trash.icon-control:hover:not(:disabled) { color: var(--color-slop); background: color-mix(in srgb, currentColor 22%, transparent); }
   .row.tasks { grid-template-columns: minmax(0, 1fr) minmax(0, .4fr) minmax(0, 1.25fr); }
   .heading { padding-block: var(--space-3); }
   .heading span:first-child { padding-left: var(--space-3); }

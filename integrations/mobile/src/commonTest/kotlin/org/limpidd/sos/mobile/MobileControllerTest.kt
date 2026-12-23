@@ -464,6 +464,78 @@ class MobileControllerTest {
     }
 
     @Test
+    fun removingAFlowRequiresCurrentDaemonApprovalAndKeepsTheAttachedConversation() = runTest {
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            val flow = Flow("f", "Delivery", canDelete = true)
+            assertFalse("canDelete" in flow.payload())
+            val allowed = Record(flow.payload() + obj("canDelete" to true))
+            val blocked = Record(flow.payload() + obj("canDelete" to false))
+            val legacy = Flow("other", "Other").payload()
+            val initial = Record(flowSnapshot + obj("flows" to listOf(blocked, legacy)))
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 1)
+            runCurrent()
+            val locked = controller.state.value.flowState.flows
+            assertTrue(locked.none { it.canDelete })
+            locked.forEach(controller::removeFlow)
+            controller.removeFlow(flow)
+            runCurrent()
+            wire.assertNoRequest()
+
+            val result = obj("id" to "run", "flowId" to "f", "sessionId" to "s1", "status" to "success", "unread" to true)
+            val ready = Record(flowSnapshot + obj("flows" to listOf(allowed), "runs" to listOf(result)))
+            wire.emit("sessions.changed", "flowRevision" to 2, "catalogChanged" to false)
+            runCurrent()
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to ready, "flowRevision" to 2)
+            runCurrent()
+            controller.discussionVisible(false)
+            val message = connectSession(controller, wire)
+            assertEquals(flow, controller.state.value.flowState.inbox.single().first)
+            controller.removeFlow(flow)
+            controller.removeFlow(flow)
+            runCurrent()
+            val request = wire.take("flow.remove")
+            assertEquals(obj("type" to "flow.remove", "requestId" to request.str("requestId"), "flowId" to "f"), request)
+            assertTrue(controller.state.value.updatingFlow)
+            wire.assertNoRequest()
+            wire.emit("sessions.changed", "flowRevision" to 3, "catalogChanged" to false)
+            runCurrent()
+            wire.reply(request, "request.failed", "error" to "Flow is in use")
+            runCurrent()
+            assertEquals(ready.flowState(), controller.state.value.flowState)
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 3)
+            runCurrent()
+            assertEquals("Flow is in use", controller.state.value.flowError)
+            assertEquals(initial.flowState(), controller.state.value.flowState)
+            assertFalse(controller.state.value.flowBusy)
+
+            controller.removeFlow(flow)
+            runCurrent()
+            wire.assertNoRequest()
+            wire.emit("sessions.changed", "flowRevision" to 4, "catalogChanged" to false)
+            runCurrent()
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to ready, "flowRevision" to 4)
+            runCurrent()
+            controller.removeFlow(flow)
+            runCurrent()
+            val empty = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(),
+                "runs" to emptyList<Record>(), "queues" to emptyList<Record>())
+            wire.reply(wire.take("flow.remove"), "flow.state", "flowId" to "f", "flowRevision" to 5, "state" to empty)
+            runCurrent()
+            val state = controller.state.value
+            assertNull(state.flowError)
+            assertEquals(FlowState(), state.flowState)
+            assertTrue(state.flowState.inbox.isEmpty())
+            assertNull(state.flowRun)
+            assertEquals("s1", state.sessionId)
+            assertEquals(message, state.records.single())
+            controller.removeFlow(flow)
+            runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun deletingAJobUsesDaemonEligibilityAndKeepsTheAttachedConversation() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")

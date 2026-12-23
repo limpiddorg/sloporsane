@@ -2197,6 +2197,47 @@ class MobileUiTest {
     }
 
     @Test
+    fun deletingAFlowConfirmsFromTheListAndTracksRemoteChanges() {
+        val flow = Flow("f", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build"))), canDelete = true)
+        val ready = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow)))
+        val state = mutableStateOf(ready)
+        val activity = compose.activity
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent { SosTheme { FlowsScreen(state.value, controller, "", {}) {} } }
+        }
+        val trash = compose.onNodeWithContentDescription("Delete flow Delivery")
+        val confirm = compose.onNodeWithContentDescription("Confirm deletion of flow Delivery")
+        val cancel = compose.onNodeWithText("Cancel")
+        trash.performClick()
+        compose.onNodeWithText("Delete flow?").assertIsDisplayed()
+        compose.onNodeWithText("This permanently deletes “Delivery” and all its jobs, tasks and pending triggers. Conversations are kept.").assertIsDisplayed()
+        cancel.performClick()
+        confirm.assertDoesNotExist()
+        trash.performClick()
+        compose.runOnIdle { state.value = ready.copy(flowOperation = "flow.remove") }
+        confirm.assertIsNotEnabled()
+        cancel.assertIsNotEnabled()
+        compose.runOnIdle { state.value = ready.copy(flowError = "Flow is in use") }
+        compose.onNodeWithText("Flow is in use").assertIsDisplayed()
+        confirm.assertIsEnabled()
+        compose.runOnIdle {
+            state.value = ready.copy(flowState = FlowState(listOf(flow.copy(canDelete = false)),
+                runs = listOf(FlowRun(flowId = flow.id, status = "waiting", humanValidation = true))))
+        }
+        confirm.assertDoesNotExist()
+        trash.assertIsNotEnabled()
+        compose.onNodeWithText("Deletion locked: awaiting human validation.").assertIsDisplayed()
+        compose.onNodeWithText("Delivery").performClick()
+        compose.onNodeWithText("Edit flow").performClick()
+        compose.onNodeWithText("Save flow").assertExists()
+        compose.runOnIdle { state.value = ready.copy(flowState = FlowState()) }
+        compose.onNodeWithText("Save flow").assertDoesNotExist()
+        compose.onNodeWithText("No flows yet.").assertIsDisplayed()
+        compose.onNodeWithText("New flow").assertIsEnabled()
+    }
+
+    @Test
     fun deletingAJobRequiresConfirmationAndDismissesStaleSelections() {
         val flow = Flow("f", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build"))))
         val run = FlowRun(id = "r", flowId = "f", taskId = "1", agentId = "a", agentName = "Build", sessionId = "s1",

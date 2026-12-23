@@ -138,6 +138,52 @@ private fun FlowError(state: MobileState, controller: MobileController) {
     }
 }
 
+@Composable
+private fun FlowList(state: MobileState, controller: MobileController, select: (String) -> Unit) {
+    val live = state.flowState
+    val grouped = remember(live.runs) { live.runs.groupBy { it.flowId } }
+    var removing by remember { mutableStateOf<Flow?>(null) }
+    val target = removing?.takeIf { it in live.flows }
+    if (target == null) {
+        // A refresh may remove, edit or lock the flow while confirmation is open.
+        if (removing != null) SideEffect { removing = null }
+        FlowError(state, controller)
+    } else {
+        fun dismiss() { if (!state.updatingFlow) removing = null }
+        AlertDialog(onDismissRequest = ::dismiss, title = { Text("Delete flow?") }, text = {
+            Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("This permanently deletes “${target.name}” and all its jobs, tasks and pending triggers. Conversations are kept.")
+                state.flowError?.let { Failure(it) }
+            }
+        }, dismissButton = { TextButton(onClick = ::dismiss, enabled = !state.updatingFlow) { Text("Cancel") } }, confirmButton = {
+            DeleteButton("Confirm deletion of flow ${target.name}", !state.flowUnavailable) { controller.removeFlow(target) }
+        })
+    }
+    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
+        if (live.flows.isEmpty()) item { if (state.flowUnavailable) Progress("Loading flows…") else Muted("No flows yet.") }
+        items(live.flows, key = { it.id }) { item ->
+            val runs = grouped[item.id].orEmpty()
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).clickable { select(item.id) }.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ChatIcon.Flows.Draw(LocalContentColor.current)
+                    Column(Modifier.weight(1f)) {
+                        Text(item.name, style = MaterialTheme.typography.titleMedium)
+                        if (!item.canDelete) Muted(when {
+                            runs.any { it.showHand } -> "Deletion locked: awaiting human validation."
+                            runs.any { it.status == "running" || it.status == "queued" } -> "Deletion locked: jobs running or queued."
+                            else -> "Update the daemon to delete flows."
+                        })
+                    }
+                    FlowSignals(runs, listOf(item))
+                    ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                DeleteButton("Delete flow ${item.name}", item.canDelete && !state.flowUnavailable) { removing = item }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FlowsScreen(state: MobileState, controller: MobileController, initialFlow: String, onSessions: () -> Unit, open: (String) -> Unit) {
@@ -153,6 +199,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     val live = state.flowState
     val current = live.flows.find { it.id == selected }
     val busy = state.flowUnavailable
+    if (selected.isNotEmpty() && current == null && !busy && state.flowError == null) SideEffect { selected = "" }
     fun back() {
         if (state.updatingFlow && (editing != null || adding || deleteIds.isNotEmpty())) return
         when {
@@ -196,23 +243,11 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                 Button(onClick = { editing = Flow() }, enabled = !busy, shape = CompactShape) { Text("New flow") }
             }
         }
-        if (!adding && deleting.isEmpty()) FlowError(state, controller)
         if (index == null) {
-            val grouped = remember(live.runs) { live.runs.groupBy { it.flowId } }
-            LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
-                if (live.flows.isEmpty()) item { if (busy) Progress("Loading flows…") else Muted("No flows yet.") }
-                items(live.flows, key = { it.id }) { item ->
-                    Row(Modifier.fillMaxWidth().clickable { selected = item.id }.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ChatIcon.Flows.Draw(LocalContentColor.current)
-                        Text(item.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        FlowSignals(grouped[item.id].orEmpty(), listOf(item))
-                        ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
+            FlowList(state, controller) { selected = it }
             return@Column
         }
+        if (!adding && deleting.isEmpty()) FlowError(state, controller)
         val flow = index.flow
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
             itemVerticalAlignment = Alignment.CenterVertically) {

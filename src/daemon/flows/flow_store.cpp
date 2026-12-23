@@ -574,6 +574,9 @@ struct Run {
     std::string resultWorkspace, switchContext;
     // Derived in enqueue order. A loop through a Switch replaces its previous decision.
     std::map<std::string, std::size_t> decisions;
+    bool finished() const {
+        return status == Status::SUCCESS || status == Status::FAILURE || status == Status::ERROR || status == Status::CANCELLED;
+    }
     bool activated(const std::string& id) const {
         return std::ranges::any_of(results, [&](const auto& result) { return result.id == id && result.satisfied; });
     }
@@ -745,6 +748,9 @@ struct Record {
     }
 
     const Flow& revision(const Run& run) const { return revisions.at(tasks.at(run.task).version - 1); }
+    bool canDelete() const {
+        return std::ranges::all_of(runs, [](const Run& run) { return run.status == Status::DELETED || run.finished(); });
+    }
     bool validation(const Run& run) const { return revision(run).find(run.agentId)->humanValidation; }
     bool notifies(const Run& run) const {
         const auto* agent = revisions.back().find(run.agentId);
@@ -1006,8 +1012,7 @@ std::vector<Record::RunActions> Record::runActions() const {
         actions[i].canResume = !validation(run) && !revision(run).find(run.agentId)->isSwitch() &&
             !run.sessionId.empty() && !run.anchor.empty() &&
             (run.status == Status::FAILURE || run.status == Status::ERROR);
-        actions[i].canDelete = run.status == Status::SUCCESS || run.status == Status::FAILURE ||
-            run.status == Status::ERROR || run.status == Status::CANCELLED;
+        actions[i].canDelete = run.finished();
         // Even a deleted child consumed its parents. Only queued children still need their output.
         for (auto parent : run.parents) {
             actions.at(parent).canResume = false;
@@ -1022,6 +1027,7 @@ void Record::appendTo(json& result, std::int64_t now) const {
     const auto& flow = revisions.back();
     auto& definition = result["flows"].emplace_back(flow);
     definition["version"] = revisions.size();
+    definition["canDelete"] = canDelete();
     std::vector<Status> statuses(tasks.size(), Status::DELETED);
     const auto actions = runActions();
     for (std::size_t i = 0; i < runs.size(); ++i) {
@@ -1092,11 +1098,15 @@ struct FlowStore::State {
     std::uint64_t sequence = 0;
     std::vector<Record> records;
     std::unordered_set<std::string> sessionIds;
+    // Keep retired jobs out of ordinary session listings even after the flow record is gone.
+    std::vector<std::string> retiredSessions;
     std::string id(const std::string& prefix) { return prefix + std::to_string(++sequence); }
-    Record& flow(const std::string& workspace, const std::string& flowId) {
-        for (auto& record : records)
-            if (record.workspace == workspace && record.revisions.back().id == flowId) return record;
-        throw std::invalid_argument("Unknown flow");
+    auto findFlow(const std::string& workspace, const std::string& flowId) {
+        auto it = std::ranges::find_if(records, [&](const Record& record) {
+            return record.workspace == workspace && record.revisions.back().id == flowId;
+        });
+        if (it == records.end()) throw std::invalid_argument("Unknown flow");
+        return it;
     }
     const Run& oneOffRun(const std::string& agentId) const {
         const auto& runs = records.front().runs;
@@ -1201,6 +1211,9 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
         // Earlier revisions cannot contain timers. Do not invent a fresh arrival on restart.
         for (auto& record : data.at("records"))
             for (auto& item : record.at("pending")) item["arrivedMs"] = 0;
+    } else if (schema == 6) {
+        data.at("retiredSessions").get_to(state->retiredSessions);
+        state->sessionIds.insert(state->retiredSessions.begin(), state->retiredSessions.end());
     } else if (schema != 3 && schema != 4 && schema != 5) throw std::runtime_error("Unsupported flow store format");
     if (schema < 5) {
         for (auto& record : data.at("records"))
@@ -1233,7 +1246,14 @@ FlowStore::~FlowStore() = default;
 // A completion, all its queue consumptions and all child runs publish together.
 // A failed write leaves the previous in-memory and on-disk states usable.
 void FlowStore::commit(State&& next) {
-    if (!path.empty()) writePrivateJson(path, {{"schema", 5}, {"sequence", next.sequence}, {"records", next.records}});
+    if (!path.empty()) {
+        json data = {{"schema", 5}, {"sequence", next.sequence}, {"records", next.records}};
+        if (!next.retiredSessions.empty()) {
+            data["schema"] = 6;
+            data["retiredSessions"] = next.retiredSessions;
+        }
+        writePrivateJson(path, data);
+    }
     *state = std::move(next);
 }
 
@@ -1275,7 +1295,7 @@ std::string FlowStore::save(const std::string& workspace, const json& data) {
         flow.id = next.id("flow-");
         next.records.push_back({workspace, {flow}});
     } else {
-        auto& record = next.flow(workspace, flow.id);
+        auto& record = *next.findFlow(workspace, flow.id);
         auto& current = record.revisions.back();
         if (std::ranges::any_of(current.agents(), &Agent::isSwitch) && !data.value("switchSupport", false))
             throw std::invalid_argument("Use a Switch-aware editor to change this flow");
@@ -1304,7 +1324,7 @@ std::string FlowStore::submit(const std::string& workspace, const std::string& f
     const std::string& request, const ProviderSelection& selection, const std::string& inputId) {
     if (blank(request)) throw std::invalid_argument("A flow task needs a request");
     auto next = *state;
-    auto& record = next.flow(workspace, flowId);
+    auto& record = *next.findFlow(workspace, flowId);
     auto id = next.id("");
     const auto& flow = record.revisions.back();
     flow.resolveModels();
@@ -1360,7 +1380,7 @@ std::vector<FlowLaunch> FlowStore::readyTriggeredJobs() const {
 void FlowStore::trigger(const std::string& workspace, const std::string& flowId, const std::string& agentId,
         const std::vector<std::string>& runIds, const std::function<void(const std::string&)>& requireAuth) {
     auto next = *state;
-    auto& record = next.flow(workspace, flowId);
+    auto& record = *next.findFlow(workspace, flowId);
     if (runIds.empty()) throw std::invalid_argument("No pending results to trigger");
     // The last arrival provides the frozen task and definition, as in route().
     const auto last = std::ranges::find(record.runs, runIds.back(), &Run::id);
@@ -1408,6 +1428,17 @@ void FlowStore::deleteRun(const std::string& workspace, const std::string& runId
     run.unread = false;
     std::erase_if(record.pending, [index](const Pending& item) { return item.run == index; });
     for (auto& item : record.pending) record.indexPending(item);
+    commit(std::move(next));
+}
+
+void FlowStore::deleteFlow(const std::string& workspace, const std::string& flowId) {
+    auto next = *state;
+    const auto record = next.findFlow(workspace, flowId);
+    if (!record->canDelete())
+        throw std::logic_error("Finish queued and running jobs and resolve human validations before deleting this flow.");
+    for (const auto& run : record->runs)
+        if (!run.sessionId.empty()) next.retiredSessions.push_back(run.sessionId);
+    next.records.erase(record);
     commit(std::move(next));
 }
 

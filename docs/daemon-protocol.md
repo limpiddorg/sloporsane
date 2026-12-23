@@ -725,6 +725,7 @@ No task is created for missing or disconnected inputs.
 | `flow.trigger` | `flowId`, `agentId`, `runIds` (the exact ordered IDs of one pending batch; requires `info.flow_triggers`) |
 | `flow.read` | `runId` (acknowledge a result notification) |
 | `flow.delete` | `runId` (remove a finished run from the flow) |
+| `flow.remove` | `flowId` (remove a persistent flow and all its jobs) |
 | `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
 | `flow.chat` | `runId`, `sessionId`, `text` (literal follow-up during human validation) |
 | `flow.decide` | `runId`, `sessionId`, `approved` (required JSON boolean, human action only) |
@@ -871,6 +872,19 @@ the output. Deletion removes just that run, its notification, visible links and
 pending trigger contributions. It never cancels work, deletes conversations or
 other runs, reopens consumed results for resume, or replays a consumed batch.
 The task remains; its status reflects the remaining runs, or `no runs` if empty.
+
+`flow.remove` is a separate, human-confirmed action in the **Flows** list. Use
+`canDelete` on the **flow**, not a run (absent means unavailable). Confirm the
+flow name and explain that its definition, tasks, jobs, notifications and pending
+triggers are removed together, but conversation history is kept. The daemon
+rechecks the launch workspace and all revisions' jobs before committing. An
+unknown or already removed flow, or any `queued`, `running` or `waiting` job
+causes `request.failed` without cancelling work or publishing a change. Pending
+results from finished jobs are discarded with their timers, not dispatched.
+Success returns `flow.state` with the removed ID and a fresh snapshot; the flow
+is no longer in `list_flows` and cannot be submitted to, edited or triggered.
+Run journals remain excluded from ordinary conversation lists after restart.
+One-off Discussion flows are not part of this store.
 
 Other replies are `flow.state` with the request ID, `flowId`, `flowRevision` and
 `state: {flows, tasks, runs, queues, batches}` (`batches` absent on older daemons). For large replies, `flow.chunk` frames
@@ -1086,8 +1100,10 @@ frozen provider authorization and exact nonempty ordered `runIds`
 again. Subsets, changed or consumed queues and legacy policies are refused.
 It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
-does not publish consumption or enqueue a job. Schema 1 through 4 `flows.json`
-stores are read and written as schema 5 on the next commit. Schema 5 preserves
+does not publish consumption or enqueue a job. Schema 1 through 5 `flows.json`
+stores are written as schema 5 until a removed flow leaves bound session IDs.
+Schema 6 keeps those IDs in `retiredSessions` so older writers cannot silently
+discard their ownership. Schema 5 preserves
 Switch decisions and original source context; older daemons reject this format
 instead of discarding conditions. Schema 4 protects human validation jobs from
 daemons that do not understand the waiting state.

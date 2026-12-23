@@ -46,6 +46,7 @@ public:
         const std::vector<std::string>& runIds, const std::function<void(const std::string&)>& requireAuth = {});
     void read(const std::string& workspace, const std::string& runId);
     void deleteRun(const std::string& workspace, const std::string& runId);
+    void deleteFlow(const std::string& workspace, const std::string& flowId);
 
     // Persist the session binding before starting any tools. Only queued runs are dispatchable.
     std::vector<FlowLaunch> ready(const std::string& workspace) const;

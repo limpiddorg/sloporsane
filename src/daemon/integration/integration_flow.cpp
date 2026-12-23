@@ -118,6 +118,10 @@ nlohmann::json Integration::handleFlow(const IntegrationRequest& request) {
         dispatchFlows(workspace);
     } else if (request.type == "flow.delete") {
         store.deleteRun(workspace, request.flowRunId);
+    } else if (request.type == "flow.remove") {
+        if (flowId.empty()) throw std::invalid_argument("Missing flow ID");
+        registry.requireWorkspaceAvailable(workspace);
+        store.deleteFlow(workspace, flowId);
     } else if (request.type == "flow.submit") {
         submitFlowTask(workspace, {flowId, {}, request.text}, providerConnection.selection());
     } else if (request.type == "flow.trigger") {
