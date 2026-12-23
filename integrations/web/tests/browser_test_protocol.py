@@ -1139,8 +1139,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await drawer.click()
         # Opening a drawer at the bottom edge can leave its row offscreen, where motion pauses.
         row = self.page.locator('.subsession')
-        await row.scroll_into_view_if_needed()
-        await expect(row.locator('.loading-buoy')).to_be_in_viewport()
+        buoy = row.locator('.loading-buoy')
+        await expect(buoy).to_be_visible()
+        await self.page.wait_for_function('() => !document.getAnimations().some(a => a.effect.getTiming().iterations !== Infinity)')
+        await buoy.scroll_into_view_if_needed()
+        await expect(buoy).to_be_in_viewport()
         await self.check_buoy(row)
         for width in (390, 1280):
             await self.page.set_viewport_size({'width': width, 'height': 844})
@@ -1766,8 +1769,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r['id'] for r in self.requests if r['type'] == 'message.image'], ['user-pixels'])
 
     async def annotation_line(self, fraction, *, touch=False):
-        canvas = self.page.get_by_role('dialog', name='Annotate').locator('canvas')
+        editor = self.page.get_by_role('dialog', name='Annotate')
+        canvas = editor.locator('canvas')
         await expect(canvas).to_be_visible()
+        # A visible canvas can still move as the dialog translates and scales in.
+        await expect(editor).to_have_css('transform', 'none')
         await canvas.hover()
         box = await canvas.bounding_box()
         y = box['y'] + fraction * box['height']

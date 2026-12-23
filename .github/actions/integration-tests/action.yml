@@ -29,7 +29,7 @@ runs:
         if [[ -z "$SHARD" || "$SHARD" == 1/* ]]; then
           build-ai/tui-venv/bin/python -B scripts/test_installer.py build-ai/installer-tests
         fi
-    # Docker tests use the frontend inside the image, never the host's web-dist.
+    # Docker tests use the frontend built into the image.
     - uses: actions/setup-node@v4
       if: inputs.suite != 'tui' && inputs.suite != 'docker'
       with:
@@ -127,6 +127,15 @@ runs:
       if: inputs.suite == 'all-web' && runner.os == 'Linux'
       shell: bash
       run: docker build -f integrations/web/Dockerfile -t sos-web:test .
+    - name: Read the syntax worker filename from the tested image for browser parity
+      if: inputs.suite == 'docker'
+      shell: bash
+      run: |
+        container=$(docker create sos-web:test)
+        trap 'docker rm "$container" >/dev/null' EXIT
+        mkdir -p build-ai/web-dist/assets
+        docker cp "$container:/app/assets/assets/." build-ai/web-dist/assets/
+        test -f build-ai/web-dist/assets/syntax.worker-*.js
     - name: Test the actual Docker application
       if: inputs.suite == 'docker' || (inputs.suite == 'all-web' && runner.os == 'Linux')
       shell: bash

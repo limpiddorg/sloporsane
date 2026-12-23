@@ -82,10 +82,24 @@ class MobileDaemonTest {
                     controller.editDraft("Only for the deleted conversation")
                     val peer = openWire(http, url, token)
                     try {
-                        assertEquals("daemon.ready", peer.receive().kind)
-                        controller.disconnect().join()
-                        peer.send(obj("type" to "session.delete", "sessionId" to deleted, "requestId" to "delete", "stopRunning" to true))
-                        assertEquals("session.deleted", withTimeout(5_000) { peer.receive().kind })
+                        withTimeout(5_000) {
+                            assertEquals("daemon.ready", peer.receive().kind)
+                            peer.send(obj("type" to "session.list", "requestId" to "watch", "watch" to true))
+                            val listed = peer.receive()
+                            assertEquals("session.listed", listed.kind)
+                            assertTrue(deleted in listed.obj("activity"))
+                            controller.disconnect().join()
+                            // Local socket closure doesn't acknowledge detachment on the daemon.
+                            do {
+                                val update = peer.receive()
+                                assertEquals("sessions.changed", update.kind)
+                            } while (deleted in update.obj("activity"))
+                            peer.send(obj("type" to "session.delete", "sessionId" to deleted, "requestId" to "delete", "stopRunning" to true))
+                            var reply = peer.receive()
+                            while (reply.kind == "sessions.changed") reply = peer.receive()
+                            assertEquals("session.deleted", reply.kind, reply.str("error"))
+                            assertEquals(deleted, reply.str("sessionId"))
+                        }
                     } finally { peer.close(true) }
                     controller.retry()
                     val fresh = await("New chat after remote deletion") { it.connected && it.canCompose }
