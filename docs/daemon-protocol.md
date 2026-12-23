@@ -787,7 +787,7 @@ can link to one receiver and one output can feed several receivers. Human
 validation requires an ordinary agent's final result, not a routing decision.
 
 Each activation creates one job. A single read-only turn evaluates **all**
-conditions together, with the original task and untrusted parent results. It
+conditions together, with the original task and untrusted upstream results. It
 can inspect files and tracked Git changes, not edit, start a desktop, delegate,
 execute arbitrary commands or accept follow-ups. A source workspace is context,
 not an access grant. The tool-free reply must contain exactly one entry per
@@ -922,6 +922,22 @@ using `session.attach` as usual. Run sessions, including completed runs, are
 omitted from `session.listed` and `sessions.changed` catalogs across workspaces.
 Independent forks remain ordinary conversations in those catalogs.
 `anchor` is the recorded user message ID, also preserved in independent forks.
+
+For agent and Switch runs with inputs, `previousContext` lists the run IDs of
+all consumed ancestors in completion order, including Switch summaries and human
+decisions. A shared ancestor occurs once; separate executions of the same node
+are distinct. Never infer this list from task membership or the current graph.
+Resolve each ID from `state.contextOutputs[id]` if present, otherwise from
+`state.runs`. The optional map contains only contributions unavailable verbatim
+in `runs` (removed jobs or legacy validations with copied output). Entries use
+`agentName`, `status`, `output` and optional `humanValidation` or `switchNode`.
+These are historical results, not additional jobs or trigger links.
+
+Show nonempty lists in a collapsed **Previous context** above **SOS · New work**,
+with node names, outcomes and Markdown outputs. Keep the request and current
+result visible and do not repeat direct inputs. When `previousContext` is absent,
+retain inline inputs for older daemons. Validation jobs use `validationContext`
+as described above.
 
 Each flow's `version` starts at 1 and increases by one when `flow.save` changes
 its definition. Identical saves and notification-only edits do not
@@ -1178,8 +1194,9 @@ listing or re-enabling notifications never replays old results. Flow turns do
 not also subscribe through ordinary chat steering or `message.watch`.
 
 For ordinary agents, the system context contains the role and result contract. The initial user
-message contains the human task. Only the model input includes each actual
-parent's verdict and untrusted output; AI Check uses the human task alone.
+message contains the human task. Only the model input includes the ordered
+upstream verdicts and untrusted outputs, with source tasks and workspaces where
+they differ. AI Check uses the human task alone.
 The last model reply must be a JSON object with boolean `success` and nonblank
 string `output`. The first valid tool-free verdict ends the flow turn, stopping
 outstanding subsessions and local background commands before routing the result.

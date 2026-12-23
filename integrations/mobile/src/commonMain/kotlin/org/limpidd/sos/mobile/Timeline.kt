@@ -322,6 +322,9 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
         record.str("role") == "user" -> {
             val metadata = record.obj("metadata")
             val work = flow?.takeIf { it.source.validationContext == null && it.source.anchor.isNotBlank() && it.source.anchor == row.key }
+            if (work != null && work.previousContext.isNotEmpty()) key(work.source.id, work.attached) {
+                PreviousContext(work.previousContext, markdown)
+            }
             Column(Modifier.fillMaxWidth().background(Slate, CompactShape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     MessageAuthor(if (child) "Parent" else if (work != null) "SOS · New work" else "You", row.mode)

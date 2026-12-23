@@ -23,6 +23,7 @@ internal data class FlowRunDiscussion(
     val request: String?,
     val inputs: List<FlowRun>,
     val workInputs: List<FlowRun>,
+    val previousContext: List<FlowContextOutput>,
     val outputs: List<FlowRun>,
     val results: Map<String, FlowResult>,
 ) {
@@ -67,13 +68,18 @@ internal fun MobileState.runDiscussion(rows: List<TimelineRow>): FlowRunDiscussi
     val byId = runs.associateBy { it.id }
     val request = flowState.tasks.find { it.id == source.taskId }?.request
     val inputs = source.parents.mapNotNull(byId::get)
-    // Only legacy validations copied the work message and its inputs into their journal.
+    // The daemon supplies completion order and frozen contributions for removed or legacy jobs.
+    val previous = source.previousContext.takeUnless { source.humanValidation }?.mapNotNull { id ->
+        flowState.contextOutputs[id] ?: byId[id]?.let {
+            FlowContextOutput(it.agentName, it.output, it.status, it.humanValidation, it.switchNode)
+        }
+    }
     val workInputs = when {
-        source.validationContext != null -> emptyList()
+        source.validationContext != null || previous != null -> emptyList()
         source.legacyValidation -> inputs.singleOrNull()?.parents.orEmpty().mapNotNull(byId::get)
         else -> inputs
     }
-    return FlowRunDiscussion(source, attached != null, request, inputs, workInputs,
+    return FlowRunDiscussion(source, attached != null, request, inputs, workInputs, previous.orEmpty(),
         if (attached != null) runs.filter { source.id in it.parents } else emptyList(),
         if (source.switchNode || source.validationContext != null) emptyMap() else source.results(messages, attached != null))
 }
@@ -160,16 +166,23 @@ internal fun ValidationSummary(discussion: FlowRunDiscussion) {
 }
 
 @Composable
+internal fun PreviousContext(previous: List<FlowContextOutput>, markdown: MarkdownCache?, task: String? = null) {
+    Folding("Previous context") {
+        if (task != null) {
+            Text("Original task", style = MaterialTheme.typography.titleMedium)
+            SelectionContainer { Text(task, style = MaterialTheme.typography.bodyLarge) }
+        }
+        for (entry in previous) {
+            FlowVerdict(entry.statusLabel, entry.agentName)
+            Markdown(entry.output, markdown)
+        }
+    }
+}
+
+@Composable
 internal fun ValidationHistory(context: ValidationContext, markdown: MarkdownCache) {
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Folding("Previous context") {
-            Text("Original task", style = MaterialTheme.typography.titleMedium)
-            SelectionContainer { Text(context.task, style = MaterialTheme.typography.bodyLarge) }
-            for (entry in context.previous) {
-                FlowVerdict(entry.statusLabel, entry.agentName)
-                Markdown(entry.output, markdown)
-            }
-        }
+        PreviousContext(context.previous, markdown, context.task)
         Text("Model Output", style = MaterialTheme.typography.titleMedium)
         FlowVerdict(context.latest.statusLabel, context.latest.agentName)
         Markdown(context.latest.output, markdown)

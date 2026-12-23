@@ -467,6 +467,8 @@ class MobileDaemonTest {
         assertFalse(controller.state.value.canCompose)
         assertTrue(discussion().attached)
         assertEquals(result.parents, discussion().inputs.map { it.id })
+        assertEquals(listOf("Review passed.", "One test failed."), discussion().previousContext.map { it.output })
+        assertTrue(discussion().workInputs.isEmpty())
         assertEquals(FlowResult("failure", result.output), discussion().results.values.single())
         assertTrue(discussion().source.unread)
         controller.discussionVisible(true)
@@ -522,7 +524,7 @@ class MobileDaemonTest {
         assertTrue(arrival.unread)
         controller.attach(arrival.sessionId)
         snapshot { it.runs.none { run -> run.unread } }
-        assertEquals(ValidationContext("Restore unsent drafts", emptyList(), ValidationOutput("Implement", "Restored drafts.", "success")),
+        assertEquals(ValidationContext("Restore unsent drafts", emptyList(), FlowContextOutput("Implement", "Restored drafts.", "success")),
             discussion().source.validationContext)
         assertTrue(project(controller.state.value.records).isEmpty())
         for ((prompt, answer) in listOf("Why did sending fail?" to "Network timeout.",
@@ -555,5 +557,9 @@ class MobileDaemonTest {
         assertEquals(listOf("Why did sending fail?", "Keep the draft until success."),
             controller.state.value.records.filter { it.str("role") == "user" }.map { it.text() })
         assertEquals(listOf(arrival.id), approved.runs.single { it.agentId == ship.id }.parents)
+        controller.attach(approved.runs.single { it.agentId == ship.id }.sessionId)
+        assertEquals(listOf("Implement", "Human validation"), discussion().previousContext.map { it.agentName })
+        assertEquals("Approved", discussion().previousContext.last().statusLabel)
+        assertEquals(listOf(arrival.id), discussion().inputs.map { it.id })
     }
 }

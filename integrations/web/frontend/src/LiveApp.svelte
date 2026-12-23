@@ -47,8 +47,8 @@
   import RunHeader from './lib/flows/RunHeader.svelte';
   import FlowSignals from './lib/flows/FlowSignals.svelte';
   import ValidationBar from './lib/flows/ValidationBar.svelte';
-  import ValidationContext from './lib/flows/ValidationContext.svelte';
-  import { isUnreadResult, type Flow, type FlowRun } from './lib/flows/types';
+  import FlowContext from './lib/flows/FlowContext.svelte';
+  import { isUnreadResult, type Flow, type FlowContextOutput, type FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
   import Disclosure from './lib/ui/Disclosure.svelte';
@@ -213,9 +213,13 @@
     return job?.parents.map(id => runsById.get(id)).filter(item => item !== undefined) ?? [];
   }
   const inputs = $derived(parentsOf(historyRun));
+  // The daemon orders the consumed outputs, including jobs no longer in the trigger graph.
+  const previousContext = $derived(historyRun?.humanValidation ? [] : historyRun?.previousContext
+    ?.map(id => live.flows.contextOutputs?.[id] ?? runsById.get(id))
+    .filter((item): item is FlowContextOutput => item?.status === 'success' || item?.status === 'failure') ?? []);
   // Only legacy validations contain a copy of the source's work message.
   const copiedWork = $derived(historyRun?.humanValidation && !historyRun.validationContext);
-  const workInputs = $derived(copiedWork ? parentsOf(inputs[0]) : inputs);
+  const workInputs = $derived(copiedWork ? parentsOf(inputs[0]) : historyRun?.previousContext ? [] : inputs);
   const workSources = $derived((copiedWork ? inputs[0] : historyRun)?.conditionSources);
   const outputs = $derived(run ? live.flows.runs.filter(item => item.parents.includes(run!.id)) : []);
   const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId));
@@ -1646,8 +1650,8 @@
                  Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.
                </div>
              {/if}
-             {#if run?.validationContext && !page.hasOlder}
-               {#key run.id}<ValidationContext context={run.validationContext} />{/key}
+             {#if !page.hasOlder && (run?.validationContext || previousContext.length)}
+               {#key live.session?.id}<FlowContext validation={run?.validationContext} previous={previousContext} />{/key}
              {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
