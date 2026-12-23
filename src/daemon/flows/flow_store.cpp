@@ -563,6 +563,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ConditionResult, id, name, satisfied, reason)
 struct Run {
     std::string id;
     std::size_t task;
+    std::size_t version; // Definition at enqueue, independent of the originating task.
     std::string agentId, agentName;
     std::vector<std::size_t> parents;
     Status status = Status::QUEUED;
@@ -580,19 +581,13 @@ struct Run {
     bool activated(const std::string& id) const {
         return std::ranges::any_of(results, [&](const auto& result) { return result.id == id && result.satisfied; });
     }
-    auto routedTo(const Agent& receiver) const {
-        return results | std::views::filter([this, &receiver](const ConditionResult& result) {
-            return result.satisfied && std::ranges::contains(receiver.rules, Port{agentId, result.id}, &Rule::port);
-        });
-    }
     Status verdict() const { return status == Status::DELETED ? archivedStatus : status; }
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Run, id, task, agentId, agentName, parents, status, sessionId,
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Run, id, task, version, agentId, agentName, parents, status, sessionId,
     anchor, output, unread, manual, results, resultWorkspace, switchContext, completion, legacyValidation, archivedStatus)
 
 struct BatchKey {
     std::string receiver;
-    std::size_t version;
     std::string provider;
     std::map<std::string, std::size_t> decisions;
     std::set<Port> skipped;
@@ -603,7 +598,9 @@ struct Pending {
     std::string receiver;
     std::size_t run;
     std::int64_t arrivedMs = 0;
-    BatchKey key; // Reconstructed from frozen lineage, never supplied by a client.
+    // Derived from the current graph and frozen lineage, never supplied by a client.
+    std::set<Port> ports;
+    BatchKey key;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Pending, receiver, run, arrivedMs)
 
@@ -641,11 +638,10 @@ struct Batch {
             skipped = key.skipped;
         }
         parents.push_back(item.run);
-        if (!run.results.empty()) {
-            for (const auto& result : run.results)
-                if (result.satisfied) ++counts[{run.agentId, result.id}].successes;
-        } else if (run.status == Status::SUCCESS) ++counts[{run.agentId, {}}].successes;
-        else if (run.status == Status::FAILURE) ++counts[{run.agentId, {}}].failures;
+        for (const auto& port : item.ports) {
+            if (run.status == Status::SUCCESS) ++counts[port].successes;
+            else if (run.status == Status::FAILURE) ++counts[port].failures;
+        }
     }
 
     // The monitor annotates a copy of the exact tree used for dispatch. A
@@ -747,10 +743,12 @@ struct Record {
         for (auto parent : run.parents)
             for (const auto& [id, decision] : runs.at(parent).decisions)
                 run.decisions[id] = std::max(run.decisions[id], decision);
-        if (revision(run).find(run.agentId)->isSwitch()) run.decisions[run.agentId] = index;
+        const auto* agent = revision(run).find(run.agentId);
+        if (!agent) throw std::runtime_error("Missing agent in flow revision");
+        if (agent->isSwitch()) run.decisions[run.agentId] = index;
     }
 
-    const Flow& revision(const Run& run) const { return revisions.at(tasks.at(run.task).version - 1); }
+    const Flow& revision(const Run& run) const { return revisions.at(run.version - 1); }
     bool validation(const Run& run) const { return revision(run).find(run.agentId)->humanValidation; }
     bool notifies(const Run& run) const {
         const auto* agent = revisions.back().find(run.agentId);
@@ -762,6 +760,13 @@ struct Record {
         run.status = status;
         run.output = output;
         run.unread = !validation(run) && notifies(run);
+    }
+    std::set<Port> routes(const Run& run, const Agent& receiver, std::size_t version) const;
+    auto routedTo(const Run& parent, const Run& child) const {
+        auto ports = routes(parent, *revision(child).find(child.agentId), child.version);
+        return parent.results | std::views::filter([&parent, ports = std::move(ports)](const ConditionResult& result) {
+            return ports.contains({parent.agentId, result.id});
+        });
     }
     BatchKey joinKey(const Pending& item) const;
     void indexPending(Pending& item);
@@ -780,14 +785,31 @@ struct Record {
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Record, workspace, revisions, tasks, runs, pending)
 
+// Only keep links that carried this result continuously. A Switch can have several
+// true outputs, but adding (or reconnecting) one must not backfill that port.
+std::set<Port> Record::routes(const Run& run, const Agent& receiver, std::size_t version) const {
+    std::set<Port> ports;
+    for (const auto& rule : receiver.rules)
+        if (matches(rule, run)) ports.insert(rule.port());
+    for (auto v = run.version; v < version && !ports.empty(); ++v) {
+        const auto* previous = revisions.at(v - 1).find(receiver.id);
+        if (!previous) return {};
+        std::erase_if(ports, [&](const Port& port) {
+            const auto link = std::ranges::find(previous->rules, port, &Rule::port);
+            return link == previous->rules.end() || !matches(*link, run);
+        });
+    }
+    return ports;
+}
+
 // Trace each join input back to this activation's outputs. Stop at the join
 // itself: a feedback path cannot make an unselected sibling reachable.
 BatchKey Record::joinKey(const Pending& item) const {
     const auto& run = runs.at(item.run);
     const auto& task = tasks.at(run.task);
-    BatchKey key{item.receiver, task.version, task.selection.provider};
+    BatchKey key{item.receiver, task.selection.provider};
     if (run.decisions.empty()) return key;
-    const auto& flow = revision(run);
+    const auto& flow = revisions.back();
     const auto& receiver = *flow.find(item.receiver);
     // Independent counters (including OR alternatives) accumulate across tasks.
     if (receiver.triggerCount() < 2 || (receiver.trigger ? !receiver.trigger->joinsResults() : receiver.policy == Policy::ANY))
@@ -828,7 +850,7 @@ BatchKey Record::joinKey(const Pending& item) const {
 
 void Record::indexPending(Pending& item) {
     auto key = joinKey(item);
-    if (key.decisions.empty() && !std::ranges::any_of(revision(runs.at(item.run)).agents(), &Agent::isSwitch)) {
+    if (key.decisions.empty() && !std::ranges::any_of(revisions.back().agents(), &Agent::isSwitch)) {
         item.key = std::move(key);
         return;
     }
@@ -856,7 +878,7 @@ std::map<BatchKey, Batch> Record::batches() const {
     std::map<BatchKey, Batch> result;
     for (const auto& item : pending) {
         const auto& run = runs.at(item.run);
-        const auto& agent = *revision(run).find(item.receiver);
+        const auto& agent = *revisions.back().find(item.receiver);
         if (agent.trigger) result[item.key].add(item, run, item.key);
     }
     return result;
@@ -868,7 +890,7 @@ std::vector<std::size_t> Record::takeBatch(const Agent& agent, const BatchKey& k
     Batch batch;
     for (const auto& item : pending)
         if (belongs(item)) batch.add(item, runs.at(item.run), key);
-    const bool ready = batch.evaluate(*agent.trigger, revisions.at(key.version - 1), now).satisfied;
+    const bool ready = batch.evaluate(*agent.trigger, revisions.back(), now).satisfied;
     if (confirmed) {
         // A confirmation is a snapshot, never a client-selected subset of parents.
         if (ready || batch.parents.empty() || !std::ranges::equal(batch.parents, *confirmed, {},
@@ -894,9 +916,8 @@ std::vector<std::size_t> Record::takeLegacyBatch(const Agent& agent, const Batch
     std::set<std::size_t> selected;
     for (const auto& item : pending) {
         if (item.key != key) continue;
-        const auto& parent = runs.at(item.run);
         for (const auto& rule : agent.rules) {
-            if (!matches(rule, parent) || (!rule.required && !optional)) continue;
+            if (!item.ports.contains(rule.port()) || (!rule.required && !optional)) continue;
             auto& group = groups[rule.port()];
             if (group.size() == rule.count.value) continue;
             group.push_back(item.run);
@@ -997,7 +1018,7 @@ std::string Record::parentContext(const Run& run) const {
         const auto& parent = runs.at(index);
         if (!parent.results.empty()) {
             context += parent.switchContext + "\n\nTriggering Switch: " + parent.agentName;
-            for (const auto& result : parent.routedTo(*revision(run).find(run.agentId)))
+            for (const auto& result : routedTo(parent, run))
                 context += "\nVia condition: " + result.name;
         } else if (validation(parent)) {
             context += "\n\nHuman validation: " + parent.agentName;
@@ -1024,7 +1045,8 @@ FlowLaunch Record::launch(const Run& run, bool oneOff) const {
     }
     if (agent.humanValidation) {
         const auto& parent = runs.at(run.parents.at(0));
-        const auto settings = task.settings(flow, *flow.find(parent.agentId));
+        const auto& source = revision(parent);
+        const auto settings = task.settings(source, *source.find(parent.agentId));
         return {run.id, flow.id, task.id, agent.id, agent.name, workspace, {}, task.request, validationContext(run).dump(), settings.mode,
             settings.selection, run.runNumber, settings.selectionSource, parent.sessionId};
     }
@@ -1097,12 +1119,12 @@ void Record::appendTo(json& result, std::int64_t now) const {
             if (parent.status == Status::DELETED) continue;
             parents.push_back(parent.id);
             if (!parent.results.empty()) {
-                for (const auto& source : parent.routedTo(*revision(run).find(run.agentId)))
+                for (const auto& source : routedTo(parent, run))
                     sources.push_back({{"runId", parent.id}, {"conditionId", source.id}, {"name", source.name}});
             }
         }
         result["runs"].push_back({{"id", run.id}, {"runNumber", run.runNumber}, {"flowId", flow.id},
-            {"flowVersion", task.version}, {"taskId", task.id}, {"agentId", run.agentId},
+            {"flowVersion", run.version}, {"taskId", task.id}, {"agentId", run.agentId},
             {"agentName", run.agentName}, {"sessionId", run.sessionId}, {"anchor", run.anchor}, {"parents", parents}, {"status", run.status},
             {"output", run.output}, {"unread", run.unread && notifies(run)}, {"canResume", actions[i].canResume},
             {"canDelete", actions[i].canDelete}, {"manual", run.manual}});
@@ -1125,14 +1147,13 @@ void Record::appendTo(json& result, std::int64_t now) const {
         waiting.insert(run.task);
     }
     for (const auto& [key, batch] : batches()) {
-        const auto& frozen = revisions.at(key.version - 1);
-        const auto& agent = *frozen.find(key.receiver);
+        const auto& agent = *flow.find(key.receiver);
         std::vector<std::string> ids;
         for (auto index : batch.parents) ids.push_back(runs.at(index).id);
         json progress = *agent.trigger;
-        const auto evaluation = batch.evaluate(*agent.trigger, frozen, now, &progress);
+        const auto evaluation = batch.evaluate(*agent.trigger, flow, now, &progress);
         result["batches"].push_back({{"flowId", flow.id}, {"agentId", agent.id}, {"agentName", agent.name},
-            {"version", key.version}, {"provider", key.provider}, {"taskId", ""}, {"runIds", ids},
+            {"version", revisions.size()}, {"provider", key.provider}, {"taskId", ""}, {"runIds", ids},
             {"trigger", std::move(progress)}, {"hint", evaluation.satisfied ? "Ready." : "Need " + evaluation.missing + "."},
             {"canTrigger", !evaluation.satisfied}});
     }
@@ -1185,7 +1206,7 @@ struct FlowStore::State {
         return {record, run};
     }
     void enqueue(Record& record, std::size_t task, const Agent& agent, std::vector<std::size_t> parents = {}) {
-        record.runs.push_back({id("run-"), task, agent.id, agent.name, std::move(parents)});
+        record.runs.push_back({id("run-"), task, record.revisions.size(), agent.id, agent.name, std::move(parents)});
         auto& run = record.runs.back();
         record.indexRun(run, record.runs.size() - 1);
         // Freeze the original work before its author can be deleted from the graph.
@@ -1194,9 +1215,9 @@ struct FlowStore::State {
     bool drainTimers(Record& record, std::int64_t now) {
         std::set<BatchKey> consumed;
         for (auto& [key, batch] : record.batches()) {
-            const auto& frozen = record.revisions.at(key.version - 1);
-            const auto& agent = *frozen.find(key.receiver);
-            if (!agent.trigger->hasTimers() || !batch.evaluate(*agent.trigger, frozen, now).satisfied) continue;
+            const auto& flow = record.revisions.back();
+            const auto& agent = *flow.find(key.receiver);
+            if (!agent.trigger->hasTimers() || !batch.evaluate(*agent.trigger, flow, now).satisfied) continue;
             const auto task = record.runs.at(batch.parents.back()).task;
             enqueue(record, task, agent, std::move(batch.parents));
             consumed.insert(key);
@@ -1212,17 +1233,21 @@ struct FlowStore::State {
         enqueue(record, task, agent, std::move(parents));
         return true;
     }
-    bool restorePending(Record& record, std::int64_t now) {
-        // Previously task-local queues may already satisfy a trigger together. Never
-        // reconstruct pending results from runs: other receivers may have consumed them.
+    bool reconcilePending(Record& record, std::int64_t now, bool restarting = false) {
+        // Reindex only unconsumed deliveries, preserving arrival order and timer origins.
+        for (auto& item : record.pending) {
+            const auto* agent = record.revisions.back().find(item.receiver);
+            if (!agent) item.ports.clear();
+            else item.ports = record.routes(record.runs.at(item.run), *agent, record.revisions.size());
+        }
+        const auto removed = std::erase_if(record.pending, [](const Pending& item) { return item.ports.empty(); });
         std::set<BatchKey> keys;
         for (auto& item : record.pending) record.indexPending(item);
         for (const auto& item : record.pending) keys.insert(item.key);
-        bool changed = false;
+        bool changed = removed != 0;
         for (const auto& key : keys) {
-            const auto* agent = record.revisions.at(key.version - 1).find(key.receiver);
-            if (!agent) throw std::runtime_error("Missing pending result receiver");
-            if (agent->trigger && agent->trigger->hasTimers()) continue; // Scheduled by nextDeadline().
+            const auto* agent = record.revisions.back().find(key.receiver);
+            if (restarting && agent->trigger && agent->trigger->hasTimers()) continue; // Scheduled by nextDeadline().
             while (consume(record, *agent, key, now)) {
                 changed = true;
                 if (agent->trigger) break; // Legacy policies alone can leave complete groups behind.
@@ -1233,10 +1258,10 @@ struct FlowStore::State {
     void route(Record& record, std::size_t index, std::int64_t now) {
         auto& run = record.runs.at(index);
         run.completion = ++record.lastCompletion;
-        const auto& flow = record.revision(run);
-        for (const auto& agent : flow.agents()) {
-            if (!std::ranges::any_of(agent.rules, [&](const Rule& rule) { return matches(rule, run); })) continue;
-            record.pending.push_back({agent.id, index, now});
+        for (const auto& agent : record.revisions.back().agents()) {
+            auto ports = record.routes(run, agent, record.revisions.size());
+            if (ports.empty()) continue;
+            record.pending.push_back({agent.id, index, now, std::move(ports)});
             record.indexPending(record.pending.back());
             const auto key = record.pending.back().key;
             consume(record, agent, key, now);
@@ -1263,7 +1288,7 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
         // Earlier revisions cannot contain timers. Do not invent a fresh arrival on restart.
         for (auto& record : data.at("records"))
             for (auto& item : record.at("pending")) item["arrivedMs"] = 0;
-    } else if (schema < 3 || schema > 6) throw std::runtime_error("Unsupported flow store format");
+    } else if (schema < 3 || schema > 7) throw std::runtime_error("Unsupported flow store format");
     if (schema < 5) {
         for (auto& record : data.at("records"))
             for (auto& run : record.at("runs"))
@@ -1276,6 +1301,11 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
             for (auto& run : record.at("runs"))
                 run.update({{"completion", ++order}, {"legacyValidation", false}, {"archivedStatus", nullptr}});
         }
+    }
+    if (schema < 7) {
+        for (auto& record : data.at("records"))
+            for (auto& run : record.at("runs"))
+                run["version"] = record.at("tasks").at(run.at("task").get<std::size_t>()).at("version");
     }
     data.at("sequence").get_to(state->sequence);
     data.at("records").get_to(state->records);
@@ -1295,7 +1325,7 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
             else record.complete(run, Status::ERROR, "Execution interrupted by daemon shutdown.");
             changed = true;
         }
-        changed |= state->restorePending(record, timestamp);
+        changed |= state->reconcilePending(record, timestamp, true);
     }
     if (changed) commit(State(*state));
 }
@@ -1304,7 +1334,7 @@ FlowStore::~FlowStore() = default;
 // A completion, all its queue consumptions and all child runs publish together.
 // A failed write leaves the previous in-memory and on-disk states usable.
 void FlowStore::commit(State&& next) {
-    if (!path.empty()) writePrivateJson(path, {{"schema", 6}, {"sequence", next.sequence}, {"records", next.records}});
+    if (!path.empty()) writePrivateJson(path, {{"schema", 7}, {"sequence", next.sequence}, {"records", next.records}});
     *state = std::move(next);
 }
 
@@ -1350,7 +1380,7 @@ std::string FlowStore::save(const std::string& workspace, const json& data) {
         auto& current = record.revisions.back();
         if (std::ranges::any_of(current.agents(), &Agent::isSwitch) && !data.value("switchSupport", false))
             throw std::invalid_argument("Use a Switch-aware editor to change this flow");
-        // Live notification edits must not split compatible pending batches across revisions.
+        // Notification preferences are live, not a new execution definition.
         for (auto& stage : current.stages) for (auto& agent : stage) {
             const auto* edited = flow.find(agent.id);
             if (!edited) continue;
@@ -1365,7 +1395,10 @@ std::string FlowStore::save(const std::string& workspace, const json& data) {
             agent.notifySuccess = edited->notifySuccess;
             agent.notifyFailure = edited->notifyFailure;
         }
-        if (flow != current) record.revisions.push_back(flow);
+        if (flow != current) {
+            record.revisions.push_back(flow);
+            next.reconcilePending(record, now());
+        }
     }
     commit(std::move(next));
     return flow.id;
@@ -1397,10 +1430,10 @@ std::optional<std::int64_t> FlowStore::nextDeadline() const {
     std::optional<std::int64_t> earliest;
     for (const auto& record : state->records) {
         for (const auto& [key, batch] : record.batches()) {
-            const auto& frozen = record.revisions.at(key.version - 1);
-            const auto& trigger = *frozen.find(key.receiver)->trigger;
+            const auto& flow = record.revisions.back();
+            const auto& trigger = *flow.find(key.receiver)->trigger;
             if (!trigger.hasTimers()) continue;
-            const auto result = batch.evaluate(trigger, frozen, timestamp);
+            const auto result = batch.evaluate(trigger, flow, timestamp);
             if (result.satisfied) return timestamp; // Already due, including on restart.
             if (result.nextDeadline && (!earliest || result.nextDeadline < earliest)) earliest = result.nextDeadline;
         }
@@ -1416,10 +1449,12 @@ void FlowStore::expireTimers() {
     if (changed) commit(std::move(next));
 }
 
-std::vector<FlowLaunch> FlowStore::readyTriggeredJobs() const {
+std::vector<FlowLaunch> FlowStore::readyTriggeredJobs(const std::string& workspace, const std::string& flowId) const {
     // A restart can fall between durable batch consumption and session binding.
     std::vector<FlowLaunch> jobs;
     for (const auto& record : state->records) {
+        if (!workspace.empty() && record.workspace != workspace) continue;
+        if (!flowId.empty() && record.revisions.back().id != flowId) continue;
         for (const auto& run : record.runs) {
             if (run.status != Status::QUEUED || run.parents.empty()) continue;
             jobs.push_back(record.launch(run));
@@ -1433,10 +1468,10 @@ void FlowStore::trigger(const std::string& workspace, const std::string& flowId,
     auto next = *state;
     auto& record = next.flow(workspace, flowId);
     if (runIds.empty()) throw std::invalid_argument("No pending results to trigger");
-    // The last arrival provides the frozen task and definition, as in route().
+    // Only the task context comes from the last arrival, never the definition.
     const auto last = std::ranges::find(record.runs, runIds.back(), &Run::id);
     if (last == record.runs.end()) throw std::invalid_argument("Unknown flow job");
-    const auto& flow = record.revision(*last);
+    const auto& flow = record.revisions.back();
     const auto* agent = flow.find(agentId);
     if (!agent || !agent->trigger) throw std::invalid_argument("Unknown flow trigger");
     const auto task = last->task;
@@ -1523,7 +1558,7 @@ FlowStore::ResumeSettings FlowStore::resumeSettings(const std::string& workspace
         const std::string& sessionId, FollowUp kind) const {
     auto [record, run] = state->resumable(workspace, runId, sessionId, kind);
     const auto& source = kind == FollowUp::VALIDATION_CHAT ? record.runs.at(run.parents.at(0)) : run;
-    const auto& flow = record.revision(run);
+    const auto& flow = record.revision(source);
     return record.tasks.at(run.task).settings(flow, *flow.find(source.agentId));
 }
 

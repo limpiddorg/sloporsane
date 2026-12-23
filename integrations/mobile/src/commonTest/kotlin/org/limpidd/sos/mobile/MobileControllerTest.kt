@@ -460,7 +460,12 @@ class MobileControllerTest {
                 "color" to "cyan", "received" to 2, "satisfied" to true), group.children[1].payload()))
         val batch = obj("flowId" to "f", "agentId" to "b", "agentName" to "Ship", "provider" to "openai", "version" to 3,
             "taskId" to "", "runIds" to listOf("r2", "r1"), "trigger" to progress, "hint" to "Need Review.", "canTrigger" to true)
-        val snapshot = Record(flowSnapshot + obj("batches" to listOf(batch)))
+        val sources = listOf(1, 2).map { number ->
+            obj("id" to "r$number", "flowId" to "f", "taskId" to "$number", "agentId" to "a", "agentName" to "Build",
+                "status" to "success", "flowVersion" to number, "runNumber" to number)
+        }
+        val queue = obj("flowId" to "f", "agentId" to "b", "sourceId" to "a", "runIds" to listOf("r2", "r1"))
+        val snapshot = Record(flowSnapshot + obj("batches" to listOf(batch), "runs" to sources, "queues" to listOf(queue)))
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")
             wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot, "flowRevision" to 1)
@@ -484,8 +489,12 @@ class MobileControllerTest {
             assertEquals(obj("agentId" to "a", "event" to "success", "count" to 1), saved.items("children").first())
             wire.reply(save, "flow.state", "state" to snapshot, "flowRevision" to 2)
             runCurrent()
-            val pending = controller.state.value.flowState.batches.single()
+            val index = FlowActivityIndex(controller.state.value.flowState, flow.copy(version = 3))
+            val pending = index.batches.getValue("b").single()
+            assertEquals(mapOf("b" to 2), index.pendingCounts)
+            assertEquals(listOf("Build #2 · Flow v2", "Build #1 · Flow v1"), pending.runIds.map { index.byId.getValue(it).label })
             assertEquals(FlowBatch("f", "b", "Ship", 3, "openai", "", listOf("r2", "r1"), group, "Need Review.", true), pending)
+            controller.triggerFlow(pending.copy(version = 2))
             controller.triggerFlow(pending.copy(runIds = pending.runIds.reversed()))
             controller.triggerFlow(pending.copy(canTrigger = false))
             runCurrent()
@@ -497,13 +506,15 @@ class MobileControllerTest {
             assertEquals(obj("type" to "flow.trigger", "requestId" to message.str("requestId"), "flowId" to "f",
                 "agentId" to "b", "runIds" to listOf("r2", "r1")), message)
             wire.assertNoRequest()
-            val manual = obj("id" to "r3", "manual" to true, "runNumber" to 1, "flowVersion" to 3)
-            val next = Record(flowSnapshot + obj("runs" to listOf(manual), "queues" to emptyList<Record>()))
+            val manual = obj("id" to "r3", "flowId" to "f", "agentId" to "b", "taskId" to "1", "parents" to pending.runIds,
+                "manual" to true, "runNumber" to 1, "flowVersion" to 3)
+            val next = Record(flowSnapshot + obj("runs" to sources + listOf(manual), "queues" to emptyList<Record>()))
             wire.reply(message, "flow.state", "state" to next, "flowRevision" to 3)
             runCurrent()
             assertTrue(controller.state.value.flowState.batches.isEmpty())
-            assertTrue(controller.state.value.flowState.runs.single().manual)
-            assertEquals("#1 · Flow v3 · Manual", controller.state.value.flowState.runs.single().numberLabel)
+            val child = controller.state.value.flowState.runs.single { it.manual }
+            assertEquals("#1 · Flow v3 · Manual", child.numberLabel)
+            assertEquals(pending.runIds, child.parents)
             controller.triggerFlow(pending)
             runCurrent()
             wire.assertNoRequest()

@@ -290,7 +290,7 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
     val byTask = runs.groupBy { it.taskId }
     val byAgent = runs.groupBy { it.agentId }
     val batches = live.batches.filter { flowTriggers && it.flowId == flow.id }.groupBy { it.agentId }
-    // Frozen jobs may still target an agent removed from the current graph.
+    // Older daemons may still report batches for agents removed from the current graph.
     val previousBatches = batches.filterKeys { it !in agents }.values.flatten()
     // A result can be batched for one recipient and still be in another's legacy queue.
     val queues = live.queues.filter { it.flowId == flow.id }.groupBy { it.agentId }.mapValues { (agent, rows) ->

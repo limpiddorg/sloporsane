@@ -11,7 +11,7 @@
   import type { Agent, Rule, TriggerGroup, TriggerProgressGroup } from './types';
 
   // Editors bind a draft and supply the connected agents. Jobs use the daemon's
-  // frozen names, icons and progress, even after the flow has been edited.
+  // names, icons and progress for the actual pending batch.
   let { group = $bindable(), agents, rules, timers, receivedAt }: {
     group: TriggerGroup | TriggerProgressGroup; agents?: Map<string, Agent>; rules?: Rule[];
     timers?: boolean; receivedAt?: number;

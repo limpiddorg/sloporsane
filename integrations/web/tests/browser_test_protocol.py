@@ -4863,14 +4863,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         flow = dict(id='f', name='Delivery', graph=True, version=2,
                     stages=[[dict(id=name, name=name, rules=[]) for name in ('Build', 'Ship')]])
         runs = [dict(id=f'r{i}', flowId='f', taskId=str(i), agentId='Build', agentName='Build', runNumber=i,
-                     flowVersion=2 if i == 3 else 1, status='success', parents=[], output=f'Output {i}', sessionId=f's{i}')
+                     flowVersion=1 if i == 1 else 2, status='success', parents=[], output=f'Output {i}', sessionId=f's{i}')
                 for i in range(1, 5)]
         build = dict(agentId='Build', name='Build', icon='bot', color='mist', event='success', count=1,
                      received=2, satisfied=True)
         timer = dict(timerId='limit', durationSeconds=300, deadlineMs=301000, serverNowMs=1000, satisfied=False)
         trigger = dict(op='and', satisfied=False, children=[build, dict(op='or', satisfied=False, children=[
             dict(build, agentId=name, name=name, received=0, satisfied=False) for name in ('Review', 'Audit')]), timer])
-        batch = dict(flowId='f', agentId='Ship', agentName='Ship', provider='local', version=1, taskId='',
+        batch = dict(flowId='f', agentId='Ship', agentName='Ship', provider='local', version=2, taskId='',
                      runIds=['r2', 'r1'], trigger=trigger, hint='Need Review or Audit.', canTrigger=True)
         other = dict(batch, provider='remote', version=2, taskId='3', runIds=['r3'], canTrigger=False,
                      trigger=dict(trigger, children=[dict(build, received=1), trigger['children'][1]]))
@@ -4886,7 +4886,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Show Ship jobs · 0 running · 3 pending').click()
         await expect(batches).to_have_count(2)
         await expect(page.get_by_role('region', name='Waiting results')).to_have_count(0)
-        local = batches.filter(has_text='Across tasks · Version 1 · local')
+        local = batches.filter(has_text='Across tasks · Version 2 · local')
         await expect(local.get_by_role('timer')).to_have_text(re.compile(r'03:00|02:5\d'))
         await expect(local).to_contain_text('5 min · Waiting')
         await page.clock.fast_forward(180_000)
@@ -4897,7 +4897,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(local.locator('.bracket')).to_have_count(1)
         await expect(batches.filter(has_text='Task #3 · Version 2 · remote')).not_to_contain_text('Trigger now')
         outputs = local.locator('.pending-job .ds-disclosure-toggle')
-        await expect(outputs).to_contain_text(['Build #2 · Flow v1 · Success', 'Build #1 · Flow v1 · Success'])
+        await expect(outputs).to_contain_text(['Build #2 · Flow v2 · Success', 'Build #1 · Flow v1 · Success'])
         await outputs.first.click()
         await expect(local.get_by_text('Output 2', exact=True)).to_be_visible()
         await expect(local.get_by_role('button', name='Open conversation: Build · #2')).to_be_enabled()
@@ -4906,13 +4906,21 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         confirm = dialog.get_by_role('button', name='Trigger now', exact=True)
         await start.click()
         await expect(dialog).to_contain_text('resets its counters')
+        # A flow edit changes the destination version even when the exact results are unchanged.
+        flow['version'] = batch['version'] = other['version'] = 3
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await expect(confirm).to_be_disabled()
+        await expect(dialog).to_contain_text('This batch changed.')
         await dialog.get_by_role('button', name='Cancel').click()
-        await start.click()
+        local = batches.filter(has_text='Across tasks · Version 3 · local')
+        await expect(local.locator('.pending-job .ds-disclosure-toggle')).to_contain_text(
+            ['Build #2 · Flow v2 · Success', 'Build #1 · Flow v1 · Success'])
+        await local.get_by_role('button', name='Trigger now with 2 results').click()
         batch['runIds'].append('r4')
         queue['runIds'].append('r4')
         build['received'] = 3
         timer.update(satisfied=True, serverNowMs=301000)
-        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await self.emit(dict(type='flow.state', flowRevision=3, state=state))
         await expect(local).to_contain_text('5 min · Satisfied')
         await expect(confirm).to_be_disabled()
         await dialog.get_by_role('button', name='Cancel').click()
@@ -4926,16 +4934,17 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((request['flowId'], request['agentId'], request['runIds']), ('f', 'Ship', ['r2', 'r1', 'r4']))
         state['batches'] = [other]
         queue['runIds'] = ['r3']
-        runs.append(dict(runs[-1], id='ship', runNumber=1, agentId='Ship', agentName='Ship', manual=True, parents=batch['runIds']))
-        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state))
+        runs.append(dict(runs[-1], id='ship', runNumber=1, flowVersion=3, agentId='Ship', agentName='Ship', manual=True,
+                         parents=batch['runIds']))
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=4, state=state))
         await expect(dialog).to_have_count(0)
         await expect(batches).to_have_count(1)
-        await expect(page.get_by_role('button', name=re.compile('^Ship · #1 · Flow v1 · Manual'))).to_be_visible()
-        # A newer definition can remove the receiver without cancelling older batches.
+        await expect(page.get_by_role('button', name=re.compile('^Ship · #1 · Flow v3 · Manual'))).to_be_visible()
+        # Older daemons can still report frozen batches for removed receivers.
         flow['stages'][0].pop()
         other['canTrigger'] = True
         state['batches'].append(dict(other, agentId='archive', agentName='Archive'))
-        await self.emit(dict(type='flow.state', flowRevision=4, state=state))
+        await self.emit(dict(type='flow.state', flowRevision=5, state=state))
         await expect(batches.get_by_role('button', name='Trigger now with 1 result')).to_be_enabled()
         await expect(page.get_by_role('region', name='Pending results for Archive')).to_be_visible()
 
