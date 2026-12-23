@@ -1706,10 +1706,21 @@ class MobileUiTest {
         compose.onNodeWithContentDescription("Success from Route").assertDoesNotExist()
         compose.onNodeWithContentDescription("Failure from Route").assertDoesNotExist()
         fun checkPorts(vertical: Boolean) {
-            val bounds = rows.map { compose.onNodeWithContentDescription("${it.name} from Route").getUnclippedBoundsInRoot() }
-            for ((a, b) in bounds.zipWithNext()) {
-                if (vertical) assertTrue(a.left < b.left && a.bottom == b.bottom)
-                else assertTrue(a.top < b.top && a.right == b.right)
+            val card = flowNode("Route").getUnclippedBoundsInRoot()
+            val side = card.right - card.left
+            assertEquals(side.value, (card.bottom - card.top).value, 1f)
+            rows.forEachIndexed { index, row ->
+                val port = compose.onNodeWithContentDescription("${row.name} from Route").getUnclippedBoundsInRoot()
+                val label = compose.onNodeWithText(row.name, useUnmergedTree = true).getUnclippedBoundsInRoot()
+                assertTrue(label.left >= card.left && label.right <= card.right && label.top >= card.top && label.bottom <= card.bottom)
+                val center = side * ((index + .5f) / rows.size)
+                if (vertical) {
+                    assertEquals(card.bottom.value, (port.bottom - 24.dp).value, 1f)
+                    assertEquals((card.left + center).value, ((port.left + port.right) / 2).value, 1f)
+                } else {
+                    assertEquals(card.right.value, (port.right - 24.dp).value, 1f)
+                    assertEquals((card.top + center).value, ((port.top + port.bottom) / 2).value, 1f)
+                }
             }
         }
         fun toggle(name: String) {

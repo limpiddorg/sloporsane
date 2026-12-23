@@ -4332,15 +4332,25 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await vertical.click()
             await graph.get_by_role('button', name='Input of Implement').click()
         await expect(graph.locator('path.condition')).to_have_count(3)
-        ports = graph.locator('.output.condition .dot')
+        switch_card = graph.locator('.card').filter(has=page.get_by_role('button', name='Switch', exact=True))
 
         async def check_ports(axis):
-            await expect(graph.locator('.diagram.vertical')).to_have_count(int(axis == 'top'))
-            positions = await ports.evaluate_all('''(dots, axis) => dots.map(dot => {
-                const rect = dot.getBoundingClientRect();
-                return rect[axis] + (axis === 'top' ? rect.height : rect.width) / 2;
-            })''', axis)
-            self.assertLess(max(positions) - min(positions), 1)
+            vertical = axis == 'top'
+            await expect(graph.locator('.diagram.vertical')).to_have_count(int(vertical))
+            size, inlet, ports = await switch_card.evaluate('''card => {
+                const node = card.querySelector('.node').getBoundingClientRect();
+                const center = dot => {
+                    const rect = dot.getBoundingClientRect();
+                    return [rect.x + rect.width / 2 - node.x, rect.y + rect.height / 2 - node.y];
+                };
+                return [[node.width, node.height], center(card.querySelector('.inlet .dot')),
+                        Array.from(card.querySelectorAll('.output.condition .dot'), center)];
+            }''')
+            side = size[0]
+            self.assertEqual(side, size[1])
+            self.assertEqual(inlet, [side / 2, 0] if vertical else [0, side / 2])
+            offsets = [side * (i + .5) / len(names) for i in range(len(names))]
+            self.assertEqual(ports, [[pos, side] if vertical else [side, pos] for pos in offsets])
 
         await check_ports('top')
         await page.set_viewport_size(dict(width=1280, height=800))

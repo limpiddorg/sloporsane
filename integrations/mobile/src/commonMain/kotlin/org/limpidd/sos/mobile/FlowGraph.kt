@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,8 +56,6 @@ internal fun diamondPath(size: Size) = Path().apply {
     close()
 }
 
-private val Diamond = GenericShape { size, _ -> addPath(diamondPath(size)) }
-
 @Composable
 internal fun FlowGraphViewport(flowId: String, vertical: MutableState<Boolean> = rememberSaveable(flowId) { mutableStateOf(false) },
                                content: @Composable (Boolean) -> Unit) {
@@ -90,7 +87,7 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
         val type = MaterialTheme.typography
         val labelHeight = with(LocalDensity.current) { type.labelMedium.lineHeight.toDp() }
         val controls = if (!editing) 16.dp else if (vertical) 24.dp + labelHeight else 96.dp
-        val switchControls = if (vertical) 32.dp + labelHeight * 2 else 112.dp
+        val switchControls = if (vertical) 32.dp + labelHeight * 2 else 96.dp
         val contentHeight = with(LocalDensity.current) {
             val title = maxOf(18.dp, type.titleSmall.lineHeight.toDp())
             val pendingLine = if (pendingCounts.isEmpty()) 0.dp else type.labelSmall.lineHeight.toDp()
@@ -98,12 +95,10 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
             16.dp + title + signals + pendingLine + 6.dp
         }
         val diagram = graph.place(maxWidth, vertical, editing) { agent, width ->
-            val ports = agent.conditions.size
             when {
-                vertical && agent.switchNode -> DpSize(maxOf(188.dp, 72.dp * ports), maxOf(112.dp, contentHeight + 40.dp) + switchControls)
+                agent.switchNode -> switchCardSize(agent.conditions.size, vertical, labelHeight,
+                    if (vertical) contentHeight + switchControls else contentHeight)
                 vertical -> DpSize(width, contentHeight + controls)
-                // Stack the named outputs next to the diamond, keeping each touch target at least 48 dp high.
-                agent.switchNode -> DpSize(188.dp + switchControls, maxOf(132.dp, contentHeight + 40.dp, maxOf(48.dp, labelHeight * 2) * ports))
                 else -> DpSize(172.dp + controls, maxOf(96.dp, contentHeight + 16.dp))
             }
         }
@@ -200,19 +195,18 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
     val line = muted.copy(alpha = .24f)
     val node = nodes[agent.id]
     Box(modifier) {
-        val shape = if (agent.switchNode) Diamond else CompactShape
         val body = Modifier.fillMaxSize().then(if (vertical) Modifier.padding(vertical = 24.dp) else Modifier.padding(horizontal = 24.dp))
         val outputSpace = if (vertical) Modifier.padding(bottom = controls) else Modifier.padding(end = controls)
-        Column((if (agent.switchNode) body.then(outputSpace) else body).clip(shape)
-            .background(if (active) SelectedSurface else Slate).border(1.dp, if (active) muted else line, shape)
+        Column(body.clip(CompactShape)
+            .background(if (active) SelectedSurface else Slate).border(1.dp, if (active) muted else line, CompactShape)
             .selectable(active, enabled && canSelect && (node == null || node.job != null), role = Role.Button, onClick = select)
             .then(if (node == null) Modifier else Modifier.semantics {
                 contentDescription = node.description(nodes)
                 stateDescription = node.statusLabel
             })
-            .then(if (agent.switchNode) Modifier else Modifier.then(outputSpace).padding(start = if (vertical) 0.dp else 16.dp, top = 16.dp)),
+            .then(outputSpace).padding(start = if (vertical) 0.dp else 16.dp, top = if (agent.switchNode && !vertical) 0.dp else 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            Column(Modifier.weight(1f).fillMaxWidth(if (agent.switchNode) .56f else 1f).padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center) {
                 FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
@@ -251,7 +245,7 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
                 .selectable(output == pending, enabled, role = Role.Button) { choose(output) }
             @Composable fun Label(modifier: Modifier) {
                 if (editing || agent.switchNode) Text(label, color = output.color, style = MaterialTheme.typography.labelMedium,
-                    modifier = modifier.padding(horizontal = 2.dp), textAlign = TextAlign.Center,
+                    modifier = modifier.padding(horizontal = 2.dp), textAlign = if (agent.switchNode && !vertical) TextAlign.End else TextAlign.Center,
                     maxLines = if (agent.switchNode) 2 else 1, overflow = TextOverflow.Ellipsis)
             }
             @Composable fun Socket() {
