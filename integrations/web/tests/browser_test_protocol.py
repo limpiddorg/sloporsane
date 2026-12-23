@@ -26,7 +26,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.implementation = None
         self.diff_details = {}
         self.held_diffs = set()
-        self.refuse_history = False
+        self.history_error = ''
         self.version_details = {}
         self.history_records = []
         self.worktrees = []
@@ -117,8 +117,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 elif kind == 'implementation.review':
                     await self.emit({'type': 'implementation.review.accepted', 'requestId': request_id, 'sessionId': self.session['id']}, writer)
                 elif kind in ('session.history', 'session.attach'):
-                    if self.refuse_history:
-                        await self.emit({'type': 'request.failed', 'requestId': request_id, 'error': 'History refused before its header'}, writer)
+                    if self.history_error:
+                        await self.emit({'type': 'request.failed', 'requestId': request_id, 'error': self.history_error}, writer)
                         continue
                     session, records = self.histories.get(request.get('sessionId'), (self.session, self.history_records))
                     info = {'discussion_id': session['id']} if kind == 'session.attach' else None
@@ -3301,11 +3301,36 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('')
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
+    async def test_missing_auto_resume_clears_only_this_tabs_target_and_draft(self):
+        page = self.page
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Do not send this in New chat')
+        key = await page.evaluate("'sos.web.session.' + sessionStorage.getItem('sos.web.client')")
+        self.assertEqual(await page.evaluate('key => sessionStorage.getItem(key)', key), self.session['id'])
+        await page.evaluate("sessionStorage.setItem('sos.web.session.other', 'unrelated')")
+        await self.lose_background_attachment()
+        self.history_error = 'Session not found'
+        await page.evaluate("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
+        await expect(page).to_have_title('New session · SOS')
+        await expect(draft).to_be_enabled()
+        await expect(draft).to_have_value('')
+        await expect(page.locator('.connection-dialog[open], .recovery-pill')).to_have_count(0)
+        self.assertIsNone(await page.evaluate('key => sessionStorage.getItem(key)', key))
+        self.assertEqual(await page.evaluate("sessionStorage.getItem('sos.web.session.other')"), 'unrelated')
+        await page.reload()
+        await expect(draft).to_be_enabled()
+        self.assertEqual(sum(r['type'] == 'session.attach' for r in self.requests), 1)
+        self.assertFalse(any(r['type'] == 'message.send' for r in self.requests))
+        await draft.fill('Fresh start')
+        await draft.press('Enter')
+        self.assertEqual((await self.next_request('message.send'))['text'], 'Fresh start')
+
     async def test_refused_auto_resume_keeps_draft_and_offers_manual_retry(self):
         page = self.page
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Keep this after the server restarts')
-        self.refuse_history = True
+        self.history_error = 'History refused before its header'
         self.writers[0].close()
         await self.writers[0].wait_closed()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
@@ -3315,6 +3340,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(draft).to_be_focused()
         await lost.click()
         await expect(notice.get_by_role('alert')).to_contain_text('History refused')
+        self.assertEqual(await page.evaluate("sessionStorage.getItem('sos.web.session.' + sessionStorage.getItem('sos.web.client'))"), self.session['id'])
         await self.check_buoy(notice, dialog=True, moving=False)
         await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         self.assertEqual(len(self.writers), 2)
@@ -3322,7 +3348,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await notice.get_by_role('button', name='Back to conversation').click()
         await expect(draft).to_be_enabled()
         await lost.click()
-        self.refuse_history = False
+        self.history_error = ''
         self.history_ready.clear()
         await notice.get_by_role('button', name='Retry', exact=True).click()
         reply = await self.next_request('session.attach')
@@ -5733,14 +5759,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(dialog).to_have_count(0)
         await draft.fill('Keep draft')
         self.session = {'id': 'w' * 32, 'title': 'First worktree', 'mode': 'slop'}
-        self.refuse_history = True
+        self.history_error = 'History refused before its header'
         await self.emit({'type': 'worktree.switched', 'requestId': create['requestId'], 'sessionId': self.session['id']})
         await expect(dialog).to_have_count(0)
         retry = page.get_by_role('dialog', name='Connection lost').get_by_role('button', name='Retry', exact=True)
         await expect(retry).to_be_visible()
         await expect(draft).to_have_value('Keep draft')
         await expect(draft).to_be_disabled()
-        self.refuse_history = False
+        self.history_error = ''
         await retry.click()
         await expect(draft).to_be_enabled()
         await expect(draft).to_have_value('Keep draft')

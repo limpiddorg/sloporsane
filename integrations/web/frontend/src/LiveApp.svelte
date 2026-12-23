@@ -610,9 +610,14 @@
     if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
         id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
-    // A refused attachment can still be retried here, but must not trap a reload.
-    if (next.sessionLost) rememberSession('');
-    else if (next.connected && !next.restoring) rememberSession(id);
+    // Only a confirmed attachment or New chat replaces the tab's restore target.
+    if (next.connected && !next.restoring) rememberSession(id);
+    if (live.recovery && live.restoring && next.connected && !next.restoring && !id) {
+      composerDrafts.delete(composerSession);
+      composerSession = ''; composer = emptyDraft(); queuedReady = false;
+      retraction = undefined; error = '';
+      showConversation(next);
+    }
     // Keep the current input with the last confirmed view during partial restoration.
     if (id !== composerSession && next.connected && !next.restoring) {
       retraction = undefined;
@@ -721,7 +726,9 @@
       try {
         const resume = JSON.parse(saved);
         if (!live.session && resume.offerId === update.offerId && resume.version === update.current &&
-            Date.now() - resume.created < 86400000 && typeof resume.sessionId === 'string') void request('session.attach', { sessionId: resume.sessionId });
+            Date.now() - resume.created < 86400000 && typeof resume.sessionId === 'string') {
+          if (connection.resumeSession(resume.sessionId)) rememberSession(resume.sessionId);
+        }
       } catch { /* Invalid resume metadata never becomes a daemon request. */ }
     });
   });
@@ -794,6 +801,10 @@
       else busy = false;
     }
   }
+  function showConversation(state: LiveState) {
+    flowId = null; inboxOpen = false;
+    mode = state.session?.mode ?? 'sane'; tab = state.info.implementation_view ? 'implement' : 'discussion';
+  }
   async function navigate(id: string | null, temporary = false) {
     if (resumeSwitch) return false;
     if (composer.queued && !composer.queued.queueId) restoreQueued();
@@ -816,11 +827,9 @@
     switchingSession = false; destination = null; resumeSwitch = undefined;
     enabled.forEach(control => control.classList.remove('session-lock'));
     if (result) {
-      flowId = null;
-      inboxOpen = false;
+      showConversation(live);
       if (source.text === previousDraft) { source.text = ''; source.literal = false; }
       if (source.attachments === previousAttachments) source.attachments = [];
-      mode = live.session?.mode ?? 'sane'; tab = live.info.implementation_view ? 'implement' : 'discussion';
     }
     return !!result;
   }

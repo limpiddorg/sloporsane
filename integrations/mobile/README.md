@@ -333,8 +333,10 @@ upgrading the portal to enable automatic renewal for that profile.
 
 On launch, the app reconnects to the selected profile and reopens its last
 confirmed conversation. Each profile remembers its own session ID on this device.
-An incomplete switch does not replace it. **New chat** clears it. If the saved
-conversation is unavailable, retry, choose another conversation or start a new one.
+An incomplete switch does not replace it. **New chat** clears it. If the daemon
+confirms that the saved conversation no longer exists, the app forgets it for that
+profile and opens an empty **New chat**. Nothing is sent until you send a message.
+Other restoration errors keep the saved conversation available for retry.
 
 Tap either line of the model and reasoning control in the composer to open
 **Model & reasoning**. Release the **Thinking** slider to save a level without
